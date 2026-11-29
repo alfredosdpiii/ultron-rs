@@ -649,11 +649,22 @@ fn learn_closed_fates(
         } else {
             None
         };
+        let review_comments = match threads.as_ref().is_some_and(|map| map.values().any(|t| t.replies > 0)) {
+            true => match github.review_comments(r) {
+                Ok(comments) => comments,
+                Err(error) => {
+                    let pull_name = pull_key(r);
+                    (deps.log)(&format!("{pull_name}: thread replies at close were not read: {error}"));
+                    Vec::new()
+                }
+            },
+            false => Vec::new(),
+        };
         let fates = fates_of(&FateInput {
             pull: pull_key(r),
             now: jsrt::date::iso_string((deps.now)()),
             findings: saved.findings.iter().map(PostedFinding::ledger).collect(),
-            threads: threads.map_or_default(thread_states),
+            threads: threads.map_or_default(|map| thread_states(map, &review_comments, &account.login)),
             merged: pull.merged,
             ..FateInput::default()
         });

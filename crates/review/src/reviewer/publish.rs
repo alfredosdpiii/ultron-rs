@@ -247,6 +247,7 @@ fn reconcile_inline_comments(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal earlier-fate learner")]
 fn learn_earlier_fates(
     deps: &ReviewerDeps,
     github: &GitHub,
@@ -254,6 +255,8 @@ fn learn_earlier_fates(
     saved: &PullState,
     earlier: &[PostedFinding],
     statuses: &[EarlierStatus],
+    review_comments: &[crate::github::Comment],
+    me: &str,
     name: &str,
 ) {
     let learned = (|| -> Result<(), Error> {
@@ -263,7 +266,7 @@ fn learn_earlier_fates(
             now: jsrt::date::iso_string((deps.now)()),
             findings: earlier.iter().map(PostedFinding::ledger).collect(),
             statuses: statuses.iter().map(|s| (s.id.clone(), s.status.clone())).collect(),
-            threads: thread_states(threads),
+            threads: thread_states(threads, review_comments, me),
             resolved_by_us: saved
                 .findings
                 .iter()
@@ -290,6 +293,7 @@ pub(super) fn publish_review(
     plan: &mut ReviewPlan,
     earlier: &[PostedFinding],
     statuses: &[EarlierStatus],
+    review_comments: &[crate::github::Comment],
     me: &str,
     name: &str,
 ) -> Result<PublishOutcome, Error> {
@@ -311,7 +315,7 @@ pub(super) fn publish_review(
         reconcile_inline_comments(deps, github, r, head, id, plan, &entries, &mut posted, name);
     }
     if deps.config.learn && !earlier.is_empty() {
-        learn_earlier_fates(deps, github, r, saved, earlier, statuses, name);
+        learn_earlier_fates(deps, github, r, saved, earlier, statuses, review_comments, me, name);
     }
     Ok(PublishOutcome {
         posted,

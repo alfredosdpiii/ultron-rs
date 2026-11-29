@@ -1,8 +1,8 @@
 //! Replays crates/review/fixtures/ledger.json, recorded from autoreview/lessons.ts (fixtures/generate.mjs).
 
 use review::ledger::{
-    Fate, FateInput, FateKind, MERGED_OPEN, PostedFinding, ThreadState, fates_of, lessons_for, merge_fates,
-    without_unposted_merges,
+    AGREED_IN_REPLY, Fate, FateInput, FateKind, MERGED_OPEN, PostedFinding, ThreadState, fates_of, lessons_for,
+    merge_fates, without_unposted_merges,
 };
 use serde_json::Value;
 
@@ -154,8 +154,7 @@ fn review_ledger_a_waved_off_nit_is_not_rejected() {
     let thread = |id: &str| ThreadState {
         id: id.into(),
         resolved: true,
-        thumbs_up: 0,
-        thumbs_down: 0,
+        ..ThreadState::default()
     };
     let input = FateInput {
         pull: "o/r#1".into(),
@@ -167,4 +166,96 @@ fn review_ledger_a_waved_off_nit_is_not_rejected() {
     };
     let ids: Vec<String> = fates_of(&input).into_iter().map(|f| f.id).collect();
     assert_eq!(ids, ["a-2"]);
+}
+
+#[test]
+fn resolved_thread_agreement_is_accepted() {
+    let finding = |id: &str, comment_id: i64| PostedFinding {
+        id: id.into(),
+        file: "gandalf/mcp/store.py".into(),
+        line: 82,
+        claim: "c".into(),
+        severity: "low".into(),
+        category: Some("tests".into()),
+        kind: Some("deep:tests".into()),
+        comment_id: Some(comment_id),
+        status: "open".into(),
+    };
+    let thread = |id: &str, resolved: bool, replies: &[&str]| ThreadState {
+        id: id.into(),
+        resolved,
+        replies: replies.iter().map(|s| (*s).into()).collect(),
+        ..ThreadState::default()
+    };
+
+    let input = FateInput {
+        pull: "github.com/AtticAIInc/gandalf#696".into(),
+        now: "2026-11-28T00:00:00.000Z".into(),
+        findings: vec![
+            finding("agreed-deferred", 1),
+            finding("agreed-mention", 2),
+            finding("pushback-preexisting", 3),
+            finding("pushback-impossible", 4),
+            finding("silent-resolve", 5),
+            finding("open-pr-agreed", 6),
+        ],
+        threads: [
+            (
+                1,
+                thread(
+                    "t1",
+                    true,
+                    &["Agreed. A push now drops the three approvals, so it goes on the follow-up list."],
+                ),
+            ),
+            (
+                2,
+                thread("t2", true, &["@alfredosdpiii Good catch — queued for follow-up."]),
+            ),
+            (
+                3,
+                thread(
+                    "t3",
+                    true,
+                    &["Correct. The gap predates this PR: every log line does this."],
+                ),
+            ),
+            (
+                4,
+                thread(
+                    "t4",
+                    true,
+                    &["Thanks. Under a budget, the mixed case cannot happen today."],
+                ),
+            ),
+            (5, thread("t5", true, &[])),
+            (6, thread("t6", false, &["Agreed, will fix in the next commit."])),
+        ]
+        .into_iter()
+        .collect(),
+        merged: false,
+        ..FateInput::default()
+    };
+
+    let by_id: std::collections::HashMap<String, (FateKind, String)> =
+        fates_of(&input).into_iter().map(|f| (f.id, (f.fate, f.how))).collect();
+
+    assert_eq!(
+        by_id.get("agreed-deferred"),
+        Some(&(FateKind::Accepted, AGREED_IN_REPLY.into()))
+    );
+    assert_eq!(
+        by_id.get("agreed-mention"),
+        Some(&(FateKind::Accepted, AGREED_IN_REPLY.into()))
+    );
+    assert_eq!(
+        by_id.get("pushback-preexisting").map(|(k, _)| *k),
+        Some(FateKind::Rejected)
+    );
+    assert_eq!(
+        by_id.get("pushback-impossible").map(|(k, _)| *k),
+        Some(FateKind::Rejected)
+    );
+    assert_eq!(by_id.get("silent-resolve").map(|(k, _)| *k), Some(FateKind::Rejected));
+    assert!(!by_id.contains_key("open-pr-agreed"));
 }

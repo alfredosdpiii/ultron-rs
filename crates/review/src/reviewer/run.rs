@@ -30,10 +30,23 @@ pub const MAX_REVIEW_RECORDS: usize = 200;
 
 pub(super) fn thread_states(
     threads: indexmap::IndexMap<i64, crate::github::ReviewThread>,
+    review_comments: &[Comment],
+    me: &str,
 ) -> HashMap<i64, ThreadState> {
+    let mut replies_by_root: HashMap<i64, Vec<String>> = HashMap::new();
+    for comment in review_comments {
+        let Some(root) = comment.in_reply_to else {
+            continue;
+        };
+        if comment.user.eq_ignore_ascii_case(me) {
+            continue;
+        }
+        replies_by_root.entry(root).or_default().push(comment.body.clone());
+    }
     threads
         .into_iter()
         .map(|(id, thread)| {
+            let replies = replies_by_root.remove(&id).unwrap_or_default();
             (
                 id,
                 ThreadState {
@@ -41,6 +54,7 @@ pub(super) fn thread_states(
                     resolved: thread.resolved,
                     thumbs_up: thread.thumbs_up,
                     thumbs_down: thread.thumbs_down,
+                    replies,
                 },
             )
         })
@@ -944,6 +958,7 @@ fn log_review_done(
 struct ReviewContext {
     diffs: PreparedDiffs,
     earlier: Vec<PostedFinding>,
+    review_comments: Vec<Comment>,
     spec: Value,
 }
 
@@ -978,7 +993,12 @@ fn gather_review_context(
         me,
         name,
     );
-    Ok(ReviewContext { diffs, earlier, spec })
+    Ok(ReviewContext {
+        diffs,
+        earlier,
+        review_comments,
+        spec,
+    })
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal review publisher and recorder")]
@@ -1012,6 +1032,7 @@ fn publish_and_record(
         &mut plan,
         &ctx.earlier,
         &statuses,
+        &ctx.review_comments,
         me,
         name,
     )?;
