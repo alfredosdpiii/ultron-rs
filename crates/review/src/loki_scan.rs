@@ -64,8 +64,16 @@ impl LokiScan {
                     violations.push(note);
                 }
             }
-            for f in loki::ratchet::check_cc_regression(old_text, new_text) {
+            for f in loki::ratchet::check_cc_regression(old_text, new_text)
+                .into_iter()
+                .chain(loki::ratchet::check_god_growth(old_text, new_text))
+            {
                 let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
+                if !violations.contains(&note) {
+                    violations.push(note);
+                }
+            }
+            for note in loki::shape::check_shape_anomalies(path, old_text, new_text) {
                 if !violations.contains(&note) {
                     violations.push(note);
                 }
