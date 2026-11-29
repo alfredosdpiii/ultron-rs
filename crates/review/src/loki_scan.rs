@@ -53,8 +53,23 @@ impl LokiScan {
         };
         for ((path, old_text, new_text), squiggles) in code_files.iter().zip(scored) {
             let notes = loki::hygiene::notes(path, old_text, new_text, &squiggles, loki::hygiene::Level::On);
-            let fresh: Vec<String> = notes.into_iter().filter(|note| !violations.contains(note)).collect();
-            violations.extend(fresh);
+            for note in notes {
+                if !violations.contains(&note) {
+                    violations.push(note);
+                }
+            }
+            for f in loki::diffguard::check_diff(path, old_text, new_text) {
+                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
+                if !violations.contains(&note) {
+                    violations.push(note);
+                }
+            }
+            for f in loki::ratchet::check_cc_regression(old_text, new_text) {
+                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
+                if !violations.contains(&note) {
+                    violations.push(note);
+                }
+            }
         }
     }
 }
