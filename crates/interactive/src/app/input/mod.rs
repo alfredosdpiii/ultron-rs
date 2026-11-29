@@ -1,5 +1,6 @@
 //! Keyboard, editor, prompt, slash-command, thinking/mode, and model-selection handlers for [`super::App`].
 
+mod search;
 mod slash;
 
 use super::*;

@@ -135,6 +135,8 @@ enum Purpose {
     LearningTopic,
     /// `/learning <new-topic>`: pick starting level (beginner teach-first, hands-on, probe, advanced).
     LearningStart(String),
+    /// `/search`: pick web search routing mode (auto, native, ddg, off, providers).
+    SearchMode,
     /// `/autoreview on`: the `gh` accounts, `(login, host)`, to review as.
     AutoreviewAccount(Vec<(String, String)>),
     /// "Summarize branch?" before navigating to this entry.

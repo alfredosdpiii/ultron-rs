@@ -39,6 +39,7 @@ pub mod rlm_cell;
 pub mod rlm_highlight;
 pub mod run;
 pub mod scoped_models;
+pub mod search_config;
 pub mod selectors;
 pub mod session_selector;
 pub mod settings_selector;

@@ -81,6 +81,7 @@ impl App {
             Slash::Autoreview => self.cmd_autoreview(args),
             Slash::Review => self.cmd_review(args),
             Slash::Learning => self.cmd_learning(args),
+            Slash::Search => self.cmd_search(args),
             Slash::Goal => self.send(LaneCommand::Goal(args.to_string())),
             Slash::Observer => self.send(LaneCommand::Observer(args.to_string())),
             _ => return false,
@@ -327,6 +328,15 @@ impl App {
             }
         }
         self.send_learning_prompt(trimmed);
+    }
+
+    fn cmd_search(&mut self, args: &str) {
+        let trimmed = args.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            self.open_search_picker();
+            return;
+        }
+        self.handle_search_mode_choice(&trimmed);
     }
 
     pub(in crate::app) fn send_learning_prompt(&mut self, args: &str) {

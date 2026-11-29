@@ -311,6 +311,8 @@ impl Runtime {
             &images,
             judge,
             &gateway,
+            root_model.clone(),
+            keys.clone(),
         );
         Ok(PreparedApis {
             apis,
@@ -354,6 +356,8 @@ impl Runtime {
         images: &Arc<crate::view_images::ViewImages>,
         judge: Arc<judge::JudgeModule>,
         gateway: &Arc<mcp::gateway::Gateway>,
+        root_model: Arc<Mutex<Model>>,
+        keys: crate::request_keys::Keys,
     ) -> ApiModules {
         let config = &self.config;
         ApiModules {
@@ -396,6 +400,7 @@ impl Runtime {
                 kernel_apis::FamilyOptions::default(),
             )),
             sessions: Arc::new(session_search(config, &self.sessions_dir, session_id)),
+            web: Arc::new(crate::session_web::WebModule::new(config.clone(), root_model, keys)),
         }
     }
 

@@ -396,6 +396,7 @@ struct ApiModules {
     progress: Arc<kernel_apis::ProgressModule>,
     family: Arc<kernel_apis::FamilyModule>,
     sessions: Arc<kernel_apis::SessionsModule>,
+    web: Arc<crate::session_web::WebModule>,
 }
 
 /// The session stores `sessions.*`, `/continue` and the dream's quiet check search: the session root itself, then the

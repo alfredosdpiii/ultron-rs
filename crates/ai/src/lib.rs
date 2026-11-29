@@ -54,6 +54,7 @@ pub mod retry;
 pub mod sse;
 pub mod transcript;
 pub mod types;
+pub mod web_search;
 pub mod websocket;
 
 pub use http::{AbortSignal, Body, HttpRequest, HttpResponse, ReqwestTransport, Transport};

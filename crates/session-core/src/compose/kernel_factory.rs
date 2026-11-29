@@ -148,6 +148,7 @@ impl Stack {
             .with(self.apis.instances.clone())
             .with(self.apis.progress.clone())
             .with(self.apis.sessions.clone())
+            .with(self.apis.web.clone())
             .with(Arc::new(crate::agent_hub::Family::new(
                 self.apis.family.clone(),
                 self.delegation.clone(),

@@ -79,6 +79,7 @@ pub enum Slash {
     Compact,
     Review,
     Learning,
+    Search,
     Reload,
     Mode,
     Persona,
@@ -93,7 +94,7 @@ pub enum Slash {
 
 impl Slash {
     /// Every command, in the order the editor's autocomplete lists them (the client TUI's, then the Rust-only ones).
-    pub const ALL: [Slash; 50] = [
+    pub const ALL: [Slash; 51] = [
         Slash::Name,
         Slash::Session,
         Slash::Usage,
@@ -134,6 +135,7 @@ impl Slash {
         Slash::Compact,
         Slash::Review,
         Slash::Learning,
+        Slash::Search,
         Slash::Reload,
         Slash::Mode,
         Slash::Persona,
@@ -146,7 +148,7 @@ impl Slash {
         Slash::DementedElves,
     ];
 
-    const SPECS: [(Slash, &'static str, &'static str, &'static str, Tier); 50] = [
+    const SPECS: [(Slash, &'static str, &'static str, &'static str, Tier); 51] = [
         (Slash::Name, "name", "<name>", "Set session display name", Tier::Client),
         (
             Slash::Session,
@@ -390,6 +392,13 @@ impl Slash {
             "[topic | progress | graph | practice | drill <subskill> | list | off]",
             "Socratic + Ultralearning mode: diagnostic placement, skill map, calibration rail, and knowledge graph",
             Tier::Client,
+        ),
+        (
+            Slash::Search,
+            "search",
+            "[on | off | auto | native | ddg | providers | status]",
+            "Configure native web search & fetch routing (Claude Code, Codex, Antigravity, Anthropic, OpenAI, Google, xAI, ZAI, DDG)",
+            Tier::Overlay,
         ),
         (
             Slash::Reload,

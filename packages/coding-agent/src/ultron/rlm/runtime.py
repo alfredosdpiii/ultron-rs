@@ -42,6 +42,7 @@ from judge_api import Judge
 from knowledge_api import KnowledgeApi
 import waits
 from tools_api import Mcp, McpError, ToolCall, ToolError, ToolResult, Tools
+from web_api import Web
 from worktree_api import Worktrees, worktree_path
 from runtime_console import (
     ConsoleBuffer,
@@ -1509,6 +1510,7 @@ _STATE.namespace["diagram"] = Diagram(_STATE.bridge)
 _STATE.namespace["sessions"] = Sessions(_STATE.bridge)
 _STATE.namespace["judge"] = Judge(_STATE.bridge)
 _STATE.namespace["knowledge"] = KnowledgeApi(_STATE.bridge)
+_STATE.namespace["web"] = Web(_STATE.bridge)
 _STATE.bindings = {name: value for name, value in _STATE.namespace.items() if name != "state"}
 _PROTECTED_BINDINGS = frozenset(name for name in _STATE.bindings if name in _CORE_HOST_BINDINGS)
 
