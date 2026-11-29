@@ -77,11 +77,16 @@ async fn run_claude_cli(
     })
 }
 
-pub(super) async fn claude_cli_search(provider: &str, query: &str, target: &SearchTarget) -> Result<String, String> {
+pub(super) async fn claude_cli_search(
+    provider: &str,
+    query: &str,
+    target: &SearchTarget,
+    max_results: usize,
+) -> Result<String, String> {
     let prompt = format!(
         "Search the web for: {query}\n\n\
-Use the WebSearch tool. Report results as a numbered list with title, URL, and a brief snippet \
-from each result. Do not add commentary beyond what the search returned."
+Use the WebSearch tool. Report at most {max_results} results as a numbered list with title, URL, \
+and a brief snippet from each result. Do not add commentary beyond what the search returned."
     );
     run_claude_cli(provider, &prompt, "WebSearch", target).await
 }
@@ -95,7 +100,11 @@ Do not summarize. Do not add commentary."
     run_claude_cli(provider, &prompt, "WebFetch", target).await
 }
 
-pub(super) async fn antigravity_search(query: &str, target: &SearchTarget) -> Result<String, String> {
+pub(super) async fn antigravity_search(
+    query: &str,
+    target: &SearchTarget,
+    max_results: usize,
+) -> Result<String, String> {
     let bin = target
         .env
         .get("ULTRON_AGY_BIN")
@@ -124,9 +133,12 @@ pub(super) async fn antigravity_search(query: &str, target: &SearchTarget) -> Re
         .ok_or_else(|| "agy acp stdout unavailable".to_string())?;
     let mut reader = BufReader::new(stdout).lines();
 
-    let result = tokio::time::timeout(CLI_TIMEOUT, run_agy_turn(&mut stdin, &mut reader, query, target))
-        .await
-        .map_err(|_| "Antigravity web search timed out".to_string())?;
+    let result = tokio::time::timeout(
+        CLI_TIMEOUT,
+        run_agy_turn(&mut stdin, &mut reader, query, target, max_results),
+    )
+    .await
+    .map_err(|_| "Antigravity web search timed out".to_string())?;
 
     let _ = child.kill().await;
     result
@@ -137,6 +149,7 @@ async fn run_agy_turn(
     reader: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     query: &str,
     target: &SearchTarget,
+    max_results: usize,
 ) -> Result<String, String> {
     let init = json!({
         "jsonrpc": "2.0",
@@ -161,7 +174,7 @@ async fn run_agy_turn(
 
     let prompt = format!(
         "Search the web for: {query}\n\n\
-Use search_web. Report results as a numbered list with title, URL, and brief snippet. \
+Use search_web. Report at most {max_results} results as a numbered list with title, URL, and brief snippet. \
 Do not add extra commentary."
     );
     let ask = json!({

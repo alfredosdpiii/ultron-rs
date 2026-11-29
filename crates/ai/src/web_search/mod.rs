@@ -241,8 +241,10 @@ async fn dispatch_native_search(
     max_results: usize,
 ) -> Result<String, String> {
     match provider {
-        "claude-subscription" | "claude-code" => cli_providers::claude_cli_search(provider, query, target).await,
-        "antigravity" => cli_providers::antigravity_search(query, target).await,
+        "claude-subscription" | "claude-code" => {
+            cli_providers::claude_cli_search(provider, query, target, max_results).await
+        }
+        "antigravity" => cli_providers::antigravity_search(query, target, max_results).await,
         "openai-codex" => http_providers::codex_search(query, target, max_results).await,
         "anthropic" => http_providers::anthropic_search(query, target, max_results).await,
         "openai" => http_providers::openai_responses_search(query, target, max_results).await,
