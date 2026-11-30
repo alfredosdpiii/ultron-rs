@@ -73,6 +73,29 @@ impl LokiScan {
                     violations.push(note);
                 }
             }
+            let added: std::collections::HashSet<usize> = {
+                let old_lines = loki::py::splitlines(old_text, false);
+                let new_lines = loki::py::splitlines(new_text, false);
+                let mut set = std::collections::HashSet::new();
+                for (tag, _, _, j1, j2) in loki::py::opcodes(&old_lines, &new_lines) {
+                    if tag == "insert" || tag == "replace" {
+                        set.extend((j1 + 1)..=j2);
+                    }
+                }
+                set
+            };
+            for f in loki::ratchet::check_intra_file_clones(new_text, &added) {
+                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
+                if !violations.contains(&note) {
+                    violations.push(note);
+                }
+            }
+            for f in loki::deadcode::check_dead_and_wrappers(path, old_text, new_text) {
+                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
+                if !violations.contains(&note) {
+                    violations.push(note);
+                }
+            }
             for note in loki::shape::check_shape_anomalies(path, old_text, new_text) {
                 if !violations.contains(&note) {
                     violations.push(note);
