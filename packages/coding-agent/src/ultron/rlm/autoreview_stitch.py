@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
+import shutil
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +19,11 @@ from autoreview_static_checks import (
     _finding,
     _new_lines,
     _Stage,
+)
+from autoreview_stitch_ephemeral import (
+    DEFAULT_STITCH_VERSION,
+    discover_ephemeral_python_endpoints,
+    write_ephemeral_python_harness,
 )
 from review_api import FileDiff, _text
 
@@ -47,6 +54,7 @@ class StitchTarget:
     directory: str
     stitch_version: str | None
     matched_files: tuple[str, ...]
+    ephemeral: bool = False
 
 
 def _stitch_enabled() -> bool:
@@ -216,6 +224,11 @@ def _base_also_crashes(
     return code != 0 or "crash" in lowered or "panic" in lowered
 
 
+def _is_missing_dep_output(output: str) -> bool:
+    lowered = output.lower()
+    return "modulenotfounderror" in lowered or "importerror" in lowered
+
+
 def _run_harness_target(
     stage: _Stage,
     target: StitchTarget,
@@ -234,6 +247,10 @@ def _run_harness_target(
     for subcmd in (["build"], ["check"], ["probe", "--secs", str(probe_secs)]):
         code, out = executor([*cmd, *subcmd], target.directory, env, STITCH_CMD_TIMEOUT_S)
         if code != 0:
+            if target.ephemeral and _is_missing_dep_output(out):
+                detail = _text(out, 120)
+                stage.skip(f"ephemeral stitch/{target.name} skipped (missing dep): {detail}")
+                return
             stage.status = "failed"
             stage.note = f"stitch/{target.name} {' '.join(subcmd)} failed: {_text(out, 140)}"
             return
@@ -280,6 +297,34 @@ def _run_harness_target(
     stage.files.extend(target.matched_files)
 
 
+def has_stitch_targets(repo_root: str, files: list[FileDiff]) -> bool:
+    """Whether any checked-in or ephemeral STITCH++ target covers this diff."""
+    if not _stitch_enabled():
+        return False
+    changed_paths = [item.path for item in files if item.status != "deleted" and not item.binary]
+    if discover_matching_harnesses(repo_root, changed_paths):
+        return True
+    return bool(discover_ephemeral_python_endpoints(repo_root, files))
+
+
+def _prepare_ephemeral_target(repo_root: str, files: list[FileDiff]) -> tuple[StitchTarget, Path] | None:
+    endpoints = discover_ephemeral_python_endpoints(repo_root, files)
+    if not endpoints:
+        return None
+    base_name = os.path.basename(os.path.abspath(repo_root))
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", base_name).strip("-") or "repo"
+    run_dir = stitch_ephemeral_dir(f"{slug}-{os.getpid()}-{secrets.token_hex(4)}")
+    name, matched = write_ephemeral_python_harness(run_dir, repo_root, endpoints)
+    target = StitchTarget(
+        name=name,
+        directory=str(run_dir),
+        stitch_version=DEFAULT_STITCH_VERSION,
+        matched_files=tuple(matched),
+        ephemeral=True,
+    )
+    return target, run_dir
+
+
 def run_stitch_stage(
     stage: _Stage,
     repo_root: str,
@@ -289,18 +334,25 @@ def run_stitch_stage(
     executor: Executor,
     env_fn: EnvFn,
 ) -> None:
-    """Run matching `stitch/<target>/` harnesses and prove any crash against `base_rev`."""
+    """Run matching checked-in or ephemeral STITCH++ harnesses and prove crashes against `base_rev`."""
     if not _stitch_enabled():
         stage.skip(f"disabled via {STITCH_ENV_FLAG}")
         return
 
     changed_paths = [item.path for item in files if item.status != "deleted" and not item.binary]
     targets = discover_matching_harnesses(repo_root, changed_paths)
+    ephemeral_dir: Path | None = None
     if not targets:
-        stage.skip("no stitch/ harness covers the changed files")
-        return
+        prepared = _prepare_ephemeral_target(repo_root, files)
+        if prepared is None:
+            stage.skip("no stitch/ harness or fuzzable diff targets found")
+            return
+        ephemeral_target, ephemeral_dir = prepared
+        targets = [ephemeral_target]
 
     if not which("docker"):
+        if ephemeral_dir is not None:
+            shutil.rmtree(ephemeral_dir, ignore_errors=True)
         stage.skip("docker is not installed")
         return
 
@@ -309,7 +361,11 @@ def run_stitch_stage(
     added_by_path = {item.path: _new_lines(item) for item in files}
     probe_secs = _probe_seconds()
 
-    for target in targets:
-        _run_harness_target(stage, target, base_rev, probe_secs, which, executor, env, added_by_path)
-        if stage.status in ("failed", "skipped"):
-            return
+    try:
+        for target in targets:
+            _run_harness_target(stage, target, base_rev, probe_secs, which, executor, env, added_by_path)
+            if stage.status in ("failed", "skipped"):
+                return
+    finally:
+        if ephemeral_dir is not None and not stage.findings:
+            shutil.rmtree(ephemeral_dir, ignore_errors=True)

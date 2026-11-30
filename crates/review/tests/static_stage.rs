@@ -785,3 +785,136 @@ print(json.dumps({
     assert_eq!(got["findings"][0][2], json!("blocker"), "{got}");
     assert_eq!(got["findings"][0][3], json!(true), "{got}");
 }
+
+#[test]
+fn ephemeral_python_proves_regression() {
+    let dir = tempfile::tempdir().expect("dir");
+    let eph_root = tempfile::tempdir().expect("ephemeral");
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(repo.join("pkg")).expect("pkg");
+    std::fs::write(repo.join("pkg/__init__.py"), "").expect("init");
+    std::fs::write(
+        repo.join("pkg/parse.py"),
+        "def parse_header(line: str, limit: int) -> str:\n    return line[:limit]\n",
+    )
+    .expect("base parse");
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "base"]);
+    let base = git(repo, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        repo.join("pkg/parse.py"),
+        "def parse_header(line: str, limit: int) -> str:\n    return line.split(':')[1][:limit]\n",
+    )
+    .expect("head parse");
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "head"]);
+    let head = git(repo, &["rev-parse", "HEAD"]);
+
+    let eph_path = eph_root.path().to_string_lossy().to_string();
+    let body = format!(
+        r#"
+import os
+os.environ['ULTRON_STITCH_DIR'] = {eph_path:?}
+scope, git, _ = a._scope({{'repoDir': repo, 'base': base, 'head': head}}, None)
+seen = {{'cwd': None, 'harness': None, 'toml': None}}
+def fake_which(name):
+    return {{'docker': '/fake/docker', 'uvx': '/fake/uvx'}}.get(name)
+def fake_exec(argv, cwd, env, timeout):
+    if 'build' in argv:
+        seen['cwd'] = cwd
+        seen['toml'] = open(os.path.join(cwd, 'stitch.toml')).read()
+        seen['harness'] = open(os.path.join(cwd, 'harness', 'diff_targets.py')).read()
+    if 'crashes' in argv:
+        return 0, json.dumps([
+            {{'id': 'c1', 'message': 'IndexError in pkg/parse.py:2'}},
+            {{'id': 'c2', 'message': 'pre-existing error in pkg/parse.py'}},
+        ])
+    if 'exec' in argv and 'c1' in argv:
+        return 0, 'no crash'
+    if 'exec' in argv and 'c2' in argv:
+        return 1, 'crash: IndexError'
+    return 0, 'ok'
+
+out = asyncio.run(st.run_static(
+    object(), scope.files, scope.read_file, a._rev_reader(git, base),
+    which=fake_which, executor=fake_exec, repo_root=repo, base_rev=base,
+))
+stitch_stage = next(s for s in out['stages'] if s['name'] == 'stitch')
+stitch_findings = [f for f in out['findings'] if f.get('source') == 'static:stitch']
+print(json.dumps({{
+    'status': stitch_stage['status'],
+    'findings': [[f['file'], f['line'], f['severity'], f['host_confirmed']] for f in stitch_findings],
+    'cwd_in_eph': seen['cwd'] is not None and seen['cwd'].startswith({eph_path:?}),
+    'harness_has_endpoint': (
+        seen['harness'] is not None
+        and 'parse_header' in seen['harness']
+        and 'Str[512]' in seen['harness']
+    ),
+    'toml_has_pkg': seen['toml'] is not None and 'include = ["pkg"]' in seen['toml'],
+    'repo_has_stitch_dir': os.path.exists(os.path.join(repo, 'stitch')),
+}}))
+"#
+    );
+    let got = engine(dir.path(), &base, &head, &body);
+    assert_eq!(got["status"], json!("findings"), "{got}");
+    assert_eq!(got["findings"].as_array().map(Vec::len), Some(1), "{got}");
+    assert_eq!(got["findings"][0][0], json!("pkg/parse.py"), "{got}");
+    assert_eq!(got["findings"][0][2], json!("blocker"), "{got}");
+    assert_eq!(got["findings"][0][3], json!(true), "{got}");
+    assert_eq!(got["cwd_in_eph"], json!(true), "{got}");
+    assert_eq!(got["harness_has_endpoint"], json!(true), "{got}");
+    assert_eq!(got["toml_has_pkg"], json!(true), "{got}");
+    assert_eq!(got["repo_has_stitch_dir"], json!(false), "{got}");
+}
+
+#[test]
+fn ephemeral_missing_deps_skips() {
+    let dir = tempfile::tempdir().expect("dir");
+    let eph_root = tempfile::tempdir().expect("ephemeral");
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(repo.join("pkg")).expect("pkg");
+    std::fs::write(repo.join("pkg/mod.py"), "def f(x: str) -> str:\n    return x\n").expect("base");
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "base"]);
+    let base = git(repo, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        repo.join("pkg/mod.py"),
+        "import nonexistent_dep\ndef f(x: str) -> str:\n    return x.strip()\n",
+    )
+    .expect("head");
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "head"]);
+    let head = git(repo, &["rev-parse", "HEAD"]);
+
+    let eph_path = eph_root.path().to_string_lossy().to_string();
+    let body = format!(
+        r#"
+import os
+os.environ['ULTRON_STITCH_DIR'] = {eph_path:?}
+scope, git, _ = a._scope({{'repoDir': repo, 'base': base, 'head': head}}, None)
+seen_cwd = []
+def fake_which(name):
+    return {{'docker': '/fake/docker', 'uvx': '/fake/uvx'}}.get(name)
+def fake_exec(argv, cwd, env, timeout):
+    seen_cwd.append(cwd)
+    if 'check' in argv:
+        return 1, "ModuleNotFoundError: No module named 'nonexistent_dep'"
+    return 0, 'ok'
+
+out = asyncio.run(st.run_static(
+    object(), scope.files, scope.read_file, a._rev_reader(git, base),
+    which=fake_which, executor=fake_exec, repo_root=repo, base_rev=base,
+))
+stitch_stage = next(s for s in out['stages'] if s['name'] == 'stitch')
+print(json.dumps({{
+    'status': stitch_stage['status'],
+    'cleaned_up': bool(seen_cwd) and not os.path.exists(seen_cwd[0]),
+}}))
+"#
+    );
+    let got = engine(dir.path(), &base, &head, &body);
+    assert_eq!(got["status"], json!("skipped"), "{got}");
+    assert_eq!(got["cleaned_up"], json!(true), "{got}");
+}

@@ -188,10 +188,9 @@ async def run_static(
         shutil.rmtree(workdir, ignore_errors=True)
 
     if repo_root:
-        from autoreview_stitch import discover_matching_harnesses, run_stitch_stage
+        from autoreview_stitch import has_stitch_targets, run_stitch_stage
 
-        changed_paths = [item.path for item in files if item.status != "deleted" and not item.binary]
-        if discover_matching_harnesses(repo_root, changed_paths):
+        if has_stitch_targets(repo_root, files):
             stitch_stage = _Stage("stitch")
             run_sync_stage(
                 stitch_stage,
