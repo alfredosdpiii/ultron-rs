@@ -106,56 +106,48 @@ impl WebModule {
         })
     }
 
-    fn handle_search(&self, req: &Request<'_>) -> Result<Value, String> {
+    fn prepare_web_request<'a>(
+        &self,
+        req: &'a Request<'_>,
+        label: &str,
+        kind: &str,
+        field: &str,
+    ) -> Result<(&'a str, SearchMode, SearchTarget), String> {
         let cfg = load_search_config(&self.config.agent_dir);
         if !cfg.enabled {
-            return Err("Web search is disabled (enable with `/search on`)".into());
+            return Err(format!("{label} is disabled (enable with `/search on`)"));
         }
-        let query = req
+        let value = req
             .payload
-            .get("query")
+            .get(field)
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|q| !q.is_empty())
-            .ok_or_else(|| "web.search requires a non-empty string `query`".to_string())?;
-        let max_results = req
-            .payload
-            .get("max_results")
-            .and_then(Value::as_u64)
-            .map_or(DEFAULT_MAX_RESULTS, |n| (n as usize).clamp(1, 20));
+            .filter(|item| !item.is_empty())
+            .ok_or_else(|| format!("{kind} requires a non-empty string `{field}`"))?;
         let mode = req
             .payload
             .get("backend")
             .and_then(Value::as_str)
             .and_then(SearchMode::parse)
             .unwrap_or(cfg.mode);
-
         let (_, target) = self.current_target();
+        Ok((value, mode, target))
+    }
+
+    fn handle_search(&self, req: &Request<'_>) -> Result<Value, String> {
+        let (query, mode, target) = self.prepare_web_request(req, "Web search", "web.search", "query")?;
+        let max_results = req
+            .payload
+            .get("max_results")
+            .and_then(Value::as_u64)
+            .map_or(DEFAULT_MAX_RESULTS, |n| (n as usize).clamp(1, 20));
         let options = SearchOptions { max_results, mode };
         let result = self.run_cancellable(req.signal, ai::web_search::search(query, &target, &options))?;
         serde_json::to_value(result).map_err(|e| e.to_string())
     }
 
     fn handle_fetch(&self, req: &Request<'_>) -> Result<Value, String> {
-        let cfg = load_search_config(&self.config.agent_dir);
-        if !cfg.enabled {
-            return Err("Web fetch is disabled (enable with `/search on`)".into());
-        }
-        let url = req
-            .payload
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-            .ok_or_else(|| "web.fetch requires a non-empty string `url`".to_string())?;
-        let mode = req
-            .payload
-            .get("backend")
-            .and_then(Value::as_str)
-            .and_then(SearchMode::parse)
-            .unwrap_or(cfg.mode);
-
-        let (_, target) = self.current_target();
+        let (url, mode, target) = self.prepare_web_request(req, "Web fetch", "web.fetch", "url")?;
         let result = self.run_cancellable(req.signal, ai::web_search::fetch(url, &target, mode))?;
         serde_json::to_value(result).map_err(|e| e.to_string())
     }

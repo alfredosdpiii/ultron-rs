@@ -39,6 +39,65 @@ impl LokiScan {
         Ok(json!({ "violations": violations }))
     }
 
+    fn push_unique(violations: &mut Vec<String>, note: String) {
+        if !violations.contains(&note) {
+            violations.push(note);
+        }
+    }
+
+    fn added_line_numbers(old_text: &str, new_text: &str) -> std::collections::HashSet<usize> {
+        let old_lines = loki::py::splitlines(old_text, false);
+        let new_lines = loki::py::splitlines(new_text, false);
+        let mut added = std::collections::HashSet::new();
+        for (tag, _, _, j1, j2) in loki::py::opcodes(&old_lines, &new_lines) {
+            if tag == "insert" || tag == "replace" {
+                added.extend((j1 + 1)..=j2);
+            }
+        }
+        added
+    }
+
+    fn push_findings<T>(
+        violations: &mut Vec<String>,
+        path: &str,
+        items: impl IntoIterator<Item = T>,
+        format_item: impl Fn(T) -> (usize, &'static str, String),
+    ) {
+        for item in items {
+            let (line, rule, message) = format_item(item);
+            Self::push_unique(violations, format!("{path}:{line}: {rule}: {message}"));
+        }
+    }
+
+    fn append_file_hygiene(
+        path: &str,
+        old_text: &str,
+        new_text: &str,
+        squiggles: &[loki::hygiene::Squiggle],
+        violations: &mut Vec<String>,
+    ) {
+        for note in loki::hygiene::notes(path, old_text, new_text, squiggles, loki::hygiene::Level::On) {
+            Self::push_unique(violations, note);
+        }
+        Self::push_findings(
+            violations,
+            path,
+            loki::diffguard::check_diff(path, old_text, new_text),
+            |f| (f.line, f.rule, f.message),
+        );
+        let added = Self::added_line_numbers(old_text, new_text);
+        let ratchet = loki::ratchet::check_cc_regression(old_text, new_text)
+            .into_iter()
+            .chain(loki::ratchet::check_god_growth(old_text, new_text))
+            .chain(loki::ratchet::check_intra_file_clones(new_text, &added));
+        Self::push_findings(violations, path, ratchet, |f| (f.line, f.rule, f.message));
+        let dead = loki::deadcode::check_dead_and_wrappers(path, old_text, new_text);
+        Self::push_findings(violations, path, dead, |f| (f.line, f.rule, f.message));
+        for note in loki::shape::check_shape_anomalies(path, old_text, new_text) {
+            Self::push_unique(violations, note);
+        }
+    }
+
     fn append_hygiene(parsed: &[(String, String, String)], violations: &mut Vec<String>) {
         let code_files: Vec<&(String, String, String)> = parsed
             .iter()
@@ -52,55 +111,7 @@ impl LokiScan {
             return;
         };
         for ((path, old_text, new_text), squiggles) in code_files.iter().zip(scored) {
-            let notes = loki::hygiene::notes(path, old_text, new_text, &squiggles, loki::hygiene::Level::On);
-            for note in notes {
-                if !violations.contains(&note) {
-                    violations.push(note);
-                }
-            }
-            for f in loki::diffguard::check_diff(path, old_text, new_text) {
-                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
-                if !violations.contains(&note) {
-                    violations.push(note);
-                }
-            }
-            for f in loki::ratchet::check_cc_regression(old_text, new_text)
-                .into_iter()
-                .chain(loki::ratchet::check_god_growth(old_text, new_text))
-            {
-                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
-                if !violations.contains(&note) {
-                    violations.push(note);
-                }
-            }
-            let added: std::collections::HashSet<usize> = {
-                let old_lines = loki::py::splitlines(old_text, false);
-                let new_lines = loki::py::splitlines(new_text, false);
-                let mut set = std::collections::HashSet::new();
-                for (tag, _, _, j1, j2) in loki::py::opcodes(&old_lines, &new_lines) {
-                    if tag == "insert" || tag == "replace" {
-                        set.extend((j1 + 1)..=j2);
-                    }
-                }
-                set
-            };
-            for f in loki::ratchet::check_intra_file_clones(new_text, &added) {
-                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
-                if !violations.contains(&note) {
-                    violations.push(note);
-                }
-            }
-            for f in loki::deadcode::check_dead_and_wrappers(path, old_text, new_text) {
-                let note = format!("{path}:{}: {}: {}", f.line, f.rule, f.message);
-                if !violations.contains(&note) {
-                    violations.push(note);
-                }
-            }
-            for note in loki::shape::check_shape_anomalies(path, old_text, new_text) {
-                if !violations.contains(&note) {
-                    violations.push(note);
-                }
-            }
+            Self::append_file_hygiene(path, old_text, new_text, &squiggles, violations);
         }
     }
 }

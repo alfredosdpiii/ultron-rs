@@ -282,9 +282,9 @@ impl App {
         }));
     }
 
-    fn cmd_review(&mut self, args: &str) {
-        self.show_status("Reviewing changes…");
-        let message = format!("/review {args}").trim().to_string();
+    fn send_or_steer_slash(&mut self, status: &str, command: &str, args: &str) {
+        self.show_status(status);
+        let message = format!("/{command} {args}").trim().to_string();
         if self.operation.is_some() {
             let id = self.enqueue(QueueKind::Steer, message, Vec::new());
             self.status = format!("Queued {id}.");
@@ -294,6 +294,10 @@ impl App {
                 images: Vec::new(),
             });
         }
+    }
+
+    fn cmd_review(&mut self, args: &str) {
+        self.send_or_steer_slash("Reviewing changes…", "review", args);
     }
 
     fn cmd_learning(&mut self, args: &str) {
@@ -340,17 +344,7 @@ impl App {
     }
 
     pub(in crate::app) fn send_learning_prompt(&mut self, args: &str) {
-        self.show_status("Learning mode…");
-        let message = format!("/learning {args}").trim().to_string();
-        if self.operation.is_some() {
-            let id = self.enqueue(QueueKind::Steer, message, Vec::new());
-            self.status = format!("Queued {id}.");
-        } else {
-            self.send(LaneCommand::Prompt {
-                text: message,
-                images: Vec::new(),
-            });
-        }
+        self.send_or_steer_slash("Learning mode…", "learning", args);
     }
 
     fn cmd_armin(&mut self, name: &str, args: &str) {

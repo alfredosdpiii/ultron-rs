@@ -105,59 +105,72 @@ LearnHarness Probe->Teach, 6-stop Confidence Rail, `A ∧ B ⟹ C` Proposition G
     )
 }
 
+fn progress_prompt(trimmed: &str, rest: &str) -> String {
+    let topic = rest.trim();
+    let call = if topic.is_empty() {
+        "learning_api.render_dashboard()".to_string()
+    } else {
+        let lit = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
+        format!("learning_api.render_dashboard({lit})")
+    };
+    format!("/learning {trimmed}\n\nRun one REPL cell: `import learning_api; print({call})` ")
+        + "and relay the dashboard verbatim."
+}
+
+fn switch_prompt(trimmed: &str, rest: &str) -> String {
+    let topic = rest.trim();
+    let lit = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        "/learning {trimmed}\n\nSwitch active learning topic to `{topic}` in one REPL cell:\n\n\
+import learning_api\nlearning_api.switch({lit})\nprint(learning_api.render_dashboard({lit}))\n\n\
+Then resume `/skill:learning` from the bottleneck or due review and ask ONE question."
+    )
+}
+
+fn graph_prompt(trimmed: &str, rest: &str) -> String {
+    let hint = topic_hint(rest);
+    format!("/learning {trimmed}\n\nFor {hint}, run one REPL cell that prints ")
+        + "`learning_api.render_chain_table(state)` and renders "
+        + "`await diagram.mermaid(learning_api.mermaid_graph(state))` inline in the TUI."
+}
+
+fn practice_prompt(trimmed: &str, rest: &str) -> String {
+    let topic = rest.trim();
+    format!("/learning {trimmed}\n\nEnter `/learning` Practice mode using `/skill:learning` ")
+        + &format!("and `learning_api`. Load `{topic}` (or the most recent topic), pick a due review ")
+        + "or stored proposition, and pose ONE varied retrieval problem WITHOUT naming the "
+        + "underlying rule up front. Ask for reasoning and confidence (0/30/50/70/90/100%)."
+}
+
+fn drill_prompt(trimmed: &str, rest: &str) -> String {
+    let subskill = rest.trim();
+    format!("/learning {trimmed}\n\nEnter Ultralearning Drill mode using ")
+        + &format!("`/skill:learning` and `learning_api` on subskill `{subskill}`. ")
+        + "Pose ONE concrete, high-ICAP exercise targeting this bottleneck and wait."
+}
+
 /// Model-facing prompt for `/learning <args>`.
 pub fn learning_prompt(args: &str) -> String {
     let trimmed = jsrt::string::trim(args);
-    let lowered = trimmed.to_ascii_lowercase();
-    if matches!(lowered.as_str(), "off" | "exit" | "stop") {
-        return OFF_PROMPT.into();
-    }
-    if lowered == "list" {
-        return LIST_PROMPT.into();
-    }
-    if lowered == "progress" || lowered.starts_with("progress ") {
-        let topic = trimmed.get(8..).map_or("", str::trim);
-        let call = if topic.is_empty() {
-            "learning_api.render_dashboard()".to_string()
-        } else {
-            let lit = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
-            format!("learning_api.render_dashboard({lit})")
-        };
-        return format!("/learning {trimmed}\n\nRun one REPL cell: `import learning_api; print({call})` ")
-            + "and relay the dashboard verbatim.";
-    }
-    if lowered.starts_with("switch ") {
-        let topic = trimmed.get(7..).map_or("", str::trim);
-        let lit = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
-        return format!(
-            "/learning {trimmed}\n\nSwitch active learning topic to `{topic}` in one REPL cell:\n\n\
-import learning_api\nlearning_api.switch({lit})\nprint(learning_api.render_dashboard({lit}))\n\n\
-Then resume `/skill:learning` from the bottleneck or due review and ask ONE question."
-        );
-    }
-    if lowered == "graph" || lowered.starts_with("graph ") {
-        let hint = topic_hint(trimmed.get(5..).unwrap_or(""));
-        return format!("/learning {trimmed}\n\nFor {hint}, run one REPL cell that prints ")
-            + "`learning_api.render_chain_table(state)` and renders "
-            + "`await diagram.mermaid(learning_api.mermaid_graph(state))` inline in the TUI.";
-    }
-    if lowered == "practice" || lowered.starts_with("practice ") {
-        let topic = trimmed.get(8..).map_or("", str::trim);
-        return format!("/learning {trimmed}\n\nEnter `/learning` Practice mode using `/skill:learning` ")
-            + &format!("and `learning_api`. Load `{topic}` (or the most recent topic), pick a due review ")
-            + "or stored proposition, and pose ONE varied retrieval problem WITHOUT naming the "
-            + "underlying rule up front. Ask for reasoning and confidence (0/30/50/70/90/100%).";
-    }
-    if lowered.starts_with("drill ") {
-        let subskill = trimmed.get(6..).map_or("", str::trim);
-        return format!("/learning {trimmed}\n\nEnter Ultralearning Drill mode using ")
-            + &format!("`/skill:learning` and `learning_api` on subskill `{subskill}`. ")
-            + "Pose ONE concrete, high-ICAP exercise targeting this bottleneck and wait.";
-    }
     if trimmed.is_empty() {
         return EMPTY_PROMPT.into();
     }
-    new_topic_prompt(trimmed)
+    let (head, rest) = match trimmed.find(' ') {
+        Some(pos) => (&trimmed[..pos], &trimmed[pos + 1..]),
+        None => (trimmed, ""),
+    };
+
+    let head_lower = head.to_ascii_lowercase();
+    match (head_lower.as_str(), !rest.is_empty()) {
+        ("off" | "exit" | "stop", false) => OFF_PROMPT.into(),
+        ("list", false) => LIST_PROMPT.into(),
+        ("progress", _) => progress_prompt(trimmed, rest),
+        ("switch", true) => switch_prompt(trimmed, rest),
+        ("graph", _) => graph_prompt(trimmed, rest),
+        ("practice", _) => practice_prompt(trimmed, rest),
+        ("drill", true) => drill_prompt(trimmed, rest),
+        _ => new_topic_prompt(trimmed),
+    }
 }
 
 /// Expands `/learning [args]` into the learning-mode prompt; any other text is returned unchanged.
