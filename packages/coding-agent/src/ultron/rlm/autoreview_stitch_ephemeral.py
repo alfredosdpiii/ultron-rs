@@ -60,15 +60,11 @@ def _is_candidate_python_path(path: str) -> bool:
 
 
 def _module_from_path(path: str) -> tuple[str, str] | None:
-    rel = path[:-3] if path.endswith(".py") else path
+    rel = path.removesuffix(".py")
     parts = [part for part in rel.split("/") if part]
-    if not parts:
-        return None
-    if parts[0] == "src" and len(parts) > 1:
-        parts = parts[1:]
-    if any(not part.isidentifier() for part in parts):
-        return None
-    return ".".join(parts), parts[0]
+    parts = parts[1:] if len(parts) > 1 and parts[0] == "src" else parts
+    valid = bool(parts) and all(part.isidentifier() for part in parts)
+    return (".".join(parts), parts[0]) if valid else None
 
 
 def _annotation_name(node: ast.expr | None) -> str | None:

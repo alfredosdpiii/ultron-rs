@@ -58,3 +58,5 @@ mod settings_ban;
 mod state_writes;
 #[path = "static_stage.rs"]
 mod static_stage;
+#[path = "stitch_stage.rs"]
+mod stitch_stage;

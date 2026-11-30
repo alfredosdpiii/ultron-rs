@@ -7,9 +7,11 @@
 //! [`LessonMemory`] ([`crate::lessons::HindsightLessons`]); building a test environment an optional
 //! [`RunnerPreparer`] (`prepareEnvironment`, which becomes a host job).
 
+mod diffs;
 mod knowledge;
 mod publish;
 mod run;
+mod spec;
 
 pub use knowledge::{
     BACKFILL_PULLS, LessonMemory, MISS_WINDOW, classify_notes, finding_rules, index_knowledge, record_notes, repo_key,
