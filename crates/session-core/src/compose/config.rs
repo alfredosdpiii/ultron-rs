@@ -332,13 +332,14 @@ impl Config {
             (Some(only), None) | (None, Some(only)) => hooks.on_record(only),
             (None, None) => {}
         }
-        if let Some(root) = &self.loki_root {
+        if let Some(parent_root) = &self.loki_root {
             let root = if cwd == self.cwd {
-                root.clone()
+                parent_root.clone()
             } else {
                 git_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
             };
-            let post_write = git_root(cwd).is_some() && root.join(".loki").is_dir();
+            let has_policy = root.join(".loki").is_dir() || parent_root.join(".loki").is_dir();
+            let post_write = git_root(cwd).is_some() && has_policy;
             hooks.add(Box::new(
                 LokiGuard::new(&root, self.loki)
                     .with_post_write(post_write)

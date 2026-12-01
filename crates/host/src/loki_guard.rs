@@ -91,6 +91,31 @@ pub fn git_root(cwd: &Path) -> Option<PathBuf> {
     (output.status.success() && !root.is_empty()).then(|| PathBuf::from(root))
 }
 
+fn git_common_dir(cwd: &Path) -> Option<PathBuf> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--git-common-dir"])
+        .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || raw.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    let resolved = if path.is_absolute() { path } else { cwd.join(path) };
+    Some(std::fs::canonicalize(&resolved).unwrap_or(resolved))
+}
+
+fn same_git_repo(left: &Path, right: &Path) -> bool {
+    match (git_common_dir(left), git_common_dir(right)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 pub struct LokiGuard {
     root: PathBuf,
     mode: LokiMode,
@@ -170,14 +195,14 @@ impl LokiGuard {
 
     /// `#unseen`: the lines of one tier not yet shown for their file; a finding gone from a file checked now was
     /// fixed, and is new again if it comes back.
-    fn unseen(&self, tier: &'static str, lines: &[String], checked: &[String]) -> Unseen {
+    fn unseen(&self, root: &Path, tier: &'static str, lines: &[String], checked: &[String]) -> Unseen {
         let mut open = jsrt::sync::lock(&self.open);
         let memory = open.entry(tier).or_default();
         let mut now: Vec<(String, HashSet<String>)> = Vec::new();
         let mut fresh = Vec::new();
         let mut stale: Vec<String> = Vec::new();
         for line in lines {
-            let (path, key) = loki::finding_key(&self.root, line);
+            let (path, key) = loki::finding_key(root, line);
             if !path.is_empty() && memory.get(&path).is_some_and(|keys| keys.contains(&key)) {
                 if !stale.contains(&path) {
                     stale.push(path.clone());
@@ -232,6 +257,20 @@ impl LokiGuard {
             Verdict::Block(reason)
         }
     }
+
+    fn target_root_and_relative(&self, path: &Path) -> Option<(PathBuf, String)> {
+        if let Some(relative) = inside(&self.root, path) {
+            return Some((self.root.clone(), relative));
+        }
+        let root = path
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.is_dir())
+            .and_then(git_root)
+            .filter(|root| root.join(".loki").is_dir() || same_git_repo(&self.root, root))?;
+        let relative = inside(&root, path)?;
+        Some((root, relative))
+    }
 }
 
 impl FileWriteGuard for LokiGuard {
@@ -246,21 +285,8 @@ impl FileWriteGuard for LokiGuard {
     }
 
     fn before_write(&self, path: &Path, content: &str, _cwd: &Path, _lane: &str) -> Result<Verdict, String> {
-        let (root, relative) = match inside(&self.root, path) {
-            Some(relative) => (self.root.clone(), relative),
-            None => {
-                let Some((root, relative)) = path
-                    .ancestors()
-                    .skip(1)
-                    .find(|dir| dir.is_dir())
-                    .and_then(git_root)
-                    .filter(|root| root.join(".loki").is_dir())
-                    .and_then(|root| inside(&root, path).map(|relative| (root, relative)))
-                else {
-                    return Ok(Verdict::Allow(None));
-                };
-                (root, relative)
-            }
+        let Some((root, relative)) = self.target_root_and_relative(path) else {
+            return Ok(Verdict::Allow(None));
         };
         let report = match loki::run::protect_write(&root, &relative, content) {
             Ok(report) => report,
@@ -287,43 +313,28 @@ impl FileWriteGuard for LokiGuard {
         self.post_write && self.mode != LokiMode::Off
     }
 
-    /// `afterCellChanges`: `hook` on the files a cell changed inside the repository (at most 40).
+    /// `afterCellChanges`: `hook` on the files a cell changed inside the repository or its linked worktrees (at most 40 per root).
     fn after_cell_changes(
         &self,
         changes: &CellChanges,
         _cwd: &Path,
         _lane: &str,
     ) -> Result<Option<AfterCellReport>, String> {
-        let targets = self.collect_targets(changes);
-        if targets.is_empty() {
+        let groups = self.collect_targets_by_root(changes);
+        if groups.is_empty() {
             return Ok(None);
         }
-        let checked: Vec<String> = targets.iter().take(MAX_HOOK_FILES).cloned().collect();
-        let report = (self.hook)(&self.root, &checked).map_err(|error| error.describe())?;
-        if report.blocked_by_policy_changes() {
-            return Ok(self.paused_report());
+        let mut sections = Vec::new();
+        let mut outcome = AfterOutcome::Clean;
+        for (target_root, targets) in groups {
+            let Some(report) = self.check_root_targets(&target_root, &targets)? else {
+                continue;
+            };
+            outcome = merge_outcome(outcome, report.outcome);
+            if let Some(message) = report.message {
+                sections.push(message);
+            }
         }
-        let (hygiene_gaps, hygiene): (Vec<String>, Vec<String>) =
-            loki::hygiene::written(&self.root, &checked, self.hygiene)
-                .into_iter()
-                .partition(|line| line.starts_with(loki::run::NOT_CHECKED));
-        let advisory: Vec<String> = report
-            .advisory()
-            .filter(|line| !line.contains("loki/hygiene-"))
-            .cloned()
-            .collect();
-        let not_checked: Vec<String> = report.not_checked().cloned().chain(hygiene_gaps).collect();
-        let blocking = self.unseen("blocking", &report.blocking, &checked);
-        let advisory = self.unseen("advisory", &advisory, &checked);
-        let hygiene = self.unseen("hygiene", &hygiene, &checked);
-        let sections = self.format_after_cell_sections(
-            &blocking,
-            &advisory,
-            &hygiene,
-            &not_checked,
-            targets.len() - checked.len(),
-        );
-        let outcome = after_cell_outcome(!report.blocking.is_empty(), &hygiene, &advisory);
         Ok((!sections.is_empty()).then(|| AfterCellReport {
             outcome,
             message: Some(sections.join("\n")),
@@ -347,6 +358,31 @@ impl FileWriteGuard for LokiGuard {
         if self.mode == LokiMode::Off {
             return Vec::new();
         }
+        let candidates: Vec<String> = {
+            let mut open = jsrt::sync::lock(&self.open);
+            let Some(blocking) = open.get_mut("blocking") else {
+                return Vec::new();
+            };
+            blocking.retain(|path, keys| {
+                let exists = self.root.join(path).exists();
+                let committed = loki_file_as_committed(&self.root, path);
+                !keys.is_empty() && exists && !committed
+            });
+            let mut paths: Vec<String> = blocking.keys().cloned().collect();
+            paths.sort();
+            paths
+        };
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        if self.post_write {
+            let to_recheck: Vec<String> = candidates.iter().take(MAX_HOOK_FILES).cloned().collect();
+            if let Ok(report) = (self.hook)(&self.root, &to_recheck)
+                && !report.blocked_by_policy_changes()
+            {
+                let _ = self.unseen(&self.root, "blocking", &report.blocking, &to_recheck);
+            }
+        }
         let open = jsrt::sync::lock(&self.open);
         let Some(blocking) = open.get("blocking") else {
             return Vec::new();
@@ -362,17 +398,54 @@ impl FileWriteGuard for LokiGuard {
 }
 
 impl LokiGuard {
-    fn collect_targets(&self, changes: &CellChanges) -> Vec<String> {
-        let mut targets = Vec::new();
-        for path in changes.files.iter().chain(&changes.checked) {
-            if let Some(relative) = inside(&self.root, path)
-                && !targets.contains(&relative)
-                && !loki_file_as_committed(&self.root, &relative)
-            {
-                targets.push(relative);
-            }
+    fn check_root_targets(&self, target_root: &Path, targets: &[String]) -> Result<Option<AfterCellReport>, String> {
+        let checked: Vec<String> = targets.iter().take(MAX_HOOK_FILES).cloned().collect();
+        let report = (self.hook)(target_root, &checked).map_err(|error| error.describe())?;
+        if report.blocked_by_policy_changes() {
+            return Ok(self.paused_report());
         }
-        targets
+
+        let (hygiene_gaps, hygiene): (Vec<String>, Vec<String>) =
+            loki::hygiene::written(target_root, &checked, self.hygiene)
+                .into_iter()
+                .partition(|line| line.starts_with(loki::run::NOT_CHECKED));
+
+        let advisory: Vec<String> = report
+            .advisory()
+            .filter(|line| !line.contains("loki/hygiene-"))
+            .cloned()
+            .collect();
+        let not_checked: Vec<String> = report.not_checked().cloned().chain(hygiene_gaps).collect();
+
+        let blocking = self.unseen(target_root, "blocking", &report.blocking, &checked);
+        let advisory = self.unseen(target_root, "advisory", &advisory, &checked);
+        let hygiene = self.unseen(target_root, "hygiene", &hygiene, &checked);
+        let sections = self.format_after_cell_sections(
+            &blocking,
+            &advisory,
+            &hygiene,
+            &not_checked,
+            targets.len() - checked.len(),
+        );
+        let outcome = after_cell_outcome(!report.blocking.is_empty(), &hygiene, &advisory);
+        Ok((!sections.is_empty()).then(|| AfterCellReport {
+            outcome,
+            message: Some(sections.join("\n")),
+        }))
+    }
+
+    fn collect_targets_by_root(&self, changes: &CellChanges) -> Vec<(PathBuf, Vec<String>)> {
+        let mut groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for path in changes.files.iter().chain(&changes.checked) {
+            let Some((root, relative)) = self.target_root_and_relative(path) else {
+                continue;
+            };
+            if loki_file_as_committed(&root, &relative) {
+                continue;
+            }
+            push_unique_target(&mut groups, root, relative);
+        }
+        groups
     }
 
     fn paused_report(&self) -> Option<AfterCellReport> {
@@ -449,5 +522,23 @@ fn after_cell_outcome(has_blocking: bool, hygiene: &Unseen, advisory: &Unseen) -
         AfterOutcome::Advisory
     } else {
         AfterOutcome::Clean
+    }
+}
+
+fn push_unique_target(groups: &mut Vec<(PathBuf, Vec<String>)>, root: PathBuf, relative: String) {
+    if let Some((_, files)) = groups.iter_mut().find(|(existing, _)| *existing == root) {
+        if !files.contains(&relative) {
+            files.push(relative);
+        }
+        return;
+    }
+    groups.push((root, vec![relative]));
+}
+
+fn merge_outcome(current: AfterOutcome, next: AfterOutcome) -> AfterOutcome {
+    match (current, next) {
+        (AfterOutcome::Findings, _) | (_, AfterOutcome::Findings) => AfterOutcome::Findings,
+        (AfterOutcome::Advisory, _) | (_, AfterOutcome::Advisory) => AfterOutcome::Advisory,
+        (AfterOutcome::Clean, AfterOutcome::Clean) => AfterOutcome::Clean,
     }
 }

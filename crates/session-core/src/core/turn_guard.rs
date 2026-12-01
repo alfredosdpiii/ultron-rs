@@ -49,9 +49,17 @@ pub(super) struct TurnGuard {
     check_continues: u32,
     /// Reminders sent for already-shown open blocking Loki findings since the user's last input.
     loki_reminded: u32,
+    /// Last open-blocking reminder already delivered, so unchanged findings do not re-trigger on later turns.
+    last_loki_reminder: Option<String>,
     /// The checks running off the actor: their number and the signal that stops them.
     checking: Option<(u64, Signal)>,
     check_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FindingsSource {
+    LastCell,
+    OpenBlocking,
 }
 
 /// Whether an assistant message (as stored) says and calls nothing.
@@ -122,6 +130,14 @@ pub fn left_text(left: &[(String, String, Vec<String>)]) -> String {
 pub fn findings_text(findings: &str) -> String {
     format!(
         "Checks of the files your last cells changed finished after their results were returned:\n{findings}\nFix every finding and hygiene/nits note above before ending the turn."
+    )
+}
+
+pub fn open_blocking_text(findings: &str) -> String {
+    format!(
+        "Earlier blocking findings are still unresolved:\n\
+         {findings}\n\
+         Fix them or explain why they remain open before ending the turn."
     )
 }
 
@@ -229,10 +245,9 @@ impl Core {
             config::settings::SettingsManager::create(&self.env.cwd, &config.agent_dir, config.project_trusted);
         let checks = parse_checks(settings.settings()).unwrap_or_default();
         if checks.is_empty() && !self.lane.stack.host.is_checking() {
-            let pending = self.lane.stack.host.take_pending(MAIN_LANE);
-            let findings = pending.or_else(|| self.take_open_blocking_reminder());
-            if let Some(findings) = findings {
-                self.apply_turn_check(Vec::new(), Some(findings));
+            let findings = self.resolve_turn_findings(self.lane.stack.host.take_pending(MAIN_LANE));
+            if let Some((source, findings)) = findings {
+                self.apply_turn_check(Vec::new(), Some((source, findings)));
             }
             return;
         }
@@ -273,12 +288,27 @@ impl Core {
         self.report_activity();
     }
 
+    fn resolve_turn_findings(&mut self, pending: Option<String>) -> Option<(FindingsSource, String)> {
+        if let Some(findings) = pending {
+            return Some((FindingsSource::LastCell, findings));
+        }
+        self.take_open_blocking_reminder()
+            .map(|open| (FindingsSource::OpenBlocking, open))
+    }
+
     fn take_open_blocking_reminder(&mut self) -> Option<String> {
+        let Some(open) = self.lane.stack.host.open_blocking_findings() else {
+            self.turn_guard.last_loki_reminder = None;
+            return None;
+        };
         if self.turn_guard.loki_reminded >= MAX_LOKI_REMINDERS {
             return None;
         }
-        let open = self.lane.stack.host.open_blocking_findings()?;
+        if self.turn_guard.last_loki_reminder.as_deref() == Some(open.as_str()) {
+            return None;
+        }
         self.turn_guard.loki_reminded += 1;
+        self.turn_guard.last_loki_reminder = Some(open.clone());
         Some(open)
     }
 
@@ -288,18 +318,29 @@ impl Core {
             return;
         }
         self.turn_guard.checking = None;
-        let findings = findings.or_else(|| self.take_open_blocking_reminder());
+        let findings = self.resolve_turn_findings(findings);
         self.apply_turn_check(failed, findings);
         self.report_activity();
     }
 
-    fn apply_turn_check(&mut self, failed: Vec<String>, findings: Option<String>) {
+    fn apply_turn_check(&mut self, failed: Vec<String>, findings: Option<(FindingsSource, String)>) {
         if (!failed.is_empty() || findings.is_some()) && self.run.is_none() {
             self.turn_guard.check_continues += 1;
             let count = Some((self.turn_guard.check_continues, MAX_CHECK_CONTINUES));
-            let mut parts: Vec<String> = findings.iter().map(|found| findings_text(found)).collect();
+            let mut parts: Vec<String> = Vec::new();
+            let guard = match findings {
+                Some((FindingsSource::LastCell, found)) => {
+                    parts.push(findings_text(&found));
+                    "findings after the last cell"
+                }
+                Some((FindingsSource::OpenBlocking, found)) => {
+                    parts.push(open_blocking_text(&found));
+                    "unresolved blocking findings"
+                }
+                None => "turn-end checks failed",
+            };
             let guard = if failed.is_empty() {
-                "findings after the last cell"
+                guard
             } else {
                 parts.push(checks_text(&failed));
                 "turn-end checks failed"
