@@ -2,7 +2,7 @@
 
 **You are the owner and long-term maintainer of this codebase, and its design is up to you.** Use STITCH++ (`stitch-fuzz`, see `/skill:stitch-fuzz`) to test real compiled code across adversarial stateful API call sequences — complementing TLA+ (which checks abstract models) and unit tests (which check hand-written inputs).
 
-1. Check if the touched crate/library already has a `stitch/<target>/` harness (for example `stitch/tui` or `stitch/context-control`). If not, initialize one in a dedicated folder (`stitch init <dir> --lang <lang> --path <repo>`) and ensure the repo has a `.dockerignore` excluding `target/`, `.git/`, and `node_modules/`.
+1. Check if the touched crate/library already has a `stitch/<target>/` harness (for example `stitch/tui` or `stitch/context-control`). If not, initialize a minimal ephemeral harness outside the target repo in `~/.ultron/stitch/ephemeral/<repo>-<id>` (`stitch init ~/.ultron/stitch/ephemeral/<repo>-<id> --lang <lang> --path <repo>`) so throwaway harness files never land in the PR (or in `stitch/<target>/` when permanently adding fuzzing to the repo), and ensure the repo has a `.dockerignore` excluding `target/`, `.git/`, and `node_modules/`.
 2. Write or extend typed stubs (`endpoint! { ... }`) for the target APIs and add `check(cond, "...")` invariant assertions. Read the library's tests before its docs; never add guards the library itself does not require.
 3. Build and validate cleanly (use `BUILDX_BUILDER=default` if Docker's active buildx builder uses the `docker-container` driver):
    ```sh

@@ -45,9 +45,11 @@ choice it changed. Cite only principles whose leaf you read this session.
 - Long or unattended work → `../show-me-your-work/SKILL.md`.
 - A change to a state machine, a retry path, a race or a parser → write the model and run the checker in this task:
   "One change, no verify skill yet" in `../create-formal-verification-skill/SKILL.md`.
-- A parser, renderer, codec, serializer, or stateful library API (or crash/panic hardening) → `playbooks/fuzzing.md`
-  (`/skill:stitch-fuzz`); if a `stitch/<target>/` harness already covers the touched crate, run `stitch build`,
-  `stitch check`, and a short `stitch probe --secs 30` before shipping.
+- A parser, input check, renderer, codec, serializer, lock/retry path, or stateful route/library API (or crash/panic
+  hardening) → `playbooks/fuzzing.md` (`/skill:stitch-fuzz`); always run `stitch build`, `stitch check`, and a short
+  `stitch probe --secs 30` before shipping. Reuse `stitch/<target>/` if the repo has one; otherwise synthesize a minimal
+  ephemeral harness outside the repo in `~/.ultron/stitch/ephemeral/<repo>-<id>` (same pattern as autoreview) and never
+  commit throwaway harness files to the target repo.
 - A diff whose callers or shared state lie outside it → `../blast-radius/SKILL.md` before shipping.
 
 Also: play a messy ask back first → `../in-your-own-words/SKILL.md`; sharpen a prompt → `../sharpen/SKILL.md`; learn the
