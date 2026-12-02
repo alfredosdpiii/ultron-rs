@@ -53,6 +53,59 @@ pub const ROUTES: &[(&str, &str, &str)] = &[
         r"(?i)\b(run an? eval|eval(uate)? (this|the) (skill|prompt|change))\b",
     ),
     (
+        "fuzzing",
+        "Fuzzing",
+        r"(?i)\b(fuzz(ing|er)?|stitch[- ]fuzz|property[- ]based fuzz|coverage[- ]guided)\b",
+    ),
+    (
+        "hillclimb",
+        "Hillclimb",
+        concat!(
+            r"(?i)\b(hill ?climb(ing)?|iteratively (improve|optimize) (this|the) ",
+            r"(metric|score|benchmark)|keep iterating (on|until) (the )?(metric|score|target))\b",
+        ),
+    ),
+    (
+        "visual-parity",
+        "Visual parity",
+        concat!(
+            r"(?i)\b(visual parity|pixel[- ]exact|pixel[- ]perfect|",
+            r"match (the )?(figma|mockup|screenshot|design) (pixel|exactly))\b",
+        ),
+    ),
+    (
+        "session-pickup",
+        "Session pickup",
+        concat!(
+            r"(?i)\b((pick ?up|resume|take over|continue) (from )?(the |a )?",
+            r"(prior|previous|last|earlier|in-?flight) (session|agent|run|work)|session pickup)\b",
+        ),
+    ),
+    (
+        "pause-safely",
+        "Pause safely",
+        concat!(
+            r"(?i)\b(pause safely|hand ?off (this|the) (session|work|run)|",
+            r"checkpoint (and|before) (pause|stop|stopping)|prepare (for )?(a )?cold start)\b",
+        ),
+    ),
+    (
+        "autonomous-run",
+        "Autonomous run",
+        concat!(
+            r"(?i)\b(autonomous run|run (until|til) (done|green|passing)|",
+            r"don'?t stop until|going to bed|overnight run)\b",
+        ),
+    ),
+    (
+        "orchestrate",
+        "Orchestrate",
+        concat!(
+            r"(?i)\b(orchestrate|multi-?day program|queue of (many )?prs?|",
+            r"run (the|this) (pr )?queue|autopilot (full|stack))\b",
+        ),
+    ),
+    (
         "runtime-forensics",
         "Runtime forensics",
         r"(?i)\b(memory leak|idle spin|cpu spike|deadlock|hang(s|ing)? indefinitely)\b",
@@ -108,6 +161,11 @@ const CHANGES_CODE: &[&str] = &[
     "opening-a-pr",
     "worktree-cleanup",
     "authoring-a-skill",
+    "fuzzing",
+    "hillclimb",
+    "visual-parity",
+    "autonomous-run",
+    "orchestrate",
     "prototype",
     "multi-phase-plan",
     "bug-fix",
@@ -124,6 +182,9 @@ const NO_SPEC: &[&str] = &[
     "babysit",
     "shipping",
     "opening-a-pr",
+    "session-pickup",
+    "pause-safely",
+    "orchestrate",
 ];
 const INVESTIGATION: (&str, &str) = ("investigation", "Investigation");
 
@@ -135,9 +196,13 @@ static OPENS_AS_QUESTION: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// "lets add a flag?" and "fix the parser, and what broke it?" ask for the change.
 static OPENS_AS_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)^(ok(ay)?,? |so |and |also |yes,? )*(lets|let's|please|fix|add|implement|build|make|create|rename|refactor|clean ?up|prune|babysit|open|ship|land|prototype|eval(uate)?|investigate|debug|trace|i (want|need) (a|an|it to|ultron to|this to|the \w+ to))\b",
-    )
+    Regex::new(concat!(
+        r"(?i)^(ok(ay)?,? |so |and |also |yes,? )*",
+        r"(lets|let's|please|fix|add|implement|build|make|create|rename|refactor|",
+        r"clean ?up|prune|babysit|open|ship|land|prototype|eval(uate)?|fuzz|hill ?climb|",
+        r"resume|pause|orchestrate|investigate|debug|trace|",
+        r"i (want|need) (a|an|it to|ultron to|this to|the \w+ to))\b",
+    ))
     .expect("valid pattern")
 });
 /// "did you fix the tests" asks what happened, not for the fix.
@@ -208,6 +273,20 @@ pub fn shown(entries: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Core rigor rules (`## Non-negotiables` through `## Writing the reply`, stopping before `## Playbooks`) from
+/// `rigor_dir/SKILL.md`, attached once on the first routed playbook since the last compaction.
+fn rigor_core(rigor_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(rigor_dir.join("SKILL.md")).ok()?;
+    let start = raw.find("## Non-negotiables")?;
+    let tail = &raw[start..];
+    let body = match tail.find("\n## Playbooks") {
+        Some(end) => &tail[..end],
+        None => tail,
+    };
+    let trimmed = body.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// The message that opens a run of `text`: the fitting playbook from `rigor_dir` (the rigor skill's directory),
 /// unless `shown` has it or its file is missing.
 pub fn playbook_message(text: &str, rigor_dir: &Path, shown: &[String], timestamp: u64) -> Option<Value> {
@@ -242,11 +321,17 @@ pub fn playbook_message(text: &str, rigor_dir: &Path, shown: &[String], timestam
         dir = dir,
         spec = spec,
     );
-    let content = if body.chars().count() > MAX_PLAYBOOK_CHARS {
+    let mut content = if body.chars().count() > MAX_PLAYBOOK_CHARS {
         format!("{head}\nRead {} now, before the first edit.", path.display())
     } else {
         format!("{head}\n\n{body}")
     };
+    if shown.is_empty()
+        && let Some(core) = rigor_core(rigor_dir)
+    {
+        content.push_str("\n\n");
+        content.push_str(&core);
+    }
     Some(json!({
         "role": "custom",
         "customType": PLAYBOOK_CUSTOM_TYPE,
@@ -255,168 +340,4 @@ pub fn playbook_message(text: &str, rigor_dir: &Path, shown: &[String], timestam
         "details": {"playbook": file},
         "timestamp": timestamp,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn playbook_route_picks_the_first_matching_route() {
-        assert_eq!(
-            route("the login test fails after the upgrade, please fix it").map(|r| r.0),
-            Some("bug-fix")
-        );
-        assert_eq!(
-            route("Rename formatMessageTime to formatTimestamp and update every caller").map(|r| r.0),
-            Some("refactoring")
-        );
-        assert_eq!(
-            route("add a --json flag to the usage command").map(|r| r.0),
-            Some("feature")
-        );
-        assert_eq!(
-            route("how does the session worker start up").map(|r| r.0),
-            Some("investigation")
-        );
-        assert_eq!(
-            route("the dashboard got slow since last week").map(|r| r.0),
-            Some("perf-issue")
-        );
-        assert_eq!(route("ok thanks"), None, "short replies");
-        assert_eq!(route("do it all"), None, "casual short replies");
-        assert_eq!(route("looks good"), None, "casual acknowledgments");
-        assert_eq!(route("fix the build").map(|r| r.0), Some("bug-fix"));
-        assert_eq!(route("refactor this module").map(|r| r.0), Some("refactoring"));
-        assert_eq!(route("open a pr").map(|r| r.0), Some("opening-a-pr"));
-        assert_eq!(route("babysit this pr").map(|r| r.0), Some("babysit"));
-        assert_eq!(route("ship the stack").map(|r| r.0), Some("shipping"));
-        assert_eq!(route("prune stale worktrees").map(|r| r.0), Some("worktree-cleanup"));
-        assert_eq!(route("run an eval on this skill").map(|r| r.0), Some("eval"));
-        assert_eq!(
-            route("debug the memory leak in worker").map(|r| r.0),
-            Some("runtime-forensics")
-        );
-        assert_eq!(route("/model claude opus five now please"), None, "commands");
-        assert_eq!(route("summarize what we did in this session today"), None, "no route");
-    }
-
-    #[test]
-    fn playbook_route_reads_a_question_as_an_investigation() {
-        let name = |text: &str| route(text).map(|r| r.0);
-        for text in [
-            "check why the nightly job stopped running",
-            "compare our reviews with the other reviewers",
-            "measure how often memory recalls something useful",
-            "what can we take from this repository",
-            "whats your plan to fix?",
-            "so the import will fail if no session is open?",
-            "what is wrong with the parser output",
-            "look at the recent commits to see what is already fixed",
-        ] {
-            assert_eq!(name(text), Some("investigation"), "{text}");
-        }
-        assert_eq!(
-            name("why are we slower than the other reviewer?"),
-            Some("perf-issue"),
-            "a question still opens a playbook that fits it better"
-        );
-        for text in [
-            "check why the build fails and fix it",
-            "how do I fix the failing login test",
-            "lets fix the flaky upload test?",
-        ] {
-            assert_eq!(name(text), Some("bug-fix"), "{text}");
-        }
-        assert_eq!(name("lets add a --json flag to usage?"), Some("feature"));
-    }
-
-    #[test]
-    fn playbook_route_tells_a_request_from_a_status_question_or_a_document() {
-        let name = |text: &str| route(text).map(|r| r.0);
-        assert_eq!(
-            name("did you fix the tests and the other finding"),
-            Some("investigation")
-        );
-        assert_eq!(
-            name("fix the contradictions but leave it to the model, would this work?"),
-            Some("bug-fix")
-        );
-        assert_eq!(
-            name("I want the observer to tell the main agent its findings"),
-            Some("feature")
-        );
-        assert_eq!(name("lets integrate memory into self review?"), Some("feature"));
-        assert_eq!(name("create a decision matrix for the three options"), None);
-        assert_eq!(name("do what you think is best here"), None);
-    }
-
-    #[test]
-    fn playbook_route_reads_only_the_ends_of_a_long_message() {
-        let name = |text: &str| route(text).map(|r| r.0);
-        let menu = "Product Pricing Docs Blog Careers Contact ".repeat(8);
-        let pasted = "the build fails with a crash in the parser ".repeat(20);
-        let footer = "Terms Privacy Status Security All rights reserved ".repeat(8);
-        assert_eq!(name(&format!("{menu}{pasted}{footer}")), None, "a pasted page");
-        assert_eq!(
-            name(&format!("{menu}{pasted}{footer}are we doing something similar here?")),
-            Some("investigation"),
-            "the question after the paste"
-        );
-        assert_eq!(
-            name(&format!("{menu}{pasted}{footer}fix this when I switch models")),
-            Some("bug-fix"),
-            "the request after the paste"
-        );
-        assert_eq!(
-            name(&format!("the upload test fails, the log is below {footer}{footer}")),
-            Some("bug-fix"),
-            "the request before the paste"
-        );
-    }
-
-    #[test]
-    fn playbook_route_opens_once_with_the_playbook_text() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("playbooks")).unwrap();
-        std::fs::write(
-            dir.path().join("playbooks/refactoring.md"),
-            "### Refactoring\n\n1. Pin the contract.\n",
-        )
-        .unwrap();
-        let text = "Rename formatMessageTime to formatTimestamp in lib/date-utils.ts";
-        let message = playbook_message(text, dir.path(), &[], 7).unwrap();
-        let content = message["content"].as_str().unwrap();
-        assert!(
-            content.starts_with("[playbook] This request reads as a Refactoring."),
-            "{content}"
-        );
-        assert!(
-            content.ends_with("### Refactoring\n\n1. Pin the contract."),
-            "{content}"
-        );
-        assert!(
-            content.contains("spec_api.write("),
-            "work that changes code starts from a spec: {content}"
-        );
-        std::fs::write(dir.path().join("playbooks/investigation.md"), "### Investigation\n").unwrap();
-        let reading = playbook_message("how does the session worker start up", dir.path(), &[], 7).unwrap();
-        assert!(
-            !reading["content"].as_str().unwrap().contains("spec_api"),
-            "reading changes nothing: {reading}"
-        );
-        let entries = [json!({"type": "message", "message": message})];
-        assert_eq!(shown(&entries), ["refactoring"]);
-        assert_eq!(playbook_message(text, dir.path(), &shown(&entries), 8), None, "once");
-        let compacted = [entries[0].clone(), json!({"type": "compaction"})];
-        assert!(
-            playbook_message(text, dir.path(), &shown(&compacted), 9).is_some(),
-            "again after a compaction"
-        );
-        assert_eq!(
-            playbook_message("fix the crash in the parser module now", dir.path(), &[], 7),
-            None,
-            "missing file"
-        );
-    }
 }

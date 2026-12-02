@@ -697,13 +697,28 @@ fn session_core_every_playbook_route_and_default_skill_exists_in_shipped_package
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills"))
             .unwrap();
     let playbooks_dir = skills_root.join("pstack/rigor/playbooks");
-    for (stem, _, _) in session_core::playbook_route::ROUTES {
+    let routed: std::collections::HashSet<&str> = session_core::playbook_route::ROUTES
+        .iter()
+        .map(|(stem, _, _)| *stem)
+        .collect();
+    for stem in &routed {
         let path = playbooks_dir.join(format!("{stem}.md"));
         assert!(
             path.is_file(),
             "playbook_route::ROUTES names `{stem}` but {} does not exist",
             path.display()
         );
+    }
+    for entry in std::fs::read_dir(&playbooks_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
+            assert!(
+                routed.contains(stem),
+                "playbook `{stem}` in {} has no route in playbook_route::ROUTES",
+                playbooks_dir.display()
+            );
+        }
     }
     let skills_dir = skills_root.display().to_string();
     let paths = [skills_dir.clone()];

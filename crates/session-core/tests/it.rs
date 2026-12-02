@@ -125,6 +125,8 @@ mod next_run;
 mod nudge_and_image_budget;
 #[path = "persona.rs"]
 mod persona;
+#[path = "playbook_route.rs"]
+mod playbook_route;
 #[path = "prompt_budget.rs"]
 mod prompt_budget;
 #[path = "prompt_schedules.rs"]

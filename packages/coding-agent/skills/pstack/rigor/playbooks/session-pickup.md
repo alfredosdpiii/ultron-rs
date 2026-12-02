@@ -1,11 +1,11 @@
 ### Session pickup
 
-**You own the resume point. Read the prior trail, don't redo it.**
+**You own the resume point. Read the prior trail in the REPL, don't redo it.**
 
-1. Locate the prior trail. A saved session transcript, a child's `rlm.finish` record, or a pushed branch. Read the metadata overview and last messages first, then scan back for the decision points. Parse a long transcript in a child and keep the reduced timeline in the main thread (the **principle-guard-the-context-window** skill).
-2. Reconstruct operational state. The branch and worktree, what already landed (`git log`, `git diff` against the base), the open todos, the decisions made. The prior trail is authoritative input. Resist the bias to re-derive it.
-3. Diff done vs pending. Compare what shipped against what was planned, name the resume point, do not re-run the prior repro or redo completed work. A "let me verify from scratch" pass means you're treating the trail as untrustworthy when it's authoritative.
-4. Route the remaining work to the matching playbook and pick the verdict: continue the execution, ship a finished recommendation, ratify or override a prior conclusion, or postmortem a failed run. The pickup playbook ends here. The routed playbook owns the rest.
-5. Verify the inherited claims against the original goal on the real artifact (the **principle-prove-it-works** skill). A passing prior self-report is not the proof.
+1. Locate the prior trail in one cell. Check the branch, worktree, and any `pause-safely` resume note on disk; inspect prior sessions with `await sessions.list(days=7)` and `await sessions.read(session=<id>, ...)` (or `sessions.search(...)` per `../recall/SKILL.md`), a child's `rlm.finish` record, and any existing branch spec with `import spec_api; print(spec_api.read())`. Check project memory with `await memory.prepare("<topic>", scope="project")` as a lead to verify. Keep raw transcripts in Python variables; distill long spans with `rlm.infer` or `rlm.map` frames rather than spawning a subagent just to read (`../principle-guard-the-context-window/SKILL.md`).
+2. Reconstruct operational state from the real repo and trail: current branch and worktree (`git status`, `git log --oneline <base>..HEAD`, `git diff --stat <base>`), what already landed, open acceptance items in `spec_api.read()` or the resume note, and decisions already made. Treat the prior trail as authoritative input and resist the bias to re-derive it.
+3. Diff done vs pending. Compare what landed against the goal and spec, write the remaining steps into `state["plan"]`, and name the resume point. Do not re-run a prior repro or redo completed work: a "verify from scratch" pass treats an authoritative trail as untrustworthy.
+4. Hand off the remaining work to the matching playbook (`bug-fix.md`, `feature.md`, `babysit.md`, `shipping.md`, etc.) and pick the verdict: continue execution, ship a finished branch, ratify or override a prior conclusion, or postmortem a failed run. This playbook ends here; the routed playbook owns the rest.
+5. Before declaring done, verify inherited claims against the original goal on the real artifact (`../principle-prove-it-works/SKILL.md`). A passing prior self-report is not proof.
 
-**Reply:** where the prior agent stopped, what you inherited vs redid (ideally nothing redone), the resume point, and the outcome.
+**Reply:** where the prior run stopped (cite `session://<id>#<from>..<to>`, branch, or note path), what you inherited vs redid (ideally nothing redone), the resume point, and the outcome.
