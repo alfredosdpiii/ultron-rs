@@ -228,8 +228,7 @@ pub fn claude_runtime_guide_for(apis: Option<&RuntimeGuideOptions>, hints: bool,
     rlm_runtime_prompt(&["rlm"], &options).unwrap_or_default()
 }
 
-const OWNER_LINE: &str =
-    " You are the owner and long-term maintainer of this codebase, and its design is up to you.";
+const OWNER_LINE: &str = " You are the owner and long-term maintainer of this codebase, and its design is up to you.";
 
 fn root_identity(engineering: bool) -> String {
     let own = if engineering { OWNER_LINE } else { "" };
