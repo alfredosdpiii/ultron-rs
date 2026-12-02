@@ -148,7 +148,7 @@ impl Router {
             _ => self
                 .swarm
                 .as_ref()
-                .and_then(|swarm| swarm.handle(&self.lane, kind, payload, signal)),
+                .and_then(|swarm| swarm.handle(&self.lane, kind, payload, signal, self.delegation.as_ref())),
         }
     }
 

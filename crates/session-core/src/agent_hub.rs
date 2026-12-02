@@ -172,14 +172,10 @@ impl TaskHost for SessionTasks<'_> {
     }
 }
 
-/// The transcript of the child that runs `lane` (its user, assistant and tool result messages) and whether it is
-/// busy now; `None` when it has no conversation.
-pub fn child_transcript(chat: &ChatHarness, lane: &str) -> Option<(Vec<Value>, bool)> {
-    let (task, _, state) = child_task(chat, lane)?;
-    let conversation = chat
-        .conversation(child_conversation(chat, task, &state)?)
-        .ok()
-        .flatten()?;
+/// The transcript of `conversation_id` (its user, assistant and tool result messages) and whether it is busy now;
+/// `None` when the conversation does not exist or cannot be read.
+pub fn conversation_transcript(chat: &ChatHarness, conversation_id: ConversationId) -> Option<(Vec<Value>, bool)> {
+    let conversation = chat.conversation(conversation_id).ok().flatten()?;
     let messages = conversation
         .entries()
         .ok()?
@@ -192,6 +188,13 @@ pub fn child_transcript(chat: &ChatHarness, lane: &str) -> Option<(Vec<Value>, b
         .ok()
         .is_some_and(|live| !live["run"].is_null());
     Some((messages, busy))
+}
+
+/// The transcript of the child that runs `lane` (its user, assistant and tool result messages) and whether it is
+/// busy now; `None` when it has no conversation.
+pub fn child_transcript(chat: &ChatHarness, lane: &str) -> Option<(Vec<Value>, bool)> {
+    let (task, _, state) = child_task(chat, lane)?;
+    conversation_transcript(chat, child_conversation(chat, task, &state)?)
 }
 
 /// The durable child task that runs `lane` (finished or not): its id, input and state.
