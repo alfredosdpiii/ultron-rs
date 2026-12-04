@@ -185,19 +185,27 @@ impl Runtime {
             self.config.cwd.display().to_string(),
             self.config.home.display().to_string(),
         );
-        match (&self.services.memory, &self.memorantado, &self.hindsight) {
-            (Some(backend), _, _) => Ok(Some(backend.clone())),
-            (None, Some(endpoint), _) => Ok(Some(Arc::new(
+        match (
+            &self.services.memory,
+            &self.memory_log,
+            &self.memorantado,
+            &self.hindsight,
+        ) {
+            (Some(backend), _, _, _) => Ok(Some(backend.clone())),
+            (None, Some(root), _, _) => Ok(Some(Arc::new(
+                crate::memory_log_backend::MemoryLogBackend::for_session(root, session_id, &cwd, &home)?,
+            ))),
+            (None, None, Some(endpoint), _) => Ok(Some(Arc::new(
                 endpoint
                     .session_backend(session_id, &cwd, &home)
                     .map_err(|e| e.to_string())?,
             ))),
-            (None, None, Some(endpoint)) => Ok(Some(Arc::new(
+            (None, None, None, Some(endpoint)) => Ok(Some(Arc::new(
                 endpoint
                     .session_backend(session_id, &cwd, &home)
                     .map_err(|e| e.to_string())?,
             ))),
-            (None, None, None) => Ok(None),
+            (None, None, None, None) => Ok(None),
         }
     }
 

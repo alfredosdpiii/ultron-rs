@@ -37,6 +37,7 @@ loki.workspace = true
 lsp = { package = "ultron-lsp", path = "../lsp", version = "=1.0.2" }
 mcp = { package = "ultron-mcp", path = "../mcp", version = "=1.0.2" }
 memorantado = { package = "ultron-memorantado", path = "../memorantado", version = "=1.0.2" }
+memory-log = { package = "ultron-memory-log", path = "../memory-log", version = "=1.0.2" }
 model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
 protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
 regex = "=1.13.1"

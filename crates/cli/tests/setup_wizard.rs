@@ -748,7 +748,7 @@ fn cli_setup_wizard_shows_loki_analyzers_and_saves_its_toggles() {
     for expected in [
         "✓ Bundled Loki 0.1.2 (35aa99c2aeee)",
         "✓ ruff (Python)",
-        "– mypy (Python types): not found. uv tool install mypy",
+        "– ty (Python types): not found. uv tool install ty (or mypy / pyright)",
         "– clippy (Rust): not found. rustup component add clippy",
         "ULTRON_LOKI_AUTOINIT=off is set",
         "Missing analyzers are reported as NOT CHECKED, never as clean.",

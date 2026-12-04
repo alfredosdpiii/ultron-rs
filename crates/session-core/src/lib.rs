@@ -40,6 +40,7 @@ pub mod local_resources;
 pub mod loki_notice;
 pub mod memory_children;
 pub mod memory_guidance;
+pub mod memory_log_backend;
 pub mod migration;
 pub mod model_refresh;
 pub mod naming;

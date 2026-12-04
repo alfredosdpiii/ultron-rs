@@ -127,6 +127,8 @@ pub struct Runtime {
     /// The memorantado server memory uses instead, when `memory.backend` says so or (unset) it answered once
     /// (memorantado::resolve).
     pub memorantado: Option<memorantado::Endpoint>,
+    /// Local pure-Rust three-tier memory log (`<agent dir>/memory-log`), the default memory backend.
+    pub memory_log: Option<PathBuf>,
     /// Set when memorantado is the backend but did not answer at start: memory is paused (never written to
     /// Hindsight instead); the session shows it once.
     pub memory_notice: Option<String>,
@@ -142,12 +144,63 @@ pub struct MemoryChoice {
     /// The Hindsight server resolved from `ULTRON_HINDSIGHT_URL` and `hindsightUrl` (`None`: off), whichever backend
     /// was chosen.
     pub hindsight: Option<hindsight::Endpoint>,
+    /// Local pure-Rust three-tier memory log root, when `memory-log` is chosen or defaulted.
+    pub memory_log: Option<PathBuf>,
     /// Memory was configured on purpose (a server set, or `memory.backend`), not only the defaults.
     pub explicit: bool,
 }
 
+fn is_off_value(value: &str) -> bool {
+    matches!(
+        jsrt::string::trim(value).to_ascii_lowercase().as_str(),
+        "off" | "none" | "0" | "false"
+    )
+}
+
+fn resolve_memory_log(
+    var: &dyn Fn(&str) -> Option<String>,
+    manager: &config::settings::SettingsManager,
+    agent_dir: &Path,
+    hindsight_set: bool,
+    hindsight_off: bool,
+) -> Option<(PathBuf, bool)> {
+    let default_dir = config::paths::AgentPaths::new(agent_dir).memory_log_dir();
+    if let Some(raw) = var(config::paths::ENV_MEMORY_LOG_DIR) {
+        let trimmed = jsrt::string::trim(&raw);
+        if is_off_value(trimmed) {
+            return None;
+        }
+        if !trimmed.is_empty() {
+            return Some((PathBuf::from(trimmed), true));
+        }
+    }
+
+    let configured = config::keys::memory_backend(manager.global_settings());
+    if configured == Some("memory-log") {
+        return Some((default_dir, true));
+    }
+    if configured.is_some() {
+        return None;
+    }
+
+    let memo_env = var(memorantado::resolve::MEMORANTADO_URL_ENV);
+    let memo_setting = memorantado::resolve::setting_url(manager);
+    let memo_off = memo_env.as_deref().is_some_and(is_off_value);
+    if hindsight_off && memo_off {
+        return None;
+    }
+
+    let remote_explicit =
+        (hindsight_set && !hindsight_off) || (memo_env.is_some() && !memo_off) || memo_setting.is_some();
+    if remote_explicit {
+        return None;
+    }
+
+    Some((default_dir, false))
+}
+
 /// The memory backend of a process with `var` and the settings of `manager` (profile `agent_dir`):
-/// [`memorantado::Endpoint::choose`] over the Hindsight server resolved the same way, probing memorantado over HTTP.
+/// defaults to the local pure-Rust `memory-log` store unless `memorantado` or `hindsight` is configured.
 /// Sessions and `ultron memory` both choose through it.
 pub fn memory_backend(
     var: &dyn Fn(&str) -> Option<String>,
@@ -157,6 +210,16 @@ pub fn memory_backend(
     let (url, source) = hindsight::resolve::resolve_in(var, manager);
     let hindsight_set = source != hindsight::resolve::Source::Default;
     let hindsight = hindsight::Endpoint::at(url, var);
+
+    if let Some((path, explicit)) = resolve_memory_log(var, manager, agent_dir, hindsight_set, hindsight.is_none()) {
+        return MemoryChoice {
+            backend: memorantado::Backend::Off,
+            hindsight: None,
+            memory_log: Some(path),
+            explicit,
+        };
+    }
+
     let resolved = match (&hindsight, hindsight_set) {
         (None, _) => memorantado::Hindsight::Off,
         (Some(_), false) => memorantado::Hindsight::Default,
@@ -171,6 +234,7 @@ pub fn memory_backend(
     MemoryChoice {
         backend,
         hindsight,
+        memory_log: None,
         explicit,
     }
 }
@@ -196,6 +260,7 @@ impl Runtime {
         let MemoryChoice {
             backend,
             hindsight,
+            memory_log,
             explicit: memory_explicit,
         } = memory_backend(&*env.var, &manager, &config.agent_dir);
         let memory_notice = match &backend {
@@ -235,6 +300,7 @@ impl Runtime {
             mode: mode.to_string(),
             hindsight,
             memorantado,
+            memory_log,
             memory_notice,
             memory_explicit,
         })
@@ -314,11 +380,13 @@ impl Runtime {
         let config = &self.config;
         let filters = match &self.services.memory {
             Some(backend) => backend.scope_tags(),
-            None if self.memorantado.is_some() || self.hindsight.is_some() => kernel_apis::memory::worker_scope_tags(
-                session_id,
-                &config.cwd.display().to_string(),
-                &config.home.display().to_string(),
-            ),
+            None if self.memory_log.is_some() || self.memorantado.is_some() || self.hindsight.is_some() => {
+                kernel_apis::memory::worker_scope_tags(
+                    session_id,
+                    &config.cwd.display().to_string(),
+                    &config.home.display().to_string(),
+                )
+            }
             None => return None,
         };
         kernel_apis::memory_pointers::session_pointers(&config.settings, records.clone(), filters)

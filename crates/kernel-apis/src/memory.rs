@@ -124,6 +124,8 @@ pub fn worker_gate() -> MemoryGate {
         let action =
             if host::secrets::contains_sensitive_memory(text) || host::secrets::contains_sensitive_memory(typed) {
                 "sensitive"
+            } else if text.trim().is_empty() {
+                "skip"
             } else {
                 "keep"
             };

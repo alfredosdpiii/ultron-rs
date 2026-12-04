@@ -12,6 +12,8 @@ pub const ENV_AGENT_DIR: &str = "ULTRON_CODING_AGENT_DIR";
 pub const ENV_TMP_DIR: &str = "ULTRON_TMPDIR";
 /// `${APP_NAME.toUpperCase()}_CODING_AGENT_SESSION_DIR`.
 pub const ENV_SESSION_DIR: &str = "ULTRON_CODING_AGENT_SESSION_DIR";
+/// Override for the local pure-Rust L0/L1/L2 memory log directory (`off` disables it).
+pub const ENV_MEMORY_LOG_DIR: &str = "ULTRON_MEMORY_LOG_DIR";
 /// An instance directory (`daemon::instance`); `PI_SERVER_DIR` is its older name.
 pub const ENV_SERVER_DIR: &str = "ULTRON_SERVER_DIR";
 pub const LEGACY_ENV_SERVER_DIR: &str = "PI_SERVER_DIR";
@@ -145,6 +147,10 @@ impl AgentPaths {
     /// outage pauses memory instead of switching stores.
     pub fn memory_backend(&self) -> PathBuf {
         self.join("memory-backend")
+    }
+    /// Local pure-Rust three-tier memory log (`<agent dir>/memory-log`).
+    pub fn memory_log_dir(&self) -> PathBuf {
+        self.join("memory-log")
     }
     /// One line per automatic memory keep that is not skipped: its time, session, kind and outcome (session-core
     /// `auto_memory`).

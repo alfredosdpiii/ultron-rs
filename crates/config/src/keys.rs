@@ -308,7 +308,7 @@ pub fn review_model(global: &Settings) -> Option<String> {
 }
 
 /// `memory.backend` (Rust only, global only: it points at a service): the memory backends a profile may choose.
-pub const MEMORY_BACKENDS: [&str; 2] = ["memorantado", "hindsight"];
+pub const MEMORY_BACKENDS: [&str; 3] = ["memory-log", "memorantado", "hindsight"];
 
 /// The memory backend `text` names (trimmed, any case), when it names one.
 pub fn memory_backend_name(text: &str) -> Option<&'static str> {

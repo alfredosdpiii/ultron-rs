@@ -59,11 +59,9 @@ impl LokiNotice {
         if config.loki == host::loki_guard::LokiMode::Off {
             return LokiNotice::known(None);
         }
-        if config
-            .loki_root
-            .as_deref()
-            .is_some_and(|root| root.join(".loki").join("loki.json").is_file())
-        {
+        if config.loki_root.as_deref().is_some_and(|root| {
+            root.join(".loki").join("loki.json").is_file() || loki::config::worktree_fallback_config(root).is_some()
+        }) {
             return LokiNotice::known(None);
         }
         let settings = config::settings::SettingsManager::for_worker(&config.cwd, &config.agent_dir, &config.home);

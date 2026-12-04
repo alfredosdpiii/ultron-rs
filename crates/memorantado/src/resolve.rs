@@ -40,7 +40,8 @@ impl Choice {
     pub fn parse(text: &str) -> Option<Choice> {
         match config::keys::memory_backend_name(text)? {
             "memorantado" => Some(Choice::Memorantado),
-            _ => Some(Choice::Hindsight),
+            "hindsight" => Some(Choice::Hindsight),
+            _ => None,
         }
     }
 

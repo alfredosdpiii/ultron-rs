@@ -33,6 +33,12 @@ fn memory_backend(env: &Env, agent_dir: &Path, project: Option<&Path>) -> Result
     let var = |key: &str| (env.var)(key);
     let settings = config::settings::SettingsManager::create(&env.cwd, agent_dir, false);
     let chosen = session_core::compose::memory_backend(&var, &settings, agent_dir);
+    if let Some(root) = chosen.memory_log {
+        return Ok(Arc::new(session_core::memory_log_backend::MemoryLogBackend::open(
+            root,
+            scope_tags(env, project),
+        )?));
+    }
     match chosen.backend {
         memorantado::Backend::Memorantado { endpoint, up: true } => {
             return Ok(Arc::new(

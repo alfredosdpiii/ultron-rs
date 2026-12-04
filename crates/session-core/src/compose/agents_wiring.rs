@@ -232,6 +232,7 @@ pub fn child_setup(stack: &Stack, run: &ChildRun) -> ChildSetup {
             mode: String::new(),
             hindsight: None,
             memorantado: None,
+            memory_log: None,
             memory_notice: None,
             memory_explicit: false,
         };
