@@ -158,7 +158,7 @@ impl WebModule {
         let cap = capability_for(&model.provider);
         let cli_auth = matches!(
             model.provider.as_str(),
-            "claude-subscription" | "claude-code" | "antigravity"
+            "claude-subscription" | "claude-code" | "antigravity" | "antigravity-cli"
         );
         json!({
             "enabled": cfg.enabled,

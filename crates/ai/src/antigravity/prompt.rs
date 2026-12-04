@@ -221,14 +221,37 @@ fn strip_images(message: &Message, attachments: &mut Vec<Value>) -> Message {
 }
 
 /// Builds the ACP `session/prompt` content block list: one text block carrying the transcript plus any native image
-/// blocks extracted from the included messages.
+/// or file resource blocks extracted ONLY from the kept (non-truncated) messages.
 pub(super) fn prompt_blocks_with_system(
     messages: &[Message],
     budget: usize,
     include_system: bool,
 ) -> io::Result<Vec<Value>> {
+    let mut probe_images = Vec::new();
+    let probe: Vec<Message> = messages.iter().map(|m| strip_images(m, &mut probe_images)).collect();
+    let (_, rest): (Vec<&Message>, Vec<&Message>) = probe.iter().partition(|m| matches!(m, Message::System(_)));
+    let history_cap = if include_system { budget * 2 / 3 } else { budget };
+    let (_, _, dropped) = collect_history(&rest, budget, history_cap)?;
+
+    let mut kept_non_system = 0usize;
     let mut images = Vec::new();
-    let stripped: Vec<Message> = messages.iter().map(|m| strip_images(m, &mut images)).collect();
+    let stripped: Vec<Message> = messages
+        .iter()
+        .map(|message| {
+            if matches!(message, Message::System(_)) {
+                return message.clone();
+            }
+            let keep_attachments = kept_non_system >= dropped;
+            kept_non_system += 1;
+            if keep_attachments {
+                strip_images(message, &mut images)
+            } else {
+                let mut discarded = Vec::new();
+                strip_images(message, &mut discarded)
+            }
+        })
+        .collect();
+
     let text = prompt_with_system(&stripped, budget, include_system)?;
     let mut blocks = Vec::with_capacity(1 + images.len());
     blocks.push(json!({"type": "text", "text": text}));

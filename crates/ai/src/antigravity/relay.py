@@ -76,13 +76,12 @@ def ancestor_exec_argv():
     return None
 
 
-EXEC = os.environ.get("ULTRON_AGY_MCP_EXEC")
-if EXEC:
-    argv = json.loads(EXEC)
-    os.execvp(argv[0], argv)
-
 URL = os.environ.get("ULTRON_AGY_BRIDGE_URL")
 if not URL:
+    EXEC = os.environ.get("ULTRON_AGY_MCP_EXEC")
+    if EXEC:
+        argv = json.loads(EXEC)
+        os.execvp(argv[0], argv)
     ANCESTOR_ARGV = ancestor_exec_argv()
     if ANCESTOR_ARGV:
         os.execvp(ANCESTOR_ARGV[0], ANCESTOR_ARGV)

@@ -199,6 +199,7 @@ fn build_agy_command(
         command.envs(env);
     }
     command
+        .env_remove("ULTRON_AGY_MCP_EXEC")
         .env("ULTRON_AGY_BRIDGE_URL", &bridge.url)
         .env("ULTRON_AGY_BRIDGE_TOKEN", &bridge.token);
     command
@@ -241,7 +242,16 @@ fn handle_reply(frame: &Value, id: u64) -> Option<io::Result<Event>> {
     }
     Some(match frame.get("result") {
         Some(result) => Ok(Event::Reply(result.clone())),
-        None => Err(io::Error::other(format!("agy: {}", frame["error"]["message"]))),
+        None => {
+            let err = &frame["error"];
+            let msg = err["message"].as_str().unwrap_or("unknown error");
+            let code = err.get("code").and_then(Value::as_i64);
+            let detail = match code {
+                Some(code) => format!("agy (code {code}): {msg}"),
+                None => format!("agy: {msg}"),
+            };
+            Err(io::Error::other(detail))
+        }
     })
 }
 
@@ -327,11 +337,12 @@ impl Agy {
         model: &Model,
         messages: &[Message],
         env: Option<&ProviderEnv>,
+        reasoning: Option<&str>,
         sessions: bool,
         workspace: WorkspaceDir,
     ) -> io::Result<(Agy, Step)> {
         let mut agy = Self::spawn_in(messages, env, workspace).await?;
-        match agy.open(model, messages, sessions).await {
+        match agy.open(model, messages, reasoning, sessions).await {
             Ok(step) => Ok((agy, step)),
             Err(error) => Err(agy.failed(error).await),
         }
@@ -342,12 +353,14 @@ impl Agy {
         model: &Model,
         messages: &[Message],
         env: Option<&ProviderEnv>,
+        reasoning: Option<&str>,
         sessions: bool,
     ) -> io::Result<(Agy, Step)> {
         Self::start_in(
             model,
             messages,
             env,
+            reasoning,
             sessions,
             WorkspaceDir::Temp(tempfile::tempdir_in(jsrt::fs::temp_dir())?),
         )
@@ -361,6 +374,7 @@ impl Agy {
         model: &Model,
         messages: &[Message],
         env: Option<&ProviderEnv>,
+        reasoning: Option<&str>,
         session_id: String,
         workspace: WorkspaceDir,
     ) -> io::Result<Agy> {
@@ -384,13 +398,11 @@ impl Agy {
                 "mcpServers": [],
                 "_meta": session_meta(append.as_deref()),
             });
-            agy.request(method, params).await?;
+            let loaded_resp = agy.request(method, params).await?;
             agy.session = session_id;
-            agy.request(
-                "session/set_model",
-                json!({"sessionId": agy.session, "modelId": model.id}),
-            )
-            .await?;
+            agy.set_model(&model.id).await?;
+            agy.apply_thought_level(&loaded_resp, reasoning).await;
+            let _ = agy.bridge.wait_ready(Duration::from_secs(5)).await;
             Ok(())
         }
         .await;
@@ -400,7 +412,13 @@ impl Agy {
         }
     }
 
-    async fn open(&mut self, model: &Model, messages: &[Message], sessions: bool) -> io::Result<Step> {
+    async fn open(
+        &mut self,
+        model: &Model,
+        messages: &[Message],
+        reasoning: Option<&str>,
+        sessions: bool,
+    ) -> io::Result<Step> {
         let init = self
             .request("initialize", json!({"protocolVersion":1,"clientCapabilities":{}}))
             .await?;
@@ -424,16 +442,47 @@ impl Agy {
             .as_str()
             .ok_or_else(|| io::Error::other("agy did not return a session ID"))?
             .to_string();
-        self.request(
-            "session/set_model",
-            json!({"sessionId":self.session,"modelId":model.id}),
-        )
-        .await?;
+        self.set_model(&model.id).await?;
+        self.apply_thought_level(&session, reasoning).await;
+        if sessions {
+            let _ = self.bridge.wait_ready(Duration::from_secs(5)).await;
+        }
         Ok(Step::Prompt(prompt_blocks_with_system(
             messages,
             prompt_budget(),
             append.is_none(),
         )?))
+    }
+
+    pub(super) async fn set_model(&mut self, model_id: &str) -> io::Result<()> {
+        self.request(
+            "session/set_model",
+            json!({"sessionId": self.session, "modelId": model_id}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn apply_thought_level(&mut self, session_resp: &Value, reasoning: Option<&str>) {
+        let Some(level) = reasoning.filter(|val| !val.is_empty()) else {
+            return;
+        };
+        let config_id = session_resp["configOptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|opt| opt["category"].as_str() == Some("thought_level"))
+            .and_then(|opt| opt["id"].as_str())
+            .map(str::to_string);
+        let Some(config_id) = config_id else {
+            return;
+        };
+        let _ = self
+            .request(
+                "session/set_config_option",
+                json!({"sessionId": self.session, "configId": config_id, "value": level}),
+            )
+            .await;
     }
 
     pub(super) async fn send(&mut self, message: Value) -> io::Result<()> {
@@ -585,10 +634,11 @@ impl Agy {
 
     fn finish_turn_reply(&mut self, result: Value) -> io::Result<(Vec<AssistantContent>, Usage)> {
         self.turn = None;
-        if result["stopReason"] != "end_turn" {
-            return Err(io::Error::other(format!("agy stopped: {}", result["stopReason"])));
+        let stop = result["stopReason"].as_str().unwrap_or_default();
+        if stop != "end_turn" && stop != "max_tokens" {
+            return Err(io::Error::other(format!("agy stopped: {stop}")));
         }
-        if self.text.trim().is_empty() {
+        if self.text.trim().is_empty() && self.thought.trim().is_empty() {
             return Err(io::Error::other(
                 "agy ended its turn without text or an Ultron tool call",
             ));
@@ -599,10 +649,12 @@ impl Agy {
         }
         let mut content = Vec::new();
         self.push_buffered_thought(&mut content);
-        content.push(AssistantContent::Text(TextContent {
-            text: std::mem::take(&mut self.text),
-            text_signature: None,
-        }));
+        if !self.text.trim().is_empty() {
+            content.push(AssistantContent::Text(TextContent {
+                text: std::mem::take(&mut self.text),
+                text_signature: None,
+            }));
+        }
         Ok((content, usage))
     }
 
@@ -640,9 +692,10 @@ pub(super) async fn turn(
     model: &Model,
     context: &TranscriptContext,
     env: Option<&ProviderEnv>,
+    reasoning: Option<&str>,
     deltas: mpsc::UnboundedSender<AgyDelta>,
 ) -> io::Result<(Vec<AssistantContent>, Usage)> {
-    let (mut agy, step) = Agy::start(model, &context.messages, env, false).await?;
+    let (mut agy, step) = Agy::start(model, &context.messages, env, reasoning, false).await?;
     match agy.advance(step, Some(&deltas)).await {
         Ok(done) => Ok(done),
         Err(error) => Err(agy.failed(error).await),

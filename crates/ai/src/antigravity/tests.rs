@@ -390,6 +390,7 @@ async fn session_load_resumes_with_delta_prompt_and_ignores_replay_chunks() {
         &model,
         &messages,
         options.base.env.as_ref(),
+        None,
         "offline".into(),
         WorkspaceDir::Temp(tempfile::tempdir().unwrap()),
     )
@@ -497,6 +498,7 @@ async fn session_resume_preferred() {
         &model,
         &messages,
         options.base.env.as_ref(),
+        None,
         "offline".into(),
         WorkspaceDir::Temp(tempfile::tempdir().unwrap()),
     )

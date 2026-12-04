@@ -17,6 +17,10 @@ use tokio::sync::{mpsc, oneshot};
 /// Idle eviction for live `agy` processes (30 min); evicted sessions free memory and reattach via ACP
 /// `session/resume` / `session/load`.
 pub(super) const IDLE: Duration = Duration::from_mins(30);
+/// Hard ceiling for abandoned held tool-call sessions so they cannot leak forever.
+const STALE_HELD: Duration = Duration::from_mins(60);
+/// Grace window after `session/cancel` before dropping (SIGKILLing) the `agy` process.
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const MAX_LIVE: usize = 8;
 /// Archived (process-stopped) sessions kept for ACP `session/load` reattachment.
 const ARCHIVE_TTL: Duration = Duration::from_hours(24);
@@ -146,13 +150,12 @@ fn load_persisted(model: &str, messages: &[Message], env: Option<&ProviderEnv>) 
     entries
         .into_iter()
         .filter(|e| {
-            e.model == model
-                && now.saturating_sub(e.saved_ms) < ttl_ms
+            now.saturating_sub(e.saved_ms) < ttl_ms
                 && e.seen < messages.len()
                 && Path::new(&e.workspace).is_dir()
                 && prefix_hash(&messages[..e.seen]) == e.hash
         })
-        .max_by_key(|e| e.seen)
+        .max_by_key(|e| (e.seen, e.model == model))
         .map(|e| Archived {
             session_id: e.session_id,
             workspace: WorkspaceDir::Persistent(PathBuf::from(e.workspace)),
@@ -201,6 +204,7 @@ struct Job {
     model: Model,
     context: TranscriptContext,
     env: Option<ProviderEnv>,
+    reasoning: Option<String>,
     deltas: mpsc::UnboundedSender<AgyDelta>,
     reply: oneshot::Sender<Outcome>,
 }
@@ -222,14 +226,33 @@ pub(super) fn enabled(env: Option<&ProviderEnv>) -> bool {
         return false;
     }
     let config = Path::new(&var("HOME").unwrap_or_default()).join(".gemini/config");
+    let stamp = fs_stamp(&config.join("mcp_config.json"));
+    static INSTALLED: OnceLock<RelayCache> = OnceLock::new();
+    let cache = INSTALLED.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if stamp.is_some() && jsrt::sync::lock(cache).get(&config).copied().flatten() == stamp {
+        return true;
+    }
     match install_relay(&config, &var("PATH").unwrap_or_default()) {
-        Ok(()) => true,
+        Ok(()) => {
+            let new_stamp = fs_stamp(&config.join("mcp_config.json"));
+            jsrt::sync::lock(cache).insert(config, new_stamp);
+            true
+        }
         Err(error) => {
+            jsrt::sync::lock(cache).remove(&config);
             static WARNED: Once = Once::new();
             WARNED.call_once(|| eprintln!("agy session mode is off ({error}); starting agy per model call"));
             false
         }
     }
+}
+
+type FileStamp = (std::time::SystemTime, u64);
+type RelayCache = Mutex<std::collections::HashMap<PathBuf, Option<FileStamp>>>;
+
+fn fs_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// Ensures `~/.gemini/config/ultron-mcp-relay.py` and the `ultron` entry of `~/.gemini/config/mcp_config.json` are
@@ -310,6 +333,7 @@ pub(super) async fn submit(
     model: Model,
     context: TranscriptContext,
     env: Option<ProviderEnv>,
+    reasoning: Option<String>,
     deltas: mpsc::UnboundedSender<AgyDelta>,
 ) -> Outcome {
     let (reply, outcome) = oneshot::channel();
@@ -318,6 +342,7 @@ pub(super) async fn submit(
             model,
             context,
             env,
+            reasoning,
             deltas,
             reply,
         })
@@ -358,9 +383,12 @@ async fn reap(registry: Registry) {
         let mut pool = jsrt::sync::lock(&registry);
         let mut i = 0;
         while i < pool.live.len() {
-            if pool.live[i].is_idle() && pool.live[i].used.elapsed() >= IDLE {
+            let elapsed = pool.live[i].used.elapsed();
+            if pool.live[i].is_idle() && elapsed >= IDLE {
                 let evicted = pool.live.swap_remove(i);
                 pool.archive(evicted);
+            } else if !pool.live[i].is_idle() && elapsed >= STALE_HELD {
+                let _dropped = pool.live.swap_remove(i);
             } else {
                 i += 1;
             }
@@ -374,12 +402,15 @@ async fn run(mut job: Job, registry: Registry) {
     let messages = &job.context.messages;
     let (mut slot, archived) = take(&registry, &job.model.id, messages, job.env.as_ref());
     let outcome = tokio::select! {
-        outcome = serve(&mut slot, archived, &job.model, messages, job.env.as_ref(), &job.deltas) => outcome,
+        outcome = serve(&mut slot, archived, &job.model, messages, job.env.as_ref(), job.reasoning.as_deref(), &job.deltas) => outcome,
         () = job.reply.closed() => {
-            if let Some(live) = slot.as_mut() {
+            if let Some(mut live) = slot.take() {
                 let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":live.agy.session}});
                 match tokio::time::timeout(Duration::from_secs(2), live.agy.send(cancel)).await {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(())) => {
+                        // Give agy a brief grace window to settle before Drop sends SIGKILL.
+                        let _ = tokio::time::timeout(CANCEL_GRACE, live.agy.child.wait()).await;
+                    }
                     Ok(Err(error)) => eprintln!("agy session/cancel: {error}"),
                     Err(_) => eprintln!("agy session/cancel: no room in agy's stdin after 2 s"),
                 }
@@ -416,18 +447,18 @@ fn take(
     if let Some(index) = (0..pool.live.len())
         .filter(|&i| {
             let live = &pool.live[i];
-            live.model == model && live.seen < messages.len() && prefix_hash(&messages[..live.seen]) == live.hash
+            live.seen < messages.len() && prefix_hash(&messages[..live.seen]) == live.hash
         })
-        .max_by_key(|&i| pool.live[i].seen)
+        .max_by_key(|&i| (pool.live[i].seen, pool.live[i].model == model))
     {
         return (Some(pool.live.swap_remove(index)), None);
     }
     let archived = (0..pool.archived.len())
         .filter(|&i| {
             let a = &pool.archived[i];
-            a.model == model && a.seen < messages.len() && prefix_hash(&messages[..a.seen]) == a.hash
+            a.seen < messages.len() && prefix_hash(&messages[..a.seen]) == a.hash
         })
-        .max_by_key(|&i| pool.archived[i].seen)
+        .max_by_key(|&i| (pool.archived[i].seen, pool.archived[i].model == model))
         .map(|index| pool.archived.swap_remove(index));
     drop(pool);
     (None, archived.or_else(|| load_persisted(model, messages, env)))
@@ -435,11 +466,19 @@ fn take(
 
 async fn try_continue_live(
     slot: &mut Option<Live>,
+    model: &Model,
     messages: &[Message],
     deltas: &mpsc::UnboundedSender<AgyDelta>,
 ) -> Option<Outcome> {
     let live = slot.as_mut()?;
     let step = continuation(live, messages)?;
+    if live.model != model.id && matches!(step, Step::Prompt(_)) {
+        if let Err(error) = live.agy.set_model(&model.id).await {
+            eprintln!("agy session/set_model failed, replaying to a fresh agy: {error}");
+            return None;
+        }
+        live.model = model.id.clone();
+    }
     let answered = matches!(step, Step::Answer(_));
     match live.agy.advance(step, Some(deltas)).await {
         Ok(done) => {
@@ -461,11 +500,12 @@ async fn try_resume_archived(
     model: &Model,
     messages: &[Message],
     env: Option<&ProviderEnv>,
+    reasoning: Option<&str>,
     deltas: &mpsc::UnboundedSender<AgyDelta>,
 ) -> Option<Outcome> {
     let delta = &messages[archived.seen..];
     let prompt = delta_prompt_after_assistant(delta)?;
-    let agy = match Agy::resume(model, messages, env, archived.session_id, archived.workspace).await {
+    let agy = match Agy::resume(model, messages, env, reasoning, archived.session_id, archived.workspace).await {
         Ok(agy) => agy,
         Err(error) => {
             eprintln!("agy session/load failed, replaying to a fresh agy: {error}");
@@ -494,19 +534,20 @@ async fn serve(
     model: &Model,
     messages: &[Message],
     env: Option<&ProviderEnv>,
+    reasoning: Option<&str>,
     deltas: &mpsc::UnboundedSender<AgyDelta>,
 ) -> Outcome {
-    if let Some(outcome) = try_continue_live(slot, messages, deltas).await {
+    if let Some(outcome) = try_continue_live(slot, model, messages, deltas).await {
         return outcome;
     }
     if let Some(archived) = archived
-        && let Some(outcome) = try_resume_archived(slot, archived, model, messages, env, deltas).await
+        && let Some(outcome) = try_resume_archived(slot, archived, model, messages, env, reasoning, deltas).await
     {
         return outcome;
     }
     *slot = None;
     let workspace = session_workspace(env)?;
-    let (agy, step) = Agy::start_in(model, messages, env, true, workspace).await?;
+    let (agy, step) = Agy::start_in(model, messages, env, reasoning, true, workspace).await?;
     let live = slot.insert(Live {
         agy,
         model: model.id.clone(),

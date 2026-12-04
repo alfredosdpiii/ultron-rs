@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 const PATH: &str = "/mcp";
@@ -27,6 +27,8 @@ pub struct Bridge {
     pub url: String,
     pub token: String,
     pub calls: mpsc::UnboundedReceiver<Captured>,
+    has_tools: bool,
+    ready: watch::Receiver<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -50,16 +52,20 @@ impl Bridge {
         let url = format!("http://{}{PATH}", listener.local_addr()?);
         let token = jsrt::random::random_hex(16);
         let (sender, calls) = mpsc::unbounded_channel();
+        let (ready_tx, ready) = watch::channel(false);
+        let names: HashSet<String> = manifest
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        let has_tools = !names.is_empty();
         let shared = std::sync::Arc::new(Inventory {
-            names: manifest
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|t| t["name"].as_str().map(str::to_string))
-                .collect(),
+            names,
             manifest,
             authorization: format!("Bearer {token}"),
             sender,
+            ready_tx,
             cancels: Default::default(),
         });
         let task = tokio::spawn(async move {
@@ -73,8 +79,25 @@ impl Bridge {
             url,
             token,
             calls,
+            has_tools,
+            ready,
             task,
         })
+    }
+
+    /// Waits until `agy` connects and finishes `tools/list` (or `timeout` elapses).
+    /// Returns immediately when this bridge has no tools to advertise.
+    pub async fn wait_ready(&self, timeout: std::time::Duration) -> bool {
+        if !self.has_tools {
+            return true;
+        }
+        let mut rx = self.ready.clone();
+        if *rx.borrow() {
+            return true;
+        }
+        tokio::time::timeout(timeout, rx.wait_for(|&listed| listed))
+            .await
+            .is_ok_and(|res| res.is_ok())
     }
 }
 
@@ -83,6 +106,7 @@ struct Inventory {
     names: HashSet<String>,
     authorization: String,
     sender: mpsc::UnboundedSender<Captured>,
+    ready_tx: watch::Sender<bool>,
     /// Held `tools/call`s by JSON-RPC id; agy's `notifications/cancelled` (its call timeout) releases one.
     cancels: std::sync::Mutex<std::collections::HashMap<String, oneshot::Sender<()>>>,
 }
@@ -248,7 +272,10 @@ fn dispatch_rpc(inventory: &Inventory, id: &Value, message: &Value) -> Reply {
             }),
         ),
         Some("ping") => rpc_result(id, json!({})),
-        Some("tools/list") => rpc_result(id, json!({"tools": inventory.manifest})),
+        Some("tools/list") => {
+            let _ = inventory.ready_tx.send(true);
+            rpc_result(id, json!({"tools": inventory.manifest}))
+        }
         Some("tools/call") => handle_tool_call(inventory, id, params),
         _ => Reply::Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})),
     }

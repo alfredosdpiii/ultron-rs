@@ -212,12 +212,20 @@ pub async fn stream_simple(
     let signal = options.base.signal.as_ref();
     let bound = Duration::from_millis(options.base.timeout_ms.unwrap_or(300_000));
     let env = options.base.env.as_ref();
+    let reasoning = options.reasoning.as_deref();
     let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
     let work = async {
         if sessions::enabled(env) {
-            sessions::submit(model.clone(), context.clone(), env.cloned(), delta_tx).await
+            sessions::submit(
+                model.clone(),
+                context.clone(),
+                env.cloned(),
+                options.reasoning.clone(),
+                delta_tx,
+            )
+            .await
         } else {
-            turn(model, context, env, delta_tx).await
+            turn(model, context, env, reasoning, delta_tx).await
         }
     };
     tokio::pin!(work);
