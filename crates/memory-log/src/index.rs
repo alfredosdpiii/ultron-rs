@@ -1,10 +1,11 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::index_store::{self, IndexRef};
 use crate::log::EventLog;
 use crate::types::{Event, Result, SearchHit, SessionSummary};
 
@@ -13,16 +14,16 @@ const BM25_B: f64 = 0.75;
 const SNIPPET_RADIUS_CHARS: usize = 100;
 
 #[derive(Debug, Clone, Copy)]
-struct Posting {
-    doc_id: u32,
-    term_freq: u16,
+pub(crate) struct Posting {
+    pub(crate) doc_id: u32,
+    pub(crate) term_freq: u16,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct IndexedDoc {
-    session_idx: u32,
-    seq: u64,
-    token_count: u32,
+pub(crate) struct IndexedDoc {
+    pub(crate) session_idx: u32,
+    pub(crate) seq: u64,
+    pub(crate) token_count: u32,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -33,34 +34,98 @@ struct ManifestFile {
 /// L1 in-memory BM25 inverted index and session directory (compact: fetches hit text from L2).
 pub(crate) struct SearchIndex {
     manifest_path: PathBuf,
+    index_path: PathBuf,
     session_names: Vec<String>,
     session_ids: HashMap<String, u32>,
+    watermarks: Vec<u64>,
     docs: Vec<IndexedDoc>,
     postings: HashMap<String, Vec<Posting>>,
     sessions: HashMap<String, SessionSummary>,
     custom_summaries: HashMap<String, String>,
+    tombstoned_docs: HashSet<String>,
     total_tokens: u64,
 }
 
 impl SearchIndex {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         let manifest_path = root.join("manifest.json");
+        let index_path = root.join("index.bin");
         let custom_summaries = load_manifest(&manifest_path)?;
 
         Ok(Self {
             manifest_path,
+            index_path,
             session_names: Vec::new(),
             session_ids: HashMap::new(),
+            watermarks: Vec::new(),
             docs: Vec::new(),
             postings: HashMap::new(),
             sessions: HashMap::new(),
             custom_summaries,
+            tombstoned_docs: HashSet::new(),
             total_tokens: 0,
         })
     }
 
+    pub(crate) fn load_snapshot(&mut self) -> Result<bool> {
+        let Some(snapshot) = index_store::load(&self.index_path, &self.custom_summaries)? else {
+            return Ok(false);
+        };
+        self.session_ids.clear();
+        for (idx, name) in snapshot.session_names.iter().enumerate() {
+            let slot = u32::try_from(idx).unwrap_or(u32::MAX);
+            self.session_ids.insert(name.clone(), slot);
+        }
+        self.session_names = snapshot.session_names;
+        self.watermarks = snapshot.watermarks;
+        self.sessions = snapshot.sessions;
+        self.docs = snapshot.docs;
+        self.tombstoned_docs = snapshot.tombstoned_docs;
+        self.postings = snapshot.postings;
+        self.total_tokens = snapshot.total_tokens;
+        Ok(true)
+    }
+
+    pub(crate) fn save_snapshot(&self) -> Result<()> {
+        let view = IndexRef {
+            session_names: &self.session_names,
+            watermarks: &self.watermarks,
+            sessions: &self.sessions,
+            docs: &self.docs,
+            tombstoned_docs: &self.tombstoned_docs,
+            postings: &self.postings,
+            total_tokens: self.total_tokens,
+        };
+        index_store::save(&self.index_path, &view)
+    }
+
+    pub(crate) fn watermark(&self, session_id: &str) -> u64 {
+        self.session_ids
+            .get(session_id)
+            .and_then(|&idx| self.watermarks.get(idx as usize).copied())
+            .unwrap_or(0)
+    }
+
     pub(crate) fn index_event(&mut self, session_id: &str, event: &Event) {
         let session_idx = self.intern_session(session_id);
+        let next_watermark = event.seq.saturating_add(1);
+        if let Some(slot) = self.watermarks.get_mut(session_idx as usize) {
+            *slot = (*slot).max(next_watermark);
+        }
+
+        if let Some(doc_id) = event.meta.get("document_id").and_then(|val| val.as_str()) {
+            if event.kind == "tombstone" {
+                self.tombstoned_docs.insert(doc_id.to_string());
+                self.update_session_summary(session_id, event.ts_ms);
+                return;
+            }
+            self.tombstoned_docs.remove(doc_id);
+        }
+        if event.kind == "tombstone" {
+            self.update_session_summary(session_id, event.ts_ms);
+            return;
+        }
+
         let tokens = tokenize(&event.text);
         let token_count = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
         let doc_id = u32::try_from(self.docs.len()).unwrap_or(u32::MAX);
@@ -133,7 +198,7 @@ impl SearchIndex {
         &self,
         log: &EventLog,
         query: &str,
-        session: Option<&str>,
+        scope: Option<&str>,
         limit: usize,
     ) -> Vec<SearchHit> {
         let query_terms = unique_terms(query);
@@ -141,7 +206,7 @@ impl SearchIndex {
             return Vec::new();
         }
 
-        let target_session = match session {
+        let target_session = match scope {
             Some(name) => match self.session_ids.get(name).copied() {
                 Some(idx) => Some(idx),
                 None => return Vec::new(),
@@ -179,6 +244,7 @@ impl SearchIndex {
         }
         let idx = u32::try_from(self.session_names.len()).unwrap_or(u32::MAX);
         self.session_names.push(session_id.to_string());
+        self.watermarks.push(0);
         self.session_ids.insert(session_id.to_string(), idx);
         idx
     }
@@ -218,6 +284,14 @@ impl SearchIndex {
         let doc = self.docs.get(doc_id as usize)?;
         let session_id = self.session_names.get(doc.session_idx as usize)?;
         let event = log.read_range(session_id, doc.seq, doc.seq).ok()?.into_iter().next()?;
+        if event
+            .meta
+            .get("document_id")
+            .and_then(|val| val.as_str())
+            .is_some_and(|id| self.tombstoned_docs.contains(id))
+        {
+            return None;
+        }
 
         Some(SearchHit {
             session_id: session_id.clone(),

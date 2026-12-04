@@ -5,6 +5,7 @@
 
 mod cache;
 mod index;
+mod index_store;
 mod log;
 mod types;
 
@@ -18,7 +19,7 @@ use crate::cache::HotCache;
 use crate::index::SearchIndex;
 use crate::log::EventLog;
 
-pub use crate::types::{CacheEntry, Error, Event, EventFilter, EventRef, Result};
+pub use crate::types::{BeliefStatus, CacheEntry, Error, Event, EventFilter, EventRef, Result};
 pub use crate::types::{MatchedEvent, NewEvent, SearchHit, SessionSummary};
 
 /// Three-tier memory store combining L0 hot cache, L1 BM25 index, and L2 immutable event log.
@@ -54,18 +55,36 @@ impl MemoryStore {
         })
     }
 
-    /// Ensures the L1 BM25 index is populated from all persisted L2 session logs.
+    /// Ensures the L1 BM25 index is populated from persisted `index.bin` + any newly appended L2 events.
     pub fn ensure_indexed(&mut self) -> Result<()> {
         if self.indexed {
             return Ok(());
         }
+        let loaded = self.index.load_snapshot()?;
+        let mut dirty = !loaded;
+
         for session_id in self.log.list_session_ids()? {
-            for event in self.log.read_session(&session_id)? {
+            let total = self.log.event_count(&session_id)?;
+            let done = self.index.watermark(&session_id);
+            if total <= done {
+                continue;
+            }
+            for event in self.log.read_range(&session_id, done, total - 1)? {
                 self.index.index_event(&session_id, &event);
             }
+            dirty = true;
+        }
+
+        if dirty {
+            self.index.save_snapshot()?;
         }
         self.indexed = true;
         Ok(())
+    }
+
+    /// Persists the in-memory L1 BM25 index snapshot (`index.bin`) atomically to disk.
+    pub fn save_index(&self) -> Result<()> {
+        self.index.save_snapshot()
     }
 
     /// Appends an immutable event to L2 and indexes it in L1 when loaded.
@@ -140,6 +159,45 @@ impl MemoryStore {
     #[must_use]
     pub fn hot_cache(&self, now_ms: i64, limit: usize) -> Vec<CacheEntry> {
         self.cache.hot_entries(now_ms, limit)
+    }
+
+    /// L0: reads an entry without mutating access count (including falsified/superseded entries).
+    #[must_use]
+    pub fn cache_peek(&self, key: &str) -> Option<CacheEntry> {
+        self.cache.peek(key)
+    }
+
+    /// L0: marks an entry as confirmed at `now_ms`.
+    pub fn cache_confirm(&mut self, key: &str, now_ms: i64) -> Result<Option<CacheEntry>> {
+        self.cache.confirm(key, now_ms)
+    }
+
+    /// L0: marks an entry as falsified (excluded from active hot cache).
+    pub fn cache_falsify(&mut self, key: &str, now_ms: i64) -> Result<Option<CacheEntry>> {
+        self.cache.falsify(key, now_ms)
+    }
+
+    /// L0: supersedes `old_key` with a new or updated belief entry.
+    pub fn cache_supersede(
+        &mut self,
+        old_key: &str,
+        new_key: impl Into<String>,
+        value: Value,
+        citations: Vec<EventRef>,
+        now_ms: i64,
+    ) -> Result<CacheEntry> {
+        self.cache.supersede(old_key, new_key, value, citations, now_ms)
+    }
+
+    /// L0: marks two entries as mutually contested.
+    pub fn cache_mark_conflict(&mut self, key_a: &str, key_b: &str, now_ms: i64) -> Result<bool> {
+        self.cache.mark_conflict(key_a, key_b, now_ms)
+    }
+
+    /// L0: returns all entries (active and historical).
+    #[must_use]
+    pub fn cache_all(&self) -> Vec<CacheEntry> {
+        self.cache.all_entries()
     }
 
     /// L1: lists sessions with timestamps, event counts, and optional summaries.

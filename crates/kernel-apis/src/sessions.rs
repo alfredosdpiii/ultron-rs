@@ -7,6 +7,7 @@ use crate::{ApiModule, Request};
 use serde_json::{Map, Value, json};
 use session_journal::search::{self, Branch, EntryText, Matcher, Query, ReadQuery, SpanRef};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_LIMIT: usize = 50;
 /// The most hits a search returns.
@@ -28,6 +29,8 @@ pub struct SessionsModule {
     now: Clock,
     /// Session files larger than this are listed without reading them and not searched.
     max_bytes: u64,
+    /// Optional local pure-Rust L0/L1/L2 memory-log store for BM25 search and `memory://` span reads.
+    memory_log: Option<Arc<Mutex<memory_log::MemoryStore>>>,
 }
 
 impl SessionsModule {
@@ -44,7 +47,14 @@ impl SessionsModule {
             cwd: cwd.into(),
             now,
             max_bytes: search::MAX_SEARCH_BYTES,
+            memory_log: None,
         }
+    }
+
+    /// Attaches a shared `memory-log` store so `sessions.search` / `sessions.read` can query L1/L2 history.
+    pub fn with_memory_log(mut self, store: Arc<Mutex<memory_log::MemoryStore>>) -> Self {
+        self.memory_log = Some(store);
+        self
     }
 
     /// The largest session file read (default [`search::MAX_SEARCH_BYTES`]).
@@ -119,7 +129,7 @@ impl SessionsModule {
     fn search(&self, payload: &Map<String, Value>, request: &Request<'_>) -> Result<Value, String> {
         let query = self.build_query(payload)?;
         let found = search::grep(&self.roots, &query, &|| request.signal.is_aborted());
-        let hits: Vec<Value> = found
+        let mut hits: Vec<Value> = found
             .hits
             .into_iter()
             .map(|hit| {
@@ -137,6 +147,10 @@ impl SessionsModule {
                 })
             })
             .collect();
+        if query.cwd.is_none() || !query.sessions.is_empty() {
+            self.append_memory_log_hits(payload, &query, &mut hits);
+        }
+        hits.truncate(query.limit);
         Ok(json!({
             "hits": hits,
             "searched": found.searched,
@@ -144,6 +158,42 @@ impl SessionsModule {
             "errors": found.errors,
             "current": self.session_id,
         }))
+    }
+
+    fn append_memory_log_hits(&self, payload: &Map<String, Value>, query: &Query, hits: &mut Vec<Value>) {
+        let Some(store_handle) = &self.memory_log else {
+            return;
+        };
+        let search_text = memory_log_query_text(payload);
+        if search_text.is_empty() {
+            return;
+        }
+        let mut store = jsrt::sync::lock(store_handle);
+        if store.ensure_indexed().is_err() {
+            return;
+        }
+        let target = (query.sessions.len() == 1).then(|| query.sessions[0].as_str());
+        for hit in store.sessions_search(&search_text, target, query.limit) {
+            if !query.roles.is_empty() && !query.roles.iter().any(|role| role == &hit.role) {
+                continue;
+            }
+            if query.since_ms.is_some_and(|min_ms| (hit.ts_ms as f64) < min_ms) {
+                continue;
+            }
+            hits.push(json!({
+                "session": hit.session_id,
+                "cwd": Value::Null,
+                "entry": hit.seq.to_string(),
+                "seq": hit.seq,
+                "timestamp": jsrt::date::iso_string(hit.ts_ms),
+                "role": hit.role,
+                "tool": Value::Null,
+                "snippet": hit.snippet,
+                "matches": 1,
+                "score": hit.score,
+                "span": format!("memory://{}#{}..{}", hit.session_id, hit.seq, hit.seq),
+            }));
+        }
     }
 
     fn parse_span(&self, payload: &Map<String, Value>) -> Result<SpanRef, String> {
@@ -181,8 +231,21 @@ impl SessionsModule {
     }
 
     fn read(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+        if let Some(span) = optional_text(payload, "span")?
+            && let Some(rest) = span.strip_prefix("memory://")
+        {
+            return self.read_memory_log_span(rest, payload);
+        }
         let query = self.build_read_query(payload)?;
-        let read = search::read(&self.roots, &query)?;
+        let read = match search::read(&self.roots, &query) {
+            Ok(read) => read,
+            Err(err) => {
+                if let Some(result) = self.try_read_memory_log_session(&query.span, payload)? {
+                    return Ok(result);
+                }
+                return Err(err);
+            }
+        };
         let m = &read.metadata;
         Ok(json!({
             "session": {
@@ -200,6 +263,105 @@ impl SessionsModule {
             "truncated": read.truncated,
         }))
     }
+
+    fn read_memory_log_span(&self, rest: &str, payload: &Map<String, Value>) -> Result<Value, String> {
+        let (session_id, range) = rest.split_once('#').unwrap_or((rest, ""));
+        let (from_seq, to_seq) = parse_seq_range(range, payload)?;
+        self.read_memory_log_window(session_id, from_seq, to_seq)
+    }
+
+    fn try_read_memory_log_session(
+        &self,
+        span: &SpanRef,
+        payload: &Map<String, Value>,
+    ) -> Result<Option<Value>, String> {
+        let Some(store_handle) = &self.memory_log else {
+            return Ok(None);
+        };
+        let has = jsrt::sync::lock(store_handle)
+            .has_session(&span.session)
+            .unwrap_or(false);
+        if !has {
+            return Ok(None);
+        }
+        let from_seq = span.from.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let limit = count(payload, "limit", DEFAULT_READ_LIMIT, 1)? as u64;
+        let to_seq = span
+            .to
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or_else(|| from_seq.saturating_add(limit.saturating_sub(1)));
+        self.read_memory_log_window(&span.session, from_seq, to_seq).map(Some)
+    }
+
+    fn read_memory_log_window(&self, session_id: &str, from_seq: u64, to_seq: u64) -> Result<Value, String> {
+        let store_handle = self
+            .memory_log
+            .as_ref()
+            .ok_or_else(|| "memory-log store is not enabled".to_string())?;
+        let store = jsrt::sync::lock(store_handle);
+        let events = store
+            .sessions_read(session_id, from_seq, to_seq)
+            .map_err(|err| err.to_string())?;
+        let entries: Vec<Value> = events
+            .iter()
+            .map(|ev| {
+                json!({
+                    "id": ev.seq.to_string(),
+                    "seq": ev.seq,
+                    "timestamp": jsrt::date::iso_string(ev.ts_ms),
+                    "type": ev.kind,
+                    "role": ev.role,
+                    "tool": ev.meta.get("tool").cloned().unwrap_or(Value::Null),
+                    "text": ev.text,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "session": {
+                "id": session_id,
+                "cwd": Value::Null,
+                "path": format!("memory://{session_id}"),
+                "created": entries.first().and_then(|e| e.get("timestamp")).cloned().unwrap_or(Value::Null),
+                "modified": Value::Null,
+                "parent": Value::Null,
+                "name": Value::Null,
+                "current": false,
+            },
+            "span": format!("memory://{session_id}#{from_seq}..{to_seq}"),
+            "entries": entries,
+            "truncated": false,
+        }))
+    }
+}
+
+fn memory_log_query_text(payload: &Map<String, Value>) -> String {
+    if let Some(pattern) = payload.get("pattern").and_then(Value::as_str) {
+        return pattern.trim().to_string();
+    }
+    payload.get("terms").and_then(Value::as_array).map_or_default(|items| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+fn parse_seq_range(range: &str, payload: &Map<String, Value>) -> Result<(u64, u64), String> {
+    let around = count(payload, "around", 0, 0)? as u64;
+    let limit = count(payload, "limit", DEFAULT_READ_LIMIT, 1)? as u64;
+    if range.is_empty() {
+        return Ok((0, limit.saturating_sub(1)));
+    }
+    let (left, right) = range.split_once("..").unwrap_or((range, range));
+    let from = left
+        .parse::<u64>()
+        .map_err(|_| format!("invalid memory span range {range:?}"))?;
+    let to = right
+        .parse::<u64>()
+        .map_err(|_| format!("invalid memory span range {range:?}"))?;
+    Ok((from.saturating_sub(around), to.saturating_add(around)))
 }
 
 fn parse_matcher(payload: &Map<String, Value>) -> Result<Matcher, String> {

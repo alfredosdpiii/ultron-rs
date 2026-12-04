@@ -498,14 +498,23 @@ pub(crate) fn session_roots(config: &Config, sessions_dir: &Path) -> Vec<PathBuf
 }
 
 /// `sessions.*` of session `session_id`: its own session root (the parent of the cwd's `sessions_dir`) first, then
-/// the profile's native and Pi-format stores.
-fn session_search(config: &Config, sessions_dir: &Path, session_id: &str) -> kernel_apis::SessionsModule {
-    kernel_apis::SessionsModule::new(
+/// the profile's native and Pi-format stores, plus the shared `memory-log` store when enabled.
+fn session_search(
+    config: &Config,
+    sessions_dir: &Path,
+    session_id: &str,
+    memory_log: Option<&Path>,
+) -> kernel_apis::SessionsModule {
+    let module = kernel_apis::SessionsModule::new(
         session_roots(config, sessions_dir),
         session_id,
         &config.cwd.display().to_string(),
         kernel_apis::util::system_clock(),
-    )
+    );
+    match memory_log.and_then(|root| crate::memory_log_backend::shared_store(root).ok()) {
+        Some(store) => module.with_memory_log(store),
+        None => module,
+    }
 }
 
 /// A worktree subagent's lane: its working directory, extra environment and host.

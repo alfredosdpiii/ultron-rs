@@ -76,6 +76,25 @@ impl EventLog {
         Ok(self.log_path(session_id).is_file())
     }
 
+    pub(crate) fn event_count(&self, session_id: &str) -> Result<u64> {
+        validate_session_id(session_id)?;
+        let log_path = self.log_path(session_id);
+        if !log_path.is_file() {
+            return Ok(0);
+        }
+
+        let idx_path = self.idx_path(session_id);
+        if let Ok(meta) = fs::metadata(&idx_path) {
+            let len = meta.len();
+            if len > 0 && len.is_multiple_of(OFFSET_WIDTH as u64) {
+                return Ok(len / OFFSET_WIDTH as u64);
+            }
+        }
+
+        let offsets = self.load_or_rebuild_offsets(session_id)?;
+        Ok(offsets.len() as u64)
+    }
+
     pub(crate) fn read_range(&self, session_id: &str, from_seq: u64, to_seq: u64) -> Result<Vec<Event>> {
         validate_session_id(session_id)?;
         if from_seq > to_seq {

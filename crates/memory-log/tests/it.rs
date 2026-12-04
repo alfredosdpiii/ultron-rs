@@ -212,3 +212,27 @@ fn hot_cache_ttl_and_invalidation() {
     assert_eq!(removed, 1);
     assert!(reopened.hot_cache(2500, 10).is_empty());
 }
+
+#[test]
+fn persisted_index_loads_incrementally() {
+    let dir = tempdir().unwrap();
+    {
+        let mut first = MemoryStore::open(dir.path()).unwrap();
+        first
+            .append("s-inc", make_event(100, "user", "message", "initial Lisbon note"))
+            .unwrap();
+        first.save_index().unwrap();
+    }
+    assert!(dir.path().join("index.bin").is_file());
+
+    // Append a second event via lazy open (without rebuilding), then reopen and search both.
+    {
+        let mut lazy = MemoryStore::open_lazy(dir.path()).unwrap();
+        lazy.append("s-inc", make_event(200, "user", "message", "follow-up Alfama note"))
+            .unwrap();
+    }
+
+    let reopened = MemoryStore::open(dir.path()).unwrap();
+    assert_eq!(reopened.sessions_search("Lisbon", None, 5).len(), 1);
+    assert_eq!(reopened.sessions_search("Alfama", None, 5).len(), 1);
+}

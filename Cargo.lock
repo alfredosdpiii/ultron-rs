@@ -3271,6 +3271,7 @@ dependencies = [
  "ultron-host",
  "ultron-jsrt",
  "ultron-kernel",
+ "ultron-memory-log",
  "ultron-model-scope",
  "ultron-protocol",
  "ultron-resources",

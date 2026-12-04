@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::types::{CacheEntry, EventRef, Result};
+use crate::types::{BeliefStatus, CacheEntry, EventRef, Result};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CacheFile {
@@ -50,6 +50,11 @@ impl HotCache {
             updated_ms: now_ms,
             expires_ms,
             access_count: prev_access,
+            status: BeliefStatus::Confirmed,
+            confidence: 1.0,
+            last_confirmed_ms: Some(now_ms),
+            supersedes: None,
+            contradicts: Vec::new(),
         };
 
         self.entries.insert(key, entry.clone());
@@ -82,11 +87,90 @@ impl HotCache {
             self.persist()?;
             return Ok(None);
         }
+        if !entry.status.is_active() {
+            return Ok(None);
+        }
 
         entry.access_count += 1;
         let cloned = entry.clone();
         self.persist()?;
         Ok(Some(cloned))
+    }
+
+    pub(crate) fn peek(&self, key: &str) -> Option<CacheEntry> {
+        self.entries.get(key).cloned()
+    }
+
+    pub(crate) fn confirm(&mut self, key: &str, now_ms: i64) -> Result<Option<CacheEntry>> {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Ok(None);
+        };
+        entry.status = BeliefStatus::Confirmed;
+        entry.last_confirmed_ms = Some(now_ms);
+        entry.updated_ms = now_ms;
+        let cloned = entry.clone();
+        self.persist()?;
+        Ok(Some(cloned))
+    }
+
+    pub(crate) fn falsify(&mut self, key: &str, now_ms: i64) -> Result<Option<CacheEntry>> {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Ok(None);
+        };
+        entry.status = BeliefStatus::Falsified;
+        entry.updated_ms = now_ms;
+        let cloned = entry.clone();
+        self.persist()?;
+        Ok(Some(cloned))
+    }
+
+    pub(crate) fn supersede(
+        &mut self,
+        old_key: &str,
+        new_key: impl Into<String>,
+        value: Value,
+        citations: Vec<EventRef>,
+        now_ms: i64,
+    ) -> Result<CacheEntry> {
+        let new_key = new_key.into();
+        let prev_cite = self.entries.get(old_key).and_then(|old| old.citations.first().cloned());
+        if old_key != new_key
+            && let Some(old) = self.entries.get_mut(old_key)
+        {
+            old.status = BeliefStatus::Superseded;
+            old.updated_ms = now_ms;
+        }
+        let mut entry = self.put_unflushed(new_key, value, citations, now_ms, None);
+        entry.supersedes = prev_cite;
+        self.entries.insert(entry.key.clone(), entry.clone());
+        self.persist()?;
+        Ok(entry)
+    }
+
+    pub(crate) fn mark_conflict(&mut self, key_a: &str, key_b: &str, now_ms: i64) -> Result<bool> {
+        if !self.entries.contains_key(key_a) || !self.entries.contains_key(key_b) {
+            return Ok(false);
+        }
+        if let Some(left) = self.entries.get_mut(key_a) {
+            left.status = BeliefStatus::Contested;
+            left.updated_ms = now_ms;
+            if !left.contradicts.iter().any(|k| k == key_b) {
+                left.contradicts.push(key_b.to_string());
+            }
+        }
+        if let Some(right) = self.entries.get_mut(key_b) {
+            right.status = BeliefStatus::Contested;
+            right.updated_ms = now_ms;
+            if !right.contradicts.iter().any(|k| k == key_a) {
+                right.contradicts.push(key_a.to_string());
+            }
+        }
+        self.persist()?;
+        Ok(true)
+    }
+
+    pub(crate) fn all_entries(&self) -> Vec<CacheEntry> {
+        self.entries.values().cloned().collect()
     }
 
     pub(crate) fn invalidate_key(&mut self, key: &str) -> Result<bool> {
@@ -133,7 +217,7 @@ impl HotCache {
         let mut active: Vec<CacheEntry> = self
             .entries
             .values()
-            .filter(|entry| !is_expired(entry, now_ms))
+            .filter(|entry| entry.status.is_active() && !is_expired(entry, now_ms))
             .cloned()
             .collect();
 

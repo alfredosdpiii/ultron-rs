@@ -18,6 +18,7 @@ fancy-regex = "=0.19.2"
 host = { package = "ultron-host", path = "../host", version = "=1.0.2" }
 jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
 kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
+memory-log = { package = "ultron-memory-log", path = "../memory-log", version = "=1.0.2" }
 model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
 protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
 resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }

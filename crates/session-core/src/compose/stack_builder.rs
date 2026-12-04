@@ -407,7 +407,12 @@ impl Runtime {
                 stores.module("family"),
                 kernel_apis::FamilyOptions::default(),
             )),
-            sessions: Arc::new(session_search(config, &self.sessions_dir, session_id)),
+            sessions: Arc::new(session_search(
+                config,
+                &self.sessions_dir,
+                session_id,
+                self.memory_log.as_deref(),
+            )),
             web: Arc::new(crate::session_web::WebModule::new(config.clone(), root_model, keys)),
         }
     }

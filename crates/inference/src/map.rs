@@ -203,9 +203,16 @@ impl Frames {
                 )
             })
             .collect();
-        run_concurrent(&frames, concurrency as usize, |frame| {
-            session.run_frame(frame, &inference.lane, signal);
-        });
+        if !options.prefix.is_empty() && frames.len() > 1 && concurrency > 1 {
+            session.run_frame(&frames[0], &inference.lane, signal);
+            run_concurrent(&frames[1..], concurrency as usize, |frame| {
+                session.run_frame(frame, &inference.lane, signal);
+            });
+        } else {
+            run_concurrent(&frames, concurrency as usize, |frame| {
+                session.run_frame(frame, &inference.lane, signal);
+            });
+        }
         let mut usage = (0, 0, 0.0);
         let results: Vec<Value> = frames
             .iter()

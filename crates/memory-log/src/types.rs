@@ -89,7 +89,41 @@ pub struct MatchedEvent {
     pub event: Event,
 }
 
-/// L0 materialized hot-cache entry with provenance pointers into L2.
+/// Epistemic lifecycle state of an L0 belief/cache entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeliefStatus {
+    Hypothesis,
+    #[default]
+    Confirmed,
+    Contested,
+    Falsified,
+    Superseded,
+}
+
+impl BeliefStatus {
+    #[must_use]
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Hypothesis | Self::Confirmed | Self::Contested)
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hypothesis => "hypothesis",
+            Self::Confirmed => "confirmed",
+            Self::Contested => "contested",
+            Self::Falsified => "falsified",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
+fn default_confidence() -> f64 {
+    1.0
+}
+
+/// L0 materialized hot-cache entry with provenance pointers into L2 and epistemic status.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CacheEntry {
     pub key: String,
@@ -100,6 +134,16 @@ pub struct CacheEntry {
     pub expires_ms: Option<i64>,
     #[serde(default)]
     pub access_count: u64,
+    #[serde(default)]
+    pub status: BeliefStatus,
+    #[serde(default = "default_confidence")]
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_confirmed_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<EventRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contradicts: Vec<String>,
 }
 
 /// Errors produced by `MemoryStore`.

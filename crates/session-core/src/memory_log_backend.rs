@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
 use kernel_apis::memory::{ErrorCode, worker_scope_tags};
-use memory_log::{CacheEntry, EventRef, MemoryStore, NewEvent, SearchHit};
+use memory_log::{CacheEntry, Event, EventRef, MemoryStore, NewEvent, SearchHit};
 use serde_json::{Map, Value, json};
 
 const MEMORY_SESSION_ID: &str = "ultron-memory";
@@ -20,7 +20,7 @@ fn store_pool() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<MemoryStore>>>> {
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn shared_store(root: &Path) -> Result<Arc<Mutex<MemoryStore>>, String> {
+pub(crate) fn shared_store(root: &Path) -> Result<Arc<Mutex<MemoryStore>>, String> {
     let key = root.to_path_buf();
     let mut pool = jsrt::sync::lock(store_pool());
     if let Some(existing) = pool.get(&key) {
@@ -30,6 +30,40 @@ fn shared_store(root: &Path) -> Result<Arc<Mutex<MemoryStore>>, String> {
     let handle = Arc::new(Mutex::new(store));
     pool.insert(key, handle.clone());
     Ok(handle)
+}
+
+struct TagFilter {
+    requested: Vec<String>,
+    exact: bool,
+    global_tag: Option<String>,
+}
+
+impl TagFilter {
+    fn from_request(request: &Value) -> Self {
+        let requested = string_array(request.get("tags"));
+        let exact = request["tags_match"].as_str() == Some("exact");
+        let global_tag = requested.iter().find(|tag| tag.starts_with("ultron:global:")).cloned();
+        Self {
+            requested,
+            exact,
+            global_tag,
+        }
+    }
+
+    /// Returns the tag list to emit if `item_tags` matches this request, or `None` to filter out.
+    fn resolve(&self, item_tags: &[String]) -> Option<Vec<String>> {
+        if self.requested.is_empty() {
+            return Some(item_tags.to_vec());
+        }
+        if item_tags.is_empty() {
+            return self.global_tag.as_ref().map(|tag| vec![tag.clone()]);
+        }
+        if self.exact {
+            return exact_tag_match(item_tags, &self.requested).then(|| self.requested.clone());
+        }
+        let has_overlap = item_tags.iter().any(|tag| self.requested.contains(tag));
+        has_overlap.then(|| item_tags.to_vec())
+    }
 }
 
 /// Local `MemoryBackend` using `MemoryStore` (L0 hot cache + lazy L1 BM25 + L2 immutable event log).
@@ -129,7 +163,7 @@ impl MemoryBackend for MemoryLogBackend {
     }
 
     fn supports(&self, call: &str) -> bool {
-        matches!(call, "recall" | "retain" | "get" | "delete")
+        matches!(call, "recall" | "retain" | "get" | "delete" | "claims")
     }
 
     fn recall(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
@@ -144,14 +178,15 @@ impl MemoryBackend for MemoryLogBackend {
 
         let want_world = wants_type(request, "world");
         let want_experience = wants_type(request, "experience");
+        let tag_filter = TagFilter::from_request(request);
         let now_ms = current_time_ms();
 
         let mut store = jsrt::sync::lock(&self.store);
         let mut results = Vec::new();
-        let mut seen_ids = HashSet::new();
+        let mut seen_keys = HashSet::new();
 
         if want_world {
-            collect_l0_hits(&store, query, now_ms, &mut seen_ids, &mut results);
+            collect_l0_hits(&store, query, now_ms, &tag_filter, &mut seen_keys, &mut results);
         }
 
         if signal.is_aborted() {
@@ -161,20 +196,15 @@ impl MemoryBackend for MemoryLogBackend {
         store
             .ensure_indexed()
             .map_err(|_| ErrorCode::StoreError.as_str().to_string())?;
-        for hit in store.sessions_search(query, None, RECALL_LIMIT) {
-            let is_memory = hit.role == "memory" || hit.session_id.starts_with("memorantado-");
-            if (is_memory && !want_world) || (!is_memory && !want_experience) {
-                continue;
-            }
-            let id = format!("{}:{}", hit.session_id, hit.seq);
-            if !seen_ids.insert(id.clone()) {
-                continue;
-            }
-            results.push(search_hit_to_value(&hit, id, is_memory));
-            if results.len() >= RECALL_LIMIT {
-                break;
-            }
-        }
+        collect_l1_hits(
+            &store,
+            query,
+            want_world,
+            want_experience,
+            &tag_filter,
+            &mut seen_keys,
+            &mut results,
+        );
 
         Ok(json!({"results": results}))
     }
@@ -254,29 +284,331 @@ impl MemoryBackend for MemoryLogBackend {
     fn operation(&self, _operation_id: &str, _signal: &Signal) -> Result<Value, String> {
         Err(ErrorCode::UnsupportedApi.as_str().to_string())
     }
+
+    fn unit(&self, unit_id: &str, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let store = jsrt::sync::lock(&self.store);
+        let Some(entry) = store.cache_peek(unit_id) else {
+            return Err(ErrorCode::UnknownMemory.as_str().to_string());
+        };
+        let (text, tags, _) = unpack_cache_value(&entry.value);
+        let state = if entry.status.is_active() {
+            "active"
+        } else {
+            "invalidated"
+        };
+        Ok(json!({
+            "id": unit_id,
+            "text": text,
+            "tags": tags,
+            "type": "world",
+            "document_id": unit_id,
+            "state": state,
+        }))
+    }
+
+    fn curate(&self, unit_id: &str, request: &Value, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        if request["state"] != "invalidated" {
+            return Err(ErrorCode::UnsupportedApi.as_str().to_string());
+        }
+        let now_ms = current_time_ms();
+        let reason = request["reason"].as_str().unwrap_or("invalidated");
+        let mut store = jsrt::sync::lock(&self.store);
+        let entry = store
+            .cache_falsify(unit_id, now_ms)
+            .map_err(|_| ErrorCode::StoreError.as_str().to_string())?
+            .ok_or_else(|| ErrorCode::UnknownMemory.as_str().to_string())?;
+        append_tombstone(&mut store, unit_id, reason, now_ms);
+        Ok(claim_json(&entry))
+    }
+
+    fn mental_model(&self, id: &str, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let key = format!("brief:{id}");
+        let store = jsrt::sync::lock(&self.store);
+        let Some(entry) = store.cache_peek(&key).filter(|item| item.status.is_active()) else {
+            return Ok(Value::Null);
+        };
+        let (text, _, _) = unpack_cache_value(&entry.value);
+        Ok(json!({
+            "id": id,
+            "content": text,
+            "last_refreshed_at": jsrt::date::iso_string(entry.updated_ms),
+            "writer": "dreaming",
+        }))
+    }
+
+    fn create_mental_model(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let id = request["id"]
+            .as_str()
+            .filter(|val| !val.is_empty())
+            .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
+        let content = request["content"].as_str().unwrap_or_default();
+        let key = format!("brief:{id}");
+        let now_ms = current_time_ms();
+        let mut store = jsrt::sync::lock(&self.store);
+        store
+            .cache_put(
+                key,
+                json!({"text": content, "tags": [], "metadata": {}}),
+                Vec::new(),
+                now_ms,
+                None,
+            )
+            .map_err(|_| ErrorCode::StoreError.as_str().to_string())?;
+        Ok(json!({"id": id, "content": content}))
+    }
+
+    fn list(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let wanted_tags = string_array(request.get("tags"));
+        let wanted_status = request["status"].as_str().unwrap_or("active");
+        let confirmed_before = request["confirmedBefore"].as_str().and_then(jsrt::date::parse_date);
+        let limit = request["limit"].as_u64().map_or(200, |val| val as usize);
+        let sort_confirmed = request["sort"].as_str() == Some("confirmed");
+
+        let store = jsrt::sync::lock(&self.store);
+        let mut entries: Vec<CacheEntry> = store
+            .cache_all()
+            .into_iter()
+            .filter(|entry| !entry.key.starts_with("brief:"))
+            .filter(|entry| matches_claim_status(entry, wanted_status))
+            .filter(|entry| matches_exact_or_any_tags(entry, &wanted_tags))
+            .filter(|entry| is_confirmed_before(entry, confirmed_before))
+            .collect();
+
+        if sort_confirmed {
+            entries.sort_by_key(|entry| entry.last_confirmed_ms.unwrap_or(entry.updated_ms));
+        } else {
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_ms));
+        }
+        entries.truncate(limit);
+
+        let claims: Vec<Value> = entries.iter().map(claim_json).collect();
+        Ok(json!({"claims": claims}))
+    }
+
+    fn confirm(&self, id: &str, _request: &Value, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let mut store = jsrt::sync::lock(&self.store);
+        let entry = store
+            .cache_confirm(id, current_time_ms())
+            .map_err(|_| ErrorCode::StoreError.as_str().to_string())?
+            .ok_or_else(|| ErrorCode::UnknownMemory.as_str().to_string())?;
+        Ok(claim_json(&entry))
+    }
+
+    fn supersede(&self, id: &str, request: &Value, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let text = request["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
+
+        let now_ms = current_time_ms();
+        let mut store = jsrt::sync::lock(&self.store);
+        let prev = store
+            .cache_peek(id)
+            .ok_or_else(|| ErrorCode::UnknownMemory.as_str().to_string())?;
+
+        let (_, prev_tags, prev_meta) = unpack_cache_value(&prev.value);
+        let metadata = request
+            .get("metadata")
+            .filter(|val| val.is_object())
+            .cloned()
+            .unwrap_or(prev_meta);
+
+        let mut meta = Map::new();
+        meta.insert("source".into(), json!("ultron"));
+        meta.insert("document_id".into(), json!(id));
+        meta.insert("tags".into(), prev_tags.clone());
+        meta.insert("metadata".into(), metadata.clone());
+        let stored = store
+            .append(
+                MEMORY_SESSION_ID,
+                NewEvent {
+                    ts_ms: now_ms,
+                    role: "memory".to_string(),
+                    kind: "supersede".to_string(),
+                    text: text.to_string(),
+                    meta,
+                },
+            )
+            .map_err(|_| ErrorCode::StoreError.as_str().to_string())?;
+
+        let value = json!({"text": text, "tags": prev_tags, "metadata": metadata, "document_id": id});
+        let entry = store
+            .cache_supersede(
+                id,
+                id,
+                value,
+                vec![EventRef::new(MEMORY_SESSION_ID, stored.seq)],
+                now_ms,
+            )
+            .map_err(|_| ErrorCode::StoreError.as_str().to_string())?;
+        Ok(claim_json(&entry))
+    }
+
+    fn conflict(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
+        if signal.is_aborted() {
+            return Err(ErrorCode::Aborted.as_str().to_string());
+        }
+        let left = request["id"]
+            .as_str()
+            .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
+        let right = request["conflictingId"]
+            .as_str()
+            .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
+        let mut store = jsrt::sync::lock(&self.store);
+        let marked = store
+            .cache_mark_conflict(left, right, current_time_ms())
+            .map_err(|_| ErrorCode::StoreError.as_str().to_string())?;
+        if !marked {
+            return Err(ErrorCode::UnknownMemory.as_str().to_string());
+        }
+        Ok(json!({"id": left, "conflictingId": right, "status": "contested"}))
+    }
 }
 
 fn collect_l0_hits(
     store: &MemoryStore,
     query: &str,
     now_ms: i64,
-    seen_ids: &mut HashSet<String>,
+    tag_filter: &TagFilter,
+    seen_keys: &mut HashSet<String>,
     results: &mut Vec<Value>,
 ) {
     let hot = store.hot_cache(now_ms, 2000);
-    for (score, entry) in score_hot_cache(&hot, query, L0_LIMIT) {
-        let hit = cache_entry_to_hit(&entry, score);
-        if let Some(id) = hit["id"].as_str() {
-            seen_ids.insert(id.to_string());
+    for (score, entry) in score_hot_cache(&hot, query, L0_LIMIT * 4) {
+        let (text, raw_tags, metadata) = unpack_cache_value(&entry.value);
+        let item_tags = string_array(Some(&raw_tags));
+        let Some(emit_tags) = tag_filter.resolve(&item_tags) else {
+            continue;
+        };
+        if !seen_keys.insert(entry.key.clone()) {
+            continue;
         }
-        results.push(hit);
+        results.push(json!({
+            "id": entry.key,
+            "document_id": entry.key,
+            "text": text,
+            "type": "world",
+            "score": score,
+            "tags": emit_tags,
+            "metadata": metadata,
+        }));
+        if results.len() >= L0_LIMIT {
+            break;
+        }
     }
+}
+
+fn collect_l1_hits(
+    store: &MemoryStore,
+    query: &str,
+    want_world: bool,
+    want_experience: bool,
+    tag_filter: &TagFilter,
+    seen_keys: &mut HashSet<String>,
+    results: &mut Vec<Value>,
+) {
+    for hit in store.sessions_search(query, None, RECALL_LIMIT * 2) {
+        if results.len() >= RECALL_LIMIT {
+            break;
+        }
+        let is_memory = hit.role == "memory" || hit.session_id.starts_with("memorantado-");
+        if (is_memory && !want_world) || (!is_memory && !want_experience) {
+            continue;
+        }
+        let event = store
+            .sessions_read(&hit.session_id, hit.seq, hit.seq)
+            .ok()
+            .and_then(|mut list| list.pop());
+        let Some(value) = hydrate_l1_hit(&hit, event.as_ref(), is_memory, tag_filter, seen_keys) else {
+            continue;
+        };
+        results.push(value);
+    }
+}
+
+fn hydrate_l1_hit(
+    hit: &SearchHit,
+    event: Option<&Event>,
+    is_memory: bool,
+    tag_filter: &TagFilter,
+    seen_keys: &mut HashSet<String>,
+) -> Option<Value> {
+    let doc_id = event.and_then(|ev| ev.meta.get("document_id")).and_then(Value::as_str);
+    let dedup_key = doc_id.map_or_else(|| format!("{}:{}", hit.session_id, hit.seq), str::to_string);
+    if seen_keys.contains(&dedup_key) {
+        return None;
+    }
+
+    let raw_tags = event.and_then(|ev| ev.meta.get("tags"));
+    let item_tags = string_array(raw_tags);
+    let emit_tags = tag_filter.resolve(&item_tags)?;
+    seen_keys.insert(dedup_key.clone());
+
+    let metadata = event
+        .and_then(|ev| ev.meta.get("metadata"))
+        .filter(|val| val.is_object())
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "session_id": hit.session_id,
+                "seq": hit.seq,
+                "role": hit.role,
+                "kind": hit.kind,
+            })
+        });
+    let kind = if is_memory { "world" } else { "experience" };
+
+    Some(json!({
+        "id": dedup_key,
+        "document_id": doc_id.unwrap_or(&hit.session_id),
+        "text": hit.snippet,
+        "type": kind,
+        "score": hit.score,
+        "tags": emit_tags,
+        "metadata": metadata,
+    }))
 }
 
 fn wants_type(request: &Value, kind: &str) -> bool {
     request["types"]
         .as_array()
         .is_none_or(|types| types.iter().any(|item| item == kind))
+}
+
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn exact_tag_match(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len() && left.iter().all(|tag| right.contains(tag))
 }
 
 fn score_hot_cache(entries: &[CacheEntry], query: &str, limit: usize) -> Vec<(f64, CacheEntry)> {
@@ -311,37 +643,6 @@ fn score_hot_cache(entries: &[CacheEntry], query: &str, limit: usize) -> Vec<(f6
     scored
 }
 
-fn cache_entry_to_hit(entry: &CacheEntry, score: f64) -> Value {
-    let (text, tags, metadata) = unpack_cache_value(&entry.value);
-    json!({
-        "id": entry.key,
-        "document_id": entry.key,
-        "text": text,
-        "type": "world",
-        "score": score,
-        "tags": tags,
-        "metadata": metadata,
-    })
-}
-
-fn search_hit_to_value(hit: &SearchHit, id: String, is_memory: bool) -> Value {
-    let kind = if is_memory { "world" } else { "experience" };
-    json!({
-        "id": id,
-        "document_id": hit.session_id,
-        "text": hit.snippet,
-        "type": kind,
-        "score": hit.score,
-        "tags": [],
-        "metadata": {
-            "session_id": hit.session_id,
-            "seq": hit.seq,
-            "role": hit.role,
-            "kind": hit.kind,
-        },
-    })
-}
-
 fn unpack_cache_value(value: &Value) -> (String, Value, Value) {
     if let Some(text) = value.as_str() {
         return (text.to_string(), json!([]), json!({}));
@@ -370,6 +671,70 @@ fn sanitize_session_id(raw: &str) -> String {
     }
 }
 
+fn append_tombstone(store: &mut MemoryStore, doc_id: &str, reason: &str, now_ms: i64) {
+    let mut meta = Map::new();
+    meta.insert("document_id".into(), json!(doc_id));
+    meta.insert("reason".into(), json!(reason));
+    let _ = store.append(
+        MEMORY_SESSION_ID,
+        NewEvent {
+            ts_ms: now_ms,
+            role: "system".to_string(),
+            kind: "tombstone".to_string(),
+            text: format!("invalidated {doc_id}: {reason}"),
+            meta,
+        },
+    );
+}
+
+fn matches_claim_status(entry: &CacheEntry, wanted: &str) -> bool {
+    match wanted {
+        "active" => entry.status.is_active(),
+        "invalidated" | "falsified" => entry.status == memory_log::BeliefStatus::Falsified,
+        "superseded" => entry.status == memory_log::BeliefStatus::Superseded,
+        "all" => true,
+        other => entry.status.as_str() == other,
+    }
+}
+
+fn matches_exact_or_any_tags(entry: &CacheEntry, wanted_tags: &[String]) -> bool {
+    if wanted_tags.is_empty() {
+        return true;
+    }
+    let (_, raw_tags, _) = unpack_cache_value(&entry.value);
+    let item_tags = string_array(Some(&raw_tags));
+    exact_tag_match(&item_tags, wanted_tags)
+}
+
+fn is_confirmed_before(entry: &CacheEntry, cutoff: Option<i64>) -> bool {
+    let confirmed_at = entry.last_confirmed_ms.unwrap_or(entry.updated_ms);
+    cutoff.is_none_or(|limit| confirmed_at < limit)
+}
+
+fn claim_json(entry: &CacheEntry) -> Value {
+    let (text, tags, metadata) = unpack_cache_value(&entry.value);
+    let kind = metadata["ultron_type"].as_str().unwrap_or("fact");
+    let status = match entry.status {
+        memory_log::BeliefStatus::Falsified => "invalidated",
+        memory_log::BeliefStatus::Superseded => "superseded",
+        _ => "active",
+    };
+    let updated_iso = jsrt::date::iso_string(entry.updated_ms);
+    let confirmed_iso = jsrt::date::iso_string(entry.last_confirmed_ms.unwrap_or(entry.updated_ms));
+    json!({
+        "id": entry.key,
+        "key": entry.key,
+        "kind": kind,
+        "text": text,
+        "tags": tags,
+        "metadata": metadata,
+        "status": status,
+        "beliefStatus": entry.status.as_str(),
+        "lastConfirmedAt": confirmed_iso,
+        "createdAt": updated_iso,
+    })
+}
+
 fn current_time_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -379,7 +744,31 @@ fn current_time_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernel::store::MemoryDocumentStore;
+    use kernel_apis::{MemoryService, worker_gate};
     use tempfile::tempdir;
+
+    fn recall_exact(backend: &MemoryLogBackend, query: &str, tag: &str, signal: &Signal) -> Vec<Value> {
+        let req = json!({
+            "query": query,
+            "types": ["world"],
+            "tags": [tag],
+            "tags_match": "exact",
+        });
+        let out = backend.recall(&req, signal).unwrap();
+        out["results"].as_array().cloned().unwrap_or_default()
+    }
+
+    fn prepare_one(service: &MemoryService, query: &str, task: &str, scope: &str, signal: &Signal) -> String {
+        let mut req = Map::new();
+        req.insert("query".into(), json!(query));
+        req.insert("taskId".into(), json!(task));
+        req.insert("scope".into(), json!(scope));
+        let out = service.prepare(&req, signal).unwrap();
+        let hits = out["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        hits[0]["text"].as_str().unwrap().to_string()
+    }
 
     #[test]
     fn retain_recall_get_delete() {
@@ -404,16 +793,57 @@ mod tests {
             "The deploy server runs in Lisbon timezone Europe/Lisbon"
         );
 
-        let recalled = backend
-            .recall(&json!({"query": "Lisbon timezone", "types": ["world"]}), &signal)
-            .unwrap();
-        let results = recalled["results"].as_array().unwrap();
-        assert!(!results.is_empty());
+        let results = recall_exact(&backend, "Lisbon timezone", "ultron:project:abc", &signal);
+        assert_eq!(results.len(), 1);
         assert_eq!(results[0]["document_id"], "doc-1");
 
         let deleted = backend.delete("doc-1", &signal).unwrap();
         assert_eq!(deleted["memory_units_deleted"], 1);
         assert!(backend.get("doc-1", &signal).is_err());
+
+        let after_delete = recall_exact(&backend, "Lisbon timezone", "ultron:project:abc", &signal);
+        assert!(after_delete.is_empty());
+    }
+
+    #[test]
+    fn service_prepare_and_turn_recall() {
+        let dir = tempdir().unwrap();
+        {
+            let mut seed = MemoryStore::open(dir.path()).unwrap();
+            seed.append(
+                "agy-imported",
+                NewEvent {
+                    ts_ms: 1000,
+                    role: "user".to_string(),
+                    kind: "user_input".to_string(),
+                    text: "Remember our Alfama espresso spot in Lisbon".to_string(),
+                    meta: Map::new(),
+                },
+            )
+            .unwrap();
+        }
+
+        let raw = MemoryLogBackend::for_session(dir.path(), "s1", "/proj", "/home").unwrap();
+        let docs = Arc::new(MemoryDocumentStore::default());
+        let service = MemoryService::new(docs, Arc::new(raw), worker_gate()).unwrap();
+        let signal = Signal::new();
+
+        let mut prop = Map::new();
+        prop.insert("text".into(), json!("Project builds with cargo workspace"));
+        prop.insert("scope".into(), json!("project"));
+        prop.insert("evidence".into(), json!([{"ref": "Cargo.toml"}]));
+        let proposed = service.propose(&prop, &signal).unwrap();
+        assert_eq!(proposed["state"], "stored");
+
+        let proj_text = prepare_one(&service, "cargo workspace", "t1", "project", &signal);
+        assert!(proj_text.contains("cargo workspace"));
+
+        let glob_text = prepare_one(&service, "Alfama espresso", "t2", "global", &signal);
+        assert!(glob_text.contains("Alfama"));
+
+        let turn_hits = service.recall_for_turn("Alfama cargo workspace", 10, &signal).unwrap();
+        assert!(turn_hits.iter().any(|hit| hit["scope"] == "project"));
+        assert!(turn_hits.iter().any(|hit| hit["scope"] == "global"));
     }
 
     #[test]
@@ -433,5 +863,61 @@ mod tests {
         };
         let off_choice = crate::compose::memory_backend(&isolated_env, &settings, &agent);
         assert!(off_choice.memory_log.is_none());
+    }
+
+    #[test]
+    fn belief_claims_lifecycle() {
+        let dir = tempdir().unwrap();
+        let backend = MemoryLogBackend::for_session(dir.path(), "s1", "/proj", "/home").unwrap();
+        let signal = Signal::new();
+
+        let first = json!({
+            "document_id": "b1",
+            "content": "Build uses cargo",
+            "tags": ["ultron:project:p1"],
+            "update_mode": "replace"
+        });
+        let second = json!({
+            "document_id": "b2",
+            "content": "Build uses make",
+            "tags": ["ultron:project:p1"],
+            "update_mode": "replace"
+        });
+        backend.retain(&json!({"items": [first, second]}), &signal).unwrap();
+
+        let listed = backend
+            .list(&json!({"tags": ["ultron:project:p1"], "sort": "confirmed"}), &signal)
+            .unwrap();
+        assert_eq!(listed["claims"].as_array().unwrap().len(), 2);
+
+        let confirmed = backend.confirm("b1", &json!({}), &signal).unwrap();
+        assert_eq!(confirmed["beliefStatus"], "confirmed");
+
+        let contested = backend
+            .conflict(
+                &json!({"id": "b1", "conflictingId": "b2", "reason": "build tool differs"}),
+                &signal,
+            )
+            .unwrap();
+        assert_eq!(contested["status"], "contested");
+
+        let superseded = backend
+            .supersede("b1", &json!({"text": "Build uses cargo workspace"}), &signal)
+            .unwrap();
+        assert_eq!(superseded["text"], "Build uses cargo workspace");
+
+        let falsified = backend
+            .curate(
+                "b2",
+                &json!({"state": "invalidated", "reason": "make removed"}),
+                &signal,
+            )
+            .unwrap();
+        assert_eq!(falsified["status"], "invalidated");
+
+        let active = backend
+            .list(&json!({"tags": ["ultron:project:p1"], "status": "active"}), &signal)
+            .unwrap();
+        assert_eq!(active["claims"].as_array().unwrap().len(), 1);
     }
 }
