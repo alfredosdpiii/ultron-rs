@@ -529,7 +529,7 @@ fn write_files_and_exec(
             args: &launch.args,
             env: &launch.env,
         },
-        dir,
+        &[dir],
         err,
     ))
 }
@@ -658,19 +658,30 @@ pub(crate) fn write_launch_files(files: &[(PathBuf, String)]) -> Result<(), Stri
     Ok(())
 }
 
+fn remove_cleanup_paths(paths: &[&Path]) {
+    for path in paths {
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Replace this process with the target CLI (so Ctrl-C and the exit status are its own), after starting a detached
-/// helper that removes the session's temp directory once this process id is gone. Returns only when exec fails.
-pub(crate) fn exec_with_cleanup(spec: &ExecSpec<'_>, dir: &Path, err: &mut dyn std::io::Write) -> i32 {
+/// helper that removes the session's temporary paths once this process id is gone. Returns only when exec fails.
+pub(crate) fn exec_with_cleanup(spec: &ExecSpec<'_>, cleanup: &[&Path], err: &mut dyn std::io::Write) -> i32 {
     use std::os::unix::process::CommandExt;
     let pid = std::process::id().to_string();
+    let mut shell_args = vec![
+        "-c".to_string(),
+        "while kill -0 \"$1\" 2>/dev/null; do sleep 1; done; shift; rm -rf -- \"$@\"".to_string(),
+        spec.cleanup_name.to_string(),
+        pid,
+    ];
+    shell_args.extend(cleanup.iter().map(|path| path.display().to_string()));
     let _ = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "while kill -0 \"$1\" 2>/dev/null; do sleep 1; done; rm -rf -- \"$2\"",
-            spec.cleanup_name,
-            &pid,
-            &dir.display().to_string(),
-        ])
+        .args(&shell_args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -680,7 +691,7 @@ pub(crate) fn exec_with_cleanup(spec: &ExecSpec<'_>, dir: &Path, err: &mut dyn s
         .args(spec.args)
         .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .exec();
-    let _ = std::fs::remove_dir_all(dir);
+    remove_cleanup_paths(cleanup);
     let _ = writeln!(err, "{}: {error}", spec.label);
     1
 }

@@ -2,11 +2,9 @@
 //! of its own config (`~/.gemini/config/mcp_config.json`), the only place that raises its 3-minute MCP call timeout.
 //! Ultron's model loop builds a runtime per call, and tokio IO stays on the runtime that created it, so every live
 //! agy is driven from one process-lifetime runtime thread.
-use super::{Agy, AgyDelta, Step, WorkspaceDir, delta_prompt, normalize_mime_type};
+use super::{Agy, AgyDelta, Step, WorkspaceDir, delta_prompt, tool_result};
 use crate::env::ProviderEnv;
-use crate::types::{
-    AssistantContent, Message, Model, ToolResultMessage, TranscriptContext, Usage, UserContent, UserMessageContent,
-};
+use crate::types::{AssistantContent, Message, Model, TranscriptContext, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -16,8 +14,9 @@ use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
-/// Idle eviction for live `agy` processes (2 min); evicted sessions free memory and reattach via ACP `session/load`.
-const IDLE: Duration = Duration::from_mins(2);
+/// Idle eviction for live `agy` processes (30 min); evicted sessions free memory and reattach via ACP
+/// `session/resume` / `session/load`.
+pub(super) const IDLE: Duration = Duration::from_mins(30);
 const MAX_LIVE: usize = 8;
 /// Archived (process-stopped) sessions kept for ACP `session/load` reattachment.
 const ARCHIVE_TTL: Duration = Duration::from_hours(24);
@@ -239,6 +238,12 @@ pub fn ensure_relay(home: &Path, path: &str) -> io::Result<()> {
     install_relay(&home.join(".gemini/config"), path)
 }
 
+/// Path of the PID-keyed launch record that `ultron-mcp-relay.py` checks when `ULTRON_AGY_MCP_EXEC` is absent.
+pub fn agy_session_record_path(home: &Path, pid: u32) -> PathBuf {
+    home.join(".gemini/config/ultron-agy-sessions")
+        .join(format!("{pid}.json"))
+}
+
 fn relay_entry(python: PathBuf, script: &Path) -> Value {
     json!({
         "disabled": false,
@@ -353,7 +358,7 @@ async fn reap(registry: Registry) {
         let mut pool = jsrt::sync::lock(&registry);
         let mut i = 0;
         while i < pool.live.len() {
-            if pool.live[i].used.elapsed() >= IDLE {
+            if pool.live[i].is_idle() && pool.live[i].used.elapsed() >= IDLE {
                 let evicted = pool.live.swap_remove(i);
                 pool.archive(evicted);
             } else {
@@ -459,9 +464,6 @@ async fn try_resume_archived(
     deltas: &mpsc::UnboundedSender<AgyDelta>,
 ) -> Option<Outcome> {
     let delta = &messages[archived.seen..];
-    if delta.iter().any(|m| matches!(m, Message::System(_))) {
-        return None;
-    }
     let prompt = delta_prompt_after_assistant(delta)?;
     let agy = match Agy::resume(model, messages, env, archived.session_id, archived.workspace).await {
         Ok(agy) => agy,
@@ -518,7 +520,7 @@ async fn serve(
     }
 }
 
-fn answer_held_call(id: &str, delta: &[Message]) -> Option<Step> {
+pub(super) fn answer_held_call(id: &str, delta: &[Message]) -> Option<Step> {
     let [Message::Assistant(call), Message::ToolResult(result), trailing @ ..] = delta else {
         return None;
     };
@@ -527,7 +529,11 @@ fn answer_held_call(id: &str, delta: &[Message]) -> Option<Step> {
             .content
             .iter()
             .any(|c| matches!(c, AssistantContent::ToolCall(t) if t.id == id));
-    if !matches_call || !trailing.iter().all(|m| matches!(m, Message::User(_))) {
+    if !matches_call
+        || !trailing
+            .iter()
+            .all(|m| matches!(m, Message::User(_) | Message::System(_)))
+    {
         return None;
     }
     Some(Step::Answer(tool_result(result, trailing)))
@@ -545,9 +551,6 @@ fn continuation(live: &mut Live, messages: &[Message]) -> Option<Step> {
         return None;
     }
     let delta = &messages[live.seen..];
-    if delta.iter().any(|m| matches!(m, Message::System(_))) {
-        return None;
-    }
     if let Some((id, reply)) = &live.agy.held {
         return (!reply.is_closed()).then(|| answer_held_call(id, delta)).flatten();
     }
@@ -555,49 +558,6 @@ fn continuation(live: &mut Live, messages: &[Message]) -> Option<Step> {
         return None;
     }
     delta_prompt_after_assistant(delta).map(Step::Prompt)
-}
-
-/// A tool result as an MCP `CallToolResult`, carrying any `User` messages (runtime events, steering) that arrived
-/// while the tool ran so the live `agy` turn continues instead of restarting with a truncated replay.
-fn tool_result(result: &ToolResultMessage, trailing: &[Message]) -> Value {
-    let mut content: Vec<Value> = result
-        .content
-        .iter()
-        .map(|block| match block {
-            UserContent::Text(text) => json!({"type": "text", "text": text.text}),
-            UserContent::Image(image) => json!({
-                "type": "image",
-                "data": image.data,
-                "mimeType": normalize_mime_type(&image.mime_type)
-            }),
-        })
-        .collect();
-    for message in trailing {
-        let Message::User(user) = message else {
-            continue;
-        };
-        match &user.content {
-            UserMessageContent::Text(text) => {
-                content.push(json!({"type": "text", "text": format!("[Message received while tool ran]\n{text}")}));
-            }
-            UserMessageContent::Blocks(blocks) => {
-                content.push(json!({"type": "text", "text": "[Message received while tool ran]"}));
-                for block in blocks {
-                    match block {
-                        UserContent::Text(text) => content.push(json!({"type": "text", "text": text.text})),
-                        UserContent::Image(image) => {
-                            content.push(json!({
-                                "type": "image",
-                                "data": image.data,
-                                "mimeType": normalize_mime_type(&image.mime_type)
-                            }));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    json!({"content": content, "isError": result.is_error})
 }
 
 /// What identifies a transcript prefix. Assistant and tool messages count by role, content and call id only, since

@@ -286,6 +286,15 @@ fn push_stream_chunk(
     Ok(())
 }
 
+pub(super) fn session_meta(append: Option<&str>) -> Value {
+    let mut meta = serde_json::Map::new();
+    meta.insert("agy".into(), json!({"enabledTools": []}));
+    if let Some(text) = append {
+        meta.insert("antigravity".into(), json!({"systemPrompt": {"append": text}}));
+    }
+    Value::Object(meta)
+}
+
 impl Agy {
     /// Spawns `agy acp` in `workspace` with its loopback MCP bridge ready.
     async fn spawn_in(messages: &[Message], env: Option<&ProviderEnv>, workspace: WorkspaceDir) -> io::Result<Agy> {
@@ -374,9 +383,17 @@ impl Agy {
             } else {
                 "session/load"
             };
+            let supports_append =
+                init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"].as_bool() == Some(true);
+            let append = supports_append.then(|| system_text(messages)).flatten();
             let cwd = agy.workspace.as_ref().expect("workspace").path().to_path_buf();
-            agy.request(method, json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []}))
-                .await?;
+            let params = json!({
+                "sessionId": session_id,
+                "cwd": cwd,
+                "mcpServers": [],
+                "_meta": session_meta(append.as_deref()),
+            });
+            agy.request(method, params).await?;
             agy.session = session_id;
             agy.request(
                 "session/set_model",
@@ -406,10 +423,11 @@ impl Agy {
             json!([{"type":"http","name":"ultron","url":self.bridge.url,"headers":[{"name":"Authorization","value":authorization}]}])
         };
         let cwd = self.workspace.as_ref().expect("workspace").path();
-        let mut params = json!({"cwd": cwd, "mcpServers": servers});
-        if let Some(ref text) = append {
-            params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": text}}});
-        }
+        let params = json!({
+            "cwd": cwd,
+            "mcpServers": servers,
+            "_meta": session_meta(append.as_deref()),
+        });
         let session = self.request("session/new", params).await?;
         self.session = session["sessionId"]
             .as_str()

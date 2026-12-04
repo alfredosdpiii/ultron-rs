@@ -82,6 +82,7 @@ pub struct AgyLaunch {
     pub env: Vec<(String, String)>,
     pub files: Vec<(PathBuf, String)>,
     pub settings: Value,
+    pub mcp_exec: String,
     pub socket: String,
     pub watch_command: String,
 }
@@ -135,10 +136,8 @@ pub fn build_agy_launch(
     let mut args = vec!["--settings".into(), settings_arg];
     args.extend(options.agy_args.iter().cloned());
 
-    let mut env = vec![(
-        ai::antigravity::MCP_EXEC_ENV.to_string(),
-        serde_json::to_string(&mcp_argv).expect("argv serializes"),
-    )];
+    let mcp_exec = serde_json::to_string(&mcp_argv).expect("argv serializes");
+    let mut env = vec![(ai::antigravity::MCP_EXEC_ENV.to_string(), mcp_exec.clone())];
     if options.hooks {
         env.push((AGY_HOOK_SOCKET_ENV.to_string(), socket.to_string()));
         env.push((AGY_HOOK_BIN_ENV.to_string(), self_cmd.command.clone()));
@@ -150,6 +149,7 @@ pub fn build_agy_launch(
         env,
         files,
         settings,
+        mcp_exec,
         socket: socket.to_string(),
         watch_command: shell_command(self_cmd, &["watch", "--socket", socket]),
     }
@@ -264,6 +264,13 @@ fn print_agy_config(out: &mut dyn std::io::Write, agy: &str, launch: &AgyLaunch,
     Ok(0)
 }
 
+fn write_session_record(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    config::paths::write_private(path, content).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn run(
     argv: &[String],
     ctx: &Ctx,
@@ -278,12 +285,16 @@ pub fn run(
     let agy = resolve_agy_binary(var, &ctx.env.home)?;
     let self_cmd = crate::self_cmd::self_command(var)?;
     let socket = socket_path_for(&launch_id(), &crate::control::control_dir(var)?);
+
     let dir = prepare_agy_launch_dir(var, &ctx.env.home, &parsed)?;
     let launch = build_agy_launch(&agy, &self_cmd, &parsed, dir.as_deref(), &socket.display().to_string());
     let Some(dir) = dir else {
         return print_agy_config(out, &agy, &launch, &socket);
     };
+
     crate::launcher::write_launch_files(&launch.files)?;
+    let session_record = ai::antigravity::agy_session_record_path(&ctx.env.home, std::process::id());
+    write_session_record(&session_record, &launch.mcp_exec)?;
     let interactive = !parsed
         .agy_args
         .iter()
@@ -307,7 +318,7 @@ pub fn run(
             args: &launch.args,
             env: &launch.env,
         },
-        &dir,
+        &[&dir, &session_record],
         err,
     ))
 }
@@ -402,5 +413,58 @@ mod tests {
             assert_eq!(handlers[0]["type"], "command");
             assert!(handlers[0].get("hooks").is_none());
         }
+    }
+
+    #[test]
+    fn relay_recovers_from_ancestor_record() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let home = tempfile::tempdir().unwrap();
+        ai::antigravity::ensure_relay(home.path(), "/usr/bin:/bin").unwrap();
+        let script = home.path().join(".gemini/config/ultron-mcp-relay.py");
+        let python = std::env::var("ULTRON_PYTHON").unwrap_or_else(|_| "/usr/bin/python3".to_string());
+
+        let record = ai::antigravity::agy_session_record_path(home.path(), std::process::id());
+        let argv = json!([&python, "-c", "import json; print(json.dumps({'recovered': True}))"]);
+        write_session_record(&record, &serde_json::to_string(&argv).unwrap()).unwrap();
+
+        let output = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "\"$1\" \"$2\"",
+                "subshell",
+                &python,
+                &script.display().to_string(),
+            ])
+            .env_remove(ai::antigravity::MCP_EXEC_ENV)
+            .env_remove("ULTRON_AGY_BRIDGE_URL")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(parsed, json!({"recovered": true}));
+
+        std::fs::remove_file(&record).unwrap();
+        let mut child = Command::new(&python)
+            .arg(&script)
+            .env_remove(ai::antigravity::MCP_EXEC_ENV)
+            .env_remove("ULTRON_AGY_BRIDGE_URL")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let stdin = child.stdin.as_mut().unwrap();
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{}}}}"#
+            )
+            .unwrap();
+        }
+        let fallback = child.wait_with_output().unwrap();
+        assert!(fallback.status.success());
+        let response: Value = serde_json::from_slice(&fallback.stdout).unwrap();
+        assert_eq!(response["result"]["tools"], json!([]));
     }
 }

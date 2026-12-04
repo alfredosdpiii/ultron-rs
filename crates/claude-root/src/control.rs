@@ -177,10 +177,32 @@ pub fn find_server(query: &ServerQuery, dir: &Path) -> Option<ServerRecord> {
 /// Answers one request (`op` and its fields); `Err` becomes `{"ok": false, "error": ...}`.
 pub type ControlHandler = Arc<dyn Fn(Map<String, Value>) -> Result<Value, String> + Send + Sync>;
 
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+fn remove_if_owned(path: &Path, expected: Option<(u64, u64)>) -> bool {
+    if expected.is_some() && file_identity(path) != expected {
+        return false;
+    }
+    let _ = std::fs::remove_file(path);
+    true
+}
+
 /// A listening control server; [`ControlServer::close`] (or drop) stops it and unregisters.
 pub struct ControlServer {
     pub socket: PathBuf,
+    socket_id: Option<(u64, u64)>,
     registry: Option<PathBuf>,
+    registry_id: Option<(u64, u64)>,
     closed: Arc<AtomicBool>,
     connections: Arc<Mutex<Vec<UnixStream>>>,
 }
@@ -199,10 +221,11 @@ impl ControlServer {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         if let Some(registry) = &self.registry {
-            let _ = std::fs::remove_file(registry);
+            remove_if_owned(registry, self.registry_id);
         }
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = UnixStream::connect(&self.socket);
+        if remove_if_owned(&self.socket, self.socket_id) {
+            let _ = UnixStream::connect(&self.socket);
+        }
     }
 }
 
@@ -223,6 +246,7 @@ pub fn listen(socket: &Path, handle: ControlHandler) -> Result<ControlServer, St
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("listen {}: {e}", socket.display()))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    let socket_id = file_identity(socket);
     let closed = Arc::new(AtomicBool::new(false));
     let connections: Arc<Mutex<Vec<UnixStream>>> = Arc::default();
     let (stop, conns) = (closed.clone(), connections.clone());
@@ -244,7 +268,9 @@ pub fn listen(socket: &Path, handle: ControlHandler) -> Result<ControlServer, St
     });
     Ok(ControlServer {
         socket: socket.to_path_buf(),
+        socket_id,
         registry: None,
+        registry_id: None,
         closed,
         connections,
     })
@@ -303,6 +329,7 @@ pub fn start_control_server(
     let mut server = listen(Path::new(&record.socket), handle)?;
     let registry = dir.join(format!("{}.json", safe_name(&record.name)));
     config::paths::write_private(&registry, &format!("{}\n", record.to_json())).map_err(|e| e.to_string())?;
+    server.registry_id = file_identity(&registry);
     server.registry = Some(registry);
     Ok(server)
 }
@@ -374,5 +401,54 @@ impl ControlClient {
                     .to_string())
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_preserves_rebound_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = socket_path_for("restart-test", dir.path());
+        let first_record = ServerRecord {
+            name: "restart-test".into(),
+            pid: 1001,
+            socket: socket.display().to_string(),
+            cwd: dir.path().display().to_string(),
+            started_at: 1,
+            claude_session_id: None,
+            claude_pid: None,
+            session_id: None,
+            parent: None,
+        };
+        let second_record = ServerRecord {
+            pid: 1002,
+            started_at: 2,
+            ..first_record.clone()
+        };
+
+        let first =
+            start_control_server(&first_record, Arc::new(|_| Ok(json!({"server": "first"}))), dir.path()).unwrap();
+        let second = start_control_server(
+            &second_record,
+            Arc::new(|_| Ok(json!({"server": "second"}))),
+            dir.path(),
+        )
+        .unwrap();
+
+        first.close();
+
+        assert!(socket.exists(), "rebound socket must remain on disk");
+        let registry = dir.path().join("restart-test.json");
+        assert!(registry.exists(), "rebound registry must remain on disk");
+        let mut client = ControlClient::connect(&socket, Duration::from_secs(2)).unwrap();
+        let reply = client.request("ping", Map::new(), Duration::from_secs(2)).unwrap();
+        assert_eq!(reply, json!({"server": "second"}));
+
+        second.close();
+        assert!(!socket.exists());
+        assert!(!registry.exists());
     }
 }

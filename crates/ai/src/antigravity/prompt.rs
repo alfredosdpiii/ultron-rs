@@ -1,7 +1,9 @@
 //! Prompt assembly and attachment extraction for `agy acp`: system prompt extraction, transcript budgeting,
 //! inline image / `@file` extraction into native ACP content blocks, and MIME normalization.
 
-use crate::types::{Message, SystemContent, TextContent, TypedText, UserContent, UserMessageContent};
+use crate::types::{
+    Message, SystemContent, TextContent, ToolResultMessage, TypedText, UserContent, UserMessageContent,
+};
 use serde_json::{Value, json};
 use std::io;
 
@@ -257,4 +259,57 @@ pub(super) fn delta_prompt(messages: &[Message]) -> Option<Vec<Value>> {
     blocks.push(json!({"type": "text", "text": text}));
     blocks.extend(images);
     Some(blocks)
+}
+
+fn content_block_json(block: &UserContent) -> Value {
+    match block {
+        UserContent::Text(text) => json!({"type": "text", "text": text.text}),
+        UserContent::Image(image) => json!({
+            "type": "image",
+            "data": image.data,
+            "mimeType": normalize_mime_type(&image.mime_type)
+        }),
+    }
+}
+
+fn append_trailing_user(content: &mut Vec<Value>, user: &UserMessageContent) {
+    match user {
+        UserMessageContent::Text(text) => {
+            let notice = format!("[Message received while tool ran]\n{text}");
+            content.push(json!({"type": "text", "text": notice}));
+        }
+        UserMessageContent::Blocks(blocks) => {
+            content.push(json!({"type": "text", "text": "[Message received while tool ran]"}));
+            content.extend(blocks.iter().map(content_block_json));
+        }
+    }
+}
+
+fn append_trailing_system(content: &mut Vec<Value>, system: &SystemContent) {
+    let text = match system {
+        SystemContent::Text(text) => text.clone(),
+        SystemContent::Blocks(blocks) => blocks
+            .iter()
+            .map(|TypedText::Text(block)| block.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    if !text.trim().is_empty() {
+        let notice = format!("[System notice while tool ran]\n{text}");
+        content.push(json!({"type": "text", "text": notice}));
+    }
+}
+
+/// A tool result as an MCP `CallToolResult`, carrying any `User` or `System` messages that arrived while the tool ran
+/// so the live `agy` turn continues instead of restarting with a truncated replay.
+pub(super) fn tool_result(result: &ToolResultMessage, trailing: &[Message]) -> Value {
+    let mut content: Vec<Value> = result.content.iter().map(content_block_json).collect();
+    for message in trailing {
+        match message {
+            Message::User(user) => append_trailing_user(&mut content, &user.content),
+            Message::System(system) => append_trailing_system(&mut content, &system.content),
+            _ => {}
+        }
+    }
+    json!({"content": content, "isError": result.is_error})
 }

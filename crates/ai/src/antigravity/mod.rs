@@ -6,11 +6,13 @@ mod bridge;
 pub mod catalog;
 mod client;
 mod prompt;
+#[cfg(test)]
+mod session_tests;
 mod sessions;
 #[cfg(test)]
 mod tests;
 
-pub use sessions::ensure_relay;
+pub use sessions::{agy_session_record_path, ensure_relay};
 
 /// Environment variable carrying the JSON argv that `ultron-mcp-relay.py` execs for `ultron agy`.
 pub const MCP_EXEC_ENV: &str = "ULTRON_AGY_MCP_EXEC";
@@ -22,7 +24,7 @@ use crate::types::{
     ThinkingContent, TranscriptContext, Usage,
 };
 use client::{Agy, AgyDelta, Step, WorkspaceDir, turn};
-use prompt::{delta_prompt, normalize_mime_type};
+use prompt::{delta_prompt, tool_result};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
