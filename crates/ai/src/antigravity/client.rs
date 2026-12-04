@@ -2,7 +2,7 @@
 
 use super::bridge;
 use super::catalog;
-use super::prompt::{prompt_blocks_with_system, prompt_budget, system_text};
+use super::prompt::{prompt_blocks_with_system, prompt_budget, session_meta, system_text};
 use crate::env::ProviderEnv;
 use crate::types::{
     AssistantContent, Message, Model, TextContent, ThinkingContent, ToolCall, TranscriptContext, Usage,
@@ -284,15 +284,6 @@ fn push_stream_chunk(
         return Err(io::Error::other(limit_error));
     }
     Ok(())
-}
-
-pub(super) fn session_meta(append: Option<&str>) -> Value {
-    let mut meta = serde_json::Map::new();
-    meta.insert("agy".into(), json!({"enabledTools": []}));
-    if let Some(text) = append {
-        meta.insert("antigravity".into(), json!({"systemPrompt": {"append": text}}));
-    }
-    Value::Object(meta)
 }
 
 impl Agy {

@@ -300,6 +300,40 @@ fn append_trailing_system(content: &mut Vec<Value>, system: &SystemContent) {
     }
 }
 
+/// Built-in non-MCP Antigravity tools disabled for `agy acp` sessions so their schemas do not bloat every turn.
+/// Uses `disabledTools` (denylist) instead of `enabledTools: []` so `call_mcp_tool` and MCP tools stay available.
+const DISABLED_BUILTIN_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+    "schedule",
+    "update_steps",
+    "ask_question",
+    "define_subagent",
+    "invoke_subagent",
+    "manage_subagents",
+    "send_message",
+    "run_workflow",
+    "swarm",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+    "browser_subagent",
+];
+
+/// Builds `_meta` for `session/new`, `session/resume`, and `session/load`.
+pub(super) fn session_meta(append: Option<&str>) -> Value {
+    let mut meta = serde_json::Map::new();
+    meta.insert("agy".into(), json!({"disabledTools": DISABLED_BUILTIN_TOOLS}));
+    if let Some(text) = append {
+        meta.insert("antigravity".into(), json!({"systemPrompt": {"append": text}}));
+    }
+    Value::Object(meta)
+}
+
 /// A tool result as an MCP `CallToolResult`, carrying any `User` or `System` messages that arrived while the tool ran
 /// so the live `agy` turn continues instead of restarting with a truncated replay.
 pub(super) fn tool_result(result: &ToolResultMessage, trailing: &[Message]) -> Value {

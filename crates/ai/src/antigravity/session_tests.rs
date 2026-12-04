@@ -1,6 +1,7 @@
 //! Regression tests for Antigravity ACP tool filtering and live-session retention.
 
-use super::client::{Step, session_meta};
+use super::client::Step;
+use super::prompt::session_meta;
 use super::sessions::{IDLE, answer_held_call};
 use crate::types::Message;
 use serde_json::{Value, json};
@@ -12,14 +13,18 @@ fn message(value: Value) -> Message {
 
 #[test]
 fn session_meta_disables_builtin_tools() {
-    assert_eq!(session_meta(None), json!({"agy": {"enabledTools": []}}));
-    assert_eq!(
-        session_meta(Some("ultron rules")),
-        json!({
-            "agy": {"enabledTools": []},
-            "antigravity": {"systemPrompt": {"append": "ultron rules"}}
-        })
-    );
+    let base = session_meta(None);
+    assert!(base["agy"].get("enabledTools").is_none());
+    let disabled = base["agy"]["disabledTools"].as_array().expect("disabledTools list");
+    assert!(disabled.iter().any(|t| t == "run_command"));
+    assert!(disabled.iter().any(|t| t == "read_file"));
+    assert!(!disabled.iter().any(|t| t == "call_mcp_tool"));
+    assert!(!disabled.iter().any(|t| t == "rlm"));
+    assert!(!disabled.iter().any(|t| t == "mcp_ultron_rlm"));
+
+    let with_append = session_meta(Some("ultron rules"));
+    assert_eq!(with_append["agy"]["disabledTools"], base["agy"]["disabledTools"]);
+    assert_eq!(with_append["antigravity"]["systemPrompt"]["append"], "ultron rules");
 }
 
 #[test]
