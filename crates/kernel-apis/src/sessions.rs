@@ -339,13 +339,10 @@ fn memory_log_query_text(payload: &Map<String, Value>) -> String {
     if let Some(pattern) = payload.get("pattern").and_then(Value::as_str) {
         return pattern.trim().to_string();
     }
-    payload.get("terms").and_then(Value::as_array).map_or_default(|items| {
-        items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" ")
-    })
+    payload
+        .get("terms")
+        .and_then(Value::as_array)
+        .map_or_default(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
 }
 
 fn parse_seq_range(range: &str, payload: &Map<String, Value>) -> Result<(u64, u64), String> {

@@ -293,8 +293,7 @@ pub fn run(
         return Ok(0);
     };
     if !parsed.orchestrator && !parsed.no_orchestrator {
-        let settings =
-            config::settings::SettingsManager::for_worker(&ctx.env.cwd, &ctx.env.agent_dir(), &ctx.env.home);
+        let settings = config::settings::SettingsManager::for_worker(&ctx.env.cwd, &ctx.env.agent_dir(), &ctx.env.home);
         parsed.orchestrator =
             config::keys::orchestrator_override((ctx.env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
                 .unwrap_or_else(|| config::keys::orchestrator(settings.settings()));

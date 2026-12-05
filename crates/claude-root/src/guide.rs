@@ -101,8 +101,11 @@ pub fn load_prompt_resources(env: &RunEnv, bundled: Option<&Path>, flags: Resour
     );
     let orchestrator = config::keys::orchestrator_override((env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
         .unwrap_or_else(|| config::keys::orchestrator(settings.settings()));
-    let workstream_dir =
-        Some(host::orchestrator_guard::workstream_dir_for(&env.cwd).display().to_string());
+    let workstream_dir = Some(
+        host::orchestrator_guard::workstream_dir_for(&env.cwd)
+            .display()
+            .to_string(),
+    );
     let shaped = PromptResources {
         orchestrator,
         workstream_dir,

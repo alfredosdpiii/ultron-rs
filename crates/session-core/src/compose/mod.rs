@@ -363,8 +363,7 @@ impl Runtime {
         let engineering = move || {
             let mgr = config::settings::SettingsManager::for_worker(&cwd, &agent_dir, &home);
             let settings = mgr.settings();
-            config::keys::engineering(settings)
-                || orch_override.unwrap_or_else(|| config::keys::orchestrator(settings))
+            config::keys::engineering(settings) || orch_override.unwrap_or_else(|| config::keys::orchestrator(settings))
         };
         crate::situational_skills::build_observer(
             &self.config.settings,

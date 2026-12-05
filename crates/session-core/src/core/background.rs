@@ -23,10 +23,9 @@ impl Core {
         crate::playbook_route::route(text)?;
         let manager = (self.runtime.config.settings_reader())();
         let settings = manager.settings();
-        let orch = config::keys::orchestrator_override(
-            (self.runtime.config.var)(config::keys::ORCHESTRATOR_ENV).as_deref(),
-        )
-        .unwrap_or_else(|| config::keys::orchestrator(settings));
+        let orch =
+            config::keys::orchestrator_override((self.runtime.config.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
+                .unwrap_or_else(|| config::keys::orchestrator(settings));
         if !(config::keys::engineering(settings) || orch) {
             return None;
         }

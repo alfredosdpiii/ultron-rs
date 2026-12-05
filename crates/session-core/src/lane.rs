@@ -323,10 +323,17 @@ pub fn system_prompt_with_resources(
     let orchestrator = !is_subagent
         && config::keys::orchestrator_override((env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
             .unwrap_or(mode.orchestrator);
-    let workstream_dir = orchestrator
-        .then(|| host::orchestrator_guard::workstream_dir_for(Path::new(cwd)).display().to_string());
+    let workstream_dir = orchestrator.then(|| {
+        host::orchestrator_guard::workstream_dir_for(Path::new(cwd))
+            .display()
+            .to_string()
+    });
     let rigor_dir = orchestrator
-        .then(|| bundled.as_deref().map(|dir| Path::new(dir).join("pstack/rigor").display().to_string()))
+        .then(|| {
+            bundled
+                .as_deref()
+                .map(|dir| Path::new(dir).join("pstack/rigor").display().to_string())
+        })
         .flatten();
     let options = BuildOptions {
         selected_tools: vec!["rlm".into()],

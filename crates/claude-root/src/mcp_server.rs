@@ -542,11 +542,8 @@ impl Server {
         if self.args.child {
             return guide;
         }
-        let settings = config::settings::SettingsManager::for_worker(
-            &self.env.cwd,
-            &self.env.agent_dir(),
-            &self.env.home,
-        );
+        let settings =
+            config::settings::SettingsManager::for_worker(&self.env.cwd, &self.env.agent_dir(), &self.env.home);
         let orchestrator = if self.args.no_orchestrator {
             false
         } else {

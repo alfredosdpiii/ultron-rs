@@ -194,13 +194,7 @@ impl SearchIndex {
         results
     }
 
-    pub(crate) fn search(
-        &self,
-        log: &EventLog,
-        query: &str,
-        scope: Option<&str>,
-        limit: usize,
-    ) -> Vec<SearchHit> {
+    pub(crate) fn search(&self, log: &EventLog, query: &str, scope: Option<&str>, limit: usize) -> Vec<SearchHit> {
         let query_terms = unique_terms(query);
         if query_terms.is_empty() || self.docs.is_empty() || limit == 0 {
             return Vec::new();

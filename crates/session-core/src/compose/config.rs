@@ -175,8 +175,8 @@ impl Config {
             let orch_override = config::keys::orchestrator_override(env_flag.as_deref());
             let orchestrator_on = orch_override.unwrap_or_else(|| config::keys::orchestrator(raw_settings));
             let settings_val = Value::Object(raw_settings.clone());
-            let require_review = crate::situational_skills::self_review(&settings_val)
-                == crate::situational_skills::SelfReview::Require;
+            let require_review =
+                crate::situational_skills::self_review(&settings_val) == crate::situational_skills::SelfReview::Require;
             if orchestrator_on && require_review {
                 env.push(("ULTRON_REQUIRE_MERGE_VERIFIER".to_string(), "1".to_string()));
             }
@@ -369,9 +369,8 @@ impl Config {
             let reader = self.settings_reader();
             let override_flag =
                 config::keys::orchestrator_override((self.var)(config::keys::ORCHESTRATOR_ENV).as_deref());
-            let enabled = Arc::new(move || {
-                override_flag.unwrap_or_else(|| config::keys::orchestrator(reader().settings()))
-            });
+            let enabled =
+                Arc::new(move || override_flag.unwrap_or_else(|| config::keys::orchestrator(reader().settings())));
             hooks.add(Box::new(host::orchestrator_guard::OrchestratorGuard::new(
                 self.workstream_dir.clone(),
                 session_journal::run::MAIN_LANE,

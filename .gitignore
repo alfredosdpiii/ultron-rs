@@ -59,3 +59,8 @@ stitch/*/.dockerignore
 stitch/*/.stitch/
 stitch/*/campaigns/
 stitch/*/out/
+
+# Loki caches and Ultron workstream scratch dir
+.loki/graph.json
+.loki/symbols.json
+.ultron/workstream/

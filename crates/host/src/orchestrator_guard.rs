@@ -105,11 +105,10 @@ mod tests {
     fn make_hooks(cwd: &Path, on: Arc<AtomicBool>) -> FileHooks {
         let mut hooks = FileHooks::new(cwd);
         let workstream = resolve_lexical(cwd, ".ultron/workstream");
-        let flag = on.clone();
         hooks.add(Box::new(OrchestratorGuard::new(
             workstream,
             "main",
-            Arc::new(move || flag.load(Ordering::Relaxed)),
+            Arc::new(move || on.load(Ordering::Relaxed)),
         )));
         hooks
     }

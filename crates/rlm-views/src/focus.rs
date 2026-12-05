@@ -379,7 +379,12 @@ impl RlmGraphFocus {
         let was_selected = self.state.selected_key.as_deref() == Some(clicked_key.as_str());
         self.state = select(&self.state, &rows, index as isize);
         if was_selected {
-            self.state = apply_focus_action(&self.state, &rows, FocusAction::Details, height.saturating_sub(8).max(1));
+            self.state = apply_focus_action(
+                &self.state,
+                &rows,
+                FocusAction::Details,
+                height.saturating_sub(8).max(1),
+            );
             return self.maybe_load_trace(&rows);
         }
         FocusEvent::Render
@@ -524,7 +529,10 @@ mod mouse_tests {
         let first_key = focus.state.selected_key.clone();
 
         // Wheel down moves selection to next row.
-        assert_eq!(focus.handle_input(&keys, "\x1b[<65;5;5M", &snap, 20), FocusEvent::Render);
+        assert_eq!(
+            focus.handle_input(&keys, "\x1b[<65;5;5M", &snap, 20),
+            FocusEvent::Render
+        );
         assert_ne!(focus.state.selected_key, first_key);
 
         // Left-clicking the first body row selects the first key again.

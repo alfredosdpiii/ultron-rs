@@ -1,5 +1,8 @@
+#[path = "repo_invariants.rs"]
+mod repo_invariants;
+
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A crate with `autotests = false` builds its integration tests as one binary, `tests/it.rs`, whose modules are the
 /// other `tests/*.rs` files (`#[path = "x.rs"]`), plus any file that needs a binary of its own (a `[[test]]` in
@@ -44,7 +47,7 @@ fn every_test_file_is_built() {
 }
 
 /// Every `.rs` file under `dir`, recursively.
-fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -56,6 +59,48 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// True when `path` is a dedicated unit-test module (`tests.rs` or `*_tests.rs`) declared under `#[cfg(test)]`
+/// in its parent module.
+fn is_test_only_src(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if file_name != "tests.rs" && !file_name.ends_with("_tests.rs") {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let mut candidates = vec![parent.join("mod.rs"), parent.join("lib.rs")];
+    if let Some(dir_name) = parent.file_name().and_then(|name| name.to_str())
+        && let Some(grandparent) = parent.parent()
+    {
+        candidates.push(grandparent.join(format!("{dir_name}.rs")));
+    }
+    let decl = format!("mod {stem};");
+    candidates.into_iter().any(|candidate| {
+        let Ok(text) = fs::read_to_string(candidate) else {
+            return false;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        lines.iter().enumerate().any(|(idx, line)| {
+            if line.trim() != decl {
+                return false;
+            }
+            lines[..idx]
+                .iter()
+                .rev()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .take(3)
+                .any(|l| l == "#[cfg(test)]")
+        })
+    })
 }
 
 /// A test that builds a process or session environment of its own (an `ultron` started with a cleared environment,
@@ -196,6 +241,9 @@ fn no_unwrap_in_prod_src() {
     }
     let mut hits = Vec::new();
     for file in files {
+        if is_test_only_src(&file) {
+            continue;
+        }
         let text = fs::read_to_string(&file).unwrap();
         let prod = text.split("\n#[cfg(test)]").next().unwrap_or(&text);
         let rel = file.strip_prefix(&crates).unwrap_or(&file).display();
@@ -228,6 +276,9 @@ fn no_lock_expect_in_prod_src() {
     }
     let mut hits = Vec::new();
     for file in files {
+        if is_test_only_src(&file) {
+            continue;
+        }
         let text = fs::read_to_string(&file).unwrap();
         let prod = text.split("\n#[cfg(test)]").next().unwrap_or(&text);
         let rel = file.strip_prefix(&crates).unwrap_or(&file).display();
@@ -270,6 +321,9 @@ fn no_direct_env_var_in_session_core() {
     const EXEMPT: [&str; 3] = ["lane.rs", "lib.rs", "turns.rs"];
     let mut hits = Vec::new();
     for file in files {
+        if is_test_only_src(&file) {
+            continue;
+        }
         let rel = file.strip_prefix(&dir).unwrap_or(&file).display().to_string();
         if EXEMPT.contains(&rel.as_str()) {
             continue;
@@ -312,6 +366,9 @@ fn no_hand_rolled_tmp_rename_in_prod_src() {
     ];
     let mut hits = Vec::new();
     for file in files {
+        if is_test_only_src(&file) {
+            continue;
+        }
         let rel = file.strip_prefix(&crates).unwrap_or(&file).display().to_string();
         if EXEMPT.contains(&rel.as_str()) {
             continue;
@@ -348,6 +405,9 @@ fn no_raw_settings_get_for_owned_keys() {
     }
     let mut hits = Vec::new();
     for file in files {
+        if is_test_only_src(&file) {
+            continue;
+        }
         let rel = file.strip_prefix(&crates).unwrap_or(&file).display().to_string();
         if rel.starts_with("config/src/") {
             continue;
