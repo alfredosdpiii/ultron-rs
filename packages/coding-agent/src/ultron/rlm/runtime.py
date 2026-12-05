@@ -451,11 +451,21 @@ class RLMNamespace:
         verifier_model: str | None = None,
         cwd: str | os.PathLike[str] | None = None,
         lanes: list[dict[str, Any]] | None = None,
+        stitch_status: str | None = None,
+        formal_status: str | None = None,
     ) -> dict[str, Any]:
         """Write `<git_dir>/ultron-review/verifier-receipt.json` for HEAD."""
         model_name = (verifier_model or _configured_role_models().get("judgment") or "").strip()
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
-        return pstack_verify.write_verifier_receipt(verdict, evidence, model_name, target_dir, lanes)
+        return pstack_verify.write_verifier_receipt(
+            verdict,
+            evidence,
+            model_name,
+            target_dir,
+            lanes,
+            stitch_status=stitch_status,
+            formal_status=formal_status,
+        )
 
     def check_verifier_receipt(
         self,
@@ -477,7 +487,7 @@ class RLMNamespace:
         write_receipt: bool = True,
         timeout_ms: int = 600_000,
     ) -> dict[str, Any]:
-        """Fan out 3 independent read-only verifier lanes and write a receipt."""
+        """Fan out 4 independent verifier lanes (gates, live, stitch/formal, diff) and write a receipt."""
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         skill_path, feature_files = pstack_verify.discover_verify_harness(
             target_dir, verify_skill, features_dir
@@ -504,6 +514,8 @@ class RLMNamespace:
                 summary["evidence"],
                 cwd=target_dir,
                 lanes=summary["lanes"],
+                stitch_status=summary.get("stitch_status"),
+                formal_status=summary.get("formal_status"),
             )
         return summary
 

@@ -56,6 +56,8 @@ def write_verifier_receipt(
     model_name: str,
     target_dir: Path,
     lanes: list[dict[str, Any]] | None = None,
+    stitch_status: str | None = None,
+    formal_status: str | None = None,
 ) -> dict[str, Any]:
     normalized = verdict.strip().upper()
     if normalized not in ("PASS", "PASS+NOTES", "FAIL"):
@@ -77,6 +79,10 @@ def write_verifier_receipt(
         payload["patchId"] = patch_id
     if lanes is not None:
         payload["lanes"] = lanes
+    if stitch_status:
+        payload["stitchStatus"] = stitch_status
+    if formal_status:
+        payload["formalStatus"] = formal_status
 
     tmp_path = receipt_path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -216,7 +222,8 @@ def verify_swarm_lane_specs(
 
     gates_brief = (
         f"READ-ONLY VERIFIER LANE (verify-gates) on `{target}` in `{target_dir}`. Do NOT edit files.\n"
-        "1. Run the repository's build, lint, typecheck, and test gates on the committed head.\n"
+        "1. Run the repo's build, lint, typecheck, test gates, and `loki pre-pr` "
+        "on the committed head.\n"
         "2. Inspect the diff for any loosened gates (`#[allow(...)]`, `eslint-disable`, `noqa`, "
         "skipped tests, raised budgets, or allowlist entries). If found, include "
         "`COUNTERSIGN_REQUIRED: <reason>` in your summary and outputs.\n"
@@ -231,9 +238,25 @@ def verify_swarm_lane_specs(
         "Never trust a claim without running it.\n"
         "4. Call `await rlm.finish('passed'|'failed', summary, evidence=[...])`."
     )
+    fuzz_formal_brief = (
+        f"VERIFIER LANE (verify-fuzz-formal) on `{target}` in `{target_dir}`. "
+        "Do NOT edit product code in the repo.\n"
+        "1. STITCH++ fuzzing: reuse `stitch/<target>/` if one covers the diff, otherwise synthesize "
+        "a minimal ephemeral harness outside the repo in `~/.ultron/stitch/ephemeral/<repo>-<id>` "
+        "and run `BUILDX_BUILDER=default uvx --from stitch-fuzz==0.2.0 stitch build && stitch check "
+        "&& stitch probe --secs 30` (replaying any crash via `stitch exec`).\n"
+        "2. Formal verification & upkeep: if formal specs or verify-formal skills exist (`specs/`, "
+        "`*.tla`, `*.qnt`, `.agents/skills/verify-formal-*`), run `maintain-formal-verification-skill` "
+        "to confirm the model matches current code (`in sync` | `updated` | `bug` | `blocked`). "
+        "If stateful/concurrent/retry/lock/parser/auth code changed with no formal spec yet, run "
+        "`create-formal-verification-skill` (or report exact exhaustive test state count).\n"
+        "3. Call `await rlm.finish('passed'|'failed', summary, evidence=[...], "
+        "outputs={'stitch_status': '...', 'formal_status': '...'})`."
+    )
     diff_brief = (
         f"READ-ONLY VERIFIER LANE (verify-diff) on `{target}` in `{target_dir}`. Do NOT edit files.\n"
-        f"1. Audit `git show {target}` (and recent branch commits) skeptically.\n"
+        f"1. Audit `git show {target}` (and recent branch commits) skeptically, checking blast radius "
+        "on callers outside the diff (`blast-radius`).\n"
         "2. Block ONLY for real bugs a user would hit, failed gates, or wrong shipped docs. "
         "Put non-blocking nits or follow-ups in `left=[...]`.\n"
         "3. Call `await rlm.finish('passed'|'failed', summary, evidence=[...], left=[...])`."
@@ -241,6 +264,7 @@ def verify_swarm_lane_specs(
     return [
         ("verify-gates", gates_brief),
         ("verify-live", live_brief),
+        ("verify-fuzz-formal", fuzz_formal_brief),
         ("verify-diff", diff_brief),
     ]
 
@@ -249,6 +273,8 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
     lanes: list[dict[str, Any]] = []
     evidence_lines: list[str] = []
     countersign_reasons: list[str] = []
+    stitch_status: str | None = None
+    formal_status: str | None = None
     has_failure = False
     has_notes = False
 
@@ -276,6 +302,10 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
             has_failure = True
         if left:
             has_notes = True
+        if outputs.get("stitch_status"):
+            stitch_status = str(outputs["stitch_status"]).strip()
+        if outputs.get("formal_status"):
+            formal_status = str(outputs["formal_status"]).strip()
         if outputs.get("countersign_required") or "COUNTERSIGN_REQUIRED" in summary_text:
             reasons = outputs.get("countersign_reasons")
             if isinstance(reasons, list) and reasons:
@@ -300,6 +330,8 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
         "evidence": "\n".join(evidence_lines),
         "countersign_needed": bool(countersign_reasons),
         "countersign_reasons": countersign_reasons,
+        "stitch_status": stitch_status,
+        "formal_status": formal_status,
     }
 
 

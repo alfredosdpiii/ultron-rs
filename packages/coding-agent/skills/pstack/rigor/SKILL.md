@@ -43,13 +43,19 @@ choice it changed. Cite only principles whose leaf you read this session.
   Landing a green stack → `playbooks/shipping.md`. Bot review comments → judge each on its merits.
 - A broken skill mid-task → fix it in its own change; don't silently work around it.
 - Long or unattended work → `../show-me-your-work/SKILL.md`.
-- A change to a state machine, a retry path, a race or a parser → write the model and run the checker in this task:
-  "One change, no verify skill yet" in `../create-formal-verification-skill/SKILL.md`.
-- A parser, input check, renderer, codec, serializer, lock/retry path, or stateful route/library API (or crash/panic
-  hardening) → `playbooks/fuzzing.md` (`/skill:stitch-fuzz`); always run `stitch build`, `stitch check`, and a short
-  `stitch probe --secs 30` before shipping. Reuse `stitch/<target>/` if the repo has one; otherwise synthesize a minimal
-  ephemeral harness outside the repo in `~/.ultron/stitch/ephemeral/<repo>-<id>` (same pattern as autoreview) and never
-  commit throwaway harness files to the target repo.
+- A change to a state machine, retry/lock path, race, auth/policy boundary, parser, or durable transition → write the
+  model and run the checker in this task ("One change, no verify skill yet" in
+  `../create-formal-verification-skill/SKILL.md`). Whenever a repo already has formal specs or a formal verify skill
+  (`specs/`, `*.tla`, `*.qnt`, `.agents/skills/verify-formal-*`), also run `../maintain-formal-verification-skill/SKILL.md`
+  to keep models true to the code (never weakening properties; reporting `in sync` | `updated` | `bug` | `blocked`).
+- Every code change → run STITCH++ (`playbooks/fuzzing.md` / `/skill:stitch-fuzz`): `BUILDX_BUILDER=default uvx --from
+  stitch-fuzz==0.2.0 stitch build && stitch check && stitch probe --secs 30` (replaying any crash with `stitch exec`).
+  Reuse `stitch/<target>/` if the repo has one; otherwise synthesize a minimal ephemeral harness targeting the changed
+  functions outside the repo in `~/.ultron/stitch/ephemeral/<repo>-<id>` (never committing throwaway harness files).
+- Every code change before declaring done or merging → run the 4-lane independent verifier swarm
+  (`await rlm.verify_swarm(target="HEAD")`: gates + `loki pre-pr`, real-surface `.agents/skills/verify-<app>/SKILL.md`,
+  STITCH++ + formal verification/upkeep, and skeptical diff + blast-radius audit) to write
+  `<git_dir>/ultron-review/verifier-receipt.json` (`PASS` or `PASS+NOTES`). Never ship on self-verification alone.
 - A diff whose callers or shared state lie outside it → `../blast-radius/SKILL.md` before shipping.
 
 Also: play a messy ask back first → `../in-your-own-words/SKILL.md`; sharpen a prompt → `../sharpen/SKILL.md`; learn the

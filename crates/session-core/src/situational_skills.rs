@@ -120,6 +120,7 @@ const DEFAULT_RULES: &[(&str, &str, &[&str])] = &[
             "**/specs/**",
             "**/*.tla",
             "**/*.qnt",
+            "**/stitch/**",
             "**/.pi/skills/verify-*/**",
             "**/.agents/skills/verify-*/**",
             "**/.claude/skills/verify-*/**",
@@ -127,9 +128,14 @@ const DEFAULT_RULES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "create-formal-verification-skill",
-        "You changed a state machine, retry path, parser, or durable transition",
+        "You changed a state machine, retry/lock path, auth/policy boundary, parser, or durable transition",
         &[
             "**/*retry*",
+            "**/*lock*",
+            "**/*auth*",
+            "**/*policy*",
+            "**/*queue*",
+            "**/*schedule*",
             "**/*state*machine*",
             "**/*fsm*",
             "**/*parser*",
@@ -204,8 +210,7 @@ fn pr_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> 
 /// Where `command` (unquoted) merges a pull request: the last `cd <dir>` before `gh pr merge`, else `cwd`. `None`
 /// when it merges none.
 fn merge_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    static MERGE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"\bgh\s+pr\s+merge\b").expect("valid"));
+    static MERGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\bgh\s+pr\s+merge\b").expect("valid"));
     if !MERGE.is_match(command) {
         return None;
     }
