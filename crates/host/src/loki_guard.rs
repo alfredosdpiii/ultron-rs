@@ -132,6 +132,8 @@ pub struct LokiGuard {
     paused_shown: AtomicBool,
     /// Runs `hook --file ...` in `root` (default: the Rust engine in-process).
     hook: HookRunner,
+    /// True when `with_hook` replaced the default `loki::run::hook` runner.
+    custom_hook: bool,
     /// Post-write checks run (`postWrite`): they compare against a base revision, so only in a repository.
     post_write: bool,
     /// How long a before-write check may take (`timeoutMs`); None: no limit.
@@ -162,6 +164,7 @@ impl LokiGuard {
             open: Mutex::new(HashMap::new()),
             paused_shown: AtomicBool::new(false),
             hook: std::sync::Arc::new(|root: &Path, files: &[String]| loki::run::hook(root, files, None)),
+            custom_hook: false,
             post_write: true,
             timeout: None,
             hygiene: loki::hygiene::Level::Off,
@@ -193,12 +196,14 @@ impl LokiGuard {
     pub fn with_project_python(mut self, python: Option<String>) -> Self {
         self.hook =
             std::sync::Arc::new(move |root: &Path, files: &[String]| loki::run::hook(root, files, python.as_deref()));
+        self.custom_hook = false;
         self
     }
 
     /// The same guard with another post-write engine (tests: a stand-in that answers scripted reports).
     pub fn with_hook(mut self, hook: HookRunner) -> Self {
         self.hook = hook;
+        self.custom_hook = true;
         self
     }
 
@@ -432,12 +437,18 @@ impl LokiGuard {
             .advisory()
             .cloned()
             .partition(|line| line.contains("loki/hygiene-"));
-        let hygiene = if self.hygiene == loki::hygiene::Level::Off {
-            Vec::new()
-        } else {
-            raw_hygiene
+        let env_allows_hygiene = std::env::var(loki::hygiene::HYGIENE_ENV)
+            .ok()
+            .as_deref()
+            .is_none_or(|v| !jsrt::env::flag_off_or_none(Some(v)));
+        let (hygiene_gaps, hygiene): (Vec<String>, Vec<String>) = match self.hygiene {
+            loki::hygiene::Level::Off => (Vec::new(), Vec::new()),
+            loki::hygiene::Level::On if !self.custom_hook && env_allows_hygiene => (Vec::new(), raw_hygiene),
+            level => loki::hygiene::written(target_root, &checked, level)
+                .into_iter()
+                .partition(|line| line.starts_with(loki::run::NOT_CHECKED)),
         };
-        let not_checked: Vec<String> = report.not_checked().cloned().collect();
+        let not_checked: Vec<String> = report.not_checked().cloned().chain(hygiene_gaps).collect();
 
         let blocking = self.unseen(target_root, "blocking", &report.blocking, &checked);
         let advisory = self.unseen(target_root, "advisory", &advisory, &checked);
@@ -462,7 +473,7 @@ impl LokiGuard {
             let Some((root, relative)) = self.target_root_and_relative(path) else {
                 continue;
             };
-            if loki_file_as_committed(&root, &relative) {
+            if relative == ".loki/graph.json" || loki_file_as_committed(&root, &relative) {
                 continue;
             }
             push_unique_target(&mut groups, root, relative);

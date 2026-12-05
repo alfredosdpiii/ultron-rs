@@ -52,6 +52,10 @@ impl FileWriteGuard for OrchestratorGuard {
         (self.enabled)()
     }
 
+    fn list_when_disabled(&self) -> bool {
+        false
+    }
+
     fn timeout(&self) -> Option<Duration> {
         None
     }
@@ -147,5 +151,37 @@ mod tests {
         assert!(hooks.before_shell("main", "git status").is_none());
         assert!(hooks.before_shell("main", "echo hi > src/lib.rs").is_some());
         assert!(hooks.before_shell("worker-1", "echo hi > src/lib.rs").is_none());
+    }
+
+    #[test]
+    fn stats_omits_orchestrator_when_disabled_with_no_activity() {
+        let cwd = PathBuf::from("/tmp/ultron-orch-stats-test");
+        let on = Arc::new(AtomicBool::new(false));
+        let on_flag = on.clone();
+        let guard = OrchestratorGuard::new(
+            resolve_lexical(&cwd, ".ultron/workstream"),
+            "main",
+            Arc::new(move || on_flag.load(Ordering::Relaxed)),
+        );
+        assert!(!guard.list_when_disabled());
+        let mut hooks = FileHooks::new(&cwd);
+        hooks.add(Box::new(guard));
+
+        assert!(hooks.stats().is_empty());
+
+        on.store(true, Ordering::Relaxed);
+        let stats = hooks.stats();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].name, "Orchestrator");
+        assert_eq!((stats[0].checks, stats[0].blocked), (0, 0));
+
+        let verdict = hooks.before_write("main", "src/lib.rs", "fn main() {}");
+        assert_eq!(verdict["blocked"], true);
+
+        on.store(false, Ordering::Relaxed);
+        let after = hooks.stats();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].name, "Orchestrator");
+        assert_eq!((after[0].checks, after[0].blocked), (1, 1));
     }
 }

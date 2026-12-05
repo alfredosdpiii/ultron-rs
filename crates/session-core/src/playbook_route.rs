@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 
 pub const PLAYBOOK_CUSTOM_TYPE: &str = "ultron.playbook";
 /// A playbook longer than this is named, not added whole.
-pub const MAX_PLAYBOOK_CHARS: usize = 5000;
+pub const MAX_PLAYBOOK_CHARS: usize = 8000;
 
 /// (playbook file stem, title, request pattern), in priority order.
 // ponytail: keyword routes, not a model call; a wrong pick costs one read of the right playbook. Ask a small

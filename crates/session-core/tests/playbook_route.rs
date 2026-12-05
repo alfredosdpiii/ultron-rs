@@ -1,7 +1,8 @@
 //! Playbook routing tests (session_core::playbook_route).
 
 use serde_json::json;
-use session_core::playbook_route::{playbook_message, route, shown};
+use session_core::playbook_route::{MAX_PLAYBOOK_CHARS, playbook_message, route, shown};
+use std::path::Path;
 
 #[test]
 fn playbook_route_picks_the_first_matching_route() {
@@ -222,4 +223,25 @@ fn playbook_route_attaches_rigor_core_only_on_first_playbook() {
     .unwrap();
     let second_text = second["content"].as_str().unwrap();
     assert!(!second_text.contains("## Non-negotiables"), "{second_text}");
+}
+
+#[test]
+fn playbook_route_every_bundled_playbook_fits_within_max_playbook_chars() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills/pstack/rigor/playbooks");
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let chars = text.trim().chars().count();
+        assert!(
+            chars <= MAX_PLAYBOOK_CHARS,
+            "bundled playbook {} is {chars} chars, exceeding MAX_PLAYBOOK_CHARS ({MAX_PLAYBOOK_CHARS})",
+            path.display()
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "expected bundled playbooks in {}", dir.display());
 }

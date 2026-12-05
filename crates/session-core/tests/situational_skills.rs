@@ -10,7 +10,9 @@ use p_session_support::{text, tool, tool_results};
 use reopen_support::Home;
 use serde_json::{Value, json};
 use session_core::core::Op;
-use session_core::situational_skills::{SelfReview, SituationalSkills, rules, self_review};
+use session_core::situational_skills::{
+    MAX_TEXT_CHARS, SHIP_SKILL, SelfReview, SituationalSkills, excerpt, rules, self_review,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +57,8 @@ fn session_core_situational_skills_rules_come_from_the_settings() {
             "principle-explain-the-number",
             "principle-boundary-discipline",
             "principle-type-system-discipline",
-            "maintain-formal-verification-skill"
+            "maintain-formal-verification-skill",
+            "create-formal-verification-skill"
         ],
         "no setting: the defaults"
     );
@@ -70,7 +73,8 @@ fn session_core_situational_skills_rules_come_from_the_settings() {
             "principle-explain-the-number",
             "principle-boundary-discipline",
             "principle-type-system-discipline",
-            "maintain-formal-verification-skill"
+            "maintain-formal-verification-skill",
+            "create-formal-verification-skill"
         ],
         "an always-on skill is in the prompt already"
     );
@@ -389,8 +393,8 @@ fn session_core_situational_skills_excerpt_a_long_skill_and_skip_a_missing_one()
     ]});
     let long = format!(
         "# Long\n\nRead the request, pick a playbook.\n\n## Rules\n\n{}\n\n## Playbooks\n\n{}\n\n## Comments\n\nnone",
-        "r".repeat(3000),
-        "p".repeat(3000)
+        "r".repeat(6000),
+        "p".repeat(6000)
     );
     let skills = SituationalSkills::new(
         rules(&settings),
@@ -405,7 +409,7 @@ fn session_core_situational_skills_excerpt_a_long_skill_and_skip_a_missing_one()
             "[skill] You changed Rust (src/lib.rs): long applies from here on.\n# Long\n\nRead the request"
         )
     );
-    assert!(text.contains(&"r".repeat(3000)), "whole paragraphs up to the bound");
+    assert!(text.contains(&"r".repeat(6000)), "whole paragraphs up to the bound");
     assert!(
         !text.contains('p'.to_string().repeat(10).as_str()),
         "not the paragraph past it"
@@ -745,6 +749,37 @@ fn session_core_every_playbook_route_and_default_skill_exists_in_shipped_package
         assert!(
             names.contains(skill),
             "situational_skills names `{skill}` which is not in packages/coding-agent/skills"
+        );
+    }
+}
+
+#[test]
+fn session_core_situational_skills_excerpt_omits_heading_list_when_none_remain() {
+    let long = format!("# Long\n\n{}\n\n{}", "a".repeat(6000), "b".repeat(4000));
+    let out = excerpt(&long, "/skills/long/SKILL.md");
+    assert!(
+        !out.contains(", ,"),
+        "excerpt must not emit an empty heading list: {out}"
+    );
+    assert!(
+        out.ends_with("[The rest is in /skills/long/SKILL.md: read it before you act on it.]"),
+        "unexpected excerpt footer: {out}"
+    );
+}
+
+#[test]
+fn session_core_situational_skills_default_and_ship_skills_fit_within_max_text_chars() {
+    let pstack_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills/pstack");
+    let mut skills: Vec<String> = rules(&json!({})).into_iter().map(|r| r.skill).collect();
+    skills.push(SHIP_SKILL.to_string());
+    for skill in skills {
+        let path = pstack_dir.join(&skill).join("SKILL.md");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let chars = text.trim().chars().count();
+        assert!(
+            chars <= MAX_TEXT_CHARS,
+            "bundled skill `{skill}` ({}) is {chars} chars, exceeding MAX_TEXT_CHARS ({MAX_TEXT_CHARS})",
+            path.display()
         );
     }
 }

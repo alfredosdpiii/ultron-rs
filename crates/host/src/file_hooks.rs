@@ -74,6 +74,10 @@ pub trait FileWriteGuard: Send + Sync {
     fn enabled(&self) -> bool {
         true
     }
+    /// Whether this guard appears in [`FileHooks::stats`] while disabled with zero recorded checks or blocks.
+    fn list_when_disabled(&self) -> bool {
+        true
+    }
     /// Whether the guard checks proposed writes / shell commands at all (TS: whether `beforeWrite` / `beforeShell`
     /// is defined); only those calls are counted in its statistics.
     fn checks_writes(&self) -> bool {
@@ -186,7 +190,7 @@ struct Registered {
     stats: Arc<Mutex<GuardStats>>,
 }
 /// Findings delivered with one cell result are capped; the rest are summarized.
-const MAX_PENDING_CHARS: usize = 6_000;
+const MAX_PENDING_CHARS: usize = 10_000;
 
 /// The guards of one working directory (the session's, or a worktree subagent's), answering the host's
 /// `files.before_write` and shell checks, and checking what each cell changed (`FileHooks`).
@@ -375,7 +379,14 @@ impl FileHooks {
     pub fn stats(&self) -> Vec<GuardStats> {
         sync::lock(&self.inner.guards)
             .iter()
-            .map(|registered| sync::lock(&registered.stats).clone())
+            .filter_map(|registered| {
+                let stats = sync::lock(&registered.stats).clone();
+                (registered.guard.enabled()
+                    || registered.guard.list_when_disabled()
+                    || stats.checks > 0
+                    || stats.blocked > 0)
+                    .then_some(stats)
+            })
             .collect()
     }
 

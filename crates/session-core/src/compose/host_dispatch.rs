@@ -409,8 +409,8 @@ pub fn only_rlm(tools: &[Value]) -> bool {
     tools.len() == 1 && tools[0]["name"] == json!("rlm")
 }
 
-/// Add `more` (each guard's `fileHooks.stats()` entry) into `totals`: the same guard by position and name, a new one
-/// appended.
+/// Add `more` (each guard's `fileHooks.stats()` entry) into `totals`: matching by position and name, falling back to
+/// matching by name when guard lists differ (such as root vs worktree), and appending a new entry otherwise.
 pub(super) fn add_guard_stats(totals: &mut Vec<Value>, more: &[Value]) {
     const COUNTERS: [&str; 7] = [
         "checks",
@@ -422,7 +422,12 @@ pub(super) fn add_guard_stats(totals: &mut Vec<Value>, more: &[Value]) {
         "turnMs",
     ];
     for (index, stats) in more.iter().enumerate() {
-        match totals.get_mut(index).filter(|t| t["name"] == stats["name"]) {
+        let existing = if totals.get(index).is_some_and(|t| t["name"] == stats["name"]) {
+            Some(index)
+        } else {
+            totals.iter().position(|t| t["name"] == stats["name"])
+        };
+        match existing.and_then(|pos| totals.get_mut(pos)) {
             Some(total) => {
                 for key in COUNTERS {
                     let sum = total[key].as_u64().unwrap_or(0) + stats[key].as_u64().unwrap_or(0);

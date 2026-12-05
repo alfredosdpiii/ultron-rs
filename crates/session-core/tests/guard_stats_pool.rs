@@ -54,9 +54,43 @@ fn tool_result(body: &Value, id: &str) -> Option<String> {
     })
 }
 
+fn init_repo(cwd: &std::path::Path, home: &std::path::Path) {
+    git(cwd, home, &["init", "-q"]);
+    std::fs::write(cwd.join("README.md"), "repo\n").unwrap();
+    git(cwd, home, &["add", "README.md"]);
+    git(
+        cwd,
+        home,
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    );
+}
+
+fn script_pair(parent: Vec<String>, child: Vec<String>) -> p_session_support::Script {
+    let counters = Arc::new(Mutex::new((0usize, 0usize)));
+    Box::new(move |body: &Value, _| {
+        let mut counters = counters.lock().unwrap();
+        if first_user_text(body).contains("look around") {
+            counters.1 += 1;
+            child.get(counters.1 - 1).cloned().unwrap_or_else(|| text("(no more)"))
+        } else {
+            counters.0 += 1;
+            parent.get(counters.0 - 1).cloned().unwrap_or_else(|| text("(no more)"))
+        }
+    })
+}
+
 #[test]
 fn session_core_pool_guards_add_worktree_subagents_and_reach_the_cell() {
-    let parent = [
+    let parent = vec![
         tool("toolu_root_write", "print(await write('root.md', 'root'))"),
         tool(
             "toolu_spawn",
@@ -70,39 +104,12 @@ fn session_core_pool_guards_add_worktree_subagents_and_reach_the_cell() {
         ),
         text("parent done"),
     ];
-    let child = [
+    let child = vec![
         tool("toolu_child_write", "print(await write('child.md', 'child'))"),
         text("child done"),
     ];
-    let counters = Arc::new(Mutex::new((0usize, 0usize)));
-    let script = Box::new(move |body: &Value, _| {
-        let mut counters = counters.lock().unwrap();
-        if first_user_text(body).contains("look around") {
-            counters.1 += 1;
-            child.get(counters.1 - 1).cloned().unwrap_or_else(|| text("(no more)"))
-        } else {
-            counters.0 += 1;
-            parent.get(counters.0 - 1).cloned().unwrap_or_else(|| text("(no more)"))
-        }
-    });
-    let a = actor(script, Setup::default());
-    git(&a.cwd, &a.root, &["init", "-q"]);
-    std::fs::write(a.cwd.join("README.md"), "repo\n").unwrap();
-    git(&a.cwd, &a.root, &["add", "README.md"]);
-    git(
-        &a.cwd,
-        &a.root,
-        &[
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "-m",
-            "init",
-        ],
-    );
+    let a = actor(script_pair(parent, child), Setup::default());
+    init_repo(&a.cwd, &a.root);
     let end = a.prompt("go");
     assert!(end["error"].is_null(), "{end}");
     // The subagent's end re-invokes the root, whose next turn asks for the pool from its cell.
@@ -146,4 +153,56 @@ fn session_core_pool_guards_add_worktree_subagents_and_reach_the_cell() {
     );
     assert_eq!(stats["guards"]["Loki"]["checks"], 2, "{stats}");
     assert_eq!(stats["cells"]["subagents"]["count"], 1, "{stats}");
+}
+
+#[test]
+fn session_core_pool_guards_merge_loki_by_name_when_orchestrator_is_enabled() {
+    let parent = vec![
+        tool(
+            "toolu_root_write",
+            "print(await write('.ultron/workstream/plan.md', 'plan'))",
+        ),
+        tool(
+            "toolu_spawn",
+            "h = await rlm.spawn('look around', name='scout', worktree=True)\nprint('spawned')",
+        ),
+        text("waiting"),
+        tool("toolu_pool", POOL_CELL),
+        text("parent done"),
+    ];
+    let child = vec![
+        tool("toolu_child_write", "print(await write('child.md', 'child'))"),
+        text("child done"),
+    ];
+    let a = actor(
+        script_pair(parent, child),
+        Setup {
+            settings: Some(json!({ "orchestrator": true })),
+            ..Setup::default()
+        },
+    );
+    init_repo(&a.cwd, &a.root);
+    let end = a.prompt("go");
+    assert!(end["error"].is_null(), "{end}");
+    let asked = a.requests.wait("the root's pool cell", |requests| {
+        requests.iter().find_map(|r| tool_result(r, "toolu_pool"))
+    });
+    assert_eq!(asked, "[('Orchestrator', 1, 0), ('Loki', 2, 0)]");
+    let inspected = a
+        .call(Op::Inspect {
+            request: "rlm.pool".into(),
+            payload: json!({}),
+        })
+        .unwrap()
+        .unwrap();
+    let guards = inspected["guards"].as_array().expect("the inspected pool has guards");
+    assert_eq!(guards.len(), 2, "{inspected}");
+    assert_eq!(
+        (&guards[0]["name"], &guards[0]["checks"], &guards[0]["blocked"]),
+        (&json!("Orchestrator"), &json!(1), &json!(0))
+    );
+    assert_eq!(
+        (&guards[1]["name"], &guards[1]["checks"], &guards[1]["blocked"]),
+        (&json!("Loki"), &json!(2), &json!(0))
+    );
 }

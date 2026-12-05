@@ -22,7 +22,8 @@
 //! one delivery. A file a cell changes by other means (a script, `Path.write_text`) brings no skill.
 //!
 //! Each skill reaches each lane once per session, at most [`PER_CELL`] per cell (another matching rule waits for its
-//! next matching change), and a skill longer than [`MAX_TEXT_CHARS`] is named with its file instead. Rules are the
+//! next matching change), and a skill longer than [`MAX_TEXT_CHARS`] is excerpted with its remaining headings and
+//! file path (the after-cell findings of a cell are cut at 10,000 characters). Rules are the
 //! `situationalSkills` setting, a list of `{"skill", "paths", "situation"}` ([`DEFAULT_RULES`] when it is absent,
 //! none when it is `false` or empty). A rule whose skill is always on (`alwaysSkills`) is skipped: its text is in the
 //! prompt already. The observer works only while engineering mode is on, read from the settings at each cell, so
@@ -48,9 +49,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// Skills added to one cell's result at most.
 pub const PER_CELL: usize = 1;
-/// A skill longer than this is named with its file, not added whole (the after-cell findings of a cell are cut at
-/// 6,000 characters).
-pub const MAX_TEXT_CHARS: usize = 4000;
+/// A skill longer than this is excerpted with its file, not added whole (the after-cell findings of a cell are cut at
+/// 10,000 characters).
+pub const MAX_TEXT_CHARS: usize = 8000;
 
 /// The rules when the settings name none: (skill, situation, paths).
 const DEFAULT_RULES: &[(&str, &str, &[&str])] = &[
@@ -643,11 +644,18 @@ pub fn excerpt(text: &str, file: &str) -> String {
         .filter(|line| line.starts_with("## "))
         .map(|line| line.trim_start_matches("## "))
         .collect();
-    format!(
-        "{}\n\n[The rest, {}, is in {file}: read it before you act on it.]",
-        text[..cut].trim_end(),
-        rest.join(" · ")
-    )
+    if rest.is_empty() {
+        format!(
+            "{}\n\n[The rest is in {file}: read it before you act on it.]",
+            text[..cut].trim_end()
+        )
+    } else {
+        format!(
+            "{}\n\n[The rest, {}, is in {file}: read it before you act on it.]",
+            text[..cut].trim_end(),
+            rest.join(" · ")
+        )
+    }
 }
 
 /// The `## heading` section of `text`, heading included, up to the next `## ` heading.

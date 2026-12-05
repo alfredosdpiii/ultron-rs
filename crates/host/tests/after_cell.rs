@@ -323,7 +323,7 @@ fn host_after_cell_needs_a_watching_guard_and_a_baseline() {
 }
 
 #[test]
-fn host_after_cell_findings_are_capped_at_6000_characters() {
+fn host_after_cell_findings_are_capped_at_10000_characters() {
     struct Loud;
     impl FileWriteGuard for Loud {
         fn name(&self) -> &str {
@@ -334,7 +334,7 @@ fn host_after_cell_findings_are_capped_at_6000_characters() {
         }
         fn after_cell_changes(&self, _: &CellChanges, _: &Path, _: &str) -> Result<Option<AfterCellReport>, String> {
             Ok(Some(AfterCellReport {
-                message: Some("é".repeat(7000)),
+                message: Some("é".repeat(11_000)),
                 outcome: AfterOutcome::Findings,
             }))
         }
@@ -348,10 +348,10 @@ fn host_after_cell_findings_are_capped_at_6000_characters() {
     hooks.cell_ended("main");
     hooks.settled();
     let text = hooks.take_pending("main").unwrap();
-    // "[Loud] " + 7000 characters = 7007; the first 6000 are kept.
     assert_eq!(
         text,
-        format!("[Loud] {}\n… (1007 more characters of findings)", "é".repeat(5993))
+        format!("[Loud] {}\n… (1007 more characters of findings)", "é".repeat(9993)),
+        "expected first 10,000 chars of 11,007-char findings to be kept"
     );
 }
 
@@ -672,4 +672,50 @@ fn host_after_cell_checked_writes_stay_attributed_to_the_writing_lane() {
     assert_eq!(reports.len(), 1);
     assert!(reports[0].files.is_empty());
     assert_eq!(reports[0].checked, vec![root.join("b.py")]);
+}
+
+#[test]
+fn host_loki_after_cell_ignores_untracked_graph_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.email", "t@example.com"]);
+    git(&root, &["config", "user.name", "T"]);
+    std::fs::write(
+        root.join("README.md"),
+        "repo
+",
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["-c", "commit.gpgsign=false", "commit", "-qm", "init"]);
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_in_hook = seen.clone();
+    let guard = LokiGuard::new(&root, LokiMode::On).with_hook(Arc::new(move |_: &Path, files: &[String]| {
+        seen_in_hook.lock().unwrap().extend(files.iter().cloned());
+        Ok(Report::new(
+            files
+                .iter()
+                .map(|file| format!("{file}:1: protected: protected file: {file}"))
+                .collect(),
+            vec![],
+        ))
+    }));
+    let mut hooks = FileHooks::with_snapshots(&root, snapshotter());
+    hooks.add(Box::new(guard));
+
+    hooks.cell_started("main");
+    std::fs::create_dir_all(root.join(".loki")).unwrap();
+    std::fs::write(
+        root.join(".loki/graph.json"),
+        "{}
+",
+    )
+    .unwrap();
+    hooks.cell_ended("main");
+    hooks.settled();
+
+    assert_eq!(hooks.take_pending("main"), None);
+    assert!(seen.lock().unwrap().is_empty());
 }
