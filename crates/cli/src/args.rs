@@ -72,6 +72,7 @@ pub struct Args {
     pub tui_mode: Option<String>,
     pub verbose: bool,
     pub project_trust_override: Option<bool>,
+    pub orchestrator_override: Option<bool>,
     pub messages: Vec<String>,
     pub file_args: Vec<String>,
     /// Insertion-ordered; a repeated flag keeps its first position and its last value, like a JS `Map`.
@@ -125,6 +126,8 @@ const BOOL_FLAGS: &[(&[&str], BoolFlagHandler)] = &[
     (&["--verbose"], |r| r.verbose = true),
     (&["--approve", "-a"], |r| r.project_trust_override = Some(true)),
     (&["--no-approve", "-na"], |r| r.project_trust_override = Some(false)),
+    (&["--orchestrator"], |r| r.orchestrator_override = Some(true)),
+    (&["--no-orchestrator"], |r| r.orchestrator_override = Some(false)),
     (&["--offline"], |r| r.offline = true),
     (&["--claude"], |r| r.claude = true),
 ];

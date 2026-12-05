@@ -43,6 +43,7 @@ from knowledge_api import KnowledgeApi
 import waits
 from tools_api import Mcp, McpError, ToolCall, ToolError, ToolResult, Tools
 from web_api import Web
+import pstack_verify
 from worktree_api import Worktrees, worktree_path
 from runtime_console import (
     ConsoleBuffer,
@@ -437,6 +438,11 @@ class RLMNamespace:
         })
         return SpawnHandle(**result)
 
+    def patch_id(self, ref: str = "HEAD", *, cwd: str | os.PathLike[str] | None = None) -> str | None:
+        """Compute the stable `git patch-id` for a commit."""
+        target_dir = Path(cwd) if cwd is not None else Path.cwd()
+        return pstack_verify.git_patch_id(target_dir, ref)
+
     def write_verifier_receipt(
         self,
         verdict: str,
@@ -444,44 +450,62 @@ class RLMNamespace:
         *,
         verifier_model: str | None = None,
         cwd: str | os.PathLike[str] | None = None,
-    ) -> dict[str, str]:
-        """Write `<git_dir>/ultron-review/verifier-receipt.json` for the current HEAD (used by `gh pr merge` gate)."""
-        normalized = verdict.strip().upper()
-        if normalized not in ("PASS", "PASS+NOTES", "FAIL"):
-            raise ValueError("verdict must be 'PASS', 'PASS+NOTES', or 'FAIL'")
+        lanes: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Write `<git_dir>/ultron-review/verifier-receipt.json` for HEAD."""
         model_name = (verifier_model or _configured_role_models().get("judgment") or "").strip()
-        if not model_name:
-            raise ValueError("verifier_model is required when ULTRON_RLM_ROLES has no 'judgment' entry")
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
-        import subprocess
+        return pstack_verify.write_verifier_receipt(verdict, evidence, model_name, target_dir, lanes)
 
-        def _git(*args: str) -> str:
-            proc = subprocess.run(
-                ["git", "-C", str(target_dir), *args],
-                capture_output=True,
-                text=True,
-                check=False,
+    def check_verifier_receipt(
+        self,
+        ref: str = "HEAD",
+        *,
+        cwd: str | os.PathLike[str] | None = None,
+    ) -> dict[str, Any]:
+        """Check whether a PASS/PASS+NOTES receipt matches `ref` by HEAD, tree, or `patchId`."""
+        target_dir = Path(cwd) if cwd is not None else Path.cwd()
+        return pstack_verify.check_verifier_receipt(target_dir, ref)
+
+    async def verify_swarm(
+        self,
+        target: str = "HEAD",
+        *,
+        features_dir: str | os.PathLike[str] | None = None,
+        verify_skill: str | None = None,
+        cwd: str | os.PathLike[str] | None = None,
+        write_receipt: bool = True,
+        timeout_ms: int = 600_000,
+    ) -> dict[str, Any]:
+        """Fan out 3 independent read-only verifier lanes and write a receipt."""
+        target_dir = Path(cwd) if cwd is not None else Path.cwd()
+        skill_path, feature_files = pstack_verify.discover_verify_harness(
+            target_dir, verify_skill, features_dir
+        )
+        lane_specs = pstack_verify.verify_swarm_lane_specs(
+            target, target_dir, skill_path, feature_files
+        )
+        handles = await asyncio.gather(*[
+            self.spawn(
+                brief,
+                name=lane_name,
+                role="verifier",
+                worktree=False,
+                cwd=str(target_dir),
+                timeout_ms=timeout_ms,
             )
-            if proc.returncode != 0:
-                raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
-            return proc.stdout.strip()
-
-        head = _git("rev-parse", "HEAD")
-        tree = _git("rev-parse", "HEAD^{tree}")
-        git_dir = Path(_git("rev-parse", "--absolute-git-dir"))
-        receipt_path = git_dir / "ultron-review" / "verifier-receipt.json"
-        receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "head": head,
-            "tree": tree,
-            "verdict": normalized,
-            "verifierModel": model_name,
-            "evidence": str(evidence).strip(),
-        }
-        tmp_path = receipt_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        tmp_path.replace(receipt_path)
-        return {**payload, "path": str(receipt_path)}
+            for lane_name, brief in lane_specs
+        ])
+        collected = await self.collect(handles)
+        summary = pstack_verify.summarize_verify_swarm(collected)
+        if write_receipt:
+            summary["receipt"] = self.write_verifier_receipt(
+                summary["verdict"],
+                summary["evidence"],
+                cwd=target_dir,
+                lanes=summary["lanes"],
+            )
+        return summary
 
     async def finish(self, status: str, summary: str, *, evidence: Any = (), outputs: dict[str, Any] | None = None,
                      changed_files: Any = (), left: Any = ()) -> dict[str, Any]:
@@ -508,7 +532,7 @@ class RLMNamespace:
         return await self._bridge.request("rlm.finish", payload)
 
     async def merge(self, children: Any = None, *, strategy: str = "sequential", on_conflict: str = "stop",
-                    include_failed: bool = False) -> dict[str, Any]:
+                    include_failed: bool = False, require_verifier: bool | None = None) -> dict[str, Any]:
         """Bring worktree children's work into your working tree, in the order given (waits for them first).
 
         children: SpawnHandles, ids, `rlm.collect` items or results with a `worktree` (workflow outcomes); all of
@@ -516,7 +540,9 @@ class RLMNamespace:
         changes (new files untracked); nothing is committed on your branch, so review and commit yourself.
         The first conflict stops the rest and writes nothing of that child; its report names the files and hunks
         (`on_conflict="skip"` goes on with the next child; `"markers"` writes conflict markers to resolve).
-        Children that did not pass are skipped unless include_failed=True. Returns `{"ok": bool, "merged": [ids],
+        Children that did not pass are skipped unless include_failed=True. When `require_verifier=True` (or
+        `ULTRON_REQUIRE_MERGE_VERIFIER=1`), requires a PASS/PASS+NOTES verifier receipt matching by HEAD, tree,
+        or stable `patchId` before merging. Returns `{"ok": bool, "merged": [ids],
         "results": [{"id", "name", "branch", "status": "merged"|"empty"|"conflict"|"skipped"|"not_attempted"|
         "no_worktree"|"failed", "files", "conflicts": [{"path", "hunks": [{"line", "ours", "theirs"}]}]}]}`.
         A merged or empty child's worktree and branch are removed; a conflicting one is kept for inspection."""
@@ -525,6 +551,13 @@ class RLMNamespace:
         if on_conflict not in ("stop", "skip", "markers"):
             raise ValueError('rlm.merge on_conflict must be "stop", "skip" or "markers"')
         items = _normalize_merge_items(children)
+        enforce_verifier = (
+            os.environ.get("ULTRON_REQUIRE_MERGE_VERIFIER") == "1"
+            if require_verifier is None
+            else bool(require_verifier)
+        )
+        if enforce_verifier:
+            pstack_verify.require_merge_verifiers(items, Path.cwd())
         selectors = [_merge_selector(item) for item in items]
         return await self._bridge.request("rlm.merge", {
             "selectors": selectors,
@@ -991,7 +1024,10 @@ async def read(path: str | os.PathLike[str]) -> Any:
             f"Use `await view_image({str(path)!r})` to look at it."
         )
     if size <= _read_handle_bytes():
-        return filepath.read_bytes().decode("utf-8", errors="replace")
+        text = filepath.read_bytes().decode("utf-8", errors="replace")
+        if _file_hooks_enabled() and _STATE.bridge is not None:
+            await _notify_after_read(filepath, text)
+        return text
     handle = await _STATE.namespace["rlm"].load(path=filepath)
     print(
         f"[read] {path} is {size:,} bytes (over {_read_handle_bytes():,}), so it was loaded as a handle, not text: "
@@ -1021,6 +1057,21 @@ def _extract_write_hook_result(reply: Any) -> dict[str, Any]:
     if isinstance(results, list) and results and isinstance(results[0], dict):
         return results[0]
     return {}
+
+
+async def _notify_after_read(filepath: Path, content: str) -> None:
+    try:
+        reply = await _STATE.bridge.request(
+            "files.after_read",
+            {"path": str(filepath), "content": content},
+        )
+    except RuntimeError:
+        return
+    notes = reply.get("notes") if isinstance(reply, dict) else None
+    if isinstance(notes, list):
+        for note in notes:
+            if isinstance(note, str) and note.strip():
+                print(note)
 
 
 async def _check_write(filepath: Path, content: str, display: str) -> None:

@@ -34,6 +34,10 @@ impl Guard for SandboxGuard {
         self.inner.before_write(lane, path, content)
     }
 
+    fn after_read(&self, lane: &str, path: &str, content: &str) -> Vec<String> {
+        self.inner.after_read(lane, path, content)
+    }
+
     fn guard_stats(&self) -> Vec<Value> {
         self.inner.guard_stats()
     }

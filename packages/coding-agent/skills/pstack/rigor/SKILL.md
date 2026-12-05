@@ -198,3 +198,20 @@ multi-day program of many PRs routes to Orchestrate.
 - **Multi-phase plan.** Write the plan for work spanning phases or stacked PRs.
 - **Worktree cleanup.** Reclaim disk by pruning merged or abandoned git worktrees.
 - **Opening a PR.** Run at the end of every other playbook that changes code.
+
+## Ultron harness mapping (Cursor pstack -> Ultron)
+
+When any pstack skill or playbook names a Cursor primitive, use Ultron's native equivalent directly:
+
+| Cursor pstack primitive | Ultron native equivalent |
+|---|---|
+| `Task` / `Agent` subagent | `await rlm.spawn(brief, name=..., role="code"\|"hard"\|"judgment"\|"verifier", worktree=...)` |
+| `environment: "cloud"` | `worktree=True` + `await rlm.merge(handles, require_verifier=True)` |
+| `readonly: true` | `worktree=False` with `"Do NOT edit files"` in brief |
+| `pstack-models.mdc` | `state["models"]` (seeded from `settings.json` `rlm.roles` / `ULTRON_RLM_ROLES`) |
+| Swarm verification (`autopilot-full` step 4) | `await rlm.verify_swarm(target="HEAD")` (writes receipt with `head`, `tree`, `patchId`) |
+| Verifier receipt | `rlm.write_verifier_receipt(verdict, evidence)` / `rlm.check_verifier_receipt()` |
+| Overnight `decisions.tsv` + morning audit | `goal.record_decision(...)` + `await goal.audit(rlm)` (`show-me-your-work`) |
+| `/loop 1h` / standing automation | `await schedules.create(...)` / `schedule.watch_pr(...)` |
+| `AskQuestion` | Ask directly in plain text (or proceed with stated default under full-autonomy grant) |
+| `.cursor/skills/verify-<app>/` | `.agents/skills/verify-<app>/` (with `features/` map) |

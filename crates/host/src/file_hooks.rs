@@ -92,6 +92,10 @@ pub trait FileWriteGuard: Send + Sync {
     fn before_write(&self, _path: &Path, _content: &str, _cwd: &Path, _lane: &str) -> Result<Verdict, String> {
         Ok(Verdict::Allow(None))
     }
+    /// Advisory checks after `read(path)` returns file text (e.g. trojan unicode, impact hints).
+    fn after_read(&self, _path: &Path, _content: &str, _cwd: &Path, _lane: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// A shell command that may write files ([`may_write_files`]), before it runs in `cwd`.
     fn before_shell(&self, _command: &str, _cwd: &Path) -> Result<Verdict, String> {
         Ok(Verdict::Allow(None))
@@ -448,6 +452,22 @@ impl FileHooks {
         if sender.send(event).is_err() {
             *sync::lock(&inner.queued) -= 1;
         }
+    }
+
+    pub fn after_read(&self, lane: &str, raw_path: &str, content: &str) -> Vec<String> {
+        let path = resolve_lexical(&self.inner.cwd, raw_path);
+        let mut notes = Vec::new();
+        for registered in self.guards() {
+            if !registered.guard.enabled() {
+                continue;
+            }
+            for note in registered.guard.after_read(&path, content, &self.inner.cwd, lane) {
+                if !note.trim().is_empty() && !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
+        notes
     }
 
     /// Wait for the after-cell checks already started.
@@ -1061,6 +1081,10 @@ impl Guard for FileHooks {
 
     fn open_blocking_findings(&self) -> Option<String> {
         FileHooks::open_blocking_findings(self)
+    }
+
+    fn after_read(&self, lane: &str, path: &str, content: &str) -> Vec<String> {
+        FileHooks::after_read(self, lane, path, content)
     }
 }
 

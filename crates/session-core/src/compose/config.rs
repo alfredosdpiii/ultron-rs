@@ -168,6 +168,19 @@ impl Config {
                 env.push((config::keys::RLM_ROLES_ENV.to_string(), encoded));
             }
         }
+        if !env.iter().any(|(key, _)| key == "ULTRON_REQUIRE_MERGE_VERIFIER") {
+            let reader = (self.settings_reader())();
+            let raw_settings = reader.settings();
+            let env_flag = (self.var)(config::keys::ORCHESTRATOR_ENV);
+            let orch_override = config::keys::orchestrator_override(env_flag.as_deref());
+            let orchestrator_on = orch_override.unwrap_or_else(|| config::keys::orchestrator(raw_settings));
+            let settings_val = Value::Object(raw_settings.clone());
+            let require_review = crate::situational_skills::self_review(&settings_val)
+                == crate::situational_skills::SelfReview::Require;
+            if orchestrator_on && require_review {
+                env.push(("ULTRON_REQUIRE_MERGE_VERIFIER".to_string(), "1".to_string()));
+            }
+        }
         env
     }
 

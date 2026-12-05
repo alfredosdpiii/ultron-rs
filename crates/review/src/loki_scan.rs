@@ -69,6 +69,26 @@ impl LokiScan {
         }
     }
 
+    fn push_all(violations: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+        for note in items {
+            Self::push_unique(violations, note);
+        }
+    }
+
+    fn append_policy_checks(path: &str, old_text: &str, new_text: &str, violations: &mut Vec<String>) {
+        let before = (!old_text.is_empty()).then_some(old_text);
+        let checks = [
+            loki::trojan::check_invisible_unicode(path, new_text),
+            loki::trojan::check_cuckoo_config(path, old_text, new_text),
+            loki::reward_hack::check_assertion_weakening(path, before, new_text),
+            loki::reward_hack::check_suppression_dodge(path, before, new_text),
+            loki::pr_rules::check_pr_rules(path, before, new_text),
+            loki::infra_rules::check_infra_write_rules(path, before, new_text),
+            loki::schema_guard::check_vacuous_authz(path, before, new_text),
+        ];
+        Self::push_all(violations, checks.into_iter().flatten());
+    }
+
     fn append_file_hygiene(
         path: &str,
         old_text: &str,
@@ -76,33 +96,51 @@ impl LokiScan {
         squiggles: &[loki::hygiene::Squiggle],
         violations: &mut Vec<String>,
     ) {
-        for note in loki::hygiene::notes(path, old_text, new_text, squiggles, loki::hygiene::Level::On) {
-            Self::push_unique(violations, note);
-        }
+        let added = Self::added_line_numbers(old_text, new_text);
+        let ratchet = loki::ratchet::check_cc_regression(old_text, new_text)
+            .into_iter()
+            .chain(loki::ratchet::check_god_growth(old_text, new_text))
+            .chain(loki::ratchet::check_intra_file_clones(new_text, &added));
+
         Self::push_findings(
             violations,
             path,
             loki::diffguard::check_diff(path, old_text, new_text),
             |f| (f.line, f.rule, f.message),
         );
-        let added = Self::added_line_numbers(old_text, new_text);
-        let ratchet = loki::ratchet::check_cc_regression(old_text, new_text)
-            .into_iter()
-            .chain(loki::ratchet::check_god_growth(old_text, new_text))
-            .chain(loki::ratchet::check_intra_file_clones(new_text, &added));
         Self::push_findings(violations, path, ratchet, |f| (f.line, f.rule, f.message));
-        let dead = loki::deadcode::check_dead_and_wrappers(path, old_text, new_text);
-        Self::push_findings(violations, path, dead, |f| (f.line, f.rule, f.message));
-        for note in loki::shape::check_shape_anomalies(path, old_text, new_text) {
-            Self::push_unique(violations, note);
-        }
+        Self::push_findings(
+            violations,
+            path,
+            loki::deadcode::check_dead_and_wrappers(path, old_text, new_text),
+            |f| (f.line, f.rule, f.message),
+        );
+
+        Self::append_policy_checks(path, old_text, new_text, violations);
+
+        let advisories = [
+            loki::hygiene::notes(path, old_text, new_text, squiggles, loki::hygiene::Level::On),
+            loki::shape::check_shape_anomalies(path, old_text, new_text),
+            loki::fn_shape_model::check_fn_shape_outliers(path, new_text),
+            loki::squint_jepa::check_squint_anomalies(path, new_text),
+            loki::wl_hash::find_intra_file_clones(path, new_text),
+        ];
+        Self::push_all(violations, advisories.into_iter().flatten());
     }
 
     fn append_hygiene(parsed: &[(String, String, String)], violations: &mut Vec<String>) {
-        let code_files: Vec<&(String, String, String)> = parsed
-            .iter()
-            .filter(|(path, _, new_text)| !new_text.is_empty() && loki::rules::language(path).is_some())
-            .collect();
+        let mut code_files = Vec::new();
+        for entry in parsed {
+            let (path, old_text, new_text) = entry;
+            if new_text.is_empty() {
+                continue;
+            }
+            if loki::rules::language(path).is_some() {
+                code_files.push(entry);
+            } else {
+                Self::append_policy_checks(path, old_text, new_text, violations);
+            }
+        }
         if code_files.is_empty() {
             return;
         }

@@ -506,12 +506,41 @@ impl App {
     /// gets the keys and the mouse (`shouldDeferViewportInputToOverlay`; the search and the pickers read SGR
     /// reports, the others ignore them); otherwise the viewport takes the mouse and its scroll keys. `Some` when the
     /// input was taken: `Some(false)` when the frame stays as it was ([`tui::ViewportInput::Unchanged`]).
+    fn rlm_pane_fullscreen_input(&mut self, data: &str) -> Option<Option<bool>> {
+        if !self.rlm_pane_shown() {
+            return None;
+        }
+        let Some(mouse) = tui::parse_sgr_mouse(data) else {
+            return (self.rlm_pane_focused && !tui::is_focus_report(data)).then_some(None);
+        };
+        if mouse.col < 0 || (mouse.col as usize) < self.rlm_pane_left_col {
+            if mouse.left_click && self.rlm_pane_focused {
+                self.rlm_pane_focused = false;
+            }
+            return None;
+        }
+        if mouse.left_click {
+            self.rlm_pane_focused = true;
+        }
+        let snapshot = self.rlm_snapshot();
+        let event = self.rlm_pane.handle_mouse(&mouse, &snapshot, self.rows);
+        if event == rlm_views::pane::PaneEvent::Close {
+            self.close_rlm_pane();
+        }
+        let changed = event != rlm_views::pane::PaneEvent::Ignored || mouse.left_click;
+        Some(Some(changed))
+    }
+
     pub(super) fn fullscreen_input(&mut self, data: &str) -> Option<bool> {
         if self.qol.viewport_split {
             return None;
         }
-        if self.overlay.is_some() && !tui::is_focus_report(data) {
+        let modal_rlm = matches!(self.panel, Some(Panel::RlmFocus(_)));
+        if (self.overlay.is_some() || modal_rlm) && !tui::is_focus_report(data) {
             return None;
+        }
+        if let Some(handled) = self.rlm_pane_fullscreen_input(data) {
+            return handled;
         }
         let now = self.now();
         let mut mouse = AppMouse {

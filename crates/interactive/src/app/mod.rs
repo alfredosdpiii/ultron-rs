@@ -442,6 +442,7 @@ pub struct App {
     temp_dir: std::path::PathBuf,
     /// The RLM pane (`app.rlm.pane`): open beside the chat on wide terminals; focused takes the keys.
     rlm_pane: rlm_views::pane::RlmPane,
+    rlm_pane_left_col: usize,
     rlm_pane_open: bool,
     rlm_pane_focused: bool,
     /// Runs the pane already opened for (or showed while open), and `op:<id>` for turns in which the user closed it.
@@ -743,6 +744,7 @@ impl App {
             termux: false,
             temp_dir: jsrt::fs::temp_dir(),
             rlm_pane: rlm_views::pane::RlmPane::new(),
+            rlm_pane_left_col: usize::MAX,
             rlm_pane_open: false,
             rlm_pane_focused: false,
             rlm_pane_handled: std::collections::HashSet::new(),

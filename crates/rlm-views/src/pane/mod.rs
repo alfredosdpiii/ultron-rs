@@ -7,7 +7,7 @@ mod render;
 
 use std::collections::{HashMap, HashSet};
 
-use tui::KeybindingsManager;
+use tui::{KeybindingsManager, SgrMouse, parse_sgr_mouse};
 
 use super::graph::{GraphKind, GraphProgress, GraphStatus, is_finished};
 use super::visualizer::{RlmSnapshot, RlmStyle};
@@ -367,6 +367,9 @@ pub enum PaneEvent {
 #[derive(Clone, Debug, Default)]
 pub struct RlmPane {
     pub state: RlmPaneState,
+    last_body_start_row: usize,
+    last_body_rows: usize,
+    last_spans: HashMap<String, (usize, usize)>,
 }
 
 impl RlmPane {
@@ -374,7 +377,45 @@ impl RlmPane {
         Self::default()
     }
 
-    /// Handle a key against the current snapshot; `height` is the pane's height (a page is `height - 12` lines).
+    /// Handle an SGR mouse event inside the RLM pane: wheel scrolls, left-click selects a node (or toggles fold if
+    /// already selected).
+    pub fn handle_mouse(&mut self, mouse: &SgrMouse, snapshot: &RlmSnapshot, height: usize) -> PaneEvent {
+        if let Some(wheel) = mouse.wheel {
+            let step = 3usize;
+            self.state.scroll = if wheel < 0 {
+                self.state.scroll.saturating_sub(step)
+            } else {
+                self.state.scroll + step
+            };
+            self.state.reveal = false;
+            return PaneEvent::Render;
+        }
+        if !mouse.left_click {
+            return PaneEvent::Ignored;
+        }
+        let body_end = self.last_body_start_row + self.last_body_rows;
+        if mouse.row < self.last_body_start_row as i64 || mouse.row >= body_end as i64 {
+            return PaneEvent::Render;
+        }
+        let body_line = self.state.scroll + (mouse.row as usize - self.last_body_start_row);
+        let hit = self
+            .last_spans
+            .iter()
+            .find(|(_, (top, bottom))| *top <= body_line && body_line <= *bottom)
+            .map(|(key, _)| key.clone());
+        if let Some(key) = hit {
+            let runs = build_dag_runs(snapshot);
+            if self.state.selected_key.as_deref() == Some(key.as_str()) {
+                self.state = apply_dag_action(&self.state, &runs, DagAction::Fold, height.saturating_sub(12).max(1));
+            } else {
+                self.state.selected_key = Some(key);
+                self.state.reveal = true;
+            }
+        }
+        PaneEvent::Render
+    }
+
+    /// Handle a key or SGR mouse event against the current snapshot; `height` is the pane's height.
     pub fn handle_input(
         &mut self,
         keys: &KeybindingsManager,
@@ -382,6 +423,9 @@ impl RlmPane {
         snapshot: &RlmSnapshot,
         height: usize,
     ) -> PaneEvent {
+        if let Some(mouse) = parse_sgr_mouse(data) {
+            return self.handle_mouse(&mouse, snapshot, height);
+        }
         let Some(action) = PANE_ACTIONS
             .iter()
             .find(|(_, id)| keys.matches(data, id))
@@ -430,6 +474,9 @@ impl RlmPane {
             },
         );
         self.state = rendered.state;
+        self.last_body_start_row = rendered.body_start_row;
+        self.last_body_rows = rendered.body_rows;
+        self.last_spans = rendered.spans;
         rendered.lines.into_iter().map(|l| format!(" {l}")).collect()
     }
 }

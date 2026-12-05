@@ -379,15 +379,68 @@ async def _run_static_stage(
             base_rev=scope.base,
         )
         not_checked += static_checks.notes(static_out)
-        all_static = list(static_out.get("findings") or []) + static_checks.orphaned_private_helpers(git, scope)
+        pre_pr_findings = _run_loki_pre_pr_findings(scope.root, scope.base)
+        all_static = (
+            list(static_out.get("findings") or [])
+            + static_checks.orphaned_private_helpers(git, scope)
+            + pre_pr_findings
+        )
         found_static = [item for item in all_static if item.get("host_confirmed")]
         unconfirmed_static = [item for item in all_static if not item.get("host_confirmed")]
         static_ran = [s["name"] for s in static_out.get("stages") or [] if s.get("status") in ("clean", "findings")]
+        if pre_pr_findings:
+            static_ran.append("loki-pre-pr")
         filtered = _filter_static_findings(merged, all_static, static_checks, static_out)
         return [*filtered, *unconfirmed_static], found_static, static_ran
     except Exception as error:  # noqa: BLE001 - static stage degrades cleanly
         not_checked.append(f"Static checks did not run ({_text(f'{type(error).__name__}: {error}', 160)}).")
         return merged, found_static, static_ran
+
+
+def _run_loki_pre_pr_findings(repo_root: str | None, base_rev: str | None) -> list[dict[str, Any]]:
+    if not repo_root or not shutil.which("loki"):
+        return []
+    import subprocess
+
+    cmd = ["loki", "pre-pr", "--json"]
+    if base_rev:
+        cmd.extend(["--base", str(base_rev)])
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    if proc.returncode == 0 or not proc.stdout.strip():
+        return []
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return []
+
+    blocking = payload.get("blocking")
+    if not isinstance(blocking, list):
+        return []
+    return [
+        {
+            "file": ".",
+            "line": 1,
+            "severity": "major",
+            "category": "loki-pre-pr",
+            "claim": str(item).strip(),
+            "evidence": str(item).strip(),
+            "host_confirmed": True,
+            "reviewers": ["loki-pre-pr"],
+        }
+        for item in blocking
+        if str(item).strip()
+    ]
 
 
 def _reviewer_context_lines(finding: dict[str, Any], key: str, mapping: dict[str, list[str]]) -> Sequence[str]:

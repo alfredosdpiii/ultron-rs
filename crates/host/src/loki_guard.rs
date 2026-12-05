@@ -116,6 +116,12 @@ fn same_git_repo(left: &Path, right: &Path) -> bool {
     }
 }
 
+struct ImpactCache {
+    graph: loki::graph_jepa::RepoGraph,
+    cochange: loki::impact::CochangeIndex,
+    all_files: Vec<String>,
+}
+
 pub struct LokiGuard {
     root: PathBuf,
     mode: LokiMode,
@@ -132,6 +138,8 @@ pub struct LokiGuard {
     timeout: Option<std::time::Duration>,
     /// Which hygiene notes follow a post-write check (`loki::hygiene`); off unless the session sets it.
     hygiene: loki::hygiene::Level,
+    /// Lazily built per-repo impact index for `after_read`.
+    impact_cache: Mutex<HashMap<PathBuf, ImpactCache>>,
 }
 
 /// Runs Loki's post-write `hook` on repository-relative files.
@@ -157,6 +165,7 @@ impl LokiGuard {
             post_write: true,
             timeout: None,
             hygiene: loki::hygiene::Level::Off,
+            impact_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -341,6 +350,20 @@ impl FileWriteGuard for LokiGuard {
         }))
     }
 
+    fn after_read(&self, path: &Path, content: &str, _cwd: &Path, _lane: &str) -> Vec<String> {
+        let Some((target_root, relative)) = self.target_root_and_relative(path) else {
+            return Vec::new();
+        };
+        let mut notes = Vec::new();
+        if let Some(warning) = loki::trojan::read_trojan_warning(&relative, content) {
+            notes.push(warning);
+        }
+        if let Some(hint) = self.impact_hint(&target_root, &relative) {
+            notes.push(hint);
+        }
+        notes
+    }
+
     fn before_shell(&self, command: &str, cwd: &Path) -> Result<Verdict, String> {
         Ok(match loki::shell::command_refusal(&self.root, command, cwd) {
             None => Verdict::Allow(None),
@@ -405,17 +428,16 @@ impl LokiGuard {
             return Ok(self.paused_report());
         }
 
-        let (hygiene_gaps, hygiene): (Vec<String>, Vec<String>) =
-            loki::hygiene::written(target_root, &checked, self.hygiene)
-                .into_iter()
-                .partition(|line| line.starts_with(loki::run::NOT_CHECKED));
-
-        let advisory: Vec<String> = report
+        let (raw_hygiene, advisory): (Vec<String>, Vec<String>) = report
             .advisory()
-            .filter(|line| !line.contains("loki/hygiene-"))
             .cloned()
-            .collect();
-        let not_checked: Vec<String> = report.not_checked().cloned().chain(hygiene_gaps).collect();
+            .partition(|line| line.contains("loki/hygiene-"));
+        let hygiene = if self.hygiene == loki::hygiene::Level::Off {
+            Vec::new()
+        } else {
+            raw_hygiene
+        };
+        let not_checked: Vec<String> = report.not_checked().cloned().collect();
 
         let blocking = self.unseen(target_root, "blocking", &report.blocking, &checked);
         let advisory = self.unseen(target_root, "advisory", &advisory, &checked);
@@ -446,6 +468,40 @@ impl LokiGuard {
             push_unique_target(&mut groups, root, relative);
         }
         groups
+    }
+
+    fn impact_hint(&self, target_root: &Path, relative: &str) -> Option<String> {
+        let mut cache = jsrt::sync::lock(&self.impact_cache);
+        let entry = cache.entry(target_root.to_path_buf()).or_insert_with(|| {
+            let graph = std::fs::read_to_string(target_root.join(".loki/graph.json"))
+                .ok()
+                .and_then(|raw| loki::graph_jepa::RepoGraph::from_json_str(&raw))
+                .unwrap_or_else(|| loki::graph_jepa::RepoGraph::build(target_root));
+            let commits = loki::impact::load_recent_commits(target_root, 120);
+            let cochange = loki::impact::CochangeIndex::from_commits(&commits);
+            let mut files: Vec<String> = graph.nodes.keys().cloned().collect();
+            for commit in &commits {
+                for file in commit {
+                    if !files.contains(file) {
+                        files.push(file.clone());
+                    }
+                }
+            }
+            ImpactCache {
+                graph,
+                cochange,
+                all_files: files,
+            }
+        });
+        let suggestions = loki::impact::rank_impact(
+            &entry.graph,
+            &entry.cochange,
+            &entry.all_files,
+            relative,
+            3,
+            loki::impact::ImpactMode::Combined,
+        );
+        loki::impact::format_impact_hint(relative, &suggestions)
     }
 
     fn paused_report(&self) -> Option<AfterCellReport> {

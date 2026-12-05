@@ -1,0 +1,30 @@
+# Copy to .agents/benny/config.yaml (outside the automation pack) and fill in real values.
+slack:
+  source_channel_id: "C0000000000"
+  ops_channel_id: "" # optional
+  triage_identity: "ultron-benny"
+  mcp_server: "slack"
+
+repository:
+  name: "owner/repo"
+  default_branch: "main"
+  verify_skill: ".agents/skills/verify-app/SKILL.md"
+  features_dir: ".agents/skills/verify-app/features"
+  routing_map: "" # optional
+
+tracker:
+  type: "clickup" # clickup | linear | github
+  workspace_or_team: ""
+  project_or_list: ""
+  labels: ["benny-triaged"]
+
+models:
+  triage: "judgment"
+  reproduce: "code"
+  fix: "hard"
+  verifier: "verifier"
+
+budgets:
+  max_repro_attempts: 2
+  max_fix_attempts: 1
+  draft_pr_only: true

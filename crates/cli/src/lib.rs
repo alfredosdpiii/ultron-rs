@@ -491,6 +491,16 @@ fn run_parsed(mut parsed: Args, acp: bool, env: &Env, out: &mut dyn Write, err: 
         Err(code) => return Ok(code),
     };
     let env = rooted.as_ref().unwrap_or(env);
+    let orch_env = parsed.orchestrator_override.map(|enabled| {
+        startup::overlay(
+            env,
+            vec![(
+                config::keys::ORCHESTRATOR_ENV.to_string(),
+                if enabled { "1" } else { "0" }.to_string(),
+            )],
+        )
+    });
+    let env = orch_env.as_ref().unwrap_or(env);
     if acp {
         return run_acp(parsed, env, err);
     }

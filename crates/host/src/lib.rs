@@ -58,6 +58,10 @@ pub trait Guard: Send + Sync {
     fn before_shell(&self, lane: &str, command: &str) -> Option<String>;
     /// A write of the cell on `lane`: `{blocked, reason?, notes?}` as runtime.py reads it.
     fn before_write(&self, lane: &str, path: &str, content: &str) -> Value;
+    /// Advisory notes after a file read (`files.after_read`, e.g. trojan unicode & impact hints).
+    fn after_read(&self, _lane: &str, _path: &str, _content: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Each file-hook guard's statistics (`fileHooks.stats()`), for `rlm.pool`.
     fn guard_stats(&self) -> Vec<Value>;
     /// A new root turn began: per-turn guard times start from zero.
@@ -516,6 +520,9 @@ impl Host {
         if kind == "files.before_write" {
             return self.handle_before_write(lane, &payload);
         }
+        if kind == "files.after_read" {
+            return self.handle_after_read(lane, &payload);
+        }
         if matches!(kind, "bash" | "shell.run")
             && let Some(Value::String(command)) = payload.get("command")
             && let Some(reason) = self.guard.before_shell(lane, command)
@@ -556,6 +563,20 @@ impl Host {
             })
             .collect();
         Ok(json!({ "results": results }))
+    }
+
+    fn handle_after_read(&self, lane: &str, payload: &Map<String, Value>) -> Result<Value, String> {
+        let path = payload
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty() && !p.contains('\0'))
+            .ok_or("files.after_read needs a non-empty path")?;
+        let content = payload
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or("files.after_read needs text content")?;
+        let notes = self.guard.after_read(lane, path, content);
+        Ok(json!({ "notes": notes }))
     }
 
     fn annotate_shell_result(&self, kind: &str, requested: Option<String>, result: &mut Value) {

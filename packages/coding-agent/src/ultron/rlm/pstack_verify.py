@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+PASS_VERDICTS = frozenset({"PASS", "PASS+NOTES"})
+
+
+def git_stdout(target_dir: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(target_dir), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def git_patch_id(target_dir: Path, ref: str = "HEAD") -> str | None:
+    show = subprocess.run(
+        ["git", "-C", str(target_dir), "show", "--format=", "--patch", ref],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if show.returncode != 0 or not show.stdout.strip():
+        return None
+    patch_proc = subprocess.run(
+        ["git", "patch-id", "--stable"],
+        input=show.stdout,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if patch_proc.returncode != 0:
+        return None
+    tokens = patch_proc.stdout.strip().split()
+    return tokens[0] if tokens else None
+
+
+def _git_revision_info(target_dir: Path, ref: str = "HEAD") -> tuple[str, str, Path]:
+    head = git_stdout(target_dir, "rev-parse", ref)
+    tree = git_stdout(target_dir, "rev-parse", f"{ref}^{{tree}}")
+    git_dir = Path(git_stdout(target_dir, "rev-parse", "--absolute-git-dir"))
+    return head, tree, git_dir / "ultron-review" / "verifier-receipt.json"
+
+
+def write_verifier_receipt(
+    verdict: str,
+    evidence: str,
+    model_name: str,
+    target_dir: Path,
+    lanes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    normalized = verdict.strip().upper()
+    if normalized not in ("PASS", "PASS+NOTES", "FAIL"):
+        raise ValueError("verdict must be 'PASS', 'PASS+NOTES', or 'FAIL'")
+    if not model_name.strip():
+        raise ValueError("verifier_model is required when ULTRON_RLM_ROLES has no 'judgment' entry")
+
+    head, tree, receipt_path = _git_revision_info(target_dir, "HEAD")
+    patch_id = git_patch_id(target_dir, head)
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "head": head,
+        "tree": tree,
+        "verdict": normalized,
+        "verifierModel": model_name.strip(),
+        "evidence": str(evidence).strip(),
+    }
+    if patch_id:
+        payload["patchId"] = patch_id
+    if lanes is not None:
+        payload["lanes"] = lanes
+
+    tmp_path = receipt_path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp_path.replace(receipt_path)
+    return {**payload, "path": str(receipt_path)}
+
+
+def check_verifier_receipt(target_dir: Path, ref: str = "HEAD") -> dict[str, Any]:
+    head, tree, receipt_path = _git_revision_info(target_dir, ref)
+    if not receipt_path.is_file():
+        return {
+            "ok": False,
+            "reason": f"missing verifier receipt at {receipt_path}",
+            "match": None,
+            "receipt": None,
+            "path": str(receipt_path),
+        }
+
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "ok": False,
+            "reason": f"unreadable verifier receipt at {receipt_path}: {exc}",
+            "match": None,
+            "receipt": None,
+            "path": str(receipt_path),
+        }
+
+    verdict = str(receipt.get("verdict") or "").strip().upper()
+    model = str(receipt.get("verifierModel") or "").strip()
+    if verdict not in PASS_VERDICTS or not model:
+        reason = (
+            f"verifier receipt at {receipt_path} has "
+            f"verdict={verdict!r}, verifierModel={model!r}"
+        )
+        return {
+            "ok": False,
+            "reason": reason,
+            "match": None,
+            "receipt": receipt,
+            "path": str(receipt_path),
+        }
+
+    match_kind = _match_receipt_revision(target_dir, ref, head, tree, receipt)
+    if match_kind is None:
+        reason = (
+            f"verifier receipt at {receipt_path} does not match "
+            f"{ref} ({head[:8]}) by head, tree, or patchId"
+        )
+        return {
+            "ok": False,
+            "reason": reason,
+            "match": None,
+            "receipt": receipt,
+            "path": str(receipt_path),
+        }
+
+    return {
+        "ok": True,
+        "reason": "",
+        "match": match_kind,
+        "receipt": receipt,
+        "path": str(receipt_path),
+    }
+
+
+def _match_receipt_revision(
+    target_dir: Path,
+    ref: str,
+    head: str,
+    tree: str,
+    receipt: dict[str, Any],
+) -> str | None:
+    if receipt.get("head") == head:
+        return "head"
+    if receipt.get("tree") == tree:
+        return "tree"
+    recorded_patch = receipt.get("patchId")
+    if isinstance(recorded_patch, str) and recorded_patch:
+        current_patch = git_patch_id(target_dir, ref)
+        if current_patch == recorded_patch:
+            return "patchId"
+    return None
+
+
+def discover_verify_harness(
+    target_dir: Path,
+    verify_skill: str | None,
+    features_dir: str | os.PathLike[str] | None,
+) -> tuple[Path | None, list[Path]]:
+    skill_path = _resolve_verify_skill(target_dir, verify_skill)
+    feat_root = Path(features_dir) if features_dir is not None else (
+        skill_path.parent / "features" if skill_path is not None else None
+    )
+    if feat_root is None or not feat_root.is_dir():
+        return skill_path, []
+    feature_files = sorted(p for p in feat_root.glob("*.md") if p.is_file())
+    return skill_path, feature_files
+
+
+def _resolve_verify_skill(target_dir: Path, verify_skill: str | None) -> Path | None:
+    if verify_skill:
+        candidate = Path(verify_skill)
+        if not candidate.is_absolute():
+            candidate = target_dir / candidate
+        if candidate.is_dir():
+            candidate = candidate / "SKILL.md"
+        return candidate if candidate.is_file() else None
+
+    for root_name in (".agents/skills", ".claude/skills"):
+        skills_root = target_dir / root_name
+        if not skills_root.is_dir():
+            continue
+        matches = sorted(skills_root.glob("verify-*/SKILL.md"))
+        if matches:
+            return matches[0]
+    return None
+
+
+def verify_swarm_lane_specs(
+    target: str,
+    target_dir: Path,
+    skill_path: Path | None,
+    feature_files: list[Path],
+) -> list[tuple[str, str]]:
+    skill_note = (
+        f"Follow the repo verification harness at `{skill_path}` (Doctor -> Drive -> Evidence -> Cleanup)."
+        if skill_path is not None
+        else "Discover and run the repo's real CLI/UI/server binary to exercise the changed behavior live."
+    )
+    features_note = (
+        "Relevant feature maps: " + ", ".join(str(path) for path in feature_files)
+        if feature_files
+        else "No feature map files found; exercise the primary changed user flows directly."
+    )
+
+    gates_brief = (
+        f"READ-ONLY VERIFIER LANE (verify-gates) on `{target}` in `{target_dir}`. Do NOT edit files.\n"
+        "1. Run the repository's build, lint, typecheck, and test gates on the committed head.\n"
+        "2. Inspect the diff for any loosened gates (`#[allow(...)]`, `eslint-disable`, `noqa`, "
+        "skipped tests, raised budgets, or allowlist entries). If found, include "
+        "`COUNTERSIGN_REQUIRED: <reason>` in your summary and outputs.\n"
+        "3. Call `await rlm.finish('passed'|'failed', summary, evidence=[...], "
+        "outputs={'countersign_required': bool, 'countersign_reasons': [...]})`."
+    )
+    live_brief = (
+        f"READ-ONLY VERIFIER LANE (verify-live) on `{target}` in `{target_dir}`. Do NOT edit files.\n"
+        f"1. {skill_note}\n"
+        f"2. {features_note}\n"
+        "3. Prove the load-bearing behavior live on the real artifact. "
+        "Never trust a claim without running it.\n"
+        "4. Call `await rlm.finish('passed'|'failed', summary, evidence=[...])`."
+    )
+    diff_brief = (
+        f"READ-ONLY VERIFIER LANE (verify-diff) on `{target}` in `{target_dir}`. Do NOT edit files.\n"
+        f"1. Audit `git show {target}` (and recent branch commits) skeptically.\n"
+        "2. Block ONLY for real bugs a user would hit, failed gates, or wrong shipped docs. "
+        "Put non-blocking nits or follow-ups in `left=[...]`.\n"
+        "3. Call `await rlm.finish('passed'|'failed', summary, evidence=[...], left=[...])`."
+    )
+    return [
+        ("verify-gates", gates_brief),
+        ("verify-live", live_brief),
+        ("verify-diff", diff_brief),
+    ]
+
+
+def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
+    lanes: list[dict[str, Any]] = []
+    evidence_lines: list[str] = []
+    countersign_reasons: list[str] = []
+    has_failure = False
+    has_notes = False
+
+    for entry in collected:
+        result = entry.get("result") if isinstance(entry, dict) else None
+        if not isinstance(result, dict):
+            has_failure = True
+            missing_id = entry.get("id") if isinstance(entry, dict) else ""
+            lanes.append({
+                "id": missing_id,
+                "status": "failed",
+                "summary": "missing result",
+            })
+            continue
+
+        status = str(result.get("status") or "failed")
+        summary_text = str(result.get("summary") or result.get("error") or "").strip()
+        raw_evidence = result.get("evidence")
+        evidence = raw_evidence if isinstance(raw_evidence, list) else []
+        raw_left = result.get("left")
+        left = raw_left if isinstance(raw_left, list) else []
+        outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else {}
+
+        if status != "passed" or not evidence:
+            has_failure = True
+        if left:
+            has_notes = True
+        if outputs.get("countersign_required") or "COUNTERSIGN_REQUIRED" in summary_text:
+            reasons = outputs.get("countersign_reasons")
+            if isinstance(reasons, list) and reasons:
+                countersign_reasons.extend(str(r) for r in reasons)
+            else:
+                countersign_reasons.append(summary_text or "gate loosening detected")
+
+        lane_id = str(entry.get("id") or "")
+        lanes.append({
+            "id": lane_id,
+            "status": status,
+            "summary": summary_text,
+            "evidenceCount": len(evidence) if isinstance(evidence, list) else 1,
+            "left": list(left) if isinstance(left, list) else [],
+        })
+        evidence_lines.append(f"[{lane_id}:{status}] {summary_text}")
+
+    verdict = "FAIL" if has_failure else ("PASS+NOTES" if has_notes else "PASS")
+    return {
+        "verdict": verdict,
+        "lanes": lanes,
+        "evidence": "\n".join(evidence_lines),
+        "countersign_needed": bool(countersign_reasons),
+        "countersign_reasons": countersign_reasons,
+    }
+
+
+def require_merge_verifiers(items: list[Any], cwd: Path) -> None:
+    targets = _extract_merge_targets(items, cwd)
+    failures: list[str] = []
+    for target_dir, ref in targets:
+        check = check_verifier_receipt(target_dir, ref)
+        if not check["ok"]:
+            failures.append(f"{target_dir}@{ref}: {check['reason']}")
+    if failures:
+        joined = "; ".join(failures)
+        raise RuntimeError(
+            f"rlm.merge refused (require_verifier=True): {joined}. "
+            "Run `await rlm.verify_swarm(...)` or spawn an independent verifier to call "
+            "`rlm.write_verifier_receipt(...)`, or pass `require_verifier=False` for wording-only merges."
+        )
+
+
+def _extract_merge_targets(items: list[Any], cwd: Path) -> list[tuple[Path, str]]:
+    targets: list[tuple[Path, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        worktree = item.get("worktree")
+        if not isinstance(worktree, dict):
+            result = item.get("result")
+            worktree = result.get("worktree") if isinstance(result, dict) else None
+        if isinstance(worktree, dict):
+            wt_path = worktree.get("path")
+            wt_commit = worktree.get("commit") or "HEAD"
+            if isinstance(wt_path, str) and Path(wt_path).is_dir():
+                targets.append((Path(wt_path), str(wt_commit)))
+    return targets if targets else [(cwd, "HEAD")]

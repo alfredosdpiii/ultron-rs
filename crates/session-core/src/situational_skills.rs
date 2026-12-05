@@ -116,7 +116,26 @@ const DEFAULT_RULES: &[(&str, &str, &[&str])] = &[
     (
         "maintain-formal-verification-skill",
         "You changed a formal spec or verification skill",
-        &["**/specs/**", "**/*.tla", "**/*.qnt", "**/.pi/skills/verify-*/**"],
+        &[
+            "**/specs/**",
+            "**/*.tla",
+            "**/*.qnt",
+            "**/.pi/skills/verify-*/**",
+            "**/.agents/skills/verify-*/**",
+            "**/.claude/skills/verify-*/**",
+        ],
+    ),
+    (
+        "create-formal-verification-skill",
+        "You changed a state machine, retry path, parser, or durable transition",
+        &[
+            "**/*retry*",
+            "**/*state*machine*",
+            "**/*fsm*",
+            "**/*parser*",
+            "**/durable/**",
+            "**/workflows/**",
+        ],
     ),
 ];
 
@@ -322,6 +341,90 @@ fn stale_description(dir: &Path) -> Option<(String, String)> {
 /// there and no confirmed finding is left unwaived. Unreadable state refuses. From the branch's second review round
 /// (the receipt's `round`, 1 when absent) confirmed findings are waived and listed, not fixed and reviewed again:
 /// each fix commit is a new tree, so asking for another review would never end.
+const GATE_LOOSENING_MARKERS: &[&str] = &[
+    "#[allow(",
+    "#[ignore]",
+    "eslint-disable",
+    "# noqa",
+    "type: ignore",
+    "@ts-ignore",
+    "@ts-expect-error",
+];
+
+fn gate_loosening_notes(root: &Path, base: &str) -> String {
+    let Ok(output) = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["diff", "-U0", base])
+        .output()
+    else {
+        return String::new();
+    };
+    if !output.status.success() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut current_file = String::new();
+    let mut hits = Vec::new();
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            current_file = path.to_string();
+            continue;
+        }
+        let Some(added) = line.strip_prefix('+') else {
+            continue;
+        };
+        if added.starts_with("++") {
+            continue;
+        }
+        if let Some(marker) = GATE_LOOSENING_MARKERS.iter().find(|marker| added.contains(**marker)) {
+            hits.push(format!("  - {current_file}: `{marker}` in `{}`", added.trim()));
+            if hits.len() >= 10 {
+                break;
+            }
+        }
+    }
+    if hits.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n[countersign] Added gate-loosening suppressions detected (pstack autopilot-full step 6 requires \
+         verifier proof + explicit root countersign before shipping):\n{}",
+        hits.join("\n")
+    )
+}
+
+fn git_patch_id(dir: &Path, rev: &str) -> Option<String> {
+    let show = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["show", "--format=", "--patch", rev])
+        .output()
+        .ok()?;
+    if !show.status.success() || show.stdout.is_empty() {
+        return None;
+    }
+    let mut patch_cmd = Command::new("git")
+        .args(["patch-id", "--stable"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = patch_cmd.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(&show.stdout).ok()?;
+    }
+    let output = patch_cmd.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()?
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
+}
+
 fn verifier_receipt_refusal(dir: &Path) -> Option<String> {
     let head = git_value(dir, &["rev-parse", "HEAD"])?;
     let tree = git_value(dir, &["rev-parse", "HEAD^{tree}"])?;
@@ -331,7 +434,12 @@ fn verifier_receipt_refusal(dir: &Path) -> Option<String> {
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let valid = receipt.as_ref().is_some_and(|entry| {
-        let sha_matches = entry["head"] == head.as_str() || entry["tree"] == tree.as_str();
+        let patch_matches = entry["patchId"]
+            .as_str()
+            .filter(|pid| !pid.is_empty())
+            .is_some_and(|pid| git_patch_id(dir, "HEAD").as_deref() == Some(pid));
+
+        let sha_matches = entry["head"] == head.as_str() || entry["tree"] == tree.as_str() || patch_matches;
         let verdict_ok = matches!(entry["verdict"].as_str(), Some("PASS" | "PASS+NOTES"));
         let model_ok = entry["verifierModel"]
             .as_str()
@@ -339,7 +447,7 @@ fn verifier_receipt_refusal(dir: &Path) -> Option<String> {
         sha_matches && verdict_ok && model_ok
     });
     if valid {
-        return None;
+        return attestation_refusal(dir, Path::new(&git_dir));
     }
     let short_head = &head[..head.len().min(8)];
     Some(format!(
@@ -351,6 +459,112 @@ fn verifier_receipt_refusal(dir: &Path) -> Option<String> {
         ),
         receipt_path.display(),
         short_head,
+    ))
+}
+
+fn attestation_refusal(dir: &Path, git_dir: &Path) -> Option<String> {
+    let path = git_dir.join("ultron-review/pre-pr-attestation.json");
+    if !path.is_file() {
+        return None;
+    }
+    let root = host::loki_guard::git_root(dir)?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let envelope: Value = serde_json::from_str(&raw).ok()?;
+    let policy_sha = loki::attest::policy_bundle_sha256(&root);
+    match loki::attest::verify_envelope(&envelope, None, Some(&policy_sha)) {
+        Ok(verified) if verified.passed && verified.blocking_count == 0 => None,
+        Ok(verified) => Some(format!(
+            "loki attestation at {} did not pass (blocking={}): re-run pre-PR checks before merging.",
+            path.display(),
+            verified.blocking_count
+        )),
+        Err(reason) => Some(format!(
+            "loki attestation at {} failed verification ({reason}): re-run pre-PR checks before merging.",
+            path.display()
+        )),
+    }
+}
+
+fn git_diff_text(root: &Path, args: &[&str]) -> String {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map_or_default(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn write_pre_pr_attestation(root: &Path, targets: &[String], warning_count: usize) {
+    let Some(git_dir) = git_value(root, &["rev-parse", "--absolute-git-dir"]) else {
+        return;
+    };
+    let (git_head, subject_sha256) = loki::attest::git_subject_digest(root);
+    let policy_bundle_sha256 = loki::attest::policy_bundle_sha256(root);
+    let input = loki::attest::AttestInput {
+        subject_name: "ultron-pre-pr".into(),
+        subject_sha256,
+        git_head,
+        policy_bundle_sha256,
+        blocking_count: 0,
+        warning_count,
+        targets: targets.to_vec(),
+        passed: true,
+    };
+    let envelope = loki::attest::build_envelope(&input, None);
+    let dest = Path::new(&git_dir).join("ultron-review/pre-pr-attestation.json");
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&envelope) {
+        let _ = std::fs::write(dest, format!("{text}\n"));
+    }
+}
+
+fn pre_pr_refusal(dir: &Path) -> Option<String> {
+    let root = host::loki_guard::git_root(dir)?;
+    let dirty = git_value(&root, &["status", "--porcelain", "--untracked-files=no"]).unwrap_or_default();
+    if !dirty.is_empty() {
+        return Some(format!(
+            "self-review comes first: tracked uncommitted changes remain in {}. Commit or stash them \
+             so the reviewed tree matches the PR head, then re-run `gh pr create`.",
+            root.display()
+        ));
+    }
+
+    let base = git_value(&root, &["merge-base", "HEAD", "origin/HEAD"]).unwrap_or_else(|| "HEAD~1".into());
+    git_value(&root, &["rev-parse", "--verify", &base])?;
+
+    let numstat = git_diff_text(&root, &["diff", "--numstat", &base]);
+    let diff_u0 = git_diff_text(&root, &["diff", "-U0", &base]);
+    let changed: Vec<String> = git_diff_text(&root, &["diff", "--name-only", &base])
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let (_, _, mut blocking, mut warnings) = loki::pre_pr::check_pr_size_budget(
+        &numstat,
+        loki::pre_pr::DEFAULT_WARN_LOC,
+        loki::pre_pr::DEFAULT_BLOCK_LOC,
+        loki::pre_pr::DEFAULT_BLOCK_FILES,
+    );
+    let (wiring_block, wiring_warn) = loki::pre_pr::check_wiring_and_manifests(&root, &changed, &diff_u0);
+    blocking.extend(wiring_block);
+    warnings.extend(wiring_warn);
+    blocking.extend(loki::diffcov::check_diff_to_test_pairing(&changed, &diff_u0));
+
+    if blocking.is_empty() {
+        write_pre_pr_attestation(&root, &changed, warnings.len());
+        return None;
+    }
+
+    let count = blocking.len();
+    let list = blocking.join("\n- ");
+    Some(format!(
+        "loki pre-pr gate blocked `gh pr create` ({count} blocking finding(s)):\n- {list}\n\
+         Fix these and re-run `gh pr create`."
     ))
 }
 
@@ -382,7 +596,7 @@ fn receipt_refusal(dir: &Path) -> Option<String> {
     let incomplete = receipt["incomplete"] != false;
     let waived = receipt["waived"]
         .as_str()
-        .is_some_and(|reason| !reason.trim().is_empty());
+        .is_some_and(|reason| reason.trim().chars().count() >= 12);
     ((confirmed > 0 || incomplete) && !waived).then(|| {
         let dir = dir.display().to_string();
         if !incomplete && receipt["round"].as_u64().unwrap_or(1) >= 2 {
@@ -538,13 +752,15 @@ impl SituationalSkills {
         };
         let base = git_value(&root, &["merge-base", "HEAD", "origin/HEAD"]).unwrap_or_else(|| "HEAD".into());
         let notes = loki::hygiene::changed(&root, &base, self.hygiene);
-        if notes.is_empty() {
-            return String::new();
+        let mut out = String::new();
+        if !notes.is_empty() {
+            out.push_str(&format!(
+                "\nHygiene and nits findings on the lines this change adds; fix each before shipping:\n{}",
+                notes.join("\n")
+            ));
         }
-        format!(
-            "\nHygiene and nits findings on the lines this change adds; fix each before shipping:\n{}",
-            notes.join("\n")
-        )
+        out.push_str(&gate_loosening_notes(&root, &base));
+        out
     }
 
     /// Clear delivered skills for `lane` (called after context compaction so situational principles apply again).
@@ -689,9 +905,21 @@ impl SituationalSkills {
             return None;
         }
         if let Some(dir) = pr_directory(typed, command, &self.cwd, home) {
-            return receipt_refusal(&dir).or_else(|| description_refusal(typed, &dir));
+            if let Some(root) = host::loki_guard::git_root(&dir)
+                && let Some(push_block) = loki::pre_pr::check_push_gate(&root, command)
+            {
+                return Some(push_block);
+            }
+            return pre_pr_refusal(&dir)
+                .or_else(|| receipt_refusal(&dir))
+                .or_else(|| description_refusal(typed, &dir));
         }
         let dir = push_directory(typed, command, &self.cwd, home)?;
+        if let Some(root) = host::loki_guard::git_root(&dir)
+            && let Some(push_block) = loki::pre_pr::check_push_gate(&root, command)
+        {
+            return Some(push_block);
+        }
         let (described, tree) = stale_description(&dir)?;
         let mut given = jsrt::sync::lock(&self.given);
         given
@@ -835,5 +1063,74 @@ mod tests {
         )
         .unwrap();
         assert!(verifier_receipt_refusal(repo).is_none());
+
+        let patch_id = git_patch_id(repo, "HEAD").expect("patch id for commit");
+        std::fs::write(
+            &receipt_path,
+            serde_json::json!({
+                "head": "1111111111111111111111111111111111111111",
+                "tree": "2222222222222222222222222222222222222222",
+                "patchId": patch_id,
+                "verdict": "PASS+NOTES",
+                "verifierModel": "claude-code/sonnet",
+                "evidence": "carried across clean rebase"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(verifier_receipt_refusal(repo).is_none());
+    }
+
+    #[test]
+    fn pre_pr_refuses_dirty_tracked_tree_and_short_waiver() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        assert!(pre_pr_refusal(repo).is_none());
+
+        std::fs::write(repo.join("README.md"), "dirty\n").unwrap();
+        let dirty_refusal = pre_pr_refusal(repo).expect("dirty tracked tree must refuse");
+        assert!(dirty_refusal.contains("tracked uncommitted changes"));
+
+        git(&["checkout", "--", "README.md"]);
+        let tree = git_value(repo, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let git_dir = git_value(repo, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        let receipt_path = Path::new(&git_dir).join("ultron-review/receipt.json");
+        std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
+
+        let short_receipt = serde_json::json!({
+            "tree": tree,
+            "confirmed": 1,
+            "incomplete": false,
+            "waived": "ok"
+        });
+        std::fs::write(&receipt_path, short_receipt.to_string()).unwrap();
+        assert!(receipt_refusal(repo).is_some(), "trivial waiver must be rejected");
+
+        let valid_receipt = serde_json::json!({
+            "tree": tree,
+            "confirmed": 1,
+            "incomplete": false,
+            "waived": "false positive in legacy fixture, tracked in #123"
+        });
+        std::fs::write(&receipt_path, valid_receipt.to_string()).unwrap();
+        assert!(receipt_refusal(repo).is_none(), "substantive waiver must pass");
     }
 }

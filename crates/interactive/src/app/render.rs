@@ -345,6 +345,7 @@ impl App {
     /// The chat column and the RLM pane beside it.
     pub(super) fn render_columns(&mut self, width: usize, height: usize) -> Vec<String> {
         let (main_width, side_width) = tui::split_widths(width, self.rlm_pane_shown(), rlm_pane_width(width));
+        self.rlm_pane_left_col = if side_width > 0 { main_width + 1 } else { usize::MAX };
         let main = self.render_main(main_width, height);
         if side_width == 0 {
             return main;

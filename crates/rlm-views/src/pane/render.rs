@@ -506,6 +506,9 @@ pub struct PaneRender {
     pub lines: Vec<String>,
     pub state: RlmPaneState,
     pub run_key: Option<String>,
+    pub body_start_row: usize,
+    pub body_rows: usize,
+    pub spans: HashMap<String, (usize, usize)>,
 }
 
 fn run_status_badge(c: &RunCounts) -> (&'static str, Fg) {
@@ -667,6 +670,7 @@ pub fn render_rlm_pane(
         format!("{}-{}/{total}", scroll + 1, total.min(scroll + room))
     };
     let status = cut(&format!("{connection}  {}", style.fg(Fg::Dim, &position)), bound);
+    let body_start_row = header.len() + blank.len();
     let mut lines: Vec<String> = header;
     lines.extend(blank);
     lines.extend(body.lines.iter().skip(scroll).take(room).cloned());
@@ -688,6 +692,9 @@ pub fn render_rlm_pane(
         lines: out,
         state: next,
         run_key: run.map(|r| r.key.clone()),
+        body_start_row,
+        body_rows: room,
+        spans: body.spans,
     }
 }
 
