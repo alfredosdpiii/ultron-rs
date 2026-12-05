@@ -22,11 +22,8 @@ fn write(path: &Path, text: &str) {
 /// The generator's profile under `root`.
 fn profile(root: &Path) -> cli::Env {
     let dark: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../packages/coding-agent/src/modes/interactive/theme/dark.json"),
-        )
-        .unwrap(),
+        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/theme/src/dark.json"))
+            .unwrap(),
     )
     .unwrap();
     let theme = |name: &str| {

@@ -36,9 +36,9 @@ fn theme_name(t: TerminalTheme) -> &'static str {
     }
 }
 
-/// The theme files the fixture generator wrote to a temp dir, rebuilt from the recorded palettes' sources.
-fn ts_theme_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/modes/interactive/theme")
+/// The built-in theme source files under `crates/theme/src`.
+fn builtin_theme_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
 #[test]
@@ -102,11 +102,12 @@ fn tui_theme_builtin_palettes_match_typescript() {
         if name != "dark" && name != "light" {
             continue;
         }
-        let path = ts_theme_dir().join(format!("{name}.json"));
+        let path = builtin_theme_dir().join(format!("{name}.json"));
         let from_file = load_theme_from_path(&path, mode(&p["mode"])).expect("load");
         check_palette(&from_file, p);
         let embedded =
             create_theme(&builtin_theme_json(name).expect("builtin"), mode(&p["mode"]), None).expect("theme");
+        assert_eq!(from_file.name.as_deref(), embedded.name.as_deref());
         check_palette(&embedded, p);
         seen += 1;
     }
@@ -326,14 +327,6 @@ fn tui_theme_settings_resolution_matches_typescript() {
         fx["registerSlash"].as_str()
     );
     assert_eq!(assert_theme_name_is_valid("ab"), Ok(()));
-}
-
-#[test]
-fn tui_theme_embedded_builtins_equal_typescript_files() {
-    for (name, embedded) in [("dark", theme::DARK_JSON), ("light", theme::LIGHT_JSON)] {
-        let ts = std::fs::read_to_string(ts_theme_dir().join(format!("{name}.json"))).expect("ts theme");
-        assert_eq!(embedded, ts, "{name}.json drifted from the TypeScript copy");
-    }
 }
 
 #[test]

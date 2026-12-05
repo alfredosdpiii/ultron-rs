@@ -12,8 +12,6 @@ pub struct Asset {
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
-/// `package.json`: the product version.
-pub const PACKAGE_JSON: &str = include_str!("../package.json");
 /// The secret patterns the output masker and the runtime share.
 pub const SECRET_PATTERNS: &str = include_str!("ultron/rlm/secret-patterns.json");
 /// The mascot the easter eggs show.
