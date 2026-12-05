@@ -22,7 +22,12 @@ impl Core {
     pub(super) fn routed_playbook(&self, text: &str) -> Option<Value> {
         crate::playbook_route::route(text)?;
         let manager = (self.runtime.config.settings_reader())();
-        if !config::keys::engineering(manager.settings()) {
+        let settings = manager.settings();
+        let orch = config::keys::orchestrator_override(
+            (self.runtime.config.var)(config::keys::ORCHESTRATOR_ENV).as_deref(),
+        )
+        .unwrap_or_else(|| config::keys::orchestrator(settings));
+        if !(config::keys::engineering(settings) || orch) {
             return None;
         }
         let rigor = std::path::PathBuf::from(self.runtime.config.bundled_skills()?).join("pstack/rigor");

@@ -53,7 +53,7 @@ choice it changed. Cite only principles whose leaf you read this session.
 - A diff whose callers or shared state lie outside it → `../blast-radius/SKILL.md` before shipping.
 
 Also: play a messy ask back first → `../in-your-own-words/SKILL.md`; sharpen a prompt → `../sharpen/SKILL.md`; learn the
-expert words for what you're building → `../reframe/SKILL.md`; the
+expert words for what you're building → `../reframe/SKILL.md`; audit agent-facing prose → `../no-prose/SKILL.md`; the
 user lost the thread → `../bro/SKILL.md`; state charts for a PM or designer → `../statechart/SKILL.md`; resume one
 prior session → `playbooks/session-pickup.md`; lessons into skills → `../reflect/SKILL.md`; the user's habits into a
 mode skill → `../automate-me/SKILL.md`.
@@ -124,7 +124,8 @@ Children see neither your chat nor this skill. A child's brief starts with "Read
 success criteria and what to return, as file pointers. Workflow skills that pick their own models (how, why,
 interrogate, reflect, swarm, arena) keep their choice.
 
-Route models by role. Resolve them once per task and keep them in `state`:
+Route models by role. `state["models"]` is pre-seeded from `rlm.roles` in `settings.json` (`code`, `hard`, `judgment`);
+only resolve roles that are missing:
 
 ```python
 async def pick(*queries):
@@ -134,12 +135,15 @@ async def pick(*queries):
             return f"{found[0]['provider']}/{found[0]['id']}"
     return None  # None: the settings default
 
-state["models"] = {
-    "code": await pick("code", "coder"),           # routine code delegates
-    "hard": await pick("reason", "large"),          # cross-cutting design, concurrency, subtle algorithms
-    "judgment": await pick("reason", "review"),    # prose, review, verdicts
-}
-print(state["models"])
+models = state.setdefault("models", {})
+for role, queries in [
+    ("code", ("code", "coder")),           # routine code delegates
+    ("hard", ("reason", "large")),         # cross-cutting design, concurrency, subtle algorithms
+    ("judgment", ("reason", "review")),    # prose, review, verdicts
+]:
+    if not models.get(role):
+        models[role] = await pick(*queries)
+print(models)
 ```
 
 The queries are examples; use what `find_models` offers. Pass `model=state["models"][role]` to `rlm.spawn`,

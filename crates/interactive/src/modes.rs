@@ -10,6 +10,8 @@ pub struct Mode {
     pub description: &'static str,
     /// The `engineering` setting this mode writes.
     pub engineering: bool,
+    /// The `orchestrator` setting this mode writes.
+    pub orchestrator: bool,
 }
 
 pub const MODES: &[Mode] = &[
@@ -18,18 +20,33 @@ pub const MODES: &[Mode] = &[
         label: "Default",
         description: "Skills listed, none always on",
         engineering: false,
+        orchestrator: false,
     },
     Mode {
         id: "engineering",
         label: "Engineering",
         description: "alwaysSkills in the system prompt",
         engineering: true,
+        orchestrator: false,
+    },
+    Mode {
+        id: "orchestrator",
+        label: "Orchestrator",
+        description: "Plan and delegate only; repo writes blocked on root lane",
+        engineering: true,
+        orchestrator: true,
     },
 ];
 
 /// The mode the settings are in.
-pub fn current(engineering: bool) -> &'static Mode {
-    MODES.iter().find(|m| m.engineering == engineering).unwrap_or(&MODES[0])
+pub fn current(engineering: bool, orchestrator: bool) -> &'static Mode {
+    if orchestrator {
+        return MODES.iter().find(|m| m.orchestrator).unwrap_or(&MODES[0]);
+    }
+    MODES
+        .iter()
+        .find(|m| !m.orchestrator && m.engineering == engineering)
+        .unwrap_or(&MODES[0])
 }
 
 /// A mode by id or label, ignoring case.
@@ -48,7 +65,7 @@ pub enum ModeRequest {
     /// `/engineering`: report the mode.
     Status,
     /// `/engineering true|false`, `/mode <name>`: write the mode.
-    Set(bool),
+    Set { engineering: bool, orchestrator: bool },
 }
 
 /// What `/persona <arg>` asks for.
@@ -124,8 +141,14 @@ pub fn status(engineering: bool, always_skills: &[String]) -> String {
 }
 
 /// What the status line says after the mode was written.
-pub fn changed(engineering: bool, always_skills: &[String]) -> String {
-    if engineering {
+pub fn changed(engineering: bool, orchestrator: bool, always_skills: &[String]) -> String {
+    if orchestrator {
+        concat!(
+            "Orchestrator mode on: root lane plans and delegates; ",
+            "repo writes blocked outside .ultron/workstream/"
+        )
+        .into()
+    } else if engineering {
         format!(
             "Engineering mode on: always-on skills ({}) are in the system prompt from the next message",
             named(always_skills)

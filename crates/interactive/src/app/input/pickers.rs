@@ -117,21 +117,24 @@ impl App {
         self.send(LaneCommand::ReadMode);
     }
 
-    pub(in crate::app) fn mode_read(&mut self, engineering: bool, always_skills: Vec<String>) {
+    pub(in crate::app) fn mode_read(&mut self, engineering: bool, orchestrator: bool, always_skills: Vec<String>) {
         use crate::modes::ModeRequest;
         match self.mode_request.take() {
-            Some(ModeRequest::Picker) => self.open_mode_picker(engineering, always_skills),
+            Some(ModeRequest::Picker) => self.open_mode_picker(engineering, orchestrator, always_skills),
             Some(ModeRequest::Status) => {
                 let text = crate::modes::status(engineering, &always_skills);
                 self.show_status(&text);
             }
-            Some(ModeRequest::Set(enabled)) => self.set_engineering(enabled, &always_skills),
+            Some(ModeRequest::Set {
+                engineering,
+                orchestrator,
+            }) => self.set_mode(engineering, orchestrator, &always_skills),
             None => {}
         }
     }
 
-    fn open_mode_picker(&mut self, engineering: bool, always_skills: Vec<String>) {
-        let selected = crate::modes::current(engineering);
+    fn open_mode_picker(&mut self, engineering: bool, orchestrator: bool, always_skills: Vec<String>) {
+        let selected = crate::modes::current(engineering, orchestrator);
         let items = crate::modes::MODES
             .iter()
             .map(|mode| {
@@ -219,13 +222,17 @@ impl App {
         self.open_selection("Review pull requests as", items, None, purpose);
     }
 
-    /// Write the `engineering` setting; the session's next request renders its prompt in that mode.
-    pub(in crate::app) fn set_engineering(&mut self, enabled: bool, always_skills: &[String]) {
+    /// Write the `engineering` and `orchestrator` settings; the session's next request renders in that mode.
+    pub(in crate::app) fn set_mode(&mut self, engineering: bool, orchestrator: bool, always_skills: &[String]) {
         self.send(LaneCommand::SaveSetting {
             key: "engineering".into(),
-            value: Value::Bool(enabled),
+            value: Value::Bool(engineering),
         });
-        self.show_status(&crate::modes::changed(enabled, always_skills));
+        self.send(LaneCommand::SaveSetting {
+            key: config::keys::ORCHESTRATOR_KEY.into(),
+            value: Value::Bool(orchestrator),
+        });
+        self.show_status(&crate::modes::changed(engineering, orchestrator, always_skills));
     }
 
     /// Pi's Shift+Tab.

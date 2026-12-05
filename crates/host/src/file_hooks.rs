@@ -96,6 +96,10 @@ pub trait FileWriteGuard: Send + Sync {
     fn before_shell(&self, _command: &str, _cwd: &Path) -> Result<Verdict, String> {
         Ok(Verdict::Allow(None))
     }
+    /// Lane-aware variant of [`Self::before_shell`]; defaults to forwarding to [`Self::before_shell`].
+    fn before_shell_on_lane(&self, command: &str, cwd: &Path, _lane: &str) -> Result<Verdict, String> {
+        self.before_shell(command, cwd)
+    }
     /// Whether the guard wants the files each cell changed (snapshots are taken only while one does); checked per
     /// cell.
     fn watches_cells(&self) -> bool {
@@ -958,10 +962,17 @@ impl Guard for FileHooks {
             .map(|registered| {
                 let started = self.inner.now();
                 let timeout = registered.guard.timeout();
-                let (guard, command, cwd) = (registered.guard.clone(), command.to_string(), self.inner.cwd.clone());
+                let (guard, command, cwd, lane_owned) = (
+                    registered.guard.clone(),
+                    command.to_string(),
+                    self.inner.cwd.clone(),
+                    lane.to_string(),
+                );
                 let (sender, receiver) = channel();
                 std::thread::spawn(move || {
-                    let _ = sender.send(timed(timeout, move || guard.before_shell(&command, &cwd)));
+                    let _ = sender.send(timed(timeout, move || {
+                        guard.before_shell_on_lane(&command, &cwd, &lane_owned)
+                    }));
                 });
                 (registered, started, receiver)
             })

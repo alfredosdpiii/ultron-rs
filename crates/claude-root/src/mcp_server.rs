@@ -403,9 +403,13 @@ impl Server {
     /// In engineering mode, route `prompt` to its fitting rigor playbook once per session (native parity).
     fn routed_playbook(&self, prompt: &str) -> Option<String> {
         session_core::playbook_route::route(prompt)?;
-        let settings =
+        let manager =
             config::settings::SettingsManager::for_worker(&self.env.cwd, &self.env.agent_dir(), &self.env.home);
-        if !config::keys::engineering(settings.settings()) {
+        let settings = manager.settings();
+        let orch = self.args.orchestrator
+            || config::keys::orchestrator_override((self.env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
+                .unwrap_or_else(|| config::keys::orchestrator(settings));
+        if !(config::keys::engineering(settings) || orch) {
             return None;
         }
         let bundled = session_core::session_resources::bundled_skills(&self.env.skills(), &*self.env.var)?;
@@ -533,6 +537,37 @@ impl Server {
         }
     }
 
+    fn mcp_instructions(&self) -> String {
+        let mut guide = claude_runtime_guide_for(Some(&self.apis), self.hints, self.args.wake);
+        if self.args.child {
+            return guide;
+        }
+        let settings = config::settings::SettingsManager::for_worker(
+            &self.env.cwd,
+            &self.env.agent_dir(),
+            &self.env.home,
+        );
+        let orchestrator = if self.args.no_orchestrator {
+            false
+        } else {
+            self.args.orchestrator
+                || config::keys::orchestrator_override((self.env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
+                    .unwrap_or_else(|| config::keys::orchestrator(settings.settings()))
+        };
+        if orchestrator {
+            let workstream = host::orchestrator_guard::workstream_dir_for(&self.env.cwd)
+                .display()
+                .to_string();
+            let rigor = session_core::session_resources::bundled_skills(&self.env.skills(), &*self.env.var)
+                .map(|dir| Path::new(&dir).join("pstack/rigor").display().to_string());
+            let section = resources::system_prompt::format_orchestrator_section(Some(&workstream), rigor.as_deref());
+            guide.push_str("\n\n<orchestrator>\n");
+            guide.push_str(&section);
+            guide.push_str("\n</orchestrator>");
+        }
+        guide
+    }
+
     fn tool_description(&self) -> String {
         let config = session_core::compose::Config::from_env(&self.env);
         let listing = kernel_apis::CodeSkills::new(kernel_apis::CodeSkillsOptions::new(
@@ -601,10 +636,7 @@ impl McpHandlers for Handlers {
         config::version().into()
     }
     fn instructions(&self) -> Option<String> {
-        self.0
-            .args
-            .instructions
-            .then(|| claude_runtime_guide_for(Some(&self.0.apis), self.0.hints, self.0.args.wake))
+        self.0.args.instructions.then(|| self.0.mcp_instructions())
     }
     fn tools(&self) -> Vec<Value> {
         let mut input_schema = session_core::lane::rlm_tool().parameters;

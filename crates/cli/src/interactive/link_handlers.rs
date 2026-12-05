@@ -465,6 +465,7 @@ impl LinkSession {
         let mode = session_core::lane::PromptMode::from_settings(&settings);
         self.send(LaneEvent::Mode {
             engineering: mode.engineering,
+            orchestrator: mode.orchestrator,
             always_skills: mode.always_skills,
         });
     }

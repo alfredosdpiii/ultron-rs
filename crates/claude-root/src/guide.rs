@@ -26,6 +26,10 @@ pub struct PromptResources {
     pub skills: Vec<Skill>,
     /// Engineering mode when loaded: the always-on skills' text goes in the prompt.
     pub engineering: bool,
+    /// Top-level orchestrator mode: root plans and delegates; repo writes are blocked outside `workstream_dir`.
+    pub orchestrator: bool,
+    /// Shared workstream folder (`<repo>/.ultron/workstream`).
+    pub workstream_dir: Option<String>,
     /// Engineering mode outside the TypeScript guide (`ULTRON_GUIDE=ts`): the bundled skills are used without being
     /// asked (resources::skills::bundled_skills_note).
     pub proactive_skills: bool,
@@ -95,7 +99,13 @@ pub fn load_prompt_resources(env: &RunEnv, bundled: Option<&Path>, flags: Resour
         None,
         None,
     );
+    let orchestrator = config::keys::orchestrator_override((env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
+        .unwrap_or_else(|| config::keys::orchestrator(settings.settings()));
+    let workstream_dir =
+        Some(host::orchestrator_guard::workstream_dir_for(&env.cwd).display().to_string());
     let shaped = PromptResources {
+        orchestrator,
+        workstream_dir,
         persona,
         system_prompt: files.system_prompt.filter(|text| !text.trim().is_empty()),
         append_system_prompt: files.append_system_prompt,
@@ -105,7 +115,7 @@ pub fn load_prompt_resources(env: &RunEnv, bundled: Option<&Path>, flags: Resour
     if flags.no_context_files && flags.no_skills {
         return shaped;
     }
-    let engineering = config::keys::engineering(settings.settings());
+    let engineering = config::keys::engineering(settings.settings()) || orchestrator;
     let cwd = env.cwd.display().to_string();
     let agent_dir = agent_dir_path.display().to_string();
     let skills = if flags.no_skills {
@@ -143,15 +153,22 @@ pub fn render_prompt_resources(resources: &PromptResources, bundled_skills: Opti
         .as_deref()
         .filter(|_| root)
         .map(|text| claude_persona_text(text, bundled_skills));
-    if resources.context_files.is_empty() && resources.skills.is_empty() && persona.is_none() {
+    let orchestrator = root && resources.orchestrator;
+    if resources.context_files.is_empty() && resources.skills.is_empty() && persona.is_none() && !orchestrator {
         return Vec::new();
     }
+    let rigor_dir = orchestrator
+        .then(|| bundled_skills.map(|dir| dir.join("pstack/rigor").display().to_string()))
+        .flatten();
     let options = BuildOptions {
         custom_prompt: Some("-".into()),
         selected_tools: vec!["rlm".into()],
         context_files: resources.context_files.clone(),
         skills: resources.skills.clone(),
-        engineering: resources.engineering,
+        engineering: resources.engineering || orchestrator,
+        orchestrator,
+        workstream_dir: orchestrator.then(|| resources.workstream_dir.clone()).flatten(),
+        rigor_dir,
         bundled_skills_dir: bundled_skills.map(|p| p.display().to_string()),
         persona,
         proactive_skills: resources.proactive_skills,
@@ -160,7 +177,7 @@ pub fn render_prompt_resources(resources: &PromptResources, bundled_skills: Opti
     let Ok(sections) = build_system_prompt_sections(&options) else {
         return Vec::new();
     };
-    ["project_context", "persona", "skills"]
+    ["project_context", "persona", "orchestrator", "skills"]
         .into_iter()
         .filter_map(|name| {
             sections
@@ -332,6 +349,16 @@ pub fn claude_system_prompt(audience: Audience, options: &GuideOptions, hints: b
             options.bundled_skills,
             audience == Audience::Claude,
         ));
+        if audience == Audience::ClaudeChild
+            && engineering
+            && let Some(dir) = options.bundled_skills
+            && let Ok(text) = std::fs::read_to_string(dir.join("pstack/rigor/worker.md"))
+        {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(format!("<worker_rules>\n{trimmed}\n</worker_rules>"));
+            }
+        }
         parts.extend(resources.loki.clone());
     }
     parts.extend(environment(options));

@@ -1542,11 +1542,13 @@ fn interactive_commands_import_without_a_path_picks_a_pi_session_read_only() {
 fn mode_event(engineering: bool) -> LaneEvent {
     LaneEvent::Mode {
         engineering,
+        orchestrator: false,
         always_skills: vec!["ponytail".into(), "ship-with-no-mistakes".into()],
     }
 }
 
-/// `/mode`: a picker of the modes with the settings' one selected; choosing another writes `engineering`.
+/// `/mode`: a picker of the modes with the settings' one selected; choosing another writes `engineering` and
+/// `orchestrator`.
 #[test]
 fn interactive_commands_mode_picker_switches_the_mode() {
     let qol = interactive::qol::QolSettings {
@@ -1559,22 +1561,45 @@ fn interactive_commands_mode_picker_switches_the_mode() {
     app.apply(mode_event(true));
     let s = screen(&mut app);
     assert!(
-        s.contains("Select mode:") && s.contains("Engineering (selected)") && s.contains("Default"),
+        s.contains("Select mode:")
+            && s.contains("Engineering (selected)")
+            && s.contains("Default")
+            && s.contains("Orchestrator"),
         "{s}"
     );
     assert!(s.contains("alwaysSkills in the system prompt"), "{s}");
     app.handle_input("\x1b[A");
     app.handle_input("\r");
-    assert_eq!(calls(&c).last().unwrap(), "setting engineering=false");
+    let recent = calls(&c);
+    assert_eq!(
+        &recent[recent.len() - 2..],
+        ["setting engineering=false", "setting orchestrator=false"]
+    );
     let s = screen(&mut app);
     assert!(s.contains("Engineering mode off"), "{s}");
     // A name switches without the picker.
     submit(&mut app, "/mode engineering");
     app.apply(mode_event(false));
-    assert_eq!(calls(&c).last().unwrap(), "setting engineering=true");
+    let recent = calls(&c);
+    assert_eq!(
+        &recent[recent.len() - 2..],
+        ["setting engineering=true", "setting orchestrator=false"]
+    );
     assert!(screen(&mut app).contains("Engineering mode on: always-on skills (ponytail"));
+    submit(&mut app, "/mode orchestrator");
+    app.apply(mode_event(true));
+    let recent = calls(&c);
+    assert_eq!(
+        &recent[recent.len() - 2..],
+        ["setting engineering=true", "setting orchestrator=true"]
+    );
+    assert!(screen(&mut app).contains("Orchestrator mode on"));
     submit(&mut app, "/mode research");
-    assert!(screen(&mut app).contains("Unknown mode \"research\". Available modes: default, engineering."));
+    let err = screen(&mut app).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        err.contains("Unknown mode \"research\". Available modes: default, engineering, orchestrator."),
+        "{err}"
+    );
     // The parity build has exactly the client TUI's commands.
     let (mut parity, pc) = app_with(interactive::qol::QolSettings::parity(), vec![model("a", true)]);
     submit(&mut parity, "/mode engineering");
@@ -1592,10 +1617,18 @@ fn interactive_commands_engineering_reports_and_sets_the_mode() {
     assert!(screen(&mut app).contains("Engineering mode is on (always-on skills: ponytail, ship-with-no-mistakes)"));
     submit(&mut app, "/engineering off");
     app.apply(mode_event(true));
-    assert_eq!(calls(&c).last().unwrap(), "setting engineering=false");
+    let recent = calls(&c);
+    assert_eq!(
+        &recent[recent.len() - 2..],
+        ["setting engineering=false", "setting orchestrator=false"]
+    );
     submit(&mut app, "/engineering sometimes");
     assert!(screen(&mut app).contains("Usage: /engineering true|false"));
-    assert_eq!(calls(&c).last().unwrap(), "setting engineering=false");
+    let recent = calls(&c);
+    assert_eq!(
+        &recent[recent.len() - 2..],
+        ["setting engineering=false", "setting orchestrator=false"]
+    );
 }
 
 /// Submits an argument the command completes: the first Enter takes the completion, the second submits (editor.ts).

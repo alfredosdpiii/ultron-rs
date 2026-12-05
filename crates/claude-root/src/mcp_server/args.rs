@@ -31,6 +31,10 @@ pub struct McpServerArgs {
     pub instructions: bool,
     pub no_context_files: bool,
     pub no_skills: bool,
+    /// `--orchestrator`: enforce top-level orchestrator mode (plan & delegate only; repo writes blocked on root lane).
+    pub orchestrator: bool,
+    /// `--no-orchestrator`: explicitly disable orchestrator mode for this root server.
+    pub no_orchestrator: bool,
     /// `--wake`: the launcher's wait-events hook wakes the idle root when its work ends (crate::hooks::HookEvent::WaitEvents).
     pub wake: bool,
 }
@@ -57,6 +61,14 @@ fn apply_bool_flag(arg: &str, parsed: &mut McpServerArgs) -> bool {
         "--wake" => parsed.wake = true,
         "--no-context-files" => parsed.no_context_files = true,
         "--no-skills" => parsed.no_skills = true,
+        "--orchestrator" => {
+            parsed.orchestrator = true;
+            parsed.no_orchestrator = false;
+        }
+        "--no-orchestrator" => {
+            parsed.no_orchestrator = true;
+            parsed.orchestrator = false;
+        }
         _ => return false,
     }
     true
@@ -125,6 +137,8 @@ pub fn parse_mcp_args(args: &[String]) -> Result<McpServerArgs, UsageError> {
         instructions: true,
         no_context_files: false,
         no_skills: false,
+        orchestrator: false,
+        no_orchestrator: false,
         wake: false,
     };
     let mut index = 0;

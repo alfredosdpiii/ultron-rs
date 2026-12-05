@@ -938,6 +938,10 @@ fn apply_session_simple(settings: &mut SettingsManager, key: &str, value: &Value
             settings.set_global(key, Some(json!(bool_value(key, value)?)));
             Ok(Some(Applied::Live))
         }
+        "orchestrator" => {
+            settings.set_global(key, Some(json!(bool_value(key, value)?)));
+            Ok(Some(Applied::Live))
+        }
         "defaultProjectTrust" => {
             settings.set_global(key, Some(json!(one_of(key, value, &PROJECT_TRUST_DEFAULTS)?)));
             Ok(Some(Applied::Restart))

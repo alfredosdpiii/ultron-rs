@@ -151,6 +151,8 @@ pub struct RlmModelSettings {
     /// `rlm.raceModels`: the `provider/model` refs subagent races run on, one arm each (Rust only); invalid
     /// entries are dropped.
     pub race_models: Vec<String>,
+    /// `rlm.roles`: role-to-`provider/model` routing map (`code`, `hard`, `judgment`) pre-seeded into `state["models"]`.
+    pub roles: std::collections::BTreeMap<String, String>,
 }
 
 /// `getWorktreeSettings`: the default setup of subagent worktrees (`worktrees.link`, `.copy`, `.setupCommand`).
@@ -292,6 +294,16 @@ pub fn rlm_model_settings(global: &Settings) -> RlmModelSettings {
             .into_iter()
             .flatten()
             .filter_map(|m| model_ref(Some(m)))
+            .collect(),
+        roles: configured
+            .get("roles")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(role, value)| {
+                let role = role.trim();
+                (!role.is_empty()).then(|| model_ref(Some(value)).map(|m| (role.to_string(), m)))?
+            })
             .collect(),
     }
 }
@@ -464,6 +476,27 @@ pub fn neo4j_settings(global: &Settings) -> Option<Neo4jSettings> {
 /// `engineering`: engineering mode (`alwaysSkills` active in the system prompt, proactive skill routing).
 pub fn engineering(settings: &Settings) -> bool {
     settings.get("engineering") == Some(&Value::Bool(true))
+}
+
+/// `orchestrator`: top-level orchestrator mode (root lane plans and delegates; repo writes blocked outside the shared
+/// workstream folder).
+pub const ORCHESTRATOR_KEY: &str = "orchestrator";
+pub const ORCHESTRATOR_ENV: &str = "ULTRON_ORCHESTRATOR";
+pub const WORKSTREAM_DIR_ENV: &str = "ULTRON_WORKSTREAM_DIR";
+pub const RLM_ROLES_ENV: &str = "ULTRON_RLM_ROLES";
+
+pub fn orchestrator(settings: &Settings) -> bool {
+    settings.get(ORCHESTRATOR_KEY) == Some(&Value::Bool(true))
+}
+
+/// Process-level override for orchestrator mode (`ULTRON_ORCHESTRATOR=1|true|on` or `0|false|off`).
+/// Child processes pass `0` so spawned workers keep full write permissions even when global orchestrator mode is on.
+pub fn orchestrator_override(value: Option<&str>) -> Option<bool> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// `alwaysSkills`: string skill names included in the system prompt when engineering mode is on.

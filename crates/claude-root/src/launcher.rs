@@ -33,6 +33,8 @@ Options (before any claude args, or anywhere before --):
   --no-context-files, -nc  Leave AGENTS.md / CLAUDE.md out of the system prompt (included by default, as in ultron)
   --no-skills, -ns       Leave your skills out of the system prompt (listed by default, as in ultron)
   --watch                Open `ultron watch` in a tmux split (inside tmux)
+  --orchestrator         Top-level orchestrator mode (plan & delegate only; repo writes blocked on root lane)
+  --no-orchestrator      Disable orchestrator mode for this session (hands-on founder mode)
   --frame-model <p/m>    Model of rlm.map/rlm.infer frames (default claude-code/claude-opus-5-5)
   --children <mode>      rlm.spawn subagents: claude (Claude Code processes, default) or ultron
   --child-model <alias>  Claude Code model of claude subagents (default claude-opus-5-5)
@@ -47,6 +49,8 @@ pub struct LauncherOptions {
     pub keep_mcp: bool,
     pub keep_settings: bool,
     pub watch: bool,
+    pub orchestrator: bool,
+    pub no_orchestrator: bool,
     pub hooks: bool,
     pub no_context_files: bool,
     pub no_skills: bool,
@@ -62,6 +66,8 @@ pub struct LauncherOptions {
 pub(crate) struct CommonLauncherOptions {
     pub print_config: bool,
     pub watch: bool,
+    pub orchestrator: bool,
+    pub no_orchestrator: bool,
     pub hooks: bool,
     pub no_context_files: bool,
     pub no_skills: bool,
@@ -102,6 +108,14 @@ fn apply_common_bool_flag(arg: &str, options: &mut CommonLauncherOptions) -> boo
     match arg {
         "--print-config" => options.print_config = true,
         "--watch" => options.watch = true,
+        "--orchestrator" => {
+            options.orchestrator = true;
+            options.no_orchestrator = false;
+        }
+        "--no-orchestrator" => {
+            options.no_orchestrator = true;
+            options.orchestrator = false;
+        }
         "--no-hooks" => options.hooks = false,
         "--no-context-files" | "-nc" => options.no_context_files = true,
         "--no-skills" | "-ns" => options.no_skills = true,
@@ -177,6 +191,8 @@ pub fn parse_launcher_args(args: &[String]) -> Result<Option<LauncherOptions>, U
         keep_mcp,
         keep_settings,
         watch: common.watch,
+        orchestrator: common.orchestrator,
+        no_orchestrator: common.no_orchestrator,
         hooks: common.hooks,
         no_context_files: common.no_context_files,
         no_skills: common.no_skills,
@@ -269,6 +285,11 @@ fn build_claude_mcp_config(input: &LaunchInput, root: Option<&String>, wake_hook
     }
     if options.no_skills {
         mcp_args.push("--no-skills".into());
+    }
+    if options.orchestrator {
+        mcp_args.push("--orchestrator".into());
+    } else if options.no_orchestrator {
+        mcp_args.push("--no-orchestrator".into());
     }
     if crate::guide::wakes(input.var, wake_hooks) {
         mcp_args.push("--wake".into());
@@ -567,7 +588,7 @@ pub fn run(
     let cwd = ctx.env.cwd.display().to_string();
     let socket = socket_path_for(&launch_id(), &crate::control::control_dir(var)?);
     let bundled = ctx.bundled_skills();
-    let resources = crate::guide::load_prompt_resources(
+    let mut resources = crate::guide::load_prompt_resources(
         &ctx.env,
         bundled.as_deref(),
         ResourceFlags {
@@ -575,6 +596,11 @@ pub fn run(
             no_skills: parsed.no_skills,
         },
     );
+    if parsed.orchestrator {
+        resources.orchestrator = true;
+    } else if parsed.no_orchestrator {
+        resources.orchestrator = false;
+    }
     let skip = claude_cli::skip_permissions_args(var, claude_cli::current_uid(), claude_settings.skip_permissions);
     let apis = crate::guide::runtime_apis(&ctx.env);
     let dir = create_claude_launch_dir(var, parsed.print_config)?;

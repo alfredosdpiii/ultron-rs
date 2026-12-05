@@ -338,7 +338,7 @@ pub(super) fn open_runtime(
     root_finish: Option<delegation::host::RootFinish>,
 ) -> Result<Opened, String> {
     let (args, resolved) = (&server.args, &server.resolved);
-    let env = &frames_env(&server.env, resolved);
+    let env = &runtime_env(&frames_env(&server.env, resolved), args);
     let agent_dir = env.agent_dir();
     let cwd = env.cwd.display().to_string();
     let session_root = config::paths::session_root(
@@ -442,6 +442,30 @@ fn written_child_model(settings: &dyn Fn() -> config::settings::SettingsManager)
             .and_then(|rlm| rlm.get("childModel"))
             .and_then(Value::as_str),
     )
+}
+
+fn runtime_env(env: &RunEnv, args: &McpServerArgs) -> RunEnv {
+    let override_value = if args.child || args.no_orchestrator {
+        Some("0")
+    } else if args.orchestrator {
+        Some("1")
+    } else {
+        None
+    };
+    let Some(override_value) = override_value else {
+        return env.clone();
+    };
+    let inner = env.var.clone();
+    RunEnv {
+        var: Arc::new(move |key: &str| {
+            if key == config::keys::ORCHESTRATOR_ENV {
+                Some(override_value.to_string())
+            } else {
+                inner(key)
+            }
+        }),
+        ..env.clone()
+    }
 }
 
 /// The environment the session runs with: a named frame model (`--frame-model`, ULTRON_CLAUDE_FRAME_MODEL,

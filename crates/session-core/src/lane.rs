@@ -249,6 +249,7 @@ pub fn system_prompt_with_guide(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptMode {
     pub engineering: bool,
+    pub orchestrator: bool,
     pub always_skills: Vec<String>,
     /// `--no-skills`: no skills listed (bundled ones included), none always on.
     pub no_skills: bool,
@@ -268,6 +269,7 @@ impl PromptMode {
         let settings = settings.settings();
         PromptMode {
             engineering: config::keys::engineering(settings),
+            orchestrator: config::keys::orchestrator(settings),
             always_skills: config::keys::always_skills(settings),
             persona: resources::persona::enabled(settings),
             ..PromptMode::default()
@@ -317,6 +319,15 @@ pub fn system_prompt_with_resources(
     } else {
         resources::context_files::load_project_context_files(cwd, &agent_dir, &env.home.display().to_string())
     };
+    let is_subagent = matches!(guide.reader, resources::runtime_guide::GuideReader::Subagent { .. });
+    let orchestrator = !is_subagent
+        && config::keys::orchestrator_override((env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
+            .unwrap_or(mode.orchestrator);
+    let workstream_dir = orchestrator
+        .then(|| host::orchestrator_guard::workstream_dir_for(Path::new(cwd)).display().to_string());
+    let rigor_dir = orchestrator
+        .then(|| bundled.as_deref().map(|dir| Path::new(dir).join("pstack/rigor").display().to_string()))
+        .flatten();
     let options = BuildOptions {
         selected_tools: vec!["rlm".into()],
         tool_snippets: vec![("rlm".into(), RLM_SNIPPET.into())],
@@ -328,9 +339,12 @@ pub fn system_prompt_with_resources(
         custom_prompt: extra.system_prompt.clone(),
         append_system_prompt: extra.append_system_prompt.join("\n\n"),
         sections,
-        engineering: mode.engineering,
+        engineering: mode.engineering || orchestrator,
+        orchestrator,
+        workstream_dir,
+        rigor_dir,
         persona,
-        proactive_skills: mode.engineering && guide.durable_apis,
+        proactive_skills: (mode.engineering || orchestrator) && guide.durable_apis,
         ..BuildOptions::new(cwd)
     };
     Ok((build_system_prompt(&options, None)?, warnings))

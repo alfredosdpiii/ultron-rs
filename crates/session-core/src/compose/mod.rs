@@ -358,8 +358,13 @@ impl Runtime {
             self.config.agent_dir.clone(),
             self.config.home.clone(),
         );
+        let orch_override =
+            config::keys::orchestrator_override((self.config.var)(config::keys::ORCHESTRATOR_ENV).as_deref());
         let engineering = move || {
-            config::keys::engineering(config::settings::SettingsManager::for_worker(&cwd, &agent_dir, &home).settings())
+            let mgr = config::settings::SettingsManager::for_worker(&cwd, &agent_dir, &home);
+            let settings = mgr.settings();
+            config::keys::engineering(settings)
+                || orch_override.unwrap_or_else(|| config::keys::orchestrator(settings))
         };
         crate::situational_skills::build_observer(
             &self.config.settings,

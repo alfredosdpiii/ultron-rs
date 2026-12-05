@@ -308,6 +308,7 @@ pub enum LaneEvent {
     /// The settings' mode for `/mode` and `/engineering`: engineering mode and the always-on skills it names.
     Mode {
         engineering: bool,
+        orchestrator: bool,
         always_skills: Vec<String>,
     },
     /// The settings' `persona` for `/persona` (`None`: unset).

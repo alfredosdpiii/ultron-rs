@@ -259,6 +259,34 @@ def _validate_spawn_mode(kwargs: dict[str, Any]) -> None:
         )
 
 
+def _configured_role_models() -> dict[str, str]:
+    raw = os.environ.get("ULTRON_RLM_ROLES", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(role): str(model) for role, model in parsed.items() if role and model}
+
+
+def _resolve_spawn_role(kwargs: dict[str, Any]) -> None:
+    role = kwargs.pop("role", None)
+    if role is None:
+        return
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("rlm.spawn role must be a non-empty string")
+    normalized = role.strip().lower()
+    if normalized == "verifier":
+        normalized = "judgment"
+    if kwargs.get("model") is None:
+        resolved = _configured_role_models().get(normalized)
+        if resolved:
+            kwargs["model"] = resolved
+
+
 def _validate_spawn_cwd(kwargs: dict[str, Any]) -> None:
     cwd = kwargs.get("cwd")
     if cwd is None:
@@ -398,6 +426,7 @@ class RLMNamespace:
         cwd="path" (absolute or relative to your working directory; it must exist) runs the child there; with
         worktree=True the worktree branches from the Git repository at that path and `rlm.merge` merges back into
         it, so a session whose directory only holds a repository can still use worktrees. keep=True refuses it."""
+        _resolve_spawn_role(kwargs)
         _validate_spawn_core(prompt, kwargs)
         _validate_spawn_limits(kwargs)
         _validate_spawn_mode(kwargs)
@@ -407,6 +436,52 @@ class RLMNamespace:
             "kwargs": kwargs,
         })
         return SpawnHandle(**result)
+
+    def write_verifier_receipt(
+        self,
+        verdict: str,
+        evidence: str,
+        *,
+        verifier_model: str | None = None,
+        cwd: str | os.PathLike[str] | None = None,
+    ) -> dict[str, str]:
+        """Write `<git_dir>/ultron-review/verifier-receipt.json` for the current HEAD (used by `gh pr merge` gate)."""
+        normalized = verdict.strip().upper()
+        if normalized not in ("PASS", "PASS+NOTES", "FAIL"):
+            raise ValueError("verdict must be 'PASS', 'PASS+NOTES', or 'FAIL'")
+        model_name = (verifier_model or _configured_role_models().get("judgment") or "").strip()
+        if not model_name:
+            raise ValueError("verifier_model is required when ULTRON_RLM_ROLES has no 'judgment' entry")
+        target_dir = Path(cwd) if cwd is not None else Path.cwd()
+        import subprocess
+
+        def _git(*args: str) -> str:
+            proc = subprocess.run(
+                ["git", "-C", str(target_dir), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+            return proc.stdout.strip()
+
+        head = _git("rev-parse", "HEAD")
+        tree = _git("rev-parse", "HEAD^{tree}")
+        git_dir = Path(_git("rev-parse", "--absolute-git-dir"))
+        receipt_path = git_dir / "ultron-review" / "verifier-receipt.json"
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "head": head,
+            "tree": tree,
+            "verdict": normalized,
+            "verifierModel": model_name,
+            "evidence": str(evidence).strip(),
+        }
+        tmp_path = receipt_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp_path.replace(receipt_path)
+        return {**payload, "path": str(receipt_path)}
 
     async def finish(self, status: str, summary: str, *, evidence: Any = (), outputs: dict[str, Any] | None = None,
                      changed_files: Any = (), left: Any = ()) -> dict[str, Any]:
@@ -1120,7 +1195,11 @@ class RuntimeState:
         self.namespace["AgentCallError"] = agent_class_api.AgentCallError
         install_inference(self.namespace, self.bridge)
         # Declared instance state survives reset_scratch; every other name is invocation scratch.
-        self.namespace["state"] = {}
+        initial_state: dict[str, Any] = {}
+        roles = _configured_role_models()
+        if roles:
+            initial_state["models"] = roles
+        self.namespace["state"] = initial_state
         self.bindings = {name: value for name, value in self.namespace.items() if name != "state"}
 
     def reset_scratch(self) -> None:

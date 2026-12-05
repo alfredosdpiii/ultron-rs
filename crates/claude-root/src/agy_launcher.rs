@@ -26,6 +26,8 @@ Options (before any agy args, or anywhere before --):
   --no-context-files, -nc  Leave AGENTS.md / CLAUDE.md out of Ultron's MCP instructions and subagents
   --no-skills, -ns       Leave your skills out of Ultron's MCP instructions and subagents
   --watch                Open `ultron watch` in a tmux or Herdr split
+  --orchestrator         Top-level orchestrator mode (plan & delegate only; repo writes blocked on root lane)
+  --no-orchestrator      Disable orchestrator mode for this session (hands-on founder mode)
   --frame-model <p/m>    Model of rlm.map/rlm.infer frames
   --children <mode>      rlm.spawn subagents: claude or ultron
   --child-model <alias>  Model of subagents
@@ -39,6 +41,8 @@ pub struct AgyLauncherOptions {
     pub keep_native_tools: bool,
     pub hooks: bool,
     pub watch: bool,
+    pub orchestrator: bool,
+    pub no_orchestrator: bool,
     pub no_context_files: bool,
     pub no_skills: bool,
     pub frame_model: Option<String>,
@@ -66,6 +70,8 @@ pub fn parse_agy_args(args: &[String]) -> Result<Option<AgyLauncherOptions>, Usa
         keep_native_tools,
         hooks: common.hooks,
         watch: common.watch,
+        orchestrator: common.orchestrator,
+        no_orchestrator: common.no_orchestrator,
         no_context_files: common.no_context_files,
         no_skills: common.no_skills,
         frame_model: common.frame_model,
@@ -114,10 +120,15 @@ pub fn build_agy_launch(
     if options.no_skills {
         mcp_argv.push("--no-skills".into());
     }
+    if options.orchestrator {
+        mcp_argv.push("--orchestrator".into());
+    } else if options.no_orchestrator {
+        mcp_argv.push("--no-orchestrator".into());
+    }
 
     let mut permissions = Map::new();
     permissions.insert("allow".into(), json!(["mcp(ultron/*)"]));
-    if !options.keep_native_tools {
+    if !options.keep_native_tools || options.orchestrator {
         permissions.insert("deny".into(), json!(["command(*)", "write_file(*)"]));
     }
     let settings = json!({ "permissions": permissions });
@@ -277,10 +288,17 @@ pub fn run(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> Result<i32, String> {
-    let Some(parsed) = parse_agy_args(argv).map_err(|e| e.0)? else {
+    let Some(mut parsed) = parse_agy_args(argv).map_err(|e| e.0)? else {
         writeln!(out, "{HELP}").map_err(|e| e.to_string())?;
         return Ok(0);
     };
+    if !parsed.orchestrator && !parsed.no_orchestrator {
+        let settings =
+            config::settings::SettingsManager::for_worker(&ctx.env.cwd, &ctx.env.agent_dir(), &ctx.env.home);
+        parsed.orchestrator =
+            config::keys::orchestrator_override((ctx.env.var)(config::keys::ORCHESTRATOR_ENV).as_deref())
+                .unwrap_or_else(|| config::keys::orchestrator(settings.settings()));
+    }
     let var = &*ctx.env.var;
     let agy = resolve_agy_binary(var, &ctx.env.home)?;
     let self_cmd = crate::self_cmd::self_command(var)?;

@@ -194,7 +194,10 @@ impl App {
         match args.trim() {
             "" => self.request_mode(crate::modes::ModeRequest::Picker),
             name => match crate::modes::find(name) {
-                Some(mode) => self.request_mode(crate::modes::ModeRequest::Set(mode.engineering)),
+                Some(mode) => self.request_mode(crate::modes::ModeRequest::Set {
+                    engineering: mode.engineering,
+                    orchestrator: mode.orchestrator,
+                }),
                 None => self.show_status(&format!(
                     "Error: Unknown mode \"{name}\". Available modes: {}.",
                     crate::modes::MODES.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
@@ -206,7 +209,10 @@ impl App {
     fn cmd_engineering(&mut self, args: &str) {
         match crate::modes::engineering_arg(args) {
             Some(None) => self.request_mode(crate::modes::ModeRequest::Status),
-            Some(Some(enabled)) => self.request_mode(crate::modes::ModeRequest::Set(enabled)),
+            Some(Some(enabled)) => self.request_mode(crate::modes::ModeRequest::Set {
+                engineering: enabled,
+                orchestrator: false,
+            }),
             None => self.show_status("Usage: /engineering true|false"),
         }
     }

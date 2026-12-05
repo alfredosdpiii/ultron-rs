@@ -13,6 +13,9 @@ pub struct Config {
     pub loki_hygiene: loki::hygiene::Level,
     /// Where Loki's policy is read: the Git work tree containing the cwd, else the cwd (None when Loki is off).
     pub loki_root: Option<PathBuf>,
+    /// Shared workstream folder (`<git_root_or_cwd>/.ultron/workstream`) writable by the top-level orchestrator and
+    /// readable/writable by all workers.
+    pub workstream_dir: PathBuf,
     pub runtime_path: PathBuf,
     pub skills_dir: PathBuf,
     pub mask_secrets: Option<String>,
@@ -150,7 +153,22 @@ pub fn turn_guards(var: &dyn Fn(&str) -> Option<String>) -> bool {
 
 impl Config {
     pub fn child_env(&self) -> Vec<(String, String)> {
-        session_environment(&*self.var)
+        let mut env = session_environment(&*self.var);
+        if !env.iter().any(|(key, _)| key == config::keys::WORKSTREAM_DIR_ENV) {
+            env.push((
+                config::keys::WORKSTREAM_DIR_ENV.to_string(),
+                self.workstream_dir.display().to_string(),
+            ));
+        }
+        if !env.iter().any(|(key, _)| key == config::keys::RLM_ROLES_ENV) {
+            let roles = config::keys::rlm_model_settings((self.settings_reader())().global_settings()).roles;
+            if !roles.is_empty()
+                && let Ok(encoded) = serde_json::to_string(&roles)
+            {
+                env.push((config::keys::RLM_ROLES_ENV.to_string(), encoded));
+            }
+        }
+        env
     }
 
     /// The kernel environment and output budget a lane reads.
@@ -167,6 +185,7 @@ impl Config {
             &loki_settings,
         );
         let loki_root = (loki != LokiMode::Off).then(|| git_root(&env.cwd).unwrap_or_else(|| env.cwd.clone()));
+        let workstream_dir = host::orchestrator_guard::workstream_dir_for(&env.cwd);
         let skills_dir = (env.var)(kernel::env::CODE_SKILLS_DIR_ENV)
             .map(|dir| dir.trim().to_string())
             .filter(|dir| !dir.is_empty())
@@ -182,6 +201,7 @@ impl Config {
             loki,
             loki_hygiene,
             loki_root,
+            workstream_dir,
             runtime_path: env.runtime(),
             skills_dir,
             mask_secrets: (env.var)(MASK_SECRETS_ENV),
@@ -331,6 +351,19 @@ impl Config {
             })),
             (Some(only), None) | (None, Some(only)) => hooks.on_record(only),
             (None, None) => {}
+        }
+        if cwd == self.cwd {
+            let reader = self.settings_reader();
+            let override_flag =
+                config::keys::orchestrator_override((self.var)(config::keys::ORCHESTRATOR_ENV).as_deref());
+            let enabled = Arc::new(move || {
+                override_flag.unwrap_or_else(|| config::keys::orchestrator(reader().settings()))
+            });
+            hooks.add(Box::new(host::orchestrator_guard::OrchestratorGuard::new(
+                self.workstream_dir.clone(),
+                session_journal::run::MAIN_LANE,
+                enabled,
+            )));
         }
         if let Some(parent_root) = &self.loki_root {
             let root = if cwd == self.cwd {

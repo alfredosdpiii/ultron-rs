@@ -443,7 +443,7 @@ impl App {
 
     fn handle_mode_choice(&mut self, name: &str, always_skills: &[String]) {
         if let Some(mode) = crate::modes::find(name) {
-            self.set_engineering(mode.engineering, always_skills);
+            self.set_mode(mode.engineering, mode.orchestrator, always_skills);
         }
     }
 

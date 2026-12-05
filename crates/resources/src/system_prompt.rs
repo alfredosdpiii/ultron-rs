@@ -25,6 +25,12 @@ pub struct BuildOptions {
     pub context_files: Vec<ContextFile>,
     pub skills: Vec<Skill>,
     pub engineering: bool,
+    /// Top-level orchestrator mode: plan, delegate, monitor, and verify; never edit repository source files directly.
+    pub orchestrator: bool,
+    /// Shared workstream folder path (`<repo>/.ultron/workstream`) for plans, PRDs, decisions, and handoffs.
+    pub workstream_dir: Option<String>,
+    /// Absolute path to `<bundled_skills>/pstack/rigor` so orchestrator briefs cite `worker.md` and playbooks.
+    pub rigor_dir: Option<String>,
     pub include_harness_docs: bool,
     pub doc_paths: DocPaths,
     /// `getBundledSkillsDir()`: where bundled skills live, if any.
@@ -198,6 +204,53 @@ fn add_preamble_sections(out: &mut Sections, options: &BuildOptions) {
     }
 }
 
+pub fn format_orchestrator_section(workstream_dir: Option<&str>, rigor_dir: Option<&str>) -> String {
+    let workspace = workstream_dir.unwrap_or(".ultron/workstream");
+    let rigor = rigor_dir.unwrap_or("pstack/rigor");
+    let pstack = rigor.strip_suffix("/rigor").unwrap_or("pstack");
+    format!(
+        concat!(
+            "You are the top-level Orchestrator running the full pstack rigor protocol. ",
+            "You own the program, never the code: plan, decompose, delegate, drain completions ",
+            "on events, independently verify, merge, and escalate only true blockers or approvals.\n",
+            "- Hard boundary: repo writes and file-writing shell commands are blocked on root.\n",
+            "- Shared workstream folder: `{workspace}` (`ULTRON_WORKSTREAM_DIR` for all workers). ",
+            "Keep standing orders, PRDs, plans, data-shape sketches, decisions, and verdict ",
+            "records here as the single source of truth.\n",
+            "- Step 0 (Model router): `state[\"models\"]` (`code`, `hard`, `judgment`) is pre-seeded ",
+            "from `rlm.roles`; fill any missing role via `rlm.find_models` and match `thinking=`.\n",
+            "- Step 1 (Plan, data shape, pin-first): write the plan and named data shape ",
+            "(`{pstack}/architect/SKILL.md` for nontrivial work) in `{workspace}`. For refactors ",
+            "or risky edits, require the first unit to pin behavior (contract/equivalence test) ",
+            "and subtract dead weight before reshaping.\n",
+            "- Step 2 (Owner workers): delegate code edits to isolated worktree owners via ",
+            "`rlm.spawn(brief, name=..., worktree=True, role=\"code\"|\"hard\")` ",
+            "or `workflows.run`. Every worker brief MUST open with ",
+            "`Read {rigor}/worker.md before anything else.`, then goal, scope, ",
+            "`ULTRON_WORKSTREAM_DIR`, matching playbook (`{rigor}/playbooks/<name>.md`), and ",
+            "acceptance bar. Send fix rounds and retries to fresh children by default.\n",
+            "- Step 3 (Mandatory pre-merge & Independent Verifier gate): never ship on an owner's ",
+            "word or green CI alone. Before merging any code change (wording-only excepted): ",
+            "(a) run Comment Sicko (`{pstack}/no-comments/SKILL.md`) via `rlm.map` on changed ",
+            "files; (b) run `{pstack}/blast-radius/SKILL.md` if callers or shared state lie ",
+            "outside the diff; (c) spawn an independent Verifier/Validator child (did not write ",
+            "the code) with `role=\"judgment\"` (different family where available) ",
+            "and a head-SHA `contract` that re-runs gates and proves load-bearing behavior on ",
+            "the real surface (tmux for CLI/TUI, browser MCP for web UI, or repo `verify-*` skill), ",
+            "returning `PASS`, `PASS+NOTES`, or `FAIL` (trust only `result[\"check\"][\"outcome\"] == \"verified\"`). ",
+            "Call `rlm.write_verifier_receipt(verdict, evidence)` to record ",
+            "`<git_dir>/ultron-review/verifier-receipt.json` before `gh pr merge` (structurally enforced).\n",
+            "- Step 4 (Shipping & cadence): follow `{rigor}/playbooks/orchestrate.md` and ",
+            "`{rigor}/playbooks/shipping.md`. Drain completions via `rlm.progress()` (never poll), ",
+            "verify trunk impact / `git patch-id` before merging, require verifier proof + root ",
+            "countersign to loosen any gate, and report status per `{pstack}/ketchup/SKILL.md`."
+        ),
+        workspace = workspace,
+        rigor = rigor,
+        pstack = pstack,
+    )
+}
+
 fn format_context_files(files: &[ContextFile]) -> String {
     let mut parts = vec!["Project-specific instructions and guidelines:".to_string()];
     parts.extend(files.iter().map(|ContextFile { path, content }| {
@@ -253,6 +306,13 @@ pub fn build_system_prompt_sections(options: &BuildOptions) -> Result<Sections, 
     }
     if let Some(persona) = options.persona.as_deref().filter(|p| !p.is_empty()) {
         set(&mut out, "persona", crate::persona::section_text(persona));
+    }
+    if options.orchestrator {
+        set(
+            &mut out,
+            "orchestrator",
+            format_orchestrator_section(options.workstream_dir.as_deref(), options.rigor_dir.as_deref()),
+        );
     }
     if let Some(text) = format_skills_section(&skills, options) {
         set(&mut out, "skills", text);

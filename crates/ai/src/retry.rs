@@ -24,6 +24,8 @@ static RETRYABLE: LazyLock<Regex> = LazyLock::new(|| {
          reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|\
          websocket.?closed|websocket.?error|ended without|stream ended before message_stop|\
          stream ended before a terminal response event|http2 request did not get a response|retry delay|\
+         error decoding response body|error reading a body from connection|connection reset|\
+         unexpected eof|unexpected end of file|broken pipe|incomplete message|\
          you can retry your request|try your request again|please retry your request|ResourceExhausted",
     )
     .expect("valid pattern")
@@ -104,5 +106,24 @@ impl RetryPolicy {
     pub fn delay_ms(&self, attempt: u64) -> u64 {
         let factor = 1u64.checked_shl(attempt.saturating_sub(1) as u32).unwrap_or(u64::MAX);
         self.base_delay_ms.saturating_mul(factor).min(self.max_delay_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reqwest_stream_body_errors_are_retryable() {
+        for sample in [
+            "error decoding response body",
+            "error reading a body from connection: connection reset by peer",
+            "unexpected EOF while reading stream",
+            "broken pipe",
+            "incomplete message",
+        ] {
+            assert!(is_retryable_text(sample), "expected retryable: {sample}");
+        }
+        assert!(!is_retryable_text("quota exceeded: error decoding response body"));
     }
 }

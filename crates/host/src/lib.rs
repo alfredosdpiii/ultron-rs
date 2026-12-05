@@ -20,6 +20,7 @@ mod file_hooks_support;
 mod jobs;
 pub mod journal;
 pub mod loki_guard;
+pub mod orchestrator_guard;
 pub mod sandboxed;
 pub mod secrets;
 pub mod shell;

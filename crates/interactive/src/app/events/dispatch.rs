@@ -132,8 +132,9 @@ impl App {
         match event {
             LaneEvent::Mode {
                 engineering,
+                orchestrator,
                 always_skills,
-            } => self.mode_read(engineering, always_skills),
+            } => self.mode_read(engineering, orchestrator, always_skills),
             LaneEvent::Persona(persona) => self.show_status(&crate::modes::persona_status(persona.as_deref())),
             LaneEvent::AutoreviewAccounts(accounts) => self.autoreview_accounts(accounts),
             LaneEvent::Notice(text) => self.notice(&text),

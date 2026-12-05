@@ -182,6 +182,17 @@ fn pr_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> 
     directory_of(typed, cwd, home, &CREATE)
 }
 
+/// Where `command` (unquoted) merges a pull request: the last `cd <dir>` before `gh pr merge`, else `cwd`. `None`
+/// when it merges none.
+fn merge_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    static MERGE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\bgh\s+pr\s+merge\b").expect("valid"));
+    if !MERGE.is_match(command) {
+        return None;
+    }
+    directory_of(typed, cwd, home, &MERGE)
+}
+
 /// Where `command` (unquoted) pushes from, by the same rule. `None` when it pushes nothing.
 fn push_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
     static PUSH: LazyLock<regex::Regex> =
@@ -311,6 +322,38 @@ fn stale_description(dir: &Path) -> Option<(String, String)> {
 /// there and no confirmed finding is left unwaived. Unreadable state refuses. From the branch's second review round
 /// (the receipt's `round`, 1 when absent) confirmed findings are waived and listed, not fixed and reviewed again:
 /// each fix commit is a new tree, so asking for another review would never end.
+fn verifier_receipt_refusal(dir: &Path) -> Option<String> {
+    let head = git_value(dir, &["rev-parse", "HEAD"])?;
+    let tree = git_value(dir, &["rev-parse", "HEAD^{tree}"])?;
+    let git_dir = git_value(dir, &["rev-parse", "--absolute-git-dir"])?;
+    let receipt_path = Path::new(&git_dir).join("ultron-review/verifier-receipt.json");
+    let receipt = std::fs::read_to_string(&receipt_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let valid = receipt.as_ref().is_some_and(|entry| {
+        let sha_matches = entry["head"] == head.as_str() || entry["tree"] == tree.as_str();
+        let verdict_ok = matches!(entry["verdict"].as_str(), Some("PASS" | "PASS+NOTES"));
+        let model_ok = entry["verifierModel"]
+            .as_str()
+            .is_some_and(|model| !model.trim().is_empty());
+        sha_matches && verdict_ok && model_ok
+    });
+    if valid {
+        return None;
+    }
+    let short_head = &head[..head.len().min(8)];
+    Some(format!(
+        concat!(
+            "independent verifier comes first: `gh pr merge` requires a verified PASS/PASS+NOTES ",
+            "receipt at {} for HEAD {} (fields: head, tree, verdict, verifierModel, evidence). ",
+            "Spawn an independent verifier on state[\"models\"][\"judgment\"] to prove behavior ",
+            "on the real surface, write the receipt, then re-run `gh pr merge`."
+        ),
+        receipt_path.display(),
+        short_head,
+    ))
+}
+
 fn receipt_refusal(dir: &Path) -> Option<String> {
     let git = |args: &[&str]| git_value(dir, args);
     let how = format!(
@@ -613,11 +656,17 @@ impl CellObserver for SituationalSkills {
     /// receipt ([`SelfReview::Require`]).
     fn before_shell(&self, typed: &str, lane: &str) -> Option<String> {
         let command = unquoted(typed);
-        if self.self_review == SelfReview::Off || !ships(&command) {
+        if self.self_review == SelfReview::Off {
+            return None;
+        }
+        let home = self.home.as_deref();
+        if let Some(dir) = merge_directory(typed, &command, &self.cwd, home) {
+            return verifier_receipt_refusal(&dir);
+        }
+        if !ships(&command) {
             return None;
         }
         let first = !jsrt::sync::lock(&self.given).contains(&(lane.to_string(), SHIP_SKILL.to_string()));
-        let home = self.home.as_deref();
         let ship_dir = ship_directory(typed, &command, &self.cwd, home);
         let head = format!(
             "{SHIP_SKILL} comes first: check what this change could break outside its diff, strip dead code and \
@@ -716,5 +765,75 @@ mod tests {
             push_directory(tilde_cmd, &unquoted(tilde_cmd), cwd, Some(home)),
             Some(PathBuf::from("/home/tester/proj"))
         );
+    }
+
+    #[test]
+    fn verifier_receipt_gates_gh_pr_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let head = git_value(repo, &["rev-parse", "HEAD"]).unwrap();
+        let tree = git_value(repo, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let git_dir = git_value(repo, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        let receipt_path = Path::new(&git_dir).join("ultron-review/verifier-receipt.json");
+
+        assert!(verifier_receipt_refusal(repo).is_some());
+
+        std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &receipt_path,
+            serde_json::json!({
+                "head": head,
+                "tree": tree,
+                "verdict": "FAIL",
+                "verifierModel": "claude-code/sonnet"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(verifier_receipt_refusal(repo).is_some());
+
+        std::fs::write(
+            &receipt_path,
+            serde_json::json!({
+                "head": "0000000000000000000000000000000000000000",
+                "tree": "0000000000000000000000000000000000000000",
+                "verdict": "PASS",
+                "verifierModel": "claude-code/sonnet"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(verifier_receipt_refusal(repo).is_some());
+
+        std::fs::write(
+            &receipt_path,
+            serde_json::json!({
+                "head": head,
+                "tree": tree,
+                "verdict": "PASS",
+                "verifierModel": "claude-code/sonnet",
+                "evidence": "ran verify-ultron"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(verifier_receipt_refusal(repo).is_none());
     }
 }
