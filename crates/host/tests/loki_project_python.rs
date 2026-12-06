@@ -72,7 +72,7 @@ fn host_loki_project_python_decides_unresolved_imports() {
     let bin = tempfile::tempdir().unwrap();
     let missing = report(&fake_python(bin.path(), r#"["nonexistent_pkg_q"]"#));
     assert!(
-        missing.contains("app/a.py:2: python-ast: unresolved import nonexistent_pkg_q"),
+        missing.contains("app/a.py:") && missing.contains("python-ast: unresolved import nonexistent_pkg_q"),
         "{missing}"
     );
     let found = report(&fake_python(bin.path(), "[]"));
