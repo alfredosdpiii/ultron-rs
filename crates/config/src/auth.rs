@@ -531,28 +531,39 @@ pub fn secure_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// A service's credential (a judge backend's key, the Neo4j mirror's password): its environment variable and its
-/// auth.json entry, named so that no model provider can use it (a provider's keys are looked up by provider id).
+/// A service's credential (a judge backend's key, the Neo4j mirror's password): its environment variable (and any
+/// alias variables checked after it) and its auth.json entry, named so that no model provider can use it (a
+/// provider's keys are looked up by provider id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServiceKey {
     pub entry: &'static str,
     pub env: &'static str,
+    pub env_aliases: &'static [&'static str],
 }
 
+/// SubQ's Decisions API (Snap).
+pub const SUBQ_KEY: ServiceKey = ServiceKey {
+    entry: "judge:subq",
+    env: "SUBQUADRATIC_API_KEY",
+    env_aliases: &["SUBQ_API_KEY"],
+};
 /// TypeSafe's Jev.
 pub const TYPESAFE_KEY: ServiceKey = ServiceKey {
     entry: "judge:typesafe",
     env: "TYPESAFE_API_KEY",
+    env_aliases: &[],
 };
 /// A d1 server.
 pub const D1_KEY: ServiceKey = ServiceKey {
     entry: "judge:d1",
     env: "ULTRON_D1_KEY",
+    env_aliases: &[],
 };
 /// The password of `graph.neo4j.user`.
 pub const NEO4J_PASSWORD: ServiceKey = ServiceKey {
     entry: "graph:neo4j",
     env: "NEO4J_PASSWORD",
+    env_aliases: &[],
 };
 
 /// Where a service's credential comes from now (never the credential itself).
@@ -578,9 +589,16 @@ fn stored(key: &ServiceKey, auth_path: &Path) -> Option<(String, Option<String>)
     Some((value, stored.get("origin").and_then(Value::as_str).map(str::to_string)))
 }
 
-/// Where `key` comes from now: its environment variable, else its auth.json entry.
+/// The first non-empty value among `key.env` and `key.env_aliases`.
+fn env_value(key: &ServiceKey, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    std::iter::once(key.env)
+        .chain(key.env_aliases.iter().copied())
+        .find_map(|name| given(var(name)))
+}
+
+/// Where `key` comes from now: its environment variable (or alias), else its auth.json entry.
 pub fn key_origin(key: &ServiceKey, var: &dyn Fn(&str) -> Option<String>, auth_path: &Path) -> KeyOrigin {
-    if given(var(key.env)).is_some() {
+    if env_value(key, var).is_some() {
         return KeyOrigin::Env;
     }
     match stored(key, auth_path) {
@@ -589,16 +607,16 @@ pub fn key_origin(key: &ServiceKey, var: &dyn Fn(&str) -> Option<String>, auth_p
     }
 }
 
-/// `key` for a request to `url`, read now: its environment variable, else its auth.json entry when that was saved
-/// for `url`'s origin. `Err` when the credential must not go to `url`: it is not https (and not this machine), or
-/// the stored one was saved for another server. `Ok(None)`: there is none.
+/// `key` for a request to `url`, read now: its environment variable (or alias), else its auth.json entry when that
+/// was saved for `url`'s origin. `Err` when the credential must not go to `url`: it is not https (and not this
+/// machine), or the stored one was saved for another server. `Ok(None)`: there is none.
 pub fn service_key(
     key: &ServiceKey,
     var: &dyn Fn(&str) -> Option<String>,
     auth_path: &Path,
     url: &str,
 ) -> Result<Option<String>, String> {
-    let from_env = given(var(key.env));
+    let from_env = env_value(key, var);
     let stored = match from_env {
         Some(_) => None,
         None => stored(key, auth_path),

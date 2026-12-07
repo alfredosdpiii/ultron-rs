@@ -1,9 +1,10 @@
 //! The seat over a scripted transport and chat model: fallback order, escalation and review, limits, receipts and
 //! the one retry a `retry-after` allows. No network.
 
-use crate::fakes::{FakeChat, FakeTransport, d1_choice, fake_key, jev_yes_no, key, ok, status};
-use blocking_http::TransportError;
+use crate::fakes::{FakeChat, FakeTransport, d1_choice, fake_key, jev_yes_no, key, ok, status, subq_yes_no};
+use blocking_http::{HttpRequest, TransportError};
 use config::keys::{JudgeSettings, judge_settings};
+use judge::backend::wire_case;
 use judge::chat::{default_escalate_model, family};
 use judge::question::{Question, parse_questions};
 use judge::seat::{Receipt, Rung, Seat, SeatDeps};
@@ -65,14 +66,22 @@ struct Rig {
     seat: Seat,
 }
 
-fn rig_with(judge: Value, jev_key: Option<&str>, chat: Vec<Result<Value, String>>, ledger: Option<Arc<Ledger>>) -> Rig {
+fn build_rig(
+    judge: Value,
+    subq_key: Option<&str>,
+    jev_key: Option<&str>,
+    chat: Vec<Result<Value, String>>,
+    ledger: Option<Arc<Ledger>>,
+) -> Rig {
     let transport = Arc::new(FakeTransport::default());
     let chat = FakeChat::answering(chat);
     let receipts: Arc<Mutex<Vec<Receipt>>> = Arc::default();
     let log = receipts.clone();
     let mut deps = SeatDeps::new(transport.clone(), key(jev_key), key(Some("d1")));
-    deps.chat = Some(chat.clone());
+    deps.subq_key = key(subq_key);
+    deps.subq_url = "http://subq.test/v1/systemone".into();
     deps.jev_url = "http://jev.test/v1/systemone".into();
+    deps.chat = Some(chat.clone());
     deps.ledger = ledger.map(|ledger| ledger as Arc<dyn SpendLedger>);
     deps.on_receipt = Some(Arc::new(move |r: &Receipt| log.lock().unwrap().push(r.clone())));
     let seat = Seat::new(settings(judge), deps);
@@ -82,6 +91,20 @@ fn rig_with(judge: Value, jev_key: Option<&str>, chat: Vec<Result<Value, String>
         receipts,
         seat,
     }
+}
+
+fn rig_with(
+    mut judge: Value,
+    jev_key: Option<&str>,
+    chat: Vec<Result<Value, String>>,
+    ledger: Option<Arc<Ledger>>,
+) -> Rig {
+    if let Some(obj) = judge.as_object_mut()
+        && !obj.contains_key("provider")
+    {
+        obj.insert("provider".into(), json!(["jev", "d1"]));
+    }
+    build_rig(judge, None, jev_key, chat, ledger)
 }
 
 fn rig(judge: Value) -> Rig {
@@ -615,4 +638,215 @@ fn judge_state_is_sent_with_its_secrets_redacted() {
         "QUOTE (.env): GITHUB_TOKEN=[REDACTED:github_token]\nCLAIM: the token is set"
     );
     assert!(!sent[0].body.to_string().contains(&token));
+}
+
+#[test]
+fn judge_subq_answers_first_by_default_and_prices_input_tokens_at_default_rate() {
+    let r = build_rig(json!({}), Some("subq"), Some("jev"), Vec::new(), None);
+    r.transport.script(
+        "subq.test/v1/systemone",
+        vec![
+            ok(json!({
+                "answers": {"q": {"noul": 0.92}},
+                "model": "subq-snap-1.3",
+                "usage": {"input_tokens": 10_000, "output_tokens": 500}
+            })),
+            ok(subq_yes_no(0.95, 10_000, Some(0.0025))),
+        ],
+    );
+    let first = r.seat.decide("STATE", &yes_no(), Some("finding"), &Signal::new());
+    assert_eq!(
+        (first.rung, first.backend.as_deref(), first.model.as_deref()),
+        (Rung::First, Some("subq"), Some("subq-snap-1.3"))
+    );
+    assert!(
+        (first.receipts[0].spend.cost.unwrap() - 0.0004).abs() < 1e-12,
+        "10k input tokens at $0.04/1M with free output tokens"
+    );
+    let sent = r.transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].url, "http://subq.test/v1/systemone");
+    assert_eq!(sent[0].body["model"], "subq-snap-1.3");
+    assert!(
+        sent[0]
+            .headers
+            .contains(&("authorization".into(), format!("Bearer {}", fake_key("subq"))))
+    );
+
+    let second = r.seat.decide("STATE", &yes_no(), Some("finding"), &Signal::new());
+    assert_eq!(second.receipts[0].spend.cost, Some(0.0025));
+
+    let custom = build_rig(
+        json!({"subq": {"model": "subq-snap-latest", "pricePerMTok": 0.08}}),
+        Some("subq"),
+        None,
+        Vec::new(),
+        None,
+    );
+    custom
+        .transport
+        .script("subq.test/v1/systemone", vec![ok(subq_yes_no(0.9, 10_000, None))]);
+    let third = custom.seat.decide("STATE", &yes_no(), None, &Signal::new());
+    assert_eq!(custom.transport.sent()[0].body["model"], "subq-snap-latest");
+    assert!((third.receipts[0].spend.cost.unwrap() - 0.0008).abs() < 1e-12);
+
+    let subq_by_url = HttpRequest {
+        method: "POST".into(),
+        url: "https://api.subq.ai/v1/systemone".into(),
+        headers: Vec::new(),
+        body: Some(json!({"state": "a", "model": "custom-model"}).to_string().into_bytes()),
+    };
+    let subq_by_model = HttpRequest {
+        method: "POST".into(),
+        url: "http://127.0.0.1:8080/v1/systemone".into(),
+        headers: Vec::new(),
+        body: Some(json!({"state": "b", "model": "subq-snap-1.3"}).to_string().into_bytes()),
+    };
+    let jev_req = HttpRequest {
+        method: "POST".into(),
+        url: "https://api.typesafe.ai/v1/systemone".into(),
+        headers: Vec::new(),
+        body: Some(json!({"state": "c", "model": "jev-latest"}).to_string().into_bytes()),
+    };
+    assert_eq!(wire_case(&subq_by_url).unwrap().0, "subq");
+    assert_eq!(wire_case(&subq_by_model).unwrap().0, "subq");
+    assert_eq!(wire_case(&jev_req).unwrap().0, "jev");
+}
+
+#[test]
+fn judge_subq_falls_back_through_jev_d1_and_chat() {
+    let r = build_rig(
+        json!({"d1": {"url": D1}, "fallbackModel": "openai/gpt-5-mini"}),
+        Some("subq"),
+        Some("jev"),
+        vec![Ok(json!({"q": {"value": true, "confidence": 0.9}}))],
+        None,
+    );
+    r.transport.script(
+        "subq.test/v1/systemone",
+        vec![status(500, None), status(500, None), status(500, None)],
+    );
+    r.transport.script(
+        "jev.test/v1/systemone",
+        vec![ok(jev_yes_no(0.95, None)), status(500, None), status(500, None)],
+    );
+    r.transport.script(
+        "/decide",
+        vec![ok(json!({"answers": {"q": {"noul": 0.05}}})), status(500, None)],
+    );
+
+    let v1 = r.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!((v1.rung, v1.backend.as_deref()), (Rung::First, Some("jev")));
+
+    let v2 = r.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!((v2.rung, v2.backend.as_deref()), (Rung::First, Some("d1")));
+
+    let v3 = r.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!((v3.rung, v3.backend.as_deref()), (Rung::First, Some("chat")));
+    let backends: Vec<&str> = v3.receipts.iter().map(|r| r.backend.as_str()).collect();
+    assert_eq!(backends, ["subq", "jev", "d1", "chat"]);
+}
+
+#[test]
+fn judge_subq_respects_budget_usd_and_session_cost_cap() {
+    let r = build_rig(
+        json!({"budgetUsd": 0.001, "d1": {"url": D1}}),
+        Some("subq"),
+        None,
+        Vec::new(),
+        None,
+    );
+    r.transport
+        .script("subq.test/v1/systemone", vec![ok(subq_yes_no(0.95, 25_000, None))]);
+    r.transport
+        .script("/decide", vec![ok(json!({"answers": {"q": {"noul": 0.95}}}))]);
+
+    let first = r.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!(first.backend.as_deref(), Some("subq"));
+    assert!((first.receipts[0].spend.cost.unwrap() - 0.001).abs() < 1e-12);
+
+    let second = r.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!(second.backend.as_deref(), Some("d1"));
+    assert!(second.receipts[0].error.as_deref().unwrap().contains("budget"));
+
+    let ledger = Arc::new(Ledger {
+        cap: Some(0.05),
+        ..Default::default()
+    });
+    let capped = build_rig(json!({}), Some("subq"), None, Vec::new(), Some(ledger.clone()));
+    capped
+        .transport
+        .script("subq.test/v1/systemone", vec![ok(subq_yes_no(0.95, 10_000, None))]);
+    let third = capped.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!(third.backend.as_deref(), Some("subq"));
+    let settled = ledger.settled.lock().unwrap();
+    assert_eq!(settled.len(), 1);
+    assert!((settled[0].2.unwrap() - 0.0004).abs() < 1e-12);
+}
+
+#[test]
+fn judge_subq_handles_zero_indexed_score_and_529_retry_after() {
+    let r = build_rig(json!({}), Some("subq"), None, Vec::new(), None);
+    r.transport.script(
+        "subq.test/v1/systemone",
+        vec![
+            status(529, Some("0")),
+            ok(json!({
+                "answers": {
+                    "s": {
+                        "score": 0.6029,
+                        "confidence": 0.88,
+                        "legend": {"0": "none", "1": "weak", "2": "strong"},
+                        "probabilities": {"0": 0.4, "1": 0.59, "2": 0.01}
+                    }
+                },
+                "model": "subq-snap-1.3",
+                "usage": {"input_tokens": 500, "output_tokens": 0}
+            })),
+        ],
+    );
+    let questions = parse_questions(&json!({
+        "s": {"type": "score", "instructions": "How strong?", "levels": ["none", "weak", "strong"]}
+    }))
+    .unwrap();
+    let verdict = r.seat.decide("state", &questions, None, &Signal::new());
+    assert_eq!((verdict.rung, verdict.backend.as_deref()), (Rung::First, Some("subq")));
+    assert_eq!(verdict.answers[0].1.value, json!(2));
+    assert_eq!(verdict.receipts.len(), 2);
+    assert_eq!(verdict.receipts[0].error.as_deref(), Some("HTTP 529"));
+    assert_eq!(verdict.receipts[1].status, "succeeded");
+}
+
+#[test]
+fn judge_subq_refuses_same_family_escalation_and_escalates_cross_family() {
+    assert_eq!(family("subq-snap-1.3"), "subq");
+    assert_eq!(family("subq/subq-savant-1.4"), "subq");
+
+    let same = build_rig(
+        json!({"escalateModel": "subq/subq-savant-1.4"}),
+        Some("subq"),
+        None,
+        vec![Ok(json!({"q": {"value": true, "confidence": 0.99}}))],
+        None,
+    );
+    same.transport
+        .script("subq.test/v1/systemone", vec![ok(subq_yes_no(0.60, 400, None))]);
+    let review = same.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!(review.rung, Rung::Review);
+    assert!(review.reason.as_deref().unwrap().contains("same family"));
+    assert!(same.chat.models().is_empty());
+
+    let cross = build_rig(
+        json!({"escalateModel": "anthropic/claude-haiku-5-5"}),
+        Some("subq"),
+        None,
+        vec![Ok(json!({"q": {"value": false, "confidence": 0.99}}))],
+        None,
+    );
+    cross
+        .transport
+        .script("subq.test/v1/systemone", vec![ok(subq_yes_no(0.60, 400, None))]);
+    let escalated = cross.seat.decide("s", &yes_no(), None, &Signal::new());
+    assert_eq!(escalated.rung, Rung::Escalated);
+    assert_eq!(cross.chat.models(), ["anthropic/claude-haiku-5-5"]);
 }

@@ -36,6 +36,7 @@ pub const RECORDING: &str = include_str!("../sets/judgebench.recording.json");
 /// Fewer answers than this of a kind and backend are not enough to fit a threshold.
 pub const MIN_FIT_ANSWERS: usize = 10;
 
+const REPLAY_SUBQ_URL: &str = "replay://subq.ai/v1/systemone";
 const REPLAY_JEV_URL: &str = "replay://jev/v1/systemone";
 const REPLAY_D1_URL: &str = "replay://d1";
 
@@ -100,7 +101,9 @@ impl Recording {
             .iter()
             .enumerate()
             .map(|(i, call)| {
-                let backend = call["backend"].as_str().filter(|b| matches!(*b, "jev" | "d1"));
+                let backend = call["backend"]
+                    .as_str()
+                    .filter(|b| config::keys::JUDGE_BACKENDS.contains(b));
                 match (backend, call["case"].as_u64(), call["answer"].is_object()) {
                     (Some(backend), Some(case), true) => Ok(Call {
                         backend: backend.to_string(),
@@ -110,7 +113,9 @@ impl Recording {
                         model: call["model"].as_str().map(str::to_string),
                         ms: call["ms"].as_f64().unwrap_or(0.0),
                     }),
-                    _ => Err(format!("recording: calls[{i}] needs backend (jev|d1), case and answer")),
+                    _ => Err(format!(
+                        "recording: calls[{i}] needs backend (subq|jev|d1), case and answer"
+                    )),
                 }
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -224,7 +229,13 @@ impl Recorder {
 
     pub fn recording(&self, source: String) -> Recording {
         let mut calls = jsrt::sync::lock(&self.calls).clone();
-        calls.sort_by_key(|c| (c.case, c.backend != "jev"));
+        calls.sort_by_key(|c| {
+            let rank = config::keys::JUDGE_BACKENDS
+                .iter()
+                .position(|b| *b == c.backend)
+                .unwrap_or(usize::MAX);
+            (c.case, rank)
+        });
         Recording {
             source,
             set_hash: self.set.hash.clone(),
@@ -271,7 +282,7 @@ pub fn check_config(config: &Value) -> Result<(), String> {
     let settings = config::keys::judge_settings(json!({"judge": config}).as_object().expect("an object"));
     let given = map.get("provider").and_then(Value::as_array).map_or(0, Vec::len);
     if map.contains_key("provider") && (settings.providers.len() != given || given == 0) {
-        return Err("provider must list jev and/or d1, once each".into());
+        return Err("provider must list subq, jev and/or d1, once each".into());
     }
     if map
         .get("thresholds")
@@ -296,7 +307,9 @@ pub fn replay_seat(config: &Value, replay: Arc<Replay>) -> Seat {
     judge["d1"] = json!({"url": REPLAY_D1_URL});
     let settings = config::keys::judge_settings(json!({"judge": judge}).as_object().expect("an object"));
     let key: judge::backend::KeySource = Arc::new(|_: &str| Ok(Some("replay".to_string())));
-    let mut deps = SeatDeps::new(replay, key.clone(), key);
+    let mut deps = SeatDeps::new(replay, key.clone(), key.clone());
+    deps.subq_key = key;
+    deps.subq_url = REPLAY_SUBQ_URL.into();
     deps.jev_url = REPLAY_JEV_URL.into();
     Seat::new(settings, deps)
 }
@@ -597,6 +610,9 @@ pub fn proposal(set: &JudgeSet, recording: &Recording, fits: &[Fit], at: &str) -
 pub fn default_variants(fits: &[Fit]) -> Vec<(String, Value)> {
     let mut variants = Vec::new();
     for backend in config::keys::JUDGE_BACKENDS {
+        if !fits.is_empty() && !fits.iter().any(|f| f.backend == *backend) {
+            continue;
+        }
         variants.push((backend.to_string(), json!({"provider": [backend]})));
         let own: Vec<Fit> = fits.iter().filter(|f| f.backend == *backend).cloned().collect();
         let fitted = thresholds(&own);

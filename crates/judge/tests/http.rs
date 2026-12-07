@@ -28,7 +28,8 @@ fn judge_jev_over_http_retries_once_after_retry_after() {
     let transport = Arc::new(blocking_http::ReqwestTransport::new().unwrap());
     let mut deps = SeatDeps::new(transport, key(Some("jev")), key(None));
     deps.jev_url = format!("{base}/v1/systemone");
-    let seat = Seat::new(judge_settings(&serde_json::Map::new()), deps);
+    let settings = judge_settings(json!({"judge": {"provider": ["jev", "d1"]}}).as_object().unwrap());
+    let seat = Seat::new(settings, deps);
     let verdict = seat.decide("state", &yes_no(), None, &Signal::new());
     assert_eq!(
         (verdict.rung, verdict.model.as_deref()),
@@ -81,7 +82,8 @@ fn judge_a_refused_connection_falls_through() {
     let transport = Arc::new(blocking_http::ReqwestTransport::new().unwrap());
     let mut deps = SeatDeps::new(transport, key(Some("jev")), key(None));
     deps.jev_url = format!("http://127.0.0.1:{port}/v1/systemone");
-    let seat = Seat::new(judge_settings(&serde_json::Map::new()), deps);
+    let settings = judge_settings(json!({"judge": {"provider": ["jev", "d1"]}}).as_object().unwrap());
+    let seat = Seat::new(settings, deps);
     let verdict = seat.decide("state", &yes_no(), None, &Signal::new());
     assert_eq!(verdict.rung, Rung::Abstained);
     assert_eq!(verdict.receipts[0].status, "failed");
@@ -92,4 +94,51 @@ fn judge_a_refused_connection_falls_through() {
             .unwrap()
             .contains("connection failed")
     );
+}
+
+#[test]
+fn judge_subq_over_http_retries_529_and_parses_zero_indexed_score() {
+    let (base, seen) = serve(vec![
+        (529, vec![("retry-after", "0".into())], String::new()),
+        (
+            200,
+            vec![("content-type", "application/json".into())],
+            json!({
+                "answers": {
+                    "s": {
+                        "score": 1.86,
+                        "confidence": 0.91,
+                        "legend": {"0": "none", "1": "weak", "2": "strong"},
+                        "probabilities": {"0": 0.02, "1": 0.10, "2": 0.88}
+                    }
+                },
+                "model": "subq-snap-1.3",
+                "usage": {"input_tokens": 1000, "output_tokens": 0}
+            })
+            .to_string(),
+        ),
+    ]);
+    let transport = Arc::new(blocking_http::ReqwestTransport::new().unwrap());
+    let mut deps = SeatDeps::new(transport, key(None), key(None));
+    deps.subq_key = key(Some("subq"));
+    deps.subq_url = format!("{base}/v1/systemone");
+    let seat = Seat::new(judge_settings(&serde_json::Map::new()), deps);
+    let questions = parse_questions(&json!({
+        "s": {"type": "score", "instructions": "How strong?", "levels": ["none", "weak", "strong"]}
+    }))
+    .unwrap();
+    let verdict = seat.decide("state", &questions, None, &Signal::new());
+    assert_eq!(
+        (verdict.rung, verdict.backend.as_deref(), verdict.model.as_deref()),
+        (Rung::First, Some("subq"), Some("subq-snap-1.3"))
+    );
+    assert_eq!(verdict.answers[0].1.value, json!(3));
+    assert_eq!(verdict.receipts.len(), 2);
+    assert_eq!(verdict.receipts[0].error.as_deref(), Some("HTTP 529"));
+    assert!((verdict.receipts[1].spend.cost.unwrap() - 0.000_04).abs() < 1e-12);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0, "/v1/systemone");
+    assert_eq!(seen[0].1, format!("Bearer {}", fake_key("subq")));
+    assert_eq!(seen[1].2["model"], "subq-snap-1.3");
 }

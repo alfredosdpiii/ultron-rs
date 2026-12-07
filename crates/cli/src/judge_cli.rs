@@ -8,7 +8,7 @@ use judge::{DispatchChat, Seat, SeatDeps};
 use std::io::Write;
 use std::sync::Arc;
 
-const USAGE: &str = "Usage: ultron judge bench <cases.json> [--backend jev|d1|fallback|escalate]... [--limit N] \
+const USAGE: &str = "Usage: ultron judge bench <cases.json> [--backend subq|jev|d1|fallback|escalate]... [--limit N] \
 [--max-calls N] (see --help)";
 
 pub const HELP: &str = "\
@@ -21,13 +21,14 @@ A cases file is {\"questions\": {<kind>: <question>}, \"cases\": [{\"q\": <kind>
 (an example: crates/judge/tests/data/judgebench.json in the source tree).
 
 Options:
-  --backend <name>   jev, d1, fallback (judge.fallbackModel) or escalate (judge.escalateModel); repeat for more.
-                     Default: the judge.provider backends (jev, d1).
+  --backend <name>   subq, jev, d1, fallback (judge.fallbackModel) or escalate (judge.escalateModel); repeat for more.
+                     Default: the judge.provider backends (subq, jev, d1).
   --limit <n>        Only the first n cases.
   --max-calls <n>    Stop after n calls in all (default: judge.maxCalls).
 
-Keys: TYPESAFE_API_KEY or auth.json \"judge:typesafe\" (Jev), ULTRON_D1_KEY or auth.json \"judge:d1\" with the judge.d1.url
-setting (d1). judge.budgetUsd applies. A backend stops at its first failure.
+Keys: SUBQUADRATIC_API_KEY, SUBQ_API_KEY or auth.json \"judge:subq\" (SubQ), TYPESAFE_API_KEY or auth.json
+\"judge:typesafe\" (Jev), ULTRON_D1_KEY or auth.json \"judge:d1\" with the judge.d1.url setting (d1).
+judge.budgetUsd applies. A backend stops at its first failure.
 ";
 
 /// The judge seat of `env`'s profile: [`settings`] and [`deps`] over the network.
@@ -96,7 +97,7 @@ fn parse_positive_count(args: &mut std::slice::Iter<'_, String>, name: &str) -> 
 
 fn parse_backend(args: &mut std::slice::Iter<'_, String>) -> Result<String, String> {
     let name = next_arg(args, "--backend")?;
-    if !matches!(name.as_str(), "jev" | "d1" | "fallback" | "escalate") {
+    if !matches!(name.as_str(), "subq" | "jev" | "d1" | "fallback" | "escalate") {
         return Err(format!("unknown backend {name}"));
     }
     Ok(name)

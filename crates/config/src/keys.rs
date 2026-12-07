@@ -337,21 +337,29 @@ pub fn memory_backend(global: &Settings) -> Option<&'static str> {
 }
 
 /// The judge seat's backends, in the order `judge.provider` may name them.
-pub const JUDGE_BACKENDS: [&str; 2] = ["jev", "d1"];
+pub const JUDGE_BACKENDS: [&str; 3] = ["subq", "jev", "d1"];
 /// `judge.model` when unset: the newest Jev.
 pub const JUDGE_DEFAULT_MODEL: &str = "jev-latest";
+/// `judge.subq.model` when unset: SubQ Snap 1.3.
+pub const JUDGE_DEFAULT_SUBQ_MODEL: &str = "subq-snap-1.3";
+/// `judge.subq.pricePerMTok` when unset: $0.04 per million input tokens (output tokens are free).
+pub const JUDGE_DEFAULT_SUBQ_PRICE_PER_MTOK: f64 = 0.04;
 /// `judge.maxCalls` when unset: backend calls one judge seat (a session, a bench run) may make.
 pub const JUDGE_DEFAULT_MAX_CALLS: u64 = 1000;
 
 /// `judge.*` (Rust only, global only: it points at services and spends money): the judge seat's backends and limits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JudgeSettings {
-    /// `judge.provider`: the backends tried in order (`jev`, `d1`); default both, Jev first. Unknown names are dropped.
+    /// `judge.provider`: the backends tried in order (`subq`, `jev`, `d1`); default all, SubQ first. Unknown names are dropped.
     pub providers: Vec<String>,
     /// `judge.d1.url`: the d1 server (`<url>/decide`); unset, d1 is not configured.
     pub d1_url: Option<String>,
     /// `judge.model`: the Jev model asked for.
     pub model: String,
+    /// `judge.subq.model`: the SubQ Decisions model asked for.
+    pub subq_model: String,
+    /// `judge.subq.pricePerMTok`: USD per million input tokens of a SubQ answer that reports no cost (output is free).
+    pub subq_price_per_mtok: f64,
     /// `judge.escalateModel`: the `provider/model` a low-confidence verdict is escalated to.
     pub escalate_model: Option<String>,
     /// `judge.fallbackModel`: the `provider/model` asked when no judge backend answers.
@@ -418,10 +426,21 @@ pub fn judge_settings(global: &Settings) -> JudgeSettings {
         .filter(|m| !m.is_empty())
         .unwrap_or(JUDGE_DEFAULT_MODEL)
         .to_string();
+    let subq = object(field("subq"));
+    let subq_model = subq
+        .and_then(|s| text_setting(s.get("model")))
+        .unwrap_or_else(|| JUDGE_DEFAULT_SUBQ_MODEL.to_string());
+    let subq_price_per_mtok = subq
+        .and_then(|s| s.get("pricePerMTok"))
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .unwrap_or(JUDGE_DEFAULT_SUBQ_PRICE_PER_MTOK);
     JudgeSettings {
         providers,
         d1_url,
         model,
+        subq_model,
+        subq_price_per_mtok,
         escalate_model: model_ref(field("escalateModel")),
         fallback_model: model_ref(field("fallbackModel")),
         thresholds: judge_thresholds(field("thresholds")),

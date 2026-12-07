@@ -121,31 +121,40 @@ fn judge_decide_returns_the_verdict_and_keeps_the_call_count_across_a_settings_c
 #[test]
 fn judge_settings_read_the_global_judge_object() {
     let defaults = judge_settings(&Map::new());
-    assert_eq!(defaults.providers, ["jev", "d1"]);
+    assert_eq!(defaults.providers, ["subq", "jev", "d1"]);
     assert_eq!((defaults.model.as_str(), defaults.d1_url.clone()), ("jev-latest", None));
+    assert_eq!(defaults.subq_model, "subq-snap-1.3");
+    assert!((defaults.subq_price_per_mtok - 0.04).abs() < 1e-12);
     assert_eq!((defaults.budget_usd, defaults.max_calls), (None, 1000));
     let read = judge_settings(
         json!({"judge": {
-            "provider": ["d1", "nope", "d1", "jev"],
+            "provider": ["d1", "nope", "d1", "subq", "jev"],
             "d1": {"url": " http://mini:18091/ "},
             "model": "jev-1.13",
+            "subq": {"model": " subq-snap-latest ", "pricePerMTok": 0.08},
             "escalateModel": "anthropic/claude-haiku-5-5",
             "fallbackModel": "not a model",
-            "thresholds": {"jev": 0.8, "d1": 2, "memory": {"jev": 0.9, "d1": "high"}, "bad": {"jev": -1}},
+            "thresholds": {"subq": 0.7, "jev": 0.8, "d1": 2, "memory": {"jev": 0.9, "d1": "high"}, "bad": {"jev": -1}},
             "budgetUsd": 0.5,
             "maxCalls": 20,
         }})
         .as_object()
         .unwrap(),
     );
-    assert_eq!(read.providers, ["d1", "jev"]);
+    assert_eq!(read.providers, ["d1", "subq", "jev"]);
     assert_eq!(read.d1_url.as_deref(), Some("http://mini:18091"));
     assert_eq!(read.model, "jev-1.13");
+    assert_eq!(read.subq_model, "subq-snap-latest");
+    assert!((read.subq_price_per_mtok - 0.08).abs() < 1e-12);
     assert_eq!(read.escalate_model.as_deref(), Some("anthropic/claude-haiku-5-5"));
     assert_eq!(read.fallback_model, None);
     assert_eq!(
         Value::Object(read.thresholds),
-        json!({"jev": 0.8, "memory": {"jev": 0.9}})
+        json!({"subq": 0.7, "jev": 0.8, "memory": {"jev": 0.9}})
     );
     assert_eq!((read.budget_usd, read.max_calls), (Some(0.5), 20));
+    let zero_price = judge_settings(json!({"judge": {"subq": {"pricePerMTok": 0}}}).as_object().unwrap());
+    assert!((zero_price.subq_price_per_mtok - 0.0).abs() < 1e-12);
+    let neg_price = judge_settings(json!({"judge": {"subq": {"pricePerMTok": -1}}}).as_object().unwrap());
+    assert!((neg_price.subq_price_per_mtok - 0.04).abs() < 1e-12);
 }

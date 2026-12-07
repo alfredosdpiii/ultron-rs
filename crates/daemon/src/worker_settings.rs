@@ -449,7 +449,9 @@ fn parse_judge_provider(key: &str, value: &Value) -> Result<Option<Value>, Strin
             }
             Ok(Some(Value::Array(order)))
         }
-        _ => Err(format!("{key} must be a list of jev, d1 (or null for both, Jev first)")),
+        _ => Err(format!(
+            "{key} must be a list of subq, jev, d1 (or null for all, SubQ first)"
+        )),
     }
 }
 
@@ -522,6 +524,13 @@ fn apply_judge_backend(settings: &mut SettingsManager, key: &str, value: &Value)
             };
             settings.set_global_nested("judge", "model", model);
         }
+        "judge.subq.model" => {
+            let model = match value {
+                Value::Null => None,
+                value => Some(json!(string(key, Some(value))?.trim())),
+            };
+            set_nested_subkey(settings, "judge", "subq", "model", model);
+        }
         "judge.escalateModel" | "judge.fallbackModel" => {
             settings.set_global_nested("judge", &key["judge.".len()..], opt(model_value(key, value)?));
         }
@@ -540,6 +549,11 @@ fn apply_judge_cost(settings: &mut SettingsManager, key: &str, value: &Value) ->
             let err = format!("{key} must be a number of US dollars per million tokens (or null to clear it)");
             let price = optional_f64(value, |n| n >= 0.0, err)?;
             set_nested_subkey(settings, "judge", "jev", "pricePerMTok", price);
+        }
+        "judge.subq.pricePerMTok" => {
+            let err = format!("{key} must be a number of US dollars per million tokens (or null to clear it)");
+            let price = optional_f64(value, |n| n >= 0.0, err)?;
+            set_nested_subkey(settings, "judge", "subq", "pricePerMTok", price);
         }
         _ => return Ok(false),
     }

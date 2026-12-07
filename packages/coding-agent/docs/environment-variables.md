@@ -93,7 +93,7 @@ These variables are read by Pi itself:
 | `ULTRON_MEMORANTADO_URL` | The memorantado memory server (overrides the `memorantadoUrl` setting); `off` turns it off. See [memory backend](settings.md#memory-backend-ultron) |
 | `ULTRON_MEMORANTADO_PROJECT` | The memorantado project memory lives in (default `ultron`) |
 | `ULTRON_MAX_TASK_CALLS`, `ULTRON_MAX_MODEL_CALLS` | Sub-agent tasks and model calls one request may admit (a count, or `off`); override `rootBudget.maxCalls.task` and `.model` |
-| `TYPESAFE_API_KEY`, `ULTRON_D1_KEY` | Keys of the judge seat's backends, Jev and d1 (else auth.json `judge:typesafe`, `judge:d1`, each bound to the server it was saved for). See [judge seat](settings.md#judge-seat-ultron) |
+| `SUBQUADRATIC_API_KEY`, `SUBQ_API_KEY`, `TYPESAFE_API_KEY`, `ULTRON_D1_KEY` | Keys of the judge seat's backends, SubQ (`SUBQUADRATIC_API_KEY` checked before `SUBQ_API_KEY`), Jev and d1 (else auth.json `judge:subq`, `judge:typesafe`, `judge:d1`, each bound to the server it was saved for). See [judge seat](settings.md#judge-seat-ultron) |
 | `NEO4J_PASSWORD` | Password of the knowledge graph's Neo4j mirror (else auth.json `graph:neo4j`, bound to its server) |
 | `ULTRON_RLM_FRAME_MODEL` | Default model (`provider/model`, e.g. `claude-code/haiku`) of `rlm.infer`/`rlm.map` frames that give none and run no code |
 | `ULTRON_CLAUDE_CODE_BIN` | The `claude` executable used by the `claude-code` provider (default: `claude` on `PATH`) |

@@ -299,9 +299,20 @@ fn wire_score(
     reported: Option<f64>,
 ) -> Option<Answer> {
     let score = answer.get("score")?.as_f64()?;
-    (score.fract() == 0.0 && score >= 1.0 && score <= levels.len() as f64).then_some(())?;
+    let zero_indexed = answer
+        .get("legend")
+        .and_then(Value::as_object)
+        .is_some_and(|legend| legend.contains_key("0"));
+    let level = if zero_indexed {
+        let max = levels.len().checked_sub(1)? as f64;
+        (score.is_finite() && (0.0..=max).contains(&score)).then_some(())?;
+        (score.round() as u64) + 1
+    } else {
+        (score.fract() == 0.0 && score >= 1.0 && score <= levels.len() as f64).then_some(())?;
+        score as u64
+    };
     Some(Answer {
-        value: json!(score as u64),
+        value: json!(level),
         probabilities,
         confidence: reported?,
     })

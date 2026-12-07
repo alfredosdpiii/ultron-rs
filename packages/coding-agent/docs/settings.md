@@ -71,23 +71,25 @@ Global only. `/settings` shows it as "REPL result footer".
 ### Judge seat (Ultron)
 
 `judge.decide` answers closed questions (yes/no, a choice, a number) with a small judge model. Global settings only:
-they point at services and spend money. `ultron setup` sets up the backends and their keys (`TYPESAFE_API_KEY` or
-auth.json `judge:typesafe` for Jev, `ULTRON_D1_KEY` or auth.json `judge:d1` for d1); keys are never settings. A key
-saved in auth.json is bound to the server it was saved for (its `origin`): pointed at another server, it is not
-sent, and a key goes over plain http only to this machine (localhost, 127.0.0.0/8, ::1). Before any backend is asked,
-secrets in the text it judges are redacted with the rules cell output is masked with. `/settings` shows
-"Judge backends", "Judge budget" and, under Models, the fallback and escalation models; every key below is applied
-by the session worker and read at each `judge.decide`.
+they point at services and spend money. `ultron setup` sets up the backends and their keys (`SUBQUADRATIC_API_KEY`,
+`SUBQ_API_KEY` or auth.json `judge:subq` for SubQ, `TYPESAFE_API_KEY` or auth.json `judge:typesafe` for Jev,
+`ULTRON_D1_KEY` or auth.json `judge:d1` for d1); keys are never settings. A key saved in auth.json is bound to the
+server it was saved for (its `origin`): pointed at another server, it is not sent, and a key goes over plain http only
+to this machine (localhost, 127.0.0.0/8, ::1). Before any backend is asked, secrets in the text it judges are redacted
+with the rules cell output is masked with. `/settings` shows "Judge backends", "Judge budget" and, under Models, the
+fallback and escalation models; every key below is applied by the session worker and read at each `judge.decide`.
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `judge.provider` | `("jev" \| "d1")[]` | `["jev", "d1"]` | Backends tried in order; a backend without a key, an error, a timeout or an unknown cost moves to the next. `[]` turns them off. |
+| `judge.provider` | `("subq" \| "jev" \| "d1")[]` | `["subq", "jev", "d1"]` | Backends tried in order; a backend without a key, an error, a timeout or an unknown cost moves to the next. `[]` turns them off. |
+| `judge.subq.model` | string | `"subq-snap-1.3"` | The SubQ Decisions model asked for (`https://api.subq.ai/v1/systemone`). |
+| `judge.subq.pricePerMTok` | number | `0.04` | USD per million input tokens of a SubQ answer that reports no cost (output tokens are free). |
 | `judge.d1.url` | URL | none | The d1 server (`<url>/decide`); unset, d1 is not configured. https, or http to this machine only. |
 | `judge.model` | string | `"jev-latest"` | The Jev model asked for. |
 | `judge.fallbackModel` | `provider/model` | none | Asked when no backend answers; unset, the verdict abstains. |
 | `judge.escalateModel` | `provider/model` | none | Answers under their confidence threshold go to it; it must be of another model family than the one that answered. Unset, they come back for review. |
-| `judge.thresholds` | object | Jev 0.75, d1 0.85 | Confidence thresholds from 0 to 1: `{<backend>: n}`, and `{<kind>: {<backend>: n}}` for one question kind. `ultron optimize judge` fits them into a proposal file you apply by hand. |
-| `judge.budgetUsd` | number | none | USD one session's judge may spend (Jev and the chat models; d1 is free). Unset, no cap; spend is still recorded. |
+| `judge.thresholds` | object | SubQ 0.75, Jev 0.75, d1 0.85 | Confidence thresholds from 0 to 1: `{<backend>: n}`, and `{<kind>: {<backend>: n}}` for one question kind. `ultron optimize judge` fits them into a proposal file you apply by hand. |
+| `judge.budgetUsd` | number | none | USD one session's judge may spend (SubQ, Jev and the chat models; d1 is free). Unset, no cap; spend is still recorded. |
 | `judge.maxCalls` | positive integer | 1000 | Backend calls one session's judge may make. |
 | `judge.jev.pricePerMTok` | number | none | USD per million tokens of a Jev answer that reports no cost; unset, such an answer has an unknown cost. |
 

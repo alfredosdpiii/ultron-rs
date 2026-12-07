@@ -463,6 +463,7 @@ fn deps(profile: &Profile, vars: &[(&str, &str)]) -> (SetupDeps, Tested) {
         hindsight_interval: Duration::from_millis(5),
         loki_version: None,
         probe_judge: Some(Arc::new(|_: &cli::Env, backend: &str| match backend {
+            "subq" => Ok("subq-snap-1.3 answered in 140 ms".into()),
             "jev" => Ok("jev-1.13 answered in 210 ms".into()),
             _ => Err("timed out after 15 s".into()),
         })),
@@ -525,7 +526,7 @@ fn cli_setup_wizard_configures_a_custom_endpoint_and_the_default_model() {
         "✓ python3: Python 3.12.0",
         "– Docker: not found (only needed to install Hindsight)",
         "# Step 3/6: Hindsight memory server",
-        "# Step 4/6: Judge seat (Jev, d1)",
+        "# Step 4/6: Judge seat (SubQ, Jev, d1)",
         "# Step 5/6: Loki guardrails",
         "# Step 6/6: Summary",
         "Provider and model: configured — proxy/m2, live test passed",
@@ -852,13 +853,13 @@ fn cli_setup_wizard_sets_up_the_judge_seat_and_probes_it() {
     );
     let text = ui.text();
     for expected in [
-        "# Step 4/6: Judge seat (Jev, d1)",
-        "Jev key: not set. d1: no server, key not set.",
+        "# Step 4/6: Judge seat (SubQ, Jev, d1)",
+        "SubQ key: not set. Jev key: not set. d1: no server, key not set.",
         "✓ Saved the TypeSafe key in auth.json.",
         "✓ Jev: jev-1.13 answered in 210 ms.",
         "✓ Saved judge.d1.url (https://mini.tail.example:18091).",
         "✗ d1 did not answer (timed out after 15 s).",
-        "Jev key: in auth.json. d1: server https://mini.tail.example:18091, key in auth.json.",
+        "SubQ key: not set. Jev key: in auth.json. d1: server https://mini.tail.example:18091, key in auth.json.",
         "Judge: configured — jev, d1",
     ] {
         assert!(text.contains(expected), "missing {expected}:\n{text}");
@@ -892,6 +893,58 @@ fn cli_setup_wizard_judge_step_checks_an_environment_key() {
     assert!(ui.text().contains("Jev key: from the environment."), "{}", ui.text());
     let judge = result.lines.iter().find(|l| l.step == "Judge").unwrap();
     assert_eq!((judge.status, judge.detail.as_str()), ("unchanged", "jev ok"));
+}
+
+#[test]
+fn cli_setup_wizard_sets_up_subq_key_and_checks_env_aliases() {
+    let profile = Profile::new();
+    let (mut setup_deps, _) = deps(&profile, &[]);
+    let subq_key = ["subq", "-fake-", "judge-key"].concat();
+    let subq_key: &'static str = Box::leak(subq_key.into_boxed_str());
+    let mut ui = ScriptedUi::new(vec![
+        Step::Select("reach a model", "Skip"),
+        Step::Select("Set up Hindsight", "^Skip$"),
+        Step::Select("^Judge seat$", "^Set the SubQ key$"),
+        Step::Input("^SubQ API key$", subq_key),
+        Step::Select("^Judge seat$", "^Done$"),
+        Step::Select("^Loki guardrails$", "^Keep"),
+    ]);
+    let result = run_setup_wizard(&mut ui, &mut setup_deps);
+    assert!(ui.steps.is_empty());
+    let auth: Value =
+        serde_json::from_str(&std::fs::read_to_string(profile.agent().join("auth.json")).unwrap()).unwrap();
+    assert_eq!(
+        auth["judge:subq"],
+        json!({"type": "api_key", "key": subq_key, "origin": "https://api.subq.ai"})
+    );
+    let text = ui.text();
+    for expected in [
+        "✓ Saved the SubQ key in auth.json.",
+        "✓ SubQ: subq-snap-1.3 answered in 140 ms.",
+        "SubQ key: in auth.json.",
+        "Judge: configured — subq",
+    ] {
+        assert!(text.contains(expected), "missing {expected}:\n{text}");
+    }
+    assert_eq!(ui.secrets, [subq_key]);
+    assert!(!text.contains(subq_key), "{text}");
+    let judge = result.lines.iter().find(|l| l.step == "Judge").unwrap();
+    assert_eq!((judge.status, judge.detail.as_str()), ("configured", "subq"));
+
+    for env_var in ["SUBQUADRATIC_API_KEY", "SUBQ_API_KEY"] {
+        let profile = Profile::new();
+        let (mut deps, _) = deps(&profile, &[(env_var, "subq-env-fake")]);
+        let mut ui = ScriptedUi::new(vec![
+            Step::Select("reach a model", "Skip"),
+            Step::Select("Set up Hindsight", "^Skip$"),
+            Step::Select("^Judge seat$", "^Check the configured backends$"),
+            Step::Select("^Loki guardrails$", "^Keep"),
+        ]);
+        let result = run_setup_wizard(&mut ui, &mut deps);
+        assert!(ui.text().contains("SubQ key: from the environment."), "{env_var}");
+        let judge = result.lines.iter().find(|l| l.step == "Judge").unwrap();
+        assert_eq!((judge.status, judge.detail.as_str()), ("unchanged", "subq ok"));
+    }
 }
 
 fn deps_again(profile: &Profile) -> (SetupDeps, Tested) {

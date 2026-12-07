@@ -1,4 +1,4 @@
-//! Steps 4-5 of `ultron setup`: judge seat (Jev, d1) and Loki guardrails.
+//! Steps 4-5 of `ultron setup`: judge seat (SubQ, Jev, d1) and Loki guardrails.
 
 use super::{Choice, InputOptions, SetupDeps, SetupQuit, SetupUi, SummaryLine, Tone, line, pick, step_title};
 use crate::setup_core;
@@ -8,6 +8,7 @@ const JUDGE: &str = "Judge";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JudgeAction {
+    SubqKey,
     JevKey,
     D1,
     Check,
@@ -40,7 +41,11 @@ fn probe_judge<U: SetupUi>(ui: &mut U, deps: &SetupDeps, backends: &[&str]) -> R
             break;
         };
         let (env, name) = (deps.env.clone(), backend.to_string());
-        let label = if *backend == "jev" { "Jev" } else { "d1" };
+        let label = match *backend {
+            "subq" => "SubQ",
+            "jev" => "Jev",
+            _ => "d1",
+        };
         match ui.busy(&format!("Asking {label} one question…"), move || probe(&env, &name))? {
             Ok(answered) => {
                 ui.note(&format!("✓ {label}: {answered}."), Tone::Success);
@@ -55,13 +60,38 @@ fn probe_judge<U: SetupUi>(ui: &mut U, deps: &SetupDeps, backends: &[&str]) -> R
     Ok(outcomes)
 }
 
-fn configure_jev_key<U: SetupUi>(
+struct ApiKeyTarget {
+    prompt: &'static str,
+    label: &'static str,
+    backend: &'static str,
+    key: config::auth::ServiceKey,
+    url: &'static str,
+}
+
+const SUBQ_KEY_TARGET: ApiKeyTarget = ApiKeyTarget {
+    prompt: "SubQ API key",
+    label: "SubQ",
+    backend: "subq",
+    key: config::auth::SUBQ_KEY,
+    url: judge::backend::SUBQ_URL,
+};
+
+const JEV_KEY_TARGET: ApiKeyTarget = ApiKeyTarget {
+    prompt: "TypeSafe API key",
+    label: "TypeSafe",
+    backend: "jev",
+    key: config::auth::TYPESAFE_KEY,
+    url: judge::backend::JEV_URL,
+};
+
+fn configure_api_key<U: SetupUi>(
     ui: &mut U,
     deps: &SetupDeps,
+    target: &ApiKeyTarget,
     changed: &mut Vec<&'static str>,
 ) -> Result<(), SetupQuit> {
     let Some(key) = ui.input(
-        "TypeSafe API key",
+        target.prompt,
         InputOptions {
             secret: true,
             validate: Some(Box::new(|value: &str| {
@@ -76,11 +106,14 @@ fn configure_jev_key<U: SetupUi>(
         return Ok(());
     };
     let auth = config::paths::AgentPaths::new(deps.agent_dir()).auth();
-    match config::auth::save_service_key(&auth, &config::auth::TYPESAFE_KEY, &key, judge::backend::JEV_URL) {
+    match config::auth::save_service_key(&auth, &target.key, &key, target.url) {
         Ok(()) => {
-            ui.note("✓ Saved the TypeSafe key in auth.json.", Tone::Success);
-            changed.push("jev");
-            probe_judge(ui, deps, &["jev"])?;
+            ui.note(
+                &format!("✓ Saved the {} key in auth.json.", target.label),
+                Tone::Success,
+            );
+            changed.push(target.backend);
+            probe_judge(ui, deps, &[target.backend])?;
         }
         Err(error) => ui.note(&format!("✗ Could not save the key: {error}"), Tone::Error),
     }
@@ -145,31 +178,12 @@ fn configure_d1_server<U: SetupUi>(
     Ok(())
 }
 
-fn judge_status_and_choices<U: SetupUi>(
-    ui: &mut U,
-    deps: &SetupDeps,
-    changed_empty: bool,
-) -> (Option<String>, Vec<&'static str>, Vec<(Choice, JudgeAction)>) {
-    let d1_url = config::keys::judge_settings(deps.settings.global_settings()).d1_url;
-    let jev = key_origin(deps, config::auth::TYPESAFE_KEY, Some(judge::backend::JEV_URL));
-    let d1_key = key_origin(deps, config::auth::D1_KEY, d1_url.as_deref());
-    ui.note(
-        &format!(
-            "Jev key: {jev}. d1: {}, key {d1_key}.",
-            d1_url
-                .as_deref()
-                .map_or("no server".to_string(), |u| format!("server {u}"))
-        ),
-        Tone::Dim,
-    );
-    let mut configured = Vec::new();
-    if is_usable_origin(jev) {
-        configured.push("jev");
-    }
-    if d1_url.is_some() && is_usable_origin(d1_key) {
-        configured.push("d1");
-    }
+fn judge_choices(has_configured: bool, changed_empty: bool) -> Vec<(Choice, JudgeAction)> {
     let mut choices = vec![
+        (
+            Choice::described("Set the SubQ key", "a SubQ API key (Snap)"),
+            JudgeAction::SubqKey,
+        ),
         (
             Choice::described("Set the Jev key", "a TypeSafe API key"),
             JudgeAction::JevKey,
@@ -179,7 +193,7 @@ fn judge_status_and_choices<U: SetupUi>(
             JudgeAction::D1,
         ),
     ];
-    if !configured.is_empty() {
+    if has_configured {
         choices.push((
             Choice::described("Check the configured backends", "one real question each"),
             JudgeAction::Check,
@@ -189,13 +203,43 @@ fn judge_status_and_choices<U: SetupUi>(
         Choice::new(if changed_empty { "Skip" } else { "Done" }),
         JudgeAction::Done,
     ));
+    choices
+}
+
+fn judge_status_and_choices<U: SetupUi>(
+    ui: &mut U,
+    deps: &SetupDeps,
+    changed_empty: bool,
+) -> (Option<String>, Vec<&'static str>, Vec<(Choice, JudgeAction)>) {
+    let d1_url = config::keys::judge_settings(deps.settings.global_settings()).d1_url;
+    let subq = key_origin(deps, config::auth::SUBQ_KEY, Some(judge::backend::SUBQ_URL));
+    let jev = key_origin(deps, config::auth::TYPESAFE_KEY, Some(judge::backend::JEV_URL));
+    let d1_key = key_origin(deps, config::auth::D1_KEY, d1_url.as_deref());
+    ui.note(
+        &format!(
+            "SubQ key: {subq}. Jev key: {jev}. d1: {}, key {d1_key}.",
+            d1_url
+                .as_deref()
+                .map_or("no server".to_string(), |u| format!("server {u}"))
+        ),
+        Tone::Dim,
+    );
+    let configured: Vec<&'static str> = [
+        ("subq", is_usable_origin(subq)),
+        ("jev", is_usable_origin(jev)),
+        ("d1", d1_url.is_some() && is_usable_origin(d1_key)),
+    ]
+    .into_iter()
+    .filter_map(|(name, ok)| ok.then_some(name))
+    .collect();
+    let choices = judge_choices(!configured.is_empty(), changed_empty);
     (d1_url, configured, choices)
 }
 
 pub(super) fn judge_step<U: SetupUi>(ui: &mut U, deps: &mut SetupDeps) -> Result<SummaryLine, SetupQuit> {
-    ui.heading(&step_title(deps, 4, "Judge seat (Jev, d1)"));
+    ui.heading(&step_title(deps, 4, "Judge seat (SubQ, Jev, d1)"));
     ui.note(
-        "The judge answers closed questions (is this memory still true? does this code show the finding?) for batch and background work, never on every turn: Jev (TypeSafe) first, a d1 server when Jev cannot. Keys go to auth.json and are never shown.",
+        "The judge answers closed questions (is this memory still true? does this code show the finding?) for batch and background work, never on every turn: SubQ (Snap) first, then Jev (TypeSafe) and a d1 server. Keys go to auth.json and are never shown.",
         Tone::Info,
     );
     let mut changed = Vec::new();
@@ -209,12 +253,13 @@ pub(super) fn judge_step<U: SetupUi>(ui: &mut U, deps: &mut SetupDeps) -> Result
                     return Ok(line(JUDGE, "unchanged", outcomes.join(", ")));
                 }
             }
-            Some(JudgeAction::JevKey) => configure_jev_key(ui, deps, &mut changed)?,
+            Some(JudgeAction::SubqKey) => configure_api_key(ui, deps, &SUBQ_KEY_TARGET, &mut changed)?,
+            Some(JudgeAction::JevKey) => configure_api_key(ui, deps, &JEV_KEY_TARGET, &mut changed)?,
             Some(JudgeAction::D1) => configure_d1_server(ui, deps, d1_url.as_deref(), &mut changed)?,
         }
     }
     Ok(if changed.is_empty() {
-        line(JUDGE, "skipped", "Jev and d1 unchanged")
+        line(JUDGE, "skipped", "SubQ, Jev and d1 unchanged")
     } else {
         line(JUDGE, "configured", changed.join(", "))
     })

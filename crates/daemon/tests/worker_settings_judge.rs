@@ -20,9 +20,10 @@ fn daemon_worker_settings_judge_keys_are_saved_globally_and_checked() {
     let mut settings = SettingsManager::create(&cwd, &agent, true);
     let mut apply = |key: &str, value: Value| worker_settings::apply(&mut settings, key, &value, None);
     for (key, value) in [
-        ("judge.provider", json!(["d1", "jev", "d1"])),
+        ("judge.provider", json!(["d1", "subq", "jev", "d1"])),
         ("judge.d1.url", json!(" https://mini.tail.example:18091/ ")),
         ("judge.model", json!("jev-1.13")),
+        ("judge.subq.model", json!(" subq-snap-latest ")),
         ("judge.escalateModel", json!("anthropic/claude-haiku-5-5")),
         ("judge.fallbackModel", json!("openai/gpt-5-mini")),
         ("judge.thresholds", json!({"jev": 0.8, "memory": {"d1": 0.9}})),
@@ -34,21 +35,22 @@ fn daemon_worker_settings_judge_keys_are_saved_globally_and_checked() {
     }
     assert_eq!(
         saved(&agent),
-        json!({"provider": ["d1", "jev"], "d1": {"url": "https://mini.tail.example:18091"}, "model": "jev-1.13",
-            "escalateModel": "anthropic/claude-haiku-5-5", "fallbackModel": "openai/gpt-5-mini",
-            "thresholds": {"jev": 0.8, "memory": {"d1": 0.9}}, "budgetUsd": 2.5, "maxCalls": 200})
+        json!({"provider": ["d1", "subq", "jev"], "d1": {"url": "https://mini.tail.example:18091"}, "model": "jev-1.13",
+            "subq": {"model": "subq-snap-latest"}, "escalateModel": "anthropic/claude-haiku-5-5",
+            "fallbackModel": "openai/gpt-5-mini", "thresholds": {"jev": 0.8, "memory": {"d1": 0.9}},
+            "budgetUsd": 2.5, "maxCalls": 200})
     );
     assert!(!cwd.join(".pi/settings.json").exists());
     for (key, value, error) in [
         (
             "judge.provider",
             json!(["gpt"]),
-            "judge.provider must be one of: jev, d1",
+            "judge.provider must be one of: subq, jev, d1",
         ),
         (
             "judge.provider",
             json!("jev"),
-            "judge.provider must be a list of jev, d1 (or null for both, Jev first)",
+            "judge.provider must be a list of subq, jev, d1 (or null for all, SubQ first)",
         ),
         (
             "judge.d1.url",
@@ -87,6 +89,7 @@ fn daemon_worker_settings_judge_keys_are_saved_globally_and_checked() {
         "judge.provider",
         "judge.d1.url",
         "judge.model",
+        "judge.subq.model",
         "judge.escalateModel",
         "judge.fallbackModel",
         "judge.thresholds",
@@ -114,6 +117,15 @@ fn daemon_worker_settings_judge_jev_price_is_saved_globally_and_checked() {
         "judge.jev.pricePerMTok must be a number of US dollars per million tokens (or null to clear it)"
     );
     apply("judge.jev.pricePerMTok", Value::Null).unwrap();
+    assert_eq!(saved(&agent), json!({}));
+    let (applied, _) = apply("judge.subq.pricePerMTok", json!(0.04)).unwrap();
+    assert_eq!(applied, Applied::Live);
+    assert_eq!(saved(&agent), json!({"subq": {"pricePerMTok": 0.04}}));
+    assert_eq!(
+        apply("judge.subq.pricePerMTok", json!(-0.1)).unwrap_err(),
+        "judge.subq.pricePerMTok must be a number of US dollars per million tokens (or null to clear it)"
+    );
+    apply("judge.subq.pricePerMTok", Value::Null).unwrap();
     assert_eq!(saved(&agent), json!({}));
     assert!(!cwd.join(".pi/settings.json").exists());
 }

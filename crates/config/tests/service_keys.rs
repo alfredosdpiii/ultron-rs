@@ -3,7 +3,7 @@
 //! and the URL and backend-name helpers the memory services share. New in Rust: literal expectations.
 
 use config::auth::{
-    D1_KEY, KeyOrigin, NEO4J_PASSWORD, TYPESAFE_KEY, display_url, key_origin, save_service_key, secure_url,
+    D1_KEY, KeyOrigin, NEO4J_PASSWORD, SUBQ_KEY, TYPESAFE_KEY, display_url, key_origin, save_service_key, secure_url,
     service_key, url_origin,
 };
 use serde_json::json;
@@ -14,13 +14,90 @@ fn fake(label: &str) -> String {
 
 #[test]
 fn config_service_keys_never_share_a_model_providers_name() {
-    for key in [TYPESAFE_KEY, D1_KEY, NEO4J_PASSWORD] {
+    for key in [SUBQ_KEY, TYPESAFE_KEY, D1_KEY, NEO4J_PASSWORD] {
         assert!(key.entry.contains(':'), "{key:?}");
     }
     assert_eq!(
-        [TYPESAFE_KEY.env, D1_KEY.env, NEO4J_PASSWORD.env],
-        ["TYPESAFE_API_KEY", "ULTRON_D1_KEY", "NEO4J_PASSWORD"]
+        [SUBQ_KEY.env, TYPESAFE_KEY.env, D1_KEY.env, NEO4J_PASSWORD.env],
+        [
+            "SUBQUADRATIC_API_KEY",
+            "TYPESAFE_API_KEY",
+            "ULTRON_D1_KEY",
+            "NEO4J_PASSWORD"
+        ]
     );
+    assert_eq!(SUBQ_KEY.env_aliases, &["SUBQ_API_KEY"]);
+    assert!(TYPESAFE_KEY.env_aliases.is_empty());
+    assert!(D1_KEY.env_aliases.is_empty());
+    assert!(NEO4J_PASSWORD.env_aliases.is_empty());
+}
+
+#[test]
+fn config_subq_key_supports_env_aliases_precedence_origin_binding_and_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = dir.path().join("auth.json");
+    let none = |_: &str| None;
+    let api = "https://api.subq.ai/v1/systemone";
+
+    assert_eq!(service_key(&SUBQ_KEY, &none, &auth, api), Ok(None));
+    assert_eq!(key_origin(&SUBQ_KEY, &none, &auth), KeyOrigin::Unset);
+
+    let primary_val = fake("subq-primary");
+    let alias_val = fake("subq-alias");
+
+    let primary_only = |name: &str| (name == "SUBQUADRATIC_API_KEY").then(|| primary_val.clone());
+    assert_eq!(key_origin(&SUBQ_KEY, &primary_only, &auth), KeyOrigin::Env);
+    assert_eq!(
+        service_key(&SUBQ_KEY, &primary_only, &auth, api),
+        Ok(Some(primary_val.clone()))
+    );
+
+    let alias_only = |name: &str| (name == "SUBQ_API_KEY").then(|| alias_val.clone());
+    assert_eq!(key_origin(&SUBQ_KEY, &alias_only, &auth), KeyOrigin::Env);
+    assert_eq!(
+        service_key(&SUBQ_KEY, &alias_only, &auth, api),
+        Ok(Some(alias_val.clone()))
+    );
+
+    let both = |name: &str| match name {
+        "SUBQUADRATIC_API_KEY" => Some(primary_val.clone()),
+        "SUBQ_API_KEY" => Some(alias_val.clone()),
+        _ => None,
+    };
+    assert_eq!(service_key(&SUBQ_KEY, &both, &auth, api), Ok(Some(primary_val.clone())));
+
+    let blank_primary = |name: &str| match name {
+        "SUBQUADRATIC_API_KEY" => Some("   ".into()),
+        "SUBQ_API_KEY" => Some(alias_val.clone()),
+        _ => None,
+    };
+    assert_eq!(
+        service_key(&SUBQ_KEY, &blank_primary, &auth, api),
+        Ok(Some(alias_val.clone()))
+    );
+
+    // HTTPS enforcement for remote URLs; loopback HTTP is allowed.
+    assert!(service_key(&SUBQ_KEY, &alias_only, &auth, "http://api.subq.ai/v1/systemone").is_err());
+    assert_eq!(
+        service_key(&SUBQ_KEY, &alias_only, &auth, "http://127.0.0.1:8080/v1/systemone"),
+        Ok(Some(alias_val.clone()))
+    );
+
+    // Stored in auth.json under judge:subq, bound to origin.
+    save_service_key(&auth, &SUBQ_KEY, &format!(" {} ", fake("subq-stored")), api).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&auth).unwrap()).unwrap();
+    assert_eq!(
+        stored,
+        json!({"judge:subq": {"type": "api_key", "key": fake("subq-stored"), "origin": "https://api.subq.ai"}})
+    );
+    assert_eq!(
+        key_origin(&SUBQ_KEY, &none, &auth),
+        KeyOrigin::Stored("https://api.subq.ai".into())
+    );
+    assert_eq!(service_key(&SUBQ_KEY, &none, &auth, api), Ok(Some(fake("subq-stored"))));
+    assert!(service_key(&SUBQ_KEY, &none, &auth, "https://other.example/v1/systemone").is_err());
+    // Env overrides stored auth.json.
+    assert_eq!(service_key(&SUBQ_KEY, &alias_only, &auth, api), Ok(Some(alias_val)));
 }
 
 #[test]

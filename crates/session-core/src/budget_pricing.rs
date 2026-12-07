@@ -1,7 +1,8 @@
 //! Model prices for `budget.estimate` and the stop-line of workflow nodes (`delegation::estimate`): a unit's own
 //! model, else its kind's default in this session, priced from the built-in catalog or models.json. A judge has no
-//! catalog model (its backends are services): an unnamed one is priced at `judge.jev.pricePerMTok` when Jev is one
-//! of its backends (as the seat prices Jev's answers), else it stays unpriced.
+//! catalog model (its backends are services): an unnamed one is priced at the first priced backend in `judge.provider`
+//! (`subq` at `judge.subq.pricePerMTok` input / 0 output, or `jev` at `judge.jev.pricePerMTok`), else it stays
+//! unpriced.
 
 use crate::RunEnv as Env;
 use crate::compose::Config;
@@ -10,6 +11,32 @@ use delegation::estimate::{Priced, Pricing, Rates};
 use jsrt::sync;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+fn judge_pricing(judge: config::keys::JudgeSettings) -> Priced {
+    for provider in &judge.providers {
+        if provider == "subq" {
+            return Priced {
+                model: Some(judge.subq_model),
+                rates: Some(Rates {
+                    input: judge.subq_price_per_mtok,
+                    output: 0.0,
+                }),
+            };
+        }
+        if provider == "jev"
+            && let Some(price) = judge.jev_price_per_mtok
+        {
+            return Priced {
+                model: Some(judge.model),
+                rates: Some(Rates {
+                    input: price,
+                    output: price,
+                }),
+            };
+        }
+    }
+    Priced::default()
+}
 
 /// Prices units of this session: a subagent defaults to `rlm.childModel`, a frame to `ULTRON_RLM_FRAME_MODEL` or
 /// `rlm.frameModel` (as frames resolve them), and each of them and a completion to the session's model as it is now.
@@ -35,20 +62,7 @@ pub fn pricing(config: &Config, root_model: Arc<Mutex<Model>>) -> Pricing {
         let spec = match model {
             Some(model) => model.to_string(),
             None if kind == "judge" => {
-                let judge = config::keys::judge_settings(settings().global_settings());
-                return match judge
-                    .jev_price_per_mtok
-                    .filter(|_| judge.providers.iter().any(|p| p == "jev"))
-                {
-                    Some(price) => Priced {
-                        model: Some(judge.model),
-                        rates: Some(Rates {
-                            input: price,
-                            output: price,
-                        }),
-                    },
-                    None => Priced::default(),
-                };
+                return judge_pricing(config::keys::judge_settings(settings().global_settings()));
             }
             None => match configured() {
                 Some(model) => model,
@@ -75,10 +89,10 @@ pub fn pricing(config: &Config, root_model: Arc<Mutex<Model>>) -> Pricing {
 mod tests {
     use super::*;
 
-    /// A judge unit is priced at `judge.jev.pricePerMTok` while Jev is one of the judge's backends, as the seat
-    /// prices Jev's answers; otherwise it stays unpriced.
+    /// A judge unit is priced at the first priced backend in `judge.provider`: SubQ by default
+    /// (`judge.subq.pricePerMTok` input, 0 output), else Jev when configured, else unpriced.
     #[test]
-    fn session_core_budget_prices_a_judge_unit_at_the_jev_price() {
+    fn session_core_budget_prices_a_judge_unit_by_active_backend() {
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
@@ -99,12 +113,37 @@ mod tests {
         let root = Arc::new(Mutex::new(
             ai::models::builtin_models("anthropic").next().unwrap().clone(),
         ));
-        let priced = pricing(
-            &config_with(serde_json::json!({"jev": {"pricePerMTok": 0.4}})),
+        let default_subq = pricing(&config_with(serde_json::json!({})), root.clone());
+        assert_eq!(
+            default_subq("judge", None),
+            Priced {
+                model: Some(config::keys::JUDGE_DEFAULT_SUBQ_MODEL.into()),
+                rates: Some(Rates {
+                    input: config::keys::JUDGE_DEFAULT_SUBQ_PRICE_PER_MTOK,
+                    output: 0.0,
+                }),
+            }
+        );
+        let custom_subq = pricing(
+            &config_with(serde_json::json!({"subq": {"model": "subq-snap-latest", "pricePerMTok": 0.08}})),
             root.clone(),
         );
         assert_eq!(
-            priced("judge", None),
+            custom_subq("judge", None),
+            Priced {
+                model: Some("subq-snap-latest".into()),
+                rates: Some(Rates {
+                    input: 0.08,
+                    output: 0.0,
+                }),
+            }
+        );
+        let jev_first = pricing(
+            &config_with(serde_json::json!({"provider": ["jev", "d1"], "jev": {"pricePerMTok": 0.4}})),
+            root.clone(),
+        );
+        assert_eq!(
+            jev_first("judge", None),
             Priced {
                 model: Some(config::keys::JUDGE_DEFAULT_MODEL.into()),
                 rates: Some(Rates {
@@ -113,14 +152,26 @@ mod tests {
                 }),
             }
         );
+        let jev_ahead_of_subq_unpriced = pricing(
+            &config_with(serde_json::json!({"provider": ["jev", "subq"]})),
+            root.clone(),
+        );
+        assert_eq!(
+            jev_ahead_of_subq_unpriced("judge", None),
+            Priced {
+                model: Some(config::keys::JUDGE_DEFAULT_SUBQ_MODEL.into()),
+                rates: Some(Rates {
+                    input: config::keys::JUDGE_DEFAULT_SUBQ_PRICE_PER_MTOK,
+                    output: 0.0,
+                }),
+            }
+        );
         let d1_only = pricing(
             &config_with(serde_json::json!({"provider": ["d1"], "jev": {"pricePerMTok": 0.4}})),
             root.clone(),
         );
         assert_eq!(d1_only("judge", None), Priced::default());
-        assert_eq!(
-            pricing(&config_with(serde_json::json!({})), root)("judge", None),
-            Priced::default()
-        );
+        let jev_only_unpriced = pricing(&config_with(serde_json::json!({"provider": ["jev"]})), root);
+        assert_eq!(jev_only_unpriced("judge", None), Priced::default());
     }
 }

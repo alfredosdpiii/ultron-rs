@@ -164,6 +164,6 @@ fn session_core_judge_decide_abstains_without_a_backend() {
         .iter()
         .map(|r| format!("{} {}", r["backend"].as_str().unwrap(), r["status"].as_str().unwrap()))
         .collect();
-    assert_eq!(skipped, ["jev skipped", "d1 skipped"]);
+    assert_eq!(skipped, ["subq skipped", "jev skipped", "d1 skipped"]);
     assert!(a.writes().iter().all(|w| w["details"]["source"] != "judge"));
 }

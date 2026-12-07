@@ -89,10 +89,10 @@ fn token_cap_value(label: &str) -> Value {
 }
 
 /// `judge.provider` choices (`judge.provider`), as `/settings` shows them.
-const JUDGE_ORDERS: [&str; 5] = ["jev, d1", "d1, jev", "jev", "d1", "none"];
+const JUDGE_ORDERS: [&str; 7] = ["subq, jev, d1", "jev, d1", "d1, subq, jev", "subq", "jev", "d1", "none"];
 const JUDGE_BUDGETS: [&str; 5] = ["off", "$0.10", "$1", "$5", "$20"];
 
-/// A saved `judge.provider` as a choice: unset is both, Jev first.
+/// A saved `judge.provider` as a choice: unset is all backends, SubQ first.
 fn judge_order(value: &Value) -> String {
     match value.as_array() {
         None => JUDGE_ORDERS[0].into(),
@@ -1049,5 +1049,15 @@ mod tests {
         assert_eq!(s.input.session.as_ref().map(model_ref), before);
         s.picked(SubKind::ModelPick("observer.model".into()), String::new());
         assert_eq!(s.input.get("observer.model"), &Value::Null);
+    }
+
+    #[test]
+    fn settings_judge_provider_defaults_to_subq_first_and_round_trips() {
+        assert_eq!(judge_order(&Value::Null), "subq, jev, d1");
+        assert_eq!(judge_order(&json!([])), "none");
+        assert_eq!(judge_order(&json!(["subq", "jev"])), "subq, jev");
+        assert_eq!(judge_order_value("subq, jev, d1"), json!(["subq", "jev", "d1"]));
+        assert_eq!(judge_order_value("subq"), json!(["subq"]));
+        assert_eq!(judge_order_value("none"), json!([]));
     }
 }

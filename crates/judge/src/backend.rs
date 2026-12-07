@@ -9,6 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// SubQ's System One Decisions endpoint (Snap).
+pub const SUBQ_URL: &str = "https://api.subq.ai/v1/systemone";
+/// How long a SubQ call may take.
+pub const SUBQ_TIMEOUT: Duration = Duration::from_secs(10);
 /// TypeSafe's System One endpoint (Jev).
 pub const JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 /// How long a Jev call may take.
@@ -16,19 +20,21 @@ pub const JEV_TIMEOUT: Duration = Duration::from_secs(10);
 /// d1's first call of a seat (the model may be loading: measured 6 s cold), and every call after one succeeded.
 pub const D1_COLD_TIMEOUT: Duration = Duration::from_secs(15);
 pub const D1_WARM_TIMEOUT: Duration = Duration::from_secs(3);
-/// The wire format's parts that tell the backends apart: Jev's path ends so and its state is `state`; d1's path is
-/// `<url>/decide` and its state is `text`.
-const JEV_PATH: &str = "/systemone";
-const JEV_STATE: &str = "state";
+/// The wire format's parts that tell the backends apart: System One backends post to `/systemone` with `state`;
+/// d1's path is `<url>/decide` and its state is `text`.
+const SYSTEM_ONE_PATH: &str = "/systemone";
+const SYSTEM_ONE_STATE: &str = "state";
 const D1_PATH: &str = "/decide";
 const D1_STATE: &str = "text";
 
-/// A request a seat sent, read back: its backend (`jev` or `d1`), the state it judged and its body (the questions
-/// are `body["questions"]`). For transports that record or replay the seat's calls (optimize).
+/// A request a seat sent, read back: its backend (`subq`, `jev` or `d1`), the state it judged and its body (the
+/// questions are `body["questions"]`). For transports that record or replay the seat's calls (optimize).
 pub fn wire_case(request: &HttpRequest) -> Option<(&'static str, String, Value)> {
     let body: Value = serde_json::from_slice(request.body.as_deref()?).ok()?;
-    let (backend, field) = if request.url.ends_with(JEV_PATH) {
-        ("jev", JEV_STATE)
+    let (backend, field) = if request.url.ends_with(SYSTEM_ONE_PATH) {
+        let is_subq =
+            request.url.contains("subq.ai") || body["model"].as_str().is_some_and(|model| model.starts_with("subq-"));
+        (if is_subq { "subq" } else { "jev" }, SYSTEM_ONE_STATE)
     } else if request.url.ends_with(D1_PATH) {
         ("d1", D1_STATE)
     } else {
@@ -48,6 +54,7 @@ pub fn wire_reply(answers: serde_json::Map<String, Value>, usage: &Value, model:
     reply
 }
 
+const NO_SUBQ_KEY: &str = "no SubQ key (SUBQUADRATIC_API_KEY, SUBQ_API_KEY or auth.json \"judge:subq\")";
 const NO_JEV_KEY: &str = "no TypeSafe key (TYPESAFE_API_KEY or auth.json \"judge:typesafe\")";
 const NO_D1_URL: &str = "no d1 server (judge.d1.url)";
 const NO_D1_KEY: &str = "no d1 key (ULTRON_D1_KEY or auth.json \"judge:d1\")";
@@ -191,6 +198,89 @@ fn reply(body: &Value, questions: &[Question], requested: &str, cost: Option<f64
     })
 }
 
+struct SystemOneCall<'a> {
+    url: &'a str,
+    model: &'a str,
+    key: &'a KeySource,
+    missing_key: &'a str,
+    transport: &'a dyn Transport,
+    timeout: Duration,
+}
+
+fn call_system_one(
+    call: SystemOneCall<'_>,
+    state: &str,
+    questions: &[Question],
+    signal: &Signal,
+    fallback_cost: impl FnOnce(&Value) -> Option<f64>,
+) -> Result<Reply, Failure> {
+    let key = key_for(call.key, call.url, call.missing_key).map_err(Failure::Unavailable)?;
+    let body = json!({
+        SYSTEM_ONE_STATE: state,
+        "model": call.model,
+        "questions": question::wire_questions(questions),
+    });
+    let answer = post_json(call.transport, call.url, &key, &body, call.timeout, signal)?;
+    let usage = &answer["usage"];
+    let cost = usage["cost"]
+        .as_f64()
+        .filter(|c| c.is_finite() && *c >= 0.0)
+        .or_else(|| fallback_cost(usage));
+    reply(&answer, questions, call.model, cost)
+}
+
+/// SubQ Decisions API (Snap): `POST <url> {state, model, questions}`. Its cost is what the answer's `usage.cost`
+/// reports, else its input tokens at `input_price_per_mtok` (`judge.subq.pricePerMTok`; output tokens are free).
+pub struct Subq {
+    pub url: String,
+    pub model: String,
+    /// USD per million input tokens (output tokens are free).
+    pub input_price_per_mtok: f64,
+    pub key: KeySource,
+    pub transport: Arc<dyn Transport>,
+    pub timeout: Duration,
+}
+
+impl Backend for Subq {
+    fn name(&self) -> &'static str {
+        "subq"
+    }
+
+    fn model(&self) -> String {
+        self.model.clone()
+    }
+
+    fn paid(&self) -> bool {
+        true
+    }
+
+    fn ready(&self) -> Result<(), String> {
+        key_for(&self.key, &self.url, NO_SUBQ_KEY).map(drop)
+    }
+
+    fn call(&self, state: &str, questions: &[Question], signal: &Signal) -> Result<Reply, Failure> {
+        call_system_one(
+            SystemOneCall {
+                url: &self.url,
+                model: &self.model,
+                key: &self.key,
+                missing_key: NO_SUBQ_KEY,
+                transport: &*self.transport,
+                timeout: self.timeout,
+            },
+            state,
+            questions,
+            signal,
+            |usage| {
+                (self.input_price_per_mtok.is_finite() && self.input_price_per_mtok >= 0.0)
+                    .then(|| tokens(usage, "input_tokens"))
+                    .flatten()
+                    .map(|input| input as f64 * self.input_price_per_mtok / 1_000_000.0)
+            },
+        )
+    }
+}
+
 /// Jev on TypeSafe: `POST <url> {state, model, questions}`. Its cost is what the answer's `usage.cost` reports,
 /// else its reported tokens at `price_per_mtok` (`judge.jev.pricePerMTok`); without either it is unknown.
 pub struct Jev {
@@ -221,16 +311,24 @@ impl Backend for Jev {
     }
 
     fn call(&self, state: &str, questions: &[Question], signal: &Signal) -> Result<Reply, Failure> {
-        let key = key_for(&self.key, &self.url, NO_JEV_KEY).map_err(Failure::Unavailable)?;
-        let body = json!({JEV_STATE: state, "model": self.model, "questions": question::wire_questions(questions)});
-        let answer = post_json(&*self.transport, &self.url, &key, &body, self.timeout, signal)?;
-        let usage = &answer["usage"];
-        let priced = self
-            .price_per_mtok
-            .zip(tokens(usage, "input_tokens").zip(tokens(usage, "output_tokens")))
-            .map(|(price, (input, output))| (input + output) as f64 * price / 1_000_000.0);
-        let cost = usage["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0).or(priced);
-        reply(&answer, questions, &self.model, cost)
+        call_system_one(
+            SystemOneCall {
+                url: &self.url,
+                model: &self.model,
+                key: &self.key,
+                missing_key: NO_JEV_KEY,
+                transport: &*self.transport,
+                timeout: self.timeout,
+            },
+            state,
+            questions,
+            signal,
+            |usage| {
+                self.price_per_mtok
+                    .zip(tokens(usage, "input_tokens").zip(tokens(usage, "output_tokens")))
+                    .map(|(price, (input, output))| (input + output) as f64 * price / 1_000_000.0)
+            },
+        )
     }
 }
 

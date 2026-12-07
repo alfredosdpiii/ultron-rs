@@ -13,7 +13,9 @@
 //!   session's cost cap (`max_cost_usd`), which an unpriced call would exhaust, it is not asked at all. A call is never repeated silently: only a 429 or 5xx whose `retry-after` names
 //!   a wait (seconds or an HTTP date) within the policy's cap is tried once more, and that try has its own receipt.
 
-use crate::backend::{Backend, D1, Failure, JEV_TIMEOUT, JEV_URL, Jev, KeySource, Reply, Spend};
+use crate::backend::{
+    Backend, D1, Failure, JEV_TIMEOUT, JEV_URL, Jev, KeySource, Reply, SUBQ_TIMEOUT, SUBQ_URL, Spend, Subq,
+};
 use crate::chat::{Chat, ChatModel, default_escalate_model, family};
 use crate::question::{Answer, Question};
 use ai::retry::RetryPolicy;
@@ -41,7 +43,7 @@ pub trait SpendLedger: Send + Sync {
 /// benchmark: Jev's wrong answers were all under 0.75, d1's under 0.85).
 pub fn default_threshold(backend: &str) -> Option<f64> {
     match backend {
-        "jev" => Some(0.75),
+        "subq" | "jev" => Some(0.75),
         "d1" => Some(0.85),
         _ => None,
     }
@@ -178,6 +180,7 @@ pub type OnReceipt = Arc<dyn Fn(&Receipt) + Send + Sync>;
 /// What a seat is built from.
 pub struct SeatDeps {
     pub transport: Arc<dyn Transport>,
+    pub subq_key: KeySource,
     pub jev_key: KeySource,
     pub d1_key: KeySource,
     /// The chat rung's model access; without it there is no fallback or escalation model.
@@ -186,6 +189,8 @@ pub struct SeatDeps {
     pub session_model: Option<String>,
     pub ledger: Option<Arc<dyn SpendLedger>>,
     pub on_receipt: Option<OnReceipt>,
+    /// SubQ's endpoint ([`SUBQ_URL`]; a test server in tests).
+    pub subq_url: String,
     /// Jev's endpoint ([`JEV_URL`]; a test server in tests).
     pub jev_url: String,
 }
@@ -194,29 +199,33 @@ impl SeatDeps {
     pub fn new(transport: Arc<dyn Transport>, jev_key: KeySource, d1_key: KeySource) -> SeatDeps {
         SeatDeps {
             transport,
+            subq_key: Arc::new(|_: &str| Ok(None)),
             jev_key,
             d1_key,
             chat: None,
             session_model: None,
             ledger: None,
             on_receipt: None,
+            subq_url: SUBQ_URL.into(),
             jev_url: JEV_URL.into(),
         }
     }
 
-    /// [`SeatDeps::new`] with the TypeSafe and d1 keys of a profile: the environment `var`, else the auth.json at
-    /// `auth_path` (config::auth `TYPESAFE_KEY`, `D1_KEY`), read at each call.
+    /// [`SeatDeps::new`] with the SubQ, TypeSafe and d1 keys of a profile: the environment `var`, else the auth.json
+    /// at `auth_path` (config::auth `SUBQ_KEY`, `TYPESAFE_KEY`, `D1_KEY`), read at each call.
     pub fn with_profile_keys(
         transport: Arc<dyn Transport>,
         var: config::auth::Vars,
         auth_path: std::path::PathBuf,
     ) -> SeatDeps {
-        use config::auth::{D1_KEY, TYPESAFE_KEY, service_key_source};
-        SeatDeps::new(
+        use config::auth::{D1_KEY, SUBQ_KEY, TYPESAFE_KEY, service_key_source};
+        let mut deps = SeatDeps::new(
             transport,
             service_key_source(TYPESAFE_KEY, var.clone(), auth_path.clone()),
-            service_key_source(D1_KEY, var, auth_path),
-        )
+            service_key_source(D1_KEY, var.clone(), auth_path.clone()),
+        );
+        deps.subq_key = service_key_source(SUBQ_KEY, var, auth_path);
+        deps
     }
 }
 
@@ -253,28 +262,38 @@ enum Stop {
     Refused(String),
 }
 
+fn build_backend(name: &str, settings: &JudgeSettings, deps: &SeatDeps) -> Arc<dyn Backend> {
+    match name {
+        "subq" => Arc::new(Subq {
+            url: deps.subq_url.clone(),
+            model: settings.subq_model.clone(),
+            input_price_per_mtok: settings.subq_price_per_mtok,
+            key: deps.subq_key.clone(),
+            transport: deps.transport.clone(),
+            timeout: SUBQ_TIMEOUT,
+        }),
+        "jev" => Arc::new(Jev {
+            url: deps.jev_url.clone(),
+            model: settings.model.clone(),
+            price_per_mtok: settings.jev_price_per_mtok,
+            key: deps.jev_key.clone(),
+            transport: deps.transport.clone(),
+            timeout: JEV_TIMEOUT,
+        }),
+        _ => Arc::new(D1::new(
+            settings.d1_url.clone(),
+            deps.d1_key.clone(),
+            deps.transport.clone(),
+        )),
+    }
+}
+
 impl Seat {
     pub fn new(settings: JudgeSettings, deps: SeatDeps) -> Seat {
         let backends = settings
             .providers
             .iter()
-            .map(|name| -> Arc<dyn Backend> {
-                match name.as_str() {
-                    "jev" => Arc::new(Jev {
-                        url: deps.jev_url.clone(),
-                        model: settings.model.clone(),
-                        price_per_mtok: settings.jev_price_per_mtok,
-                        key: deps.jev_key.clone(),
-                        transport: deps.transport.clone(),
-                        timeout: JEV_TIMEOUT,
-                    }),
-                    _ => Arc::new(D1::new(
-                        settings.d1_url.clone(),
-                        deps.d1_key.clone(),
-                        deps.transport.clone(),
-                    )),
-                }
-            })
+            .map(|name| build_backend(name, &settings, &deps))
             .collect();
         let chat = |model: Option<String>| -> Option<Arc<dyn Backend>> {
             Some(Arc::new(Chat {

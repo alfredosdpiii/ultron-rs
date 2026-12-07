@@ -107,6 +107,15 @@ impl Transport for FakeTransport {
     }
 }
 
+/// A SubQ Snap answer to a single yes/no question `q`.
+pub fn subq_yes_no(p: f64, input_tokens: u64, cost: Option<f64>) -> Value {
+    let mut usage = json!({"input_tokens": input_tokens, "output_tokens": 0});
+    if let Some(cost) = cost {
+        usage["cost"] = json!(cost);
+    }
+    json!({"answers": {"q": {"noul": p}}, "model": "subq-snap-1.3", "usage": usage})
+}
+
 /// A Jev answer to a single yes/no question `q`.
 pub fn jev_yes_no(p: f64, cost: Option<f64>) -> Value {
     let mut usage = json!({"input_tokens": 400, "output_tokens": 42});

@@ -113,6 +113,52 @@ fn judge_answers_outside_the_set_are_refused() {
 }
 
 #[test]
+fn judge_wire_score_accepts_subq_zero_indexed_legend_and_legacy_one_indexed_scores() {
+    let questions = parse_questions(&json!({
+        "support": {"type": "score", "instructions": "How strong?", "levels": ["none", "weak", "strong"]},
+    }))
+    .unwrap();
+    let legend = json!({"0": "none", "1": "weak", "2": "strong"});
+    let probs = json!({"0": 0.42, "1": 0.56, "2": 0.02});
+
+    for (raw_score, expected_level) in [(0.6029, 2), (1.86, 3), (0.0, 1), (2.0, 3)] {
+        let answers = wire_answers(
+            &questions,
+            &json!({
+                "support": {
+                    "score": raw_score,
+                    "confidence": 0.81,
+                    "legend": legend,
+                    "probabilities": probs,
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(answers[0].value, json!(expected_level), "raw_score={raw_score}");
+        assert!((answers[0].confidence - 0.81).abs() < 1e-9);
+        assert_eq!(answers[0].to_json()["probabilities"], probs);
+    }
+
+    // Legacy 1-indexed integer format still works without a 0-indexed legend.
+    let legacy = wire_answers(&questions, &json!({"support": {"score": 2, "confidence": 0.7}})).unwrap();
+    assert_eq!(legacy[0].value, json!(2));
+
+    // Invalid scores and missing confidence are refused.
+    for bad in [
+        json!({"support": {"score": -0.1, "confidence": 0.8, "legend": legend}}),
+        json!({"support": {"score": 3.0, "confidence": 0.8, "legend": legend}}),
+        json!({"support": {"score": 0.6029, "legend": legend}}),
+        json!({"support": {"score": "NaN", "confidence": 0.8, "legend": legend}}),
+        json!({"support": {"score": null, "confidence": 0.8, "legend": legend}}),
+        json!({"support": {"score": 0.6029, "confidence": 0.8}}),
+        json!({"support": {"score": 0, "confidence": 0.8}}),
+        json!({"support": {"score": 4, "confidence": 0.8}}),
+    ] {
+        assert!(wire_answers(&questions, &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn judge_chat_rung_answers_through_a_closed_schema() {
     let questions = parse_questions(&json!({
         "q": {"type": "choice", "instructions": "x", "criteria": {"reads": "r", "writes": "w"}},

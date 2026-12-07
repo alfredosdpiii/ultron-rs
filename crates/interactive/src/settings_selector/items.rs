@@ -152,7 +152,7 @@ fn judge_budget_item(c: &SettingsInput) -> Item {
     item(
         "judge-budget",
         "Judge budget",
-        "USD the judge may spend in a session (Jev and the fallback and escalation models; d1 is free). Off: no cap, spend is still recorded.",
+        "USD the judge may spend in a session (SubQ, Jev and the fallback and escalation models; d1 is free). Off: no cap, spend is still recorded.",
         budget.clone(),
         &budgets,
     )
@@ -481,7 +481,7 @@ impl SettingsSelector {
             item(
                 "judge-provider",
                 "Judge backends",
-                "Who answers judge.decide, in order: Jev (TypeSafe key), d1 (judge.d1.url and key); `ultron setup` sets them up. Models: the judge's fallback and escalation models.",
+                "Who answers judge.decide, in order: SubQ (Snap, SubQ API key), Jev (TypeSafe key), d1 (judge.d1.url and key); `ultron setup` sets them up. Models: the judge's fallback and escalation models.",
                 judge_order(c.get("judge.provider")),
                 &JUDGE_ORDERS,
             ),
