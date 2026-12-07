@@ -9,7 +9,7 @@ repository = "https://github.com/alfredosdpiii/ultron-rs"
 version = "1.0.2"
 
 [workspace.dependencies]
-loki = { package = "loki-guardrails", version = "=0.13.1" }
+loki = { package = "loki-guardrails", version = "=0.13.2" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
