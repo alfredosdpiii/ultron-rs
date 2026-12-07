@@ -601,6 +601,7 @@ fn provider_compat() -> Schema {
         "supportsStore",
         "supportsDeveloperRole",
         "supportsReasoningEffort",
+        "supportsTemperature",
         "supportsUsageInStreaming",
         "supportsFinishReason",
     ]);
@@ -613,6 +614,7 @@ fn provider_compat() -> Schema {
         "requiresAssistantAfterToolResult",
         "requiresThinkingAsText",
         "requiresReasoningContentOnAssistantMessages",
+        "requiresDoneMarker",
     ]));
     completions.push(opt(
         "thinkingFormat",

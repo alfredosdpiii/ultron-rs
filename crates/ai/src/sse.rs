@@ -160,7 +160,7 @@ pub(crate) async fn read_openai_stream(
     response: &mut HttpResponse,
     signal: Option<&AbortSignal>,
     mut handle: impl FnMut(&Value) -> Result<(), Failure>,
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
     let headers = response.headers.clone();
     let mut decoder = SseDecoder::default();
     let mut done = false;
@@ -169,13 +169,14 @@ pub(crate) async fn read_openai_stream(
             Read::Chunk(bytes) => {
                 process_openai_events(decoder.push(&bytes), &headers, &mut done, &mut handle)?;
                 if is_aborted(signal) {
-                    return Ok(());
+                    return Ok(done);
                 }
             }
             Read::End => break,
-            Read::Aborted => return Ok(()),
+            Read::Aborted => return Ok(done),
             Read::Failed(error) => return Err(Failure::plain(error)),
         }
     }
-    process_openai_events(decoder.finish(false), &headers, &mut done, &mut handle)
+    process_openai_events(decoder.finish(false), &headers, &mut done, &mut handle)?;
+    Ok(done)
 }

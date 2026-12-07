@@ -7,6 +7,7 @@ pub(super) struct Compat {
     pub(super) supports_store: bool,
     pub(super) supports_developer_role: bool,
     pub(super) supports_reasoning_effort: bool,
+    pub(super) supports_temperature: bool,
     pub(super) supports_usage_in_streaming: bool,
     pub(super) supports_finish_reason: bool,
     pub(super) max_tokens_field: String,
@@ -14,6 +15,7 @@ pub(super) struct Compat {
     pub(super) requires_assistant_after_tool_result: bool,
     pub(super) requires_thinking_as_text: bool,
     pub(super) requires_reasoning_content_on_assistant_messages: bool,
+    pub(super) requires_done_marker: bool,
     pub(super) thinking_format: String,
     pub(super) chat_template_kwargs: Map<String, Value>,
     pub(super) chat_template_args: Map<String, Value>,
@@ -45,6 +47,7 @@ struct DetectedProviders {
     grok: bool,
     chutes: bool,
     opencode: bool,
+    subq: bool,
 }
 
 fn matches_provider(provider: &str, url: &str, names: &[&str], urls: &[&str]) -> bool {
@@ -77,6 +80,7 @@ impl DetectedProviders {
             grok: matches_provider(provider, url, &["xai"], &["api.x.ai"]),
             chutes: matches_provider(provider, url, &[], &["chutes.ai"]),
             opencode: matches_provider(provider, url, &["opencode"], &["opencode.ai"]),
+            subq: matches_provider(provider, url, &["subq"], &["api.subq.ai"]),
         }
     }
 
@@ -90,6 +94,7 @@ impl DetectedProviders {
             self.nvidia,
             self.ant_ling,
             self.zai,
+            self.subq,
         ]
         .contains(&true)
     }
@@ -186,6 +191,7 @@ impl Compat {
                 "supportsReasoningEffort",
                 detected.supports_reasoning_effort(),
             ),
+            supports_temperature: compat_flag(model, "supportsTemperature", !detected.subq),
             supports_usage_in_streaming: compat_flag(model, "supportsUsageInStreaming", true),
             supports_finish_reason: compat_flag(model, "supportsFinishReason", true),
             max_tokens_field: model
@@ -200,6 +206,7 @@ impl Compat {
                 "requiresReasoningContentOnAssistantMessages",
                 detected.deepseek,
             ),
+            requires_done_marker: compat_flag(model, "requiresDoneMarker", detected.subq),
             thinking_format: model
                 .compat_str("thinkingFormat")
                 .unwrap_or(detected.thinking_format())

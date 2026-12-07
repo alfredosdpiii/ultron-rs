@@ -154,7 +154,9 @@ fn insert_request_tuning_params(params: &mut Map<String, Value>, base: &StreamOp
         };
         params.insert(field.into(), json!(max_tokens));
     }
-    if let Some(temperature) = base.temperature {
+    if compat.supports_temperature
+        && let Some(temperature) = base.temperature
+    {
         params.insert("temperature".into(), json!(temperature));
     }
 }

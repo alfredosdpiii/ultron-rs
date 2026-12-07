@@ -57,6 +57,7 @@ const PROVIDER_ENV_VARS: &[(&str, &[&str])] = &[
     ("moonshotai-cn", &["MOONSHOT_API_KEY"]),
     ("huggingface", &["HF_TOKEN"]),
     ("fireworks", &["FIREWORKS_API_KEY"]),
+    ("subq", &["SUBQUADRATIC_API_KEY", "SUBQ_API_KEY"]),
     ("together", &["TOGETHER_API_KEY"]),
     ("baseten", &["BASETEN_API_KEY"]),
     ("opencode", &["OPENCODE_API_KEY"]),

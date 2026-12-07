@@ -123,6 +123,7 @@ const BUILTIN_BASE_URLS: &[(&str, &str)] = &[
         "qwen-token-plan-individual",
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
     ),
+    ("subq", "https://api.subq.ai/v1"),
     ("together", "https://api.together.ai/v1"),
     ("vercel-ai-gateway", "https://ai-gateway.vercel.sh"),
     ("xai", "https://api.x.ai/v1"),

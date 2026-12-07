@@ -69,6 +69,8 @@ mod retry;
 mod retry_after_date;
 #[path = "stream_errors.rs"]
 mod stream_errors;
+#[path = "subq_provider.rs"]
+mod subq_provider;
 #[path = "units.rs"]
 mod units;
 #[path = "vertex_adc.rs"]

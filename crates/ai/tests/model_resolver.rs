@@ -31,11 +31,11 @@ fn lists(fixture: &Value) -> HashMap<String, Vec<Model>> {
     lists
 }
 
-/// Every built-in model, providers in catalog order, without the `claude-code` provider's (the fixture's catalog
-/// leaves them out; tests/claude_code_provider.rs covers resolution with them).
+/// Every built-in model, providers in catalog order, without Rust-only providers absent from the frozen TypeScript
+/// fixture (`claude-code` and `subq`; tests/claude_code_provider.rs and tests/subq_provider.rs cover them).
 fn catalog() -> Vec<Model> {
     ai::models::builtin_providers()
-        .filter(|p| *p != ai::claude_code::PROVIDER)
+        .filter(|p| *p != ai::claude_code::PROVIDER && *p != "subq")
         .flat_map(ai::models::builtin_models)
         .cloned()
         .collect()

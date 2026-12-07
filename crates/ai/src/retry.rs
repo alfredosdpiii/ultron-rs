@@ -17,7 +17,7 @@ static NON_RETRYABLE: LazyLock<Regex> = LazyLock::new(|| {
 /// `RETRYABLE_PROVIDER_ERROR_PATTERN`.
 static RETRYABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        "(?i)overloaded|currently experiencing high demand|rate.?limit|too many requests|429|500|502|503|504|520|524|\
+        "(?i)overloaded|currently experiencing high demand|rate.?limit|too many requests|429|500|502|503|504|520|524|529|\
          service.?unavailable|server.?error|internal.?error|provider.?returned.?error|\
          exceeded request buffer limit while retrying upstream|network.?error|connection.?error|connection.?refused|\
          connection.?lost|other side closed|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|upstream.?connect|\

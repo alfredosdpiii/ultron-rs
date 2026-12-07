@@ -639,7 +639,10 @@ async fn drive(
     let (request, grammar) = build_http_request(model, context, options, compat, now)?;
     let mut response = send_with_retry(transport, &request, Sdk::OpenAi, base.retry(), signal).await?;
     run.start();
-    read_openai_stream(&mut response, signal, |chunk| run.handle_chunk(chunk, model, &grammar)).await?;
+    let seen_done = read_openai_stream(&mut response, signal, |chunk| run.handle_chunk(chunk, model, &grammar)).await?;
+    if compat.requires_done_marker && !seen_done && !is_aborted(signal) {
+        return Err(Failure::plain("Stream ended without [DONE]"));
+    }
     run.finish_blocks()?;
     finalize_stop_reason(run, compat, signal)
 }

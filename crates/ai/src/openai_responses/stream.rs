@@ -104,7 +104,7 @@ pub(crate) async fn send_and_read_responses_stream(
     let request = build_json_post_request(url, headers, params, model, base);
     let mut response = send_with_retry(transport, &request, Sdk::OpenAi, base.retry(), signal).await?;
     run.start();
-    read_openai_stream(&mut response, signal, |event| {
+    let _ = read_openai_stream(&mut response, signal, |event| {
         run.handle(event, model, grammar, tier).map_err(Failure::plain)
     })
     .await?;
