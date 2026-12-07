@@ -86,6 +86,9 @@ pub trait FileWriteGuard: Send + Sync {
     fn checks_shell(&self) -> bool {
         true
     }
+    fn checks_command(&self, command: &str) -> bool {
+        self.checks_shell() && may_write_files(command)
+    }
     /// Per-call time limit of `before_write` and `before_shell` (default 5 s); `None` waits for the answer. A guard
     /// that does not answer in time lets the write (or command) proceed with a note.
     fn timeout(&self) -> Option<Duration> {
@@ -978,9 +981,9 @@ impl Guard for FileHooks {
         let guards: Vec<Registered> = self
             .guards()
             .into_iter()
-            .filter(|r| r.guard.checks_shell() && r.guard.enabled())
+            .filter(|r| r.guard.enabled() && r.guard.checks_command(command))
             .collect();
-        if guards.is_empty() || !may_write_files(command) {
+        if guards.is_empty() {
             return None;
         }
         let display = if command.encode_utf16().count() > 80 {

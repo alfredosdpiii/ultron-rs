@@ -161,6 +161,8 @@ mod local_resources_units;
 mod local_themes;
 #[path = "login_options.rs"]
 mod login_options;
+#[path = "loki_cli.rs"]
+mod loki_cli;
 #[path = "mcp_login.rs"]
 mod mcp_login;
 #[path = "mcp_proxy.rs"]

@@ -26,6 +26,7 @@ pub mod judge_cli;
 pub mod line_input;
 pub mod link;
 pub mod list_models;
+pub mod loki_cli;
 pub mod mcp_cli;
 pub mod mcp_login;
 pub mod memory_cli;
@@ -271,6 +272,13 @@ const COMMANDS: &[Command] = &[
         proxy: true,
         typescript: false,
         run: |argv, env, out, err| Some(sandbox_cli::run(&argv[1..], env, out, err)),
+    },
+    Command {
+        names: &["loki"],
+        package_files: false,
+        proxy: false,
+        typescript: false,
+        run: |argv, env, out, err| Some(loki_cli::run(&argv[1..], env, out, err)),
     },
     Command {
         names: &["gc"],

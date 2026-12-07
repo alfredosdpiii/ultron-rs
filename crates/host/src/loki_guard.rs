@@ -77,18 +77,27 @@ pub fn loki_mode(env: Option<&str>, settings: &Map<String, Value>) -> LokiMode {
     }
 }
 
-/// `gitRoot`: the Git work tree containing `cwd`, or None outside one.
-pub fn git_root(cwd: &Path) -> Option<PathBuf> {
+fn git_rev_parse(cwd: &Path, flag: &str) -> Option<PathBuf> {
     let output = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
+        .args(["rev-parse", flag])
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (output.status.success() && !root.is_empty()).then(|| PathBuf::from(root))
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !raw.is_empty()).then(|| PathBuf::from(raw))
+}
+
+/// `gitRoot`: the Git work tree containing `cwd`, or None outside one.
+pub fn git_root(cwd: &Path) -> Option<PathBuf> {
+    git_rev_parse(cwd, "--show-toplevel")
+}
+
+/// Absolute `.git` directory for `root`, or None outside a Git repository.
+pub fn git_dir_for(root: &Path) -> Option<PathBuf> {
+    git_rev_parse(root, "--absolute-git-dir")
 }
 
 fn git_common_dir(cwd: &Path) -> Option<PathBuf> {
@@ -125,6 +134,7 @@ struct ImpactCache {
 pub struct LokiGuard {
     root: PathBuf,
     mode: LokiMode,
+    session_id: String,
     /// NOT CHECKED lines are shown once per session, not after every write.
     shown_notices: Mutex<Vec<String>>,
     /// Findings already shown and not fixed since, per tier and file, so a later cell is not told again in full.
@@ -160,6 +170,7 @@ impl LokiGuard {
         LokiGuard {
             root: root.into(),
             mode,
+            session_id: "default".into(),
             shown_notices: Mutex::new(Vec::new()),
             open: Mutex::new(HashMap::new()),
             paused_shown: AtomicBool::new(false),
@@ -170,6 +181,11 @@ impl LokiGuard {
             hygiene: loki::hygiene::Level::Off,
             impact_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_session_id(mut self, id: impl Into<String>) -> Self {
+        self.session_id = id.into();
+        self
     }
 
     /// Hygiene advisories for the lines a cell added, after a post-write check that found nothing to fix.
@@ -298,11 +314,21 @@ impl FileWriteGuard for LokiGuard {
         self.timeout
     }
 
+    fn checks_command(&self, command: &str) -> bool {
+        self.checks_shell()
+            && (crate::file_hooks::may_write_files(command)
+                || loki::pre_pr::command_invokes_push_or_pr(command)
+                || loki::taint::is_outbound_shell_command(command))
+    }
+
     fn before_write(&self, path: &Path, content: &str, _cwd: &Path, _lane: &str) -> Result<Verdict, String> {
         let Some((root, relative)) = self.target_root_and_relative(path) else {
             return Ok(Verdict::Allow(None));
         };
-        let report = match loki::run::protect_write(&root, &relative, content) {
+        if let Some(reason) = loki::leases::check_lease_conflict(&root, &relative, &self.session_id) {
+            return Ok(self.refused(reason, "would block leased write (advise-only mode)"));
+        }
+        let mut report = match loki::run::protect_write(&root, &relative, content) {
             Ok(report) => report,
             Err(error) => {
                 return Ok(self.refused(
@@ -311,6 +337,13 @@ impl FileWriteGuard for LokiGuard {
                 ));
             }
         };
+        // loki::run::protect_write checks leases against $LOKI_SESSION_ID rather than self.session_id;
+        // drop self-owned conflicts after our session-aware check above already passed.
+        let own_lease = format!(
+            "loki/lease-conflict: file is leased by active session `{}`",
+            self.session_id
+        );
+        report.blocking.retain(|line| !line.contains(&own_lease));
         if report.blocked() {
             return Ok(self.refused(
                 report.refusal_lines().join("\n"),
@@ -359,6 +392,11 @@ impl FileWriteGuard for LokiGuard {
         let Some((target_root, relative)) = self.target_root_and_relative(path) else {
             return Vec::new();
         };
+        if loki::taint::is_confidential_path(&relative)
+            && let Some(gd) = git_dir_for(&target_root)
+        {
+            loki::taint::record_read(&gd, &self.session_id, &relative);
+        }
         let mut notes = Vec::new();
         if let Some(warning) = loki::trojan::read_trojan_warning(&relative, content) {
             notes.push(warning);
@@ -370,6 +408,23 @@ impl FileWriteGuard for LokiGuard {
     }
 
     fn before_shell(&self, command: &str, cwd: &Path) -> Result<Verdict, String> {
+        if let Some(reason) = loki::pre_pr::check_push_gate(&self.root, command) {
+            return Ok(self.refused(reason, "would block push/PR (advise-only mode)"));
+        }
+        if loki::taint::is_outbound_shell_command(command)
+            && let Some(gd) = git_dir_for(&self.root)
+            && let Some(reason) = loki::taint::check_any_active_session_sink(
+                &gd,
+                &self.session_id,
+                command,
+                loki::taint::PrivilegeTier::Full,
+            )
+        {
+            return Ok(self.refused(reason, "would block outbound command (advise-only mode)"));
+        }
+        if !crate::file_hooks::may_write_files(command) {
+            return Ok(Verdict::Allow(None));
+        }
         Ok(match loki::shell::command_refusal(&self.root, command, cwd) {
             None => Verdict::Allow(None),
             Some(reason) if reason.contains("would skip Loki's write check") => {

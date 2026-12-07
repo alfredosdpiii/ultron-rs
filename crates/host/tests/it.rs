@@ -27,6 +27,8 @@ mod journal;
 mod js_parity;
 #[path = "loki.rs"]
 mod loki;
+#[path = "loki_features.rs"]
+mod loki_features;
 #[path = "loki_project_python.rs"]
 mod loki_project_python;
 #[path = "loki_timeout.rs"]

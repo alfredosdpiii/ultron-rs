@@ -542,32 +542,30 @@ fn pre_pr_refusal(dir: &Path) -> Option<String> {
     let base = git_value(&root, &["merge-base", "HEAD", "origin/HEAD"]).unwrap_or_else(|| "HEAD~1".into());
     git_value(&root, &["rev-parse", "--verify", &base])?;
 
-    let numstat = git_diff_text(&root, &["diff", "--numstat", &base]);
-    let diff_u0 = git_diff_text(&root, &["diff", "-U0", &base]);
     let changed: Vec<String> = git_diff_text(&root, &["diff", "--name-only", &base])
         .lines()
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect();
-
-    let (_, _, mut blocking, mut warnings) = loki::pre_pr::check_pr_size_budget(
-        &numstat,
-        loki::pre_pr::DEFAULT_WARN_LOC,
-        loki::pre_pr::DEFAULT_BLOCK_LOC,
-        loki::pre_pr::DEFAULT_BLOCK_FILES,
+    let report = loki::pre_pr::run_pre_pr(
+        &root,
+        &loki::pre_pr::PrePrOptions {
+            base,
+            warn_loc: loki::pre_pr::DEFAULT_WARN_LOC,
+            block_loc: loki::pre_pr::DEFAULT_BLOCK_LOC,
+            block_files: loki::pre_pr::DEFAULT_BLOCK_FILES,
+            run_ci: false,
+            stress_tests: false,
+        },
     );
-    let (wiring_block, wiring_warn) = loki::pre_pr::check_wiring_and_manifests(&root, &changed, &diff_u0);
-    blocking.extend(wiring_block);
-    warnings.extend(wiring_warn);
-    blocking.extend(loki::diffcov::check_diff_to_test_pairing(&changed, &diff_u0));
 
-    if blocking.is_empty() {
-        write_pre_pr_attestation(&root, &changed, warnings.len());
+    if report.passed() {
+        write_pre_pr_attestation(&root, &changed, report.warnings.len());
         return None;
     }
 
-    let count = blocking.len();
-    let list = blocking.join("\n- ");
+    let count = report.blocking.len();
+    let list = report.blocking.join("\n- ");
     Some(format!(
         "loki pre-pr gate blocked `gh pr create` ({count} blocking finding(s)):\n- {list}\n\
          Fix these and re-run `gh pr create`."
@@ -1094,27 +1092,30 @@ mod tests {
         assert!(verifier_receipt_refusal(repo).is_none());
     }
 
+    fn run_test_git(repo: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
     #[test]
     fn pre_pr_refuses_dirty_tracked_tree_and_short_waiver() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        let git = |args: &[&str]| {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?} failed");
-        };
-        git(&["init", "-q"]);
+        run_test_git(repo, &["init", "-q"]);
         std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-        git(&["add", "README.md"]);
-        git(&["commit", "-q", "-m", "init"]);
+        run_test_git(repo, &["add", "README.md"]);
+        run_test_git(repo, &["commit", "-q", "-m", "init"]);
 
         assert!(pre_pr_refusal(repo).is_none());
 
@@ -1122,18 +1123,13 @@ mod tests {
         let dirty_refusal = pre_pr_refusal(repo).expect("dirty tracked tree must refuse");
         assert!(dirty_refusal.contains("tracked uncommitted changes"));
 
-        git(&["checkout", "--", "README.md"]);
+        run_test_git(repo, &["checkout", "--", "README.md"]);
         let tree = git_value(repo, &["rev-parse", "HEAD^{tree}"]).unwrap();
         let git_dir = git_value(repo, &["rev-parse", "--absolute-git-dir"]).unwrap();
         let receipt_path = Path::new(&git_dir).join("ultron-review/receipt.json");
         std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
 
-        let short_receipt = serde_json::json!({
-            "tree": tree,
-            "confirmed": 1,
-            "incomplete": false,
-            "waived": "ok"
-        });
+        let short_receipt = serde_json::json!({ "tree": tree, "confirmed": 1, "incomplete": false, "waived": "ok" });
         std::fs::write(&receipt_path, short_receipt.to_string()).unwrap();
         assert!(receipt_refusal(repo).is_some(), "trivial waiver must be rejected");
 
@@ -1145,5 +1141,34 @@ mod tests {
         });
         std::fs::write(&receipt_path, valid_receipt.to_string()).unwrap();
         assert!(receipt_refusal(repo).is_none(), "substantive waiver must pass");
+    }
+
+    #[test]
+    fn pre_pr_refusal_runs_full_loki_pre_pr_and_writes_attestation() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        run_test_git(repo, &["init", "-q"]);
+        std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+        std::fs::write(repo.join(".github/workflows/check.yml"), "name: Branch Name Check\n").unwrap();
+        run_test_git(repo, &["add", ".github/workflows/check.yml"]);
+        run_test_git(repo, &["commit", "-q", "-m", "init"]);
+        assert!(pre_pr_refusal(repo).is_none(), "1-commit repo must return None cleanly");
+
+        run_test_git(repo, &["checkout", "-q", "-b", "bad-branch-name"]);
+        std::fs::write(repo.join("NOTES.md"), "doc update\n").unwrap();
+        run_test_git(repo, &["add", "NOTES.md"]);
+        run_test_git(repo, &["commit", "-q", "-m", "docs"]);
+
+        let refusal = pre_pr_refusal(repo).expect("run_pre_pr must block invalid branch name");
+        assert!(refusal.contains("loki/branch-name"), "got: {refusal}");
+
+        run_test_git(repo, &["branch", "-m", "feat/valid-branch"]);
+        assert!(pre_pr_refusal(repo).is_none(), "valid branch must pass run_pre_pr");
+        let git_dir = git_value(repo, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        assert!(
+            Path::new(&git_dir)
+                .join("ultron-review/pre-pr-attestation.json")
+                .is_file()
+        );
     }
 }
