@@ -116,6 +116,17 @@ impl LokiScan {
             |f| (f.line, f.rule, f.message),
         );
 
+        let datamodel = loki::datamodel::check_data_clumps(path, old_text, new_text)
+            .into_iter()
+            .chain(loki::datamodel::check_stringly_typed_records(path, old_text, new_text))
+            .chain(loki::datamodel::check_untyped_record_fields(path, old_text, new_text))
+            .chain(loki::datamodel::check_loose_python_types(path, old_text, new_text))
+            .chain(loki::datamodel::check_mutable_call_state(path, old_text, new_text))
+            .chain(loki::datamodel::check_anonymous_dispatch_handlers(
+                path, old_text, new_text,
+            ));
+        Self::push_findings(violations, path, datamodel, |f| (f.line, f.rule, f.message));
+
         Self::append_policy_checks(path, old_text, new_text, violations);
 
         let advisories = [

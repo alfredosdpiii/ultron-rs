@@ -1,11 +1,13 @@
 """STITCH++ diff-proving stage for `autoreview` and `/review`."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
+import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,10 +38,21 @@ MAX_PROBE_SECS = 120
 STITCH_CMD_TIMEOUT_S = 180.0
 
 
-def stitch_ephemeral_dir(name: str = "") -> Path:
-    """Dedicated directory outside `/tmp` for ephemeral STITCH++ review harnesses."""
+def stitch_ephemeral_dir(name: str = "", repo_slug: str = "") -> Path:
+    """Dedicated dir outside `/tmp` under `~/.ultron/verify/<repo>/generative/fuzz`."""
     override = os.environ.get(STITCH_DIR_ENV, "").strip()
-    base = Path(override).expanduser() if override else Path.home() / ".ultron" / "stitch" / "ephemeral"
+    if override:
+        base = Path(override).expanduser()
+    elif repo_slug:
+        verify_override = os.environ.get("ULTRON_VERIFY_DIR", "").strip()
+        verify_root = (
+            Path(verify_override).expanduser()
+            if verify_override
+            else Path.home() / ".ultron" / "verify"
+        )
+        base = verify_root / repo_slug / "generative" / "fuzz"
+    else:
+        base = Path.home() / ".ultron" / "stitch" / "ephemeral"
     target = base / name if name else base
     target.mkdir(parents=True, exist_ok=True)
     return target
@@ -307,13 +320,73 @@ def has_stitch_targets(repo_root: str, files: list[FileDiff]) -> bool:
     return bool(discover_ephemeral_python_endpoints(repo_root, files))
 
 
+def _canonicalize_remote(raw: str) -> str:
+    text = raw.strip()
+    for prefix in ("https://", "http://", "ssh://", "git://"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+            break
+    at_pos = text.find("@")
+    slash_pos = text.find("/") if "/" in text else len(text)
+    if 0 <= at_pos < slash_pos:
+        text = text[at_pos + 1 :]
+    colon = text.find(":")
+    slash = text.find("/") if "/" in text else len(text)
+    if 0 <= colon < slash:
+        after = text[colon + 1 :]
+        digits_end = len(after) - len(after.lstrip("0123456789"))
+        if digits_end > 0 and digits_end < len(after) and after[digits_end] == "/":
+            text = text[:colon] + after[digits_end:]
+        else:
+            text = f"{text[:colon]}/{after}"
+    text = text.rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    return text.lower()
+
+
+def _git_stdout(repo_root: str, args: list[str]) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", *args],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        )
+    except OSError:
+        return None
+    val = out.stdout.strip()
+    return val if out.returncode == 0 and val else None
+
+
+def _verify_repo_id(repo_root: str) -> str:
+    """Match `verify_store::repo_id::repo_id_for` so STITCH++ shares `~/.ultron/verify/<repo-id>/`."""
+    real = os.path.realpath(repo_root)
+    base_name = os.path.basename(real)
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", base_name).strip("-").lower() or "repo"
+    remote = _git_stdout(real, ["config", "--get", "remote.origin.url"])
+    if remote:
+        digest = hashlib.sha256(_canonicalize_remote(remote).encode("utf-8")).hexdigest()[:12]
+        return f"{slug}-{digest}"
+    common = _git_stdout(real, ["rev-parse", "--git-common-dir"])
+    if common:
+        common_real = os.path.realpath(common if os.path.isabs(common) else os.path.join(real, common))
+        digest = hashlib.sha256(common_real.encode("utf-8")).hexdigest()[:12]
+        return f"{slug}-local-{digest}"
+    digest = hashlib.sha256(real.encode("utf-8")).hexdigest()[:12]
+    return f"{slug}-dir-{digest}"
+
+
 def _prepare_ephemeral_target(repo_root: str, files: list[FileDiff]) -> tuple[StitchTarget, Path] | None:
     endpoints = discover_ephemeral_python_endpoints(repo_root, files)
     if not endpoints:
         return None
+    repo_id = _verify_repo_id(repo_root)
     base_name = os.path.basename(os.path.abspath(repo_root))
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", base_name).strip("-") or "repo"
-    run_dir = stitch_ephemeral_dir(f"{slug}-{os.getpid()}-{secrets.token_hex(4)}")
+    run_dir = stitch_ephemeral_dir(f"{slug}-{os.getpid()}-{secrets.token_hex(4)}", repo_slug=repo_id)
     name, matched = write_ephemeral_python_harness(run_dir, repo_root, endpoints)
     target = StitchTarget(
         name=name,
@@ -323,6 +396,24 @@ def _prepare_ephemeral_target(repo_root: str, files: list[FileDiff]) -> tuple[St
         ephemeral=True,
     )
     return target, run_dir
+
+
+def _resolve_stitch_targets(
+    repo_root: str,
+    files: list[FileDiff],
+) -> tuple[list[StitchTarget], Path | None]:
+    changed_paths = [item.path for item in files if item.status != "deleted" and not item.binary]
+    targets = discover_matching_harnesses(repo_root, changed_paths)
+    covered_paths = {path for target in targets for path in target.matched_files}
+    uncovered_files = [item for item in files if item.path not in covered_paths]
+    if not uncovered_files:
+        return targets, None
+    prepared = _prepare_ephemeral_target(repo_root, uncovered_files)
+    if prepared is None:
+        return targets, None
+    ephemeral_target, ephemeral_dir = prepared
+    targets.append(ephemeral_target)
+    return targets, ephemeral_dir
 
 
 def run_stitch_stage(
@@ -339,16 +430,10 @@ def run_stitch_stage(
         stage.skip(f"disabled via {STITCH_ENV_FLAG}")
         return
 
-    changed_paths = [item.path for item in files if item.status != "deleted" and not item.binary]
-    targets = discover_matching_harnesses(repo_root, changed_paths)
-    ephemeral_dir: Path | None = None
+    targets, ephemeral_dir = _resolve_stitch_targets(repo_root, files)
     if not targets:
-        prepared = _prepare_ephemeral_target(repo_root, files)
-        if prepared is None:
-            stage.skip("no stitch/ harness or fuzzable diff targets found")
-            return
-        ephemeral_target, ephemeral_dir = prepared
-        targets = [ephemeral_target]
+        stage.skip("no stitch/ harness or fuzzable diff targets found")
+        return
 
     if not which("docker"):
         if ephemeral_dir is not None:

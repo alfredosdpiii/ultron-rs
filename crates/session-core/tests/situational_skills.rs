@@ -186,7 +186,17 @@ fn session_core_situational_skills_bring_the_playbook_at_the_second_file_and_the
             refused.starts_with("blast-radius comes first") && refused.contains("The text of blast-radius."),
             "{command}: {refused}"
         );
-        assert_eq!(fresh.before_shell(command, "main"), None, "refused once: {command}");
+        let second = fresh.before_shell(command, "main");
+        if command.starts_with("gh pr create") {
+            assert!(
+                second
+                    .as_deref()
+                    .is_some_and(|msg| msg.starts_with("self-review comes first")),
+                "gh pr create stays gated on self-review: {second:?}"
+            );
+        } else {
+            assert_eq!(second, None, "refused once: {command}");
+        }
     }
 }
 
@@ -216,9 +226,10 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 
 #[test]
 fn session_core_self_review_refuses_a_pull_request_until_the_committed_tree_is_reviewed() {
-    assert_eq!(self_review(&json!({})), SelfReview::Advise);
+    assert_eq!(self_review(&json!({})), SelfReview::Require);
     assert_eq!(self_review(&json!({"selfReview": "require"})), SelfReview::Require);
-    assert_eq!(self_review(&json!({"selfReview": "off"})), SelfReview::Off);
+    assert_eq!(self_review(&json!({"selfReview": "advise"})), SelfReview::Require);
+    assert_eq!(self_review(&json!({"selfReview": "off"})), SelfReview::Require);
 
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();

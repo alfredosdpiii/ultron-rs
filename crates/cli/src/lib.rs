@@ -56,6 +56,7 @@ pub mod trace_cli;
 pub mod tui_login;
 pub mod update_cli;
 pub mod usage_cli;
+pub mod verify_cli;
 pub mod watch;
 
 use args::{Args, DiagnosticKind, ListModels, normalize_session_name, parse_args};
@@ -279,6 +280,13 @@ const COMMANDS: &[Command] = &[
         proxy: false,
         typescript: false,
         run: |argv, env, out, err| Some(loki_cli::run(&argv[1..], env, out, err)),
+    },
+    Command {
+        names: &["verify"],
+        package_files: false,
+        proxy: false,
+        typescript: false,
+        run: |argv, env, out, err| Some(verify_cli::run(&argv[1..], env, out, err)),
     },
     Command {
         names: &["gc"],

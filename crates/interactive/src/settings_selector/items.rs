@@ -306,9 +306,9 @@ impl SettingsSelector {
             item(
                 "self-review",
                 "Self-review gate",
-                "Self-review before shipping: advise, require (gates gh pr create), or off",
-                c.str("selfReview", "advise"),
-                &["advise", "require", "off"],
+                "Self-review before shipping: always required (gates gh pr create)",
+                c.str("selfReview", "require"),
+                &["require"],
             ),
             item(
                 "turn-end-checks",

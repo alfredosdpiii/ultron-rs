@@ -61,6 +61,7 @@ theme = { package = "ultron-theme", path = "../theme", version = "=1.0.2" }
 tui = { package = "ultron-tui", path = "../tui", version = "=1.0.2" }
 url = "=2.5.8"
 usage = { package = "ultron-usage", path = "../usage", version = "=1.0.2" }
+verify-store = { package = "ultron-verify-store", path = "../verify-store", version = "=1.0.2" }
 
 [dev-dependencies]
 indexmap = "=2.14.2"

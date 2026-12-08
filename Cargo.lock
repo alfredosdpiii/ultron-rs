@@ -1301,9 +1301,9 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "loki-guardrails"
-version = "0.14.1"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8f402729fe6b57319cee26dff69c5e802855c5df301f96facf5170990d31e3b"
+checksum = "3d999a13fa6db8fd17e3061ca4e10114e855badbd82af42e87f64d8864f94d75"
 dependencies = [
  "fancy-regex 0.19.2",
  "flate2",
@@ -2876,6 +2876,7 @@ dependencies = [
  "ultron-theme",
  "ultron-tui",
  "ultron-usage",
+ "ultron-verify-store",
  "ultron-websocket",
  "url",
 ]
@@ -3526,6 +3527,7 @@ dependencies = [
  "ultron-session-file",
  "ultron-session-journal",
  "ultron-usage",
+ "ultron-verify-store",
 ]
 
 [[package]]
@@ -3618,6 +3620,18 @@ dependencies = [
  "ultron-lanes",
  "ultron-protocol",
  "ultron-session-journal",
+]
+
+[[package]]
+name = "ultron-verify-store"
+version = "1.0.2"
+dependencies = [
+ "loki-guardrails",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

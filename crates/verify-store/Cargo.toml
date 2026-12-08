@@ -1,0 +1,28 @@
+[package]
+name = "ultron-verify-store"
+version.workspace = true
+description = "External per-repo verification store (~/.ultron/verify/<repo-id>/): formal specs, generative/mutation testing with Tailscale offload, AST codemods, dead-code ratchets, and change-gated rule evals"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[lib]
+name = "verify_store"
+
+[dependencies]
+loki.workspace = true
+regex = "=1.13.1"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+toml = "=0.9.12"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

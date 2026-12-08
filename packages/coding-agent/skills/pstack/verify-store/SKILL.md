@@ -1,0 +1,33 @@
+---
+name: verify-store
+description: Populate and run Ultron's external per-repo verification store (~/.ultron/verify/<repo-id>/) for formal specs (TLA+/Z3/Alloy/Kani/Lean), persistent PBT/model-based tests, STITCH++ fuzzing, AST codemods, dead-code ratchets, and rule evals without dirtying the target repo.
+---
+
+# External Per-Repo Verification Store
+
+Ultron keeps heavy deterministic verification artifacts **outside** the target git repository under `~/.ultron/verify/<repo-id>/` so every PR gets full factory rigor without polluting the target repo's git tree.
+
+Run `ultron verify init` (or `ultron verify status`) in any repository to print its exact `<store>` path, detected languages, archetypes, and Mac Mini offload pool.
+
+## Where to put each artifact
+
+| What you're building | Path inside `<store>` | How it runs |
+|---|---|---|
+| **TLA+ / `everystate` specs** | `formal/tla/*.tla` + register in `formal/manifest.toml` (`tool = "tla"`, `watch_prefixes = [...]`) | Automatically on `ultron verify formal` and `gh pr create` when watched files change |
+| **Trace conformance** | `formal/manifest.toml` (`tool = "conform"`, `trace = "trace.ndjson"`) | Runs `everystate conform` against recorded runtime traces in `cache/` |
+| **Z3Py SMT invariants** | `formal/smt/*.py` + register in `formal/manifest.toml` (`tool = "z3py"`) | Runs via `uvx --with z3-solver python3` with `TARGET_REPO_ROOT` set |
+| **Alloy 6 / Kani / Anneal / Lean 4** | `formal/alloy/*.als`, `formal/kani/Cargo.toml`, `formal/anneal/`, `formal/lean/` | Registered in `formal/manifest.toml` (`tool = "alloy" \| "kani" \| "anneal" \| "lean"`) |
+| **Property & model-based tests** | `generative/pbt/{py,ts,rs,go,ex}/` | Automatically run by `ultron verify pbt` and `gh pr create` |
+| **STITCH++ fuzzing** | `generative/fuzz/` | Managed automatically by `/review` STITCH++ stage |
+| **AST codemods (`ast-grep`)** | `codemods/sgconfig.yml` + `codemods/rules/*.yml` | Checked on `gh pr create`; apply with `ultron verify codemods --apply` |
+| **Dead-code baselines** | `baselines/deadcode.<tool>.json` | Auto-initialized and auto-ratcheted downward by `ultron verify deadcode` |
+| **Contracts & golden tests** | `contracts/manifest.toml` + OpenAPI specs | Runs `oasdiff breaking` on changed OpenAPI specs + custom contract checks |
+| **Record & replay** | `replay/manifest.toml` + golden outputs | Replays recorded CLI/request transcripts and blocks stdout/exit-code drift |
+| **Hermetic CI** | `.github/workflows/*.yml` | Runs workflow steps inside `bwrap --unshare-net --clearenv` (or clean-env fallback) |
+| **Rule/skill evals** | `rule-evals/promptfooconfig.yaml` + `ab-tasks.toml` | Triggered on `AGENTS.md`/`SKILL.md` edits: Tier 0 lint + Tier 1 Promptfoo + Tier 2 A/B regression |
+
+## When to add specs or harnesses
+- **State machines, retries, locks, leases, queues:** add a TLA+ spec under `formal/tla/` and a `watch_prefixes` entry in `formal/manifest.toml`.
+- **RBAC/ABAC, pricing, quotas, routing rules:** add a Z3Py script under `formal/smt/` that reads the target repo's live config via `os.environ["TARGET_REPO_ROOT"]`.
+- **Parsers, codecs, stateful APIs:** add Hypothesis / `fast-check` / `proptest` / `rapid` harnesses under `generative/pbt/<lang>/`.
+- **Repo-wide migrations or forbidden patterns:** add an `ast-grep` rule under `codemods/rules/` with `severity: error`.

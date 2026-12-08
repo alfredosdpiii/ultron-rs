@@ -144,6 +144,28 @@ const DEFAULT_RULES: &[(&str, &str, &[&str])] = &[
             "**/workflows/**",
         ],
     ),
+    (
+        "verify-store",
+        "Keep formal specs, PBT/model-based tests, codemods, replay fixtures, and rule evals outside the repo in ~/.ultron/verify/<repo-id>/ (never commit them in PRs)",
+        &[
+            "**/*retry*",
+            "**/*lock*",
+            "**/*auth*",
+            "**/*policy*",
+            "**/*pricing*",
+            "**/*billing*",
+            "**/*queue*",
+            "**/*state*machine*",
+            "**/*fsm*",
+            "**/*parser*",
+            "**/*codec*",
+            "**/*openapi*",
+            "**/*swagger*",
+            "**/AGENTS.md",
+            "**/SKILL.md",
+            "**/.cursorrules",
+        ],
+    ),
 ];
 
 /// Edited files on one lane from which [`MANY_FILES_SKILL`] applies.
@@ -166,13 +188,10 @@ pub enum SelfReview {
     Require,
 }
 
-/// The `selfReview` setting: `"off"`, `"require"`, else `Advise` (advises without blocking `gh pr create`).
-pub fn self_review(settings: &Value) -> SelfReview {
-    match settings["selfReview"].as_str() {
-        Some("off") => SelfReview::Off,
-        Some("require") => SelfReview::Require,
-        _ => SelfReview::Advise,
-    }
+/// The `selfReview` setting: always `Require` so `gh pr create` is always gated on Loki pre-PR,
+/// self-review receipt, and matching PR description.
+pub fn self_review(_settings: &Value) -> SelfReview {
+    SelfReview::Require
 }
 
 /// `command` without its quoted text (so `rg "gh pr create"` ships nothing), except quoted payloads passed to
@@ -550,26 +569,36 @@ fn pre_pr_refusal(dir: &Path) -> Option<String> {
     let report = loki::pre_pr::run_pre_pr(
         &root,
         &loki::pre_pr::PrePrOptions {
-            base,
+            base: base.clone(),
             warn_loc: loki::pre_pr::DEFAULT_WARN_LOC,
             block_loc: loki::pre_pr::DEFAULT_BLOCK_LOC,
             block_files: loki::pre_pr::DEFAULT_BLOCK_FILES,
-            run_ci: false,
-            stress_tests: false,
+            run_ci: true,
+            stress_tests: true,
         },
     );
 
-    if report.passed() {
-        write_pre_pr_attestation(&root, &changed, report.warnings.len());
-        return None;
+    if !report.passed() {
+        let count = report.blocking.len();
+        let list = report.blocking.join("\n- ");
+        return Some(format!(
+            "loki pre-pr gate blocked `gh pr create` ({count} blocking finding(s)):\n- {list}\n\
+             Fix these and re-run `gh pr create`."
+        ));
     }
 
-    let count = report.blocking.len();
-    let list = report.blocking.join("\n- ");
-    Some(format!(
-        "loki pre-pr gate blocked `gh pr create` ({count} blocking finding(s)):\n- {list}\n\
-         Fix these and re-run `gh pr create`."
-    ))
+    let verify_report = verify_store::gate::run_verify_gate(&root, &verify_store::gate::VerifyGateOptions::full(base));
+    if !verify_report.passed() {
+        let count = verify_report.blocking.len();
+        let list = verify_report.blocking.join("\n- ");
+        return Some(format!(
+            "verify-store pre-pr gate blocked `gh pr create` ({count} blocking finding(s)):\n- {list}\n\
+             Fix these and re-run `gh pr create`."
+        ));
+    }
+
+    write_pre_pr_attestation(&root, &changed, report.warnings.len() + verify_report.warnings.len());
+    None
 }
 
 fn receipt_refusal(dir: &Path) -> Option<String> {
@@ -738,7 +767,7 @@ impl SituationalSkills {
             engineering,
             given: Mutex::new(HashSet::new()),
             changed: Mutex::new(HashSet::new()),
-            self_review: SelfReview::Advise,
+            self_review: SelfReview::Require,
             cwd: PathBuf::new(),
             home: None,
             hygiene: loki::hygiene::Level::Off,
