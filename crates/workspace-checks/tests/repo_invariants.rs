@@ -239,3 +239,37 @@ fn project_skills_in_discovered_dirs_with_unique_names() {
     violations.sort();
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
+
+/// `/tmp` is a tmpfs on the machines Ultron runs on, so shipped code never names it: scratch files go under
+/// `jsrt::fs::temp_dir()`. Exempt files only compare a path against `/tmp` and write nothing there.
+#[test]
+fn no_tmp_literal_in_prod_src() {
+    const EXEMPT: [&str; 3] = [
+        // The resolver refuses a `TMPDIR` of `/tmp`.
+        "jsrt/src/fs.rs",
+        // Display only: strips a scratch-root prefix from the shown cwd.
+        "interactive/src/status_line/mod.rs",
+        // Classifies a refused write as one to the sandbox's private /tmp.
+        "sandbox/src/refusal.rs",
+    ];
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&crates).unwrap() {
+        super::rust_files(&entry.unwrap().path().join("src"), &mut files);
+    }
+    let mut hits = Vec::new();
+    for file in files.into_iter().filter(|file| !super::is_test_only_src(file)) {
+        let rel = file.strip_prefix(&crates).unwrap_or(&file).display().to_string();
+        let text = fs::read_to_string(&file).unwrap();
+        let prod = text.split("\n#[cfg(test)]").next().unwrap_or(&text);
+        hits.extend(
+            prod.lines()
+                .enumerate()
+                .filter(|(_, line)| line.contains("\"/tmp") && !line.trim_start().starts_with("//"))
+                .filter(|_| !EXEMPT.contains(&rel.as_str()))
+                .map(|(idx, line)| format!("crates/{rel}:{}: {}", idx + 1, line.trim())),
+        );
+    }
+    hits.sort();
+    assert!(hits.is_empty(), "/tmp in shipped code (use jsrt::fs::temp_dir):\n{}", hits.join("\n"));
+}

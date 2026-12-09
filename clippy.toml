@@ -1,0 +1,12 @@
+# /tmp is a tmpfs on the machines Ultron runs on: every file there costs RAM. Scratch files go under
+# `jsrt::fs::temp_dir()`, a disk-backed directory. Test code may use the system temp directory (see the allows in
+# `#[cfg(test)]` modules and `tests/` crates).
+disallowed-methods = [
+    { path = "std::env::temp_dir", reason = "/tmp is a tmpfs; use jsrt::fs::temp_dir" },
+    { path = "tempfile::tempdir", reason = "defaults to /tmp; use tempfile::tempdir_in(jsrt::fs::temp_dir())" },
+    { path = "tempfile::tempfile", reason = "defaults to /tmp; use tempfile::tempfile_in(jsrt::fs::temp_dir())" },
+    { path = "tempfile::NamedTempFile::new", reason = "defaults to /tmp; use NamedTempFile::new_in(jsrt::fs::temp_dir())" },
+    { path = "tempfile::TempDir::new", reason = "defaults to /tmp; use TempDir::new_in(jsrt::fs::temp_dir())" },
+    { path = "tempfile::Builder::tempdir", reason = "defaults to /tmp; use Builder::tempdir_in(jsrt::fs::temp_dir())" },
+    { path = "tempfile::Builder::tempfile", reason = "defaults to /tmp; use Builder::tempfile_in(jsrt::fs::temp_dir())" },
+]
