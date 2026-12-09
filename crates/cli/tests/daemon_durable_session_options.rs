@@ -60,7 +60,7 @@ fn workers_retired(home: &Home) {
 fn needles(home: &Home) -> Vec<PathBuf> {
     vec![
         home.root.clone(),
-        daemon::instance::socket_dir(&home.root.join(".ultron/server")),
+        daemon::instance::sockets_under(&home.root.join(".ultron/server"), &home.agent()).dir,
     ]
 }
 

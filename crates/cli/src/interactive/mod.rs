@@ -667,8 +667,8 @@ mod tests {
         }
     }
 
-    /// A server directory too deep for a Unix socket address keeps its sockets in a private runtime directory;
-    /// `/debug` finds the socket there, where the server put it.
+    /// A server directory too deep for a Unix socket address keeps its sockets under `<agent dir>/run`; `/debug`
+    /// finds the socket there, where the server put it.
     #[test]
     fn cli_debug_finds_the_socket_of_a_deep_server_directory() {
         let tmp = tempfile::tempdir().unwrap();
@@ -680,11 +680,15 @@ mod tests {
             var: std::sync::Arc::new(move |k: &str| (k == config::paths::ENV_SERVER_DIR).then(|| server_dir.clone())),
             package: tmp.path().to_path_buf(),
         };
-        let socket = daemon::instance::socket_path(&deep, "srv1");
-        assert!(!socket.starts_with(&deep), "{}", socket.display());
+        let id = "0b9e4f3c-0d7a-4c55-9a43-2d8f1b6f2a10";
+        let socket = tmp
+            .path()
+            .join(".ultron/agent/run")
+            .join(&jsrt::hash::sha256_hex(deep.as_os_str().as_encoded_bytes())[..12]);
+        let socket = socket.join(protocol::sockets::Naming::Short.endpoint(id));
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         std::fs::write(&socket, "").unwrap();
-        let found = support::local_server_socket(&env, "srv1");
+        let found = support::local_server_socket(&env, id);
         let _ = std::fs::remove_dir_all(socket.parent().unwrap());
         assert_eq!(found, Some(socket));
     }

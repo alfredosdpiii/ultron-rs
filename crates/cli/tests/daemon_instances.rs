@@ -43,7 +43,7 @@ fn session_ids(dir: &Path) -> Vec<String> {
 fn needles(home: &Home) -> Vec<PathBuf> {
     let mut needles = vec![home.root.clone()];
     for dir in project_dirs(home).into_iter().chain([home.root.join(".ultron/server")]) {
-        needles.push(daemon::instance::socket_dir(&dir));
+        needles.push(daemon::instance::sockets_under(&dir, &home.agent()).dir);
     }
     needles
 }

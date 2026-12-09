@@ -685,7 +685,7 @@ fn route_from_explicit_path(path: &Path) -> Result<Route, String> {
         return Err("--connect path must end with <uuidv4-server-id>.sock".into());
     };
     Ok(Route {
-        server_id: server_id.to_string(),
+        server_id,
         path: path.to_path_buf(),
     })
 }
@@ -715,7 +715,7 @@ fn validate_client_route_args(command: &ClientCommand, radius: bool) -> Result<(
 
 fn discover_or_activate_unix_routes(command: &ClientCommand, env: &Env) -> Result<ClientRoutes, String> {
     let options = instance_server_options(env, None, command.provider.clone(), command.model.clone())?;
-    let sockets = daemon::instance::socket_dir(&options.directory);
+    let sockets = daemon::instance::sockets(&options.directory).dir;
     let discovered = client::discover_unix_servers(&sockets, client::DEFAULT_DISCOVERY_TIMEOUT).map_err(io)?;
     if !discovered.is_empty() && command.model.is_some() {
         return Err("Model selection is only valid when automatically activating a new server".into());
