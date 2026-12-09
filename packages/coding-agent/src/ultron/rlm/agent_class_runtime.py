@@ -9,7 +9,6 @@ import inspect
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -293,7 +292,7 @@ def _spill_dir() -> Path:
     base = (
         Path(configured)
         if configured
-        else Path(tempfile.gettempdir()) / f"ultron-{os.getuid()}" / "agent-args"
+        else Path(os.environ["TMPDIR"]) / f"ultron-{os.getuid()}" / "agent-args"
     )
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     return base

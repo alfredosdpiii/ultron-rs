@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 from typing import Any, Callable
@@ -364,7 +365,7 @@ def _serve_probe(args: dict[str, Any]) -> tuple[str, str]:
     code = args.get("code")
     if not isinstance(code, str) or not code.strip() or len(code) > 4_000:
         raise Rejected("probe takes a Python snippet in code (1..4000 chars)")
-    exit_code, stdout, stderr = _run_process(["python3", "-I", "-c", _PROBE_RUNNER, code], "/tmp", 5.0)
+    exit_code, stdout, stderr = _run_process(["python3", "-I", "-c", _PROBE_RUNNER, code], os.environ["TMPDIR"], 5.0)
     out = (stdout or "") + (f"\n[stderr]\n{stderr}" if stderr else "")
     out = _clip(out.strip() or "(no output)", 4_000)
     return f"probe (exit {exit_code})", out

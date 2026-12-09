@@ -105,7 +105,7 @@ directory must move.
 import os
 from pathlib import Path
 AM = "<skill dir>/scripts/am.mjs"   # the absolute path of this skill's scripts/am.mjs
-draft = Path(os.environ.get("TMPDIR", "/tmp")) / "am-draft.md"
+draft = Path(os.environ["TMPDIR"]) / "am-draft.md"
 session = os.environ.get("ULTRON_SESSION_ID") or (await sessions.read())["session"]["id"]
 draft.write_text(f'''---
 title: Title

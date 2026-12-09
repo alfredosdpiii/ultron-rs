@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -342,7 +341,7 @@ def _save(report: str, git: Git | None) -> str | None:
         if git_dir:
             directory = Path(git_dir, "ultron-review")
     if directory is None:
-        directory = Path(tempfile.gettempdir(), "ultron-review")
+        directory = Path(os.environ["TMPDIR"], "ultron-review")
     saved: str | None = None
     try:
         directory.mkdir(parents=True, exist_ok=True)
