@@ -150,7 +150,8 @@ pub fn ensure_temp_dir(dir: &Path) -> io::Result<()> {
 /// [`resolve_temp_dir`] over the process environment, created on demand.
 ///
 /// # Panics
-/// When the process has none of `ULTRON_TMPDIR`, a `TMPDIR` other than `/tmp`, `HOME` or `XDG_CACHE_HOME`.
+/// When the process has none of `ULTRON_TMPDIR`, a `TMPDIR` outside `/tmp`, `HOME` or `XDG_CACHE_HOME`; the
+/// `ultron` binary refuses to start in that environment, so it never gets here.
 pub fn temp_dir() -> PathBuf {
     let dir = resolve_temp_dir(&|key| std::env::var(key).ok())
         .expect("no temporary directory: set HOME, XDG_CACHE_HOME or ULTRON_TMPDIR (/tmp is never used)");
