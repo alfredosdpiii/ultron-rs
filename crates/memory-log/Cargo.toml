@@ -29,3 +29,7 @@ tempfile = "=3.27.0"
 [[test]]
 name = "it"
 path = "tests/it.rs"
+
+[[test]]
+name = "differential"
+path = "tests/differential.rs"
