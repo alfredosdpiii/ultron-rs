@@ -140,19 +140,28 @@ impl Instance {
 }
 
 /// Where a server directory's sockets live: the directory itself, unless its longest socket path would not fit in
-/// a Unix socket address; then a private runtime directory named after it.
+/// a Unix socket address; then `$XDG_RUNTIME_DIR/ultron/<hash of the directory>`. With no usable
+/// `XDG_RUNTIME_DIR` the directory itself is kept and `bind` reports the path as too long: `/tmp` is a `tmpfs`
+/// shared by every user, never a fallback.
 pub fn socket_dir(server_dir: &Path) -> PathBuf {
-    if server_dir.as_os_str().len() + 1 + protocol::sockets::LONGEST_NAME <= MAX_SOCKET_PATH {
+    socket_dir_in(
+        server_dir,
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from),
+    )
+}
+
+fn socket_dir_in(server_dir: &Path, runtime_dir: Option<PathBuf>) -> PathBuf {
+    let fits = |dir: &Path| dir.as_os_str().len() + 1 + protocol::sockets::LONGEST_NAME <= MAX_SOCKET_PATH;
+    if fits(server_dir) {
         return server_dir.to_path_buf();
     }
     let hex = &jsrt::hash::sha256_hex(server_dir.as_os_str().as_encoded_bytes())[..12];
-    let under = |temp: PathBuf| {
-        temp.join(format!("ultron-{}", rustix::process::getuid().as_raw()))
-            .join(hex)
-    };
-    Some(under(std::env::temp_dir()))
-        .filter(|dir| dir.as_os_str().len() + 1 + protocol::sockets::LONGEST_NAME <= MAX_SOCKET_PATH)
-        .unwrap_or_else(|| under(PathBuf::from("/tmp")))
+    runtime_dir
+        .map(|runtime| runtime.join("ultron").join(hex))
+        .filter(|dir| fits(dir))
+        .unwrap_or_else(|| server_dir.to_path_buf())
 }
 
 pub fn socket_path(server_dir: &Path, server_id: &str) -> PathBuf {
@@ -240,4 +249,25 @@ pub fn render(running: &[Running]) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_server_directory_puts_its_sockets_under_the_runtime_dir_and_never_tmp() {
+        let long = Path::new("/home/u").join("d".repeat(MAX_SOCKET_PATH));
+        let runtime = socket_dir_in(&long, Some(PathBuf::from("/run/user/1000")));
+        assert!(runtime.starts_with("/run/user/1000/ultron"), "{}", runtime.display());
+        assert_eq!(
+            socket_dir_in(&long, None),
+            long,
+            "no runtime dir keeps the directory itself"
+        );
+        assert_eq!(
+            socket_dir_in(Path::new("/s"), Some(PathBuf::from("/r"))),
+            Path::new("/s")
+        );
+    }
 }

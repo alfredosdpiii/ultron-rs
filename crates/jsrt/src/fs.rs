@@ -80,29 +80,35 @@ fn trim_trailing_slash(raw: String) -> PathBuf {
     }
 }
 
-/// Disk-backed temporary directory for Ultron scratch files so `/tmp` (`tmpfs`) does not fill up:
+/// Disk-backed temporary directory for Ultron scratch files; `/tmp` is a `tmpfs`, so it is never the answer:
 /// 1. `ULTRON_TMPDIR` when set and non-empty.
-/// 2. `TMPDIR` when set, non-empty, and not `/tmp`.
+/// 2. `TMPDIR` when set, non-empty, and outside `/tmp`.
 /// 3. `<ULTRON_CODING_AGENT_DIR>/tmp` or `<HOME>/.ultron/agent/tmp` when `HOME` is set.
-/// 4. Falls back to `std::env::temp_dir()`.
+/// 4. `<XDG_CACHE_HOME>/ultron/tmp` when that is set.
+///
+/// # Panics
+/// When none of `ULTRON_TMPDIR`, a usable `TMPDIR`, `HOME` or `XDG_CACHE_HOME` is set.
 pub fn resolve_temp_dir(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    if let Some(dir) = var("ULTRON_TMPDIR").filter(|v| !v.is_empty()) {
+    let set = |key: &str| var(key).filter(|v| !v.is_empty());
+    if let Some(dir) = set("ULTRON_TMPDIR") {
         return trim_trailing_slash(dir);
     }
-    if let Some(dir) = var("TMPDIR").filter(|v| !v.is_empty()) {
-        let path = trim_trailing_slash(dir);
-        if path != Path::new("/tmp") {
-            return path;
-        }
+    if let Some(path) = set("TMPDIR").map(trim_trailing_slash)
+        && !path.starts_with("/tmp")
+    {
+        return path;
     }
-    if let Some(home) = var("HOME").filter(|v| !v.is_empty()) {
-        let agent_dir = match var("ULTRON_CODING_AGENT_DIR").filter(|v| !v.is_empty()) {
+    if let Some(home) = set("HOME") {
+        let agent_dir = match set("ULTRON_CODING_AGENT_DIR") {
             Some(dir) => PathBuf::from(crate::path::normalize_path(&dir, &home)),
             None => PathBuf::from(&home).join(".ultron").join("agent"),
         };
         return agent_dir.join("tmp");
     }
-    std::env::temp_dir()
+    match set("XDG_CACHE_HOME") {
+        Some(cache) => PathBuf::from(cache).join("ultron").join("tmp"),
+        None => panic!("no temporary directory: set HOME, XDG_CACHE_HOME or ULTRON_TMPDIR (/tmp is never used)"),
+    }
 }
 
 /// Ensure `dir` exists (0700 on Unix).
@@ -118,8 +124,7 @@ pub fn ensure_temp_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Process-default disk-backed temporary directory (`~/.ultron/agent/tmp` unless overridden by `ULTRON_TMPDIR`
-/// or a non-`/tmp` `TMPDIR`), created on demand.
+/// [`resolve_temp_dir`] over the process environment, created on demand.
 pub fn temp_dir() -> PathBuf {
     let dir = resolve_temp_dir(&|key| std::env::var(key).ok());
     let _ = ensure_temp_dir(&dir);
@@ -127,6 +132,7 @@ pub fn temp_dir() -> PathBuf {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 
@@ -202,5 +208,15 @@ mod tests {
             ])),
             PathBuf::from("/home/u/custom-agent/tmp")
         );
+        assert_eq!(
+            resolve_temp_dir(&map(&[("TMPDIR", "/tmp/user/1000"), ("XDG_CACHE_HOME", "/c")])),
+            PathBuf::from("/c/ultron/tmp")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no temporary directory")]
+    fn resolve_temp_dir_never_falls_back_to_tmp() {
+        resolve_temp_dir(&|key| (key == "TMPDIR").then(|| "/tmp".to_string()));
     }
 }

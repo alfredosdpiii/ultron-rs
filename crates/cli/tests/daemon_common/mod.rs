@@ -1,6 +1,7 @@
 //! Shared helpers for the daemon process tests: a scripted Anthropic SSE server, private temp homes, the Rust server
 //! process, and a check that every process a test started is gone.
 #![allow(dead_code, reason = "shared test helper used across integration test binaries")]
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -147,9 +148,12 @@ impl Home {
             .current_dir(self.cwd())
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &self.root)
-            // A long server directory puts its sockets under the temp dir (daemon::instance::socket_dir): the
+            // A long server directory puts its sockets under the runtime dir (daemon::instance::socket_dir): the
             // child must resolve the same one as the test that binds or reads them.
-            .env("TMPDIR", std::env::temp_dir())
+            .env(
+                "XDG_RUNTIME_DIR",
+                std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default(),
+            )
             .env(config::paths::ENV_AGENT_DIR, self.agent())
             .env(config::paths::ENV_SERVER_DIR, self.server_dir())
             .env("ANTHROPIC_API_KEY", "test-key")
