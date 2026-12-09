@@ -1009,7 +1009,6 @@ pub fn session_observer(
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 
@@ -1038,7 +1037,7 @@ mod tests {
 
     #[test]
     fn verifier_receipt_gates_gh_pr_merge() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path();
         let git = |args: &[&str]| {
             let status = Command::new("git")
@@ -1140,7 +1139,7 @@ mod tests {
 
     #[test]
     fn pre_pr_refuses_dirty_tracked_tree_and_short_waiver() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path();
         run_test_git(repo, &["init", "-q"]);
         std::fs::write(repo.join("README.md"), "hello\n").unwrap();
@@ -1175,7 +1174,7 @@ mod tests {
 
     #[test]
     fn pre_pr_refusal_runs_full_loki_pre_pr_and_writes_attestation() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path();
         run_test_git(repo, &["init", "-q"]);
         std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
