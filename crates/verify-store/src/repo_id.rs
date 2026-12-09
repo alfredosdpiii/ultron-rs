@@ -14,7 +14,7 @@ pub fn store_root() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let home = std::env::var_os("HOME").map_or_else(jsrt::fs::temp_dir, PathBuf::from);
     home.join(".ultron").join("verify")
 }
 

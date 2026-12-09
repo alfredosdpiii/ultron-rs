@@ -3632,6 +3632,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "ultron-jsrt",
 ]
 
 [[package]]

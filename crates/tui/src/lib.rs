@@ -97,7 +97,7 @@ pub use overlay::{
     Anchor, OverlayOptions, SizeValue, composite_line, render_split, resolve_overlay_layout, split_widths,
 };
 pub use render_debug::{
-    LocalStamp, RENDER_DUMP_DIR, RenderDebug, TUI_DEBUG_ENV, TUI_DEBUG_REDRAW_ENV, render_dump_name, write_log_path,
+    LocalStamp, RenderDebug, TUI_DEBUG_ENV, TUI_DEBUG_REDRAW_ENV, render_dump_name, write_log_path,
 };
 pub use renderer::Renderer;
 pub use screen::{AltScreen, StackEntry, allocate_stack_sizes, stack_lines};

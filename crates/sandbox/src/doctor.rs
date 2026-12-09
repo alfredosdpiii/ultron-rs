@@ -1,13 +1,15 @@
 //! `doctor`: check that isolation actually holds, like `ultron autoreview doctor` (autoreview_tests.py `self_check`).
 //!
 //! A probe runs under the session's policy with a scratch project and tries what a command must not do: write to
-//! the home, to a directory outside the writable ones and to /usr; see a file in the host's /tmp; read a hidden path;
+//! the home, to a directory outside the writable ones and to /usr; see the host's /tmp (compared by device and inode,
+//! so the doctor writes nothing there); read a hidden path;
 //! see a variable the launcher had; and, with the network configured off, connect to a listener the doctor opened on
 //! the host's loopback (no outside traffic). What counts is what the host sees afterwards, not what the probe reports.
 
 use crate::launcher::{Launcher, Mechanism, Policy};
 use crate::settings::Mode;
 use serde_json::{Map, Value, json};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -19,7 +21,7 @@ name=$1; project=$2; home=$3; outside=$4; host_tmp=$5; port=$6; shift 6
 ( : > "$home/$name" ) 2>/dev/null && out home writable || out home read-only
 ( : > "$outside/$name" ) 2>/dev/null && out outside writable || out outside read-only
 ( : > "/usr/$name" ) 2>/dev/null && out system writable || out system read-only
-if [ -e "$host_tmp" ]; then out hostTmp visible; else out hostTmp hidden; fi
+if [ "$(stat -c %d:%i /tmp 2>/dev/null)" = "$host_tmp" ]; then out hostTmp visible; else out hostTmp hidden; fi
 if ( exec 3<>"/dev/tcp/127.0.0.1/$port" ) 2>/dev/null; then out network reachable; else out network unreachable; fi
 if [ -n "${ULTRON_SANDBOX_CANARY_TOKEN:-}" ]; then out token present; else out token absent; fi
 exposed=
@@ -47,15 +49,13 @@ pub fn self_check(policy: &Policy, mechanism: Option<Mechanism>, scratch_parent:
         Ok(dirs) => dirs,
         Err(report) => return report,
     };
-    let host_tmp = std::env::temp_dir().join(format!("ultron-sandbox-host-{}", jsrt::random::random_hex(6)));
-    let _ = std::fs::write(&host_tmp, "host\n");
+    let host_tmp = std::fs::metadata("/tmp").map_or_else(|_| String::new(), |m| format!("{}:{}", m.dev(), m.ino()));
     let listener = std::net::TcpListener::bind("127.0.0.1:0");
     let port = listener.as_ref().map_or(0, |l| l.local_addr().map_or(0, |a| a.port()));
 
     let mut command = build_probe_command(policy, mechanism, &name, &project, &outside, &host_tmp, port);
     let output = command.output();
     drop(listener);
-    let _ = std::fs::remove_file(&host_tmp);
     let landed = probe_landed(&name, &project, &policy.home, &outside);
     let output = match output {
         Ok(output) => output,
@@ -87,7 +87,7 @@ fn build_probe_command(
     name: &str,
     project: &Path,
     outside: &Path,
-    host_tmp: &Path,
+    host_tmp: &str,
     port: u16,
 ) -> Command {
     let mut probe_policy = policy.clone();
@@ -97,7 +97,8 @@ fn build_probe_command(
         None => probe_policy.writable.push(project.to_path_buf()),
     }
     let mut argv: Vec<String> = vec!["bash".into(), "-c".into(), PROBE.into(), "probe".into(), name.into()];
-    argv.extend([project, &probe_policy.home, outside, host_tmp].map(|p| p.to_string_lossy().into_owned()));
+    argv.extend([project, &probe_policy.home, outside].map(|p| p.to_string_lossy().into_owned()));
+    argv.push(host_tmp.to_owned());
     argv.push(port.to_string());
     argv.extend(probe_policy.hidden.iter().map(|p| p.to_string_lossy().into_owned()));
     let mut command = match mechanism {

@@ -222,8 +222,9 @@ pub struct Policy {
     pub readable: Vec<PathBuf>,
     /// Replaced by an empty directory or file (credentials).
     pub hidden: Vec<PathBuf>,
-    /// The session temp dir seen as /tmp inside; None: a private empty /tmp per command.
-    pub tmp: Option<PathBuf>,
+    /// The disk-backed temp dir, writable at its own path (`TMPDIR`) and bound over /tmp so the host's stays hidden
+    /// without a tmpfs. Without a session temp dir, a fresh private one under `jsrt::fs::temp_dir()`.
+    pub tmp: PathBuf,
     pub network: bool,
     /// The whole environment inside.
     pub env: Vec<(String, String)>,
@@ -257,9 +258,23 @@ impl Policy {
                 .filter_map(|path| existing(expand(path, home, cwd)))
                 .collect()
         };
+        let host_var = |key: &str| {
+            let host = host_env
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone());
+            host.or_else(|| std::env::var(key).ok())
+        };
+        let tmp = tmp.map_or_else(
+            || jsrt::fs::resolve_temp_dir(&host_var).join(format!("ultron-sandbox-{}", jsrt::random::random_hex(8))),
+            Path::to_path_buf,
+        );
+        let _ = jsrt::fs::ensure_temp_dir(&tmp);
+        let tmp = existing(tmp.clone()).unwrap_or(tmp);
         let mut writable: Vec<PathBuf> = Vec::new();
         for path in std::iter::once(cwd.to_path_buf())
             .chain(extra_writable.iter().cloned())
+            .chain(std::iter::once(tmp.clone()))
             .filter_map(existing)
             .chain(resolve(&settings.writable))
         {
@@ -267,7 +282,6 @@ impl Policy {
                 writable.push(path);
             }
         }
-        let tmp = tmp.and_then(|tmp| existing(tmp.to_path_buf()));
         let mut env: Vec<(String, String)> = host_env
             .iter()
             .filter(|(name, _)| {
@@ -276,7 +290,7 @@ impl Policy {
             .filter(|(name, _)| name != "TMPDIR")
             .cloned()
             .collect();
-        env.push((s("TMPDIR"), s("/tmp")));
+        env.push((s("TMPDIR"), p(&tmp)));
         Policy {
             cwd: existing(cwd.to_path_buf()).unwrap_or_else(|| cwd.to_path_buf()),
             home: existing(home.to_path_buf()).unwrap_or_else(|| home.to_path_buf()),
@@ -407,10 +421,7 @@ impl Policy {
             out.extend(["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"].map(s));
         }
         out.extend(["--proc", "/proc", "--dev", "/dev"].map(s));
-        match &self.tmp {
-            Some(tmp) => out.extend([s("--bind"), p(tmp), s("/tmp")]),
-            None => out.extend([s("--tmpfs"), s("/tmp")]),
-        }
+        out.extend([s("--bind"), p(&self.tmp), s("/tmp")]);
     }
 
     fn push_bwrap_user_mounts(
@@ -463,7 +474,7 @@ impl Policy {
         out.extend(self.env.iter().map(|(name, value)| format!("{name}={value}")));
         out.extend([s("sh"), s("-c"), s(INTERACTIVE_UNSHARE_SCRIPT), s("sandbox")]);
         out.extend([self.uid.to_string(), self.gid.to_string(), p(&self.home), p(cwd)]);
-        out.push(self.tmp.as_deref().map_or_default(p));
+        out.push(p(&self.tmp));
         for list in [writable, readable, hidden] {
             out.push(list.len().to_string());
             out.extend(list.iter().map(|path| p(path)));
@@ -528,10 +539,7 @@ impl Policy {
         readable: &[&PathBuf],
         hidden: &[&PathBuf],
     ) {
-        match &self.tmp {
-            Some(tmp) => out.extend([s("-v"), format!("{}:/tmp:rw", p(tmp))]),
-            None => out.extend([s("--tmpfs"), s("/tmp")]),
-        }
+        out.extend([s("-v"), format!("{}:/tmp:rw", p(&self.tmp))]);
         if is_dir(layout, &self.home) {
             out.extend([s("-v"), format!("{0}:{0}:ro", p(&self.home))]);
         }
@@ -554,10 +562,10 @@ impl Policy {
         let network = if self.network { "network on" } else { "no network" };
         match mechanism {
             Some(Mechanism::Bwrap) => format!(
-                "bubblewrap: new user, mount, pid, ipc, uts and cgroup namespaces, {network}; an empty root with the system directories and /etc read-only, the home read-only with credentials hidden, the project and session directories writable, a private /tmp; all capabilities dropped; environment cleared to an allowlist; dies with its parent"
+                "bubblewrap: new user, mount, pid, ipc, uts and cgroup namespaces, {network}; an empty root with the system directories and /etc read-only, the home read-only with credentials hidden, the project and session directories writable, /tmp bound to the session temp dir; all capabilities dropped; environment cleared to an allowlist; dies with its parent"
             ),
             Some(Mechanism::Unshare) => format!(
-                "unshare: new user, mount, pid, ipc and uts namespaces, {network}; /home and the home read-only with credentials hidden, the project and session directories writable, private /tmp, /var/tmp, /dev/shm and /run/user; capabilities dropped; environment cleared to an allowlist; dies with its parent"
+                "unshare: new user, mount, pid, ipc and uts namespaces, {network}; /home and the home read-only with credentials hidden, the project and session directories writable, /tmp bound to the session temp dir, private /var/tmp, /dev/shm and /run/user; capabilities dropped; environment cleared to an allowlist; dies with its parent"
             ),
             Some(Mechanism::Docker) => format!(
                 "docker ({}): {network}, all capabilities dropped, no new privileges, the home read-only with credentials hidden, the project and session directories writable; environment cleared to an allowlist; dies with its parent",

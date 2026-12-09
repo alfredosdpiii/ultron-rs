@@ -244,13 +244,18 @@ fn project_skills_in_discovered_dirs_with_unique_names() {
 /// `jsrt::fs::temp_dir()`. Exempt files only compare a path against `/tmp` and write nothing there.
 #[test]
 fn no_tmp_literal_in_prod_src() {
-    const EXEMPT: [&str; 3] = [
-        // The resolver refuses a `TMPDIR` of `/tmp`.
+    const EXEMPT: [&str; 6] = [
+        // Reads the host /tmp's device and inode to prove the sandbox hides it.
+        "sandbox/src/doctor.rs",
+        // The resolver refuses a `TMPDIR` under `/tmp`.
         "jsrt/src/fs.rs",
         // Display only: strips a scratch-root prefix from the shown cwd.
         "interactive/src/status_line/mod.rs",
         // Classifies a refused write as one to the sandbox's private /tmp.
         "sandbox/src/refusal.rs",
+        // Mount targets: a disk-backed directory is bound over /tmp inside the sandbox.
+        "sandbox/src/launcher.rs",
+        "verify-store/src/hermetic.rs",
     ];
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
@@ -271,5 +276,9 @@ fn no_tmp_literal_in_prod_src() {
         );
     }
     hits.sort();
-    assert!(hits.is_empty(), "/tmp in shipped code (use jsrt::fs::temp_dir):\n{}", hits.join("\n"));
+    assert!(
+        hits.is_empty(),
+        "/tmp in shipped code (use jsrt::fs::temp_dir):\n{}",
+        hits.join("\n")
+    );
 }

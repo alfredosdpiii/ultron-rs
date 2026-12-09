@@ -255,7 +255,7 @@ fn run_remote_mutation(
         return Err(format!("rsync to {host} failed"));
     }
 
-    let diff_local = std::env::temp_dir().join(format!("ultron-diff-{repo_id}.patch"));
+    let diff_local = jsrt::fs::temp_dir().join(format!("ultron-diff-{repo_id}.patch"));
     std::fs::write(&diff_local, diff_text).map_err(|err| format!("write temp diff: {err}"))?;
     let diff_dest = format!("{host}:~/.ultron/verify-offload/{repo_id}/pr.diff");
     let _ = Command::new("scp")

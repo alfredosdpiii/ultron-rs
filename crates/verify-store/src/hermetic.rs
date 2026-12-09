@@ -16,9 +16,11 @@ pub struct HermeticCiOutcome {
     pub sandbox_mode: Option<String>,
 }
 
-/// Build a `bwrap` argv that runs `shell_cmd` inside `workdir` with no network and a clean env.
-pub fn build_bwrap_args(workdir: &Path, shell_cmd: &str) -> Vec<String> {
+/// Build a `bwrap` argv that runs `shell_cmd` inside `workdir` with no network and a clean env. `scratch`, a
+/// disk-backed directory, is `HOME` and `TMPDIR` and is bound over `/tmp` so the host's stays hidden.
+pub fn build_bwrap_args(workdir: &Path, scratch: &Path, shell_cmd: &str) -> Vec<String> {
     let dir = workdir.to_string_lossy().to_string();
+    let scratch = scratch.to_string_lossy().to_string();
     let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
     vec![
         "--ro-bind".to_string(),
@@ -28,8 +30,12 @@ pub fn build_bwrap_args(workdir: &Path, shell_cmd: &str) -> Vec<String> {
         "/dev".to_string(),
         "--proc".to_string(),
         "/proc".to_string(),
-        "--tmpfs".to_string(),
+        "--bind".to_string(),
+        scratch.clone(),
         "/tmp".to_string(),
+        "--bind".to_string(),
+        scratch.clone(),
+        scratch.clone(),
         "--bind".to_string(),
         dir.clone(),
         dir.clone(),
@@ -44,7 +50,10 @@ pub fn build_bwrap_args(workdir: &Path, shell_cmd: &str) -> Vec<String> {
         path_env,
         "--setenv".to_string(),
         "HOME".to_string(),
-        "/tmp".to_string(),
+        scratch.clone(),
+        "--setenv".to_string(),
+        "TMPDIR".to_string(),
+        scratch,
         "--setenv".to_string(),
         "CI".to_string(),
         "true".to_string(),
@@ -55,10 +64,11 @@ pub fn build_bwrap_args(workdir: &Path, shell_cmd: &str) -> Vec<String> {
     ]
 }
 
-fn run_step_hermetic(workdir: &Path, shell_cmd: &str, use_bwrap: bool) -> Result<(), String> {
+fn run_step_hermetic(workdir: &Path, scratch: &Path, shell_cmd: &str, use_bwrap: bool) -> Result<(), String> {
+    std::fs::create_dir_all(scratch).map_err(|err| format!("create {}: {err}", scratch.display()))?;
     let output = if use_bwrap && let Some(bwrap) = on_path("bwrap") {
         Command::new(bwrap)
-            .args(build_bwrap_args(workdir, shell_cmd))
+            .args(build_bwrap_args(workdir, scratch, shell_cmd))
             .stdin(Stdio::null())
             .output()
             .map_err(|err| format!("spawn bwrap: {err}"))?
@@ -69,7 +79,8 @@ fn run_step_hermetic(workdir: &Path, shell_cmd: &str, use_bwrap: bool) -> Result
             .current_dir(workdir)
             .env_clear()
             .env("PATH", path_env)
-            .env("HOME", std::env::temp_dir())
+            .env("HOME", scratch)
+            .env("TMPDIR", scratch)
             .env("CI", "true")
             .stdin(Stdio::null())
             .output()
@@ -102,7 +113,7 @@ pub fn run_hermetic_ci(repo_root: &Path, paths: &StorePaths) -> HermeticCiOutcom
     };
     for step in steps.into_iter().filter(|step| step.local_safe) {
         let label = format!("{}:{}", step.workflow, step.command);
-        match run_step_hermetic(workdir, &step.command, use_bwrap) {
+        match run_step_hermetic(workdir, &paths.root.join("tmp"), &step.command, use_bwrap) {
             Ok(()) => outcome.passed.push(label),
             Err(err) => outcome.blocking.push(format!("verify/hermetic-ci ({label}): {err}")),
         }

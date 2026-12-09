@@ -36,7 +36,7 @@ fn policy(network: bool) -> Policy {
             "/home/u/.config/gh".into(),
             "/home/u/.ultron".into(),
         ],
-        tmp: None,
+        tmp: "/home/u/.ultron/session/tmp".into(),
         network,
         env: Vec::new(),
         image: None,

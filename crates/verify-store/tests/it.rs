@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -261,8 +262,13 @@ fn contracts_replay_hermetic_and_ab_evals() {
         vec!["exec", "go:github.com/tufin/oasdiff", "--", "oasdiff"]
     );
 
-    let bwrap = build_bwrap_args(Path::new("/tmp/demo"), "cargo test");
+    let bwrap = build_bwrap_args(Path::new("/w/demo"), Path::new("/s/tmp"), "cargo test");
     assert!(bwrap.iter().any(|arg| arg == "--unshare-net"));
+    assert!(
+        bwrap.join(" ").contains("--bind /s/tmp /tmp"),
+        "the host /tmp is hidden behind the scratch dir"
+    );
+    assert!(bwrap.join(" ").contains("--setenv TMPDIR /s/tmp"));
     assert!(bwrap.iter().any(|arg| arg == "--clearenv"));
 
     assert!(evaluate_ab_regression("t1", true, true).is_none());
