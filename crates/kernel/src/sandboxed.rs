@@ -3,7 +3,7 @@
 //! Without it the kernel process can `open()` and write anywhere the user can, bypassing the host's write checks.
 //! With it the kernel starts through the same [`sandbox::Launcher`] policy as the session's bash: the project, the
 //! session's extra writable dirs, the snapshot directory and the spill directory writable; the home read-only with
-//! credentials hidden; a private /tmp; the environment cleared to the policy's allowlist plus the kernel's own
+//! credentials hidden; /tmp bound to the session temp dir; the environment cleared to the policy's allowlist plus the kernel's own
 //! variables. The interpreter's prefix and runtime.py's directory are added read-only so Python can start.
 //!
 //! The protocol descriptors (fd 3 and fd 4) are inherited: bubblewrap and `unshare` pass inherited descriptors through
