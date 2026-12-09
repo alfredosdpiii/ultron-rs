@@ -189,11 +189,6 @@ pub fn running_image(exe: PathBuf, image: PathBuf, exists: &dyn Fn(&Path) -> boo
     if !exists(&exe) && exists(&image) { image } else { exe }
 }
 
-/// Ultron's disk-backed temporary directory: `ULTRON_TMPDIR`, else non-`/tmp` `TMPDIR`, else `<agent dir>/tmp`.
-pub fn tmpdir(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    jsrt::fs::resolve_temp_dir(var)
-}
-
 /// `mkdtempSync(join(base, prefix))`: a new directory only this user can enter (0700), `prefix` plus six random hex
 /// digits.
 pub fn private_temp_dir(base: &Path, prefix: &str) -> std::io::Result<PathBuf> {

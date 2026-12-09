@@ -251,7 +251,7 @@ fn prepare_agy_launch_dir(
     if parsed.hooks {
         ensure_agy_hooks(home).map_err(|e| format!("could not configure agy hooks: {e}"))?;
     }
-    let base = config::paths::tmpdir(var);
+    let base = jsrt::fs::temp_dir_for(var);
     let dir = config::paths::private_temp_dir(&base, "ultron-agy-").map_err(|e| format!("{}: {e}", base.display()))?;
     Ok(Some(dir))
 }

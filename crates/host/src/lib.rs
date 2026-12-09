@@ -273,8 +273,7 @@ pub(crate) fn command_env(
             None => std::env::var(key).ok(),
         })
     };
-    let tmp = jsrt::fs::resolve_temp_dir(&var);
-    let _ = jsrt::fs::ensure_temp_dir(&tmp);
+    let tmp = jsrt::fs::temp_dir_for(&var);
     if let Some(base) = base {
         process.env_clear().envs(base.iter().map(|(key, value)| (key, value)));
     }

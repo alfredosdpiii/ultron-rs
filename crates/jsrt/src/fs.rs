@@ -82,32 +82,39 @@ fn trim_trailing_slash(raw: String) -> PathBuf {
 
 /// Disk-backed temporary directory for Ultron scratch files; `/tmp` is a `tmpfs`, so it is never the answer:
 /// 1. `ULTRON_TMPDIR` when set and non-empty.
-/// 2. `TMPDIR` when set, non-empty, and outside `/tmp`.
+/// 2. `TMPDIR` when set, non-empty, and not `/tmp` itself.
 /// 3. `<ULTRON_CODING_AGENT_DIR>/tmp` or `<HOME>/.ultron/agent/tmp` when `HOME` is set.
 /// 4. `<XDG_CACHE_HOME>/ultron/tmp` when that is set.
 ///
-/// # Panics
-/// When none of `ULTRON_TMPDIR`, a usable `TMPDIR`, `HOME` or `XDG_CACHE_HOME` is set.
-pub fn resolve_temp_dir(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+/// None when none of them is set: there is no fallback to the system temp directory.
+pub fn resolve_temp_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |key: &str| var(key).filter(|v| !v.is_empty());
     if let Some(dir) = set("ULTRON_TMPDIR") {
-        return trim_trailing_slash(dir);
+        return Some(trim_trailing_slash(dir));
     }
     if let Some(path) = set("TMPDIR").map(trim_trailing_slash)
-        && !path.starts_with("/tmp")
+        && path != Path::new("/tmp")
     {
-        return path;
+        return Some(path);
     }
     if let Some(home) = set("HOME") {
         let agent_dir = match set("ULTRON_CODING_AGENT_DIR") {
             Some(dir) => PathBuf::from(crate::path::normalize_path(&dir, &home)),
             None => PathBuf::from(&home).join(".ultron").join("agent"),
         };
-        return agent_dir.join("tmp");
+        return Some(agent_dir.join("tmp"));
     }
-    match set("XDG_CACHE_HOME") {
-        Some(cache) => PathBuf::from(cache).join("ultron").join("tmp"),
-        None => panic!("no temporary directory: set HOME, XDG_CACHE_HOME or ULTRON_TMPDIR (/tmp is never used)"),
+    set("XDG_CACHE_HOME").map(|cache| PathBuf::from(cache).join("ultron").join("tmp"))
+}
+
+/// [`resolve_temp_dir`] over an injected environment `var`, else [`temp_dir`] (the process's own), created on demand.
+pub fn temp_dir_for(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    match resolve_temp_dir(var) {
+        Some(dir) => {
+            let _ = ensure_temp_dir(&dir);
+            dir
+        }
+        None => temp_dir(),
     }
 }
 
@@ -125,8 +132,12 @@ pub fn ensure_temp_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// [`resolve_temp_dir`] over the process environment, created on demand.
+///
+/// # Panics
+/// When the process has none of `ULTRON_TMPDIR`, a `TMPDIR` other than `/tmp`, `HOME` or `XDG_CACHE_HOME`.
 pub fn temp_dir() -> PathBuf {
-    let dir = resolve_temp_dir(&|key| std::env::var(key).ok());
+    let dir = resolve_temp_dir(&|key| std::env::var(key).ok())
+        .expect("no temporary directory: set HOME, XDG_CACHE_HOME or ULTRON_TMPDIR (/tmp is never used)");
     let _ = ensure_temp_dir(&dir);
     dir
 }
@@ -191,32 +202,34 @@ mod tests {
                 ("TMPDIR", "/custom"),
                 ("HOME", "/home/u")
             ])),
-            PathBuf::from("/var/ultron-tmp")
+            Some(PathBuf::from("/var/ultron-tmp"))
         );
         assert_eq!(
             resolve_temp_dir(&map(&[("TMPDIR", "/custom/tmp/"), ("HOME", "/home/u")])),
-            PathBuf::from("/custom/tmp")
+            Some(PathBuf::from("/custom/tmp"))
         );
         assert_eq!(
             resolve_temp_dir(&map(&[("TMPDIR", "/tmp/"), ("HOME", "/home/u")])),
-            PathBuf::from("/home/u/.ultron/agent/tmp")
+            Some(PathBuf::from("/home/u/.ultron/agent/tmp"))
         );
         assert_eq!(
             resolve_temp_dir(&map(&[
                 ("HOME", "/home/u"),
                 ("ULTRON_CODING_AGENT_DIR", "~/custom-agent")
             ])),
-            PathBuf::from("/home/u/custom-agent/tmp")
+            Some(PathBuf::from("/home/u/custom-agent/tmp"))
         );
         assert_eq!(
-            resolve_temp_dir(&map(&[("TMPDIR", "/tmp/user/1000"), ("XDG_CACHE_HOME", "/c")])),
-            PathBuf::from("/c/ultron/tmp")
+            resolve_temp_dir(&map(&[("TMPDIR", "/tmp/"), ("XDG_CACHE_HOME", "/c")])),
+            Some(PathBuf::from("/c/ultron/tmp"))
         );
     }
 
     #[test]
-    #[should_panic(expected = "no temporary directory")]
     fn resolve_temp_dir_never_falls_back_to_tmp() {
-        resolve_temp_dir(&|key| (key == "TMPDIR").then(|| "/tmp".to_string()));
+        assert_eq!(
+            resolve_temp_dir(&|key| (key == "TMPDIR").then(|| "/tmp".to_string())),
+            None
+        );
     }
 }

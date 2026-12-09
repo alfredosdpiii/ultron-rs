@@ -69,11 +69,12 @@ fn host_sandbox_refusal_note_under_each_backend() {
             Some(mechanism),
         );
         assert_eq!(host.launcher().unwrap().mechanism(), Some(mechanism));
+        let session_tmp = host.launcher().unwrap().policy.tmp.display().to_string();
         let kernel = Kernel::new(KernelOptions::new(&project, runtime()), Arc::new(host)).unwrap();
         let (home_text, project_text) = (home.display().to_string(), project.display().to_string());
         let read_only = |path: &str| {
             format!(
-                "[sandbox: writing {path} was blocked: writes outside the project are blocked by the sandbox. Writable: {project_text}, {project_text}/.jobs, /tmp; the sandbox.writable setting adds paths]\n[exit code 1]\n"
+                "[sandbox: writing {path} was blocked: writes outside the project are blocked by the sandbox. Writable: {project_text}, {project_text}/.jobs, {session_tmp}, /tmp; the sandbox.writable setting adds paths]\n[exit code 1]\n"
             )
         };
 

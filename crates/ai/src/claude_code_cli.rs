@@ -130,8 +130,7 @@ pub fn child_env(options: &StreamOptions) -> Env {
     for name in PARENT_SESSION_ENV {
         env.remove(*name);
     }
-    let tmp = jsrt::fs::resolve_temp_dir(&|key| env.get(key).cloned());
-    let _ = jsrt::fs::ensure_temp_dir(&tmp);
+    let tmp = jsrt::fs::temp_dir_for(&|key| env.get(key).cloned());
     env.insert("TMPDIR".into(), tmp.to_string_lossy().into_owned());
     env
 }

@@ -508,7 +508,7 @@ fn configure_app(
     app.set_autocomplete_waker(move || {
         let _ = wake.send(UiEvent::Wake);
     });
-    let (debug, termux) = terminal_debug(env, &jsrt::fs::resolve_temp_dir(&*env.var).join("tui"));
+    let (debug, termux) = terminal_debug(env, &jsrt::fs::temp_dir_for(&*env.var).join("tui"));
     app.set_terminal_debug(debug, termux);
 }
 

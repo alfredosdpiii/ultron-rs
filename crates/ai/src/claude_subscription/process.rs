@@ -1056,7 +1056,7 @@ pub fn run(
     let temp_root = config
         .temp_root
         .clone()
-        .unwrap_or_else(|| jsrt::fs::resolve_temp_dir(&|key| env.get(key).cloned()));
+        .unwrap_or_else(|| jsrt::fs::temp_dir_for(&|key| env.get(key).cloned()));
     jsrt::fs::ensure_temp_dir(&temp_root).map_err(|e| ClaudeError::Failed(e.to_string()))?;
     env.insert("TMPDIR".into(), temp_root.to_string_lossy().into_owned());
     let mut cleanup = Cleanup {

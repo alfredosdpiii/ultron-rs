@@ -45,7 +45,7 @@ pub fn control_dir(var: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Stri
         .filter(|v| !v.is_empty())
     {
         Some(runtime) => Path::new(&runtime).join("ultron-claude"),
-        None => config::paths::tmpdir(var).join(format!("ultron-claude-{uid}")),
+        None => jsrt::fs::temp_dir_for(var).join(format!("ultron-claude-{uid}")),
     };
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     let meta = std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

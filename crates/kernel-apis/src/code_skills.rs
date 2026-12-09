@@ -259,12 +259,10 @@ pub struct CodeSkillsOptions {
 impl CodeSkillsOptions {
     /// The disk-backed temp dir of the environment test kernels start from.
     fn temp_dir(&self) -> PathBuf {
-        let dir = match &self.base_env {
-            Some(env) => jsrt::fs::resolve_temp_dir(&|key| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
+        match &self.base_env {
+            Some(env) => jsrt::fs::temp_dir_for(&|key| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
             None => jsrt::fs::temp_dir(),
-        };
-        let _ = jsrt::fs::ensure_temp_dir(&dir);
-        dir
+        }
     }
 
     /// Options with the default test budget and this process's environment for test kernels.

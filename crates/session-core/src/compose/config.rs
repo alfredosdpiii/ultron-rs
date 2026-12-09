@@ -155,8 +155,7 @@ impl Config {
     /// The environment every child of the session starts from; its `TMPDIR` is the disk-backed temp dir.
     pub fn child_env(&self) -> Vec<(String, String)> {
         let mut env = session_environment(&*self.var);
-        let tmp = jsrt::fs::resolve_temp_dir(&*self.var);
-        let _ = jsrt::fs::ensure_temp_dir(&tmp);
+        let tmp = jsrt::fs::temp_dir_for(&*self.var);
         env.retain(|(key, _)| key != "TMPDIR");
         env.push(("TMPDIR".to_string(), tmp.display().to_string()));
         if !env.iter().any(|(key, _)| key == config::keys::WORKSTREAM_DIR_ENV) {

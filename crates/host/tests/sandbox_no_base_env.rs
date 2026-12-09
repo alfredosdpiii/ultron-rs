@@ -31,12 +31,14 @@ fn host_w18s_a_sandboxed_host_without_a_base_env_never_reads_the_process_env() {
     assert_eq!(policy.launch, env(&[("PATH", "/usr/local/bin:/usr/bin:/bin")]));
     let home = root.display().to_string();
     assert_ne!(std::env::var("HOME").ok().as_deref(), Some(home.as_str()));
+    let (tmp_name, tmp) = policy.env.last().unwrap();
+    assert_eq!(tmp_name, "TMPDIR");
+    assert!(
+        tmp.starts_with(&format!("{home}/.ultron/agent/tmp/ultron-sandbox-")),
+        "TMPDIR comes from the given home, never the process: {tmp}"
+    );
     assert_eq!(
-        policy.env,
-        env(&[
-            ("PATH", "/usr/local/bin:/usr/bin:/bin"),
-            ("HOME", &home),
-            ("TMPDIR", "/tmp")
-        ])
+        policy.env[..2],
+        env(&[("PATH", "/usr/local/bin:/usr/bin:/bin"), ("HOME", &home)])
     );
 }

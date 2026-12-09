@@ -266,7 +266,7 @@ impl Policy {
             host.or_else(|| std::env::var(key).ok())
         };
         let tmp = tmp.map_or_else(
-            || jsrt::fs::resolve_temp_dir(&host_var).join(format!("ultron-sandbox-{}", jsrt::random::random_hex(8))),
+            || jsrt::fs::temp_dir_for(&host_var).join(format!("ultron-sandbox-{}", jsrt::random::random_hex(8))),
             Path::to_path_buf,
         );
         let _ = jsrt::fs::ensure_temp_dir(&tmp);
