@@ -500,9 +500,8 @@ fn start_generation(
     options: &ServerOptions,
     server_id: &str,
 ) -> Result<Arc<RunningServer>, io::Result<RegistrationRejected>> {
-    let sockets_dir = instance::socket_dir(&options.directory);
-    paths::ensure_private_directory(&sockets_dir).map_err(Err)?;
-    let socket_path = instance::socket_path(&options.directory, server_id);
+    let sockets_dir = instance::ensure_socket_dir(&options.directory).map_err(Err)?;
+    let socket_path = sockets_dir.join(protocol::sockets::endpoint_name(server_id));
     let control_path = sockets_dir.join(protocol::sockets::control_name(server_id));
     let nonce = &jsrt::random::uuid_v4().replace('-', "")[..protocol::sockets::NONCE_LEN];
     let endpoint_path = sockets_dir.join(protocol::sockets::generation_name(server_id, nonce));
