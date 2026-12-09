@@ -1,5 +1,6 @@
 //! [`herdr::release_active`] (what signal handlers call before they exit the process): its own test binary, since
 //! it acts on the process's most recent reporter.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use herdr::{Pane, Reporter, State, release_active};
 use serde_json::{Value, json};

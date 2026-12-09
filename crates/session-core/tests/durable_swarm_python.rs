@@ -4,6 +4,7 @@
 //! goes to the product's durable store (a format-4 session file through `durable_store::open`). One test SIGKILLs the
 //! process (and its kernel) after a persistent child answered, reopens the session file, and asks the child again
 //! from a new cell: the child survived the restart with its context.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "../../harness/tests/chat_support/mod.rs"]
 mod chat_support;

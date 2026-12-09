@@ -292,6 +292,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 

@@ -940,6 +940,7 @@ impl ProcedureStore {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 

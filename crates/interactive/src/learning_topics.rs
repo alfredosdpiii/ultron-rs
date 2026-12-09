@@ -129,6 +129,7 @@ pub fn list_topics(dir: &Path) -> Vec<TopicSummary> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -3,6 +3,7 @@
 //! TypeScript got from its fetch stubs (or offline, as a process). Compared: stdout, stderr, exit code and the number
 //! of registry requests. The package commands and `update`'s package targets are not supported by ultron-rs (Pi
 //! packages): literal expectations.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "recorded_version/mod.rs"]
 mod recorded_version;

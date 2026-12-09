@@ -2,6 +2,7 @@
 //! `setupCli` and process.ts's `{ ...process.env, ...options.env }`, recorded by fixtures/generate-agent-markers.mjs)
 //! through `daemon::process::spawn` with a stand-in executable that writes the environment it got. The spawning
 //! process is this test binary re-run with `ULTRON_INTERNAL_EXE` naming the stand-in.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use daemon::process::{AGENT_MARKERS, INTERNAL_EXE_ENV, Role, spawn};
 use serde_json::Value;

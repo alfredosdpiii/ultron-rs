@@ -1,4 +1,5 @@
 //! Unit tests for the Antigravity provider.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[cfg(test)]
 use super::client::{Agy, Step, WorkspaceDir, normalize_usage, permitted, quota_banner_error};

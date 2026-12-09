@@ -1,4 +1,5 @@
 //! The usage crate's tests, one binary.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "durable_records.rs"]
 mod durable_records;

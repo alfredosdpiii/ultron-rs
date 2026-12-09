@@ -5,6 +5,7 @@
 //! reopens the same session file with a fresh kernel, and checks the contract: the cell's committed intent is answered with
 //! one `interrupted` result carrying the committed partial output, the cell's code never runs again, and the run
 //! finishes.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "../../harness/tests/chat_support/mod.rs"]
 mod chat_support;

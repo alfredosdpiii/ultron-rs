@@ -1,5 +1,6 @@
 //! Ported from packages/coding-agent/test/ultron-claude-{launcher,mcp,host,root}.test.ts, with the literal
 //! expectations of the TypeScript tests.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use ai::AbortSignal;
 use claude_root::child::{StreamStats, child_claude_args, child_claude_model, child_result, fold_stream_line};

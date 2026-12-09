@@ -6,6 +6,7 @@
 //! every backend that works here; the others are skipped with a `SKIPPED` line (`backends_support`).
 //!
 //! Every wait is on a condition (a file, a process ending), with a 120 s hang guard only.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "../../sandbox/tests/backends_support/mod.rs"]
 mod backends_support;

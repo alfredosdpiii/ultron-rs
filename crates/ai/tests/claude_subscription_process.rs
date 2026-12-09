@@ -1,5 +1,6 @@
 //! Ports of the Hermes plugin's `test_directsdk_discovery.py` missing-CLI and resolution cases: locating `claude`;
 //! plus the inert MCP server's replies.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod claude_subscription_support;
 

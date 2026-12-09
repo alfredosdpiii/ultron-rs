@@ -79,6 +79,7 @@ pub fn signal_name(number: i32) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::{signal_name, which};
     use std::os::unix::fs::PermissionsExt;

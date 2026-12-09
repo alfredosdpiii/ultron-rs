@@ -1,6 +1,7 @@
 //! Single ownership of a storage file (daemon::owner): a second claimant is refused with the owner's pid while
 //! the owner lives, and a dead owner's lock is taken over. The dead owner is a real process killed with SIGKILL:
 //! this test binary re-runs itself as the holder.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use daemon::owner::{OwnerError, OwnerLock, owner_path, recorded_owner};
 use std::io::{BufRead, BufReader};

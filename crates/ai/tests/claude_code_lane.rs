@@ -3,6 +3,7 @@
 //! They never fall back to API credits, a backend override refuses them with the `ultron claude` hint, and
 //! tool-free requests stay on `claude -p`. A fake `claude` (`fixtures/claude-subscription/claude.py`, and the
 //! `claude` wrapper beside it for ULTRON_CLAUDE_CODE_BIN) in the sealed environment; nothing reaches the network.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod claude_subscription_support;
 
