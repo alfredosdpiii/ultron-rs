@@ -1052,7 +1052,13 @@ pub fn run(
     let params = validate_run_params(config, env, prepared)?;
     let timeout = config.timeout;
     let _slot = acquire_slot(max_concurrent(&params.env), handle, timeout)?;
-    let temp_root = config.temp_root.clone().unwrap_or_else(std::env::temp_dir);
+    let mut env = params.env;
+    let temp_root = config
+        .temp_root
+        .clone()
+        .unwrap_or_else(|| jsrt::fs::resolve_temp_dir(&|key| env.get(key).cloned()));
+    jsrt::fs::ensure_temp_dir(&temp_root).map_err(|e| ClaudeError::Failed(e.to_string()))?;
+    env.insert("TMPDIR".into(), temp_root.to_string_lossy().into_owned());
     let mut cleanup = Cleanup {
         handle,
         dir: None,
@@ -1064,7 +1070,7 @@ pub fn run(
     cleanup.dir = Some(root.clone());
     let launch = prepare_launch(
         config,
-        params.env,
+        env,
         prepared,
         params.resolved,
         &params.model,
