@@ -167,6 +167,27 @@ fn socket_dir_in(server_dir: &Path, var: &dyn Fn(&str) -> Option<String>) -> Pat
         .unwrap_or_else(|| server_dir.to_path_buf())
 }
 
+/// Where a binary from before 1.0.3 put the sockets of a server directory too long to hold them. Only ever
+/// connected to, so a server an older binary still runs is joined through an upgrade instead of getting a second
+/// coordinator over the same session store.
+pub fn legacy_socket_dirs(server_dir: &Path) -> Vec<PathBuf> {
+    if socket_fits(server_dir) {
+        return Vec::new();
+    }
+    let hex = &jsrt::hash::sha256_hex(server_dir.as_os_str().as_encoded_bytes())[..12];
+    let user = format!("ultron-{}", rustix::process::getuid().as_raw());
+    let system_temp = std::env::var_os("TMPDIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = system_temp
+        .into_iter()
+        .chain([PathBuf::from("/tmp")])
+        .map(|t| t.join(&user).join(hex))
+        .collect();
+    dirs.dedup();
+    dirs
+}
+
 /// [`socket_dir`], created owner-only, or an error naming the limit when no candidate fits.
 pub fn ensure_socket_dir(server_dir: &Path) -> std::io::Result<PathBuf> {
     let dir = socket_dir(server_dir);
@@ -193,6 +214,8 @@ pub struct Running {
     pub root: Option<String>,
     pub pid: u32,
     pub server_id: String,
+    /// The endpoint socket the generation recorded, which an older binary may have put elsewhere.
+    pub socket: PathBuf,
     pub sessions: usize,
     pub session_dir: PathBuf,
 }
@@ -217,12 +240,16 @@ fn read_records(dir: &Path, kind: &'static str, out: &mut Vec<Running>) {
             continue;
         }
         let session_dir = PathBuf::from(record["sessionDir"].as_str().unwrap_or_default());
+        let server_id = record["serverId"].as_str().unwrap_or_default().to_string();
         out.push(Running {
             dir: dir.to_path_buf(),
             kind,
             root: record["root"].as_str().map(str::to_string),
             pid,
-            server_id: record["serverId"].as_str().unwrap_or_default().to_string(),
+            socket: record["socket"]
+                .as_str()
+                .map_or_else(|| socket_path(dir, &server_id), PathBuf::from),
+            server_id,
             sessions: crate::catalog::list(&session_dir).len(),
             session_dir,
         });

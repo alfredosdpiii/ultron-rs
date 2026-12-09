@@ -292,7 +292,7 @@ fn manage(action: &str, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> 
 fn servers(env: &Env, instance: &daemon::instance::Instance, out: &mut dyn Write) -> Result<(), String> {
     let mut any = false;
     for server in daemon::instance::generations(&instance.dir) {
-        let socket = daemon::instance::socket_path(&instance.dir, &server.server_id);
+        let socket = server.socket.clone();
         match client::runtime::Connection::connect(&socket, &server.server_id) {
             Ok(connection) => connection.disconnect(),
             Err(_) => continue,

@@ -501,8 +501,12 @@ fn start_generation(
     server_id: &str,
 ) -> Result<Arc<RunningServer>, io::Result<RegistrationRejected>> {
     let sockets_dir = instance::ensure_socket_dir(&options.directory).map_err(Err)?;
-    let socket_path = sockets_dir.join(protocol::sockets::endpoint_name(server_id));
-    let control_path = sockets_dir.join(protocol::sockets::control_name(server_id));
+    let coordinator_dir = instance::legacy_socket_dirs(&options.directory)
+        .into_iter()
+        .find(|dir| sockets::is_live(&dir.join(protocol::sockets::control_name(server_id))))
+        .unwrap_or_else(|| sockets_dir.clone());
+    let socket_path = coordinator_dir.join(protocol::sockets::endpoint_name(server_id));
+    let control_path = coordinator_dir.join(protocol::sockets::control_name(server_id));
     let nonce = &jsrt::random::uuid_v4().replace('-', "")[..protocol::sockets::NONCE_LEN];
     let endpoint_path = sockets_dir.join(protocol::sockets::generation_name(server_id, nonce));
     remove_dead_endpoints(&sockets_dir, server_id);
@@ -670,6 +674,16 @@ pub fn activate_server(options: &ServerOptions, keep_alive: bool) -> io::Result<
     };
     let _activation = paths::acquire_activation(&options.directory, &server_id)?;
     if reachable(&route) {
+        return Ok(route);
+    }
+    let legacy = instance::legacy_socket_dirs(&options.directory)
+        .into_iter()
+        .map(|dir| Route {
+            path: dir.join(protocol::sockets::endpoint_name(&server_id)),
+            server_id: server_id.clone(),
+        })
+        .find(reachable);
+    if let Some(route) = legacy {
         return Ok(route);
     }
     let (args, env) = activation_command(options, server_id, keep_alive);
