@@ -70,7 +70,7 @@ impl Root {
             .env(config::paths::ENV_AGENT_DIR, p("a"))
             .env(config::paths::ENV_SERVER_DIR, p("s"))
             .env("XDG_RUNTIME_DIR", p("r"))
-            .env("TMPDIR", p("tmp"))
+            .env("ULTRON_TMPDIR", p("tmp"))
             .env(
                 claude_root::worker_root::SELF_COMMAND_ENV,
                 r#"["/opt/ultron/bin/ultron"]"#,

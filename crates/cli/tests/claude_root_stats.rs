@@ -63,7 +63,7 @@ fn cli_claude_root_mcp_counts_cells_and_turns_as_an_external_root() {
         (config::paths::ENV_AGENT_DIR, p("a").display().to_string()),
         (config::paths::ENV_SERVER_DIR, p("s").display().to_string()),
         ("XDG_RUNTIME_DIR", p("r").display().to_string()),
-        ("TMPDIR", p("tmp").display().to_string()),
+        ("ULTRON_TMPDIR", p("tmp").display().to_string()),
         (
             claude_root::worker_root::SELF_COMMAND_ENV,
             r#"["/opt/ultron/bin/ultron"]"#.into(),

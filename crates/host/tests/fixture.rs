@@ -48,7 +48,9 @@ fn replay(cells: &[String], guard: Box<dyn Guard>) -> Vec<Value> {
     let host = Arc::new(Host::new(&cwd, &jobs, &cwd, guard));
     let mut options = KernelOptions::new(&cwd, runtime());
     options.env.push((kernel::env::RLM_SPILL_DIR_ENV.into(), String::new()));
-    options.env.push(("TMPDIR".into(), cwd.to_string_lossy().into_owned()));
+    options
+        .env
+        .push(("ULTRON_TMPDIR".into(), cwd.to_string_lossy().into_owned()));
     let kernel = Kernel::new(options, host).unwrap();
     let (cwd_text, jobs_text) = (cwd.to_string_lossy().into_owned(), jobs.to_string_lossy().into_owned());
     let results = cells

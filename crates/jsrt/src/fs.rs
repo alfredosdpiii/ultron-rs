@@ -80,9 +80,25 @@ fn trim_trailing_slash(raw: String) -> PathBuf {
     }
 }
 
+/// `/tmp` or anything below it, after lexically resolving `.`, `..` and repeated slashes.
+fn under_system_tmp(path: &Path) -> bool {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                normal.pop();
+            }
+            Component::CurDir => {}
+            other => normal.push(other),
+        }
+    }
+    normal.starts_with("/tmp")
+}
+
 /// Disk-backed temporary directory for Ultron scratch files; `/tmp` is a `tmpfs`, so it is never the answer:
 /// 1. `ULTRON_TMPDIR` when set and non-empty.
-/// 2. `TMPDIR` when set, non-empty, and not `/tmp` itself.
+/// 2. `TMPDIR` when set, non-empty, and neither `/tmp` nor below it.
 /// 3. `<ULTRON_CODING_AGENT_DIR>/tmp` or `<HOME>/.ultron/agent/tmp` when `HOME` is set.
 /// 4. `<XDG_CACHE_HOME>/ultron/tmp` when that is set.
 ///
@@ -93,7 +109,7 @@ pub fn resolve_temp_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf>
         return Some(trim_trailing_slash(dir));
     }
     if let Some(path) = set("TMPDIR").map(trim_trailing_slash)
-        && path != Path::new("/tmp")
+        && !under_system_tmp(&path)
     {
         return Some(path);
     }
@@ -222,6 +238,44 @@ mod tests {
         assert_eq!(
             resolve_temp_dir(&map(&[("TMPDIR", "/tmp/"), ("XDG_CACHE_HOME", "/c")])),
             Some(PathBuf::from("/c/ultron/tmp"))
+        );
+    }
+
+    #[test]
+    fn resolve_temp_dir_ignores_any_tmpdir_under_tmp() {
+        let with = |tmpdir: &'static str| {
+            resolve_temp_dir(&move |key| match key {
+                "TMPDIR" => Some(tmpdir.to_string()),
+                "HOME" => Some("/home/u".to_string()),
+                _ => None,
+            })
+        };
+        let agent_tmp = Some(PathBuf::from("/home/u/.ultron/agent/tmp"));
+        for tmpdir in [
+            "/tmp",
+            "/tmp/",
+            "/tmp/x",
+            "/tmp/user/1000",
+            "/tmp//x/",
+            "/tmp/./x",
+            "/tmp/../tmp/x",
+        ] {
+            assert_eq!(
+                with(tmpdir),
+                agent_tmp,
+                "TMPDIR={tmpdir} is on the /tmp tmpfs (libpam-tmpdir sets /tmp/user/<uid>)"
+            );
+        }
+        assert_eq!(
+            with("/tmpfoo"),
+            Some(PathBuf::from("/tmpfoo")),
+            "only /tmp and below are refused"
+        );
+        assert_eq!(with("/var/scratch/"), Some(PathBuf::from("/var/scratch")));
+        assert_eq!(
+            resolve_temp_dir(&|key| (key == "ULTRON_TMPDIR").then(|| "/tmp/x".to_string())),
+            Some(PathBuf::from("/tmp/x")),
+            "ULTRON_TMPDIR is an explicit override, honored as given"
         );
     }
 

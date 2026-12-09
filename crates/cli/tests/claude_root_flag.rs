@@ -58,7 +58,7 @@ fn run(flags: &[&str], extra_env: &[(&str, &str)]) -> (Value, String) {
         .env("PATH", format!("{}:/usr/bin:/bin", wrapper.parent().unwrap().display()))
         .env(ai::claude_subscription::process::COMMAND_ENV, &wrapper)
         .env("FAKE_LOG", sandbox.root.join("claude-log.jsonl"))
-        .env("TMPDIR", &tmp)
+        .env("ULTRON_TMPDIR", &tmp)
         .args(flags)
         .args(["-p", "hello"]);
     for (key, value) in extra_env {
