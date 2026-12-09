@@ -33,3 +33,7 @@ path = "tests/it.rs"
 [[test]]
 name = "differential"
 path = "tests/differential.rs"
+
+[[test]]
+name = "corrupt_snapshot"
+path = "tests/corrupt_snapshot.rs"
