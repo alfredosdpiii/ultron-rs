@@ -1,6 +1,7 @@
 //! Pure-Rust three-tier agent memory over an immutable event log:
 //! - **L0 (`cache.json`)**: materialized hot cache with L2 event citations and TTL/citation invalidation.
-//! - **L1 (in-memory BM25 + `manifest.json`)**: full-text search with high-scent snippets and session directory.
+//! - **L1 (BM25 over the on-disk `index.v2` snapshot plus an in-memory delta, `manifest.json`)**: full-text search with
+//!   high-scent snippets and session directory.
 //! - **L2 (`sessions/<id>.jsonl` + `<id>.idx`)**: lossless append-only event log with O(1) sequence-range reads.
 
 mod cache;
@@ -55,7 +56,7 @@ impl MemoryStore {
         })
     }
 
-    /// Ensures the L1 BM25 index is populated from persisted `index.bin` + any newly appended L2 events.
+    /// Ensures the L1 BM25 index is populated from the persisted `index.v2` snapshot + any newly appended L2 events.
     pub fn ensure_indexed(&mut self) -> Result<()> {
         if self.indexed {
             return Ok(());
@@ -76,13 +77,13 @@ impl MemoryStore {
         }
 
         if dirty {
-            self.index.save_snapshot()?;
+            self.index.save_and_adopt_snapshot()?;
         }
         self.indexed = true;
         Ok(())
     }
 
-    /// Persists the in-memory L1 BM25 index snapshot (`index.bin`) atomically to disk.
+    /// Persists the L1 BM25 index snapshot (`index.v2`) atomically to disk.
     pub fn save_index(&self) -> Result<()> {
         self.index.save_snapshot()
     }
