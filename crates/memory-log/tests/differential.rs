@@ -1,5 +1,6 @@
 //! Differential test: the store's search must match a frozen copy of the original in-heap BM25 index.
 
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;

@@ -1,5 +1,6 @@
 //! A damaged `index.v2` must never panic the store; it is discarded and the index rebuilt from the event log.
 
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 use std::fs;
 use std::path::Path;
 
