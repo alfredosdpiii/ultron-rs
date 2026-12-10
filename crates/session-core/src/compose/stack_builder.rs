@@ -307,7 +307,7 @@ impl Runtime {
             now: clock,
         });
         let _ = procedures.interrupt_orphans();
-        let apis = self.build_api_modules(
+        let mut apis = self.build_api_modules(
             stores,
             session_id,
             local,
@@ -322,6 +322,12 @@ impl Runtime {
             root_model.clone(),
             keys.clone(),
         );
+        if let Some(store) = &ledger.store {
+            apis.local = Arc::new(crate::auto_refine::ScopedRefinements {
+                inner: apis.local,
+                store: store.clone(),
+            });
+        }
         Ok(PreparedApis {
             apis,
             gateway,

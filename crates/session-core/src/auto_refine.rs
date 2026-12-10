@@ -258,6 +258,58 @@ impl ScopedStore {
     }
 }
 
+/// `refinements.*` over `inner` and the cross-session [`ScopedStore`]: the project and global refinements a session is
+/// shown are listed with its own and roll back by their id, as the delivered message says.
+pub struct ScopedRefinements {
+    pub inner: Arc<dyn kernel_apis::ApiModule>,
+    pub store: ScopedStore,
+}
+
+impl ScopedRefinements {
+    fn rollback(&self, request: &kernel_apis::Request<'_>) -> Result<Value, String> {
+        let id = request.payload.get("id").and_then(Value::as_str).unwrap_or_default();
+        let scoped = self
+            .store
+            .all()
+            .into_iter()
+            .find(|record| record["id"] == id && record["state"] == "active");
+        let Some(record) = scoped else {
+            return self.inner.handle(request);
+        };
+        let scope = Scope::parse(record["scope"].as_str());
+        if !self.store.rollback(scope, id, now_ms()) {
+            return Err(format!("Failed to roll back refinement: {id}"));
+        }
+        self.store
+            .all()
+            .into_iter()
+            .find(|record| record["id"] == id)
+            .ok_or_else(|| format!("Unknown refinement: {id}"))
+    }
+}
+
+impl kernel_apis::ApiModule for ScopedRefinements {
+    fn prefixes(&self) -> &[&str] {
+        self.inner.prefixes()
+    }
+
+    fn start(&self, host: &dyn kernel_apis::TaskHost) -> Result<(), String> {
+        self.inner.start(host)
+    }
+
+    fn handle(&self, request: &kernel_apis::Request<'_>) -> Result<Value, String> {
+        match request.kind {
+            "refinements.list" => {
+                let mut records = self.inner.handle(request)?.as_array().cloned().unwrap_or_default();
+                records.extend(self.store.all());
+                Ok(Value::Array(records))
+            }
+            "refinements.rollback" => self.rollback(request),
+            _ => self.inner.handle(request),
+        }
+    }
+}
+
 fn rollback_in_vec(records: &mut [Value], id: &str, now_ms: u64) -> bool {
     transition_record(
         records,
