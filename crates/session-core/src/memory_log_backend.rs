@@ -867,6 +867,33 @@ mod tests {
     }
 
     #[test]
+    fn memory_log_chosen_but_turned_off_is_no_memory_and_never_probes_memorantado() {
+        let dir = tempdir().unwrap();
+        let agent = dir.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("settings.json"), r#"{"memory": {"backend": "memory-log"}}"#).unwrap();
+        let settings = config::settings::SettingsManager::create(dir.path(), &agent, false);
+        let memorantado = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        memorantado.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", memorantado.local_addr().unwrap());
+        let env = |key: &str| match key {
+            config::paths::ENV_MEMORY_LOG_DIR => Some("off".to_string()),
+            memorantado::resolve::MEMORANTADO_URL_ENV => Some(url.clone()),
+            _ => None,
+        };
+        let choice = crate::compose::memory_backend(&env, &settings, &agent);
+        assert_eq!(
+            memorantado.accept().map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "memorantado was contacted"
+        );
+        assert_eq!(
+            (choice.backend, choice.hindsight.is_none(), choice.memory_log),
+            (memorantado::Backend::Off, true, None)
+        );
+    }
+
+    #[test]
     fn belief_claims_lifecycle() {
         let dir = tempdir().unwrap();
         let backend = MemoryLogBackend::for_session(dir.path(), "s1", "/proj", "/home").unwrap();
