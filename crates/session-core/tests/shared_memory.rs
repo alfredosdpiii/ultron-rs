@@ -399,3 +399,51 @@ fn session_core_an_undetected_memorantado_that_is_down_leaves_memory_on_hindsigh
         None
     );
 }
+
+/// Switching `memory.backend` keeps a session's memory working: a journal the session kept under memorantado is
+/// settled when the session reopens on the memory log, and memory calls then go to the memory log.
+#[test]
+fn session_core_a_journal_kept_under_memorantado_keeps_working_after_switching_to_the_memory_log() {
+    let memorantado = crate::memorantado_fake::FakeMemorantado::new();
+    let machine = Machine::new(json!({"memory": {"backend": "memorantado"}, "sandbox": {"mode": "off"}}));
+    let before = machine.instance(
+        "alpha",
+        &[(memorantado::resolve::MEMORANTADO_URL_ENV, memorantado.serve())],
+    );
+    assert!(before.memorantado.is_some());
+    let kept = host(
+        &session(&before, "s1"),
+        "memory.propose",
+        json!({"text": "Alpha deploys with make", "evidence": [{"ref": "Makefile"}], "scope": "project"}),
+    )
+    .unwrap();
+    let old_id = kept["memoryId"].clone();
+
+    std::fs::write(
+        machine.home().join(".ultron/agent/settings.json"),
+        r#"{"memory": {"backend": "memory-log"}, "sandbox": {"mode": "off"}}"#,
+    )
+    .unwrap();
+    let after = machine.instance("alpha", &[]);
+    assert_eq!((after.memorantado.as_ref(), after.memory_log.is_some()), (None, true));
+    let stack = session(&after, "s1");
+    let proposed = host(
+        &stack,
+        "memory.propose",
+        json!({"text": "Alpha builds with cargo", "evidence": [{"ref": "Cargo.toml"}], "scope": "project"}),
+    )
+    .unwrap();
+    assert_eq!(proposed["state"], "stored");
+    let recalled = host(
+        &stack,
+        "memory.prepare",
+        json!({"query": "Alpha builds with cargo", "taskId": "t", "scope": "project"}),
+    )
+    .unwrap();
+    assert!(recalled.to_string().contains("Alpha builds with cargo"), "{recalled}");
+    assert_eq!(
+        host(&stack, "memory.get", json!({"id": old_id})).unwrap_err(),
+        "Memory operation did not complete (UNKNOWN_MEMORY)",
+        "a document the old backend holds is not read through the memory log"
+    );
+}
