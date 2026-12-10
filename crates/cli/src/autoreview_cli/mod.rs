@@ -765,3 +765,39 @@ fn execute(
         other => Err(Failure::Usage(format!("unknown command: {other}\n\n{}", usage()))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `memory.backend: memory-log` gives autoreview the memory log; a memorantado server it could reach is never
+    /// contacted, not even for a health check.
+    #[test]
+    fn autoreview_memory_follows_memory_backend_memory_log_without_contacting_memorantado() {
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let agent = dir.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("settings.json"), r#"{"memory": {"backend": "memory-log"}}"#).unwrap();
+        let memorantado = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        memorantado.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", memorantado.local_addr().unwrap());
+        let agent_text = agent.display().to_string();
+        let env = Env {
+            cwd: dir.path().to_path_buf(),
+            home: dir.path().join("home"),
+            var: Arc::new(move |key| match key {
+                config::paths::ENV_AGENT_DIR => Some(agent_text.clone()),
+                memorantado::resolve::MEMORANTADO_URL_ENV => Some(url.clone()),
+                _ => None,
+            }),
+            package: dir.path().to_path_buf(),
+        };
+        let memory = memory_module(&env, dir.path());
+        assert_eq!(
+            memorantado.accept().map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "memorantado was contacted"
+        );
+        assert!(memory.is_some(), "the memory log serves autoreview's memory");
+    }
+}
