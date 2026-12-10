@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::index_store::{self, IndexRef};
+use crate::index_store::{self, Snapshot};
 use crate::log::EventLog;
 use crate::types::{Event, Result, SearchHit, SessionSummary};
 
@@ -26,100 +26,100 @@ pub(crate) struct IndexedDoc {
     pub(crate) token_count: u32,
 }
 
+/// Everything scoring and listing need besides postings: small enough to keep in every worker's heap.
+#[derive(Default)]
+pub(crate) struct Directory {
+    pub(crate) session_names: Vec<String>,
+    pub(crate) session_ids: HashMap<String, u32>,
+    pub(crate) watermarks: Vec<u64>,
+    pub(crate) docs: Vec<IndexedDoc>,
+    pub(crate) sessions: HashMap<String, SessionSummary>,
+    pub(crate) tombstoned_docs: HashSet<String>,
+    pub(crate) total_tokens: u64,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ManifestFile {
     summaries: HashMap<String, String>,
 }
 
-/// L1 in-memory BM25 inverted index and session directory (compact: fetches hit text from L2).
+/// L1 BM25 index: postings of saved docs stay in the on-disk `index.v2` snapshot, postings of docs indexed since live
+/// in `delta`; doc ids continue across both (compact: fetches hit text from L2).
 pub(crate) struct SearchIndex {
     manifest_path: PathBuf,
-    index_path: PathBuf,
-    session_names: Vec<String>,
-    session_ids: HashMap<String, u32>,
-    watermarks: Vec<u64>,
-    docs: Vec<IndexedDoc>,
-    postings: HashMap<String, Vec<Posting>>,
-    sessions: HashMap<String, SessionSummary>,
+    snapshot_path: PathBuf,
+    legacy_path: PathBuf,
+    dir: Directory,
+    snapshot: Option<Snapshot>,
+    delta: HashMap<String, Vec<Posting>>,
     custom_summaries: HashMap<String, String>,
-    tombstoned_docs: HashSet<String>,
-    total_tokens: u64,
 }
 
 impl SearchIndex {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         let manifest_path = root.join("manifest.json");
-        let index_path = root.join("index.bin");
         let custom_summaries = load_manifest(&manifest_path)?;
 
         Ok(Self {
             manifest_path,
-            index_path,
-            session_names: Vec::new(),
-            session_ids: HashMap::new(),
-            watermarks: Vec::new(),
-            docs: Vec::new(),
-            postings: HashMap::new(),
-            sessions: HashMap::new(),
+            snapshot_path: root.join("index.v2"),
+            legacy_path: root.join("index.bin"),
+            dir: Directory::default(),
+            snapshot: None,
+            delta: HashMap::new(),
             custom_summaries,
-            tombstoned_docs: HashSet::new(),
-            total_tokens: 0,
         })
     }
 
     pub(crate) fn load_snapshot(&mut self) -> Result<bool> {
-        let Some(snapshot) = index_store::load(&self.index_path, &self.custom_summaries)? else {
+        let loaded = match Snapshot::open(&self.snapshot_path, &self.custom_summaries) {
+            Some(found) => Some(found),
+            None => index_store::import_legacy(&self.legacy_path, &self.snapshot_path, &self.custom_summaries)?,
+        };
+        let Some((dir, snapshot)) = loaded else {
             return Ok(false);
         };
-        self.session_ids.clear();
-        for (idx, name) in snapshot.session_names.iter().enumerate() {
-            let slot = u32::try_from(idx).unwrap_or(u32::MAX);
-            self.session_ids.insert(name.clone(), slot);
-        }
-        self.session_names = snapshot.session_names;
-        self.watermarks = snapshot.watermarks;
-        self.sessions = snapshot.sessions;
-        self.docs = snapshot.docs;
-        self.tombstoned_docs = snapshot.tombstoned_docs;
-        self.postings = snapshot.postings;
-        self.total_tokens = snapshot.total_tokens;
+        self.dir = dir;
+        self.snapshot = Some(snapshot);
+        self.delta.clear();
         Ok(true)
     }
 
+    /// Writes snapshot plus delta as a new `index.v2` while this handle keeps reading the one it has.
     pub(crate) fn save_snapshot(&self) -> Result<()> {
-        let view = IndexRef {
-            session_names: &self.session_names,
-            watermarks: &self.watermarks,
-            sessions: &self.sessions,
-            docs: &self.docs,
-            tombstoned_docs: &self.tombstoned_docs,
-            postings: &self.postings,
-            total_tokens: self.total_tokens,
-        };
-        index_store::save(&self.index_path, &view)
+        index_store::save(&self.snapshot_path, &self.dir, self.snapshot.as_ref(), &self.delta).map(drop)
+    }
+
+    /// Like `save_snapshot`, then reads postings from the new file and drops the delta.
+    pub(crate) fn save_and_adopt_snapshot(&mut self) -> Result<()> {
+        let snapshot = index_store::save(&self.snapshot_path, &self.dir, self.snapshot.as_ref(), &self.delta)?;
+        self.snapshot = Some(snapshot);
+        self.delta = HashMap::new();
+        Ok(())
     }
 
     pub(crate) fn watermark(&self, session_id: &str) -> u64 {
-        self.session_ids
+        self.dir
+            .session_ids
             .get(session_id)
-            .and_then(|&idx| self.watermarks.get(idx as usize).copied())
+            .and_then(|&idx| self.dir.watermarks.get(idx as usize).copied())
             .unwrap_or(0)
     }
 
     pub(crate) fn index_event(&mut self, session_id: &str, event: &Event) {
         let session_idx = self.intern_session(session_id);
         let next_watermark = event.seq.saturating_add(1);
-        if let Some(slot) = self.watermarks.get_mut(session_idx as usize) {
+        if let Some(slot) = self.dir.watermarks.get_mut(session_idx as usize) {
             *slot = (*slot).max(next_watermark);
         }
 
         if let Some(doc_id) = event.meta.get("document_id").and_then(|val| val.as_str()) {
             if event.kind == "tombstone" {
-                self.tombstoned_docs.insert(doc_id.to_string());
+                self.dir.tombstoned_docs.insert(doc_id.to_string());
                 self.update_session_summary(session_id, event.ts_ms);
                 return;
             }
-            self.tombstoned_docs.remove(doc_id);
+            self.dir.tombstoned_docs.remove(doc_id);
         }
         if event.kind == "tombstone" {
             self.update_session_summary(session_id, event.ts_ms);
@@ -128,7 +128,7 @@ impl SearchIndex {
 
         let tokens = tokenize(&event.text);
         let token_count = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
-        let doc_id = u32::try_from(self.docs.len()).unwrap_or(u32::MAX);
+        let doc_id = u32::try_from(self.dir.docs.len()).unwrap_or(u32::MAX);
 
         let mut freqs: HashMap<String, u16> = HashMap::new();
         for token in tokens {
@@ -137,14 +137,11 @@ impl SearchIndex {
         }
 
         for (term, term_freq) in freqs {
-            self.postings
-                .entry(term)
-                .or_default()
-                .push(Posting { doc_id, term_freq });
+            self.delta.entry(term).or_default().push(Posting { doc_id, term_freq });
         }
 
-        self.total_tokens += u64::from(token_count);
-        self.docs.push(IndexedDoc {
+        self.dir.total_tokens += u64::from(token_count);
+        self.dir.docs.push(IndexedDoc {
             session_idx,
             seq: event.seq,
             token_count,
@@ -155,7 +152,7 @@ impl SearchIndex {
 
     pub(crate) fn set_session_summary_unflushed(&mut self, session_id: &str, summary: String) {
         self.custom_summaries.insert(session_id.to_string(), summary.clone());
-        if let Some(entry) = self.sessions.get_mut(session_id) {
+        if let Some(entry) = self.dir.sessions.get_mut(session_id) {
             entry.summary = Some(summary);
         }
     }
@@ -176,6 +173,7 @@ impl SearchIndex {
 
     pub(crate) fn list_sessions(&self, from_ms: Option<i64>, to_ms: Option<i64>) -> Vec<SessionSummary> {
         let mut results: Vec<SessionSummary> = self
+            .dir
             .sessions
             .values()
             .filter(|summary| {
@@ -196,20 +194,20 @@ impl SearchIndex {
 
     pub(crate) fn search(&self, log: &EventLog, query: &str, scope: Option<&str>, limit: usize) -> Vec<SearchHit> {
         let query_terms = unique_terms(query);
-        if query_terms.is_empty() || self.docs.is_empty() || limit == 0 {
+        if query_terms.is_empty() || self.dir.docs.is_empty() || limit == 0 {
             return Vec::new();
         }
 
         let target_session = match scope {
-            Some(name) => match self.session_ids.get(name).copied() {
+            Some(name) => match self.dir.session_ids.get(name).copied() {
                 Some(idx) => Some(idx),
                 None => return Vec::new(),
             },
             None => None,
         };
 
-        let doc_count = self.docs.len() as f64;
-        let avg_len = (self.total_tokens as f64 / doc_count).max(1.0);
+        let doc_count = self.dir.docs.len() as f64;
+        let avg_len = (self.dir.total_tokens as f64 / doc_count).max(1.0);
         let mut scores: HashMap<u32, f64> = HashMap::new();
 
         for term in &query_terms {
@@ -233,13 +231,14 @@ impl SearchIndex {
     }
 
     fn intern_session(&mut self, session_id: &str) -> u32 {
-        if let Some(&idx) = self.session_ids.get(session_id) {
+        let dir = &mut self.dir;
+        if let Some(&idx) = dir.session_ids.get(session_id) {
             return idx;
         }
-        let idx = u32::try_from(self.session_names.len()).unwrap_or(u32::MAX);
-        self.session_names.push(session_id.to_string());
-        self.watermarks.push(0);
-        self.session_ids.insert(session_id.to_string(), idx);
+        let idx = u32::try_from(dir.session_names.len()).unwrap_or(u32::MAX);
+        dir.session_names.push(session_id.to_string());
+        dir.watermarks.push(0);
+        dir.session_ids.insert(session_id.to_string(), idx);
         idx
     }
 
@@ -251,14 +250,19 @@ impl SearchIndex {
         avg_len: f64,
         scores: &mut HashMap<u32, f64>,
     ) {
-        let Some(postings) = self.postings.get(term) else {
+        let stored = self
+            .snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |snapshot| snapshot.postings(term));
+        let fresh = self.delta.get(term).map_or(&[][..], Vec::as_slice);
+        if stored.is_empty() && fresh.is_empty() {
             return;
-        };
-        let df = postings.len() as f64;
+        }
+        let df = (stored.len() + fresh.len()) as f64;
         let idf = ((doc_count - df + 0.5) / (df + 0.5) + 1.0).ln();
 
-        for posting in postings {
-            let Some(doc) = self.docs.get(posting.doc_id as usize) else {
+        for posting in stored.iter().chain(fresh) {
+            let Some(doc) = self.dir.docs.get(posting.doc_id as usize) else {
                 continue;
             };
             if target_session.is_some_and(|wanted| doc.session_idx != wanted) {
@@ -275,14 +279,14 @@ impl SearchIndex {
     }
 
     fn build_hit(&self, log: &EventLog, doc_id: u32, score: f64, terms: &[String]) -> Option<SearchHit> {
-        let doc = self.docs.get(doc_id as usize)?;
-        let session_id = self.session_names.get(doc.session_idx as usize)?;
+        let doc = self.dir.docs.get(doc_id as usize)?;
+        let session_id = self.dir.session_names.get(doc.session_idx as usize)?;
         let event = log.read_range(session_id, doc.seq, doc.seq).ok()?.into_iter().next()?;
         if event
             .meta
             .get("document_id")
             .and_then(|val| val.as_str())
-            .is_some_and(|id| self.tombstoned_docs.contains(id))
+            .is_some_and(|id| self.dir.tombstoned_docs.contains(id))
         {
             return None;
         }
@@ -300,7 +304,8 @@ impl SearchIndex {
 
     fn update_session_summary(&mut self, session_id: &str, ts_ms: i64) {
         let custom = self.custom_summaries.get(session_id).cloned();
-        self.sessions
+        self.dir
+            .sessions
             .entry(session_id.to_string())
             .and_modify(|entry| {
                 entry.started_ms = entry.started_ms.min(ts_ms);

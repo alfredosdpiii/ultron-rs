@@ -223,7 +223,11 @@ fn persisted_index_loads_incrementally() {
             .unwrap();
         first.save_index().unwrap();
     }
-    assert!(dir.path().join("index.bin").is_file());
+    assert!(dir.path().join("index.v2").is_file());
+    assert!(
+        !dir.path().join("index.bin").exists(),
+        "index.bin belongs to older binaries"
+    );
 
     // Append a second event via lazy open (without rebuilding), then reopen and search both.
     {
@@ -235,4 +239,53 @@ fn persisted_index_loads_incrementally() {
     let reopened = MemoryStore::open(dir.path()).unwrap();
     assert_eq!(reopened.sessions_search("Lisbon", None, 5).len(), 1);
     assert_eq!(reopened.sessions_search("Alfama", None, 5).len(), 1);
+}
+
+#[test]
+fn concurrent_saves_leave_a_readable_index() {
+    let dir = tempdir().unwrap();
+    let mut reader = MemoryStore::open(dir.path()).unwrap();
+    reader
+        .append("s-base", make_event(1, "user", "message", "baseline Porto note"))
+        .unwrap();
+    reader.save_index().unwrap();
+    let reader = MemoryStore::open(dir.path()).unwrap();
+
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let root = dir.path();
+            scope.spawn(move || {
+                let mut store = MemoryStore::open(root).unwrap();
+                for round in 0..10 {
+                    store
+                        .append(
+                            &format!("s-{writer}"),
+                            make_event(10 + round, "user", "message", &format!("writer{writer} round{round}")),
+                        )
+                        .unwrap();
+                    store.save_index().unwrap();
+                }
+            });
+        }
+    });
+
+    assert_eq!(
+        reader.sessions_search("Porto", None, 5).len(),
+        1,
+        "a store keeps searching the snapshot it opened after others rename new ones over it"
+    );
+    let leftovers: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+    let reopened = MemoryStore::open(dir.path()).unwrap();
+    for writer in 0..4 {
+        assert_eq!(
+            reopened.sessions_search(&format!("writer{writer}"), None, 20).len(),
+            10,
+            "every event of writer {writer} is searchable after racing saves"
+        );
+    }
 }
