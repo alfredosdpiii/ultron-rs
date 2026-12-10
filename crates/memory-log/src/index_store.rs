@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+
+use jsrt::fs::TempFile;
 
 use crate::index::{Directory, IndexedDoc, Posting};
 use crate::types::{Result, SessionSummary};
@@ -18,8 +19,6 @@ const FOOTER_LEN: u64 = 8 * (FOOTER_WORDS as u64 + 2);
 const SESSION_MIN_LEN: u64 = 36;
 const STR_MIN_LEN: u64 = 4;
 const CHUNK: usize = 1 << 20;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Read-only `index.v2`: postings stay on disk and are fetched per query with positioned reads.
 pub(crate) struct Snapshot {
@@ -499,11 +498,9 @@ fn capacity(count: u64, left: u64, record_len: u64) -> usize {
     usize::try_from(count.min(left / record_len)).unwrap_or(0)
 }
 
-/// Streams a new snapshot to a unique temp file next to `target`; the temp file is removed unless `finish` renames it.
+/// Streams a new snapshot to a unique temp file next to `target`; the temp file is removed unless `finish` persists it.
 struct Writer {
     out: Hashing,
-    temp: PathBuf,
-    renamed: bool,
     layout: Layout,
     written: u64,
     blob: Vec<u8>,
@@ -512,18 +509,12 @@ struct Writer {
 
 impl Writer {
     fn begin(target: &Path, dir: &Directory) -> Result<Self> {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("index");
-        let temp = target.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&temp)?;
         let mut writer = Self {
             out: Hashing {
-                file,
+                temp: TempFile::create(target)?,
                 sum: Checksum::default(),
                 pending: Vec::with_capacity(CHUNK),
             },
-            temp,
-            renamed: false,
             layout: Layout {
                 session_count: dir.session_names.len() as u64,
                 sessions_len: 0,
@@ -603,10 +594,8 @@ impl Writer {
         if layout.body_len() != Some(self.written) {
             return Err(corrupt().into());
         }
-        hashing.file.write_all_at(&layout.encode(), self.written)?;
-        let file = hashing.file.try_clone()?;
-        std::fs::rename(&self.temp, target)?;
-        self.renamed = true;
+        hashing.temp.file().write_all_at(&layout.encode(), self.written)?;
+        let file = self.out.temp.persist(target)?;
         Ok(Snapshot { file, layout })
     }
 }
@@ -622,18 +611,9 @@ impl Write for Writer {
     }
 }
 
-impl Drop for Writer {
-    fn drop(&mut self) {
-        if !self.renamed {
-            // Best effort: a temp file left behind is an unreferenced dotfile, never read as an index.
-            std::fs::remove_file(&self.temp).ok();
-        }
-    }
-}
-
 /// Buffers writes in `CHUNK`s and checksums every byte; unflushed bytes only matter to `finish`, which flushes.
 struct Hashing {
-    file: File,
+    temp: TempFile,
     sum: Checksum,
     pending: Vec<u8>,
 }
@@ -649,7 +629,7 @@ impl Write for Hashing {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.write_all(&self.pending)?;
+        self.temp.file().write_all(&self.pending)?;
         self.pending.clear();
         Ok(())
     }

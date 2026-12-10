@@ -1,5 +1,6 @@
 //! Node's `fs` error messages (`ENOENT: no such file or directory, open '<path>'`) and shared atomic file writes.
 
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +24,47 @@ fn unique_temp_path(path: &Path) -> PathBuf {
     let pid = std::process::id();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
+}
+
+/// A unique sibling temp file of `target` for streaming writes, renamed over the target by `persist` and removed on
+/// drop otherwise.
+pub struct TempFile {
+    file: File,
+    path: PathBuf,
+    persisted: bool,
+}
+
+impl TempFile {
+    pub fn create(target: &Path) -> io::Result<Self> {
+        let path = unique_temp_path(target);
+        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        Ok(Self {
+            file,
+            path,
+            persisted: false,
+        })
+    }
+
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Renames the temp file over `target` and returns a handle on the file it wrote.
+    pub fn persist(mut self, target: &Path) -> io::Result<File> {
+        let file = self.file.try_clone()?;
+        std::fs::rename(&self.path, target)?;
+        self.persisted = true;
+        Ok(file)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.persisted {
+            // Best effort: a temp file left behind is an unreferenced dotfile that no reader opens.
+            std::fs::remove_file(&self.path).ok();
+        }
+    }
 }
 
 /// Atomically writes `content` to `path` via a unique sibling temporary file and rename, creating missing parent
@@ -194,6 +236,25 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"second");
         let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap()).unwrap().flatten().collect();
         assert_eq!(entries.len(), 1, "no temporary files left behind");
+    }
+
+    #[test]
+    fn temp_file_persist_replaces_target_and_drop_leaves_nothing() {
+        let dir = TempDir::new();
+        let target = dir.0.join("index.v2");
+        std::fs::write(&target, b"old").unwrap();
+        let temp = TempFile::create(&target).unwrap();
+        temp.file().write_all(b"new").unwrap();
+        let file = temp.persist(&target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(file.metadata().unwrap().len(), 3, "returned handle is the written file");
+
+        let abandoned = TempFile::create(&target).unwrap();
+        abandoned.file().write_all(b"partial").unwrap();
+        drop(abandoned);
+        let entries: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "dropped temp file removed, only the target remains");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
     #[cfg(unix)]
