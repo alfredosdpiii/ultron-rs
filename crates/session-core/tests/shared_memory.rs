@@ -447,3 +447,35 @@ fn session_core_a_journal_kept_under_memorantado_keeps_working_after_switching_t
         "a document the old backend holds is not read through the memory log"
     );
 }
+
+/// A global refinement kept in `<agent dir>/refinements/global.json` is delivered to every session, and the delivery
+/// says `refinements.rollback` with its id retires it: that session can list it and roll it back.
+#[test]
+fn session_core_an_injected_global_refinement_can_be_listed_and_rolled_back() {
+    let machine = Machine::new(json!({"sandbox": {"mode": "off"}}));
+    let dir = machine.home().join(".ultron/agent/refinements");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("global.json"),
+        json!({"version": 1, "records": [{"id": "glob-r1", "scope": "global", "kind": "instruction", "version": 1,
+            "state": "active", "title": "Tests", "text": "Run tests with scripts/nextest.sh.", "tags": [],
+            "history": [{"action": "activated", "at": 1, "version": 1, "text": "Run tests with scripts/nextest.sh."}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let stack = session(&machine.instance("alpha", &[]), "s1");
+    let injected: Vec<Value> = stack.ledger.active().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(injected, [json!("glob-r1")]);
+
+    let listed = host(&stack, "refinements.list", json!({})).unwrap();
+    let ids: Vec<&Value> = listed.as_array().unwrap().iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, [&json!("glob-r1")]);
+    let rolled = host(&stack, "refinements.rollback", json!({"id": "glob-r1"})).unwrap();
+    assert_eq!(
+        (&rolled["id"], &rolled["state"]),
+        (&json!("glob-r1"), &json!("rolled_back"))
+    );
+    assert_eq!(stack.ledger.active(), Vec::<Value>::new());
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("global.json")).unwrap()).unwrap();
+    assert_eq!(saved["records"][0]["state"], "rolled_back");
+}
