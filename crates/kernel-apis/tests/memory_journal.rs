@@ -109,3 +109,62 @@ fn kernel_apis_memory_scope_tags_and_namespace_use_javascript_whitespace() {
     );
     assert_eq!(open(" \u{feff} ", "ultron:session:s1"), Some("INVALID_CONFIG"));
 }
+
+/// A session journal written under one backend, reopened under another: the old operations are settled (a started
+/// mutation becomes `unknown`, never replayed) and set aside; reopening under the first backend restores them.
+#[test]
+fn kernel_apis_memory_journal_follows_a_backend_switch_and_back() {
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/memory-journal.json")).unwrap(),
+    )
+    .unwrap();
+    let mut journal = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "other namespace")
+        .unwrap()["input"]
+        .clone();
+    let correct = &mut journal["operations"][2];
+    assert_eq!(correct["kind"], "correct");
+    correct["state"] = "started".into();
+    let store = Arc::new(MemoryDocumentStore::new(Some(journal)));
+    let open = |namespace| {
+        MemoryService::new(
+            store.clone(),
+            Arc::new(Tagged(namespace, "ultron:session:s1")),
+            worker_gate(),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(open("fake://bank").list().unwrap(), json!([]));
+    let saved = store.read().unwrap().unwrap();
+    assert_eq!(saved["namespace"], "fake://bank");
+    let parked = &saved["previous"][0];
+    assert_eq!(parked["namespace"], "fake://other");
+    assert_eq!(
+        (&parked["operations"][2]["state"], &parked["operations"][2]["error"]),
+        (&json!("unknown"), &json!({"code": "OWNER_ENDED"}))
+    );
+
+    let back = open("fake://other").list().unwrap();
+    assert_eq!(back.as_array().unwrap().len(), 6, "{back}");
+    assert_eq!(back[2]["state"], "unknown");
+    let saved = store.read().unwrap().unwrap();
+    assert_eq!(saved["namespace"], "fake://other");
+    assert_eq!(
+        saved["previous"],
+        json!([{"namespace": "fake://bank", "operations": []}])
+    );
+}
+
+#[test]
+fn kernel_apis_memory_journal_refuses_a_corrupt_previous_journal() {
+    let store = Arc::new(MemoryDocumentStore::new(Some(json!({
+        "version": 1, "namespace": "fake://bank", "operations": [],
+        "previous": [{"namespace": "fake://bank", "operations": []}],
+    }))));
+    let service = MemoryService::new(store, Arc::new(Bank), worker_gate()).unwrap();
+    assert_eq!(service.list().unwrap_err().code, "INVALID_JOURNAL");
+}

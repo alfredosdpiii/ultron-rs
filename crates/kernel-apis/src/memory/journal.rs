@@ -258,18 +258,11 @@ fn validate_operation(
     validate_op_ownership(op, item, &kind, scope, owners)
 }
 
-fn read_journal_inner(value: &Value, namespace: &str) -> Result<Vec<Value>> {
-    let document = value.as_object().ok_or(INVALID)?;
-    if !exact_fields(document, &["version", "namespace", "operations"])
-        || document.get("version") != Some(&json!(1))
-        || !document.get("namespace").is_some_and(nonempty)
-    {
+fn read_operations(document: &Map<String, Value>) -> Result<Vec<Value>> {
+    if !document.get("namespace").is_some_and(nonempty) {
         return Err(INVALID);
     }
     let operations = document.get("operations").and_then(Value::as_array).ok_or(INVALID)?;
-    if document["namespace"] != namespace {
-        return Err(MemoryError::code(ErrorCode::BackendMismatch));
-    }
     let mut ids = HashSet::new();
     let mut owners: HashMap<String, Value> = HashMap::new();
     for item in operations {
@@ -278,13 +271,38 @@ fn read_journal_inner(value: &Value, namespace: &str) -> Result<Vec<Value>> {
     Ok(operations.clone())
 }
 
-/// `readJournal`: rejects unknown persisted fields and inconsistent histories rather than re-persisting them.
-pub(super) fn read_journal(value: &Value, namespace: &str) -> Result<Vec<Value>> {
-    read_journal_inner(value, namespace).map_err(|error| {
-        if error.code == ErrorCode::BackendMismatch {
-            error
-        } else {
-            INVALID
+/// One backend's operations, by the backend's namespace.
+pub(super) type Journal = (String, Vec<Value>);
+
+/// `readJournal`: the active backend's journal and the journals of backends used before it (`previous`). Rejects
+/// unknown persisted fields and inconsistent histories rather than re-persisting them.
+pub(super) fn read_journal(value: &Value) -> Result<(Journal, Vec<Journal>)> {
+    read_journal_inner(value).map_err(|_| INVALID)
+}
+
+fn read_journal_inner(value: &Value) -> Result<(Journal, Vec<Journal>)> {
+    let document = value.as_object().ok_or(INVALID)?;
+    if !exact_fields(document, &["version", "namespace", "operations", "previous"])
+        || document.get("version") != Some(&json!(1))
+    {
+        return Err(INVALID);
+    }
+    let active = (op_text(document, "namespace"), read_operations(document)?);
+    let mut previous: Vec<Journal> = Vec::new();
+    for journal in document
+        .get("previous")
+        .map_or(Some(&Vec::new()), Value::as_array)
+        .ok_or(INVALID)?
+    {
+        let journal = journal
+            .as_object()
+            .filter(|j| exact_fields(j, &["namespace", "operations"]))
+            .ok_or(INVALID)?;
+        let namespace = op_text(journal, "namespace");
+        if namespace == active.0 || previous.iter().any(|(seen, _)| *seen == namespace) {
+            return Err(INVALID);
         }
-    })
+        previous.push((namespace, read_operations(journal)?));
+    }
+    Ok((active, previous))
 }

@@ -1345,156 +1345,162 @@
 					}
 				]
 			},
-			"error": "Memory operation did not complete (BACKEND_MISMATCH)",
 			"stored": {
 				"version": 1,
-				"namespace": "fake://other",
-				"operations": [
+				"namespace": "fake://bank",
+				"operations": [],
+				"previous": [
 					{
-						"scope": "session",
-						"textHash": "4eb14b53c602a6b20ac71b4e9e425e1fe8b5d2a8effdacd25f571123c999f0b9",
-						"evidence": [
+						"namespace": "fake://other",
+						"operations": [
 							{
-								"ref": "a"
-							}
-						],
-						"evidenceClass": "hypothesis",
-						"id": "<uuid>",
-						"kind": "propose",
-						"state": "stored",
-						"phase": "backend",
-						"createdAt": "<time>",
-						"updatedAt": "<time>",
-						"gate": {
-							"action": "keep",
-							"confidence": 1
-						},
-						"memoryId": "<uuid>",
-						"tags": [
-							"ultron:session:s1"
-						],
-						"operationIds": [
-							"<uuid>"
-						],
-						"receipts": [
-							{
+								"scope": "session",
+								"textHash": "4eb14b53c602a6b20ac71b4e9e425e1fe8b5d2a8effdacd25f571123c999f0b9",
+								"evidence": [
+									{
+										"ref": "a"
+									}
+								],
+								"evidenceClass": "hypothesis",
 								"id": "<uuid>",
-								"status": "completed"
-							}
-						]
-					},
-					{
-						"memoryId": "<uuid>",
-						"scope": "session",
-						"id": "<uuid>",
-						"kind": "get",
-						"state": "read",
-						"phase": "backend",
-						"createdAt": "<time>",
-						"updatedAt": "<time>",
-						"observedState": "stored"
-					},
-					{
-						"memoryId": "<uuid>",
-						"scope": "session",
-						"textHash": "e75a70f012a62b718ee894bb22f89663bf9736b235fa5061bd0653b1d44870b7",
-						"evidence": [
+								"kind": "propose",
+								"state": "stored",
+								"phase": "backend",
+								"createdAt": "<time>",
+								"updatedAt": "<time>",
+								"gate": {
+									"action": "keep",
+									"confidence": 1
+								},
+								"memoryId": "<uuid>",
+								"tags": [
+									"ultron:session:s1"
+								],
+								"operationIds": [
+									"<uuid>"
+								],
+								"receipts": [
+									{
+										"id": "<uuid>",
+										"status": "completed"
+									}
+								]
+							},
 							{
-								"ref": "b"
-							}
-						],
-						"evidenceClass": "user_statement",
-						"supersedes": "<uuid>",
-						"id": "<uuid>",
-						"kind": "correct",
-						"state": "accepted",
-						"phase": "backend",
-						"createdAt": "<time>",
-						"updatedAt": "<time>",
-						"gate": {
-							"action": "keep",
-							"confidence": 1
-						},
-						"tags": [
-							"ultron:session:s1"
-						],
-						"operationIds": [
-							"<uuid>"
-						]
-					},
-					{
-						"queryHash": "1e7dc6d6c16565406afd121a89164b990879f5f47695e03b9c3fd0f07395a4ca",
-						"scope": "session",
-						"taskId": "t",
-						"id": "<uuid>",
-						"kind": "prepare",
-						"state": "recalled",
-						"phase": "backend",
-						"createdAt": "<time>",
-						"updatedAt": "<time>",
-						"gate": {
-							"retrieve": true,
-							"probability": 1
-						},
-						"tags": [
-							"ultron:session:s1"
-						],
-						"references": [
+								"memoryId": "<uuid>",
+								"scope": "session",
+								"id": "<uuid>",
+								"kind": "get",
+								"state": "read",
+								"phase": "backend",
+								"createdAt": "<time>",
+								"updatedAt": "<time>",
+								"observedState": "stored"
+							},
 							{
-								"id": "entry-2",
+								"memoryId": "<uuid>",
+								"scope": "session",
 								"textHash": "e75a70f012a62b718ee894bb22f89663bf9736b235fa5061bd0653b1d44870b7",
-								"memoryId": "<uuid>",
-								"evidenceClass": "user_statement"
-							}
-						],
-						"excluded": [
+								"evidence": [
+									{
+										"ref": "b"
+									}
+								],
+								"evidenceClass": "user_statement",
+								"supersedes": "<uuid>",
+								"id": "<uuid>",
+								"kind": "correct",
+								"state": "accepted",
+								"phase": "backend",
+								"createdAt": "<time>",
+								"updatedAt": "<time>",
+								"gate": {
+									"action": "keep",
+									"confidence": 1
+								},
+								"tags": [
+									"ultron:session:s1"
+								],
+								"operationIds": [
+									"<uuid>"
+								]
+							},
 							{
-								"id": "entry-1",
+								"queryHash": "1e7dc6d6c16565406afd121a89164b990879f5f47695e03b9c3fd0f07395a4ca",
+								"scope": "session",
+								"taskId": "t",
+								"id": "<uuid>",
+								"kind": "prepare",
+								"state": "recalled",
+								"phase": "backend",
+								"createdAt": "<time>",
+								"updatedAt": "<time>",
+								"gate": {
+									"retrieve": true,
+									"probability": 1
+								},
+								"tags": [
+									"ultron:session:s1"
+								],
+								"references": [
+									{
+										"id": "entry-2",
+										"textHash": "e75a70f012a62b718ee894bb22f89663bf9736b235fa5061bd0653b1d44870b7",
+										"memoryId": "<uuid>",
+										"evidenceClass": "user_statement"
+									}
+								],
+								"excluded": [
+									{
+										"id": "entry-1",
+										"memoryId": "<uuid>",
+										"reason": "superseded"
+									}
+								]
+							},
+							{
+								"scope": "project",
+								"textHash": "2fde732bd0eed1aa3986245b3a6c5ac34bfb20530c8cb1a1cd26d175d3c536f8",
+								"evidence": [
+									{
+										"ref": "c"
+									}
+								],
+								"evidenceClass": "hypothesis",
+								"id": "<uuid>",
+								"kind": "propose",
+								"state": "stored",
+								"phase": "backend",
+								"createdAt": "<time>",
+								"updatedAt": "<time>",
+								"gate": {
+									"action": "keep",
+									"confidence": 1
+								},
 								"memoryId": "<uuid>",
-								"reason": "superseded"
+								"tags": [
+									"ultron:project:p1"
+								],
+								"operationIds": []
+							},
+							{
+								"memoryId": "<uuid>",
+								"scope": "project",
+								"tags": [
+									"ultron:project:p1"
+								],
+								"id": "<uuid>",
+								"kind": "forget",
+								"state": "forgotten",
+								"phase": "backend",
+								"createdAt": "<time>",
+								"updatedAt": "<time>"
 							}
 						]
-					},
-					{
-						"scope": "project",
-						"textHash": "2fde732bd0eed1aa3986245b3a6c5ac34bfb20530c8cb1a1cd26d175d3c536f8",
-						"evidence": [
-							{
-								"ref": "c"
-							}
-						],
-						"evidenceClass": "hypothesis",
-						"id": "<uuid>",
-						"kind": "propose",
-						"state": "stored",
-						"phase": "backend",
-						"createdAt": "<time>",
-						"updatedAt": "<time>",
-						"gate": {
-							"action": "keep",
-							"confidence": 1
-						},
-						"memoryId": "<uuid>",
-						"tags": [
-							"ultron:project:p1"
-						],
-						"operationIds": []
-					},
-					{
-						"memoryId": "<uuid>",
-						"scope": "project",
-						"tags": [
-							"ultron:project:p1"
-						],
-						"id": "<uuid>",
-						"kind": "forget",
-						"state": "forgotten",
-						"phase": "backend",
-						"createdAt": "<time>",
-						"updatedAt": "<time>"
 					}
 				]
-			}
+			},
+			"ok": []
 		},
 		{
 			"name": "extra document field",

@@ -7,7 +7,9 @@
 //! (Hindsight). `memory.reflect` and `memory.invalidate` (Rust-only) are journaled nowhere. Only propose-created documents can be read, corrected or forgotten. A correction
 //! supersedes the current claim on its document, and the local journal outranks a lagging backend index: recalled
 //! entries of a superseded claim or a forgotten document are withheld (`excluded`). Interrupted operations are
-//! settled on reopen and remote mutations are never replayed. A failed store write poisons the service.
+//! settled on reopen and remote mutations are never replayed. A failed store write poisons the service. The journal
+//! belongs to one backend's namespace: when a session reopens on another backend, the old backend's operations are
+//! settled and kept under `previous` (restored if the session switches back), and the session continues on the new one.
 
 mod dispatch;
 mod dream;
@@ -156,7 +158,6 @@ macro_rules! error_codes {
 error_codes! {
     InvalidInput = "INVALID_INPUT",
     InvalidJournal = "INVALID_JOURNAL",
-    BackendMismatch = "BACKEND_MISMATCH",
     StoreError = "STORE_ERROR",
     UnsupportedScope = "UNSUPPORTED_SCOPE",
     UnsupportedApi = "UNSUPPORTED_API",
@@ -557,6 +558,8 @@ fn is_iso(value: &Value) -> bool {
 struct Inner {
     records: Vec<Value>,
     /// `None` until loaded; a failed load is kept, as TS caches its loading promise.
+    /// The journals of backends this session used before the current one, settled when it switched away.
+    previous: Vec<journal::Journal>,
     loaded: Option<Result<()>>,
     broken: bool,
     busy: HashSet<String>,
@@ -601,6 +604,7 @@ impl MemoryService {
             clock: system_clock(),
             inner: Arc::new(Mutex::new(Inner {
                 records: Vec::new(),
+                previous: Vec::new(),
                 loaded: None,
                 broken: false,
                 busy: HashSet::new(),
@@ -726,7 +730,14 @@ impl MemoryService {
             return Err(MemoryError::code(ErrorCode::StoreError));
         }
         let next = change(&inner.records);
-        let document = json!({"version": 1, "namespace": self.namespace, "operations": next});
+        let mut document = json!({"version": 1, "namespace": self.namespace, "operations": next});
+        if !inner.previous.is_empty() {
+            document["previous"] = inner
+                .previous
+                .iter()
+                .map(|(namespace, operations)| json!({"namespace": namespace, "operations": operations}))
+                .collect();
+        }
         if self.store.write(&document).is_err() {
             inner.broken = true;
             return Err(MemoryError::code(ErrorCode::StoreError));
@@ -756,6 +767,7 @@ impl MemoryService {
             .store
             .read()
             .map_err(|_| MemoryError::code(ErrorCode::StoreError))?;
+        let mut switched = false;
         if let Some(saved) = saved {
             let saved = read_versioned("ultron.memory.state/root", Some(saved), "version")
                 .map_err(|message| MemoryError {
@@ -763,9 +775,25 @@ impl MemoryService {
                     format: Some(message),
                 })?
                 .unwrap_or(Value::Null);
-            inner.records = read_journal(&saved, &self.namespace)?;
+            let ((namespace, records), mut previous) = read_journal(&saved)?;
+            if namespace == self.namespace {
+                inner.records = records;
+            } else {
+                let now = self.now();
+                let restored = previous
+                    .iter()
+                    .position(|(parked, _)| *parked == self.namespace)
+                    .map(|at| previous.remove(at).1);
+                previous.push((
+                    namespace,
+                    records.iter().map(|op| Self::settle_interrupted_op(op, &now)).collect(),
+                ));
+                inner.records = restored.unwrap_or_default();
+                switched = true;
+            }
+            inner.previous = previous;
         }
-        if inner.records.iter().any(|op| op["state"] == "started") {
+        if switched || inner.records.iter().any(|op| op["state"] == "started") {
             let now = self.now();
             self.commit(inner, |records| {
                 records.iter().map(|op| Self::settle_interrupted_op(op, &now)).collect()

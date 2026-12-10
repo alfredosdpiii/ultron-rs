@@ -211,17 +211,18 @@ fn acceptance_a33_variants_with_isolated_memory_and_refinement_state_never_see_e
         borrowed.get(&p(json!({ "id": memory_id })), &sig()).unwrap_err().code,
         "UNSUPPORTED_SCOPE"
     );
-    // A journal from a different memory bank is refused outright.
+    // A journal from a different memory bank is set aside, settled: none of A's operations or documents carry over.
     let other_bank = MemoryService::new(
         a.journal.clone(),
         hindsight.backend_for(b.tags.clone(), "bank-b"),
         keep_gate(),
+    )
+    .unwrap();
+    assert_eq!(other_bank.list().unwrap(), json!([]));
+    assert_eq!(
+        other_bank.get(&p(json!({ "id": memory_id })), &sig()).unwrap_err().code,
+        "UNKNOWN_MEMORY"
     );
-    let refused = match other_bank {
-        Err(error) => error,
-        Ok(service) => service.list().unwrap_err(),
-    };
-    assert_eq!(refused.code, "BACKEND_MISMATCH");
 
     // Each variant's recorded memory state names only its own scope and writes.
     let shared = ledger(&Documents::default());
