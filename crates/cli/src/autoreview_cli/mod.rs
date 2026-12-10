@@ -364,18 +364,25 @@ pub(super) fn judge_module(env: &Env) -> judge::JudgeModule {
     )
 }
 
-/// Optional `memory.*` host module backed by memorantado when configured and reachable; `None` when disabled or offline.
+/// Optional `memory.*` host module on the memory backend a session would choose (the memory log, or memorantado
+/// when it answers); `None` when memory is off or on Hindsight.
 fn memory_module(env: &Env, dir: &Path) -> Option<Arc<dyn kernel_apis::ApiModule>> {
-    let settings = config::settings::SettingsManager::create(&env.cwd, &env.agent_dir(), false);
-    let endpoint = memorantado::Endpoint::configured(&*env.var, &settings)?;
-    if !memorantado::resolve::probe(&endpoint.url) {
-        return None;
-    }
+    let agent_dir = env.agent_dir();
+    let settings = config::settings::SettingsManager::create(&env.cwd, &agent_dir, false);
+    let choice = session_core::compose::memory_backend(&*env.var, &settings, &agent_dir);
     let cwd = dir.display().to_string();
     let home = env.home.display().to_string();
-    let backend = endpoint.session_backend("autoreview", &cwd, &home).ok()?;
+    let backend: Arc<dyn kernel_apis::memory::MemoryBackend> = match (choice.memory_log, choice.backend) {
+        (Some(root), _) => Arc::new(
+            session_core::memory_log_backend::MemoryLogBackend::for_session(&root, "autoreview", &cwd, &home).ok()?,
+        ),
+        (None, memorantado::Backend::Memorantado { endpoint, up: true }) => {
+            Arc::new(endpoint.session_backend("autoreview", &cwd, &home).ok()?)
+        }
+        _ => return None,
+    };
     let doc = Arc::new(kernel::store::MemoryDocumentStore::default());
-    let service = kernel_apis::MemoryService::new(doc, Arc::new(backend), kernel_apis::worker_gate())
+    let service = kernel_apis::MemoryService::new(doc, backend, kernel_apis::worker_gate())
         .ok()?
         .with_root(dir.to_path_buf());
     Some(Arc::new(kernel_apis::MemoryApi { service: Some(service) }))
