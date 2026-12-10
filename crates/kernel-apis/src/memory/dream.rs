@@ -1,4 +1,4 @@
-//! Dreaming over a curating backend (memorantado; `supports("claims")`): re-checking kept claims, and the pages
+//! Dreaming over a curating backend (the memory log or memorantado; `supports("claims")`): re-checking kept claims, and the pages
 //! dreaming writes (the startup brief and topic pages) that a backend without a model cannot write itself.
 //!
 //! [`MemoryService::dream`]: the claims of each scope not confirmed for `days` are checked in plain code first: a

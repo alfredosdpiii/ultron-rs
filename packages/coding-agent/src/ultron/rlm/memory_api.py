@@ -15,7 +15,7 @@ class Memory:
     async def reflect(self, query, *, scope=None): return await self._bridge.request('memory.reflect', {'query': query} if scope is None else {'query': query, 'scope': scope})
     async def invalidate(self, fact_id, reason=None): return await self._bridge.request('memory.invalidate', {'id': fact_id} if reason is None else {'id': fact_id, 'reason': reason})
     async def dream(self, *, days=7, limit=50, project=None):
-        """Re-check kept claims not confirmed for `days` (memorantado only). Quotes that still hold confirm a claim
+        """Re-check kept claims not confirmed for `days` (not on Hindsight). Quotes that still hold confirm a claim
         with no model call; a changed quote is judged (judge.decide): supported is revised, stale or contradicted
         retracted, unsure left in 'review'. A recent claim that shares its situation with an older one is checked
         for a contradiction and flagged as a conflict. Returns {confirmed, revised, retracted, conflicts, review,
@@ -28,7 +28,7 @@ class Memory:
     async def brief(self, text, *, scope='project', topic=None, project=None):
         """Write the startup brief of `scope` ('project', or 'global' for the user's brief), at most 200 lines and
         4000 characters, or with `topic` (kebab-case) a topic page (120 lines, 6000 characters). It replaces the one
-        before and opens each new context (memorantado only: Hindsight writes its own). `project` (a directory)
+        before and opens each new context (not on Hindsight: it writes its own). `project` (a directory)
         names another project than this session's."""
         payload = {'text': text, 'scope': scope}
         if topic is not None:

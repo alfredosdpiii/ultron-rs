@@ -16,7 +16,7 @@ The rule that governs everything: **no lesson without evidence, no change withou
 what happened (a session file and a quote from it, a review finding and its fate, a fact id). A lesson you cannot
 quote is a guess; drop it.
 
-## 0. Re-check what is kept (memorantado only)
+## 0. Re-check what is kept (not on Hindsight)
 
 For each project a session of the day ran in (the `cwd` of `sessions.list(cwd="all", days=1)`),
 `await memory.dream(project=cwd)` re-checks that project's kept claims (and the global ones) not confirmed for a
@@ -108,9 +108,9 @@ merge it into the closest one or replace the one reviewers raised least.
   where it worked. It is only a proposal: the user publishes it (`ultron skills approve <id>`) or rejects it.
 - Never edit files in a repository, never push, never message anyone, never write to the autoreview bank.
 
-## 3b. Pages (memorantado only)
+## 3b. Pages (not on Hindsight)
 
-memorantado has no model of its own, so the briefs every new context opens with are yours to write. When anything
+The memory backend has no model of its own, so the briefs every new context opens with are yours to write. When anything
 changed tonight (or `await memory.topic()` shows no brief yet), rewrite:
 
 - each such project's brief: `await memory.brief(text, project=cwd)`, at most 200 lines and 4000
