@@ -162,8 +162,8 @@ async def _query_memory_scope(
     return _extract_memory_context(reply.get("context"), max_items)
 
 
-async def recall_memorantado_items(rlm: Any, files: list[FileDiff], *, label: str = "", limit: int = 6) -> list[str]:
-    """Explicit memorantado recall for code review: returns non-stale project pitfalls/conventions relevant to the
+async def recall_project_memory_items(rlm: Any, files: list[FileDiff], *, label: str = "", limit: int = 6) -> list[str]:
+    """Explicit project-memory recall for code review: returns non-stale project pitfalls/conventions relevant to the
     changed files, or [] when memory.prepare is not served or returns nothing."""
     request = getattr(rlm, "host_request", None)
     if request is None or not files:
@@ -178,13 +178,13 @@ async def recall_memorantado_items(rlm: Any, files: list[FileDiff], *, label: st
     return items
 
 
-async def recall_memorantado(rlm: Any, files: list[FileDiff], *, label: str = "", max_chars: int = 2_400) -> str:
-    """Formatted memorantado recall block for autoreview finder/sweep context views."""
-    items = await recall_memorantado_items(rlm, files, label=label)
+async def recall_project_memory(rlm: Any, files: list[FileDiff], *, label: str = "", max_chars: int = 2_400) -> str:
+    """Formatted project-memory recall block for autoreview finder/sweep context views."""
+    items = await recall_project_memory_items(rlm, files, label=label)
     if not items:
         return ""
     body = "\n".join(f"- {item}" for item in items)
-    return _clip("Project memory recalled from memorantado (pitfalls, invariants, conventions):\n" + body, max_chars)
+    return _clip("Project memory recalled (pitfalls, invariants, conventions):\n" + body, max_chars)
 
 
 def _knowledge_db_and_key(git: Git) -> tuple[str, str] | None:

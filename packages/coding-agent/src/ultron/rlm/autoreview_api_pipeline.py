@@ -78,7 +78,7 @@ from review_api import (
     normalize_findings,
     out_of_diff_callers,
     parse_diff,
-    recall_memorantado,
+    recall_project_memory,
     render_hunk,
     similar_claims,
     skip_reason,
@@ -536,7 +536,7 @@ class ReviewPipeline:
         rules_view = _knowledge_rules_view(self.spec, self.scope.files) if self.chunks else ""
         memory_label = str(self.context.get("title") or self.scope.label)
         memory_view = (
-            await recall_memorantado(self.rlm, self.scope.files, label=memory_label)
+            await recall_project_memory(self.rlm, self.scope.files, label=memory_label)
             if self.chunks
             else ""
         )

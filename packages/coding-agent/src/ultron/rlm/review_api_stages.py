@@ -42,7 +42,7 @@ from review_api_inventories import (
     conventions_reviewer,
     lessons_reviewer,
     out_of_diff_callers,
-    recall_memorantado_items,
+    recall_project_memory_items,
     reuse_inventory,
     reuse_reviewer,
 )
@@ -837,7 +837,7 @@ async def _build_reviewers_list(rlm: Any, git: Git, scope: Scope, options: Optio
     full_run = options.only is None and not options.plan
     if full_run and scope.files:
         lessons = await _lessons(rlm)
-        mem_items = await recall_memorantado_items(rlm, scope.files, label=scope.label)
+        mem_items = await recall_project_memory_items(rlm, scope.files, label=scope.label)
         lessons = [*lessons, *_knowledge_rules(git, scope.files), *mem_items]
         if lessons:
             reviewers = [*reviewers, lessons_reviewer(lessons)]

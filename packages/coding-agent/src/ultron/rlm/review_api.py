@@ -88,8 +88,8 @@ from review_api_inventories import (
     keep_lesson as keep_lesson,
     lessons_reviewer as lessons_reviewer,
     out_of_diff_callers as out_of_diff_callers,
-    recall_memorantado as recall_memorantado,
-    recall_memorantado_items as recall_memorantado_items,
+    recall_project_memory as recall_project_memory,
+    recall_project_memory_items as recall_project_memory_items,
     reuse_inventory as reuse_inventory,
     reuse_reviewer as reuse_reviewer,
 )

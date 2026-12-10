@@ -225,7 +225,7 @@ from review_api import (
     out_of_diff_callers as out_of_diff_callers,
     parse_diff as parse_diff,
     plan_find as plan_find,
-    recall_memorantado as recall_memorantado,
+    recall_project_memory as recall_project_memory,
     related_code as related_code,
     render_hunk as render_hunk,
     similar_claims as similar_claims,
