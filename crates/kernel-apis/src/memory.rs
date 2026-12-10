@@ -557,9 +557,9 @@ fn is_iso(value: &Value) -> bool {
 
 struct Inner {
     records: Vec<Value>,
-    /// `None` until loaded; a failed load is kept, as TS caches its loading promise.
     /// The journals of backends this session used before the current one, settled when it switched away.
     previous: Vec<journal::Journal>,
+    /// `None` until loaded; a failed load is kept, as TS caches its loading promise.
     loaded: Option<Result<()>>,
     broken: bool,
     busy: HashSet<String>,
