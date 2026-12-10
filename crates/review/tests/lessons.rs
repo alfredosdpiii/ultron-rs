@@ -7,6 +7,8 @@ use common::{FakeHindsight, Normalizer, closed_port, fill, fixture, strings};
 use review::ledger::{Fate, Lesson};
 use review::lessons::HindsightLessons;
 use serde_json::json;
+use std::path::Path;
+use std::process::Command;
 
 #[test]
 fn review_lessons_match_typescript() {
@@ -48,4 +50,40 @@ fn review_lessons_match_typescript() {
     let record = normalizer.apply(&json!({"cases": cases, "requests": server.requests(&transport)}));
     assert_eq!(record["cases"], expected["cases"]);
     assert_eq!(record["requests"], expected["requests"]);
+}
+
+/// Review recall reads project memory through `memory.prepare`, whatever backend serves it, and its block names no
+/// backend: a memory-log profile must not be told its recall came from memorantado.
+#[test]
+fn review_recalled_project_memory_names_no_backend() {
+    let rlm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm");
+    let script = format!(
+        "import sys, json, asyncio\nsys.path.insert(0, {rlm:?})\n\
+         import review_api_inventories as inv\nfrom review_api_types import FileDiff\n\
+         class Rlm:\n    async def host_request(self, kind, payload):\n\
+         \x20       assert kind == 'memory.prepare', kind\n\
+         \x20       return {{'results': [{{'text': 'Bracket the pkill pattern'}}]}}\n\
+         files = [FileDiff(path='scripts/run.sh')]\n\
+         items = asyncio.run(inv.recall_project_memory_items(Rlm(), files))\n\
+         block = asyncio.run(inv.recall_project_memory(Rlm(), files))\n\
+         print(json.dumps({{'items': items, 'block': block, 'old': [hasattr(inv, n) for n in ('recall_memorantado', 'recall_memorantado_items')]}}))",
+        rlm = rlm.display().to_string(),
+    );
+    let python = kernel::env::python(|name| std::env::var(name).ok());
+    let output = Command::new(python)
+        .arg("-I")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .expect("python runs");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let got: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(
+        got,
+        json!({
+            "items": ["Bracket the pkill pattern"],
+            "block": "Project memory recalled (pitfalls, invariants, conventions):\n- Bracket the pkill pattern",
+            "old": [false, false],
+        })
+    );
 }
