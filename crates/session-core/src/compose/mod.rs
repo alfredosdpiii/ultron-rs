@@ -211,12 +211,13 @@ pub fn memory_backend(
     let hindsight_set = source != hindsight::resolve::Source::Default;
     let hindsight = hindsight::Endpoint::at(url, var);
 
-    if let Some((path, explicit)) = resolve_memory_log(var, manager, agent_dir, hindsight_set, hindsight.is_none()) {
+    let memory_log = resolve_memory_log(var, manager, agent_dir, hindsight_set, hindsight.is_none());
+    if memory_log.is_some() || config::keys::memory_backend(manager.global_settings()) == Some("memory-log") {
         return MemoryChoice {
             backend: memorantado::Backend::Off,
             hindsight: None,
-            memory_log: Some(path),
-            explicit,
+            explicit: memory_log.as_ref().is_some_and(|(_, explicit)| *explicit),
+            memory_log: memory_log.map(|(path, _)| path),
         };
     }
 
