@@ -140,7 +140,7 @@ fn start(root: &Path, socket: &Path, log: &Path) -> Mcp {
         .env(config::paths::ENV_AGENT_DIR, p("a"))
         .env(config::paths::ENV_SERVER_DIR, p("s"))
         .env("XDG_RUNTIME_DIR", p("r"))
-        .env("TMPDIR", p("tmp"))
+        .env("ULTRON_TMPDIR", p("tmp"))
         .env(claude_root::worker_root::SELF_COMMAND_ENV, json!([BIN]).to_string())
         .env(session_core::compose::LOKI_ENV, "off")
         .env(kernel::env::PYTHON_ENV, python())

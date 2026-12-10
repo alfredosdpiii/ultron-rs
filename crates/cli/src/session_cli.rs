@@ -42,7 +42,7 @@ fn send_message(env: &Env, id: &str, message: &str, out: &mut dyn Write) -> Resu
         .ok_or_else(|| {
             format!("No running Ultron server holds session {id}; resume it (ultron --session {id}) and send again")
         })?;
-    let socket = instance::socket_path(&server.dir, &server.server_id);
+    let socket = server.socket.clone();
     let connection = client::runtime::Connection::connect(&socket, &server.server_id).map_err(io)?;
     let answer = connection.call(
         RpcTarget::Server {

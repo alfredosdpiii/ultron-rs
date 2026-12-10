@@ -8,6 +8,7 @@
 //! through the real runtime.py (`schedules.*`, `goal.*`, `bash(..., yield_after=0)`, `rlm.jobs()`).
 //!
 //! Every wait is on an event (a tick report on a channel, a file, a process ending) with a 120 s hang guard.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod agents_support;
 mod common;

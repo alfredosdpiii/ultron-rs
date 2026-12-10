@@ -86,6 +86,7 @@ pub fn pricing(config: &Config, root_model: Arc<Mutex<Model>>) -> Pricing {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 

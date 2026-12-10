@@ -37,7 +37,7 @@ Write `.pi/skills/verify-<app>/SKILL.md` with YAML frontmatter (`name: verify-<a
 import os
 run = state.setdefault("verify_run", os.urandom(3).hex())
 s = f"verify-{run}"
-await bash(f'''tmux new-session -d -s {s} -x 120 -y 40 -e APP_DATA_DIR=/tmp/verify-{run} 'app --flag' ''')
+await bash(f'''tmux new-session -d -s {s} -x 120 -y 40 -e APP_DATA_DIR=$TMPDIR/verify-{run} 'app --flag' ''')
 await bash(f'''timeout 15 sh -c 'until tmux capture-pane -p -t {s} | grep -q "ready>"; do sleep 0.2; done' ''')
 await bash(f'''tmux send-keys -t {s} 'search quarterly' Enter''')
 screen = await bash(f'''tmux capture-pane -p -t {s}''')

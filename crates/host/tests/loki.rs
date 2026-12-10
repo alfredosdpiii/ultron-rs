@@ -65,7 +65,7 @@ fn replay(base: &Value, session: &Value) -> Vec<Value> {
     for (key, value) in [
         (kernel::env::FILE_HOOKS_ENV, "1"),
         (kernel::env::RLM_SPILL_DIR_ENV, ""),
-        ("TMPDIR", &tmp_text),
+        ("ULTRON_TMPDIR", &tmp_text),
         ("HOME", &tmp_text),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_NOSYSTEM", "1"),

@@ -514,7 +514,7 @@ fn create_claude_launch_dir(
     if print_config {
         return Ok(None);
     }
-    let base = config::paths::tmpdir(var);
+    let base = jsrt::fs::temp_dir_for(var);
     let dir =
         config::paths::private_temp_dir(&base, "ultron-claude-").map_err(|e| format!("{}: {e}", base.display()))?;
     Ok(Some(dir))

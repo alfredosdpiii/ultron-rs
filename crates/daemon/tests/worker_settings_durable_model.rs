@@ -2,6 +2,7 @@
 //! expectations): only a worker of the durable instance (config::settings `set_durable_process`) reports it, with
 //! the built-in default when unset; `/settings` saves it (a provider/model or null to clear it) for the next new
 //! session, leaving the global default model alone. Its own test binary: the durable mark is per process.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use config::settings::{SettingsManager, set_durable_process};
 use daemon::worker_settings::{self, Live};

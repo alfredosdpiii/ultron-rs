@@ -419,7 +419,7 @@ fn claude_root() -> (tempfile::TempDir, Vec<(String, String)>) {
         (config::paths::ENV_AGENT_DIR.into(), p("a")),
         (config::paths::ENV_SERVER_DIR.into(), p("s")),
         ("XDG_RUNTIME_DIR".into(), p("r")),
-        ("TMPDIR".into(), p("tmp")),
+        ("ULTRON_TMPDIR".into(), p("tmp")),
         (
             claude_root::worker_root::SELF_COMMAND_ENV.into(),
             r#"["/opt/ultron/bin/ultron"]"#.into(),

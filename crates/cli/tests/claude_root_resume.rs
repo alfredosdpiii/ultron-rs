@@ -69,7 +69,7 @@ impl Root {
             )
             .env(ai::claude_subscription::process::COMMAND_ENV, &self.wrapper)
             .env("FAKE_LOG", self.sandbox.root.join("claude-log.jsonl"))
-            .env("TMPDIR", self.sandbox.root.join("tmp"))
+            .env("ULTRON_TMPDIR", self.sandbox.root.join("tmp"))
             .stdin(std::process::Stdio::null())
             .args(flags)
             .args(["-p", prompt]);

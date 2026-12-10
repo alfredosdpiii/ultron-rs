@@ -1,8 +1,8 @@
 //! The TUI's debug environment variables (packages/tui): `PI_TUI_WRITE_LOG` (every byte written to the terminal,
 //! appended to a file; a directory gets `tui-<local time>-<pid>.log`, terminal.ts:149-163), `PI_TUI_DEBUG_REDRAW=1`
 //! (one line per full redraw of the main-screen renderer in `<log dir>/pi-tui-debug.log`, tui-main-screen.ts:321-328)
-//! and `PI_TUI_DEBUG=1` (a dump of each differential render in `/tmp/tui/render-<ms>-<random>.log`,
-//! tui-main-screen.ts:569-596). Files are written by a background thread: nothing on the paint path waits on disk.
+//! and `PI_TUI_DEBUG=1` (a dump of each differential render in `<jsrt::fs::temp_dir()>/tui/render-<ms>-<random>.log`;
+//! TS writes `/tmp/tui`, tui-main-screen.ts:569-596). Files are written by a background thread: nothing on the paint path waits on disk.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,6 @@ use std::thread::JoinHandle;
 pub const TUI_DEBUG_ENV: &str = "PI_TUI_DEBUG";
 pub const TUI_DEBUG_REDRAW_ENV: &str = "PI_TUI_DEBUG_REDRAW";
 
-/// Where `PI_TUI_DEBUG` dumps go (TS hardcodes it).
-pub const RENDER_DUMP_DIR: &str = "/tmp/tui";
 /// The redraw log's name in the log directory.
 pub const REDRAW_LOG_NAME: &str = "pi-tui-debug.log";
 
@@ -154,7 +152,7 @@ pub struct RenderDebug {
     pub write_log: Option<PathBuf>,
     /// `PI_TUI_DEBUG_REDRAW=1`: the TUI's log directory (the agent directory).
     pub redraw_dir: Option<PathBuf>,
-    /// `PI_TUI_DEBUG=1`: the dump directory ([`RENDER_DUMP_DIR`]).
+    /// `PI_TUI_DEBUG=1`: the dump directory (`tui` in the disk-backed temp dir).
     pub dump_dir: Option<PathBuf>,
     /// Milliseconds since the epoch.
     pub clock: Box<dyn Fn() -> i64 + Send + Sync>,

@@ -4,6 +4,7 @@
 //! (`fixtures/claude-subscription/claude`, named by ULTRON_CLAUDE_CODE_BIN in the frame's provider env), answering
 //! with the plan's usage limit; an API key in that env is never used. The task host is a fake that runs each
 //! `rlm-frame@1` task on its own thread. Sealed environment; nothing reaches the network.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod common;
 #[path = "../../ai/tests/claude_subscription_support/isolate.rs"]

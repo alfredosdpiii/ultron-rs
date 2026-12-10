@@ -30,6 +30,11 @@ pub struct RegistrationRejected(pub String);
 /// Keeps a coordinator from its empty shutdown while a server starts (`CoordinatorStartupLease`).
 pub struct StartupLease(#[expect(dead_code, reason = "holds the Unix socket open until the lease drops")] UnixStream);
 
+/// A lease on the coordinator listening at `control`, if one is; never starts one.
+pub fn join_coordinator(control: &Path) -> Option<StartupLease> {
+    sockets::try_connect(control).ok().flatten().map(StartupLease)
+}
+
 /// `ensureCoordinator`: connect to the control socket, else launch a coordinator and wait for it.
 pub fn ensure_coordinator(public: &Path, control: &Path) -> io::Result<StartupLease> {
     if let Some(stream) = sockets::try_connect(control)? {

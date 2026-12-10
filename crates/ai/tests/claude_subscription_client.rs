@@ -2,6 +2,7 @@
 //! `test_directsdk_errors.py`, `test_directsdk_replay.py` (process cases), `test_directsdk_telemetry.py` and
 //! `test_directsdk_workspace.py` on Ultron's message model, plus the one-tool inventory (MCP `tools/list` and the
 //! upstream request's `tools` are exactly `[rlm]`; any other tool is refused).
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod claude_subscription_support;
 

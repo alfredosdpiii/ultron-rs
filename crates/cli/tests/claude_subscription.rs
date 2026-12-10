@@ -92,7 +92,7 @@ fn cli_claude_subscription_turn_runs_rlm_in_the_host_and_replays_natively() {
         .env(ai::claude_subscription::process::COMMAND_ENV, &wrapper)
         .env("FAKE_LOG", &log)
         .env("FAKE_REMINDER", "1")
-        .env("TMPDIR", &tmp)
+        .env("ULTRON_TMPDIR", &tmp)
         .args([
             "-p",
             "--model",

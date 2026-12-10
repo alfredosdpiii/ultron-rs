@@ -75,6 +75,13 @@ pub use session_core::VarLookup;
 pub type Env = session_core::RunEnv;
 
 /// The instance a command uses (crates/daemon instance.rs): `ULTRON_SERVER_DIR`, else `durable`, else the project.
+/// Ultron's disk-backed temp dir resolves from the process environment; the error is what to set.
+pub fn check_temp_dir() -> Result<(), &'static str> {
+    jsrt::fs::resolve_temp_dir(&|k| std::env::var(k).ok())
+        .map(drop)
+        .ok_or("Error: no temporary directory: set HOME, XDG_CACHE_HOME or ULTRON_TMPDIR (/tmp is never used)")
+}
+
 pub fn instance(env: &Env, durable: bool) -> daemon::instance::Instance {
     daemon::instance::resolve(&*env.var, &env.home, &env.cwd, durable)
 }

@@ -1,6 +1,7 @@
 //! Replays fixtures/reports.json, recorded from the TypeScript bug-report and crash-log modules by
 //! fixtures/generate-reports.mjs. (Its provider-attribution cases and the crash log's writers have no Rust port: the
 //! native worker path never calls them.)
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

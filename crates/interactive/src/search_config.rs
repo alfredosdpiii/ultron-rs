@@ -100,6 +100,7 @@ pub fn format_status(settings: &SearchSettings, provider: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 

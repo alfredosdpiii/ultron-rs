@@ -60,13 +60,16 @@ fn project_generations(home: &Home) -> usize {
 }
 
 fn needles(home: &Home) -> Vec<PathBuf> {
-    let mut needles = vec![home.root.clone(), daemon::instance::socket_dir(&durable_dir(home))];
+    let mut needles = vec![
+        home.root.clone(),
+        daemon::instance::sockets_under(&durable_dir(home), &home.agent()).dir,
+    ];
     for entry in std::fs::read_dir(home.root.join(".ultron/projects"))
         .into_iter()
         .flatten()
         .flatten()
     {
-        needles.push(daemon::instance::socket_dir(&entry.path()));
+        needles.push(daemon::instance::sockets_under(&entry.path(), &home.agent()).dir);
     }
     needles
 }

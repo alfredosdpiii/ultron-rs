@@ -261,6 +261,7 @@ pub fn tool_env_warnings(env: &Env) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
     use std::path::PathBuf;

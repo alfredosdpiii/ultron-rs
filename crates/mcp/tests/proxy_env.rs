@@ -3,6 +3,7 @@
 //! worker's `configureHttpDispatcher`: the streamable HTTP transport, OAuth discovery during sign-in, and the token
 //! refresh a connection does on its own. The servers are under `.invalid` (they never resolve), so only the
 //! 127.0.0.1 fake proxy can answer; `NO_PROXY` hosts go direct; this process's own environment is never consulted.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "support/fake_proxy.rs"]
 mod fake_proxy;

@@ -8,6 +8,7 @@
 //!   base/fakehome/.ultron/spill        the spill dir (ULTRON_RLM_SPILL_DIR), writable likewise
 //!   base/fakehome/work/project         the project (writable, the kernel's cwd)
 //!   base/outside                       outside every writable path
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use kernel::{ContinuityPolicy, ExecutionResult, HostHandler, Kernel, KernelOptions, LimitOverrides, Signal, Status};
 use sandbox::launcher::{Launcher, Mechanism, Policy};

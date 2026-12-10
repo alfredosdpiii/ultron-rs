@@ -8,7 +8,7 @@
 2. Take no irreversible action to pause. No PR and no push unless one was already out.
 3. Make the work durable. Commit uncommitted edits as one `wip:` commit on the current branch; if the tree is broken,
    say so in one line of the commit body. Children's unmerged worktree branches stay; list them.
-4. Write the resume note to a file outside the context (for example `/tmp/<slug>-resume.md`): intent, what you were
+4. Write the resume note to a file outside the context (for example `$TMPDIR/<slug>-resume.md`): intent, what you were
    doing, progress and what is verified, current state, next steps, key files, gotchas. If a decision trail exists,
    point at it instead of duplicating it. `state` survives a kernel restart but not a new session; the note is what a
    cold start reads.

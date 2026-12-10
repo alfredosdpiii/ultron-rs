@@ -1,4 +1,5 @@
 //! The optimize crate's tests: one binary, one module per file.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "autoreview.rs"]
 mod autoreview;

@@ -58,6 +58,7 @@ fn main() {
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     maybe_run_inert_mcp(&argv);
+    cli::check_temp_dir().unwrap_or_else(|message| exit_err(message));
     let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
     let source = cli::assets::source(&|k| std::env::var(k).ok(), &home).unwrap_or_else(|message| exit_err(message));
     let env = cli::Env {

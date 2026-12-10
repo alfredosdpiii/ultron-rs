@@ -136,7 +136,7 @@ impl World {
             .env(config::paths::ENV_AGENT_DIR, self.work.join("agent"))
             .env(config::paths::ENV_SERVER_DIR, self.work.join("server"))
             .env("XDG_RUNTIME_DIR", self.work.join("run"))
-            .env("TMPDIR", self.work.join("run"))
+            .env("ULTRON_TMPDIR", self.work.join("run"))
             .env(session_core::compose::LOKI_ENV, "off")
             .env(hindsight::resolve::HINDSIGHT_URL_ENV, "off")
             .env("ULTRON_LSP", "off")

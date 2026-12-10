@@ -426,8 +426,7 @@ impl Shared {
             "--protocol-fds".into(),
         ];
         let budget = rlm_output_budget(options.var(crate::env::RLM_OUTPUT_BYTES_ENV).as_deref());
-        let tmpdir = jsrt::fs::resolve_temp_dir(&|key| options.var(key));
-        let _ = jsrt::fs::ensure_temp_dir(&tmpdir);
+        let tmpdir = jsrt::fs::temp_dir_for(&|key| options.var(key));
         let fixed_env: Vec<(String, String)> = vec![
             ("NO_COLOR".into(), "1".into()),
             ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),

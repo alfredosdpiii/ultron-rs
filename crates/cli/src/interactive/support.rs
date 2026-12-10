@@ -147,7 +147,10 @@ pub(super) fn read_trust(link: &Link) -> Result<interactive::trust_selector::Tru
 pub(super) fn local_server_socket(env: &Env, server_id: &str) -> Option<std::path::PathBuf> {
     [false, true]
         .into_iter()
-        .map(|durable| daemon::instance::socket_path(&crate::instance(env, durable).dir, server_id))
+        .map(|durable| {
+            let agent_dir = config::paths::agent_dir(&*env.var, &env.home);
+            daemon::instance::sockets_under(&crate::instance(env, durable).dir, &agent_dir).endpoint(server_id)
+        })
         .find(|p| p.exists())
 }
 

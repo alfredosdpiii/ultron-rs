@@ -14,7 +14,7 @@
 //!   directories under one temp root (removed afterwards).
 //! - Nothing else survives except a few harmless runtime variables ([`KEEP`]): no CLAUDE_CODE_OAUTH_TOKEN, no
 //!   ANTHROPIC_*, no proxies, no ULTRON_CLAUDE_COMMAND or ULTRON_CLAUDE_CODE_BIN (either names the `claude` run).
-
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 #![allow(dead_code, reason = "shared test helper used across integration test binaries")]
 
 use std::path::{Path, PathBuf};
@@ -71,7 +71,7 @@ fn sealed_env(root: &Path) -> Vec<(String, String)> {
         ("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display())),
         ("HOME".to_string(), dir("home")),
         ("CLAUDE_CONFIG_DIR".to_string(), dir("claude-config")),
-        ("TMPDIR".to_string(), dir("tmp")),
+        ("ULTRON_TMPDIR".to_string(), dir("tmp")),
         (config::paths::ENV_AGENT_DIR.to_string(), dir("agent")),
         (config::paths::ENV_SERVER_DIR.to_string(), dir("server")),
     ];
@@ -116,7 +116,7 @@ fn assert_sealed() {
     for name in [
         "HOME",
         "CLAUDE_CONFIG_DIR",
-        "TMPDIR",
+        "ULTRON_TMPDIR",
         config::paths::ENV_AGENT_DIR,
         config::paths::ENV_SERVER_DIR,
     ]

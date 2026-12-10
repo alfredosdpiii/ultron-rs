@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 use config::paths::{ENV_SERVER_DIR, LEGACY_ENV_SERVER_DIR};
+use protocol::sockets::Naming;
 /// The longest path `bind` accepts: `sockaddr_un.sun_path` holds 108 bytes on Linux, 104 on macOS and the BSDs,
 /// terminator included.
 const MAX_SOCKET_PATH: usize = if cfg!(any(
@@ -139,24 +140,114 @@ impl Instance {
     }
 }
 
-/// Where a server directory's sockets live: the directory itself, unless its longest socket path would not fit in
-/// a Unix socket address; then a private runtime directory named after it.
-pub fn socket_dir(server_dir: &Path) -> PathBuf {
-    if server_dir.as_os_str().len() + 1 + protocol::sockets::LONGEST_NAME <= MAX_SOCKET_PATH {
-        return server_dir.to_path_buf();
+/// Where a server directory's sockets live and how they are named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sockets {
+    pub dir: PathBuf,
+    pub naming: Naming,
+}
+
+impl Sockets {
+    pub fn endpoint(&self, server_id: &str) -> PathBuf {
+        self.dir.join(self.naming.endpoint(server_id))
     }
-    let hex = &jsrt::hash::sha256_hex(server_dir.as_os_str().as_encoded_bytes())[..12];
-    let under = |temp: PathBuf| {
-        temp.join(format!("ultron-{}", rustix::process::getuid().as_raw()))
-            .join(hex)
+
+    pub fn control(&self, server_id: &str) -> PathBuf {
+        self.dir.join(self.naming.control(server_id))
+    }
+
+    pub fn generation(&self, server_id: &str, nonce: &str) -> PathBuf {
+        self.dir.join(self.naming.generation(server_id, nonce))
+    }
+
+    fn fit(&self, limit: usize) -> bool {
+        self.dir.as_os_str().len() + 1 + self.naming.longest() <= limit
+    }
+}
+
+fn dir_hex(server_dir: &Path) -> String {
+    jsrt::hash::sha256_hex(server_dir.as_os_str().as_encoded_bytes())[..12].to_string()
+}
+
+/// The server directory itself with [`Naming::Long`] when its longest socket path fits in a Unix socket address,
+/// else `<agent dir>/run/<12 hex of the directory>` with [`Naming::Short`]. It reads no runtime directory, so every
+/// client computes the same place whatever its environment, and `/tmp` (a `tmpfs` shared by every user) is never it.
+pub fn sockets(server_dir: &Path) -> Sockets {
+    let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    let home = var("HOME").map_or_default(PathBuf::from);
+    sockets_under(server_dir, &config::paths::agent_dir(var, &home))
+}
+
+/// [`sockets`] for the agent directory `agent_dir`.
+pub fn sockets_under(server_dir: &Path, agent_dir: &Path) -> Sockets {
+    placed(server_dir, agent_dir, MAX_SOCKET_PATH)
+}
+
+fn placed(server_dir: &Path, agent_dir: &Path, limit: usize) -> Sockets {
+    let own = Sockets {
+        dir: server_dir.to_path_buf(),
+        naming: Naming::Long,
     };
-    Some(under(std::env::temp_dir()))
-        .filter(|dir| dir.as_os_str().len() + 1 + protocol::sockets::LONGEST_NAME <= MAX_SOCKET_PATH)
-        .unwrap_or_else(|| under(PathBuf::from("/tmp")))
+    if own.fit(limit) {
+        return own;
+    }
+    Sockets {
+        dir: agent_dir.join("run").join(dir_hex(server_dir)),
+        naming: Naming::Short,
+    }
+}
+
+/// Where a binary from before 1.0.3 put the sockets of a server directory too long to hold them: only those of its
+/// candidates owned by this user and closed to everyone else, since a directory in `/tmp` can be made by anyone.
+/// Only ever connected to, so a server an older binary still runs is joined through an upgrade instead of getting a
+/// second coordinator over the same session store.
+pub fn legacy_sockets(server_dir: &Path) -> Vec<Sockets> {
+    if sockets(server_dir).naming == Naming::Long {
+        return Vec::new();
+    }
+    let user = format!("ultron-{}", rustix::process::getuid().as_raw());
+    let hex = dir_hex(server_dir);
+    let system_temp = std::env::var_os("TMPDIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = system_temp
+        .into_iter()
+        .chain([PathBuf::from("/tmp")])
+        .map(|t| t.join(&user).join(&hex))
+        .collect();
+    dirs.dedup();
+    dirs.into_iter()
+        .filter(|dir| private(dir) && dir.parent().is_some_and(private))
+        .map(|dir| Sockets {
+            dir,
+            naming: Naming::Long,
+        })
+        .collect()
+}
+
+fn private(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == rustix::process::getuid().as_raw() && meta.mode() & 0o077 == 0)
+}
+
+/// [`sockets`], its directory created owner-only, or an error naming the limit when the path does not fit.
+pub fn ensure_sockets(server_dir: &Path) -> std::io::Result<Sockets> {
+    let sockets = sockets(server_dir);
+    if !sockets.fit(MAX_SOCKET_PATH) {
+        return Err(std::io::Error::other(format!(
+            "socket paths under {} exceed the {MAX_SOCKET_PATH}-byte Unix socket path limit: set {} to a shorter \
+             directory",
+            sockets.dir.display(),
+            config::paths::ENV_AGENT_DIR
+        )));
+    }
+    crate::paths::ensure_private_directory(&sockets.dir)?;
+    Ok(sockets)
 }
 
 pub fn socket_path(server_dir: &Path, server_id: &str) -> PathBuf {
-    socket_dir(server_dir).join(protocol::sockets::endpoint_name(server_id))
+    sockets(server_dir).endpoint(server_id)
 }
 
 /// A running server generation as its record describes it.
@@ -167,6 +258,8 @@ pub struct Running {
     pub root: Option<String>,
     pub pid: u32,
     pub server_id: String,
+    /// The endpoint socket the generation recorded, which an older binary may have put elsewhere.
+    pub socket: PathBuf,
     pub sessions: usize,
     pub session_dir: PathBuf,
 }
@@ -191,12 +284,16 @@ fn read_records(dir: &Path, kind: &'static str, out: &mut Vec<Running>) {
             continue;
         }
         let session_dir = PathBuf::from(record["sessionDir"].as_str().unwrap_or_default());
+        let server_id = record["serverId"].as_str().unwrap_or_default().to_string();
         out.push(Running {
             dir: dir.to_path_buf(),
             kind,
             root: record["root"].as_str().map(str::to_string),
             pid,
-            server_id: record["serverId"].as_str().unwrap_or_default().to_string(),
+            socket: record["socket"]
+                .as_str()
+                .map_or_else(|| socket_path(dir, &server_id), PathBuf::from),
+            server_id,
             sessions: crate::catalog::list(&session_dir).len(),
             session_dir,
         });
@@ -240,4 +337,63 @@ pub fn render(running: &[Running]) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sockets of a server directory too long for them go under `<agent dir>/run/<hex>` with short names, and fit
+    /// both Linux's 107-byte and macOS's 103-byte `sun_path` for any `HOME` up to 32 bytes.
+    #[test]
+    fn a_long_server_directory_puts_short_named_sockets_under_the_agent_dir_for_any_home_up_to_32_bytes() {
+        let project = format!("projects/{}-0123456789ab", "p".repeat(71));
+        for limit in [107, 103] {
+            for home_len in [6, 11, 15, 20, 26, 32, 37, 40, 44, 50] {
+                let home = PathBuf::from(format!("/{}", "h".repeat(home_len - 1)));
+                let server_dir = home.join(".ultron").join(&project);
+                let placed = placed(&server_dir, &home.join(".ultron/agent"), limit);
+                assert_eq!(placed.naming, Naming::Short);
+                assert_eq!(placed.dir, home.join(".ultron/agent/run").join(dir_hex(&server_dir)));
+                let longest = placed.generation("0b9e4f3c-0d7a-4c55-9a43-2d8f1b6f2a10", "0123456789ab");
+                assert_eq!(
+                    longest.as_os_str().len(),
+                    home_len + 63,
+                    "HOME + /.ultron/agent/run/<12>/<31>"
+                );
+                assert_eq!(
+                    placed.fit(limit),
+                    home_len + 63 <= limit,
+                    "limit {limit}, HOME of {home_len} bytes"
+                );
+                assert!(
+                    home_len > 32 || placed.fit(limit),
+                    "limit {limit}, HOME of {home_len} bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_server_directory_keeps_its_long_named_sockets() {
+        let placed = placed(Path::new("/s"), Path::new("/home/u/.ultron/agent"), 103);
+        assert_eq!((placed.dir.as_path(), placed.naming), (Path::new("/s"), Naming::Long));
+    }
+
+    #[test]
+    fn a_legacy_directory_open_to_others_or_owned_by_someone_else_is_not_trusted() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = jsrt::fs::temp_dir();
+        let scratch = tempfile::Builder::new().prefix("legacy").tempdir_in(base).unwrap();
+        let dir = scratch.path().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(private(&dir));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!private(&dir), "a world-writable directory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(!private(&dir), "a group-readable directory");
+        assert!(!private(Path::new("/")), "a directory owned by root");
+        assert!(!private(&scratch.path().join("missing")));
+    }
 }

@@ -257,6 +257,14 @@ pub struct CodeSkillsOptions {
 }
 
 impl CodeSkillsOptions {
+    /// The disk-backed temp dir of the environment test kernels start from.
+    fn temp_dir(&self) -> PathBuf {
+        match &self.base_env {
+            Some(env) => jsrt::fs::temp_dir_for(&|key| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
+            None => jsrt::fs::temp_dir(),
+        }
+    }
+
     /// Options with the default test budget and this process's environment for test kernels.
     pub fn new(dir: impl Into<PathBuf>, runtime_path: impl Into<PathBuf>) -> Self {
         Self {
@@ -595,7 +603,7 @@ impl CodeSkills {
         let started = self.now();
         let work = tempfile::Builder::new()
             .prefix("ultron-skill-test-")
-            .tempdir()
+            .tempdir_in(self.options.temp_dir())
             .map_err(|error| error.to_string())?;
         let report_path = work.path().join(format!(".report-{}.json", jsrt::random::uuid_v4()));
         let dir = work.path().join("candidate");

@@ -4,6 +4,7 @@
 //! recovery contract (spec §5.2, §5.4, §5.5, §10.1): a replay-safe phase reruns, an unsafe one yields an interrupted
 //! outcome, abort cascades and `completing` holds are re-derived from durable records, abandoned work is aborted with
 //! reason `restart`, and every acknowledged commit survived.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod journal_kill_support;
 #[path = "../../harness/tests/support/mod.rs"]

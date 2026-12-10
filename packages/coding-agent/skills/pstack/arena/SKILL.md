@@ -47,7 +47,7 @@ state["arena_runners"] = runners
    that resolved, or run on the settings default when none did, until there are two, and say which model repeated.
 4. Each candidate gets its own output: `worktree=True` gives it a private branch of your tree as it is now, per
    the separate-before-serializing-shared-state principle (`../principle-separate-before-serializing-shared-state/SKILL.md`). Outside Git, use `worktree="auto"` and give each brief its own
-   directory (`/tmp/arena-<slug>/candidate-<n>/`).
+   directory (`$TMPDIR/arena-<slug>/candidate-<n>/`).
 
 ## Phase B: Fan out
 

@@ -3,6 +3,7 @@
 //! test runs the real CLI, reads real credentials or reaches api.anthropic.com: every config injects a whole
 //! environment and a loopback upstream.
 #![allow(dead_code, reason = "shared test helper used across integration test binaries")]
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 pub mod isolate;
 pub use isolate::seal;

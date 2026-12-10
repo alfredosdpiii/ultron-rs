@@ -1,6 +1,7 @@
 //! Process-wide settings defaults (config::settings `set_process_defaults`; the durable instance's session workers
 //! get `persona: "ultron"`): under the global and project files, an explicit value in either wins, and nothing is
 //! written to a file. Its own test binary: the defaults are set once per process.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use config::settings::{SettingsManager, process_defaults, set_process_defaults};
 use serde_json::{Value, json};

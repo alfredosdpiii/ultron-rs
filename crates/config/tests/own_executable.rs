@@ -1,5 +1,6 @@
 //! `config::paths::own_executable` (user report: every new durable session failed with ENOENT after an install
 //! replaced the binary under the running server): a process whose binary was replaced still spawns its own image.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use config::paths::{own_executable, running_image};
 use std::path::{Path, PathBuf};

@@ -3,6 +3,7 @@
 //! the reset, and `claude.apiFallback: false` turns it off. A fake `claude` (the ai crate's
 //! `fixtures/claude-subscription/claude.py`) and an in-memory Anthropic API; nothing reads the real environment,
 //! ~/.ultron or ~/.claude, and nothing reaches the network.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "../../ai/tests/claude_subscription_support/isolate.rs"]
 mod isolate;

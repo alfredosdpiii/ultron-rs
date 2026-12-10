@@ -177,7 +177,7 @@ impl Fixture {
         assert_none_mentioning(
             &[
                 self.home.root.clone(),
-                daemon::instance::socket_dir(&self.home.root.join(".ultron/server")),
+                daemon::instance::sockets_under(&self.home.root.join(".ultron/server"), &self.home.agent()).dir,
             ],
             HANG_GUARD,
         );

@@ -17,7 +17,7 @@ fn claude_root_cancelled_child_returns_once_claude_exits_on_sigterm() {
     .unwrap();
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let tmp = dir.path().display().to_string();
-    let var = move |name: &str| (name == "TMPDIR").then(|| tmp.clone());
+    let var = move |name: &str| (name == "ULTRON_TMPDIR").then(|| tmp.clone());
     let self_cmd = SelfCommand {
         command: "/bin/false".into(),
         args: Vec::new(),

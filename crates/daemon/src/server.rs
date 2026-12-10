@@ -3,7 +3,7 @@
 //! detached server process) and `runServerProcess`, plus the server error log (server-log.ts).
 
 use crate::coord_client::{self, CoordinatorConnection, RegistrationRejected};
-use crate::instance;
+use crate::instance::{self, Sockets};
 use crate::paths;
 use crate::process::{self, Role};
 use crate::routed::Hub;
@@ -433,30 +433,37 @@ fn build_schedule_manager(
     schedules
 }
 
+/// Register with the coordinator at `joined`, holding `lease`. When that coordinator goes away first, or `joined` is
+/// an older binary's that will not take this generation, register at `own` instead, starting its coordinator: an
+/// older binary's sockets are only ever connected to. Returns the connection and where its coordinator listens.
 fn connect_coordinator(
-    socket_path: &Path,
-    control_path: &Path,
+    own: &Sockets,
+    mut joined: Sockets,
+    server_id: &str,
     endpoint_path: &Path,
     hub: &Arc<Hub>,
     manager: &Arc<Manager>,
     mut lease: coord_client::StartupLease,
-) -> Result<Arc<CoordinatorConnection>, io::Result<RegistrationRejected>> {
+) -> Result<(Arc<CoordinatorConnection>, Sockets), io::Result<RegistrationRejected>> {
     let mut attempts = 0;
     loop {
         let events = manager.clone();
+        let control_path = joined.control(server_id);
         let result = CoordinatorConnection::connect(
-            control_path,
+            &control_path,
             endpoint_path,
             Box::new(move |event| events.handle_event(event)),
         );
         let exited = match &result {
             Err(Err(error)) => matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
-            Err(Ok(_)) => !sockets::is_live(control_path),
+            Err(Ok(_)) => !sockets::is_live(&control_path),
             Ok(_) => false,
         };
+        let legacy = &joined != own;
         attempts += 1;
-        if exited && attempts < COORDINATOR_REGISTRATION_ATTEMPTS {
-            match coord_client::ensure_coordinator(socket_path, control_path) {
+        if result.is_err() && (legacy || (exited && attempts < COORDINATOR_REGISTRATION_ATTEMPTS)) {
+            joined = own.clone();
+            match coord_client::ensure_coordinator(&own.endpoint(server_id), &own.control(server_id)) {
                 Ok(next) => {
                     lease = next;
                     continue;
@@ -469,7 +476,7 @@ fn connect_coordinator(
             }
         }
         drop(lease);
-        return result.inspect_err(|_| {
+        return result.map(|connection| (connection, joined)).inspect_err(|_| {
             hub.close();
             let _ = sockets::cleanup_socket(endpoint_path);
         });
@@ -500,15 +507,21 @@ fn start_generation(
     options: &ServerOptions,
     server_id: &str,
 ) -> Result<Arc<RunningServer>, io::Result<RegistrationRejected>> {
-    let sockets_dir = instance::socket_dir(&options.directory);
-    paths::ensure_private_directory(&sockets_dir).map_err(Err)?;
-    let socket_path = instance::socket_path(&options.directory, server_id);
-    let control_path = sockets_dir.join(protocol::sockets::control_name(server_id));
+    let own = instance::ensure_sockets(&options.directory).map_err(Err)?;
     let nonce = &jsrt::random::uuid_v4().replace('-', "")[..protocol::sockets::NONCE_LEN];
-    let endpoint_path = sockets_dir.join(protocol::sockets::generation_name(server_id, nonce));
-    remove_dead_endpoints(&sockets_dir, server_id);
+    let endpoint_path = own.generation(server_id, nonce);
+    remove_dead_endpoints(&own.dir, server_id);
     crate::process::trace_startup("server.coordinator");
-    let lease = coord_client::ensure_coordinator(&socket_path, &control_path).map_err(Err)?;
+    let legacy = instance::legacy_sockets(&options.directory)
+        .into_iter()
+        .find_map(|legacy| Some((coord_client::join_coordinator(&legacy.control(server_id))?, legacy)));
+    let (lease, joined) = match legacy {
+        Some(found) => found,
+        None => (
+            coord_client::ensure_coordinator(&own.endpoint(server_id), &own.control(server_id)).map_err(Err)?,
+            own.clone(),
+        ),
+    };
     crate::process::trace_startup("server.coordinator-ready");
     let lifetime = Lifetime::with_graces(
         options.keep_alive,
@@ -538,7 +551,8 @@ fn start_generation(
     let schedules = build_schedule_manager(options, server_id, &hub, &manager, &lifetime);
     let listener = sockets::listen(&endpoint_path).map_err(Err)?;
     hub.serve(listener);
-    let coordinator = connect_coordinator(&socket_path, &control_path, &endpoint_path, &hub, &manager, lease)?;
+    let (coordinator, joined) = connect_coordinator(&own, joined, server_id, &endpoint_path, &hub, &manager, lease)?;
+    let socket_path = joined.endpoint(server_id);
     manager.set_coordinator(coordinator.clone());
     crate::process::trace_startup("server.connected");
     manager.discover();
@@ -671,6 +685,16 @@ pub fn activate_server(options: &ServerOptions, keep_alive: bool) -> io::Result<
     };
     let _activation = paths::acquire_activation(&options.directory, &server_id)?;
     if reachable(&route) {
+        return Ok(route);
+    }
+    let legacy = instance::legacy_sockets(&options.directory)
+        .into_iter()
+        .map(|legacy| Route {
+            path: legacy.endpoint(&server_id),
+            server_id: server_id.clone(),
+        })
+        .find(reachable);
+    if let Some(route) = legacy {
         return Ok(route);
     }
     let (args, env) = activation_command(options, server_id, keep_alive);

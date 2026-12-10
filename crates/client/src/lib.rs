@@ -217,13 +217,10 @@ fn probe_entry(entry: std::fs::DirEntry, timeout: Duration) -> io::Result<Option
         return Ok(None);
     };
     let path = entry.path();
-    if !is_unix_socket(&path)? || !probe(&path, server_id, timeout)? {
+    if !is_unix_socket(&path)? || !probe(&path, &server_id, timeout)? {
         return Ok(None);
     }
-    Ok(Some(Route {
-        server_id: server_id.into(),
-        path,
-    }))
+    Ok(Some(Route { server_id, path }))
 }
 
 fn is_unix_socket(path: &Path) -> io::Result<bool> {

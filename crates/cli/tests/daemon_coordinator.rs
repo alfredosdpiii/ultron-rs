@@ -167,9 +167,9 @@ use crate::daemon_common as common;
 fn cli_daemon_server_registers_again_when_its_leased_coordinator_exits() {
     let provider = common::provider(Vec::new(), Duration::ZERO);
     let home = common::Home::new(provider.port);
-    let sockets = daemon::instance::socket_dir(&home.server_dir());
-    daemon::paths::ensure_private_directory(&sockets).unwrap();
-    let control = sockets.join(format!("control-{}.sock", common::SERVER_ID));
+    let sockets = daemon::instance::sockets_under(&home.server_dir(), &home.agent());
+    daemon::paths::ensure_private_directory(&sockets.dir).unwrap();
+    let control = sockets.control(common::SERVER_ID);
     // The exiting coordinator: takes the lease connection, then removes its socket and goes away unanswered.
     let listener = UnixListener::bind(&control).unwrap();
     let exiting = {
@@ -196,7 +196,7 @@ fn cli_daemon_server_registers_again_when_its_leased_coordinator_exits() {
         .spawn()
         .unwrap();
     exiting.join().unwrap();
-    let socket = sockets.join(format!("{}.sock", common::SERVER_ID));
+    let socket = sockets.endpoint(common::SERVER_ID);
     let deadline = Instant::now() + common::HANG_GUARD;
     while client::runtime::Connection::connect(&socket, common::SERVER_ID).is_err() {
         if let Some(status) = child.try_wait().unwrap() {

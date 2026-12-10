@@ -168,7 +168,7 @@ fn start(root: &Path, paid: u16, args: &[&str]) -> (Server, PathBuf, PathBuf) {
         .env(config::paths::ENV_AGENT_DIR, p("a"))
         .env(config::paths::ENV_SERVER_DIR, p("s"))
         .env("XDG_RUNTIME_DIR", p("r"))
-        .env("TMPDIR", p("tmp"))
+        .env("ULTRON_TMPDIR", p("tmp"))
         .env("CLAUDE_CONFIG_DIR", p("h"))
         .env(
             claude_root::worker_root::SELF_COMMAND_ENV,

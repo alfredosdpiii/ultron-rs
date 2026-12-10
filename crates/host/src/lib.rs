@@ -254,17 +254,32 @@ fn path_of(env: &[(String, String)]) -> Option<String> {
 /// Gives `process` its environment: an unisolated command gets the base environment (when there is one) and then
 /// `env`. A sandboxed one keeps the launcher's own (the sandbox crate's `launch_env`, as its mechanism probe uses):
 /// inside, the command sees the policy's allowlist, valued from the base environment ([`Host::sandboxed`]), and its
-/// own variables ([`sandboxed_argv`]).
+/// own variables ([`sandboxed_argv`]). An unisolated command's `TMPDIR` is the disk-backed temp dir
+/// ([`jsrt::fs::resolve_temp_dir`] over its environment), so `mktemp` and the tools it runs stay out of `/tmp`.
 pub(crate) fn command_env(
     process: &mut Command,
     base: Option<&[(String, String)]>,
     env: &[(String, String)],
     isolated: bool,
 ) {
-    if let (Some(base), false) = (base, isolated) {
+    if isolated {
+        process.envs(env.iter().map(|(key, value)| (key, value)));
+        return;
+    }
+    let lookup = |list: &[(String, String)], key: &str| list.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let var = |key: &str| {
+        lookup(env, key).or_else(|| match base {
+            Some(base) => lookup(base, key),
+            None => std::env::var(key).ok(),
+        })
+    };
+    let tmp = jsrt::fs::temp_dir_for(&var);
+    if let Some(base) = base {
         process.env_clear().envs(base.iter().map(|(key, value)| (key, value)));
     }
-    process.envs(env.iter().map(|(key, value)| (key, value)));
+    process
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .env("TMPDIR", tmp);
 }
 
 enum ShellEvent {

@@ -345,7 +345,7 @@ fn prepare_child_launch(
     token: &str,
     cwd: &str,
 ) -> Result<(DirGuard, Vec<String>), String> {
-    let base = config::paths::tmpdir(options.var);
+    let base = jsrt::fs::temp_dir_for(options.var);
     let dir =
         config::paths::private_temp_dir(&base, "ultron-child-").map_err(|e| format!("{}: {e}", base.display()))?;
     let prompt_file = dir.join("system-prompt.md");

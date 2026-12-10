@@ -73,7 +73,10 @@ fn sandbox_policy_paths_env_and_write_containment() {
     assert_eq!(policy.hidden, vec![home.join(".ssh")]);
     let names: Vec<&str> = policy.env.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(names, ["PATH", "HOME", "LC_ALL", "FOO", "TMPDIR"]);
-    assert_eq!(policy.env.last().unwrap().1, "/tmp");
+    assert!(
+        policy.env.last().unwrap().1.starts_with("/x/ultron-sandbox-"),
+        "TMPDIR is a fresh dir under the host's"
+    );
 
     assert!(policy.may_write(&project.join("a/b.txt")));
     assert!(policy.may_write(&home.join(".cache/x")));
@@ -104,14 +107,14 @@ impl Layout for Flat {
     }
 }
 
-fn flat_policy(network: bool, tmp: Option<&str>) -> Policy {
+fn flat_policy(network: bool) -> Policy {
     Policy {
         cwd: "/p".into(),
         home: "/h".into(),
         writable: vec!["/p".into(), "/gone".into()],
         readable: vec![],
         hidden: vec!["/h/.ssh".into(), "/h/.netrc".into()],
-        tmp: tmp.map(PathBuf::from),
+        tmp: "/t".into(),
         network,
         env: vec![("PATH".into(), "/usr/bin".into())],
         image: Some("img".into()),
@@ -148,14 +151,14 @@ fn in_order(argv: &[String], fragments: &[&str]) {
 
 #[test]
 fn sandbox_interactive_bwrap_argv() {
-    let off = argv(&flat_policy(false, None), Mechanism::Bwrap);
+    let off = argv(&flat_policy(false), Mechanism::Bwrap);
     in_order(
         &off,
         &[
             "bwrap --unshare-all",
             "--die-with-parent --new-session --cap-drop ALL --clearenv --setenv PATH /usr/bin",
             "--ro-bind /usr /usr",
-            "--tmpfs /tmp",
+            "--bind /t /tmp",
             "--ro-bind /h /h",
             "--bind /p /p",
             "--tmpfs /h/.ssh",
@@ -165,7 +168,7 @@ fn sandbox_interactive_bwrap_argv() {
     );
     assert!(!off.contains(&"--share-net".to_owned()), "{off:?}");
     assert!(!off.iter().any(|word| word == "/gone"), "{off:?}");
-    let on = argv(&flat_policy(true, Some("/t")), Mechanism::Bwrap);
+    let on = argv(&flat_policy(true), Mechanism::Bwrap);
     in_order(
         &on,
         &[
@@ -180,7 +183,7 @@ fn sandbox_interactive_bwrap_argv() {
 
 #[test]
 fn sandbox_interactive_unshare_and_docker_argv() {
-    let off = argv(&flat_policy(false, None), Mechanism::Unshare);
+    let off = argv(&flat_policy(false), Mechanism::Unshare);
     in_order(
         &off,
         &[
@@ -192,9 +195,9 @@ fn sandbox_interactive_unshare_and_docker_argv() {
             "-- bash -c x",
         ],
     );
-    let on = argv(&flat_policy(true, None), Mechanism::Unshare);
+    let on = argv(&flat_policy(true), Mechanism::Unshare);
     assert!(!on.contains(&"--net".to_owned()), "{on:?}");
-    let docker = argv(&flat_policy(false, Some("/t")), Mechanism::Docker);
+    let docker = argv(&flat_policy(false), Mechanism::Docker);
     // The client dies with its parent, and the container with its client (escape.rs runs both for real).
     in_order(
         &docker,
@@ -222,7 +225,7 @@ fn sandbox_nested_paths_inside_hidden_ones_are_mounted_last() {
     let policy = Policy {
         writable: vec!["/p".into(), "/h/.ssh/session/deep".into(), "/h/.ssh/session".into()],
         readable: vec!["/h/.ssh/skills".into()],
-        ..flat_policy(false, None)
+        ..flat_policy(false)
     };
     struct Nested;
     impl Layout for Nested {

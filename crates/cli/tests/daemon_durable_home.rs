@@ -124,7 +124,10 @@ fn home_id(home: &Home) -> String {
 }
 
 fn needles(home: &Home) -> Vec<PathBuf> {
-    vec![home.root.clone(), daemon::instance::socket_dir(&durable_dir(home))]
+    vec![
+        home.root.clone(),
+        daemon::instance::sockets_under(&durable_dir(home), &home.agent()).dir,
+    ]
 }
 
 fn stop(home: &Home) {

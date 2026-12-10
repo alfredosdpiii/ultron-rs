@@ -120,7 +120,8 @@ fn runtime_config(env: &Env, options: &StreamOptions) -> RuntimeConfig {
     }
 }
 
-/// `childEnv`: the process env plus the provider env, without the parent Claude Code session variables.
+/// `childEnv`: the process env plus the provider env, without the parent Claude Code session variables, and
+/// `TMPDIR` set to the disk-backed temp dir.
 pub fn child_env(options: &StreamOptions) -> Env {
     let mut env: Env = std::env::vars().collect();
     for (name, value) in options.env.iter().flatten() {
@@ -129,6 +130,8 @@ pub fn child_env(options: &StreamOptions) -> Env {
     for name in PARENT_SESSION_ENV {
         env.remove(*name);
     }
+    let tmp = jsrt::fs::temp_dir_for(&|key| env.get(key).cloned());
+    env.insert("TMPDIR".into(), tmp.to_string_lossy().into_owned());
     env
 }
 

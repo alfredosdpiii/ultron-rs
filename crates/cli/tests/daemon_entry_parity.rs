@@ -39,7 +39,10 @@ fn stop_durable(home: &Home) {
     let (code, _, err) = output(&mut home.instance_command(&home.cwd(), &["durable", "stop"]));
     assert_eq!(code, 0, "{err}");
     assert_none_mentioning(
-        &[home.root.clone(), daemon::instance::socket_dir(&durable_dir(home))],
+        &[
+            home.root.clone(),
+            daemon::instance::sockets_under(&durable_dir(home), &home.agent()).dir,
+        ],
         HANG_GUARD,
     );
 }

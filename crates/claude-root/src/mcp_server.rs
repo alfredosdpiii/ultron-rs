@@ -925,6 +925,7 @@ fn upstream(parent: Arc<Mutex<Option<ControlClient>>>, token: Option<String>) ->
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
     use std::sync::Arc;

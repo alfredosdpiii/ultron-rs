@@ -2,6 +2,7 @@
 //! (`fixtures/claude-subscription/claude.py`) on a fake subscription upstream, and a fake Anthropic Messages API on
 //! loopback. Every router gets a private agent directory, an injected environment and an injected clock: no test
 //! reads the real environment, ~/.ultron or ~/.claude, and none reaches the network.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 mod claude_subscription_support;
 

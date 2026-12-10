@@ -95,7 +95,8 @@ fn outside_message(policy: &Policy) -> String {
 
 impl Host {
     /// Run this host's shell commands isolated and contain its writes by `settings` (`sandbox.*`). `home` is the
-    /// user's home, `tmp` the session temp dir seen as /tmp inside (None: a private /tmp per command).
+    /// user's home, `tmp` the session temp dir, also bound over /tmp inside (None: a fresh one under
+    /// `jsrt::fs::temp_dir()`).
     pub fn sandboxed(self, settings: &Value, home: &Path, tmp: Option<&Path>) -> Self {
         self.sandboxed_under(settings, home, tmp, None)
     }

@@ -742,6 +742,7 @@ fn current_time_ms() -> i64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
     use kernel::store::MemoryDocumentStore;

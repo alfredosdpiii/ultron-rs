@@ -2,6 +2,7 @@
 //! `is_durable_directory`, config::settings `set_process_defaults`): turning the persona off there is kept as an
 //! explicit `"off"` (removing the key would bring the default back). Its own test binary: the defaults are per
 //! process.
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 use config::settings::{SettingsManager, set_process_defaults};
 use daemon::worker_settings;

@@ -764,6 +764,7 @@ fn apply(ledger: &Ledger, plan: &Plan, compaction_id: &str) {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
 
