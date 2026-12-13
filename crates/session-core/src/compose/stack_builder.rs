@@ -703,8 +703,7 @@ fn build_delegation(
             clove: configured
                 .clove
                 .as_deref()
-                .and_then(delegation::worktrees::CloveMode::parse)
-                .unwrap_or_default(),
+                .and_then(delegation::worktrees::CloveMode::parse),
         })
     });
     let merges = stats.clone();

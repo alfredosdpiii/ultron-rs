@@ -45,8 +45,7 @@ fn setup(value: &Value) -> Option<WorktreeSetup> {
         clove: value
             .get("clove")
             .and_then(Value::as_str)
-            .and_then(wt::CloveMode::parse)
-            .unwrap_or_default(),
+            .and_then(wt::CloveMode::parse),
     })
 }
 

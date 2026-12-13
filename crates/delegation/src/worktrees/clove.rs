@@ -86,30 +86,24 @@ fn canonical_or_self(path: &Path) -> PathBuf {
 /// Check whether `repo_root` is already managed by `clove` without triggering `clove init`.
 pub fn is_clove_managed(clove_bin: &Path, repo_root: &Path) -> bool {
     let target = canonical_or_self(repo_root);
-    if let Ok(output) = Command::new(clove_bin)
+    let Ok(output) = Command::new(clove_bin)
         .args(["repos", "--json"])
         .stdin(Stdio::null())
         .output()
-        && output.status.success()
-        && let Ok(Value::Array(repos)) = serde_json::from_slice::<Value>(&output.stdout)
-    {
-        for repo in repos {
-            let Some(root) = repo.get("root").and_then(Value::as_str) else {
-                continue;
-            };
-            if canonical_or_self(Path::new(root)) == target {
-                return true;
-            }
-        }
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
     }
-    Command::new(clove_bin)
-        .args(["ls", "--json", "-C"])
-        .arg(repo_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    let Ok(Value::Array(repos)) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return false;
+    };
+    repos.iter().any(|repo| {
+        repo.get("root")
+            .and_then(Value::as_str)
+            .is_some_and(|root| canonical_or_self(Path::new(root)) == target)
+    })
 }
 
 /// Parameters for attempting a `clove new` worktree creation.
@@ -128,9 +122,10 @@ pub fn try_create_clove_worktree_with(clove_bin: &Path, req: &CloveNewRequest<'_
     if req.mode == CloveMode::Off {
         return None;
     }
-    let managed = is_clove_managed(clove_bin, req.repo_root);
-    let wants_clove = managed || req.mode == CloveMode::Always || repo_fits_clove(req.repo_root, req.worktree_count);
-    if !wants_clove || !managed {
+    if req.mode == CloveMode::Auto && !repo_fits_clove(req.repo_root, req.worktree_count) {
+        return None;
+    }
+    if !is_clove_managed(clove_bin, req.repo_root) {
         return None;
     }
     let output = Command::new(clove_bin)
@@ -148,6 +143,9 @@ pub fn try_create_clove_worktree_with(clove_bin: &Path, req: &CloveNewRequest<'_
 
 pub(crate) fn try_create_clove_worktree(req: &CloveNewRequest<'_>) -> Option<PathBuf> {
     if req.mode == CloveMode::Off {
+        return None;
+    }
+    if req.mode == CloveMode::Auto && !repo_fits_clove(req.repo_root, req.worktree_count) {
         return None;
     }
     let clove_bin = clove_on_path()?;

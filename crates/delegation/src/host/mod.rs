@@ -329,7 +329,7 @@ fn check_worktree_setup(value: Option<&Value>) -> Result<Option<WorktreeSetup>, 
         return Ok(None);
     };
     let setup = value.as_object().ok_or("agent input must be a JSON object")?;
-    jsrt::payload::fields(setup, &["link", "copy", "command", "timeout_ms"])?;
+    jsrt::payload::fields(setup, &["link", "copy", "command", "timeout_ms", "clove"])?;
     for name in ["link", "copy"] {
         let Some(item) = setup.get(name).filter(|v| !v.is_null()) else {
             continue;
@@ -363,6 +363,15 @@ fn check_worktree_setup(value: Option<&Value>) -> Result<Option<WorktreeSetup>, 
                     .collect::<Vec<_>>()
             })
     };
+    let clove = setup
+        .get("clove")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str()
+                .and_then(wt::CloveMode::parse)
+                .ok_or("worktree_setup.clove must be one of auto, always, off")
+        })
+        .transpose()?;
     Ok(Some(WorktreeSetup {
         link: paths("link"),
         copy: paths("copy"),
@@ -372,11 +381,7 @@ fn check_worktree_setup(value: Option<&Value>) -> Result<Option<WorktreeSetup>, 
             .filter(|c| !c.trim().is_empty())
             .map(String::from),
         timeout_ms: setup.get("timeout_ms").and_then(Value::as_u64),
-        clove: setup
-            .get("clove")
-            .and_then(Value::as_str)
-            .and_then(wt::CloveMode::parse)
-            .unwrap_or_default(),
+        clove,
     }))
 }
 
@@ -389,7 +394,7 @@ enum WorktreeMode {
 }
 
 /// The setting's setup, overridden key by key by the spawn's.
-fn merged_setup(default: Option<&WorktreeSetup>, spawn: Option<&WorktreeSetup>) -> WorktreeSetup {
+pub fn merged_setup(default: Option<&WorktreeSetup>, spawn: Option<&WorktreeSetup>) -> WorktreeSetup {
     let base = default.cloned().unwrap_or_default();
     let Some(spawn) = spawn else {
         return base;
@@ -399,11 +404,7 @@ fn merged_setup(default: Option<&WorktreeSetup>, spawn: Option<&WorktreeSetup>) 
         copy: spawn.copy.clone().or(base.copy),
         command: spawn.command.clone().or(base.command),
         timeout_ms: spawn.timeout_ms.or(base.timeout_ms),
-        clove: if spawn.clove != wt::CloveMode::Auto {
-            spawn.clove
-        } else {
-            base.clove
-        },
+        clove: spawn.clove.or(base.clove),
     }
 }
 

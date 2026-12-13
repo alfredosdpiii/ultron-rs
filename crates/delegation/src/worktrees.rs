@@ -102,8 +102,8 @@ pub struct WorktreeSetup {
     /// A shell command run in the child's working directory before it starts.
     pub command: Option<String>,
     pub timeout_ms: Option<u64>,
-    /// Whether to auto-use `clove` CoW worktrees when available (`Auto` default).
-    pub clove: CloveMode,
+    /// Whether to auto-use `clove` CoW worktrees when available (`None` defaults to `Auto`).
+    pub clove: Option<CloveMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -853,7 +853,7 @@ fn create_in(info: &RepoInfo, options: &CreateWorktreeOptions<'_>) -> Result<Wor
             id: &record.id,
             branch: &branch,
             base: &base,
-            mode: setup.clove,
+            mode: setup.clove.unwrap_or_default(),
             worktree_count,
         };
         if let Some(clove_path) = clove::try_create_clove_worktree(&clove_req) {

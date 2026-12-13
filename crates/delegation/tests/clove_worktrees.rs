@@ -1,3 +1,4 @@
+use delegation::host::merged_setup;
 use delegation::worktrees::clove::{
     CloveMode, CloveNewRequest, is_clove_managed, parse_clove_new_path, remove_clove_worktree_with, repo_fits_clove,
     try_create_clove_worktree_with,
@@ -19,6 +20,35 @@ fn write_fake_clove(dir: &Path, name: &str, body: &str) -> PathBuf {
     perms.set_mode(0o755);
     std::fs::set_permissions(&path, perms).expect("chmod fake clove");
     path
+}
+
+#[cfg(unix)]
+fn write_fake_managed_clove(dir: &Path, name: &str, log_file: &Path, repo: &Path, clone_out: &Path) -> PathBuf {
+    let canonical_repo = std::fs::canonicalize(repo).unwrap();
+    write_fake_clove(
+        dir,
+        name,
+        &format!(
+            r#"echo "$@" >> "{log}"
+case "$1" in
+  repos)
+    printf '[{{"name":"repo","root":"{root}"}}]\n'
+    exit 0
+    ;;
+  new)
+    printf '{{"path":"{clone}","branch":"ultron/s/w"}}\n'
+    exit 0
+    ;;
+  remove)
+    exit 0
+    ;;
+esac
+exit 1"#,
+            log = log_file.display(),
+            root = canonical_repo.display(),
+            clone = clone_out.display(),
+        ),
+    )
 }
 
 fn init_git_repo(dir: &Path) {
@@ -119,32 +149,7 @@ fn fake_clove_happy_path_fallback_and_remove() {
     std::fs::write(repo.join("pnpm-lock.yaml"), "").unwrap();
 
     let canonical_repo = std::fs::canonicalize(&repo).unwrap();
-    let fake_ok = write_fake_clove(
-        dir.path(),
-        "clove-ok",
-        &format!(
-            r#"echo "$@" >> "{log}"
-case "$1" in
-  repos)
-    printf '[{{"name":"repo","root":"{root}"}}]
-'
-    exit 0
-    ;;
-  new)
-    printf '{{"path":"{clone}","branch":"ultron/s/w"}}
-'
-    exit 0
-    ;;
-  remove)
-    exit 0
-    ;;
-esac
-exit 1"#,
-            log = log_file.display(),
-            root = canonical_repo.display(),
-            clone = clone_out.display(),
-        ),
-    );
+    let fake_ok = write_fake_managed_clove(dir.path(), "clove-ok", &log_file, &repo, &clone_out);
 
     assert!(is_clove_managed(&fake_ok, &repo));
 
@@ -221,12 +226,158 @@ exit 1"#,
     assert_eq!(try_create_clove_worktree_with(&fake_unmanaged, &req_always), None);
 }
 
+#[cfg(unix)]
+#[test]
+fn is_clove_managed_only_checks_repos_and_never_invokes_ls() {
+    let dir = tempdir();
+    let repo = dir.path().join("unmanaged");
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let canonical_other = std::fs::canonicalize(&other).unwrap();
+
+    let empty_log = dir.path().join("empty.log");
+    let fake_empty = write_fake_clove(
+        dir.path(),
+        "clove-empty",
+        &format!(
+            r#"echo "$@" >> "{log}"
+case "$1" in
+  repos)
+    printf '[]
+'
+    exit 0
+    ;;
+  ls)
+    printf '[]
+'
+    exit 0
+    ;;
+esac
+exit 1"#,
+            log = empty_log.display(),
+        ),
+    );
+    assert!(!is_clove_managed(&fake_empty, &repo));
+    let logged = std::fs::read_to_string(&empty_log).unwrap();
+    assert_eq!(
+        logged.trim(),
+        "repos --json",
+        "expected only repos --json, got: {logged}"
+    );
+
+    let other_log = dir.path().join("other.log");
+    let fake_other = write_fake_clove(
+        dir.path(),
+        "clove-other",
+        &format!(
+            r#"echo "$@" >> "{log}"
+case "$1" in
+  repos)
+    printf '[{{"name":"other","root":"{root}"}}]
+'
+    exit 0
+    ;;
+  ls)
+    printf '[]
+'
+    exit 0
+    ;;
+esac
+exit 1"#,
+            log = other_log.display(),
+            root = canonical_other.display(),
+        ),
+    );
+    assert!(!is_clove_managed(&fake_other, &repo));
+    let logged = std::fs::read_to_string(&other_log).unwrap();
+    assert_eq!(
+        logged.trim(),
+        "repos --json",
+        "expected only repos --json, got: {logged}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_mode_skips_clove_for_non_fitting_rust_repo_and_always_mode_overrides() {
+    let dir = tempdir();
+    let repo = dir.path().join("rust-only");
+    let clone_out = dir.path().join("clove-rust-clone");
+    let log_file = dir.path().join("clove-rust.log");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&clone_out).unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    let fake = write_fake_managed_clove(dir.path(), "clove-rust", &log_file, &repo, &clone_out);
+
+    let req_auto = CloveNewRequest {
+        repo_root: &repo,
+        id: "id-rust-auto",
+        branch: "ultron/s/ra",
+        base: "HEAD",
+        mode: CloveMode::Auto,
+        worktree_count: 10,
+    };
+    assert_eq!(try_create_clove_worktree_with(&fake, &req_auto), None);
+    assert!(
+        !log_file.exists(),
+        "Auto mode on non-fitting Rust-only repo must not spawn clove"
+    );
+
+    let req_always = CloveNewRequest {
+        repo_root: &repo,
+        id: "id-rust-always",
+        branch: "ultron/s/r",
+        base: "HEAD",
+        mode: CloveMode::Always,
+        worktree_count: 0,
+    };
+    assert_eq!(try_create_clove_worktree_with(&fake, &req_always), Some(clone_out));
+    let logged = std::fs::read_to_string(&log_file).unwrap();
+    assert!(logged.contains("repos --json"), "expected repos check: {logged}");
+    assert!(
+        logged.contains("new --no-fetch --json -n id-rust-always"),
+        "expected new call: {logged}"
+    );
+}
+
+#[test]
+fn merged_setup_allows_explicit_auto_to_override_off_or_always() {
+    let default_off = WorktreeSetup {
+        clove: Some(CloveMode::Off),
+        ..WorktreeSetup::default()
+    };
+    let spawn_auto = WorktreeSetup {
+        clove: Some(CloveMode::Auto),
+        ..WorktreeSetup::default()
+    };
+    assert_eq!(
+        merged_setup(Some(&default_off), Some(&spawn_auto)).clove,
+        Some(CloveMode::Auto)
+    );
+
+    let default_always = WorktreeSetup {
+        clove: Some(CloveMode::Always),
+        ..WorktreeSetup::default()
+    };
+    assert_eq!(
+        merged_setup(Some(&default_always), Some(&spawn_auto)).clove,
+        Some(CloveMode::Auto)
+    );
+
+    let spawn_unspecified = WorktreeSetup::default();
+    assert_eq!(
+        merged_setup(Some(&default_off), Some(&spawn_unspecified)).clove,
+        Some(CloveMode::Off)
+    );
+}
+
 #[test]
 fn create_child_worktree_falls_back_to_git_when_unmanaged_by_clove() {
     let dir = tempdir();
     init_git_repo(dir.path());
     let setup = WorktreeSetup {
-        clove: CloveMode::Auto,
+        clove: Some(CloveMode::Auto),
         ..WorktreeSetup::default()
     };
     let record = create_child_worktree(&CreateWorktreeOptions {
