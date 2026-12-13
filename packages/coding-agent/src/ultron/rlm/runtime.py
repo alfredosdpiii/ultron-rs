@@ -16,113 +16,206 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import agent_class_api
+import pstack_verify
+import waits
 from agents_api import Agents, Workflows
 from budget_api import BudgetEstimator
-from memory_api import Memory, Refinements
-from family_api import AgentMessages
-from progress_api import Progress
-from skills_api import Skills
-from schedules_api import Goals, Schedules
-from instances_api import Instances
-from lanes_api import child_selectors, install as install_lanes
-from release_gate_api import ReleaseGates
-import agent_class_api
 from context_api import Context
-from ext_api import install as install_extensions
-from infer_api import install as install_inference
-from hints_api import Hints
-from goal_api import Goal
-from secret_patterns import REDACTION_MARKER
-from swarm_api import install as install_swarm
-from images_api import install as install_images
-from schedule_api import Schedule
 from diagram_api import Diagram
-from sessions_api import Sessions
+from ext_api import install as install_extensions
+from family_api import AgentMessages
+from goal_api import Goal
+from hints_api import Hints
+from images_api import install as install_images
+from infer_api import install as install_inference
+from instances_api import Instances
 from judge_api import Judge
 from knowledge_api import KnowledgeApi
-import waits
-from tools_api import Mcp, McpError, ToolCall, ToolError, ToolResult, Tools
-from web_api import Web
-import pstack_verify
-from worktree_api import Worktrees, worktree_path
+from lanes_api import child_selectors
+from lanes_api import install as install_lanes
+from memory_api import Memory, Refinements
+from progress_api import Progress
+from release_gate_api import ReleaseGates
 from runtime_console import (
-    ConsoleBuffer,
-    ReplGlobalOverwrite as ReplGlobalOverwrite,
     _CORE_HOST_BINDINGS,
-    _ConsoleTee,
+    ConsoleBuffer,
     _check_protected_overwrites,
+    _ConsoleTee,
 )
-from runtime_preview import (
-    _BoundedTextIO as _BoundedTextIO,
-    _MARKER_BYTES as _MARKER_BYTES,
-    _PREVIEW_BYTES as _PREVIEW_BYTES,
-    _TRUNCATION_MARKER as _TRUNCATION_MARKER,
-    _cell_result_text,
-    _exception_message,
-    _frame_preview as _frame_preview,
-    _preview_deadline,
-    _reference_preview as _reference_preview,
-    _render_preview as _render_preview,
-    _result_preview,
-    _safe_repr as _safe_repr,
-    _text_preview,
-    _type_name as _type_name,
-    preview,
-    render_error_preview,
-)
-from runtime_snapshot import (
-    SnapshotIntegrityError as SnapshotIntegrityError,
-    _NonRestorable as _NonRestorable,
-    _checked_definitions as _checked_definitions,
-    _decode_value as _decode_value,
-    _encode_value as _encode_value,
-    _persistable_namespace as _snapshot_persistable,
-    restore_snapshot_file,
-    save_snapshot_file,
+from runtime_console import (
+    ReplGlobalOverwrite as ReplGlobalOverwrite,
 )
 from runtime_image import (
     _cleanup_temp_image as _cleanup_temp_image,
+)
+from runtime_image import (
     _figure_png as _figure_png,
+)
+from runtime_image import (
     _format_view_image_reply as _format_view_image_reply,
+)
+from runtime_image import (
     _image_kind as _image_kind,
+)
+from runtime_image import (
     _pil_png as _pil_png,
+)
+from runtime_image import (
     _resolve_image_input as _resolve_image_input,
+)
+from runtime_image import (
     _write_temp_image as _write_temp_image,
+)
+from runtime_image import (
     view_image_with_bridge,
 )
 from runtime_limits import (
     _EXIT_CPU as _EXIT_CPU,
+)
+from runtime_limits import (
     _EXIT_INTERNAL as _EXIT_INTERNAL,
+)
+from runtime_limits import (
     _EXIT_MEMORY as _EXIT_MEMORY,
+)
+from runtime_limits import (
     _MAX_CPU_SECONDS as _MAX_CPU_SECONDS,
+)
+from runtime_limits import (
     _MAX_MEMORY_MB as _MAX_MEMORY_MB,
+)
+from runtime_limits import (
     RlmCpuLimitExceeded as RlmCpuLimitExceeded,
+)
+from runtime_limits import (
     _apply_memory_limit as _apply_memory_limit,
+)
+from runtime_limits import (
     _arm_cpu_limit as _arm_cpu_limit,
+)
+from runtime_limits import (
     _become_subreaper as _become_subreaper,
+)
+from runtime_limits import (
     _cpu_used as _cpu_used,
+)
+from runtime_limits import (
     _disable_core_dumps as _disable_core_dumps,
+)
+from runtime_limits import (
     _env_limit as _env_limit,
+)
+from runtime_limits import (
     _memory_limit_note as _memory_limit_note,
+)
+from runtime_limits import (
     apply_resource_limits,
+)
+from runtime_preview import (
+    _MARKER_BYTES as _MARKER_BYTES,
+)
+from runtime_preview import (
+    _PREVIEW_BYTES as _PREVIEW_BYTES,
+)
+from runtime_preview import (
+    _TRUNCATION_MARKER as _TRUNCATION_MARKER,
+)
+from runtime_preview import (
+    _BoundedTextIO as _BoundedTextIO,
+)
+from runtime_preview import (
+    _cell_result_text,
+    _exception_message,
+    _preview_deadline,
+    _result_preview,
+    _text_preview,
+    preview,
+    render_error_preview,
+)
+from runtime_preview import (
+    _frame_preview as _frame_preview,
+)
+from runtime_preview import (
+    _reference_preview as _reference_preview,
+)
+from runtime_preview import (
+    _render_preview as _render_preview,
+)
+from runtime_preview import (
+    _safe_repr as _safe_repr,
+)
+from runtime_preview import (
+    _type_name as _type_name,
+)
+from runtime_snapshot import (
+    SnapshotIntegrityError as SnapshotIntegrityError,
+)
+from runtime_snapshot import (
+    _checked_definitions as _checked_definitions,
+)
+from runtime_snapshot import (
+    _decode_value as _decode_value,
+)
+from runtime_snapshot import (
+    _encode_value as _encode_value,
+)
+from runtime_snapshot import (
+    _NonRestorable as _NonRestorable,
+)
+from runtime_snapshot import (
+    _persistable_namespace as _snapshot_persistable,
+)
+from runtime_snapshot import (
+    restore_snapshot_file,
+    save_snapshot_file,
+)
+from runtime_streams import (
+    _LAST_OUTPUT_MAX_BYTES as _LAST_OUTPUT_MAX_BYTES,
+)
+from runtime_streams import (
+    _LIVE_INTERVAL as _LIVE_INTERVAL,
+)
+from runtime_streams import (
+    _LIVE_MAX_CHARS as _LIVE_MAX_CHARS,
+)
+from runtime_streams import (
+    _SPILL_CHUNK as _SPILL_CHUNK,
+)
+from runtime_streams import (
+    _SPILL_KEEP as _SPILL_KEEP,
+)
+from runtime_streams import (
+    _SPILL_MAX_BYTES as _SPILL_MAX_BYTES,
 )
 from runtime_streams import (
     _CellStream,
-    _LAST_OUTPUT_MAX_BYTES as _LAST_OUTPUT_MAX_BYTES,
-    _LIVE_INTERVAL as _LIVE_INTERVAL,
-    _LIVE_MAX_CHARS as _LIVE_MAX_CHARS,
     _LiveOutput,
-    _LiveTee as _LiveTee,
     _MiddleTextIO,
-    _SPILL_CHUNK as _SPILL_CHUNK,
-    _SPILL_KEEP as _SPILL_KEEP,
-    _SPILL_MAX_BYTES as _SPILL_MAX_BYTES,
-    _live_output_enabled as _live_output_enabled,
-    _open_spill as _open_spill,
     _output_budget,
     _spill_dir,
     bind_spilled_output,
 )
+from runtime_streams import (
+    _live_output_enabled as _live_output_enabled,
+)
+from runtime_streams import (
+    _LiveTee as _LiveTee,
+)
+from runtime_streams import (
+    _open_spill as _open_spill,
+)
+from schedule_api import Schedule
+from schedules_api import Goals, Schedules
+from secret_patterns import REDACTION_MARKER
+from sessions_api import Sessions
+from skills_api import Skills
+from swarm_api import install as install_swarm
+from tools_api import Mcp, McpError, ToolCall, ToolError, ToolResult, Tools
+from web_api import Web
+from worktree_api import Worktrees, worktree_path
+
 
 @dataclass
 class SpawnHandle:
@@ -453,6 +546,7 @@ class RLMNamespace:
         lanes: list[dict[str, Any]] | None = None,
         stitch_status: str | None = None,
         formal_status: str | None = None,
+        bombadil_status: str | None = None,
     ) -> dict[str, Any]:
         """Write `<git_dir>/ultron-review/verifier-receipt.json` for HEAD."""
         model_name = (verifier_model or _configured_role_models().get("judgment") or "").strip()
@@ -465,6 +559,7 @@ class RLMNamespace:
             lanes,
             stitch_status=stitch_status,
             formal_status=formal_status,
+            bombadil_status=bombadil_status,
         )
 
     def check_verifier_receipt(
@@ -516,6 +611,7 @@ class RLMNamespace:
                 lanes=summary["lanes"],
                 stitch_status=summary.get("stitch_status"),
                 formal_status=summary.get("formal_status"),
+                bombadil_status=summary.get("bombadil_status"),
             )
         return summary
 

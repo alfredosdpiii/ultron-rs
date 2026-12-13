@@ -134,6 +134,13 @@ pub const OASDIFF: ToolSpec = ToolSpec {
     npx_package: None,
 };
 
+pub const BOMBADIL: ToolSpec = ToolSpec {
+    binary: "bombadil",
+    mise_packages: &[],
+    uvx_package: None,
+    npx_package: Some("@antithesishq/bombadil"),
+};
+
 /// Return the full path if `name` is executable on `PATH`.
 pub fn on_path(name: &str) -> Option<String> {
     let path_var = std::env::var_os("PATH")?;

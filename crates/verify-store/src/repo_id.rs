@@ -146,6 +146,10 @@ pub struct StorePaths {
     pub generative: PathBuf,
     pub pbt: PathBuf,
     pub fuzz: PathBuf,
+    pub ui_fuzz: PathBuf,
+    pub ui_fuzz_manifest: PathBuf,
+    pub ui_fuzz_specs: PathBuf,
+    pub ui_fuzz_traces: PathBuf,
     pub mutants: PathBuf,
     pub codemods: PathBuf,
     pub codemods_config: PathBuf,
@@ -163,6 +167,7 @@ impl StorePaths {
     pub fn new(root: PathBuf) -> Self {
         let formal = root.join("formal");
         let generative = root.join("generative");
+        let ui_fuzz = generative.join("ui-fuzz");
         let codemods = root.join("codemods");
         Self {
             repo_json: root.join("repo.json"),
@@ -176,6 +181,10 @@ impl StorePaths {
             formal,
             pbt: generative.join("pbt"),
             fuzz: generative.join("fuzz"),
+            ui_fuzz_manifest: ui_fuzz.join("manifest.toml"),
+            ui_fuzz_specs: ui_fuzz.join("specs"),
+            ui_fuzz_traces: ui_fuzz.join("traces"),
+            ui_fuzz,
             mutants: generative.join("mutants"),
             generative,
             codemods_config: codemods.join("sgconfig.yml"),
@@ -206,6 +215,9 @@ impl StorePaths {
             &self.generative,
             &self.pbt,
             &self.fuzz,
+            &self.ui_fuzz,
+            &self.ui_fuzz_specs,
+            &self.ui_fuzz_traces,
             &self.mutants,
             &self.codemods,
             &self.codemods_rules,

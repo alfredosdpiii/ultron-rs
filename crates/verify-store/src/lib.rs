@@ -17,6 +17,7 @@ pub mod replay;
 pub mod repo_id;
 pub mod rule_evals;
 pub mod tools;
+pub mod ui_fuzz;
 
 use std::path::Path;
 

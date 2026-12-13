@@ -10,6 +10,7 @@ use crate::offload::run_mutation_gate;
 use crate::pbt::run_pbt_gate;
 use crate::replay::run_replay_gate;
 use crate::rule_evals::run_rule_eval_gate;
+use crate::ui_fuzz::run_ui_fuzz_gate;
 use serde::Serialize;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,6 +22,7 @@ pub struct VerifyGateOptions {
     pub run_deadcode: bool,
     pub run_formal: bool,
     pub run_pbt: bool,
+    pub run_ui_fuzz: bool,
     pub run_contracts: bool,
     pub run_replay: bool,
     pub run_hermetic_ci: bool,
@@ -37,6 +39,7 @@ impl VerifyGateOptions {
             run_deadcode: true,
             run_formal: true,
             run_pbt: true,
+            run_ui_fuzz: true,
             run_contracts: true,
             run_replay: true,
             run_hermetic_ci: true,
@@ -127,6 +130,12 @@ pub fn run_verify_gate_with_store(store: &VerifyStore, repo_root: &Path, opts: &
 
     if opts.run_pbt {
         let res = run_pbt_gate(repo_root, &store.paths);
+        report.blocking.extend(res.blocking);
+        report.not_checked.extend(res.not_checked);
+    }
+
+    if opts.run_ui_fuzz {
+        let res = run_ui_fuzz_gate(repo_root, &store.paths, &changed_files);
         report.blocking.extend(res.blocking);
         report.not_checked.extend(res.not_checked);
     }

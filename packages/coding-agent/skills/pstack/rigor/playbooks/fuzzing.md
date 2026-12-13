@@ -15,4 +15,14 @@
 6. For every reproducible crash, inspect `stitch exec <id> --trace`, classify harness bug vs real library bug, add a permanent regression test with the minimized input, fix the root cause, rebuild `stitch`, and verify `stitch exec <id>` reports `no crash`.
 7. Run **Opening a PR**.
 
-**Reply:** targets/endpoints fuzzed, probe/campaign stats (execs, edges, bail %), every crash found and fixed (with `stitch exec` before/after), and regression tests added.
+### UI Fuzzing (Web & Terminal UIs with Bombadil)
+
+For web apps and terminal UIs (TUIs), pair API fuzzing with Bombadil UI property fuzzing (`/skill:bombadil`).
+
+1. Keep targets, TypeScript property specs, and traces outside the target repo in `~/.ultron/verify/<repo-id>/generative/ui-fuzz/` (`manifest.toml`, `specs/*.ts`, `traces/`).
+2. Run `ultron verify ui-fuzz` to fuzz all matching `browser` and `terminal` targets.
+3. On a property violation (exit code `2`), replay the saved trace with `ultron verify ui-fuzz --reproduce <target>` and minimize it with `ultron verify ui-fuzz --shrink <target>`.
+4. Inspect browser traces with `bombadil browser inspect <trace>` or event streams with `bombadil trace <trace>`, fix the root cause, and rerun `ultron verify ui-fuzz` until exit `0`.
+5. Record `bombadilStatus` (`passed` | `failed` | `skipped` | `not-applicable`) in the verifier receipt.
+
+**Reply:** targets/endpoints fuzzed, probe/campaign stats (execs, edges, bail %), UI fuzzing status and traces, every crash or violation found and fixed, and regression tests added.

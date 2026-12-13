@@ -14,11 +14,12 @@ Usage: ultron verify <subcommand> [options]
 Subcommands:
   init                           Initialize ~/.ultron/verify/<repo-id>/ and detect repo profile
   status [--json]                Show repo ID, store path, profile, and offload pool
-  gate [--base <ref>] [--json]   Run all verification gates (codemods, deadcode, formal, pbt, mutate, rule-evals)
+  gate [--base <ref>] [--json]   Run all verification gates (codemods, deadcode, formal, pbt, ui-fuzz, mutate, rule-evals)
   codemods [--apply]             Run ast-grep codemods from <store>/codemods/sgconfig.yml
   deadcode                       Run full-repo dead-code & dead-export ratchet
   formal [--base <ref>]          Run impacted TLA+/Z3/Alloy/Kani/Lean specs
   pbt                            Run persistent property-based / model-based suites
+  ui-fuzz [--base <ref>] [--reproduce <target> | --shrink <target>] [--trace <file>] [--json]  Run Bombadil UI fuzzing or reproduce/shrink a trace
   contracts [--base <ref>]       Run OpenAPI breaking checks (oasdiff) & contract/golden tests
   replay                         Replay recorded golden transcripts from <store>/replay/
   hermetic-ci                    Run .github/workflows steps inside bwrap/clean-env sandbox
@@ -89,6 +90,77 @@ fn render_gate_report(
     }
 }
 
+fn resolve_ui_fuzz_trace(store: &VerifyStore, root: &Path, raw: PathBuf) -> PathBuf {
+    if raw.is_absolute() || raw.exists() {
+        return raw;
+    }
+    let in_root = root.join(&raw);
+    if in_root.exists() {
+        return in_root;
+    }
+    let in_traces = store.paths.ui_fuzz_traces.join(&raw);
+    if in_traces.exists() {
+        return in_traces;
+    }
+    in_root
+}
+
+fn emit_json_line(out: &mut dyn Write, doc: &serde_json::Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
+    writeln!(out, "{text}").map_err(io_err)
+}
+
+fn run_ui_fuzz_action_cli(
+    store: &VerifyStore,
+    root: &Path,
+    args: &[String],
+    as_json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<i32>, String> {
+    let (action, target) = match (flag_value(args, "--reproduce"), flag_value(args, "--shrink")) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            writeln!(err, "ultron verify ui-fuzz: pass only one of --reproduce or --shrink").map_err(io_err)?;
+            return Ok(Some(2));
+        }
+        (Some(target), None) => ("reproduce", target),
+        (None, Some(target)) => ("shrink", target),
+    };
+    let trace = flag_value(args, "--trace").map(|raw| resolve_ui_fuzz_trace(store, root, PathBuf::from(raw)));
+    let res = if action == "reproduce" {
+        verify_store::ui_fuzz::run_ui_fuzz_reproduce(root, &store.paths, &target, trace.as_deref())
+    } else {
+        verify_store::ui_fuzz::run_ui_fuzz_shrink(root, &store.paths, &target, trace.as_deref())
+            .map(|p| format!("shrunk trace: {}", p.display()))
+    };
+    drop(trace);
+    match res {
+        Ok(text) => {
+            if as_json {
+                emit_json_line(
+                    out,
+                    &json!({ "action": action, "target": target, "ok": true, "output": text }),
+                )?;
+            } else if !text.is_empty() {
+                writeln!(out, "{text}").map_err(io_err)?;
+            }
+            Ok(Some(0))
+        }
+        Err(msg) => {
+            if as_json {
+                emit_json_line(
+                    out,
+                    &json!({ "action": action, "target": target, "ok": false, "error": msg }),
+                )?;
+            } else {
+                writeln!(err, "BLOCK: {msg}").map_err(io_err)?;
+            }
+            Ok(Some(2))
+        }
+    }
+}
+
 fn run_single_stage(
     store: &VerifyStore,
     root: &Path,
@@ -99,6 +171,11 @@ fn run_single_stage(
 ) -> Result<i32, String> {
     let base = flag_value(args, "--base").unwrap_or_else(|| "HEAD~1".to_string());
     let as_json = has_flag(args, "--json");
+    if stage == "ui-fuzz"
+        && let Some(code) = run_ui_fuzz_action_cli(store, root, args, as_json, out, err)?
+    {
+        return Ok(code);
+    }
     if stage == "codemods" && has_flag(args, "--apply") {
         let res = verify_store::codemods::run_codemod_gate(root, &store.paths, true);
         for item in &res.blocking {
@@ -112,6 +189,7 @@ fn run_single_stage(
         run_deadcode: stage == "gate" || stage == "deadcode",
         run_formal: stage == "gate" || stage == "formal",
         run_pbt: stage == "gate" || stage == "pbt",
+        run_ui_fuzz: stage == "gate" || stage == "ui-fuzz",
         run_contracts: stage == "gate" || stage == "contracts",
         run_replay: stage == "gate" || stage == "replay",
         run_hermetic_ci: stage == "gate" || stage == "hermetic-ci",
@@ -129,7 +207,7 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         return Ok(0);
     };
     let rest = &args[1..];
-    if matches!(sub, "-h" | "--help" | "help") {
+    if matches!(sub, "-h" | "--help" | "help") || has_flag(rest, "-h") || has_flag(rest, "--help") {
         out.write_all(USAGE.as_bytes()).map_err(io_err)?;
         return Ok(0);
     }
@@ -145,6 +223,7 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
                 let doc = json!({
                     "repo_id": store.repo_id,
                     "store_root": store.paths.root,
+                    "ui_fuzz": store.paths.ui_fuzz,
                     "profile": store.profile,
                     "offload_hosts": hosts,
                 });
@@ -181,12 +260,75 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             }
             Ok(0)
         }
-        "gate" | "codemods" | "deadcode" | "formal" | "pbt" | "contracts" | "replay" | "hermetic-ci" | "mutate"
-        | "rule-evals" => run_single_stage(&store, &root, sub, rest, out, err),
+        "gate" | "codemods" | "deadcode" | "formal" | "pbt" | "ui-fuzz" | "contracts" | "replay" | "hermetic-ci"
+        | "mutate" | "rule-evals" => run_single_stage(&store, &root, sub, rest, out, err),
         other => {
             writeln!(err, "ultron verify: unknown subcommand: {other}").map_err(io_err)?;
             err.write_all(USAGE.as_bytes()).map_err(io_err)?;
             Ok(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_help_exits_zero_without_opening_verify_store() {
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let env = session_core::RunEnv {
+            cwd: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            var: std::sync::Arc::new(|_| None),
+            package: dir.path().to_path_buf(),
+        };
+        for argv in [&["pbt", "--help"][..], &["ui-fuzz", "--help"][..], &["gate", "-h"][..]] {
+            let args: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run(&args, &env, &mut out, &mut err).expect("help should not fail");
+            assert_eq!(code, 0, "expected exit 0 for {argv:?}");
+            assert!(
+                String::from_utf8_lossy(&out).contains("Usage: ultron verify"),
+                "expected verify usage for {argv:?}"
+            );
+            assert!(err.is_empty(), "expected empty stderr for {argv:?}");
+            assert!(
+                !dir.path().join(".ultron").exists(),
+                "help must not initialize ~/.ultron/verify for {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_fuzz_rejects_conflicting_reproduce_and_shrink_flags() {
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let store = VerifyStore::open_in(dir.path(), dir.path()).unwrap();
+        let args: Vec<String> = ["--reproduce", "web", "--shrink", "web"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_single_stage(&store, dir.path(), "ui-fuzz", &args, &mut out, &mut err)
+            .expect("conflicting flags should return exit code 2");
+        assert_eq!(code, 2);
+        assert!(
+            String::from_utf8_lossy(&err).contains("only one of --reproduce or --shrink"),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&err)
+        );
+    }
+
+    #[test]
+    fn ui_fuzz_empty_store_passes_with_json_output() {
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let store = VerifyStore::open_in(dir.path(), dir.path()).unwrap();
+        let args = vec!["--json".to_string()];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_single_stage(&store, dir.path(), "ui-fuzz", &args, &mut out, &mut err)
+            .expect("empty ui-fuzz stage should succeed");
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+        let parsed: serde_json::Value = serde_json::from_slice(&out).expect("valid json report");
+        assert_eq!(parsed["blocking"].as_array().map(Vec::len), Some(0));
     }
 }

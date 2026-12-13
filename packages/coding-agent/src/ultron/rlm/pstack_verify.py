@@ -58,6 +58,7 @@ def write_verifier_receipt(
     lanes: list[dict[str, Any]] | None = None,
     stitch_status: str | None = None,
     formal_status: str | None = None,
+    bombadil_status: str | None = None,
 ) -> dict[str, Any]:
     normalized = verdict.strip().upper()
     if normalized not in ("PASS", "PASS+NOTES", "FAIL"):
@@ -83,6 +84,8 @@ def write_verifier_receipt(
         payload["stitchStatus"] = stitch_status
     if formal_status:
         payload["formalStatus"] = formal_status
+    if bombadil_status:
+        payload["bombadilStatus"] = bombadil_status
 
     tmp_path = receipt_path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -252,8 +255,13 @@ def verify_swarm_lane_specs(
         "`everystate`/`tlc` directly (skip `statechart` wrapper) and report `in sync` | `updated` | "
         "`bug` | `blocked`. If stateful/retry/lock/parser/auth code changed with no spec yet, run "
         "`create-formal-verification-skill` directly.\n"
-        "3. Call `await rlm.finish('passed'|'failed', summary, evidence=[...], "
-        "outputs={'stitch_status': '...', 'formal_status': '...'})`."
+        "3. Bombadil UI fuzzing: if the repo has a web UI, TUI, or "
+        "`~/.ultron/verify/<repo-id>/generative/ui-fuzz/manifest.toml`, run `ultron verify ui-fuzz` "
+        "(maintaining specs in `<store>/generative/ui-fuzz/specs/` + `manifest.toml` and persisting "
+        "trace outputs in `traces/`), and report `bombadil_status` "
+        "(`passed` | `failed` | `skipped` | `not-applicable`).\n"
+        "4. Call `await rlm.finish('passed'|'failed', summary, evidence=[...], "
+        "outputs={'stitch_status': '...', 'formal_status': '...', 'bombadil_status': '...'})`."
     )
     diff_brief = (
         f"READ-ONLY VERIFIER LANE (verify-diff) on `{target}` in `{target_dir}`. Do NOT edit files.\n"
@@ -277,6 +285,7 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
     countersign_reasons: list[str] = []
     stitch_status: str | None = None
     formal_status: str | None = None
+    bombadil_status: str | None = None
     has_failure = False
     has_notes = False
 
@@ -308,6 +317,8 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
             stitch_status = str(outputs["stitch_status"]).strip()
         if outputs.get("formal_status"):
             formal_status = str(outputs["formal_status"]).strip()
+        if outputs.get("bombadil_status"):
+            bombadil_status = str(outputs["bombadil_status"]).strip()
         if outputs.get("countersign_required") or "COUNTERSIGN_REQUIRED" in summary_text:
             reasons = outputs.get("countersign_reasons")
             if isinstance(reasons, list) and reasons:
@@ -334,6 +345,7 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
         "countersign_reasons": countersign_reasons,
         "stitch_status": stitch_status,
         "formal_status": formal_status,
+        "bombadil_status": bombadil_status,
     }
 
 

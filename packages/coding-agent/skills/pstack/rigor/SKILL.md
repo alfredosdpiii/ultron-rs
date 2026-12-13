@@ -68,12 +68,14 @@ choice it changed. Cite only principles whose leaf you read this session.
   `uvx --offline --from stitch-fuzz==0.2.0 stitch` first (reusing `stitch/<target>/` or an ephemeral harness in
   `~/.ultron/stitch/ephemeral/<repo>-<id>`, never committed). If Docker or PyPI is unavailable, fail over immediately
   without retrying to a deterministic stateful property fuzzer (≥10k randomized operations across ≥50 seeds) and record
-  that in the receipt.
+  that in the receipt. For web or terminal UIs, also run Bombadil UI fuzzing (`ultron verify ui-fuzz` /
+  `/skill:bombadil`), maintaining specs and trace outputs in `~/.ultron/verify/<repo-id>/generative/ui-fuzz/` and
+  recording `bombadilStatus` in the verifier receipt.
 - Every code change before declaring done or merging → run independent verification to write
   `<git_dir>/ultron-review/verifier-receipt.json` (`PASS` or `PASS+NOTES`): 1 fresh verifier lane for Tier S, or the
   4-lane `await rlm.verify_swarm(target="HEAD")` for Tier M/L. In non-Ultron harnesses without `rlm`, run an
   independent read-only review/verification pass and write the JSON receipt directly (`head`, `tree`, `patchId`,
-  `verdict`, `verifierModel`, `evidence`, `stitchStatus`, `formalStatus`). Never ship on self-verification alone.
+  `verdict`, `verifierModel`, `evidence`, `stitchStatus`, `formalStatus`, `bombadilStatus`). Never ship on self-verification alone.
 - A diff whose callers or shared state lie outside it → `../blast-radius/SKILL.md` before shipping.
 
 Also: play a messy ask back first → `../in-your-own-words/SKILL.md`; sharpen a prompt → `../sharpen/SKILL.md`; learn the
