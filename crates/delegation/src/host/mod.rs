@@ -372,6 +372,11 @@ fn check_worktree_setup(value: Option<&Value>) -> Result<Option<WorktreeSetup>, 
             .filter(|c| !c.trim().is_empty())
             .map(String::from),
         timeout_ms: setup.get("timeout_ms").and_then(Value::as_u64),
+        clove: setup
+            .get("clove")
+            .and_then(Value::as_str)
+            .and_then(wt::CloveMode::parse)
+            .unwrap_or_default(),
     }))
 }
 
@@ -394,6 +399,11 @@ fn merged_setup(default: Option<&WorktreeSetup>, spawn: Option<&WorktreeSetup>) 
         copy: spawn.copy.clone().or(base.copy),
         command: spawn.command.clone().or(base.command),
         timeout_ms: spawn.timeout_ms.or(base.timeout_ms),
+        clove: if spawn.clove != wt::CloveMode::Auto {
+            spawn.clove
+        } else {
+            base.clove
+        },
     }
 }
 

@@ -288,3 +288,15 @@ fn config_rlm_race_models_setting() {
             .is_empty()
     );
 }
+
+#[test]
+fn worktree_clove_setting_reads_plural_and_singular_keys() {
+    let plural = json!({ "worktrees": { "clove": "always" } })
+        .as_object()
+        .cloned()
+        .unwrap();
+    assert_eq!(keys::worktree_settings(&plural).clove.as_deref(), Some("always"));
+
+    let singular = json!({ "worktree": { "clove": "off" } }).as_object().cloned().unwrap();
+    assert_eq!(keys::worktree_settings(&singular).clove.as_deref(), Some("off"));
+}

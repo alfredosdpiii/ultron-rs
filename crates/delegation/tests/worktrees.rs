@@ -42,6 +42,11 @@ fn setup(value: &Value) -> Option<WorktreeSetup> {
         copy: value.get("copy").map(strings),
         command: value.get("command").and_then(Value::as_str).map(String::from),
         timeout_ms: value.get("timeoutMs").and_then(Value::as_u64),
+        clove: value
+            .get("clove")
+            .and_then(Value::as_str)
+            .and_then(wt::CloveMode::parse)
+            .unwrap_or_default(),
     })
 }
 

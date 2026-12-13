@@ -155,13 +155,15 @@ pub struct RlmModelSettings {
     pub roles: std::collections::BTreeMap<String, String>,
 }
 
-/// `getWorktreeSettings`: the default setup of subagent worktrees (`worktrees.link`, `.copy`, `.setupCommand`).
+/// `getWorktreeSettings`: the default setup of subagent worktrees (`worktrees.link`, `.copy`, `.setupCommand`, `.clove`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeSettings {
     pub link: Option<Vec<String>>,
     pub copy: Option<Vec<String>>,
     /// The trimmed `setupCommand`, when not empty.
     pub command: Option<String>,
+    /// Optional `clove` backend mode (`auto`, `always`, `off`).
+    pub clove: Option<String>,
 }
 
 /// `getProviderRetrySettings`: `retry.provider.{timeoutMs, maxRetries, maxRetryDelayMs}` as configured (any JSON
@@ -192,8 +194,17 @@ fn object(value: Option<&Value>) -> Option<&Map<String, Value>> {
 
 /// `getWorktreeSettings` over merged settings.
 pub fn worktree_settings(settings: &Settings) -> WorktreeSettings {
+    let singular_clove = object(settings.get("worktree"))
+        .and_then(|w| w.get("clove"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string);
     let Some(configured) = object(settings.get("worktrees")) else {
-        return WorktreeSettings::default();
+        return WorktreeSettings {
+            clove: singular_clove,
+            ..WorktreeSettings::default()
+        };
     };
     let command = configured
         .get("setupCommand")
@@ -201,10 +212,18 @@ pub fn worktree_settings(settings: &Settings) -> WorktreeSettings {
         .map(str::trim)
         .filter(|c| !c.is_empty())
         .map(str::to_string);
+    let clove = configured
+        .get("clove")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .or(singular_clove);
     WorktreeSettings {
         link: paths(configured.get("link")),
         copy: paths(configured.get("copy")),
         command,
+        clove,
     }
 }
 

@@ -102,6 +102,8 @@ pub struct WorktreeSetup {
     /// A shell command run in the child's working directory before it starts.
     pub command: Option<String>,
     pub timeout_ms: Option<u64>,
+    /// Whether to auto-use `clove` CoW worktrees when available (`Auto` default).
+    pub clove: CloveMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +152,9 @@ pub struct WorktreeRecord {
     /// The branch's final commit once committed: `Some(None)` when the child changed nothing.
     #[serde(skip_serializing_if = "Option::is_none", default, deserialize_with = "present")]
     pub commit: Option<Option<String>>,
+    /// When backed by a `clove` CoW clone, the clone name passed to `clove remove`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clove_name: Option<String>,
 }
 
 /// `commit` is three-state (absent, null, a commit), as in the TS record: a present null is `Some(None)`.
@@ -838,15 +843,36 @@ fn create_in(info: &RepoInfo, options: &CreateWorktreeOptions<'_>) -> Result<Wor
         state: "creating".into(),
         task_id: None,
         commit: None,
+        clove_name: None,
     };
     save_record(&record)?;
+    let worktree_count = read_records(&info.common_dir).len();
     let made = (|| -> Result<()> {
-        git_ok(
-            &info.top,
-            &quiet(&["worktree", "add", "--quiet", "-b", &branch, &record.path, &base]),
-        )?;
+        let clove_req = clove::CloveNewRequest {
+            repo_root: &info.top,
+            id: &record.id,
+            branch: &branch,
+            base: &base,
+            mode: setup.clove,
+            worktree_count,
+        };
+        if let Some(clove_path) = clove::try_create_clove_worktree(&clove_req) {
+            record.path = text(&clove_path);
+            record.cwd = if at.is_empty() {
+                text(&clove_path)
+            } else {
+                text(&clove_path.join(&at))
+            };
+            record.clove_name = Some(record.id.clone());
+        } else {
+            git_ok(
+                &info.top,
+                &quiet(&["worktree", "add", "--quiet", "-b", &branch, &record.path, &base]),
+            )?;
+        }
         std::fs::create_dir_all(&record.cwd)?;
-        let (linked, copied) = apply_setup(&info.top, &path, &setup)?;
+        let checkout_path = PathBuf::from(&record.path);
+        let (linked, copied) = apply_setup(&info.top, &checkout_path, &setup)?;
         record.linked.extend(linked);
         record.copied.extend(copied);
         record.state = "active".into();
@@ -1127,6 +1153,9 @@ pub fn commit_message(summary: &str, name: &str, task_id: Option<&str>, status: 
     ));
     out.join("\n")
 }
+
+pub mod clove;
+pub use clove::{CloveMode, CloveNewRequest, repo_fits_clove};
 
 mod merge_prune;
 pub use merge_prune::{

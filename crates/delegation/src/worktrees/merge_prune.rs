@@ -523,15 +523,21 @@ pub fn remove_child_worktree(record: &WorktreeRecord, delete_branch: bool) {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let _ = git(&cwd, &refs);
     };
-    run(with(&quiet(&[
-        "worktree",
-        "remove",
-        "--force",
-        "--force",
-        &record.path,
-    ])));
-    let _ = std::fs::remove_dir_all(&record.path);
-    run(with(&["worktree", "prune"]));
+    let removed_by_clove = record
+        .clove_name
+        .as_deref()
+        .is_some_and(|name| super::clove::remove_clove_worktree(Path::new(&record.repo), name, delete_branch));
+    if !removed_by_clove {
+        run(with(&quiet(&[
+            "worktree",
+            "remove",
+            "--force",
+            "--force",
+            &record.path,
+        ])));
+        let _ = std::fs::remove_dir_all(&record.path);
+        run(with(&["worktree", "prune"]));
+    }
     if delete_branch {
         run(with(&["branch", "-D", "--", &record.branch]));
     }

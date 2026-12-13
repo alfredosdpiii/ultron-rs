@@ -700,6 +700,11 @@ fn build_delegation(
             copy: configured.copy,
             command: configured.command,
             timeout_ms: None,
+            clove: configured
+                .clove
+                .as_deref()
+                .and_then(delegation::worktrees::CloveMode::parse)
+                .unwrap_or_default(),
         })
     });
     let merges = stats.clone();

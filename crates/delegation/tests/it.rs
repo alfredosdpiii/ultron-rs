@@ -9,6 +9,8 @@ mod agent_child;
 mod agents_fixture;
 #[path = "budget_estimate.rs"]
 mod budget_estimate;
+#[path = "clove_worktrees.rs"]
+mod clove_worktrees;
 #[path = "contracts.rs"]
 mod contracts;
 #[path = "fork.rs"]
