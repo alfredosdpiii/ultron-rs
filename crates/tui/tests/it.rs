@@ -77,3 +77,6 @@ mod vim_parity;
 mod widgets_parity;
 #[path = "word_segment.rs"]
 mod word_segment;
+
+#[path = "pbt_tui.rs"]
+mod pbt_tui;

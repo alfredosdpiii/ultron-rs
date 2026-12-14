@@ -25,3 +25,6 @@ mod search;
 mod storage_fixture;
 #[path = "torn_tail.rs"]
 mod torn_tail;
+
+#[path = "pbt_session_journal.rs"]
+mod pbt_session_journal;

@@ -293,3 +293,6 @@ mod user_keybindings;
 mod version_check;
 #[path = "watch.rs"]
 mod watch;
+
+#[path = "pbt_cli.rs"]
+mod pbt_cli;

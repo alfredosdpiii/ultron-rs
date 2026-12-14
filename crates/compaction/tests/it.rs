@@ -12,3 +12,6 @@ mod overflow;
 mod recalled_memory;
 #[path = "upstream.rs"]
 mod upstream;
+
+#[path = "pbt_compaction.rs"]
+mod pbt_compaction;

@@ -290,3 +290,6 @@ fn concurrent_saves_leave_a_readable_index() {
         );
     }
 }
+
+#[path = "pbt_belief_cache.rs"]
+mod pbt_belief_cache;

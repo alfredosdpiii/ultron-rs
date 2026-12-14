@@ -13,3 +13,6 @@ mod kernel_pool;
 mod kernel_pool_real;
 #[path = "pool_memory.rs"]
 mod pool_memory;
+
+#[path = "pbt_lanes.rs"]
+mod pbt_lanes;

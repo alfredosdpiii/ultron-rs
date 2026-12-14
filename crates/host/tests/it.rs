@@ -54,3 +54,6 @@ mod shared_jobs;
 mod shell;
 #[path = "view_image.rs"]
 mod view_image;
+
+#[path = "pbt_image_signatures.rs"]
+mod pbt_image_signatures;

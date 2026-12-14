@@ -228,3 +228,6 @@ mod view_images_trust;
 mod worker_settings_live;
 #[path = "worktree_shell.rs"]
 mod worktree_shell;
+
+#[path = "pbt_session_core.rs"]
+mod pbt_session_core;

@@ -15,3 +15,6 @@ mod runtime_guide_contracts;
 mod skill_ignores;
 #[path = "typescript_parity.rs"]
 mod typescript_parity;
+
+#[path = "pbt_resources.rs"]
+mod pbt_resources;

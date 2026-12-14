@@ -33,3 +33,6 @@ mod worker_settings;
 mod worker_settings_claude_code_children;
 #[path = "worker_settings_judge.rs"]
 mod worker_settings_judge;
+
+#[path = "pbt_daemon_paths.rs"]
+mod pbt_daemon_paths;

@@ -12,3 +12,6 @@ mod json;
 mod ported;
 #[path = "reducer_fixture.rs"]
 mod reducer_fixture;
+
+#[path = "pbt_protocol.rs"]
+mod pbt_protocol;

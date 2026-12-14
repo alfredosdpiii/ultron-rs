@@ -25,3 +25,6 @@ mod service_keys;
 mod settings_keys;
 #[path = "worker_settings.rs"]
 mod worker_settings;
+
+#[path = "pbt_config.rs"]
+mod pbt_config;

@@ -78,3 +78,6 @@ mod units;
 mod vertex_adc;
 #[path = "vertex_mtls.rs"]
 mod vertex_mtls;
+
+#[path = "pbt_ai.rs"]
+mod pbt_ai;

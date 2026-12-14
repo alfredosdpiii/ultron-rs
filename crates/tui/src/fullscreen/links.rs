@@ -200,11 +200,18 @@ pub(super) fn link_at(line: &str, column: usize, plain: bool) -> Option<RowLink>
 /// schemes (`vscode:`, `x-apple.systempreferences:`) and scripts as readily as web pages, so every opener call checks
 /// this first.
 pub fn openable_url(url: &str) -> bool {
-    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
-    ["http", "https", "mailto"]
-        .iter()
-        .any(|s| scheme.eq_ignore_ascii_case(s))
-        && clean_link_url(url)
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let valid_target = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        rest.strip_prefix("//")
+            .is_some_and(|after| !after.is_empty() && !after.starts_with('/'))
+    } else if scheme.eq_ignore_ascii_case("mailto") {
+        !rest.is_empty()
+    } else {
+        false
+    };
+    valid_target && clean_link_url(url)
 }
 
 /// `getOsc8LinkAtColumn`: the OSC 8 hyperlink covering visible column `column` of `line` (tabs are 3 columns).

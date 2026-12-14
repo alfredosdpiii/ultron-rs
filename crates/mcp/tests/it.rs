@@ -37,3 +37,6 @@ mod server_requests;
 mod sign_in_hint;
 #[path = "validation_fixture.rs"]
 mod validation_fixture;
+
+#[path = "pbt_mcp.rs"]
+mod pbt_mcp;
