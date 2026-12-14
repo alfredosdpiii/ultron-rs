@@ -32,7 +32,7 @@ fn null_handler() -> Arc<dyn HostHandler> {
 }
 
 fn options(backend: &str, cap_mb: u64) -> KernelOptions {
-    let mut options = KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime());
+    let mut options = crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime());
     options.limits = LimitOverrides {
         max_memory_mb: Some(256),
         max_cpu_seconds: Some(0),
@@ -418,7 +418,7 @@ fn kernel_tree_memory_without_a_usable_scope_falls_back_to_the_watchdog() {
 #[test]
 fn kernel_tree_memory_is_off_without_options_or_with_a_zero_cap() {
     let plain = Kernel::new(
-        KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime()),
+        crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime()),
         null_handler(),
     )
     .unwrap();

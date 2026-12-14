@@ -2,7 +2,7 @@
 //! written before the work, each item ends with evidence, checks are recorded with their exit code for the tree
 //! they ran on, and the pull request's description is built from those and the review's receipt, or refused.
 
-use kernel::{HostHandler, Kernel, KernelOptions, Signal, Status};
+use kernel::{HostHandler, Kernel, Signal, Status};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 fn a_description_is_built_from_the_spec_the_checks_and_the_review_or_refused() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
@@ -247,7 +247,7 @@ fn a_description_is_built_from_the_spec_the_checks_and_the_review_or_refused() {
 fn each_branch_of_a_stack_keeps_its_own_spec() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);

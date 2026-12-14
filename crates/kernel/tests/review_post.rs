@@ -1,7 +1,7 @@
 //! `review_api.post` (`/review --post`), run in a kernel cell with a fake `git` and `gh`: the comment it posts is the
 //! report without the local path or the "post pending" line, and a report is posted once.
 
-use kernel::{HostHandler, Kernel, KernelOptions, Signal, Status};
+use kernel::{HostHandler, Kernel, Signal, Status};
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 fn review_post_sends_the_final_report_once() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let code = [
         "import json, review_api as r",

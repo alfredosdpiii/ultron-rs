@@ -1,7 +1,7 @@
 //! Tests for REPL polish: AST pre-flight host-binding protection, bounded queryable `console` buffer,
 //! and sticky fail-closed `files.before_write` enforcement at the host boundary.
 
-use kernel::{ExecutionResult, HostHandler, Kernel, KernelOptions, Signal, Status};
+use kernel::{ExecutionResult, HostHandler, Kernel, Signal, Status};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +11,7 @@ fn runtime() -> PathBuf {
 }
 
 fn kernel_in(cwd: &Path, handler: Arc<dyn HostHandler>) -> Kernel {
-    Kernel::new(KernelOptions::new(cwd, runtime()), handler).expect("kernel options")
+    Kernel::new(crate::test_options(cwd, runtime()), handler).expect("kernel options")
 }
 
 fn null_handler() -> Arc<dyn HostHandler> {
@@ -164,7 +164,7 @@ fn kernel_file_hooks_stay_sticky_and_fail_closed_on_host_error() {
         }
         Ok(json!({ "results": [{ "blocked": content == "BLOCKED", "reason": "host denied" }] }))
     });
-    let mut opts = KernelOptions::new(dir.path(), runtime());
+    let mut opts = crate::test_options(dir.path(), runtime());
     opts.env.push(("ULTRON_FILE_HOOKS".into(), "1".into()));
     let kernel = Kernel::new(opts, handler).expect("kernel options");
 

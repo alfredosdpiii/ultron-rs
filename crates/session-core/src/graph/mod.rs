@@ -10,6 +10,7 @@
 //! `memorantado::MemorantadoBackend::project_graph`). A mirror that fails is reported in the reply and never fails
 //! the request.
 
+pub mod ael;
 pub mod module;
 pub mod neo4j;
 

@@ -129,6 +129,18 @@ impl Runtime {
             &skill_runs,
         )?;
         crate::guard_log::loki_setup(&self.config);
+        if self.config.ael_auto_init {
+            let cwd = self.config.cwd.clone();
+            let ael_bin = (self.config.var)(crate::graph::ael::AEL_BIN_ENV)
+                .map(std::ffi::OsString::from)
+                .or_else(|| std::env::var_os(crate::graph::ael::AEL_BIN_ENV));
+            let path_env = (self.config.var)("PATH")
+                .map(std::ffi::OsString::from)
+                .or_else(|| std::env::var_os("PATH"));
+            let _ = std::thread::Builder::new().name("ael-auto-init".into()).spawn(move || {
+                let _ = crate::graph::ael::ensure_initialized_for_cwd(&cwd, ael_bin.as_deref(), path_env.as_deref());
+            });
+        }
         let prepared = self.prepare_apis(&stores, model, api_key, session_id, &memory_records, &skill_runs)?;
         let context_reminders = build_context_reminders(&self.config);
         let wake = crate::wake::RootWake::default();

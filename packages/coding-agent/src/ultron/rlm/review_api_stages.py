@@ -10,15 +10,6 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from infer_api import Budget, FrameError
-from review_prompts import (
-    DEEP_VERIFY_BRIEF,
-    EXPLORE_BRIEF,
-    REVIEWERS,
-    SWEEP_TASK,
-    VERIFIER_TASK,
-    Reviewer,
-    finder_task,
-)
 from review_api_diff import parse_args, plan_find, resolve_scope
 from review_api_findings import (
     apply_verdicts,
@@ -56,12 +47,14 @@ from review_api_types import (
     DEDUPE_WINDOW,
     DEEP_MAX,
     DEEP_TIMEOUT_MS,
+    DEFAULT_BUDGET_TOKENS,
     EMPTY_TREE,
     EXPLORE_HUNK_CHARS,
     EXPLORE_KEY,
     EXPLORE_TIMEOUT_MS,
     EXPLORERS,
     FIND_SHARE,
+    FINDINGS_CONTRACT,
     FRAME_TIMEOUT_MS,
     GH_TIMEOUT_S,
     MAX_FINDINGS_PER_FRAME,
@@ -71,8 +64,6 @@ from review_api_types import (
     SWEEP_DIFF_CHARS,
     SWEEP_KEY,
     USAGE,
-    DEFAULT_BUDGET_TOKENS,
-    FINDINGS_CONTRACT,
     Chunk,
     FileDiff,
     Git,
@@ -95,6 +86,15 @@ from review_api_types import (
     render_hunk,
     skip_reason,
     source_window,
+)
+from review_prompts import (
+    DEEP_VERIFY_BRIEF,
+    EXPLORE_BRIEF,
+    REVIEWERS,
+    SWEEP_TASK,
+    VERIFIER_TASK,
+    Reviewer,
+    finder_task,
 )
 
 
@@ -434,9 +434,13 @@ def _run_loki_pre_pr_findings(repo_root: str | None, base_rev: str | None) -> li
             "severity": "major",
             "category": "loki-pre-pr",
             "claim": str(item).strip(),
+            "why": "",
+            "suggested_fix": "",
+            "confidence": 1.0,
             "evidence": str(item).strip(),
             "host_confirmed": True,
             "reviewers": ["loki-pre-pr"],
+            "introduced": "this_change",
         }
         for item in blocking
         if str(item).strip()

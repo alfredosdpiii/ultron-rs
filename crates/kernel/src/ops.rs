@@ -44,6 +44,7 @@ pub const OPS: &[Op] = &[
             "truncated",
         ],
     ),
+    op("files.after_read", "host", &["content", "path"], &["notes"]),
     op("files.before_write", "host", &["writes"], &["results"]),
     op("shell.cancel", "host", &["id"], &[]),
     op("shell.get", "host", &["id"], &[]),
@@ -552,6 +553,18 @@ pub const OPS: &[Op] = &[
     ),
     op("ext.list", "session_core::compose", &[], &[]),
     op("judge.decide", "judge", &["expect", "kind", "questions", "state"], &[]),
+    op(
+        "knowledge.check",
+        "graph",
+        &["paths"],
+        &["available", "diagnostics", "ignored_unowned", "ok", "reason", "status"],
+    ),
+    op(
+        "knowledge.contract",
+        "graph",
+        &["paths"],
+        &["available", "contracts", "reason"],
+    ),
     op("knowledge.mirror", "graph", &[], &[]),
     op(
         "knowledge.relations",
@@ -572,6 +585,19 @@ pub const OPS: &[Op] = &[
     op("rlm.find_models", "session_core::compose", &["limit", "query"], &[]),
     op("rlm.race_models", "session_core::compose", &[], &[]),
     op("cell.output", "session_core::turns", &["text"], &[]),
+    op(
+        "web.fetch",
+        "session_core::session_web",
+        &["backend", "url"],
+        &["backend", "nativeError", "text", "truncated"],
+    ),
+    op(
+        "web.search",
+        "session_core::session_web",
+        &["backend", "max_results", "query"],
+        &["backend", "nativeError", "text"],
+    ),
+    op("web.status", "session_core::session_web", &[], &[]),
 ];
 
 /// The TS host's refusal of a request kind it does not serve, which the model sees.

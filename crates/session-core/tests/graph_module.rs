@@ -260,3 +260,399 @@ fn knowledge_mirror_rewrites_relations_and_memories() {
         (json!(1), json!(0))
     );
 }
+
+#[test]
+fn knowledge_contract_and_check_validate_payloads_and_report_no_spec() {
+    let w = world();
+    for (op, payload, error) in [
+        (
+            "knowledge.contract",
+            json!({"extra": 1}),
+            "Unknown payload field: extra",
+        ),
+        ("knowledge.contract", json!({}), "non-empty"),
+        ("knowledge.contract", json!({"paths": []}), "non-empty"),
+        ("knowledge.contract", json!({"paths": ["/etc/passwd"]}), "relative"),
+        ("knowledge.contract", json!({"paths": ["src/../secret"]}), "relative"),
+        ("knowledge.contract", json!({"paths": ["-flag"]}), "relative"),
+        ("knowledge.contract", json!({"paths": [""]}), "relative"),
+        ("knowledge.check", json!({"extra": 1}), "Unknown payload field: extra"),
+        ("knowledge.check", json!({"paths": ["/abs"]}), "relative"),
+        ("knowledge.check", json!({"paths": ["../escape"]}), "relative"),
+        ("knowledge.check", json!({"paths": ["--strict"]}), "relative"),
+    ] {
+        let got = call(&w.module, op, payload.clone()).unwrap_err();
+        assert!(got.contains(error), "{op} {payload}: {got}");
+    }
+
+    let contract = call(&w.module, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap();
+    assert_eq!(
+        contract,
+        json!({"available": false, "reason": "no_spec", "contracts": []})
+    );
+
+    let check = call(&w.module, "knowledge.check", json!({})).unwrap();
+    assert_eq!(
+        check,
+        json!({
+            "available": false,
+            "reason": "no_spec",
+            "ok": true,
+            "status": "unavailable",
+            "diagnostics": [],
+            "ignored_unowned": 0
+        })
+    );
+}
+
+#[cfg(unix)]
+fn write_fake_ael(bin: &std::path::Path, log: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+saw_root=0
+saw_no_daemon=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --root) saw_root=1; shift 2 ;;
+    --no-daemon) saw_no_daemon=1; shift ;;
+    *) break ;;
+  esac
+done
+if [ "$saw_root" -ne 1 ] || [ "$saw_no_daemon" -ne 1 ]; then
+  echo "missing read-only flags" >&2
+  exit 2
+fi
+sub="$1"
+shift
+case "$sub" in
+  contract)
+    case "$*" in
+      *src/bad.ts*)
+        printf '%s\n' '{{"corpus_status":"partial","items":[{{"status":"ok","file":"src/lib.rs","contract":{{"kind":"source","exists":true,"owners":[{{"entity":"component.core","glob":"src/**","primary":true}}],"boundaries_enforced":true,"decisions":[{{"entity":"decision.d1","via":"component.core"}}]}}}},{{"status":"error","file":"src/bad.ts","error":{{"code":"not_found","message":"missing"}}}}]}}'
+        exit 4
+        ;;
+      *)
+        printf '%s\n' '{{"corpus_status":"complete","items":[{{"status":"ok","file":"src/lib.rs","contract":{{"kind":"source","exists":true,"owners":[{{"entity":"component.core","glob":"src/**","primary":true}}],"boundaries_enforced":true,"invariants":[{{"statement":"prose"}}],"forbids":[{{"target":"component.ui","declared_by":"component.core","reason":"layer","per":[]}}],"forbidden_effects":[{{"entity":"component.core","title":"Pure","effects":["net"]}}],"verifiers":[{{"entity":"inv.a","kind":"symbol","target":"t#1","file":"t.rs","line":4}}],"component_verifiers":[{{"entity":"inv.a","kind":"symbol","target":"t#1","file":"t.rs","line":4}},{{"entity":"inv.b","kind":"symbol","target":"t#2","file":"t.rs","line":8}}],"anchors":[{{"symbol":"home","lines":[1,3],"lock_state":"match","signature":"pub fn home()","entities":["op.home"]}},{{"symbol":"tmp","lines":[4,5],"lock_state":"unlocked","signature":null,"entities":[]}}],"decisions":[{{"entity":"decision.d1","via":"component.core"}}]}}}},{{"status":"ok","file":"src/proto.rs","contract":{{"kind":"source","exists":false,"owners":[],"boundaries_enforced":false,"decisions":[{{"entity":"decision.d1","via":"component.core"}}]}}}}]}}'
+        exit 0
+        ;;
+    esac
+    ;;
+  inspect)
+    printf '%s\n' '{{"entities":[{{"key":{{"kind":"decision","id":"d1"}},"body":{{"Decision":{{"rejected_alternatives":{{"alt_b":"reason b","alt_a":"reason a"}}}}}}}}]}}'
+    exit 0
+    ;;
+  check)
+    if [ -f "$(dirname '{log}')/force_exit3" ]; then
+      echo ".ael/system.k modified" >&2
+      exit 3
+    fi
+    printf '%s\n' '{{"status":"evaluated","strict":false,"diagnostics":[{{"severity":"error","rule":"bind/unowned-file","message":"unowned","entity":null,"loc":{{"file":"src/proto.rs","line":1}},"fix_in_code":""}},{{"severity":"error","rule":"arch/forbidden-dep","message":"forbidden","entity":{{"kind":"component","id":"core"}},"loc":{{"file":"src/lib.rs","line":2}},"fix_in_code":"remove import"}}]}}'
+    exit 1
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+        log = log.display()
+    );
+    std::fs::write(bin, script).unwrap();
+    std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn knowledge_contract_and_check_handle_cli_missing_batching_exit_4_and_exit_3() {
+    let w = world();
+    write(&w.root, ".ael/kcl.mod", "[package]\nname = \"demo\"\n");
+    write(&w.root, ".ael/system.k", "# authored spec\n");
+
+    let missing_cli = KnowledgeModule::new(
+        w._dir.path().join("agent/knowledge/graph.db"),
+        w.root.join("src"),
+        Arc::new(Mirrors::default),
+        Arc::new(|| Err("unused".into())),
+        Arc::new(|_: &str| Ok(None)),
+        Arc::new(|_: &str| None),
+    )
+    .with_ael_env(None, Some(std::ffi::OsString::new()));
+
+    assert_eq!(
+        call(&missing_cli, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap(),
+        json!({"available": false, "reason": "cli_missing", "contracts": []})
+    );
+    assert_eq!(
+        call(&missing_cli, "knowledge.check", json!({})).unwrap(),
+        json!({
+            "available": false,
+            "reason": "cli_missing",
+            "ok": true,
+            "status": "unavailable",
+            "diagnostics": [],
+            "ignored_unowned": 0
+        })
+    );
+
+    let fake_bin = w._dir.path().join("fake-ael");
+    let log_path = w._dir.path().join("ael.log");
+    write_fake_ael(&fake_bin, &log_path);
+    let ready = KnowledgeModule::new(
+        w._dir.path().join("agent/knowledge/graph.db"),
+        w.root.join("src"),
+        Arc::new(Mirrors::default),
+        Arc::new(|| Err("unused".into())),
+        Arc::new(|_: &str| Ok(None)),
+        Arc::new(|_: &str| None),
+    )
+    .with_ael_env(Some(fake_bin.into_os_string()), None);
+
+    let contract = call(
+        &ready,
+        "knowledge.contract",
+        json!({"paths": ["src/lib.rs", "src/proto.rs"]}),
+    )
+    .unwrap();
+    assert_eq!(contract["available"], json!(true));
+    assert_eq!(contract["contracts"][0]["owned"], json!(true));
+    assert_eq!(contract["contracts"][0]["verifiers"].as_array().unwrap().len(), 2);
+    assert_eq!(contract["contracts"][0]["locked_anchors"].as_array().unwrap().len(), 1);
+    assert!(contract["contracts"][0].get("invariants").is_none());
+    assert_eq!(
+        contract["contracts"][0]["rejected_alternatives"],
+        json!([
+            {"decision": "decision.d1", "alternative": "alt_a", "reason": "reason a"},
+            {"decision": "decision.d1", "alternative": "alt_b", "reason": "reason b"}
+        ])
+    );
+    assert_eq!(contract["contracts"][1]["owned"], json!(false));
+
+    let calls = std::fs::read_to_string(&log_path).unwrap();
+    assert_eq!(calls.lines().filter(|l| l.contains(" inspect ")).count(), 1, "{calls}");
+
+    let partial = call(
+        &ready,
+        "knowledge.contract",
+        json!({"paths": ["src/lib.rs", "src/bad.ts"]}),
+    )
+    .unwrap();
+    assert!(partial["contracts"][0].get("error").is_none());
+    assert_eq!(partial["contracts"][1]["error"], json!("not_found: missing"));
+
+    let check_all = call(&ready, "knowledge.check", json!({})).unwrap();
+    assert_eq!(check_all["ok"], json!(false));
+    assert_eq!(check_all["status"], json!("violations"));
+    assert_eq!(check_all["ignored_unowned"], json!(1));
+    assert_eq!(check_all["diagnostics"].as_array().unwrap().len(), 1);
+
+    let check_proto = call(&ready, "knowledge.check", json!({"paths": ["src/proto.rs"]})).unwrap();
+    assert_eq!(check_proto["ok"], json!(true));
+    assert_eq!(check_proto["status"], json!("ok"));
+
+    std::fs::write(w._dir.path().join("force_exit3"), "1").unwrap();
+    let exit3 = call(&ready, "knowledge.check", json!({})).unwrap();
+    assert_eq!(exit3["ok"], json!(false));
+    assert_eq!(exit3["status"], json!("spec_modified"));
+    assert_eq!(exit3["diagnostics"][0]["rule"], json!("model/readonly-spec"));
+}
+
+#[cfg(unix)]
+fn write_fake_auto_init_ael(bin: &std::path::Path, log: &std::path::Path, with_authored_spec: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let init_extra = if with_authored_spec {
+        r#"printf 'schema System:\n    name: str\n' > "$root/.ael/system.k""#
+    } else {
+        r#"mkdir -p "$root/.ael/.gen/ael"
+    printf '.gen/\n' > "$root/.ael/.gitignore"
+    printf 'schema Base:\n    id: str\n' > "$root/.ael/.gen/ael/base.k""#
+    };
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s
+' "$*" >> '{log}'
+root=""
+saw_no_daemon=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --root) root="$2"; shift 2 ;;
+    --no-daemon) saw_no_daemon=1; shift ;;
+    *) break ;;
+  esac
+done
+if [ -z "$root" ] || [ "$saw_no_daemon" -ne 1 ]; then
+  echo "missing flags" >&2
+  exit 2
+fi
+sub="$1"
+shift
+case "$sub" in
+  init)
+    mkdir -p "$root/.ael"
+    printf '[package]
+name = "demo"
+' > "$root/.ael/kcl.mod"
+    {init_extra}
+    exit 0
+    ;;
+  contract)
+    if [ ! -f "$root/.ael/system.k" ]; then
+      echo "no .k files found" >&2
+      exit 70
+    fi
+    printf '%s
+' '{{"corpus_status":"complete","items":[{{"status":"ok","file":"src/lib.rs","contract":{{"kind":"source","exists":true,"owners":[],"boundaries_enforced":false}}}}]}}'
+    exit 0
+    ;;
+  check)
+    if [ ! -f "$root/.ael/system.k" ]; then
+      echo "no .k files found" >&2
+      exit 70
+    fi
+    printf '%s
+' '{{"status":"evaluated","strict":false,"diagnostics":[{{"severity":"error","rule":"bind/unowned-file","message":"unowned","entity":null,"loc":{{"file":"src/lib.rs","line":1}},"fix_in_code":""}}]}}'
+    exit 1
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+        log = log.display(),
+        init_extra = init_extra
+    );
+    std::fs::write(bin, script).unwrap();
+    std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+fn auto_init_module(w: &World, fake_bin: std::path::PathBuf) -> KnowledgeModule {
+    KnowledgeModule::new(
+        w._dir.path().join("agent/knowledge/graph.db"),
+        w.root.join("src"),
+        Arc::new(Mirrors::default),
+        Arc::new(|| Err("unused".into())),
+        Arc::new(|_: &str| Ok(None)),
+        Arc::new(|_: &str| None),
+    )
+    .with_ael_env(Some(fake_bin.into_os_string()), None)
+    .with_ael_auto_init(true)
+}
+
+#[cfg(unix)]
+#[test]
+fn knowledge_module_auto_init_initializes_ael_on_first_contract_or_check() {
+    let w = world();
+    let fake_bin = w._dir.path().join("fake-ael-init");
+    let log_path = w._dir.path().join("ael-init.log");
+    write_fake_auto_init_ael(&fake_bin, &log_path, true);
+
+    let module = KnowledgeModule::new(
+        w._dir.path().join("agent/knowledge/graph.db"),
+        w.root.join("src"),
+        Arc::new(Mirrors::default),
+        Arc::new(|| Err("unused".into())),
+        Arc::new(|_: &str| Ok(None)),
+        Arc::new(|_: &str| None),
+    )
+    .with_ael_env(Some(fake_bin.into_os_string()), None)
+    .with_ael_auto_init(true);
+
+    assert!(!w.root.join(".ael/kcl.mod").is_file());
+    let contract = call(&module, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap();
+    assert_eq!(contract["available"], json!(true));
+    assert_eq!(contract["contracts"][0]["file"], json!("src/lib.rs"));
+    assert_eq!(contract["contracts"][0]["owned"], json!(false));
+    assert!(w.root.join(".ael/kcl.mod").is_file());
+
+    let check = call(&module, "knowledge.check", json!({})).unwrap();
+    assert_eq!(check["available"], json!(true));
+    assert_eq!(check["ok"], json!(true));
+    assert_eq!(check["status"], json!("ok"));
+    assert_eq!(check["ignored_unowned"], json!(1));
+    assert_eq!(check["diagnostics"], json!([]));
+
+    let calls = std::fs::read_to_string(&log_path).unwrap();
+    let init_calls: Vec<&str> = calls.lines().filter(|l| l.ends_with(" --no-daemon init")).collect();
+    assert_eq!(
+        init_calls.len(),
+        1,
+        "init should run exactly once:
+{calls}"
+    );
+
+    let w2 = world();
+    let log_path2 = w2._dir.path().join("ael-init-check.log");
+    let fake_bin2 = w2._dir.path().join("fake-ael-init-check");
+    write_fake_auto_init_ael(&fake_bin2, &log_path2, true);
+    let module2 = auto_init_module(&w2, fake_bin2);
+
+    let check2 = call(&module2, "knowledge.check", json!({})).unwrap();
+    assert_eq!(check2["available"], json!(true));
+    assert_eq!(check2["ok"], json!(true));
+    assert_eq!(check2["ignored_unowned"], json!(1));
+    assert!(w2.root.join(".ael/kcl.mod").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn knowledge_module_auto_init_without_authored_spec_reports_no_spec_until_spec_added() {
+    let w = world();
+    let fake_bin = w._dir.path().join("fake-ael-empty-init");
+    let log_path = w._dir.path().join("ael-empty-init.log");
+    write_fake_auto_init_ael(&fake_bin, &log_path, false);
+    let module = auto_init_module(&w, fake_bin);
+
+    let contract = call(&module, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap();
+    assert_eq!(
+        contract,
+        json!({"available": false, "reason": "no_spec", "contracts": []})
+    );
+    assert!(w.root.join(".ael/kcl.mod").is_file());
+    assert!(w.root.join(".ael/.gen/ael/base.k").is_file());
+
+    let check = call(&module, "knowledge.check", json!({})).unwrap();
+    assert_eq!(
+        check,
+        json!({
+            "available": false,
+            "reason": "no_spec",
+            "ok": true,
+            "status": "unavailable",
+            "diagnostics": [],
+            "ignored_unowned": 0
+        })
+    );
+
+    let calls_before = std::fs::read_to_string(&log_path).unwrap();
+    assert_eq!(
+        calls_before
+            .lines()
+            .filter(|l| l.ends_with(" --no-daemon init"))
+            .count(),
+        1,
+        "init should run once: {calls_before}"
+    );
+    assert!(
+        !calls_before.contains(" contract ") && !calls_before.contains(" check "),
+        "contract/check must not run before an authored .k file exists: {calls_before}"
+    );
+
+    write(&w.root, ".ael/system.k", "schema System:\n    name: str\n");
+
+    let contract_ready = call(&module, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap();
+    assert_eq!(contract_ready["available"], json!(true));
+    assert_eq!(contract_ready["contracts"][0]["file"], json!("src/lib.rs"));
+
+    let check_ready = call(&module, "knowledge.check", json!({})).unwrap();
+    assert_eq!(check_ready["available"], json!(true));
+    assert_eq!(check_ready["ok"], json!(true));
+    assert_eq!(check_ready["status"], json!("ok"));
+
+    let calls_after = std::fs::read_to_string(&log_path).unwrap();
+    assert_eq!(
+        calls_after.lines().filter(|l| l.ends_with(" --no-daemon init")).count(),
+        1,
+        "init must remain idempotent: {calls_after}"
+    );
+}

@@ -10,6 +10,7 @@
 //! When `graph.neo4j.url` is set, `relations` and `settle` also mirror what they accepted (and remove what the
 //! judge refused); a mirror that fails is reported in the reply (`mirror.error`) and the request still succeeds.
 
+use crate::graph::ael;
 use crate::graph::neo4j::{Neo4j, Password};
 use blocking_http::Transport;
 use config::keys::Neo4jSettings;
@@ -18,6 +19,7 @@ use kernel_apis::{ApiModule, Request};
 use knowledge::relations::{Kind, Relation};
 use knowledge::{Settled, Settlement, Store};
 use serde_json::{Map, Value, json};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -50,6 +52,8 @@ pub struct KnowledgeModule {
     transport: Mutex<Option<Arc<dyn Transport>>>,
     password: Password,
     issued: IssuedReceipts,
+    ael_env: Option<(Option<OsString>, Option<OsString>)>,
+    ael_auto_init: bool,
 }
 
 /// The repository of the session directory: (its stable name in the store, its top-level directory).
@@ -189,6 +193,39 @@ impl KnowledgeModule {
             transport: Mutex::new(None),
             password,
             issued,
+            ael_env: None,
+            ael_auto_init: false,
+        }
+    }
+
+    pub fn with_ael_env(mut self, ael_bin: Option<OsString>, path: Option<OsString>) -> Self {
+        self.ael_env = Some((ael_bin, path));
+        self
+    }
+
+    pub fn with_ael_auto_init(mut self, enabled: bool) -> Self {
+        self.ael_auto_init = enabled;
+        self
+    }
+
+    fn ensure_ael_initialized(&self, repo_root: &Path) {
+        if !self.ael_auto_init || repo_root.join(".ael").join("kcl.mod").is_file() {
+            return;
+        }
+        match &self.ael_env {
+            Some((ael_bin, path)) => {
+                let _ = ael::ensure_initialized_with(repo_root, ael_bin.as_deref(), path.as_deref());
+            }
+            None => {
+                let _ = ael::ensure_initialized(repo_root);
+            }
+        }
+    }
+
+    fn ael_availability(&self, repo_root: &Path) -> ael::AelAvailability {
+        match &self.ael_env {
+            Some((ael_bin, path)) => ael::resolve_availability_with(repo_root, ael_bin.as_deref(), path.as_deref()),
+            None => ael::resolve_availability(repo_root),
         }
     }
 
@@ -358,6 +395,34 @@ impl KnowledgeModule {
         neo4j.replace_relations(&repo, &rev, &accepted, signal)
     }
 
+    fn contract(&self, request: &Request<'_>) -> Result<Value, String> {
+        kernel::ops::fields("knowledge.contract", request.payload)?;
+        let scope = strings(
+            "knowledge.contract",
+            "paths",
+            request.payload.get("paths"),
+            ael::MAX_AEL_PATHS,
+        )?;
+        ael::validate_paths("knowledge.contract", &scope, true)?;
+        let (_, top) = repository(&self.cwd)?;
+        self.ensure_ael_initialized(&top);
+        ael::query_contract_with(&scope, self.ael_availability(&top))
+    }
+
+    fn check(&self, request: &Request<'_>) -> Result<Value, String> {
+        kernel::ops::fields("knowledge.check", request.payload)?;
+        let scope = strings(
+            "knowledge.check",
+            "paths",
+            request.payload.get("paths"),
+            ael::MAX_AEL_PATHS,
+        )?;
+        ael::validate_paths("knowledge.check", &scope, false)?;
+        let (_, top) = repository(&self.cwd)?;
+        self.ensure_ael_initialized(&top);
+        ael::query_check_with(&scope, self.ael_availability(&top))
+    }
+
     fn mirror_all(&self, request: &Request<'_>) -> Result<Value, String> {
         kernel::ops::fields("knowledge.mirror", request.payload)?;
         let mirrors = (self.mirrors)();
@@ -400,6 +465,8 @@ impl ApiModule for KnowledgeModule {
         match request.kind {
             "knowledge.relations" => self.relations(request),
             "knowledge.settle" => self.settle(request),
+            "knowledge.contract" => self.contract(request),
+            "knowledge.check" => self.check(request),
             "knowledge.mirror" => self.mirror_all(request),
             other => Err(format!("Unknown knowledge request: {other}")),
         }

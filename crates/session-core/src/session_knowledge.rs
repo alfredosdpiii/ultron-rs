@@ -16,7 +16,7 @@ pub fn module(
 ) -> crate::graph::KnowledgeModule {
     let settings = config.settings_reader();
     let auth = config::paths::AgentPaths::new(&config.agent_dir).auth();
-    crate::graph::KnowledgeModule::new(
+    let mut module = crate::graph::KnowledgeModule::new(
         knowledge::default_path(&config.agent_dir),
         config.cwd.clone(),
         Arc::new(move || crate::graph::Mirrors {
@@ -30,4 +30,12 @@ pub fn module(
         config::auth::service_key_source(config::auth::NEO4J_PASSWORD, config.var.clone(), auth),
         Arc::new(move |receipt: &str| judge.issued(receipt)),
     )
+    .with_ael_auto_init(config.ael_auto_init);
+    if let Some(ael_bin) = (config.var)(crate::graph::ael::AEL_BIN_ENV) {
+        let path = (config.var)("PATH")
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        module = module.with_ael_env(Some(std::ffi::OsString::from(ael_bin)), path);
+    }
+    module
 }

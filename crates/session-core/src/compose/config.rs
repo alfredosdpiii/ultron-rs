@@ -13,6 +13,8 @@ pub struct Config {
     pub loki_hygiene: loki::hygiene::Level,
     /// Where Loki's policy is read: the Git work tree containing the cwd, else the cwd (None when Loki is off).
     pub loki_root: Option<PathBuf>,
+    /// Whether `.ael/` is initialized automatically in git repositories (`ULTRON_AEL_AUTO_INIT`, else `ael.auto_init`).
+    pub ael_auto_init: bool,
     /// Shared workstream folder (`<git_root_or_cwd>/.ultron/workstream`) writable by the top-level orchestrator and
     /// readable/writable by all workers.
     pub workstream_dir: PathBuf,
@@ -202,6 +204,7 @@ impl Config {
             &loki_settings,
         );
         let loki_root = (loki != LokiMode::Off).then(|| git_root(&env.cwd).unwrap_or_else(|| env.cwd.clone()));
+        let ael_auto_init = crate::graph::ael::auto_init_enabled(&*env.var, &settings);
         let workstream_dir = host::orchestrator_guard::workstream_dir_for(&env.cwd);
         let skills_dir = (env.var)(kernel::env::CODE_SKILLS_DIR_ENV)
             .map(|dir| dir.trim().to_string())
@@ -218,6 +221,7 @@ impl Config {
             loki,
             loki_hygiene,
             loki_root,
+            ael_auto_init,
             workstream_dir,
             runtime_path: env.runtime(),
             skills_dir,

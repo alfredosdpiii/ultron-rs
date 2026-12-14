@@ -20,10 +20,13 @@ fn null_handler() -> Arc<dyn HostHandler> {
 }
 
 fn options() -> KernelOptions {
-    KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime())
+    crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime())
 }
 
-fn kernel_with(options: KernelOptions, handler: Arc<dyn HostHandler>) -> Kernel {
+fn kernel_with(mut options: KernelOptions, handler: Arc<dyn HostHandler>) -> Kernel {
+    if options.base_env.is_none() {
+        options.base_env = Some(crate::clean_test_env());
+    }
     Kernel::new(options, handler).expect("kernel options")
 }
 
@@ -68,10 +71,15 @@ fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
 /// Whether `pid` ends (or is a zombie) within the hang guard.
 fn gone(pid: u32) -> bool {
     let deadline = Instant::now() + HANG_GUARD;
-    while alive(pid) && Instant::now() < deadline {
+    loop {
+        if !alive(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    !alive(pid)
 }
 
 /// A gate the test opens once; handlers block on it.
@@ -1165,20 +1173,20 @@ fn kernel_interrupt_active_stops_async_and_sync_cells_while_keeping_pid_and_name
     run(&kernel, "kept = 'alive_across_interrupt'");
     let pid_before = kernel.pid().unwrap();
 
-    for (label, code) in [
+    let directory = tempfile::tempdir().unwrap();
+    for (label, body) in [
         ("async", "import asyncio\nawait asyncio.sleep(30)"),
         ("sync", "while True:\n    pass"),
     ] {
+        let entered = directory.path().join(label);
+        let code = format!("open({:?}, 'w').close()\n{body}", entered.display().to_string());
         let (tx, rx) = mpsc::channel();
         let running = kernel.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(running.execute(code, None, None));
+            let _ = tx.send(running.execute(&code, None, None));
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !kernel.interrupt_active() {
-            assert!(Instant::now() < deadline, "{label} cell never became active");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until(&format!("{label} cell starts running"), || entered.exists());
+        assert!(kernel.interrupt_active(), "{label} cell must be active");
         let outcome = rx
             .recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("{label} cell did not unwind after interrupt_active"))

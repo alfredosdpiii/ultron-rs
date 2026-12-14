@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import math
 import posixpath
+import re
 import secrets
 import sqlite3
 import time
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -535,6 +537,30 @@ RELATION_KINDS = ("reads_config", "serves_route", "touches_table", "tests")
 JUDGE_BATCH = MAX_QUESTIONS
 
 
+_BAD_AEL_PATH = re.compile(r"(?:^\s*$|^[-/\\]|\x00|(?:^|[/\\])\.\.(?:$|[/\\]))")
+
+
+def _normalize_ael_paths(op: str, paths: Any, *, required: bool) -> list[str]:
+    if paths is None:
+        if required:
+            raise ValueError(f"{op} requires a non-empty path or sequence of paths")
+        return []
+    if isinstance(paths, str):
+        items = [paths]
+    elif isinstance(paths, Sequence) and not isinstance(paths, (bytes, bytearray)):
+        items = list(paths)
+    else:
+        raise ValueError(f"{op} paths must be a string or sequence of strings")
+    if required and not items:
+        raise ValueError(f"{op} requires at least one path")
+    for path in items:
+        if not isinstance(path, str) or _BAD_AEL_PATH.search(path):
+            raise ValueError(
+                f"{op} paths must be repository-relative paths without '..' or leading '-': {path!r}"
+            )
+    return items
+
+
 def _normalize_relation_args(
     paths: Any, kinds: Any
 ) -> tuple[list[str] | None, list[str] | None]:
@@ -659,7 +685,14 @@ class KnowledgeApi:
     - `mirror`: the Neo4j mirror's outcome (`{"mirrored"}` or `{"error"}`), None without `graph.neo4j.url`.
 
     `await knowledge.mirror()` rewrites the Neo4j mirror from the store (and memorantado's memories and their
-    links, when memory lives there): `{"relations", "memories", "errors"}`."""
+    links, when memory lives there): `{"relations", "memories", "errors"}`.
+
+    For repos with `.ael/` (read-only, exploration-safe; never mutates `.ael/`):
+    - `await knowledge.contract(paths)` returns the enforced slice per file (`owners`, `forbids`,
+      `forbidden_effects`, deduped `verifiers`, `locked_anchors`, `rejected_alternatives`), dropping unchecked
+      prose; unowned files return `owned: False` without error.
+    - `await knowledge.check(paths=None)` runs read-only `ael check`, ignoring `bind/unowned-file` (counted in
+      `ignored_unowned`) and warnings so new prototype files do not block `ok`."""
 
     def __init__(self, bridge: Any) -> None:
         self._bridge = bridge
@@ -713,9 +746,22 @@ class KnowledgeApi:
                 _apply_batch_verdict(group, verdict, spent, verdicts)
         return verdicts
 
+    async def contract(self, paths: Any) -> dict[str, Any]:
+        """Read-only enforced `.ael/` contract for 1..=32 repository-relative `paths`; see `help(knowledge)`."""
+        path_list = _normalize_ael_paths("knowledge.contract", paths, required=True)
+        return await self._bridge.request("knowledge.contract", {"paths": path_list})
+
+    async def check(self, paths: Any = None) -> dict[str, Any]:
+        """Read-only, exploration-safe `.ael/` check (ignores `bind/unowned-file` and warnings); see `help(knowledge)`."""
+        path_list = _normalize_ael_paths("knowledge.check", paths, required=False)
+        return await self._bridge.request("knowledge.check", {"paths": path_list})
+
     async def mirror(self) -> dict[str, Any]:
         """Rewrites the Neo4j mirror (`graph.neo4j.url`) from the store and memorantado; see `help(knowledge)`."""
         return await self._bridge.request("knowledge.mirror", {})
 
     def __repr__(self) -> str:
-        return "<knowledge: relations(paths=None, kinds=None, *, judge=True), mirror()>"
+        return (
+            "<knowledge: relations(paths=None, kinds=None, *, judge=True), "
+            "contract(paths), check(paths=None), mirror()>"
+        )

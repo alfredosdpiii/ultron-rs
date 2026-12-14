@@ -21,7 +21,7 @@ fn runtime() -> PathBuf {
 }
 
 fn options(key: &[u8], snapshot_path: Option<&Path>) -> KernelOptions {
-    let mut options = KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime());
+    let mut options = crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime());
     options.snapshot_key = Some(key.to_vec());
     options.snapshot_path = snapshot_path.map(Path::to_path_buf);
     options

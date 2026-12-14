@@ -3,7 +3,7 @@
 //! (snapshot, explicit and startup restore, refused snapshots) through the real runtime.py whose results, signed
 //! files and protocol lines (both directions, captured by fixtures/tap.py) must be equal.
 
-use kernel::{Kernel, KernelOptions, LimitOverrides, sign_snapshot, verify_snapshot};
+use kernel::{Kernel, LimitOverrides, sign_snapshot, verify_snapshot};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -119,7 +119,7 @@ fn kernel_snapshot_sessions_replay_typescript_results_files_and_protocol_lines()
     for (kernel_index, spec) in fixture["kernels"].as_array().unwrap().iter().enumerate() {
         let name = spec["name"].as_str().unwrap();
         let log = dir.join(format!("{}.log", name.replace(' ', "-")));
-        let mut options = KernelOptions::new(&dir, Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tap.py"));
+        let mut options = crate::test_options(&dir, Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tap.py"));
         options.limits = LimitOverrides {
             max_memory_mb: Some(4096),
             max_cpu_seconds: Some(1800),

@@ -152,6 +152,7 @@ fn resources_runtime_guide_new_apis_memory_tiers_and_footer() {
         "`await sessions.search(",
         "`await judge.decide(",
         "`await knowledge.relations(",
+        "`await knowledge.contract(",
         "`run = await skills.run(",
         "`await budget.estimate(plan)`",
         "`await rlm.progress()`",

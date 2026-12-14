@@ -153,7 +153,7 @@ const DELEGATION_RUST: &str = r#"`context="retrieve"` lets a fresh child look up
 const PROCEDURE_SKILLS_PROMPT: &str = r"- Procedure skills (`procedure:`): walk with `run = await skills.run(name, input={...})` and verify each segment via `await run.check()` (`help(skills.run)`).";
 const SESSIONS_PROMPT: &str = r#"- `await sessions.search("regex", days=7)` searches stored sessions; read hits with `await sessions.read(span, around=5)` and cite by span (`help(sessions)`)."#;
 const JUDGE_PROMPT: &str = r"- `await judge.decide(state, questions, kind=...)` runs closed-form checks (`expect={...}` escalates disputes) for batch/background verification (`help(judge)`).";
-const RELATIONS_PROMPT: &str = r"- Before changing a config key, route, table or tests, run `await knowledge.relations(paths=[...])` to check cached repo dependencies (`help(knowledge)`).";
+const RELATIONS_PROMPT: &str = r"- Before changing a config key, route, table or tests, run `await knowledge.relations(paths=[...])` to check cached repo dependencies; in repos with `.ael/`, also run `await knowledge.contract(paths=[...])` (`help(knowledge)`).";
 const RESULT_FOOTER: &str =
     r"Each rlm result ends with `[t+<time since the session started> ctx <tokens of the request that ran it>]`.";
 const CONTRACTS_PROMPT: &str = r#"Contracts: `rlm.spawn(brief, name=..., contract={"checks": [{"run": "cargo test -q"}, {"changed_files_within": ["src/**"]}]}, hop={"retry": 1})` makes the host run the checks itself when the child ends, and its result's `check["contract"]["verdict"]` is "verified" or "contract_failed" (`help(rlm.spawn)`)."#;

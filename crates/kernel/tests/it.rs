@@ -28,3 +28,20 @@ mod spec_receipt;
 mod traceback_support;
 #[path = "tree_memory.rs"]
 mod tree_memory;
+
+/// This process's environment minus inherited `ULTRON_*` session variables (keeping `ULTRON_PYTHON`),
+/// so spawned test kernels start with clean initial `state` and default settings even inside an active Ultron session.
+pub(crate) fn clean_test_env() -> Vec<(String, String)> {
+    std::env::vars()
+        .filter(|(k, _)| k == kernel::env::PYTHON_ENV || !k.starts_with("ULTRON_"))
+        .collect()
+}
+
+pub(crate) fn test_options(
+    cwd: impl Into<std::path::PathBuf>,
+    runtime: impl Into<std::path::PathBuf>,
+) -> kernel::KernelOptions {
+    let mut options = kernel::KernelOptions::new(cwd, runtime);
+    options.base_env = Some(clean_test_env());
+    options
+}

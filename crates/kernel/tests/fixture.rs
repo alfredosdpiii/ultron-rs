@@ -3,9 +3,7 @@
 //! runtime.py whose results, errors and protocol lines (both directions, captured by fixtures/tap.py) must be equal.
 
 use crate::traceback_support::without_line_numbers;
-use kernel::{
-    EchoHandler, Kernel, KernelOptions, LimitOverrides, kernel_environment, kernel_resource_limits, rlm_output_budget,
-};
+use kernel::{EchoHandler, Kernel, LimitOverrides, kernel_environment, kernel_resource_limits, rlm_output_budget};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,7 +139,7 @@ fn kernel_session_replays_typescript_results_and_protocol_lines() {
     let cwd = directory.path().canonicalize().unwrap();
     let log = cwd.join("protocol.log");
     let rlm = rlm_dir();
-    let mut options = KernelOptions::new(&cwd, Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tap.py"));
+    let mut options = crate::test_options(&cwd, Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tap.py"));
     options.limits = LimitOverrides {
         max_memory_mb: Some(4096),
         max_cpu_seconds: Some(1800),

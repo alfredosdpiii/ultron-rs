@@ -2,7 +2,7 @@
 //! a review of the whole committed change names the tree it reviewed, and a review with uncommitted tracked changes
 //! writes none, since a pull request would not carry them.
 
-use kernel::{HostHandler, Kernel, KernelOptions, Signal, Status};
+use kernel::{HostHandler, Kernel, Signal, Status};
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 fn review_writes_a_receipt_for_the_committed_tree_only() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
@@ -157,7 +157,7 @@ fn review_writes_a_receipt_for_the_committed_tree_only() {
 fn review_rounds_are_counted_per_branch() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -208,7 +208,7 @@ fn review_rounds_are_counted_per_branch() {
 fn a_review_lesson_is_kept_once() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let code = [
         "import json, review_api as r",
         "class Memory:",
@@ -283,7 +283,7 @@ fn a_review_lesson_is_kept_once() {
 fn review_holds_new_definitions_against_what_the_repository_already_has() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
@@ -378,7 +378,7 @@ fn review_holds_new_definitions_against_what_the_repository_already_has() {
 fn review_reads_the_code_a_change_talks_to() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
@@ -483,7 +483,7 @@ fn review_reads_the_code_a_change_talks_to() {
 fn review_sends_children_past_the_diff() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
@@ -609,7 +609,7 @@ fn review_sends_children_past_the_diff() {
 fn review_budget_grows_with_the_change() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
@@ -670,7 +670,7 @@ fn review_budget_grows_with_the_change() {
 fn review_conventions_static_sweep_and_preexisting() {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py");
     let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null));
-    let kernel = Kernel::new(KernelOptions::new(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
+    let kernel = Kernel::new(crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime), handler).unwrap();
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -784,5 +784,6 @@ fn review_conventions_static_sweep_and_preexisting() {
     );
     assert!(report.contains("## Pre-existing, not blocking (1)"), "{report}");
     assert!(report.contains("pre-existing issue in keep"), "{report}");
-    assert_eq!(out["receipt"]["confirmed"], 1, "{out}");
+    let loki_pre_pr = report.matches("raised by loki-pre-pr; confidence 1.0").count() as u64;
+    assert_eq!(out["receipt"]["confirmed"], 1 + loki_pre_pr, "{out}");
 }
