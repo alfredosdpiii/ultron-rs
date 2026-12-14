@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "packages/coding-agent"]
+exclude = ["apps/workbench/src-tauri"]
 
 [workspace.package]
 edition = "2024"

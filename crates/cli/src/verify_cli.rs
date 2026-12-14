@@ -18,7 +18,7 @@ Subcommands:
   codemods [--apply]             Run ast-grep codemods from <store>/codemods/sgconfig.yml
   deadcode                       Run full-repo dead-code & dead-export ratchet
   formal [--base <ref>]          Run impacted TLA+/Z3/Alloy/Kani/Lean specs
-  pbt                            Run persistent property-based / model-based suites
+  pbt [--replay <tpbt1_...> <target>]  Run persistent PBT/MBT suites (incl. Tear) or replay a Tear token
   ui-fuzz [--base <ref>] [--reproduce <target> | --shrink <target>] [--trace <file>] [--json]  Run Bombadil UI fuzzing or reproduce/shrink a trace
   contracts [--base <ref>]       Run OpenAPI breaking checks (oasdiff) & contract/golden tests
   replay                         Replay recorded golden transcripts from <store>/replay/
@@ -87,6 +87,72 @@ fn render_gate_report(
         )
         .map_err(io_err)?;
         Ok(2)
+    }
+}
+
+fn parse_pbt_replay(args: &[String]) -> Result<Option<(String, PathBuf)>, String> {
+    let mut token: Option<String> = None;
+    let mut target: Option<PathBuf> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--replay" {
+            let Some(val) = iter.next() else {
+                return Err("ultron verify pbt: --replay requires <tpbt1_...> <target>".to_string());
+            };
+            token = Some(val.clone());
+        } else if !arg.starts_with('-') && target.is_none() {
+            target = Some(PathBuf::from(arg));
+        }
+    }
+    match (token, target) {
+        (None, _) => Ok(None),
+        (Some(tok), Some(path)) => Ok(Some((tok, path))),
+        (Some(_), None) => Err("ultron verify pbt: --replay requires <target>".to_string()),
+    }
+}
+
+fn resolve_replay_target(store: &VerifyStore, root: &Path, raw: PathBuf) -> PathBuf {
+    if raw.is_absolute() || raw.exists() {
+        return raw;
+    }
+    let in_root = root.join(&raw);
+    if in_root.exists() {
+        return in_root;
+    }
+    let in_tear = store.paths.pbt_tear.join(&raw);
+    if in_tear.exists() {
+        return in_tear;
+    }
+    in_root
+}
+
+fn run_pbt_replay_cli(
+    store: &VerifyStore,
+    root: &Path,
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<i32>, String> {
+    let (token, raw_target) = match parse_pbt_replay(args) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return Ok(None),
+        Err(msg) => {
+            writeln!(err, "{msg}").map_err(io_err)?;
+            return Ok(Some(2));
+        }
+    };
+    let target = resolve_replay_target(store, root, raw_target);
+    match verify_store::pbt::run_tear_replay(root, &target, &token) {
+        Ok(text) => {
+            if !text.is_empty() {
+                writeln!(out, "{text}").map_err(io_err)?;
+            }
+            Ok(Some(0))
+        }
+        Err(msg) => {
+            writeln!(err, "BLOCK: {msg}").map_err(io_err)?;
+            Ok(Some(2))
+        }
     }
 }
 
@@ -171,6 +237,11 @@ fn run_single_stage(
 ) -> Result<i32, String> {
     let base = flag_value(args, "--base").unwrap_or_else(|| "HEAD~1".to_string());
     let as_json = has_flag(args, "--json");
+    if stage == "pbt"
+        && let Some(code) = run_pbt_replay_cli(store, root, args, out, err)?
+    {
+        return Ok(code);
+    }
     if stage == "ui-fuzz"
         && let Some(code) = run_ui_fuzz_action_cli(store, root, args, as_json, out, err)?
     {
@@ -223,6 +294,7 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
                 let doc = json!({
                     "repo_id": store.repo_id,
                     "store_root": store.paths.root,
+                    "pbt_tear": store.paths.pbt_tear,
                     "ui_fuzz": store.paths.ui_fuzz,
                     "profile": store.profile,
                     "offload_hosts": hosts,

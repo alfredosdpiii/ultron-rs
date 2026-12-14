@@ -1,0 +1,11 @@
+{
+  "name": "ultron-ui-coverage-tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pinned tooling for the sandboxed desktop UI coverage runner",
+  "dependencies": {
+    "flashwright": "1.64.1-flashwright.14",
+    "typescript": "5.9.3"
+  }
+}

@@ -134,6 +134,13 @@ pub const OASDIFF: ToolSpec = ToolSpec {
     npx_package: None,
 };
 
+pub const TEAR: ToolSpec = ToolSpec {
+    binary: "tear",
+    mise_packages: &[],
+    uvx_package: None,
+    npx_package: Some("@anomaly/tear"),
+};
+
 pub const BOMBADIL: ToolSpec = ToolSpec {
     binary: "bombadil",
     mise_packages: &[],

@@ -1,0 +1,11 @@
+Ultron Architecture Workbench
+Copyright Ultron contributors
+
+This product includes software from Agentic Engineering Language (AEL):
+  Project: 0xff-ai/ael (package `ael-ui`, subdirectory `ui/`)
+  Repository: https://github.com/0xff-ai/ael
+  Commit: 215b0bcb82dfc49e8d3fa6f6698c6d11a600060f
+  License: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+
+Upstream `ael-ui` is embedded unmodified via its public library entrypoint
+(`Workbench`, `definePerspective`, `atPerspective`, `ael-ui/styles.css`).

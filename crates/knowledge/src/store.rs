@@ -213,6 +213,10 @@ impl Store {
         Ok(store)
     }
 
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
     fn table_columns(&self, table: &str) -> Result<Vec<String>, Error> {
         let mut statement = self
             .conn

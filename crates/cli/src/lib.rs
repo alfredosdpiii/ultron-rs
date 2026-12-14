@@ -58,6 +58,7 @@ pub mod update_cli;
 pub mod usage_cli;
 pub mod verify_cli;
 pub mod watch;
+pub mod workbench_cli;
 
 use args::{Args, DiagnosticKind, ListModels, normalize_session_name, parse_args};
 use print_mode::Target;
@@ -273,6 +274,13 @@ const COMMANDS: &[Command] = &[
         proxy: true,
         typescript: false,
         run: |argv, env, out, err| skills_cli::run(&argv[1..], env, out, err),
+    },
+    Command {
+        names: &["workbench"],
+        package_files: false,
+        proxy: false,
+        typescript: false,
+        run: |argv, env, out, err| workbench_cli::run(&argv[1..], env, out, err),
     },
     Command {
         names: &["sandbox"],

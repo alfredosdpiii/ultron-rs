@@ -17,7 +17,7 @@ Run `ultron verify init` (or `ultron verify status`) in any repository to print 
 | **Trace conformance** | `formal/manifest.toml` (`tool = "conform"`, `trace = "trace.ndjson"`) | Runs `everystate conform` against recorded runtime traces in `cache/` |
 | **Z3Py SMT invariants** | `formal/smt/*.py` + register in `formal/manifest.toml` (`tool = "z3py"`) | Runs via `uvx --with z3-solver python3` with `TARGET_REPO_ROOT` set |
 | **Alloy 6 / Kani / Anneal / Lean 4** | `formal/alloy/*.als`, `formal/kani/Cargo.toml`, `formal/anneal/`, `formal/lean/` | Registered in `formal/manifest.toml` (`tool = "alloy" \| "kani" \| "anneal" \| "lean"`) |
-| **Property & model-based tests** | `generative/pbt/{py,ts,rs,go,ex}/` | Automatically run by `ultron verify pbt` and `gh pr create` |
+| **Property & model-based tests** | `generative/pbt/{py,ts,rs,go,ex,tear}/` | Automatically run by `ultron verify pbt` and `gh pr create` (incl. Tear PBT/MBT, `tpbt1_` replay via `ultron verify pbt --replay <token> <target>`) |
 | **STITCH++ fuzzing** | `generative/fuzz/` | Managed automatically by `/review` STITCH++ stage |
 | **Bombadil UI fuzzing (Web & TUI)** | `generative/ui-fuzz/{manifest.toml,specs/,traces/}` | Automatically run by `ultron verify ui-fuzz`, `ultron verify gate`, and `gh pr create` |
 | **AST codemods (`ast-grep`)** | `codemods/sgconfig.yml` + `codemods/rules/*.yml` | Checked on `gh pr create`; apply with `ultron verify codemods --apply` |
@@ -30,6 +30,7 @@ Run `ultron verify init` (or `ultron verify status`) in any repository to print 
 ## When to add specs or harnesses
 - **State machines, retries, locks, leases, queues:** add a TLA+ spec under `formal/tla/` and a `watch_prefixes` entry in `formal/manifest.toml`.
 - **RBAC/ABAC, pricing, quotas, routing rules:** add a Z3Py script under `formal/smt/` that reads the target repo's live config via `os.environ["TARGET_REPO_ROOT"]`.
-- **Parsers, codecs, stateful APIs:** add Hypothesis / `fast-check` / `proptest` / `rapid` harnesses under `generative/pbt/<lang>/`.
+- **Parsers, codecs, stateful APIs:** add Tear PBT (`tear-pbt`, `@anomaly/tear/pbt`, `TearPBT`) or Hypothesis / `fast-check` / `proptest` / `rapid` harnesses under `generative/pbt/{rs,ts,py,go,ex}/` (Rust runs with `PBT_FAILURE_DIR` redirected to `<store>/cache/tear-failures`).
+- **Stateful protocols, concurrent races, multi-process flows:** add Tear MBT (`*.tear.ts`, `*.system.ts`, or Rust `tear-host` crates) under `generative/pbt/tear/` (or `generative/pbt/ts/`). Replay any `tpbt1_...` counterexample with `ultron verify pbt --replay <token> <target>`.
 - **Web UIs and terminal UIs (TUIs):** add a Bombadil target in `generative/ui-fuzz/manifest.toml` and TypeScript property specs under `generative/ui-fuzz/specs/`; traces persist in `generative/ui-fuzz/traces/` for `ultron verify ui-fuzz --reproduce <target>` and `--shrink <target>`.
 - **Repo-wide migrations or forbidden patterns:** add an `ast-grep` rule under `codemods/rules/` with `severity: error`.

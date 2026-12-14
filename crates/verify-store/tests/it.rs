@@ -12,11 +12,15 @@ use verify_store::hermetic::build_bwrap_args;
 use verify_store::offload::{
     REMOTE_PATH_EXPORT, parse_tailscale_macos_peers, read_offload_config, remote_mutation_shell,
 };
+use verify_store::pbt::{
+    TearExitClass, discover_tear_targets, extract_replay_token, parse_tear_output, run_pbt_gate_with_resolver,
+    run_tear_replay_with,
+};
 use verify_store::replay::{normalize_replay_output, run_replay_gate};
 use verify_store::repo_id::{canonicalize_remote_url, repo_id_for};
 use verify_store::rule_evals::{evaluate_ab_regression, is_rule_or_skill_file, run_rule_eval_gate};
 use verify_store::tools::{
-    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, ResolvedCommand, SKYLOS, resolve_with,
+    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, ResolvedCommand, SKYLOS, TEAR, resolve_with,
 };
 use verify_store::ui_fuzz::{
     BombadilExitClass, UiFuzzDriver, UiFuzzRunRecord, UiFuzzTarget, build_shrink_args, build_test_args,
@@ -297,7 +301,7 @@ fn contracts_replay_hermetic_and_ab_evals() {
 }
 
 #[cfg(unix)]
-fn write_fake_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+fn write_fake_tear_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -305,6 +309,223 @@ fn write_fake_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
     perms.set_mode(0o755);
     std::fs::set_permissions(&path, perms).unwrap();
     path
+}
+
+#[test]
+fn tear_tool_spec_and_store_layout() {
+    let direct = resolve_with(&TEAR, |bin| (bin == "tear").then(|| "/usr/local/bin/tear".into())).unwrap();
+    assert_eq!(direct.program, "/usr/local/bin/tear");
+    assert!(direct.prefix_args.is_empty());
+
+    let npx = resolve_with(&TEAR, |bin| (bin == "npx").then(|| "/usr/bin/npx".into())).unwrap();
+    assert_eq!(npx.program, "/usr/bin/npx");
+    assert_eq!(npx.prefix_args, vec!["--yes", "@anomaly/tear"]);
+
+    assert!(resolve_with(&TEAR, |_| None).is_none());
+
+    let repo = tempfile::tempdir().unwrap();
+    let store_base = tempfile::tempdir().unwrap();
+    let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
+    assert_eq!(store.paths.pbt_tear, store.paths.pbt.join("tear"));
+    assert!(
+        store.paths.pbt_tear.is_dir(),
+        "ensure_layout must create generative/pbt/tear"
+    );
+}
+
+#[test]
+fn tear_replay_token_and_output_parsing() {
+    assert_eq!(
+        extract_replay_token("replay: tear test queue.tear.ts --replay tpbt1_AbC123_-xyz --twice"),
+        Some("tpbt1_AbC123_-xyz".to_string())
+    );
+    assert_eq!(
+        extract_replay_token(r#"{"status":"fail","replayToken":"tpbt1_JSON_token-9"}"#),
+        Some("tpbt1_JSON_token-9".to_string())
+    );
+    assert_eq!(extract_replay_token("tpbt1_ empty suffix"), None);
+    assert_eq!(extract_replay_token("no token here"), None);
+
+    assert_eq!(parse_tear_output(0, r#"{"passed":1}"#, ""), TearExitClass::Pass);
+
+    let json_fail = r#"{"status":"fail","failure":"assert:claimed-once: t0 claimed twice","replay":"tpbt1_Tok123"}"#;
+    match parse_tear_output(1, json_fail, "") {
+        TearExitClass::Counterexample { replay_token, summary } => {
+            assert_eq!(replay_token.as_deref(), Some("tpbt1_Tok123"));
+            assert!(summary.contains("claimed-once"), "unexpected summary: {summary}");
+        }
+        other => panic!("expected Counterexample, got {other:?}"),
+    }
+
+    let text_fail = "FAIL test queue\nfailure: assert:count\nreplay: tear test q.tear.ts --replay tpbt1_TextTok\n";
+    match parse_tear_output(1, text_fail, "") {
+        TearExitClass::Counterexample { replay_token, summary } => {
+            assert_eq!(replay_token.as_deref(), Some("tpbt1_TextTok"));
+            assert!(
+                summary.contains("FAIL") || summary.contains("assert:count"),
+                "unexpected summary: {summary}"
+            );
+        }
+        other => panic!("expected Counterexample, got {other:?}"),
+    }
+
+    match parse_tear_output(2, r#"{"message":"step budget exhausted"}"#, "") {
+        TearExitClass::BoundedInconclusive { summary } => {
+            assert!(
+                summary.contains("step budget exhausted"),
+                "unexpected summary: {summary}"
+            );
+        }
+        other => panic!("expected BoundedInconclusive, got {other:?}"),
+    }
+
+    match parse_tear_output(3, "", "invalid flag --nope") {
+        TearExitClass::InfraError { summary } => {
+            assert!(summary.contains("invalid flag"), "unexpected summary: {summary}");
+        }
+        other => panic!("expected InfraError, got {other:?}"),
+    }
+}
+
+#[test]
+fn tear_target_discovery_finds_ts_and_rust_hosts() {
+    let repo = tempfile::tempdir().unwrap();
+    let store_base = tempfile::tempdir().unwrap();
+    let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
+
+    let queue = store.paths.pbt_tear.join("queue.tear.ts");
+    let mesh = store.paths.pbt_tear.join("mesh.system.ts");
+    let ts_dir = store.paths.pbt.join("ts");
+    std::fs::create_dir_all(&ts_dir).unwrap();
+    let cache_tear = ts_dir.join("cache.tear.ts");
+    let helper_ts = ts_dir.join("helper.ts");
+
+    std::fs::write(&queue, "export default {};").unwrap();
+    std::fs::write(&mesh, "export default {};").unwrap();
+    std::fs::write(&cache_tear, "export default {};").unwrap();
+    std::fs::write(&helper_ts, "export const x = 1;").unwrap();
+
+    let host_dir = store.paths.pbt_tear.join("counter-host");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    std::fs::write(
+        host_dir.join("Cargo.toml"),
+        "[package]\nname = \"counter-host\"\nversion = \"0.1.0\"\n[dependencies]\ntear-host = \"0.1\"\n",
+    )
+    .unwrap();
+
+    let pbt_only_dir = store.paths.pbt_tear.join("pbt-only");
+    std::fs::create_dir_all(&pbt_only_dir).unwrap();
+    std::fs::write(
+        pbt_only_dir.join("Cargo.toml"),
+        "[package]\nname = \"pbt-only\"\nversion = \"0.1.0\"\n[dev-dependencies]\ntear-pbt = \"0.1\"\n",
+    )
+    .unwrap();
+
+    let targets = discover_tear_targets(&store.paths);
+    assert!(targets.contains(&queue), "missing queue.tear.ts: {targets:?}");
+    assert!(targets.contains(&mesh), "missing mesh.system.ts: {targets:?}");
+    assert!(targets.contains(&cache_tear), "missing ts/cache.tear.ts: {targets:?}");
+    assert!(targets.contains(&host_dir), "missing rust tear-host dir: {targets:?}");
+    assert!(!targets.contains(&helper_ts), "helper.ts should not be discovered");
+    assert!(
+        !targets.contains(&pbt_only_dir),
+        "tear-pbt-only crate is not a tear-host target"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn tear_pbt_gate_outcomes_and_replay() {
+    let repo = tempfile::tempdir().unwrap();
+    let store_base = tempfile::tempdir().unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
+
+    let target = store.paths.pbt_tear.join("queue.tear.ts");
+    std::fs::write(&target, "export default {};").unwrap();
+
+    let missing = run_pbt_gate_with_resolver(repo.path(), &store.paths, || None);
+    assert!(
+        missing.blocking.is_empty(),
+        "missing tear must not block: {:?}",
+        missing.blocking
+    );
+    assert!(
+        missing.not_checked.iter().any(|m| m.contains("tear")),
+        "expected tear in not_checked: {:?}",
+        missing.not_checked
+    );
+
+    let pass_bin = write_fake_tear_script(
+        bin_dir.path(),
+        "tear-pass",
+        r#"test -n "$TARGET_REPO_ROOT" && test -n "$PBT_FAILURE_DIR" && echo '{"status":"pass"}'"#,
+    );
+    let pass_cmd = ResolvedCommand {
+        program: pass_bin.to_string_lossy().into_owned(),
+        prefix_args: Vec::new(),
+    };
+    let passed = run_pbt_gate_with_resolver(repo.path(), &store.paths, || Some(pass_cmd.clone()));
+    assert!(passed.blocking.is_empty(), "{:?}", passed.blocking);
+    assert!(
+        passed.passed.iter().any(|p| p.contains("queue.tear.ts")),
+        "expected passed tear target: {:?}",
+        passed.passed
+    );
+
+    let fail_bin = write_fake_tear_script(
+        bin_dir.path(),
+        "tear-fail",
+        r#"echo '{"failure":"assert:claimed-once","replay":"tpbt1_FailTok_42"}'; exit 1"#,
+    );
+    let fail_cmd = ResolvedCommand {
+        program: fail_bin.to_string_lossy().into_owned(),
+        prefix_args: Vec::new(),
+    };
+    let failed = run_pbt_gate_with_resolver(repo.path(), &store.paths, || Some(fail_cmd));
+    assert_eq!(failed.blocking.len(), 1, "{:?}", failed.blocking);
+    let msg = &failed.blocking[0];
+    assert!(msg.contains("tpbt1_FailTok_42"), "missing token in {msg}");
+    assert!(
+        msg.contains(&format!("tear test {} --replay tpbt1_FailTok_42", target.display())),
+        "missing replay command in {msg}"
+    );
+
+    let inc_bin = write_fake_tear_script(
+        bin_dir.path(),
+        "tear-inc",
+        r#"echo '{"message":"bounded search inconclusive"}'; exit 2"#,
+    );
+    let inc_cmd = ResolvedCommand {
+        program: inc_bin.to_string_lossy().into_owned(),
+        prefix_args: Vec::new(),
+    };
+    let inc = run_pbt_gate_with_resolver(repo.path(), &store.paths, || Some(inc_cmd));
+    assert_eq!(inc.blocking.len(), 1);
+    assert!(inc.blocking[0].contains("inconclusive"), "{:?}", inc.blocking);
+
+    let err_bin = write_fake_tear_script(bin_dir.path(), "tear-err", r#"echo "bun runtime missing" >&2; exit 3"#);
+    let err_cmd = ResolvedCommand {
+        program: err_bin.to_string_lossy().into_owned(),
+        prefix_args: Vec::new(),
+    };
+    let err = run_pbt_gate_with_resolver(repo.path(), &store.paths, || Some(err_cmd));
+    assert_eq!(err.blocking.len(), 1);
+    assert!(err.blocking[0].contains("bun runtime missing"), "{:?}", err.blocking);
+
+    let replay_bin = write_fake_tear_script(
+        bin_dir.path(),
+        "tear-replay",
+        r#"echo "args=$* root=$TARGET_REPO_ROOT""#,
+    );
+    let replay_cmd = ResolvedCommand {
+        program: replay_bin.to_string_lossy().into_owned(),
+        prefix_args: Vec::new(),
+    };
+    let out = run_tear_replay_with(&replay_cmd, repo.path(), &target, "tpbt1_Replay99").unwrap();
+    assert!(out.contains("test "), "{out}");
+    assert!(out.contains("--replay tpbt1_Replay99"), "{out}");
+    assert!(out.contains(&repo.path().display().to_string()), "{out}");
 }
 
 #[test]
@@ -548,7 +769,7 @@ watch_prefixes = ["crates/tui/"]
         missing.not_checked
     );
 
-    let pass_bin = write_fake_script(
+    let pass_bin = write_fake_tear_script(
         bin_dir.path(),
         "bombadil-pass",
         r#"test -n "$TARGET_REPO_ROOT" || exit 9; echo "pass args=$*"; exit 0"#,
@@ -572,7 +793,7 @@ watch_prefixes = ["crates/tui/"]
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].name, "web-ui");
 
-    let viol_bin = write_fake_script(
+    let viol_bin = write_fake_tear_script(
         bin_dir.path(),
         "bombadil-viol",
         r#"
@@ -603,7 +824,7 @@ exit 2
     let tui_trace = trace_path_for(&store.paths, "tui-app");
     assert!(tui_trace.is_file(), "fake bombadil should have written trace file");
 
-    let err_bin = write_fake_script(bin_dir.path(), "bombadil-err", r#"echo "driver crash" >&2; exit 1"#);
+    let err_bin = write_fake_tear_script(bin_dir.path(), "bombadil-err", r#"echo "driver crash" >&2; exit 1"#);
     let err_cmd = ResolvedCommand {
         program: err_bin.to_string_lossy().into_owned(),
         prefix_args: Vec::new(),
@@ -613,7 +834,7 @@ exit 2
     assert!(errored.blocking[0].contains("error exit 1"));
     assert_eq!(errored.records[0].status, "error");
 
-    let repro_bin = write_fake_script(
+    let repro_bin = write_fake_tear_script(
         bin_dir.path(),
         "bombadil-repro",
         r#"echo "repro args=$* root=$TARGET_REPO_ROOT"; exit 0"#,
@@ -627,7 +848,7 @@ exit 2
     assert!(repro_out.contains("--reproduce"), "{repro_out}");
     assert!(repro_out.contains(&repo.path().display().to_string()), "{repro_out}");
 
-    let shrink_bin = write_fake_script(
+    let shrink_bin = write_fake_tear_script(
         bin_dir.path(),
         "bombadil-shrink",
         r#"

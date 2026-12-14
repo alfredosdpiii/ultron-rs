@@ -1,0 +1,32 @@
+[package]
+name = "ultron-workbench"
+version.workspace = true
+description = "Self-updating architecture workbench engine: zero-config discovery, Reflexion boundary verification, PR diffs, state machines, invariants, and code-to-reality overlay manifests"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[lib]
+name = "workbench"
+
+[dependencies]
+jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
+knowledge = { package = "ultron-knowledge", path = "../knowledge", version = "=1.0.2" }
+regex = "=1.13.1"
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = "=0.10.9"
+toml = "=0.9.12"
+walkdir = "=2.5.0"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

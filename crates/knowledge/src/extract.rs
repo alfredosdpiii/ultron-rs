@@ -21,7 +21,7 @@ use tree_sitter::{Language, Node, Parser};
 
 /// The version of the extraction rules. Bump it whenever what is extracted changes: the indexer then reads every
 /// blob again instead of keeping constructs the new rules would not produce.
-pub const EXTRACTOR_VERSION: i64 = 2;
+pub const EXTRACTOR_VERSION: i64 = 4;
 
 /// Files larger than this are not read: generated bundles and dumps, not code anyone reviews.
 pub const MAX_BYTES: u64 = 512 * 1024;
@@ -42,6 +42,9 @@ pub enum Lang {
     TypeScript,
     Tsx,
     Python,
+    Rust,
+    Elixir,
+    Go,
 }
 
 impl Lang {
@@ -51,13 +54,16 @@ impl Lang {
             Lang::Sql => "sql",
             Lang::TypeScript | Lang::Tsx => "ts",
             Lang::Python => "py",
+            Lang::Rust => "rs",
+            Lang::Elixir => "ex",
+            Lang::Go => "go",
         }
     }
 }
 
 /// Whether `path` is vendored, built or generated: no reader of the graph looks there.
 pub fn vendored(path: &str) -> bool {
-    const SKIPPED: [&str; 7] = [
+    const SKIPPED: [&str; 10] = [
         "node_modules/",
         "dist/",
         "build/",
@@ -65,6 +71,9 @@ pub fn vendored(path: &str) -> bool {
         ".venv/",
         "__pycache__/",
         "coverage/",
+        "target/",
+        "_build/",
+        "deps/",
     ];
     let name = path.rsplit('/').next().unwrap_or(path);
     SKIPPED
@@ -86,6 +95,9 @@ pub fn language(path: &str) -> Option<Lang> {
         "ts" | "mts" | "cts" | "js" | "mjs" | "cjs" => Some(Lang::TypeScript),
         "tsx" | "jsx" => Some(Lang::Tsx),
         "py" => Some(Lang::Python),
+        "rs" => Some(Lang::Rust),
+        "ex" | "exs" => Some(Lang::Elixir),
+        "go" => Some(Lang::Go),
         _ => None,
     }
 }
@@ -256,6 +268,9 @@ impl Extractor {
             Lang::TypeScript => tree(&mut self.typescript, text, typescript_node, false),
             Lang::Tsx => tree(&mut self.tsx, text, typescript_node, false),
             Lang::Python => tree(&mut self.python, text, python_node, true),
+            Lang::Rust => crate::rust_extract::extract_rust(text),
+            Lang::Elixir => crate::polyglot_extract::extract_elixir(text),
+            Lang::Go => crate::polyglot_extract::extract_go(text),
         }
     }
 }

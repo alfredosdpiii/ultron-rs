@@ -2879,6 +2879,7 @@ dependencies = [
  "ultron-usage",
  "ultron-verify-store",
  "ultron-websocket",
+ "ultron-workbench",
  "url",
 ]
 
@@ -3642,6 +3643,22 @@ version = "1.0.2"
 dependencies = [
  "ring",
  "ultron-jsrt",
+]
+
+[[package]]
+name = "ultron-workbench"
+version = "1.0.2"
+dependencies = [
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+ "ultron-jsrt",
+ "ultron-knowledge",
+ "walkdir",
 ]
 
 [[package]]

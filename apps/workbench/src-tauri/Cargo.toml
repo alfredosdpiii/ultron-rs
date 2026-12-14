@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "ultron-workbench-app"
+version = "1.0.2"
+description = "Tauri v2 desktop shell for the Ultron Architecture Workbench"
+edition = "2024"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["time"] }
+ultron-workbench = { path = "../../../crates/workbench" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk-nvidia-quirk = "2"

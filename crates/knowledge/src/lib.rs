@@ -14,12 +14,16 @@
 //! This crate only writes. The kernel reads the same file with Python's `sqlite3` (`rlm/knowledge_api.py`), read-only,
 //! and refuses a schema version it does not know.
 
-mod extract;
+pub mod extract;
 mod index;
+mod polyglot_extract;
+pub mod query;
 pub mod relations;
+mod rust_extract;
 mod store;
 
 pub use index::{IndexStats, MAX_RELATION_FILES, Relations, index_tree, relations};
+pub use query::TreeFile;
 pub use store::{Note, RuleCredit, SCHEMA_VERSION, Settled, Settlement, Store};
 
 /// The store under the agent directory, shared by reviews and the REPL's `knowledge` API.

@@ -145,6 +145,7 @@ pub struct StorePaths {
     pub formal_anneal: PathBuf,
     pub generative: PathBuf,
     pub pbt: PathBuf,
+    pub pbt_tear: PathBuf,
     pub fuzz: PathBuf,
     pub ui_fuzz: PathBuf,
     pub ui_fuzz_manifest: PathBuf,
@@ -167,6 +168,7 @@ impl StorePaths {
     pub fn new(root: PathBuf) -> Self {
         let formal = root.join("formal");
         let generative = root.join("generative");
+        let pbt = generative.join("pbt");
         let ui_fuzz = generative.join("ui-fuzz");
         let codemods = root.join("codemods");
         Self {
@@ -179,7 +181,8 @@ impl StorePaths {
             formal_kani: formal.join("kani"),
             formal_anneal: formal.join("anneal"),
             formal,
-            pbt: generative.join("pbt"),
+            pbt_tear: pbt.join("tear"),
+            pbt,
             fuzz: generative.join("fuzz"),
             ui_fuzz_manifest: ui_fuzz.join("manifest.toml"),
             ui_fuzz_specs: ui_fuzz.join("specs"),
@@ -214,6 +217,7 @@ impl StorePaths {
             &self.formal_anneal,
             &self.generative,
             &self.pbt,
+            &self.pbt_tear,
             &self.fuzz,
             &self.ui_fuzz,
             &self.ui_fuzz_specs,

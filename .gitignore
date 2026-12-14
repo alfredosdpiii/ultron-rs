@@ -64,3 +64,7 @@ stitch/*/out/
 .loki/graph.json
 .loki/symbols.json
 .ultron/workstream/
+
+# Workbench desktop build and capture artifacts
+/apps/workbench/src-tauri/target/
+apps/workbench/capture/scenarios/node_modules/
