@@ -30,3 +30,23 @@ fn ai_retry_classifies_failures_as_pi_ai_does() {
     // Only an error turn.
     assert!(!is_retryable(&ended("stop", "overloaded")));
 }
+
+#[test]
+fn ai_retry_does_not_match_status_codes_inside_larger_numbers() {
+    for sample in [
+        "The final message is 683611 bytes, over the 150000 agy keeps of a prompt; shorten it",
+        "limit 5000 bytes",
+        "error 14290",
+    ] {
+        assert!(!is_retryable_text(sample), "expected non-retryable: {sample}");
+    }
+
+    for sample in [
+        "500 Internal Server Error",
+        "HTTP 529: service temporarily busy",
+        "status=503",
+        "429 Too Many Requests",
+    ] {
+        assert!(is_retryable_text(sample), "expected retryable: {sample}");
+    }
+}

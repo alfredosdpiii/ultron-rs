@@ -560,3 +560,78 @@ fn prompt_blocks_extracts_file_attachments_as_acp_embedded_resources() {
         })
     );
 }
+
+#[test]
+fn prompt_blocks_extracts_oversized_raw_user_text_into_acp_resource() {
+    let mut raw = String::with_capacity(680_000);
+    raw.push_str(&"a".repeat(998));
+    raw.push_str("🚀日本語");
+    let middle_len = 680_000 - raw.len() - 1002;
+    raw.push_str(&"b".repeat(middle_len));
+    raw.push_str("日本語🚀");
+    raw.push_str(&"c".repeat(680_000 - raw.len()));
+    assert_eq!(raw.len(), 680_000);
+
+    let messages = vec![message(json!({
+        "role": "user",
+        "content": raw,
+        "timestamp": 0
+    }))];
+
+    let check_blocks = |label: &str, blocks: Vec<Value>| {
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{label}: expected transcript text block + 1 ACP resource block"
+        );
+        let text_len = blocks[0]["text"].as_str().unwrap().len();
+        assert!(
+            text_len < 150_000,
+            "{label}: text block must stay under budget, got {text_len}"
+        );
+        assert_eq!(blocks[1]["type"], "resource", "{label}");
+        assert_eq!(blocks[1]["resource"]["mimeType"], "text/plain", "{label}");
+        assert_eq!(blocks[1]["resource"]["text"].as_str().unwrap(), raw, "{label}");
+    };
+
+    check_blocks(
+        "prompt_blocks",
+        prompt_blocks(&messages, 150_000).expect("prompt_blocks should extract oversized raw text"),
+    );
+    check_blocks(
+        "delta_prompt",
+        delta_prompt(&messages).expect("delta_prompt should extract oversized raw text"),
+    );
+}
+
+#[test]
+fn prompt_blocks_discards_oversized_resource_from_dropped_old_messages() {
+    let old_paste = "x".repeat(6_000);
+    let messages = vec![
+        message(json!({
+            "role": "user",
+            "content": old_paste,
+            "timestamp": 0
+        })),
+        message(json!({
+            "role": "user",
+            "content": "y".repeat(1_200),
+            "timestamp": 1
+        })),
+        message(json!({
+            "role": "user",
+            "content": "z".repeat(1_200),
+            "timestamp": 2
+        })),
+    ];
+    let blocks = prompt_blocks(&messages, 2_000).expect("prompt_blocks should succeed after dropping old message");
+    assert_eq!(
+        blocks.len(),
+        1,
+        "dropped old oversized message must not leak its ACP resource block: {blocks:?}"
+    );
+    assert!(
+        !blocks[0]["text"].as_str().unwrap().contains("[attached text #"),
+        "dropped old message placeholder should not remain in transcript"
+    );
+}

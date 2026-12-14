@@ -7,7 +7,10 @@
 mod claude_subscription_support;
 
 use ai::claude_subscription::{Config, history::CARRIER_KEY};
-use ai::types::{AssistantContent, AssistantMessageEvent, Message, StopReason, TranscriptContext};
+use ai::types::{
+    AssistantContent, AssistantMessageEvent, Message, StopReason, TextContent, ToolResultMessage, TranscriptContext,
+    UserContent,
+};
 use ai::{AbortSignal, AssistantMessage, SimpleStreamOptions};
 use claude_subscription_support::*;
 use serde_json::{Value, json};
@@ -277,26 +280,65 @@ fn ai_claude_subscription_advertised_inventory_is_exactly_rlm() {
 }
 
 #[test]
-fn ai_claude_subscription_a_tool_outside_the_inventory_is_rejected() {
+fn ai_claude_subscription_unknown_tool_call_surfaces_for_agent_loop_recovery() {
     seal();
     let fake = Fake::new();
-    for name in ["mcp__fastmail__draft_email", "mcp__ultron__unlisted", "Bash"] {
-        let config = fake.config(NO_UPSTREAM, &[("FAKE_OFFLINE_BLOCKS", &blocks(name))]);
+    for (emitted, expected_name) in [
+        ("mlx_rlm", "mlx_rlm"),
+        ("mcp__fastmail__draft_email", "mcp__fastmail__draft_email"),
+        ("mcp__ultron__unlisted", "unlisted"),
+        ("Bash", "Bash"),
+    ] {
+        let config = fake.config(NO_UPSTREAM, &[("FAKE_OFFLINE_BLOCKS", &blocks(emitted))]);
         let (message, _) = call(config, &model("sonnet"), &first_turn(), &options());
-        assert_eq!(message.stop_reason, StopReason::Error, "{name}");
-        let expected = format!(
-            "The model called `{}`, which is not an Ultron tool: claude-subscription advertises exactly one tool, `rlm`",
-            name.strip_prefix("mcp__ultron__").unwrap_or(name)
+        assert_eq!(
+            message.stop_reason,
+            StopReason::ToolUse,
+            "{emitted}: {:?}",
+            message.error_message
         );
-        assert_eq!(message.error_message.as_deref(), Some(expected.as_str()));
-        assert!(
-            !message
-                .content
-                .iter()
-                .any(|b| matches!(b, AssistantContent::ToolCall(_))),
-            "nothing to run"
-        );
+        let tool_call = message
+            .content
+            .iter()
+            .find_map(|b| match b {
+                AssistantContent::ToolCall(tc) => Some(tc),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{emitted}: expected ToolCall in {:?}", message.content));
+        assert_eq!(tool_call.name, expected_name, "{emitted}");
     }
+
+    let config1 = fake.config(NO_UPSTREAM, &[("FAKE_OFFLINE_BLOCKS", &blocks("mlx_rlm"))]);
+    let (turn1, _) = call(config1, &model("sonnet"), &first_turn(), &options());
+    assert_eq!(turn1.stop_reason, StopReason::ToolUse, "{:?}", turn1.error_message);
+
+    let mut history = first_turn().messages;
+    history.push(Message::Assistant(turn1));
+    history.push(Message::ToolResult(ToolResultMessage {
+        tool_call_id: "toolu_test".into(),
+        tool_name: "mlx_rlm".into(),
+        content: vec![UserContent::Text(TextContent {
+            text: "Tool mlx_rlm not found".into(),
+            text_signature: None,
+        })],
+        details: None,
+        usage: None,
+        is_error: true,
+        timestamp: 0,
+    }));
+
+    let config2 = fake.config(NO_UPSTREAM, &[("FAKE_OFFLINE_BLOCKS", &blocks("mcp__ultron__rlm"))]);
+    let (turn2, _) = call(config2, &model("sonnet"), &context(history), &options());
+    assert_eq!(turn2.stop_reason, StopReason::ToolUse, "{:?}", turn2.error_message);
+    let recovered_call = turn2
+        .content
+        .iter()
+        .find_map(|b| match b {
+            AssistantContent::ToolCall(tc) => Some(tc),
+            _ => None,
+        })
+        .expect("expected recovered rlm ToolCall");
+    assert_eq!(recovered_call.name, "rlm");
 }
 
 #[test]
