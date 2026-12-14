@@ -55,6 +55,9 @@ SHAPE_LENS = {
     "runtime-lockfile-skew": "deployment",
     "audit-completeness": "siblings",
     "rolling-deploy-compat": "deployment",
+    "dependency-api-break": "deployment",
+    "deploy-env-isolation": "deployment",
+    "llm-prompt-guardrails": "inputs",
 }
 
 

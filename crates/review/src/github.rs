@@ -31,6 +31,7 @@ use types::{SleepFn, items, login};
 
 /// Backoff delays (ms) for transient `GET` transport/gateway failures; covers the 0-3 s connect blip window.
 const TRANSIENT_BACKOFF_MS: [u64; 3] = [500, 1_500, 3_000];
+const MAX_FAILED_LOG_FETCHES: usize = 3;
 
 fn is_transient_failure(method: &str, error: &Error) -> bool {
     if !method.eq_ignore_ascii_case("GET") {
@@ -544,6 +545,60 @@ impl GitHub {
         Some(format!("{name}: {clipped}"))
     }
 
+    fn extract_job_log_excerpt(raw: &str, max_chars: usize) -> Option<String> {
+        const MARKERS: [&str; 10] = [
+            "error",
+            "fail",
+            "exception",
+            "traceback",
+            "modulenotfounderror",
+            "referenceerror",
+            "eresolve",
+            "heap out of memory",
+            "assertionerror",
+            "panic",
+        ];
+        const TAIL: usize = 12;
+        let timestamp = Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?").expect("timestamp regex");
+        let ansi = Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex");
+        let lines: Vec<String> = raw
+            .lines()
+            .map(|line| {
+                let line = ansi.replace_all(line, "");
+                timestamp.replace(&line, "").trim().to_string()
+            })
+            .filter(|line| !line.is_empty() && !line.starts_with("##[group]") && !line.starts_with("##[endgroup]"))
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        let tail_start = lines.len().saturating_sub(TAIL);
+        let mut picked: Vec<&str> = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            let lower = line.to_lowercase();
+            if (index >= tail_start || MARKERS.iter().any(|marker| lower.contains(marker)))
+                && !picked.contains(&line.as_str())
+            {
+                picked.push(line);
+            }
+        }
+        Some(picked.join(" | ").chars().take(max_chars).collect())
+    }
+
+    fn failed_job_log_detail(&self, r: &PullRef, name: &str, run: &Value) -> Result<Option<String>, Error> {
+        let id = id_of(run.get("id"));
+        if id <= 0 {
+            return Ok(None);
+        }
+        match self.get(&format!("{}/actions/jobs/{id}/logs", Self::base(r))) {
+            Ok(response) => {
+                Ok(Self::extract_job_log_excerpt(&response.text, 600).map(|excerpt| format!("{name}: {excerpt}")))
+            }
+            Err(error @ Error::RateLimit { .. }) => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
     fn format_check_summary(passed: usize, pending: usize, failed: &[String], details: &[String]) -> String {
         let mut parts = vec![format!("{passed} passed")];
         if !failed.is_empty() {
@@ -561,7 +616,9 @@ impl GitHub {
         summary
     }
 
-    /// One line on the head commit's CI checks, or `None` when there are none or they cannot be read.
+    /// One line on the head commit's CI checks, or `None` when there are none or they cannot be read. Failed checks
+    /// without an output summary (GitHub Actions jobs) get an excerpt of their job log, for at most
+    /// `MAX_FAILED_LOG_FETCHES` of them.
     pub fn check_summary(&self, r: &PullRef, sha: &str) -> Result<Option<String>, Error> {
         let response = match self.get(&format!("{}/commits/{sha}/check-runs?per_page=100", Self::base(r))) {
             Ok(response) => response,
@@ -575,6 +632,7 @@ impl GitHub {
         let (mut passed, mut pending) = (0, 0);
         let mut failed: Vec<String> = Vec::new();
         let mut details: Vec<String> = Vec::new();
+        let mut log_fetches: usize = 0;
         for run in runs {
             if run.get("status") != Some(&json!("completed")) {
                 pending += 1;
@@ -582,10 +640,13 @@ impl GitHub {
                 passed += 1;
             } else {
                 let name = text(run.get("name"));
-                if details.len() < 5
-                    && let Some(detail) = Self::failed_check_detail(&name, &run)
-                {
-                    details.push(detail);
+                if details.len() < 5 {
+                    let mut detail = Self::failed_check_detail(&name, &run);
+                    if detail.is_none() && log_fetches < MAX_FAILED_LOG_FETCHES && id_of(run.get("id")) > 0 {
+                        log_fetches += 1;
+                        detail = self.failed_job_log_detail(r, &name, &run)?;
+                    }
+                    details.extend(detail);
                 }
                 failed.push(name);
             }
@@ -843,11 +904,13 @@ mod tests {
     struct QueueRunner {
         replies: Mutex<VecDeque<RunResult>>,
         attempts: Mutex<usize>,
+        argvs: Mutex<Vec<String>>,
     }
 
     impl Runner for QueueRunner {
-        fn run(&self, _argv: &[String], _options: &RunOptions) -> RunResult {
+        fn run(&self, argv: &[String], _options: &RunOptions) -> RunResult {
             *self.attempts.lock().expect("attempts") += 1;
+            self.argvs.lock().expect("argvs").push(argv.join(" "));
             self.replies
                 .lock()
                 .expect("replies")
@@ -884,6 +947,7 @@ mod tests {
         let runner = Arc::new(QueueRunner {
             replies: Mutex::new(replies.into()),
             attempts: Mutex::new(0),
+            argvs: Mutex::new(Vec::new()),
         });
         let sleeps = Arc::new(Mutex::new(Vec::new()));
         let recorded = sleeps.clone();
@@ -966,5 +1030,113 @@ mod tests {
             assert_eq!(*runner.attempts.lock().expect("attempts"), 1);
             assert!(sleeps.lock().expect("sleeps").is_empty());
         }
+    }
+
+    fn json_reply(body: &Value) -> RunResult {
+        RunResult {
+            code: 0,
+            stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}"),
+            stderr: String::new(),
+        }
+    }
+
+    fn text_reply(body: &str) -> RunResult {
+        RunResult {
+            code: 0,
+            stdout: format!("HTTP/2.0 200 OK\r\nContent-Type: text/plain\r\n\r\n{body}"),
+            stderr: String::new(),
+        }
+    }
+
+    fn pull() -> PullRef {
+        pull_ref_from_url("https://api.github.com/repos/o/r/pulls/1", "github.com").expect("pull ref")
+    }
+
+    const JEST_LOG: &str = "2026-12-14T10:00:00.1234567Z ##[group]Run npm test\n\
+        2026-12-14T10:00:01.1234567Z \x1b[36;1mnpm test\x1b[0m\n\
+        2026-12-14T10:00:01.2234567Z ##[endgroup]\n\
+        2026-12-14T10:00:02.0000000Z \n\
+        2026-12-14T10:00:03.0000000Z \x1b[31mReferenceError: ResizeObserver is not defined\x1b[0m\n\
+        2026-12-14T10:00:04.0000000Z ##[error]Process completed with exit code 1.\n";
+
+    #[test]
+    fn job_log_excerpt_strips_noise_and_keeps_errors_and_tail() {
+        let excerpt = GitHub::extract_job_log_excerpt(JEST_LOG, 600).expect("excerpt");
+        assert_eq!(
+            excerpt,
+            "npm test | ReferenceError: ResizeObserver is not defined | ##[error]Process completed with exit code 1.",
+            "timestamps, ANSI codes, blank lines and group markers are dropped"
+        );
+
+        let mut long = String::from("2026-12-14T10:00:00.0000000Z ModuleNotFoundError: No module named 'foo'\n");
+        for i in 0..40 {
+            long.push_str(&format!("2026-12-14T10:00:01.0000000Z step {i}\n"));
+        }
+        let excerpt = GitHub::extract_job_log_excerpt(&long, 600).expect("excerpt");
+        assert!(
+            excerpt.starts_with("ModuleNotFoundError: No module named 'foo' | step 28"),
+            "{excerpt}"
+        );
+        assert!(
+            !excerpt.contains("step 27 "),
+            "only the last 12 lines form the tail: {excerpt}"
+        );
+        assert!(excerpt.ends_with("step 39"));
+
+        let dup = "Error: boom\nError: boom\n";
+        assert_eq!(
+            GitHub::extract_job_log_excerpt(dup, 600).as_deref(),
+            Some("Error: boom")
+        );
+
+        let clipped = GitHub::extract_job_log_excerpt(JEST_LOG, 20).expect("excerpt");
+        assert_eq!(clipped.chars().count(), 20, "excerpt is clipped to max_chars");
+
+        assert_eq!(
+            GitHub::extract_job_log_excerpt("2026-12-14T10:00:00.0000000Z \n##[group]x\n\n", 600),
+            None
+        );
+    }
+
+    #[test]
+    fn check_summary_reads_job_log_for_failed_actions_job_without_output() {
+        let runs = json!({ "check_runs": [
+            { "id": 42, "name": "test", "status": "completed", "conclusion": "failure",
+              "output": { "title": null, "summary": null } },
+            { "id": 7, "name": "lint", "status": "completed", "conclusion": "success" },
+        ]});
+        let (client, runner, _) = make_client(vec![json_reply(&runs), text_reply(JEST_LOG)]);
+        let summary = client.check_summary(&pull(), "abc").expect("summary").expect("some");
+        assert!(
+            summary.contains("Failed check details:\n- test: npm test | ReferenceError: ResizeObserver is not defined"),
+            "{summary}"
+        );
+        let argvs = runner.argvs.lock().expect("argvs");
+        assert_eq!(argvs.len(), 2);
+        assert!(argvs[1].contains("repos/o/r/actions/jobs/42/logs"), "{}", argvs[1]);
+    }
+
+    #[test]
+    fn check_summary_survives_missing_logs_and_caps_log_fetches() {
+        let failed: Vec<Value> = (1..=5)
+            .map(|id| json!({ "id": id, "name": format!("job{id}"), "status": "completed", "conclusion": "failure" }))
+            .collect();
+        let not_found = || status_reply(404, "{\"message\":\"Not Found\"}");
+        let (client, runner, _) = make_client(vec![
+            json_reply(&json!({ "check_runs": failed })),
+            not_found(),
+            text_reply("Error: job2 broke"),
+            not_found(),
+        ]);
+        let summary = client.check_summary(&pull(), "abc").expect("summary").expect("some");
+        assert_eq!(
+            summary,
+            "0 passed, 5 failed (job1, job2, job3, job4, job5)\nFailed check details:\n- job2: Error: job2 broke"
+        );
+        assert_eq!(
+            *runner.attempts.lock().expect("attempts"),
+            4,
+            "one check-runs read and at most 3 log reads"
+        );
     }
 }

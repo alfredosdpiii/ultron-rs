@@ -27,6 +27,7 @@ autoreview_deep_repo = importlib.import_module("autoreview_deep_repo")
 
 NEW_SHAPES = ("policy-test-coupling", "iac-iam-wiring", "runtime-lockfile-skew", "audit-completeness",
               "rolling-deploy-compat")
+PR_GAP_SHAPES = ("dependency-api-break", "deploy-env-isolation", "llm-prompt-guardrails")
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -146,13 +147,23 @@ class BrokenCiReferencesTest(unittest.TestCase):
 class NewCheckShapesTest(unittest.TestCase):
     def test_each_new_shape_is_catalogued_triggered_and_owned_by_a_running_lens(self) -> None:
         catalogue = {shape["key"] for shape in review_prompts.CHECK_CATALOGUE}
-        for key in NEW_SHAPES:
+        for key in NEW_SHAPES + PR_GAP_SHAPES:
             self.assertIn(key, catalogue, f"{key} missing from CHECK_CATALOGUE")
             self.assertIn(key, review_prompts.TRIGGERED_SHAPES, f"{key} missing from TRIGGERED_SHAPES")
             self.assertIn(
                 autoreview_deep_investigate.SHAPE_LENS.get(key), review_prompts.DEEP_LENSES,
                 f"{key} must map to a real investigator lens",
             )
+
+    def test_tightened_shapes_name_their_new_failure_modes(self) -> None:
+        by_key = {shape["key"]: shape["when"] + shape["how"] for shape in review_prompts.CHECK_CATALOGUE}
+        for key, phrases in (
+            ("runtime-lockfile-skew", ("multi-stage", "COPY")),
+            ("migration-safety", ("down_revision", "NULL")),
+            ("iac-iam-wiring", ("Deny", "Decrypt*", "`||`")),
+        ):
+            for phrase in phrases:
+                self.assertIn(phrase, by_key[key], f"{key} does not mention {phrase}")
 
     def test_test_asserts_behaviour_demands_a_one_line_mutation(self) -> None:
         shape = next(s for s in review_prompts.CHECK_CATALOGUE if s["key"] == "test-asserts-behaviour")
@@ -193,9 +204,18 @@ class CompiledPlanTriggersTest(unittest.TestCase):
         )
         self.assertIn("runtime-lockfile-skew", names)
 
+    def test_dependency_deploy_and_llm_changes_trigger_their_shapes(self) -> None:
+        for path, key in (
+            ("pyproject.toml", "dependency-api-break"),
+            (".github/workflows/backend-production-ci.yaml", "deploy-env-isolation"),
+            ("ml/services/rag_service.py", "llm-prompt-guardrails"),
+        ):
+            names = self._triggered({"README.md": "x\n"}, {path: "version = 2\n"})
+            self.assertIn(key, names, f"{path} did not trigger {key}; got {sorted(names)}")
+
     def test_plain_code_change_triggers_none_of_the_new_shapes(self) -> None:
         names = self._triggered({"src/platform/transform.py": "x = 1\n"}, {"src/platform/transform.py": "x = 2\n"})
-        self.assertEqual([key for key in NEW_SHAPES if key in names], [])
+        self.assertEqual([key for key in NEW_SHAPES + PR_GAP_SHAPES if key in names], [])
 
 
 class PolicyTestSectionsTest(unittest.TestCase):

@@ -192,6 +192,15 @@ _RUNTIME_MANIFEST = re.compile(
     r"(^|/)pyproject\.toml$",
     re.I,
 )
+_DEPENDENCY_MANIFEST = re.compile(
+    r"(^|/)(pyproject\.toml|package\.json|requirements[^/]*\.txt|Cargo\.toml|go\.mod)$", re.I
+)
+_DEPLOY_ENV = re.compile(
+    r"(^|/)\.github/workflows/[^/]+\.ya?ml$|(^|/)(k8s|helm|deploy)/|"
+    r"(^|/)[^/]*(staging|stage|prod|production)[^/]*\.(ya?ml|json|toml|env|tfvars|ini|cfg)$",
+    re.I,
+)
+_LLM_PROMPT = re.compile(r"prompt|(^|[/._-])rag([/._-]|$)|llm|guardrail|chat_router|completion", re.I)
 _PATH_TRAVERSAL = re.compile(r"__file__|parents\[")
 _AUDIT_PATH = re.compile(r"(^|[/._-])(audit|siem|consent|activity|logging|logger)", re.I)
 _AUDIT_CODE = re.compile(r"\b(audit|siem|consent|activity_?log|activityLog)\w*", re.I)
@@ -713,6 +722,9 @@ def _detect_path_triggers(
         ("iac-iam-wiring", _IAC),
         ("runtime-lockfile-skew", _RUNTIME_MANIFEST),
         ("rolling-deploy-compat", _ROLLING_SCHEMA),
+        ("dependency-api-break", _DEPENDENCY_MANIFEST),
+        ("deploy-env-isolation", _DEPLOY_ENV),
+        ("llm-prompt-guardrails", _LLM_PROMPT),
     ):
         hits = _matching_paths(paths, pattern)
         if hits:

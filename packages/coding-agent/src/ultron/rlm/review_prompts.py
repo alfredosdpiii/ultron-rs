@@ -39,6 +39,7 @@ REVIEWERS: dict[str, Reviewer] = {
             "Data: integer division, overflow, float equality, time zones, text encodings, mutated default or shared arguments.",
             "Removed behavior: for every line the diff deletes or replaces, name the invariant or behavior it enforced and check where the new code re-establishes it (removed guard, dropped error path, narrowed validation, deleted test case).",
             "Wrappers and proxies: when adding or editing a cache, proxy, decorator or adapter, verify every method routes to the wrapped delegate rather than back through a registry, session or global (re-entrancy or recursion), and forwards all methods callers use.",
+            "SQL and migrations: NULL three-valued logic, where `!=` or `NOT` predicates on nullable columns silently drop NULL rows; migrations taking blocking locks without CONCURRENTLY, lock_timeout or NOT VALID; destructive wipes; an Alembic down_revision that forks into multiple heads.",
         ),
     ),
     "security": Reviewer(
@@ -54,6 +55,8 @@ REVIEWERS: dict[str, Reviewer] = {
             "Outbound requests: URLs or hosts taken from input and fetched without restriction.",
             "Files and processes: permissive file modes, predictable temp paths, following symlinks, more privilege than the task needs.",
             "Defaults: debug switches, permissive CORS, or disabled rate limits and checks that ship turned on.",
+            "IAM and policies: allow-then-deny policies whose denylist misses dangerous verb families (Send*, Invoke*, Publish*, Execute*, Authorize*, Copy*, Decrypt*), overly broad `*` or `?` wildcards, or cross-account log-prefix and bucket policies that do not match.",
+            "Audit and PII: audit or SIEM events missing who, what, when or where; new routes skipping the audit call their siblings make; logs writing PII, tokens or secrets in plaintext.",
         ),
         reads_docs=True,
     ),
@@ -69,6 +72,8 @@ REVIEWERS: dict[str, Reviewer] = {
             "Error model: a new way of reporting failure that differs from the surrounding code (exceptions versus return codes, silent logging).",
             "Complexity: branches nested so deep that the next edit will likely break them; dead or unreachable code left behind, or Guard-and-Go patches that wrap obsolete logic in a new conditional/fallback instead of deleting it (name the exact line..end_line span to remove).",
             "Altitude: prefer fixing the root cause in the underlying mechanism over layering fragile special cases onto shared infrastructure.",
+            "Rolling deploys and dependency bumps: schema, enum or payload changes that break older pods during a rolling deploy; a major-version dependency bump that drops or renames modules or methods the repo still imports, or conflicts with a sibling hard pin.",
+            "Containers, CI and IaC wiring: a multi-stage Dockerfile stage missing the COPY for a package imported at startup, or base-image and lockfile skew; sibling staging/prod workflows sharing one K8s secret, deployment, namespace, cluster or storage prefix; action version skew across CI workflows or bash `grep -c ... || echo 0` footguns; HCL `||`, `&&` or ternaries that do not short-circuit and index into unset values; policy tests broken by config, Dockerfile or workflow edits.",
             "Efficiency: redundant computation or repeated I/O, unbounded full-table scans or unpaginated queries with post-read filtering, independent async/I/O operations run sequentially, blocking work on startup or hot paths, or long-lived objects holding closures that pin large enclosing scopes in memory.",
         ),
     ),
@@ -78,7 +83,7 @@ REVIEWERS: dict[str, Reviewer] = {
         "If this change were wrong, would the tests notice?",
         (
             "Behavior changed in a source file with no test added or updated anywhere in this change (see the list of changed files).",
-            "Assertions that cannot fail: checking a mock's own return value, only checking that nothing raised, accepting snapshots wholesale.",
+            "Assertions that cannot fail: checking a mock's own return value, only checking that nothing raised, accepting snapshots wholesale. Ask the mutation question: if the behavior under test broke, would this assertion fail?",
             "Weakened tests: removed cases, loosened assertions, new skips, retries or longer timeouts without a stated reason.",
             "Flakiness: sleeps, wall-clock time, unseeded randomness, network access, ordering assumptions, state shared between tests.",
             "Sync-vs-async dispatch races: asserting immediately on a side effect after a synchronous TestClient/HTTP call when the injected or wrapped collaborator changed from sync to async def and is scheduled via create_task or fire-and-forget without awaiting or draining pending tasks.",
@@ -99,6 +104,7 @@ REVIEWERS: dict[str, Reviewer] = {
             "Structured replies parsed without schema validation or a repair path, so one malformed reply crashes the pipeline.",
             "Secrets or personal data sent to a model or its logs; model names and provider settings hardcoded where they should be configured.",
             "Tests that depend on a live model's exact wording.",
+            "Guardrail bypass: cached or fast-path answers returned without running the same output guardrails and sanitizers as the primary model path.",
         ),
         llm_only=True,
     ),
@@ -889,8 +895,13 @@ CHECK_CATALOGUE: list[dict[str, str]] = [
              "EXCLUSIVE while it scans), runs TRUNCATE ... CASCADE or a wipe that reaches tables a seed, reset or wipe "
              "script also owns, omits a safeguard its sibling migrations carry (IF NOT EXISTS, CONCURRENTLY, "
              "SET LOCAL lock_timeout), is missing from the runbook or release checklist that lists its neighbours, "
-             "shares a name or number with another migration, or its header comment says what its body does not do",
+             "shares a name or number with another migration, its header comment says what its body does not do, an "
+             "Alembic down_revision names a revision another migration already revises (forking the graph into "
+             "multiple heads), or a SQL/ORM `!=`, `<>`, `NOT IN` or `not` filter on a nullable column silently drops "
+             "NULL rows under three-valued logic",
      "how": "read the two newest sibling migrations in the same directory and compare their safeguards line by line; "
+            "grep down_revision across the versions directory and count migrations naming the same parent (expect 1); "
+            "for each negated filter, read the column definition and ask whether it is nullable and NULL rows must stay; "
             "count_only grep of a neighbour's migration name across the repository's documents, then of this one's "
             "(the neighbour is listed and this one is not); count_only grep of this migration's name or number in the "
             "migrations directory (expect 1)",
@@ -916,19 +927,29 @@ CHECK_CATALOGUE: list[dict[str, str]] = [
      "when": "an IAM PassRole/AssumeRole allowlist misses a role ARN pattern the change creates; sibling Terraform roots "
              "(infra/main.tf vs infra/bootstrap/main.tf) pin different provider versions; a new variable has no value "
              "in some stack's .tfvars; a tftest.hcl expect_failures or prevent_destroy assertion cannot fire under "
-             "mock providers",
+             "mock providers; an allow-then-deny IAM denylist misses a dangerous verb family (Send*, Invoke*, "
+             "Publish*, Execute*, Authorize*, Copy*, Decrypt*) the allow grants; an HCL `||`, `&&` or ternary indexes "
+             "into a value that may be unset (HCL evaluates both sides, so it does not short-circuit); an ALB or "
+             "service access-log prefix does not match the path the destination audit bucket policy allows",
      "how": "grep the role names against the PassRole resource patterns; grep required_providers versions in every "
-            "root; count_only grep of the new variable in each .tfvars; read the tftest run blocks",
-     "evidence": "the missing pattern, the differing pin, a count 0 in a stack, or the run block quoted",
+            "root; count_only grep of the new variable in each .tfvars; read the tftest run blocks; list the allowed "
+            "actions' verb families against the Deny statement; read each `||` / `&&` / `? :` operand for an index into "
+            "a nullable or empty value; compare the log prefix with the bucket policy Resource path",
+     "evidence": "the missing pattern, the differing pin, a count 0 in a stack, the run block, the verb family absent "
+                 "from the Deny, the unguarded operand, or both prefixes quoted",
      "level": "medium, high when apply fails"},
     {"key": "runtime-lockfile-skew", "trigger": "a changed Dockerfile, package or requirements manifest, or code "
                                                 "resolving paths from __file__ / parents[N]",
      "when": "the Dockerfile base image runs a different language version than the lockfile, engines field or CI "
              "matrix; a pinned peer dependency no longer satisfies a sibling's peer range (npm ERESOLVE); "
-             "`Path(__file__).parents[N]` points outside the container layout WORKDIR and COPY create",
+             "`Path(__file__).parents[N]` points outside the container layout WORKDIR and COPY create; a multi-stage "
+             "Dockerfile stage's entrypoint imports a local package at startup that no COPY brings into that stage "
+             "(ModuleNotFoundError at container start)",
      "how": "read the FROM line, the CI setup-* version and the lockfile/engines version and compare; read the peer "
-            "ranges of the bumped package; read WORKDIR/COPY and count the parents from the installed file path",
-     "evidence": "an answer quoting both versions, or the path resolved inside the image", "level": "high when the image "
+            "ranges of the bumped package; read WORKDIR/COPY and count the parents from the installed file path; for "
+            "each multi-stage COPY, list the local packages the stage's CMD/ENTRYPOINT module imports and check each "
+            "is copied into that stage",
+     "evidence": "an answer quoting both versions, the path resolved inside the image, or the import with no COPY", "level": "high when the image "
                                                                                                   "or install breaks"},
     {"key": "audit-completeness", "trigger": "changed audit, SIEM, consent, activity-log or logging code",
      "when": "an audit or SIEM event omits who, what, when or from where (actor, action, timestamp, sourceIp, "
@@ -944,13 +965,42 @@ CHECK_CATALOGUE: list[dict[str, str]] = [
             "and preserves its values",
      "evidence": "an answer quoting the required field or the validator with the old payload",
      "level": "high during the rollout window"},
+    {"key": "dependency-api-break", "trigger": "a changed dependency version in pyproject.toml, package.json, "
+                                               "requirements*.txt, Cargo.toml or go.mod",
+     "when": "a major-version jump (2.x to 5.x) drops or renames a module, decorator, class or method the repository "
+             "still imports or calls; the new pin conflicts with a sibling package's hard pin or peer range",
+     "how": "read the package's changelog or migration guide for the removed and renamed names; grep the repository "
+            "for each name it imports or calls from the package; grep sibling manifests for pins of the same package "
+            "or of packages that pin it",
+     "evidence": "the import or call quoted beside the removal, or both conflicting pins",
+     "level": "high when import or install fails"},
+    {"key": "deploy-env-isolation", "trigger": "a changed CI workflow, k8s, helm or deploy manifest, or staging or "
+                                               "production config",
+     "when": "sibling staging and production workflows or manifests write the same K8s secret, deployment, namespace, "
+             "cluster or storage prefix, so one deploy overwrites the other; one workflow job mixes incompatible "
+             "action major versions (codeql-action v3 init with v4 analyze); a shell step uses a footgun such as "
+             "`$(grep -c ... || echo 0)`, which yields `0\n0` when grep finds nothing",
+     "how": "read the staging and production siblings side by side and compare every secret, deployment, namespace, "
+            "cluster and bucket/prefix name; list each job's `uses:` versions per action family; read each `$(... || "
+            "...)` substitution and ask what it prints when the first command fails",
+     "evidence": "the shared name quoted from both files, the two action versions, or the substitution with its output",
+     "level": "high when production is overwritten"},
+    {"key": "llm-prompt-guardrails", "trigger": "a changed prompt builder, RAG, chat or LLM router, completion or "
+                                                "guardrail code",
+     "when": "untrusted document, retrieval or user text is interpolated raw into a prompt with no delimiter, escaping "
+             "or sanitization (prompt injection); a cached, fast-path or fallback answer returns before the output "
+             "guardrail or moderation step the main path runs",
+     "how": "read the prompt template and trace each interpolated value to its source; list the return paths of the "
+            "router or service and ask whether each passes through the guardrail call",
+     "evidence": "the interpolation quoted with its untrusted source, or the return that skips the guardrail",
+     "level": "high when user-controlled"},
 ]
 #: The catalogue shapes the host requires from the planner when their trigger is in the map (by key).
 TRIGGERED_SHAPES = ("registry-member", "unpinned-behaviour", "test-asserts-behaviour", "env-in-deploy", "manifest-reference",
                     "workflow-siblings", "input-defeats-guard", "guard-after-effect", "error-path", "comment-vs-code",
                     "sibling-implementation", "failure-retry", "migration-safety", "client-trusted-authz",
                     "policy-test-coupling", "iac-iam-wiring", "runtime-lockfile-skew", "audit-completeness",
-                    "rolling-deploy-compat")
+                    "rolling-deploy-compat", "dependency-api-break", "deploy-env-isolation", "llm-prompt-guardrails")
 
 
 #: The planner's only interface to the repository when it plans in cells.
