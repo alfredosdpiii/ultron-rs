@@ -378,38 +378,38 @@ fn append_trailing_system(content: &mut Vec<Value>, system: &SystemContent) {
     }
 }
 
-/// Built-in non-MCP Antigravity tools disabled for `agy acp` sessions so their schemas do not bloat every turn.
-/// Uses `disabledTools` (denylist) instead of `enabledTools: []` so `call_mcp_tool` and MCP tools stay available.
-const DISABLED_BUILTIN_TOOLS: &[&str] = &[
-    "read_file",
-    "write_file",
-    "edit_file",
-    "run_command",
-    "manage_task",
-    "search_web",
-    "schedule",
-    "update_steps",
-    "ask_question",
-    "define_subagent",
-    "invoke_subagent",
-    "manage_subagents",
-    "send_message",
-    "run_workflow",
-    "swarm",
-    "grep_search",
-    "find_by_name",
-    "list_dir",
-    "browser_subagent",
-];
+/// First `agy` release that honors `_meta.antigravity.eagerMcpServers`.
+const EAGER_MCP_SERVERS_RELEASE: (u64, u64, u64) = (1, 5, 26);
 
-/// Builds `_meta` for `session/new`, `session/resume`, and `session/load`.
-pub(super) fn session_meta(append: Option<&str>) -> Value {
-    let mut meta = serde_json::Map::new();
-    meta.insert("agy".into(), json!({"disabledTools": DISABLED_BUILTIN_TOOLS}));
-    if let Some(text) = append {
-        meta.insert("antigravity".into(), json!({"systemPrompt": {"append": text}}));
+/// Whether the `initialize` response's `agentInfo.version` is at least [`EAGER_MCP_SERVERS_RELEASE`].
+pub(super) fn supports_eager_mcp_servers(init: &Value) -> bool {
+    let Some(raw) = init["agentInfo"]["version"].as_str() else {
+        return false;
+    };
+    let version = raw.trim_start_matches("agy_acp_server_").trim_start_matches('v');
+    let mut parts = version.split('.').map(|part| {
+        part.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u64>()
+            .ok()
+    });
+    match (parts.next().flatten(), parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor), Some(patch)) => (major, minor, patch) >= EAGER_MCP_SERVERS_RELEASE,
+        _ => false,
     }
-    Value::Object(meta)
+}
+
+/// Builds `_meta` for `session/new`, `session/resume`, and `session/load`, or `None` when there is nothing to send.
+pub(super) fn session_meta(append: Option<&str>, eager_mcp_servers: &[&str]) -> Option<Value> {
+    let mut antigravity = serde_json::Map::new();
+    if let Some(text) = append {
+        antigravity.insert("systemPrompt".into(), json!({"append": text}));
+    }
+    if !eager_mcp_servers.is_empty() {
+        antigravity.insert("eagerMcpServers".into(), json!(eager_mcp_servers));
+    }
+    (!antigravity.is_empty()).then(|| json!({"antigravity": antigravity}))
 }
 
 /// A tool result as an MCP `CallToolResult`, carrying any `User` or `System` messages that arrived while the tool ran

@@ -2,7 +2,7 @@
 
 use super::bridge;
 use super::catalog;
-use super::prompt::{prompt_blocks_with_system, prompt_budget, session_meta, system_text};
+use super::prompt::{prompt_blocks_with_system, prompt_budget, session_meta, supports_eager_mcp_servers, system_text};
 use crate::env::ProviderEnv;
 use crate::types::{
     AssistantContent, Message, Model, TextContent, ThinkingContent, ToolCall, TranscriptContext, Usage,
@@ -174,6 +174,30 @@ fn resolve_agy_bin(env: Option<&ProviderEnv>) -> PathBuf {
     catalog::resolve_agy(&path_env, home_env.as_deref()).unwrap_or_else(|| PathBuf::from("agy"))
 }
 
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {},
+        "clientInfo": {"name": "ultron", "version": env!("CARGO_PKG_VERSION")},
+    })
+}
+
+fn with_meta(mut params: Value, init: &Value, append: Option<&str>) -> Value {
+    let eager: &[&str] = if supports_eager_mcp_servers(init) {
+        &["ultron"]
+    } else {
+        &[]
+    };
+    if let Some(meta) = session_meta(append, eager) {
+        params["_meta"] = meta;
+    }
+    params
+}
+
+pub(super) fn agy_acp_args() -> &'static [&'static str] {
+    &["acp"]
+}
+
 fn build_agy_command(
     agy_bin: PathBuf,
     workspace: &WorkspaceDir,
@@ -182,13 +206,7 @@ fn build_agy_command(
 ) -> Command {
     let mut command = Command::new(agy_bin);
     command
-        .args([
-            "acp",
-            "--stdio",
-            "--sandbox",
-            "--include-default-customizations=false",
-            "--disable-telemetry",
-        ])
+        .args(agy_acp_args())
         .current_dir(workspace.path())
         .process_group(0)
         .kill_on_drop(true)
@@ -380,9 +398,7 @@ impl Agy {
     ) -> io::Result<Agy> {
         let mut agy = Self::spawn_in(messages, env, workspace).await?;
         let loaded = async {
-            let init = agy
-                .request("initialize", json!({"protocolVersion":1,"clientCapabilities":{}}))
-                .await?;
+            let init = agy.request("initialize", initialize_params()).await?;
             let method = if init["agentCapabilities"]["sessionCapabilities"]["resume"].is_object() {
                 "session/resume"
             } else {
@@ -392,12 +408,11 @@ impl Agy {
                 init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"].as_bool() == Some(true);
             let append = supports_append.then(|| system_text(messages)).flatten();
             let cwd = agy.workspace.as_ref().expect("workspace").path().to_path_buf();
-            let params = json!({
-                "sessionId": session_id,
-                "cwd": cwd,
-                "mcpServers": [],
-                "_meta": session_meta(append.as_deref()),
-            });
+            let params = with_meta(
+                json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []}),
+                &init,
+                append.as_deref(),
+            );
             let loaded_resp = agy.request(method, params).await?;
             agy.session = session_id;
             agy.set_model(&model.id).await?;
@@ -419,9 +434,7 @@ impl Agy {
         reasoning: Option<&str>,
         sessions: bool,
     ) -> io::Result<Step> {
-        let init = self
-            .request("initialize", json!({"protocolVersion":1,"clientCapabilities":{}}))
-            .await?;
+        let init = self.request("initialize", initialize_params()).await?;
         let supports_append =
             init["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"].as_bool() == Some(true);
         let append = supports_append.then(|| system_text(messages)).flatten();
@@ -432,11 +445,7 @@ impl Agy {
             json!([{"type":"http","name":"ultron","url":self.bridge.url,"headers":[{"name":"Authorization","value":authorization}]}])
         };
         let cwd = self.workspace.as_ref().expect("workspace").path();
-        let params = json!({
-            "cwd": cwd,
-            "mcpServers": servers,
-            "_meta": session_meta(append.as_deref()),
-        });
+        let params = with_meta(json!({"cwd": cwd, "mcpServers": servers}), &init, append.as_deref());
         let session = self.request("session/new", params).await?;
         self.session = session["sessionId"]
             .as_str()

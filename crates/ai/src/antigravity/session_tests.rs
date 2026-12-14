@@ -1,7 +1,7 @@
 //! Regression tests for Antigravity ACP tool filtering and live-session retention.
 
-use super::client::Step;
-use super::prompt::session_meta;
+use super::client::{Step, agy_acp_args};
+use super::prompt::{session_meta, supports_eager_mcp_servers};
 use super::sessions::{IDLE, answer_held_call};
 use crate::types::Message;
 use serde_json::{Value, json};
@@ -12,19 +12,51 @@ fn message(value: Value) -> Message {
 }
 
 #[test]
-fn session_meta_disables_builtin_tools() {
-    let base = session_meta(None);
-    assert!(base["agy"].get("enabledTools").is_none());
-    let disabled = base["agy"]["disabledTools"].as_array().expect("disabledTools list");
-    assert!(disabled.iter().any(|t| t == "run_command"));
-    assert!(disabled.iter().any(|t| t == "read_file"));
-    assert!(!disabled.iter().any(|t| t == "call_mcp_tool"));
-    assert!(!disabled.iter().any(|t| t == "rlm"));
-    assert!(!disabled.iter().any(|t| t == "mcp_ultron_rlm"));
+fn session_meta_omitted_when_empty() {
+    assert_eq!(session_meta(None, &[]), None);
+}
 
-    let with_append = session_meta(Some("ultron rules"));
-    assert_eq!(with_append["agy"]["disabledTools"], base["agy"]["disabledTools"]);
-    assert_eq!(with_append["antigravity"]["systemPrompt"]["append"], "ultron rules");
+#[test]
+fn session_meta_appends_system_prompt_without_disabling_tools() {
+    assert_eq!(
+        session_meta(Some("ultron rules"), &[]),
+        Some(json!({"antigravity": {"systemPrompt": {"append": "ultron rules"}}}))
+    );
+}
+
+#[test]
+fn session_meta_exposes_ultron_eagerly() {
+    assert_eq!(
+        session_meta(Some("ultron rules"), &["ultron"]),
+        Some(json!({"antigravity": {"systemPrompt": {"append": "ultron rules"}, "eagerMcpServers": ["ultron"]}})),
+        "only antigravity meta, no agy.disabledTools denylist"
+    );
+}
+
+#[test]
+fn eager_mcp_servers_gated_on_agy_1_5_26() {
+    let init = |version: &str| json!({"agentInfo": {"version": version}});
+    for version in ["1.5.26", "v1.5.30", "agy_acp_server_1.6.0"] {
+        assert!(
+            supports_eager_mcp_servers(&init(version)),
+            "{version} supports eager MCP servers"
+        );
+    }
+    for version in ["1.5.25", "1.4.9", "garbage"] {
+        assert!(
+            !supports_eager_mcp_servers(&init(version)),
+            "{version} predates eager MCP servers"
+        );
+    }
+    assert!(
+        !supports_eager_mcp_servers(&json!({})),
+        "missing version is unsupported"
+    );
+}
+
+#[test]
+fn agy_launches_plain_acp() {
+    assert_eq!(agy_acp_args(), ["acp"]);
 }
 
 #[test]
