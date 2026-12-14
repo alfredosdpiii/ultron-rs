@@ -57,13 +57,6 @@ pub const SKYLOS: ToolSpec = ToolSpec {
     npx_package: None,
 };
 
-pub const VULTURE: ToolSpec = ToolSpec {
-    binary: "vulture",
-    mise_packages: &[],
-    uvx_package: Some("vulture"),
-    npx_package: None,
-};
-
 pub const CARGO_MACHETE: ToolSpec = ToolSpec {
     binary: "cargo-machete",
     mise_packages: &["cargo:cargo-machete"],

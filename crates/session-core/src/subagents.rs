@@ -9,6 +9,7 @@
 
 use crate::compose::{AgentStores, Stack, SubagentHost, child_setup};
 use crate::durable_store::{SharedSession, lock};
+use crate::services::SessionValues;
 use delegation::agents::{LaneReply, LaneRun, LaneRunner};
 use delegation::host::{ChildRun, ChildRunner, ChildWaiter, Reattached};
 use durable::{ConversationId, Cursor, ROOT_CONVERSATION_ID, TaskId, TaskQuery};
@@ -19,7 +20,6 @@ use jsrt::sync;
 use kernel::Signal;
 use kernel::store::DocumentStore;
 use serde_json::Value;
-use services::SessionValues;
 use session_journal::Write;
 use session_journal::ns::{self, DEFINITIONS_ROOT, TASKS_ROOT};
 use std::collections::HashMap;
@@ -47,7 +47,7 @@ pub fn subagent_name(session: &SharedSession, task_id: &str) -> Option<String> {
 /// A document kept as one session value (`createSessionTaskStore`, `createSessionDefinitionStore`) of a session no
 /// worker hands over (an `ultron claude` server's).
 pub fn value_store(session: &SharedSession, namespace: &str, key: &str) -> Box<dyn DocumentStore> {
-    Box::new(services::SessionValues::shared(session.clone()).document(namespace, key))
+    Box::new(crate::services::SessionValues::shared(session.clone()).document(namespace, key))
 }
 
 /// The usage ledger's document (`session_journal::ledger`), which the operation journal also writes: each run counts
@@ -153,7 +153,7 @@ impl DurableChildren {
     /// The children's records are values of `session`, which no worker hands over (an `ultron claude` server's,
     /// whose subagents are not these children).
     pub fn attach_session(&self, session: &SharedSession) {
-        let _ = self.values.set(services::SessionValues::shared(session.clone()));
+        let _ = self.values.set(crate::services::SessionValues::shared(session.clone()));
     }
 
     /// The subagent host of a session: its journal in the session's `values`, its children run durably.

@@ -6,8 +6,8 @@
 //! (`runClientTui`), else a listing, an attachment or one prompted turn (`runClient`).
 
 use crate::Env;
-use client::runtime::ClientResult;
-use client::session::{RemoteRoute, RemoteSelection};
+use crate::client::runtime::ClientResult;
+use crate::client::session::{RemoteRoute, RemoteSelection};
 use daemon::server::{ServerOptions, activate_server, start_foreground_server};
 use daemon::workers::WorkerModel;
 use protocol::Route;
@@ -716,7 +716,8 @@ fn validate_client_route_args(command: &ClientCommand, radius: bool) -> Result<(
 fn discover_or_activate_unix_routes(command: &ClientCommand, env: &Env) -> Result<ClientRoutes, String> {
     let options = instance_server_options(env, None, command.provider.clone(), command.model.clone())?;
     let sockets = daemon::instance::sockets(&options.directory).dir;
-    let discovered = client::discover_unix_servers(&sockets, client::DEFAULT_DISCOVERY_TIMEOUT).map_err(io)?;
+    let discovered =
+        crate::client::discover_unix_servers(&sockets, crate::client::DEFAULT_DISCOVERY_TIMEOUT).map_err(io)?;
     if !discovered.is_empty() && command.model.is_some() {
         return Err("Model selection is only valid when automatically activating a new server".into());
     }
@@ -857,8 +858,8 @@ pub fn choose_server(
 
 /// A server's session summaries (its `ultron.session-directory` state).
 fn server_sessions(route: &Route) -> Result<Vec<Value>, String> {
-    let connection =
-        client::runtime::Connection::connect(&route.path, &route.server_id).map_err(client::lost::message)?;
+    let connection = crate::client::runtime::Connection::connect(&route.path, &route.server_id)
+        .map_err(crate::client::lost::message)?;
     let sessions = connection
         .subscribe(connection.server_target(), protocol::names::SESSION_DIRECTORY)
         .map(|subscription| {
@@ -867,7 +868,7 @@ fn server_sessions(route: &Route) -> Result<Vec<Value>, String> {
                 .and_then(|state| state["sessions"].as_array().cloned())
                 .unwrap_or_default()
         })
-        .map_err(client::lost::message);
+        .map_err(crate::client::lost::message);
     connection.disconnect();
     sessions
 }
@@ -900,7 +901,7 @@ fn resolve_client_route(
     }
 }
 
-fn stream_event_listener(streamed: Arc<std::sync::Mutex<Option<String>>>) -> client::runtime::EventListener {
+fn stream_event_listener(streamed: Arc<std::sync::Mutex<Option<String>>>) -> crate::client::runtime::EventListener {
     Arc::new(move |event: &Value| {
         let mut current = jsrt::sync::lock(&streamed);
         if event["type"] == "message_start" && current.is_some() {
@@ -954,17 +955,17 @@ fn write_client_result(
 
 fn execute_client_request(
     route: &RemoteRoute,
-    connection: Arc<client::runtime::Connection>,
-    request: &client::runtime::ClientCommand,
-    options: &client::runtime::RunOptions,
+    connection: Arc<crate::client::runtime::Connection>,
+    request: &crate::client::runtime::ClientCommand,
+    options: &crate::client::runtime::RunOptions,
 ) -> Result<ClientResult, String> {
     match route {
         RemoteRoute::Radius { server_id, auth } => {
-            let reopen = client::radius::RadiusReopen::new(server_id, auth.clone());
+            let reopen = crate::client::radius::RadiusReopen::new(server_id, auth.clone());
             let reopen = move |session: &str| reopen.reopen(session);
-            client::runtime::run_client_reopening(request, connection, options, Some(&reopen))
+            crate::client::runtime::run_client_reopening(request, connection, options, Some(&reopen))
         }
-        RemoteRoute::Unix(_) => client::runtime::run_client_on(request, connection, options),
+        RemoteRoute::Unix(_) => crate::client::runtime::run_client_on(request, connection, options),
     }
 }
 
@@ -989,15 +990,15 @@ pub fn run_client(command: &ClientCommand, env: &Env, out: &mut dyn Write) -> Re
         };
         return crate::interactive::run_remote_interactive(&crate::args::Args::default(), env, route, selection);
     }
-    let connection = route.connect().map_err(client::lost::message)?;
+    let connection = route.connect().map_err(crate::client::lost::message)?;
     let streamed = Arc::new(std::sync::Mutex::new(None::<String>));
-    let request = client::runtime::ClientCommand {
+    let request = crate::client::runtime::ClientCommand {
         session_id,
         continue_,
         prompt: command.prompt.clone(),
         ..Default::default()
     };
-    let options = client::runtime::RunOptions {
+    let options = crate::client::runtime::RunOptions {
         on_event: Some(stream_event_listener(streamed.clone())),
         ..Default::default()
     };

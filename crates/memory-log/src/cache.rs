@@ -192,27 +192,6 @@ impl HotCache {
         Ok(removed)
     }
 
-    pub(crate) fn invalidate_session(&mut self, session_id: &str) -> Result<usize> {
-        let before = self.entries.len();
-        self.entries
-            .retain(|_, entry| !entry.citations.iter().any(|cite| cite.session_id == session_id));
-        let removed = before - self.entries.len();
-        if removed > 0 {
-            self.persist()?;
-        }
-        Ok(removed)
-    }
-
-    pub(crate) fn prune_expired(&mut self, now_ms: i64) -> Result<usize> {
-        let before = self.entries.len();
-        self.entries.retain(|_, entry| !is_expired(entry, now_ms));
-        let removed = before - self.entries.len();
-        if removed > 0 {
-            self.persist()?;
-        }
-        Ok(removed)
-    }
-
     pub(crate) fn hot_entries(&self, now_ms: i64, limit: usize) -> Vec<CacheEntry> {
         let mut active: Vec<CacheEntry> = self
             .entries

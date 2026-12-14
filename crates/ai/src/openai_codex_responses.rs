@@ -863,16 +863,6 @@ async fn drive(
 /// `assertSuccessfulOutput`'s message for a stream that set no stop reason.
 const CODEX_NO_STOP_REASON: &str = "Codex stream ended without a stop reason";
 
-async fn read_text(response: &mut HttpResponse) -> String {
-    let mut decoder = Utf8Stream::default();
-    let mut text = String::new();
-    while let Ok(Some(chunk)) = response.body.next_chunk().await {
-        text.push_str(&decoder.push(&chunk));
-    }
-    text.push_str(&decoder.finish());
-    text
-}
-
 /// One `fetch` with the response-header timeout.
 async fn send_once(
     transport: &dyn Transport,
@@ -909,7 +899,7 @@ async fn send_codex_attempt(
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
-    let text = read_text(&mut response).await;
+    let text = response.read_text().await;
     Err(CodexError::Status {
         status: response.status,
         headers: response.headers,

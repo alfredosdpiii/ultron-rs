@@ -142,7 +142,7 @@ fn cli_instances_durable_is_separate_and_survives_a_killed_project_server() {
     assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
     let line = String::from_utf8(started.stdout).unwrap();
     let (durable_id, durable_socket) = line.trim().split_once('\t').unwrap();
-    assert!(client::runtime::Connection::connect(Path::new(durable_socket), durable_id).is_ok());
+    assert!(cli::client::runtime::Connection::connect(Path::new(durable_socket), durable_id).is_ok());
     // A second `ultron durable` finds the running one.
     let again = home
         .instance_command(&home.cwd(), &["durable", "start"])
@@ -178,15 +178,15 @@ fn cli_instances_durable_is_separate_and_survives_a_killed_project_server() {
     let kinds: Vec<&str> = running.iter().map(|r| r[0].as_str()).collect();
     assert_eq!(kinds, ["durable", "project"]);
     assert_eq!(running[1][1], project.display().to_string());
-    let durable_sessions = client::runtime::run_client(
-        &client::runtime::ClientCommand::default(),
+    let durable_sessions = cli::client::runtime::run_client(
+        &cli::client::runtime::ClientCommand::default(),
         &protocol::Route {
             server_id: durable_id.to_string(),
             path: PathBuf::from(durable_socket),
         },
     )
     .unwrap();
-    assert_eq!(durable_sessions, client::runtime::ClientResult::List(vec![]));
+    assert_eq!(durable_sessions, cli::client::runtime::ClientResult::List(vec![]));
     // Killing the project's server (its `ultron` process) leaves the durable one running.
     client.kill().unwrap();
     client.wait().unwrap();
@@ -200,7 +200,7 @@ fn cli_instances_durable_is_separate_and_survives_a_killed_project_server() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(left[0][0], "durable");
-    assert!(client::runtime::Connection::connect(Path::new(durable_socket), durable_id).is_ok());
+    assert!(cli::client::runtime::Connection::connect(Path::new(durable_socket), durable_id).is_ok());
     let status = home
         .instance_command(&home.cwd(), &["durable", "status"])
         .output()

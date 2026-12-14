@@ -97,7 +97,7 @@ pub struct Services {
     /// The session whose values the module stores are (`ultron.module/<name>`, `ultron.local/<key>`, the memory
     /// journal), set by the session actor: resuming restores them and a tree fork copies them (A07). None: files
     /// under `rlm-modules/<session id>/` (no session).
-    pub values: Option<services::SessionValues>,
+    pub values: Option<crate::services::SessionValues>,
     /// Told the session's active schedules (`schedule.*`, kernel_apis::prompt_schedule) after every change: the
     /// session worker reports them to its server, which fires them.
     pub on_schedules: Option<kernel_apis::prompt_schedule::Listener>,
@@ -454,15 +454,15 @@ fn skill_sources(
 
 struct ApiModules {
     local: Arc<dyn kernel_apis::ApiModule>,
-    gates: Arc<services::ReleaseGateModule>,
+    gates: Arc<crate::services::ReleaseGateModule>,
     skills: Arc<SkillsModule>,
     procedures: Arc<delegation::skill_runs::SkillRuns>,
     memory: Arc<MemoryApi>,
     hints: Arc<HintsModule>,
     images: Arc<kernel_apis::ImagesModule>,
-    diagram: Arc<diagram::DiagramModule>,
+    diagram: Arc<crate::diagram::DiagramModule>,
     judge: Arc<judge::JudgeModule>,
-    knowledge: Arc<graph::KnowledgeModule>,
+    knowledge: Arc<crate::graph::KnowledgeModule>,
     schedule: Arc<kernel_apis::prompt_schedule::ScheduleModule>,
     tools: Arc<kernel_apis::ToolCalls>,
     instances: Arc<kernel_apis::InstancesModule>,
@@ -602,7 +602,7 @@ pub struct Stack {
     /// The session's runtime counters (crate::session_stats), for `/usage`.
     pub stats: Arc<SessionStats>,
     /// Where `judge.decide` writes its usage rows: the session's values (see [`Stack::record_judge_rows_in`]).
-    judge_rows: Arc<std::sync::OnceLock<services::SessionValues>>,
+    judge_rows: Arc<std::sync::OnceLock<crate::services::SessionValues>>,
     /// The guard statistics of worktree subagent hosts whose runs ended (TypeScript has one set of file hooks for the
     /// whole session, so they stay in its totals).
     retired_guards: Mutex<Vec<Value>>,
@@ -621,7 +621,7 @@ impl Stack {
     /// `judge.decide` records its calls as usage rows of `session`: for a composer whose modules keep no session
     /// values (an `ultron claude` server); a native session's go to its values already.
     pub fn record_judge_rows_in(&self, session: crate::durable_store::SharedSession) {
-        let _ = self.judge_rows.set(services::SessionValues::shared(session));
+        let _ = self.judge_rows.set(crate::services::SessionValues::shared(session));
     }
 
     /// Rearm per-compaction reminders and situational skills on `lane` after a compaction completes.

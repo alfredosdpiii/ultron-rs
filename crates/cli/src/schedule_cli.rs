@@ -205,7 +205,8 @@ fn find_active_schedule(dir: &std::path::Path, target: &str) -> Result<(daemon::
 
 fn cancel_on_server(server: &instance::Running, session_id: &str, schedule_id: &str) -> Result<(), String> {
     let socket = server.socket.clone();
-    let connection = client::runtime::Connection::connect(&socket, &server.server_id).map_err(|e| e.to_string())?;
+    let connection =
+        crate::client::runtime::Connection::connect(&socket, &server.server_id).map_err(|e| e.to_string())?;
     connection
         .call(
             RpcTarget::Server {

@@ -774,11 +774,6 @@ impl SituationalSkills {
         }
     }
 
-    pub fn with_home(mut self, home: Option<PathBuf>) -> SituationalSkills {
-        self.home = home;
-        self
-    }
-
     pub fn with_hygiene(mut self, level: loki::hygiene::Level) -> SituationalSkills {
         self.hygiene = level;
         self
@@ -995,17 +990,6 @@ pub fn build_observer(
                 .with_hygiene(hygiene),
         )
     })
-}
-
-/// The session's observer, or `None` when no rule applies.
-pub fn session_observer(
-    settings: &Value,
-    cwd: &Path,
-    resolve: Box<Resolve>,
-    engineering: Box<Engineering>,
-    hygiene: loki::hygiene::Level,
-) -> Option<Arc<dyn CellObserver>> {
-    build_observer(settings, cwd, resolve, engineering, hygiene).map(|observer| observer as Arc<dyn CellObserver>)
 }
 
 #[cfg(test)]

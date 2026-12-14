@@ -327,7 +327,7 @@ impl LinkSession {
             json!([{"targetId": target, "summarize": summarize, "label": null, "customInstructions": instructions}]),
         );
         let result = started
-            .and_then(|(connection, request)| connection.wait(&request).map_err(client::lost::message))
+            .and_then(|(connection, request)| connection.wait(&request).map_err(crate::client::lost::message))
             .map_err(|error| {
                 error
                     .strip_prefix("session_operation_failed: ")
@@ -599,8 +599,8 @@ impl LinkSession {
         );
         let ui = self.ui.clone();
         std::thread::spawn(move || {
-            let result =
-                started.and_then(|(connection, request)| connection.wait(&request).map_err(client::lost::message));
+            let result = started
+                .and_then(|(connection, request)| connection.wait(&request).map_err(crate::client::lost::message));
             let event = LaneEvent::BashDone(result.map(|value| bash_result(&value.unwrap_or_default())));
             let _ = ui.send(UiEvent::Lane(event));
         });
@@ -615,8 +615,8 @@ impl LinkSession {
         );
         let ui = self.ui.clone();
         std::thread::spawn(move || {
-            let result =
-                started.and_then(|(connection, request)| connection.wait(&request).map_err(client::lost::message));
+            let result = started
+                .and_then(|(connection, request)| connection.wait(&request).map_err(crate::client::lost::message));
             if let Err(error) = result {
                 let error = error
                     .strip_prefix("session_operation_failed: ")
@@ -657,7 +657,10 @@ impl LinkSession {
                         send(LaneEvent::Status(notification.as_str().unwrap_or_default().to_string()));
                     }
                 }
-                Err(error) => send(LaneEvent::Status(format!("Error: {}", client::lost::message(error)))),
+                Err(error) => send(LaneEvent::Status(format!(
+                    "Error: {}",
+                    crate::client::lost::message(error)
+                ))),
             }
         });
     }
@@ -705,7 +708,7 @@ impl LinkSession {
         let ui = self.ui.clone();
         std::thread::spawn(move || {
             let result = started
-                .and_then(|(connection, request)| connection.wait(&request).map_err(client::lost::message))
+                .and_then(|(connection, request)| connection.wait(&request).map_err(crate::client::lost::message))
                 .map(|text| text.and_then(|t| t.as_str().map(str::to_string)).unwrap_or_default())
                 .map_err(|e| {
                     e.strip_prefix("session_operation_failed: ")

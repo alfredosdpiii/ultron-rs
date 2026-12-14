@@ -28,11 +28,25 @@ fn committed(install: &Install, file: &str, text: &str) {
     git(&project, home, &["init", "-q", "-b", "main"]);
     git(&project, home, &["config", "user.email", "t@example.com"]);
     git(&project, home, &["config", "user.name", "T"]);
-    // `loki init --minimal`: the engine and the default policy in .loki/.
-    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/loki-engine");
+    // Default Loki policy in .loki/ (LokiGuard runs the pure-Rust engine in-process).
     std::fs::create_dir_all(project.join(".loki")).unwrap();
-    std::fs::copy(engine.join("loki.py"), project.join(".loki/loki.py")).unwrap();
-    std::fs::copy(engine.join("templates/loki.json"), project.join(".loki/loki.json")).unwrap();
+    std::fs::write(
+        project.join(".loki/loki.json"),
+        r#"{
+  "approved_dependencies": null,
+  "rule_packs": ["core", "python", "typescript", "phoenix", "shell"],
+  "elixir_security": {"sobelow": {"block": "high", "warn": "medium"}},
+  "shell_commands": [],
+  "commands": {
+    "contract": [],
+    "property": [],
+    "differential": [],
+    "mutation": []
+  }
+}
+"#,
+    )
+    .unwrap();
     std::fs::write(project.join(file), text).unwrap();
     git(&project, home, &["add", "-A"]);
     git(&project, home, &["-c", "commit.gpgsign=false", "commit", "-qm", "init"]);

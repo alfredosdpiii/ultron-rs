@@ -314,7 +314,7 @@ pub fn start_server(home: &Home, server_id: &str) -> ServerProcess {
         .unwrap();
     let socket = home.server_dir().join(format!("{server_id}.sock"));
     let deadline = Instant::now() + HANG_GUARD;
-    while client::runtime::Connection::connect(&socket, server_id).is_err() {
+    while cli::client::runtime::Connection::connect(&socket, server_id).is_err() {
         assert!(Instant::now() < deadline, "server did not start");
         std::thread::sleep(Duration::from_millis(20));
     }

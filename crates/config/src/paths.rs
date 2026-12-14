@@ -8,8 +8,6 @@ pub const CONFIG_DIR_NAME: &str = ".pi";
 pub const AGENT_CONFIG_DIR_NAME: &str = ".ultron";
 /// `${APP_NAME.toUpperCase()}_CODING_AGENT_DIR` for the `ultron` app name.
 pub const ENV_AGENT_DIR: &str = "ULTRON_CODING_AGENT_DIR";
-/// Override for Ultron's disk-backed scratch/temp directory (`<agent dir>/tmp` by default).
-pub const ENV_TMP_DIR: &str = "ULTRON_TMPDIR";
 /// `${APP_NAME.toUpperCase()}_CODING_AGENT_SESSION_DIR`.
 pub const ENV_SESSION_DIR: &str = "ULTRON_CODING_AGENT_SESSION_DIR";
 /// Override for the local pure-Rust L0/L1/L2 memory log directory (`off` disables it).

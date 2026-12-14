@@ -4,13 +4,13 @@
 //! with one, one multipart file part per bundle file with its name and content type) and makes the same of the
 //! answer (the report id, or the same error). An upload cancelled while it waits reports nothing.
 
+use cli::telemetry::bug_report::BugReportBundle;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
-use telemetry::bug_report::BugReportBundle;
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../fixtures/bug_upload.json")).unwrap()

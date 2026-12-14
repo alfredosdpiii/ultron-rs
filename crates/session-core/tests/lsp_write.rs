@@ -1,5 +1,5 @@
 //! A session's `write()` of a source file comes back with the errors its language server finds in the new text
-//! (session_core::compose adds `lsp::LspGuard` to the host's file hooks), the write itself going through; with
+//! (session_core::compose adds `session_core::lsp::LspGuard` to the host's file hooks), the write itself going through; with
 //! `ULTRON_LSP=off` no server starts. The server is the scripted one of `crates/lsp/tests`.
 
 use crate::p_session_support;
@@ -8,7 +8,7 @@ use p_session_support::{Setup, actor, in_order, text, tool};
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 
-const FAKE: &str = include_str!("../../lsp/tests/fake_server.py");
+const FAKE: &str = include_str!("lsp_fake_server.py");
 const CELL: &str = "await write('app.py', 'x = 1\\ny = ERROR\\n')\nprint('written')";
 
 /// A directory to put first on the session's PATH: the scripted server as `pyright-langserver`, which leaves a
@@ -42,7 +42,7 @@ fn written_with(lsp: &str) -> (String, bool) {
             files: vec![("pyproject.toml", Vec::new())],
             vars: vec![
                 ("PATH", format!("{}:/usr/local/bin:/usr/bin:/bin", bin.path().display())),
-                (lsp::LSP_ENV, lsp.into()),
+                (session_core::lsp::LSP_ENV, lsp.into()),
             ],
             ..Setup::default()
         },

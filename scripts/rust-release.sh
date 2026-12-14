@@ -88,7 +88,6 @@ mkdir -p "$stage/licenses"
 cp "$binary" "$stage/ultron"
 cp "$root/scripts/rust-release/install.sh" "$stage/install.sh"
 cp "$root/scripts/rust-release/README.md" "$root/scripts/rust-release/NOTICE" "$root/LICENSE" "$stage/"
-cp "$root/packages/coding-agent/src/ultron/loki-engine/LICENSE" "$stage/licenses/loki-engine.LICENSE"
 for skill in "$root"/packages/coding-agent/skills/*/LICENSE; do
     cp "$skill" "$stage/licenses/skills-$(basename "$(dirname "$skill")").LICENSE"
 done

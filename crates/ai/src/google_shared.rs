@@ -75,14 +75,6 @@ pub fn disabled_google_thinking_config(model: &Model) -> Result<Value, String> {
     Ok(json!({ "thinkingLevel": to_google_thinking_level(level) }))
 }
 
-/// Keep the last non-empty signature seen for a streamed block.
-pub fn retain_thought_signature(existing: Option<String>, incoming: Option<&str>) -> Option<String> {
-    match incoming {
-        Some(sig) if !sig.is_empty() => Some(sig.to_string()),
-        _ => existing,
-    }
-}
-
 /// Google requires base64 (`TYPE_BYTES`) signatures.
 fn is_valid_thought_signature(signature: Option<&str>) -> bool {
     let Some(sig) = signature.filter(|s| !s.is_empty()) else {

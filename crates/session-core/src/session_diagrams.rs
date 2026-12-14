@@ -6,8 +6,8 @@
 //! the tool result's display only.
 
 use crate::compose::Config;
+use crate::diagram::{DiagramConfig, DiagramModule, NODE_TIMEOUT, ShownDiagram, ThemeInputs};
 use crate::view_images::ViewImages;
-use diagram::{DiagramConfig, DiagramModule, NODE_TIMEOUT, ShownDiagram, ThemeInputs};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 

@@ -360,7 +360,7 @@ fn no_hand_rolled_tmp_rename_in_prod_src() {
     const EXEMPT: [&str; 5] = [
         "cli/src/assets.rs",
         "config/src/paths.rs",
-        "diagram/src/lib.rs",
+        "session-core/src/diagram/mod.rs",
         "jsrt/src/fs.rs",
         "review/src/checkout.rs",
     ];
@@ -436,7 +436,7 @@ fn no_raw_settings_get_for_owned_keys() {
 #[test]
 fn no_new_god_files() {
     const MAX_LINES: usize = 1_200;
-    const GRANDFATHERED: [(&str, usize); 28] = [
+    const GRANDFATHERED: [(&str, usize); 27] = [
         ("ai/src/anthropic.rs", 1247),
         ("ai/src/antigravity/mod.rs", 1358),
         ("ai/src/aws_credentials.rs", 1410),
@@ -446,7 +446,6 @@ fn no_new_god_files() {
         ("ai/src/openai_responses.rs", 1281),
         ("claude-root/src/mcp_server.rs", 1598),
         ("cli/src/setup_wizard.rs", 1759),
-        ("client/src/runtime.rs", 1306),
         ("delegation/src/usage.rs", 1397),
         ("delegation/src/worktrees.rs", 1739),
         ("durable/src/transaction.rs", 1312),

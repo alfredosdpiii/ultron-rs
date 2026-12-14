@@ -23,24 +23,62 @@ from typing import Any, Callable
 import autoreview_tests as testing
 from autoreview_static_checks import (
     LOKI_BATCH_BYTES as LOKI_BATCH_BYTES,
+)
+from autoreview_static_checks import (
     LOKI_NIT_RULES as LOKI_NIT_RULES,
+)
+from autoreview_static_checks import (
     LOKI_SECURITY_RULES as LOKI_SECURITY_RULES,
+)
+from autoreview_static_checks import (
     MAX_ORPHAN_FINDINGS as MAX_ORPHAN_FINDINGS,
+)
+from autoreview_static_checks import (
     MAX_STAGE_FINDINGS as MAX_STAGE_FINDINGS,
+)
+from autoreview_static_checks import (
     RUFF_NIT_RULES as RUFF_NIT_RULES,
+)
+from autoreview_static_checks import (
     RUFF_RULES as RUFF_RULES,
+)
+from autoreview_static_checks import (
     STAGES as STAGES,
+)
+from autoreview_static_checks import (
     TOOL_TIMEOUT_S as TOOL_TIMEOUT_S,
+)
+from autoreview_static_checks import (
     Executor as Executor,
+)
+from autoreview_static_checks import (
     Which as Which,
+)
+from autoreview_static_checks import (
     _broken as _broken,
+)
+from autoreview_static_checks import (
     _broken_external_base as _broken_external_base,
+)
+from autoreview_static_checks import (
     _finding as _finding,
+)
+from autoreview_static_checks import (
     _loki_batches as _loki_batches,
+)
+from autoreview_static_checks import (
     _new_lines as _new_lines,
+)
+from autoreview_static_checks import (
     _parsing_python as _parsing_python,
+)
+from autoreview_static_checks import (
     _Stage as _Stage,
+)
+from autoreview_static_checks import (
     _text_of as _text_of,
+)
+from autoreview_static_checks import (
     collect_static_inputs,
     find_orphaned_private_helpers,
     format_static_result,
@@ -79,64 +117,6 @@ CONTRADICTED_BY = (
         ),
     ),
 )
-
-
-def broken_js_base(
-    path: str,
-    base: str,
-    node: str,
-    workdir: str,
-    executor: Executor,
-) -> bool:
-    """Whether the base commit's version of a JavaScript file failed `node --check` as well."""
-    return _broken_external_base(
-        path, base, [node, "--check"], workdir, executor, testing.sandbox_env
-    )
-
-
-def _compile(
-    stage: _Stage,
-    heads: dict[str, str],
-    bases: dict[str, str | None],
-    workdir: str,
-    which: Which,
-    executor: Executor,
-) -> None:
-    run_compile_stage(
-        stage, heads, bases, workdir, which, executor, testing.sandbox_env
-    )
-
-
-def _lint(
-    stage: _Stage,
-    heads: dict[str, str],
-    added: dict[str, set[int]],
-    workdir: str,
-    which: Which,
-    executor: Executor,
-) -> None:
-    run_lint_stage(stage, heads, added, workdir, which, executor, testing.sandbox_env)
-
-
-def _typecheck(
-    stage: _Stage,
-    heads: dict[str, str],
-    added: dict[str, set[int]],
-    workdir: str,
-    which: Which,
-    executor: Executor,
-) -> None:
-    run_typecheck_stage(stage, heads, added, workdir, which, executor, testing.sandbox_env)
-
-
-async def _loki(
-    stage: _Stage,
-    rlm: Any,
-    heads: dict[str, str],
-    bases: dict[str, str | None],
-    added: dict[str, set[int]],
-) -> None:
-    await run_loki_stage(stage, rlm, heads, bases, added)
 
 
 async def run_static(

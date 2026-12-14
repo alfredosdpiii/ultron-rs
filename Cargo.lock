@@ -2816,7 +2816,6 @@ dependencies = [
  "ultron-lanes",
  "ultron-memorantado",
  "ultron-protocol",
- "ultron-services",
  "ultron-session-core",
  "ultron-session-file",
  "ultron-session-journal",
@@ -2828,6 +2827,9 @@ name = "ultron-agent"
 version = "1.0.2"
 dependencies = [
  "base64 0.23.1",
+ "crc32fast",
+ "flate2",
+ "form_urlencoded",
  "image",
  "indexmap",
  "loki-guardrails",
@@ -2835,8 +2837,8 @@ dependencies = [
  "regex",
  "reqwest",
  "rustix",
+ "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
  "ultron-agent-core",
@@ -2845,7 +2847,6 @@ dependencies = [
  "ultron-blocking-http",
  "ultron-chord-delta",
  "ultron-claude-root",
- "ultron-client",
  "ultron-config",
  "ultron-daemon",
  "ultron-delegation",
@@ -2862,7 +2863,6 @@ dependencies = [
  "ultron-mcp",
  "ultron-memorantado",
  "ultron-model-scope",
- "ultron-optimize",
  "ultron-protocol",
  "ultron-resources",
  "ultron-review",
@@ -2873,7 +2873,6 @@ dependencies = [
  "ultron-session-file",
  "ultron-session-journal",
  "ultron-signals",
- "ultron-telemetry",
  "ultron-theme",
  "ultron-tui",
  "ultron-usage",
@@ -2949,7 +2948,6 @@ dependencies = [
 name = "ultron-claude-root"
 version = "1.0.2"
 dependencies = [
- "indexmap",
  "loki-guardrails",
  "regex",
  "rustix",
@@ -2975,20 +2973,6 @@ dependencies = [
  "ultron-session-journal",
  "ultron-signals",
  "ultron-usage",
-]
-
-[[package]]
-name = "ultron-client"
-version = "1.0.2"
-dependencies = [
- "serde_json",
- "tempfile",
- "tokio",
- "ultron-chord-delta",
- "ultron-jsrt",
- "ultron-protocol",
- "ultron-server",
- "ultron-websocket",
 ]
 
 [[package]]
@@ -3066,20 +3050,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ultron-diagram"
-version = "1.0.2"
-dependencies = [
- "resvg",
- "serde_json",
- "tempfile",
- "ultron-jsrt",
- "ultron-kernel",
- "ultron-kernel-apis",
- "ultron-signals",
- "ultron-theme",
-]
-
-[[package]]
 name = "ultron-durable"
 version = "1.0.2"
 dependencies = [
@@ -3088,21 +3058,6 @@ dependencies = [
  "serde_json",
  "ultron-chord-delta",
  "ultron-jsrt",
-]
-
-[[package]]
-name = "ultron-graph"
-version = "1.0.2"
-dependencies = [
- "serde_json",
- "tempfile",
- "ultron-blocking-http",
- "ultron-config",
- "ultron-jsrt",
- "ultron-kernel",
- "ultron-kernel-apis",
- "ultron-knowledge",
- "ultron-memorantado",
 ]
 
 [[package]]
@@ -3232,7 +3187,6 @@ name = "ultron-judge"
 version = "1.0.2"
 dependencies = [
  "serde_json",
- "tempfile",
  "tokio",
  "ultron-ai",
  "ultron-blocking-http",
@@ -3309,21 +3263,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ultron-lsp"
-version = "1.0.2"
-dependencies = [
- "loki-guardrails",
- "rustix",
- "serde_json",
- "tempfile",
- "ultron-host",
- "ultron-jsrt",
- "ultron-kernel",
- "ultron-sandbox",
- "url",
-]
-
-[[package]]
 name = "ultron-mcp"
 version = "1.0.2"
 dependencies = [
@@ -3371,23 +3310,6 @@ version = "1.0.2"
 dependencies = [
  "serde_json",
  "ultron-jsrt",
-]
-
-[[package]]
-name = "ultron-optimize"
-version = "1.0.2"
-dependencies = [
- "serde_json",
- "tempfile",
- "ultron-ai",
- "ultron-blocking-http",
- "ultron-config",
- "ultron-delegation",
- "ultron-jsrt",
- "ultron-judge",
- "ultron-kernel",
- "ultron-kernel-apis",
- "ultron-review",
 ]
 
 [[package]]
@@ -3472,26 +3394,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ultron-services"
-version = "1.0.2"
-dependencies = [
- "fancy-regex 0.19.2",
- "serde_json",
- "tempfile",
- "ultron-jsrt",
- "ultron-kernel",
- "ultron-kernel-apis",
- "ultron-session-journal",
-]
-
-[[package]]
 name = "ultron-session-core"
 version = "1.0.2"
 dependencies = [
  "base64 0.23.1",
+ "fancy-regex 0.19.2",
  "indexmap",
  "loki-guardrails",
  "regex",
+ "resvg",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -3502,9 +3414,7 @@ dependencies = [
  "ultron-compaction",
  "ultron-config",
  "ultron-delegation",
- "ultron-diagram",
  "ultron-durable",
- "ultron-graph",
  "ultron-harness",
  "ultron-herdr",
  "ultron-hindsight",
@@ -3517,7 +3427,6 @@ dependencies = [
  "ultron-kernel-apis",
  "ultron-knowledge",
  "ultron-lanes",
- "ultron-lsp",
  "ultron-mcp",
  "ultron-memorantado",
  "ultron-memory-log",
@@ -3525,11 +3434,13 @@ dependencies = [
  "ultron-protocol",
  "ultron-resources",
  "ultron-sandbox",
- "ultron-services",
  "ultron-session-file",
  "ultron-session-journal",
+ "ultron-signals",
+ "ultron-theme",
  "ultron-usage",
  "ultron-verify-store",
+ "url",
 ]
 
 [[package]]
@@ -3561,20 +3472,6 @@ dependencies = [
  "nix",
  "rustix",
  "signal-hook",
-]
-
-[[package]]
-name = "ultron-telemetry"
-version = "1.0.2"
-dependencies = [
- "crc32fast",
- "flate2",
- "form_urlencoded",
- "serde",
- "serde_json",
- "tempfile",
- "ultron-jsrt",
- "url",
 ]
 
 [[package]]
@@ -3629,7 +3526,6 @@ name = "ultron-verify-store"
 version = "1.0.2"
 dependencies = [
  "loki-guardrails",
- "regex",
  "serde",
  "serde_json",
  "tempfile",

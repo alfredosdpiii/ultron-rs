@@ -201,7 +201,7 @@ fn cli_durable_server_idle_without_schedules_starts_no_run_of_its_own() {
     assert_eq!(code, 0, "{err}");
     let (id, socket) = out.trim().split_once('\t').unwrap();
     // Started, reachable and answering (its journals read): no worker and no provider request of its own.
-    let connection = client::runtime::Connection::connect(Path::new(socket), id).unwrap();
+    let connection = cli::client::runtime::Connection::connect(Path::new(socket), id).unwrap();
     let listed = connection
         .call(
             connection.server_target(),

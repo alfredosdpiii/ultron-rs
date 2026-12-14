@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The session usage row of one judge call: its tokens and cost (`details.cost` null when the backend reported
 /// none, so the row's zero is not mistaken for a known price).
-fn usage_row(values: &services::SessionValues, receipt: &Receipt) {
+fn usage_row(values: &crate::services::SessionValues, receipt: &Receipt) {
     if values.handed_over() {
         return;
     }
@@ -83,7 +83,7 @@ pub fn module(
     config: &Arc<Config>,
     root_model: Arc<Mutex<Model>>,
     keys: Keys,
-    rows: Arc<OnceLock<services::SessionValues>>,
+    rows: Arc<OnceLock<crate::services::SessionValues>>,
     ledger: Arc<OnceLock<UsageLedger>>,
 ) -> JudgeModule {
     let settings = config.settings_reader();

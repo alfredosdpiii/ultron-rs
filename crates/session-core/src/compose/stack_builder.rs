@@ -9,7 +9,7 @@ type DelegationParts = (
 );
 
 struct StackStores {
-    values: Option<services::SessionValues>,
+    values: Option<crate::services::SessionValues>,
     config: Arc<Config>,
     session_id: String,
 }
@@ -51,8 +51,8 @@ impl StackStores {
         }
     }
 
-    fn local_services(&self) -> Arc<services::LocalServices> {
-        Arc::new(services::LocalServices::worker(match &self.values {
+    fn local_services(&self) -> Arc<crate::services::LocalServices> {
+        Arc::new(crate::services::LocalServices::worker(match &self.values {
             Some(values) => Box::new(values.keyed(session_journal::ns::LOCAL)),
             None => Box::new(kernel_apis::artifacts::FileKeyedDocuments::new(
                 self.config
@@ -77,9 +77,9 @@ struct PreparedApis {
     keys: crate::request_keys::Keys,
     root_model: Arc<Mutex<Model>>,
     judge_ledger: Arc<std::sync::OnceLock<UsageLedger>>,
-    judge_rows: Arc<std::sync::OnceLock<services::SessionValues>>,
+    judge_rows: Arc<std::sync::OnceLock<crate::services::SessionValues>>,
     skill_checks: Arc<std::sync::OnceLock<delegation::spawn_contract::CheckRunner>>,
-    refinements: services::local::InstructionHook,
+    refinements: crate::services::local::InstructionHook,
     ledger: crate::auto_refine::Ledger,
     mined_procedures: Arc<delegation::procedure_miner::ProcedureStore>,
 }
@@ -254,7 +254,8 @@ impl Runtime {
         let local = stores.local_services();
         let branch = stores.values.as_ref().map(crate::session_modules::main_branch);
         let project_memory = memory.as_ref().map(|m| Arc::new(m.clone()));
-        let refinements = services::instruction_hook_with_memory(local.clone(), branch.clone(), project_memory.clone());
+        let refinements =
+            crate::services::instruction_hook_with_memory(local.clone(), branch.clone(), project_memory.clone());
         let ledger = crate::auto_refine::Ledger {
             services: local.clone(),
             branch: branch.clone(),
@@ -277,7 +278,7 @@ impl Runtime {
         let root_model = Arc::new(Mutex::new(model.clone()));
         self.system.set_model(&model.id);
         let judge_ledger: Arc<std::sync::OnceLock<UsageLedger>> = Arc::default();
-        let judge_rows: Arc<std::sync::OnceLock<services::SessionValues>> = Arc::default();
+        let judge_rows: Arc<std::sync::OnceLock<crate::services::SessionValues>> = Arc::default();
         if let Some(values) = &stores.values {
             let _ = judge_rows.set(values.clone());
         }
@@ -361,8 +362,8 @@ impl Runtime {
         &self,
         stores: &StackStores,
         session_id: &str,
-        local: Arc<services::LocalServices>,
-        branch: Option<services::BranchSource>,
+        local: Arc<crate::services::LocalServices>,
+        branch: Option<crate::services::BranchSource>,
         project_memory: Option<Arc<MemoryService>>,
         memory: Option<MemoryService>,
         procedures: Arc<delegation::skill_runs::SkillRuns>,
@@ -375,8 +376,11 @@ impl Runtime {
     ) -> ApiModules {
         let config = &self.config;
         ApiModules {
-            local: services::local_module(local, branch, project_memory),
-            gates: Arc::new(services::ReleaseGateModule::new(stores.module("release-gates"), None)),
+            local: crate::services::local_module(local, branch, project_memory),
+            gates: Arc::new(crate::services::ReleaseGateModule::new(
+                stores.module("release-gates"),
+                None,
+            )),
             procedures,
             skills,
             memory: Arc::new(MemoryApi {

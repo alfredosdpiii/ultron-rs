@@ -3,9 +3,9 @@
 //! default; `--live` (with `--budget`) is the only way it spends.
 
 use crate::Env;
-use optimize::judge::{JudgeSet, Recorder, Recording, Replay};
-use optimize::memory::{MemorySet, Reference};
-use optimize::{Point, Store, frontier};
+use crate::optimize::judge::{JudgeSet, Recorder, Recording, Replay};
+use crate::optimize::memory::{MemorySet, Reference};
+use crate::optimize::{Point, Store, frontier};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -202,7 +202,7 @@ fn load_judge_recording(
                 let path = run.env.cwd.join(file);
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?
             }
-            None => optimize::judge::RECORDING.to_string(),
+            None => crate::optimize::judge::RECORDING.to_string(),
         };
         return Ok((Recording::parse(&text)?, "offline"));
     }
@@ -241,7 +241,7 @@ fn fit_and_propose_judge(
         crate::judge_cli::settings(run.env),
         judge::SeatDeps::new(replay.clone(), none.clone(), none),
     );
-    let fits = optimize::judge::fit(set, recording, &|kind, backend| current.threshold(Some(kind), backend));
+    let fits = crate::optimize::judge::fit(set, recording, &|kind, backend| current.threshold(Some(kind), backend));
     for f in &fits {
         let shown = |t: Option<f64>| t.map_or_else(|| "none".to_string(), |t| format!("{t:.2}"));
         let _ = writeln!(
@@ -258,28 +258,28 @@ fn fit_and_propose_judge(
             f.note
         );
     }
-    let proposal = optimize::judge::proposal(set, recording, &fits, &run.at);
+    let proposal = crate::optimize::judge::proposal(set, recording, &fits, &run.at);
     let path = run.store.write("judge", "proposals", &run.stamp, &proposal)?;
     let _ = writeln!(run.err, "Threshold proposal (not applied): {}", path.display());
     Ok(run
         .variants
         .take()
-        .unwrap_or_else(|| optimize::judge::default_variants(&fits)))
+        .unwrap_or_else(|| crate::optimize::judge::default_variants(&fits)))
 }
 
 fn judge(run: &mut Run) -> Result<Vec<Measured>, String> {
-    let set = Arc::new(JudgeSet::load(optimize::judge::CASES)?);
+    let set = Arc::new(JudgeSet::load(crate::optimize::judge::CASES)?);
     let signal = kernel::Signal::new();
     let (recording, mode) = load_judge_recording(run, &set, &signal)?;
     let replay = Arc::new(Replay::new(set.clone(), recording.clone())?);
     let variants = fit_and_propose_judge(run, &set, &recording, &replay)?;
     let mut measured = Vec::new();
     for (name, config) in variants {
-        optimize::judge::check_config(&config).map_err(|e| format!("variant {name}: {e}"))?;
+        crate::optimize::judge::check_config(&config).map_err(|e| format!("variant {name}: {e}"))?;
         replay.take_ms();
-        let seat = optimize::judge::replay_seat(&config, replay.clone());
-        let verdicts = optimize::judge::decide_all(&seat, &set, &signal);
-        let mut point = optimize::judge::point(&set, &config, &verdicts, &replay.take_ms());
+        let seat = crate::optimize::judge::replay_seat(&config, replay.clone());
+        let verdicts = crate::optimize::judge::decide_all(&seat, &set, &signal);
+        let mut point = crate::optimize::judge::point(&set, &config, &verdicts, &replay.take_ms());
         point.mode = mode;
         measured.push((name, config, point));
     }
@@ -330,7 +330,7 @@ fn open_memory_backend(
 }
 
 fn memory(run: &mut Run) -> Result<Vec<Measured>, String> {
-    let set = MemorySet::load(optimize::memory::SET)?;
+    let set = MemorySet::load(crate::optimize::memory::SET)?;
     let signal = kernel::Signal::new();
     let variants = run
         .variants
@@ -338,10 +338,10 @@ fn memory(run: &mut Run) -> Result<Vec<Measured>, String> {
         .unwrap_or_else(|| default_memory_variants(run.options.live));
     let mut measured = Vec::new();
     for (name, config) in variants {
-        optimize::memory::check_config(&config).map_err(|e| format!("variant {name}: {e}"))?;
+        crate::optimize::memory::check_config(&config).map_err(|e| format!("variant {name}: {e}"))?;
         let (backend, live) = open_memory_backend(run, &name, &config)?;
-        optimize::memory::load(&*backend, &set, &signal).map_err(|e| format!("variant {name}: {e}"))?;
-        let mut point = optimize::memory::measure(&*backend, &set, &config, &signal);
+        crate::optimize::memory::load(&*backend, &set, &signal).map_err(|e| format!("variant {name}: {e}"))?;
+        let mut point = crate::optimize::memory::measure(&*backend, &set, &config, &signal);
         if live {
             point.mode = "live";
         } else {
@@ -394,7 +394,7 @@ fn autoreview(run: &mut Run) -> Result<Vec<Measured>, String> {
             .file_stem()
             .map_or("report".into(), |s| s.to_string_lossy().into_owned());
         let report =
-            optimize::autoreview::parse_report(&text, &stem).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::optimize::autoreview::parse_report(&text, &stem).map_err(|e| format!("{}: {e}", path.display()))?;
         reports.push((path.clone(), report));
     }
     if run.options.files.is_empty() {
@@ -406,7 +406,7 @@ fn autoreview(run: &mut Run) -> Result<Vec<Measured>, String> {
         for level in review::plan::LEVELS {
             let name = format!("{}.{level}", slug(&report.name));
             let config = json!({"report": path.display().to_string(), "model": report.name, "blockAt": level});
-            measured.push((name, config, optimize::autoreview::point(report, level)));
+            measured.push((name, config, crate::optimize::autoreview::point(report, level)));
         }
     }
     Ok(measured)

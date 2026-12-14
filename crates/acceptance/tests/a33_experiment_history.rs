@@ -1,6 +1,6 @@
 //! A33: experiment history includes all attempts, and variants do not contaminate each other. Every case of
 //! packages/coding-agent/test/ultron-a33-experiment-history.test.ts with its literal expectations: the experiment
-//! ledger and refinements of `services::LocalServices` (replayed against local-services.ts in
+//! ledger and refinements of `session_core::services::LocalServices` (replayed against local-services.ts in
 //! `crates/services/tests/local_fixture.rs`), and memory through `kernel_apis::MemoryService` over the real
 //! Hindsight adapter with the fake Hindsight as its transport (`memory_support`), one shared server as in production.
 
@@ -10,8 +10,8 @@ use crate::services_support;
 use kernel_apis::MemoryService;
 use memory_support::{FakeHindsight, durable_store, keep_gate, p, sha256, sig};
 use serde_json::{Value, json};
-use services::local::{LocalOptions, LocalServices};
 use services_support::{Documents, rejects};
+use session_core::services::local::{LocalOptions, LocalServices};
 use std::collections::{BTreeMap, HashSet};
 
 fn ledger(documents: &Documents) -> LocalServices {

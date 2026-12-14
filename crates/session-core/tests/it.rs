@@ -9,6 +9,10 @@
 mod executable_support;
 #[path = "../../mcp/tests/support/fake_proxy.rs"]
 mod fake_proxy;
+#[path = "graph_fakes.rs"]
+mod graph_fakes;
+#[path = "../../kernel-apis/tests/common/mod.rs"]
+mod kernel_apis_common;
 #[path = "../../memorantado/tests/support/fake.rs"]
 mod memorantado_fake;
 #[path = "observer.rs"]
@@ -58,6 +62,10 @@ mod copilot_models;
 mod custom_models;
 #[path = "diagram_api.rs"]
 mod diagram_api;
+#[path = "diagram_contrast.rs"]
+mod diagram_contrast;
+#[path = "diagram_mermaid.rs"]
+mod diagram_mermaid;
 #[path = "durable_journal_conformance.rs"]
 mod durable_journal_conformance;
 #[path = "engineering_mode.rs"]
@@ -72,6 +80,10 @@ mod frame_models;
 mod frame_traces;
 #[path = "goal_lanes.rs"]
 mod goal_lanes;
+#[path = "graph_mirror.rs"]
+mod graph_mirror;
+#[path = "graph_module.rs"]
+mod graph_module;
 #[path = "guard_stats_pool.rs"]
 mod guard_stats_pool;
 #[path = "header_env.rs"]
@@ -104,6 +116,8 @@ mod loki_log_lines;
 mod loki_notice;
 #[path = "loki_project_python_session.rs"]
 mod loki_project_python_session;
+#[path = "lsp_diagnostics.rs"]
+mod lsp_diagnostics;
 #[path = "lsp_write.rs"]
 mod lsp_write;
 #[path = "mcp_gateway.rs"]
@@ -160,6 +174,16 @@ mod result_footer;
 mod retry_reopen;
 #[path = "review_command.rs"]
 mod review_command;
+#[path = "services_gates_fixture.rs"]
+mod services_gates_fixture;
+#[path = "services_hook_and_values.rs"]
+mod services_hook_and_values;
+#[path = "services_kernel_fixture.rs"]
+mod services_kernel_fixture;
+#[path = "services_local_fixture.rs"]
+mod services_local_fixture;
+#[path = "services_project_refinements.rs"]
+mod services_project_refinements;
 #[path = "session_env_cancel.rs"]
 mod session_env_cancel;
 #[path = "session_features.rs"]

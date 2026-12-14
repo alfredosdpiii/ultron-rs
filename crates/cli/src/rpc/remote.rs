@@ -16,8 +16,8 @@ use super::events::RpcEventTranslator;
 use super::{Input, Output, Reply};
 use crate::Env;
 use crate::args::Args;
+use crate::client::session::SessionLink;
 use crate::print_mode::Target;
-use client::session::SessionLink;
 use protocol::watch::{QueueKind, WatchEvent};
 use serde_json::{Value, json};
 use session_core::core::Op;
@@ -43,7 +43,11 @@ pub enum Event {
 
 /// `/mcp` dialogs and MCP notices from the worker reach this client as Pi's `extension_ui_request` lines
 /// (rpc-native.ts `uiLoop`); a different session starts again from its open dialogs.
-fn serve_extension_ui(link: client::session::LinkHandle, tx: Sender<Input>, stop: Arc<std::sync::atomic::AtomicBool>) {
+fn serve_extension_ui(
+    link: crate::client::session::LinkHandle,
+    tx: Sender<Input>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
     std::thread::spawn(move || {
         let mut poll = crate::link::ExtensionUiPoll::default();
         while !stop.load(Ordering::SeqCst) {
@@ -371,7 +375,7 @@ impl Remote<'_> {
             let result = connection
                 .wait(&request)
                 .map(|data| Some(data.unwrap_or_default()))
-                .map_err(client::lost::message);
+                .map_err(crate::client::lost::message);
             let _ = tx.send(Input::Event(Event::BashDone { reply, result, pending }));
         });
         Ok(())

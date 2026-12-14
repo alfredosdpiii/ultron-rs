@@ -37,7 +37,6 @@ memorantado = { package = "ultron-memorantado", path = "../memorantado" }
 lanes = { package = "ultron-lanes", path = "../lanes" }
 protocol = { package = "ultron-protocol", path = "../protocol" }
 session-core = { package = "ultron-session-core", path = "../session-core" }
-services = { package = "ultron-services", path = "../services" }
 session-file = { package = "ultron-session-file", path = "../session-file" }
 session-journal = { package = "ultron-session-journal", path = "../session-journal" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }

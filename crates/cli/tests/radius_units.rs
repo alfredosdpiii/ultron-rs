@@ -2,12 +2,12 @@
 //! opens (`prepareClientSession`), and what a Radius recovery shows (`#handleConnectionState`,
 //! `#handleAttachmentState`, `#handleLocalConnectionState`), including when the session is shown again.
 
-use cli::interactive::recovery_events;
-use client::radius::ConnectionState;
-use client::session::{
+use cli::client::radius::ConnectionState;
+use cli::client::session::{
     RemoteSelection, Selected, connection_event, radius_attachment_event, radius_connection_event,
     select_remote_session,
 };
+use cli::interactive::recovery_events;
 use interactive::lane::LaneEvent;
 use serde_json::json;
 

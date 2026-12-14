@@ -97,12 +97,6 @@ pub fn run_end_report(event: &Value, final_text: &str) -> (State, Option<BlockKi
     }
 }
 
-/// The state a run's end reports: its status, error and the final assistant text.
-pub fn run_end_state(event: &Value, final_text: &str) -> (State, Option<String>) {
-    let (state, _, message) = run_end_report(event, final_text);
-    (state, message)
-}
-
 fn message_cost(message: &Value) -> f64 {
     if message["role"] == "assistant" {
         message["usage"]["cost"]["total"].as_f64().unwrap_or(0.0)

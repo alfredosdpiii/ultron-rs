@@ -5,7 +5,7 @@
 
 use crate::daemon_common as common;
 
-use client::runtime::{CallError, Connection};
+use cli::client::runtime::{CallError, Connection};
 use common::{HANG_GUARD, Home, SERVER_ID};
 use protocol::{ClientMessage, DEFAULT_MAX_FRAME_LENGTH, RpcTarget, ServerMessage, ServerMessageDecoder};
 use serde_json::{Value, json};

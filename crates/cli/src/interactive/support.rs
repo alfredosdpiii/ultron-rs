@@ -2,7 +2,7 @@
 
 use super::PI_AGENT_DIR_ENV;
 use crate::Env;
-use client::session::SessionLink as Link;
+use crate::client::session::SessionLink as Link;
 use interactive::lane::{BashResult, LaneEvent, ModelInfo, PromptImage, SessionListing};
 use serde_json::{Value, json};
 use session_core::core::Op;
@@ -116,7 +116,7 @@ pub(super) fn session_call(link: &Link, service: &str, member: &str, args: Value
     connection
         .session_target()
         .and_then(|target| connection.call(target, service, member, args))
-        .map_err(client::lost::message)
+        .map_err(crate::client::lost::message)
 }
 
 /// `/trust`: the worker's `readSettings` and the trust choices for its cwd (`getProjectTrustOptions`).
@@ -241,7 +241,7 @@ pub(super) fn reload_plugins(link: &Link) -> Result<(), String> {
             "reload",
             json!([]),
         )
-        .map_err(client::lost::message)?
+        .map_err(crate::client::lost::message)?
         .unwrap_or(Value::Null);
     session_call(link, protocol::names::SESSION_PLUGINS, "reload", json!([]))?;
     apply_presentation_plugins(&data)
@@ -535,26 +535,26 @@ pub(super) fn catalog(env: &Env) -> Vec<ModelInfo> {
 pub(super) fn session_op_runner(link: &Link) -> Arc<dyn Fn(Op) -> Result<Option<Value>, String> + Send + Sync> {
     let connection = link.connection();
     Arc::new(move |op: Op| {
-        let session = connection.session_target().map_err(client::lost::message)?;
+        let session = connection.session_target().map_err(crate::client::lost::message)?;
         let request = connection
             .start(session, protocol::names::SESSION_OPS, "op", json!([op.to_json()]))
-            .map_err(client::lost::message)?;
-        connection.wait(&request).map_err(client::lost::message)
+            .map_err(crate::client::lost::message)?;
+        connection.wait(&request).map_err(crate::client::lost::message)
     })
 }
 
 /// Start a long call of the attached session (one the worker runs on its own thread, so later calls such as
 /// `abortBash` are not queued behind it) without waiting for it.
 pub(super) fn start_call(
-    connection: &Arc<client::runtime::Connection>,
+    connection: &Arc<crate::client::runtime::Connection>,
     service: &str,
     member: &str,
     args: Value,
-) -> Result<(Arc<client::runtime::Connection>, String), String> {
-    let session = connection.session_target().map_err(client::lost::message)?;
+) -> Result<(Arc<crate::client::runtime::Connection>, String), String> {
+    let session = connection.session_target().map_err(crate::client::lost::message)?;
     let request = connection
         .start(session, service, member, args)
-        .map_err(client::lost::message)?;
+        .map_err(crate::client::lost::message)?;
     Ok((connection.clone(), request))
 }
 

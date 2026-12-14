@@ -454,14 +454,6 @@ impl Admission {
         self.gate.proxy.as_ref()
     }
 
-    pub fn set_one_shot(&self, one_shot: bool) {
-        self.gate.one_shot.store(one_shot, Ordering::SeqCst);
-    }
-
-    pub fn set_eager(&self, eager: bool) {
-        self.gate.eager.store(eager, Ordering::SeqCst);
-    }
-
     /// Refuse further attempts and cut the active upstream exchange and native's connection.
     pub fn abort(&self) {
         self.gate.abort_all();

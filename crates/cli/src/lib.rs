@@ -12,6 +12,7 @@ pub mod autoreview_ban;
 pub mod autoreview_cli;
 pub mod autoreview_toggle;
 pub mod bug_report;
+pub mod client;
 pub mod config_selector;
 pub mod durable_client;
 pub mod experimental;
@@ -32,6 +33,7 @@ pub mod mcp_login;
 pub mod memory_cli;
 pub mod memory_migrate;
 pub mod migrate;
+pub mod optimize;
 pub mod optimize_cli;
 pub mod print_mode;
 pub mod radius_relay;
@@ -49,6 +51,7 @@ pub mod setup_wizard;
 pub mod skills_cli;
 pub mod startup;
 pub mod startup_checks;
+pub mod telemetry;
 pub mod terminal_settings;
 pub mod themes;
 pub mod tools_manager;
@@ -613,7 +616,7 @@ fn resolve_selection(
     }
 }
 
-fn streaming_listener() -> client::runtime::EventListener {
+fn streaming_listener() -> crate::client::runtime::EventListener {
     std::sync::Arc::new(|event: &serde_json::Value| {
         if event["type"] == "message_update"
             && event["frame"]["type"] == "text_delta"

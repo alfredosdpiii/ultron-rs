@@ -1,5 +1,5 @@
 //! A32: skill proposals require evidence, validation, and applicable approval; rejection and rollback hold. Every
-//! case of packages/coding-agent/test/ultron-a32-skill-proposals.test.ts (over `services::LocalServices` with the
+//! case of packages/coding-agent/test/ultron-a32-skill-proposals.test.ts (over `session_core::services::LocalServices` with the
 //! test's procedure validator as the activation check) and of ultron-a32-production-validation.test.ts (the worker's
 //! service, `LocalServices::worker`, over the session's own values in a real format-4 session journal, as
 //! `createWorkerServices` keeps them under `ultron.local`), with their literal expectations.
@@ -7,9 +7,9 @@
 use crate::services_support;
 
 use serde_json::{Value, json};
-use services::SessionValues;
-use services::local::{LocalOptions, LocalServices, Validator};
 use services_support::{Documents, rejects};
+use session_core::services::SessionValues;
+use session_core::services::local::{LocalOptions, LocalServices, Validator};
 use std::sync::Arc;
 
 /// The test's activation validator: a skill proposal must be a complete procedure.

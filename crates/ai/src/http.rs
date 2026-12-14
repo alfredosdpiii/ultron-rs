@@ -61,6 +61,18 @@ pub struct HttpResponse {
     pub body: Box<dyn Body>,
 }
 
+impl HttpResponse {
+    pub(crate) async fn read_text(&mut self) -> String {
+        let mut decoder = crate::jsutil::Utf8Stream::default();
+        let mut text = String::new();
+        while let Ok(Some(chunk)) = self.body.next_chunk().await {
+            text.push_str(&decoder.push(&chunk));
+        }
+        text.push_str(&decoder.finish());
+        text
+    }
+}
+
 /// Sends one request. `Err` is a connection failure (no response).
 pub trait Transport: Send + Sync {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>>;

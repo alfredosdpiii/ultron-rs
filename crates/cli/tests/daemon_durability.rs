@@ -12,7 +12,7 @@
 
 use crate::daemon_common as common;
 
-use client::runtime::{CallError, Connection};
+use cli::client::runtime::{CallError, Connection};
 use common::{Home, assert_no_processes, processes_mentioning, text_reply};
 use protocol::RpcTarget;
 use serde_json::{Value, json};

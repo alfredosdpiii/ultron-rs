@@ -13,13 +13,13 @@ pub fn module(
     config: &Arc<Config>,
     memorantado: Option<memorantado::Endpoint>,
     judge: Arc<judge::JudgeModule>,
-) -> graph::KnowledgeModule {
+) -> crate::graph::KnowledgeModule {
     let settings = config.settings_reader();
     let auth = config::paths::AgentPaths::new(&config.agent_dir).auth();
-    graph::KnowledgeModule::new(
+    crate::graph::KnowledgeModule::new(
         knowledge::default_path(&config.agent_dir),
         config.cwd.clone(),
-        Arc::new(move || graph::Mirrors {
+        Arc::new(move || crate::graph::Mirrors {
             neo4j: config::keys::neo4j_settings(settings().global_settings()),
             memorantado: memorantado.clone(),
         }),

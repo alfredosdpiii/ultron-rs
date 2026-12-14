@@ -12,8 +12,8 @@ use agents_support::{Memory, aborted, adapter, definition, input_of};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::{ProgressModule, SchedulesModule};
 use serde_json::{Value, json};
-use services::ReleaseGateModule;
 use services_support::{Host, Setup, build, rejects};
+use session_core::services::ReleaseGateModule;
 use std::sync::Arc;
 
 const FIXTURE_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

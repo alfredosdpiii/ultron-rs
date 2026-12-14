@@ -17,9 +17,9 @@ use kernel::{HostHandler, Signal, Status};
 use kernel_apis::memory::MemoryBackend;
 use kernel_apis::{ApiModule, MemoryApi, MemoryService, ProgressModule, Request, SchedulesModule, worker_gate};
 use serde_json::{Map, Value, json};
-use services::ReleaseGateModule;
-use services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use services_support::{Down, Host, Setup, build};
+use session_core::services::ReleaseGateModule;
+use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use std::sync::{Arc, Mutex};
 
 /// Hindsight is down: every backend call fails, and is recorded.

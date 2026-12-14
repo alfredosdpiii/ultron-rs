@@ -6,7 +6,7 @@
 //! branch (`mainBranch`).
 
 use crate::durable_store::SharedSession;
-use services::{Branch, BranchSource, SessionDocument, SessionValues};
+use crate::services::{Branch, BranchSource, SessionDocument, SessionValues};
 use std::collections::HashSet;
 use std::sync::Arc;
 

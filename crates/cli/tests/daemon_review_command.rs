@@ -7,7 +7,7 @@
 
 use crate::daemon_common as common;
 
-use client::runtime::Connection;
+use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, SERVER_ID, assert_no_processes, provider, start_server, text_reply};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};

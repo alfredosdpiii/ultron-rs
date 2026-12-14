@@ -4,8 +4,8 @@
 
 use crate::Env;
 use crate::args::Args;
+use crate::client::session::{SessionLink, WatchSink};
 use crate::print_mode::{Target, open_route, server_options, server_start, session_options};
-use client::session::{SessionLink, WatchSink};
 use serde_json::json;
 
 fn rpc_trace(mode: &str, env: &Env, label: &str) {
@@ -70,7 +70,7 @@ pub struct ExtensionUiPoll {
 impl ExtensionUiPoll {
     /// The new requests of `session`. Short polls: a poll held open in the worker would keep it from retiring after
     /// this client is gone.
-    pub fn poll(&mut self, session: &str, connection: &client::runtime::Connection) -> Vec<serde_json::Value> {
+    pub fn poll(&mut self, session: &str, connection: &crate::client::runtime::Connection) -> Vec<serde_json::Value> {
         if self.session.as_deref() != Some(session) {
             self.session = Some(session.to_string());
             self.cursor = None;

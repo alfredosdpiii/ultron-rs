@@ -7,7 +7,7 @@ stitch_version = "0.2.0"
 path = "../.."
 
 [rust.dependencies]
-ultron-diagram = { path = "/src/crates/diagram" }
+ultron-session-core = { path = "/src/crates/session-core" }
 ultron-theme = { path = "/src/crates/theme" }
 
 [fuzz]

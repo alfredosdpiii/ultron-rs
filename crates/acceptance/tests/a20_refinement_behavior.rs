@@ -1,15 +1,15 @@
 //! A20: a versioned refinement changes later behavior and can roll back. Port of
 //! packages/coding-agent/test/ultron-a20-refinement-behavior.test.ts with its literal expectations: the Rust
-//! typed-agent host (`delegation::agents`) with `services::instruction_hook` as its refinement hook (the TS
+//! typed-agent host (`delegation::agents`) with `session_core::services::instruction_hook` as its refinement hook (the TS
 //! `refinements` option: the active `instruction:<definition>` refinement) and the local-services module answering
 //! `refinements.*` through the same request path; the lane records each prompt and completes with "done".
 
 use crate::services_support;
 
 use serde_json::{Value, json};
-use services::instruction_hook;
-use services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use services_support::{Documents, Host, Setup, build};
+use session_core::services::instruction_hook;
+use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use std::sync::Arc;
 
 fn run(host: &Host) -> String {

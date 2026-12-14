@@ -12,8 +12,8 @@
 //!   compaction, the run opens with one `ultron.refinements` custom message listing them.
 //! - Both run only while the `refine.auto` setting is on (default on) and `ULTRON_AUTO_REFINE` is not `off`.
 
+use crate::services::{Branch, BranchSource, LocalServices};
 use serde_json::{Value, json};
-use services::{Branch, BranchSource, LocalServices};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -413,7 +413,7 @@ fn active(records: &[Value]) -> Vec<Value> {
     records
         .iter()
         .filter(|record| record["state"] == "active")
-        .map(services::refinement_view)
+        .map(crate::services::refinement_view)
         .collect()
 }
 
@@ -721,7 +721,7 @@ fn prompt(summary: &str, records: &[Value], scoped_records: &[Value]) -> String 
     let mut history: Vec<Value> = records[records.len().saturating_sub(HISTORY_LIMIT)..]
         .iter()
         .map(|r| {
-            let view = services::refinement_view(r);
+            let view = crate::services::refinement_view(r);
             json!({"id": view["id"], "state": r["state"], "scope": "session", "text": view["text"]})
         })
         .collect();

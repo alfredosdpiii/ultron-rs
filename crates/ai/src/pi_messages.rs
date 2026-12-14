@@ -495,16 +495,6 @@ fn build_request(
     Ok((url, request))
 }
 
-async fn read_error_body(response: &mut HttpResponse) -> String {
-    let mut decoder = Utf8Stream::default();
-    let mut text = String::new();
-    while let Ok(Some(chunk)) = response.body.next_chunk().await {
-        text.push_str(&decoder.push(&chunk));
-    }
-    text.push_str(&decoder.finish());
-    text
-}
-
 async fn drive(
     model: &Model,
     context: &TranscriptContext,
@@ -524,7 +514,7 @@ async fn drive(
     };
     let mut response = sent.map_err(Failure::plain)?;
     if !(200..300).contains(&response.status) {
-        let text = read_error_body(&mut response).await;
+        let text = response.read_text().await;
         return Err(response_failure(model, &url, response.status, &text));
     }
     let terminal = read_events(&mut response, signal, |wire| {

@@ -3,7 +3,7 @@
 use super::support::{apply_presentation_plugins, credentials_saved, image_values, model_info};
 use super::{WORKER_RECOVERY_INTERVAL, opened};
 use crate::Env;
-use client::session::SessionLink as Link;
+use crate::client::session::SessionLink as Link;
 use interactive::lane::{LaneCommand, LaneEvent, PromptImage};
 use interactive::run::UiEvent;
 use serde_json::{Value, json};
@@ -111,7 +111,7 @@ impl LinkSession {
         if self
             .link
             .remote_route()
-            .is_some_and(|route| matches!(route, client::session::RemoteRoute::Radius { .. }))
+            .is_some_and(|route| matches!(route, crate::client::session::RemoteRoute::Radius { .. }))
         {
             return;
         }
@@ -122,7 +122,7 @@ impl LinkSession {
         {
             self.send(LaneEvent::Status(format!(
                 "Error: The session worker stopped again; {}",
-                client::lost::RESUME_HINT
+                crate::client::lost::RESUME_HINT
             )));
             return;
         }

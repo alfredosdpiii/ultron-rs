@@ -17,9 +17,7 @@ blocking-http = { package = "ultron-blocking-http", path = "../blocking-http", v
 compaction = { package = "ultron-compaction", path = "../compaction", version = "=1.0.2" }
 config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
 delegation = { package = "ultron-delegation", path = "../delegation", version = "=1.0.2" }
-diagram = { package = "ultron-diagram", path = "../diagram", version = "=1.0.2" }
 durable = { package = "ultron-durable", path = "../durable", version = "=1.0.2" }
-graph = { package = "ultron-graph", path = "../graph", version = "=1.0.2" }
 harness = { package = "ultron-harness", path = "../harness", version = "=1.0.2" }
 herdr = { package = "ultron-herdr", path = "../herdr", version = "=1.0.2" }
 hindsight = { package = "ultron-hindsight", path = "../hindsight", version = "=1.0.2" }
@@ -34,7 +32,6 @@ kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version
 knowledge = { package = "ultron-knowledge", path = "../knowledge", version = "=1.0.2" }
 lanes = { package = "ultron-lanes", path = "../lanes", version = "=1.0.2" }
 loki.workspace = true
-lsp = { package = "ultron-lsp", path = "../lsp", version = "=1.0.2" }
 mcp = { package = "ultron-mcp", path = "../mcp", version = "=1.0.2" }
 memorantado = { package = "ultron-memorantado", path = "../memorantado", version = "=1.0.2" }
 memory-log = { package = "ultron-memory-log", path = "../memory-log", version = "=1.0.2" }
@@ -44,11 +41,15 @@ regex = "=1.13.1"
 resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
 sandbox = { package = "ultron-sandbox", path = "../sandbox", version = "=1.0.2" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-services = { package = "ultron-services", path = "../services", version = "=1.0.2" }
 session-file = { package = "ultron-session-file", path = "../session-file", version = "=1.0.2" }
 session-journal = { package = "ultron-session-journal", path = "../session-journal", version = "=1.0.2" }
 tokio = { version = "=1.53.2", features = ["rt", "time"] }
 usage = { package = "ultron-usage", path = "../usage", version = "=1.0.2" }
+resvg = { version = "=0.48.1", default-features = false, features = ["text", "system-fonts"] }
+rustix = { version = "=1.1.5", features = ["process", "std"] }
+signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
+theme = { package = "ultron-theme", path = "../theme", version = "=1.0.2" }
+url = "=2.5.8"
 verify-store = { package = "ultron-verify-store", path = "../verify-store", version = "=1.0.2" }
 
 [lints]
@@ -56,6 +57,7 @@ workspace = true
 
 [dev-dependencies]
 base64 = "=0.23.1"
+fancy-regex = "=0.19.2"
 harness = { package = "ultron-harness", path = "../harness", features = ["test-support"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 tempfile = "=3.27.0"

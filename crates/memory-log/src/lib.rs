@@ -146,16 +146,6 @@ impl MemoryStore {
         self.cache.invalidate_citing(target)
     }
 
-    /// L0: removes all cache entries citing any event in `session_id`.
-    pub fn cache_invalidate_session(&mut self, session_id: &str) -> Result<usize> {
-        self.cache.invalidate_session(session_id)
-    }
-
-    /// L0: drops expired cache entries.
-    pub fn cache_prune_expired(&mut self, now_ms: i64) -> Result<usize> {
-        self.cache.prune_expired(now_ms)
-    }
-
     /// L0: returns the top `limit` active entries ordered by access frequency (0-hop context view).
     #[must_use]
     pub fn hot_cache(&self, now_ms: i64, limit: usize) -> Vec<CacheEntry> {

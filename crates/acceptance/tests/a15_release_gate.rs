@@ -1,6 +1,6 @@
 //! A15: baseline versus candidate is recorded; required regressions block. Every case of
 //! packages/coding-agent/test/ultron-release-gate.test.ts with its literal expectations, through the session's
-//! host-request path: `kernel_apis::KernelApis` with `services::ReleaseGateModule` (the request handler a cell's
+//! host-request path: `kernel_apis::KernelApis` with `session_core::services::ReleaseGateModule` (the request handler a cell's
 //! `gates.*` calls reach), its clock fixed at 5000 as the TS `now: () => 5_000`. Module replay against
 //! release-gate.ts: `crates/services/tests/gates_fixture.rs`; through runtime.py: `kernel_fixture.rs`.
 
@@ -8,7 +8,7 @@ use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel::{HostHandler, Signal};
 use kernel_apis::KernelApis;
 use serde_json::{Map, Value, json};
-use services::ReleaseGateModule;
+use session_core::services::ReleaseGateModule;
 use std::sync::Arc;
 
 const FIXTURE: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";

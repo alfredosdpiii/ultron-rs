@@ -28,9 +28,8 @@ model-scope = { package = "ultron-model-scope", path = "../model-scope", version
 resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
 review = { package = "ultron-review", path = "../review", version = "=1.0.2" }
 knowledge = { package = "ultron-knowledge", path = "../knowledge", version = "=1.0.2" }
-tokio = { version = "=1.53.2", features = ["rt", "time"] }
+tokio = { version = "=1.53.2", features = ["rt", "time", "net"] }
 claude-root = { package = "ultron-claude-root", path = "../claude-root", version = "=1.0.2" }
-client = { package = "ultron-client", path = "../client", version = "=1.0.2" }
 config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
 daemon = { package = "ultron-daemon", path = "../daemon", version = "=1.0.2" }
 delegation = { package = "ultron-delegation", path = "../delegation", version = "=1.0.2" }
@@ -43,7 +42,6 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls",
 jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
 judge = { package = "ultron-judge", path = "../judge", version = "=1.0.2" }
 kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version = "=1.0.2" }
-optimize = { package = "ultron-optimize", path = "../optimize", version = "=1.0.2" }
 sandbox = { package = "ultron-sandbox", path = "../sandbox", version = "=1.0.2" }
 session-core = { package = "ultron-session-core", path = "../session-core", version = "=1.0.2" }
 server = { package = "ultron-server", path = "../server", version = "=1.0.2" }
@@ -54,11 +52,15 @@ protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.
 rlm-views = { package = "ultron-rlm-views", path = "../rlm-views", version = "=1.0.2" }
 session-file = { package = "ultron-session-file", path = "../session-file", version = "=1.0.2" }
 signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
-telemetry = { package = "ultron-telemetry", path = "../telemetry", version = "=1.0.2" }
-sha2 = "=0.10.9"
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+serde_json = { version = "=1.0.151", features = ["float_roundtrip", "preserve_order"] }
 theme = { package = "ultron-theme", path = "../theme", version = "=1.0.2" }
 tui = { package = "ultron-tui", path = "../tui", version = "=1.0.2" }
+chord-delta = { package = "ultron-chord-delta", path = "../chord-delta", version = "=1.0.2" }
+crc32fast = "=1.5.2"
+flate2 = "=1.1.10"
+form_urlencoded = "=1.2.2"
+serde = { version = "=1.0.229", features = ["derive"] }
+websocket = { package = "ultron-websocket", path = "../websocket", version = "=1.0.2" }
 url = "=2.5.8"
 usage = { package = "ultron-usage", path = "../usage", version = "=1.0.2" }
 verify-store = { package = "ultron-verify-store", path = "../verify-store", version = "=1.0.2" }
@@ -67,11 +69,9 @@ workbench = { package = "ultron-workbench", path = "../workbench", version = "=1
 [dev-dependencies]
 indexmap = "=2.14.2"
 base64 = "=0.23.1"
-chord-delta = { package = "ultron-chord-delta", path = "../chord-delta" }
 regex = "=1.13.1"
 rustix = { version = "=1.1.5", features = ["net", "process", "std"] }
 tempfile = "=3.27.0"
-websocket = { package = "ultron-websocket", path = "../websocket" }
 
 [lints]
 workspace = true

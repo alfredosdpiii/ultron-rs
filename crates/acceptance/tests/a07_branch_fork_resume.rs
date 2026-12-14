@@ -1,7 +1,7 @@
 //! A07: branch, fork and resume restore matching state, and no lesson from an abandoned branch leaks. Every case of
 //! packages/coding-agent/test/ultron-a07-branch-fork-resume.test.ts and ultron-a07-lesson-branches.test.ts with
 //! their literal expectations, over real format-4 session journals (`session_journal`: create, open, tree fork,
-//! delete) whose values hold the whole Ultron state, as the session worker keeps it (`services::SessionValues`): the
+//! delete) whose values hold the whole Ultron state, as the session worker keeps it (`session_core::services::SessionValues`): the
 //! task journal, definition registry and usage ledger of the typed-agent host, the progress module, the memory
 //! journal and the local services (lessons are instruction refinements, injected into later child prompts by the
 //! host's refinement hook). Hindsight is the TS test's external stand-in shared by every session.
@@ -17,9 +17,9 @@ use kernel::Signal;
 use kernel_apis::memory::MemoryBackend;
 use kernel_apis::{MemoryApi, MemoryService, ProgressModule, worker_gate};
 use serde_json::{Map, Value, json};
-use services::local::{Branch, LocalServices, LocalServicesModule};
-use services::{SessionValues, instruction_hook};
 use services_support::{Host, Setup, build, rejects};
+use session_core::services::local::{Branch, LocalServices, LocalServicesModule};
+use session_core::services::{SessionValues, instruction_hook};
 use session_journal::ns::BRANCH_TIP;
 use session_journal::{ForkOptions, Metadata, SessionRepo, SystemClock, Write};
 use std::collections::HashSet;

@@ -1,6 +1,6 @@
 //! A19: the refiner cannot alter policy, grants, or acceptance tests. Every case of
 //! packages/coding-agent/test/ultron-a19-refiner-protected.test.ts with its literal expectations, over
-//! `services::LocalServices` (the port of `NativeLocalServices`, replayed against local-services.ts in
+//! `session_core::services::LocalServices` (the port of `NativeLocalServices`, replayed against local-services.ts in
 //! `crates/services/tests/local_fixture.rs`); the third case through the session's host-request path (the typed-agent
 //! host, `KernelApis` with the local-services module).
 
@@ -8,8 +8,8 @@ use crate::services_support;
 
 use kernel_apis::artifacts::KeyedDocuments;
 use serde_json::{Value, json};
-use services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use services_support::{Documents, Setup, build, rejects};
+use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use std::sync::Arc;
 
 fn proposal(overrides: Value) -> Value {

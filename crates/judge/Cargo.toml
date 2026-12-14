@@ -21,8 +21,6 @@ kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 tokio = { version = "=1.53.2", features = ["rt", "time"] }
 
-[dev-dependencies]
-tempfile = "=3.27.0"
 
 [lints]
 workspace = true

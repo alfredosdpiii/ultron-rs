@@ -908,10 +908,6 @@ impl ProcedureStore {
         self.set_state(id, ProcedureState::Admitted, now_ms)
     }
 
-    pub fn suspend(&self, id: &str, now_ms: u64) -> Result<MinedProcedure, String> {
-        self.set_state(id, ProcedureState::Suspended, now_ms)
-    }
-
     pub fn retire(&self, id: &str, now_ms: u64) -> Result<MinedProcedure, String> {
         self.set_state(id, ProcedureState::Retired, now_ms)
     }

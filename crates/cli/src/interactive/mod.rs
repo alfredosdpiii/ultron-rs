@@ -14,8 +14,8 @@ pub use support::{apply_presentation_plugins, import_pi, login_options, pi_agent
 
 use crate::Env;
 use crate::args::Args;
+use crate::client::session::SessionLink as Link;
 use crate::print_mode::Target;
-use client::session::SessionLink as Link;
 use interactive::app::{App, AppOptions};
 use interactive::history::{PROMPT_HISTORY_FILE, PromptHistoryStore};
 use interactive::keybindings::native_app_keybindings;
@@ -102,7 +102,7 @@ fn start_oauth_login(
     crate::tui_login::start(env.clone(), login_id, provider, name, events, login.clone(), saved);
 }
 
-fn spawn_abort_op(link: &client::session::LinkHandle, ui: mpsc::Sender<UiEvent>, op: Op) {
+fn spawn_abort_op(link: &crate::client::session::LinkHandle, ui: mpsc::Sender<UiEvent>, op: Op) {
     let started = start_call(
         &link.connection(),
         protocol::names::SESSION_OPS,
@@ -110,7 +110,8 @@ fn spawn_abort_op(link: &client::session::LinkHandle, ui: mpsc::Sender<UiEvent>,
         json!([op.to_json()]),
     );
     std::thread::spawn(move || {
-        let result = started.and_then(|(connection, request)| connection.wait(&request).map_err(client::lost::message));
+        let result =
+            started.and_then(|(connection, request)| connection.wait(&request).map_err(crate::client::lost::message));
         if let Err(error) = result {
             let _ = ui.send(UiEvent::Lane(LaneEvent::Error(error)));
         }
@@ -119,7 +120,7 @@ fn spawn_abort_op(link: &client::session::LinkHandle, ui: mpsc::Sender<UiEvent>,
 
 fn route_control_command(
     command: LaneCommand,
-    link: &client::session::LinkHandle,
+    link: &crate::client::session::LinkHandle,
     ui: &mpsc::Sender<UiEvent>,
     cancels: &Cancels,
 ) -> Option<LaneCommand> {
@@ -136,7 +137,7 @@ fn route_control_command(
 
 fn route_command(
     command: LaneCommand,
-    link: &client::session::LinkHandle,
+    link: &crate::client::session::LinkHandle,
     commands: &mpsc::Sender<Command>,
     env: &Env,
     ui: &mpsc::Sender<UiEvent>,
@@ -167,7 +168,7 @@ fn route_command(
 /// The TUI's commands, in order: the ones that must not wait behind the link thread's current command (an abort, a
 /// cancel, a login's answer, a startup check) are answered here; the rest go to the link thread.
 fn route(
-    link: client::session::LinkHandle,
+    link: crate::client::session::LinkHandle,
     lane: mpsc::Receiver<LaneCommand>,
     commands: mpsc::Sender<Command>,
     env: Env,
@@ -285,8 +286,8 @@ pub fn run_interactive(parsed: &Args, env: &Env, target: Target) -> Result<i32, 
 pub fn run_remote_interactive(
     parsed: &Args,
     env: &Env,
-    route: client::session::RemoteRoute,
-    selection: client::session::RemoteSelection,
+    route: crate::client::session::RemoteRoute,
+    selection: crate::client::session::RemoteSelection,
 ) -> Result<i32, String> {
     run_tui(
         parsed,
@@ -300,23 +301,23 @@ pub fn run_remote_interactive(
 pub fn is_worker_restart(event: &Value) -> bool {
     event["type"] == "connection"
         && event["state"] == "reconnecting"
-        && event["message"] == client::session::WORKER_RESTARTED
+        && event["message"] == crate::client::session::WORKER_RESTARTED
 }
 
-fn radius_connection_state(event: &Value) -> client::radius::ConnectionState {
+fn radius_connection_state(event: &Value) -> crate::client::radius::ConnectionState {
     match event["state"].as_str() {
-        Some("connecting") => client::radius::ConnectionState::Connecting,
-        Some("connected") => client::radius::ConnectionState::Connected,
-        _ => client::radius::ConnectionState::Disconnected,
+        Some("connecting") => crate::client::radius::ConnectionState::Connecting,
+        Some("connected") => crate::client::radius::ConnectionState::Connected,
+        _ => crate::client::radius::ConnectionState::Disconnected,
     }
 }
 
-fn radius_attachment_state(event: &Value) -> (client::radius::AttachmentState, String) {
+fn radius_attachment_state(event: &Value) -> (crate::client::radius::AttachmentState, String) {
     let id = event["sessionId"].as_str().unwrap_or_default().to_string();
     let state = if event["state"] == "attached" {
-        client::radius::AttachmentState::Attached(id.clone())
+        crate::client::radius::AttachmentState::Attached(id.clone())
     } else {
-        client::radius::AttachmentState::Attaching(id.clone())
+        crate::client::radius::AttachmentState::Attaching(id.clone())
     };
     (state, id)
 }
@@ -325,7 +326,7 @@ fn radius_attachment_state(event: &Value) -> (client::radius::AttachmentState, S
 /// `#handleLocalConnectionState`), given whether the lane is open: the TUI events, and whether the session is to be
 /// shown again (the lane reopened after a reattachment).
 pub fn recovery_events(event: &Value, lane_open: &mut bool) -> (Vec<LaneEvent>, bool) {
-    use client::radius::{attachment_state_view, connection_state_view};
+    use crate::client::radius::{attachment_state_view, connection_state_view};
     let view = match event["type"].as_str() {
         Some("radius_connection") => connection_state_view(radius_connection_state(event), *lane_open),
         Some("radius_attachment") => {
@@ -414,7 +415,7 @@ fn make_watch_sink(
     ui: mpsc::Sender<UiEvent>,
     commands: mpsc::Sender<Command>,
     herdr: Option<Arc<crate::herdr_report::TuiReport>>,
-) -> client::session::WatchSink {
+) -> crate::client::session::WatchSink {
     let state = std::sync::Mutex::new((true, TuiStream::default()));
     Arc::new(move |event: Value| {
         if let Some(herdr) = &herdr {
@@ -558,7 +559,7 @@ fn build_app_options(
 fn run_tui(
     parsed: &Args,
     env: &Env,
-    open_link: Box<dyn FnOnce(client::session::WatchSink) -> Result<Link, String>>,
+    open_link: Box<dyn FnOnce(crate::client::session::WatchSink) -> Result<Link, String>>,
 ) -> Result<i32, String> {
     let settings = config::settings::SettingsManager::for_worker(&env.cwd, &env.agent_dir(), &env.home);
     let presentation = presentation_settings(parsed, settings.settings());
@@ -868,7 +869,7 @@ mod tests {
 
     #[test]
     fn cli_interactive_watch_events_become_tui_events() {
-        use client::session::{WORKER_RESTARTED, connection_event};
+        use crate::client::session::{WORKER_RESTARTED, connection_event};
         assert!(is_worker_restart(&connection_event(
             "reconnecting",
             Some(WORKER_RESTARTED)

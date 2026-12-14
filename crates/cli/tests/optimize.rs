@@ -199,7 +199,7 @@ fn cli_optimize_memory_offline_and_live_on_a_throwaway_bank() {
 #[test]
 fn cli_optimize_autoreview_rescores_reports_at_each_level() {
     let machine = Machine::new();
-    let report = Path::new(env!("CARGO_MANIFEST_DIR")).join("../optimize/tests/data/autoreview-report.json");
+    let report = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/autoreview-report.json");
     let evals = machine.agent().join("autoreview/evals");
     std::fs::create_dir_all(&evals).unwrap();
     std::fs::copy(&report, evals.join("repo-1.json")).unwrap();

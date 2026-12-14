@@ -6,8 +6,8 @@
 
 use crate::Env;
 use crate::args::Args;
-use client::runtime::{ClientCommand, ClientResult, RunOptions, run_client_with};
-use client::session::{Start, Started};
+use crate::client::runtime::{ClientCommand, ClientResult, RunOptions, run_client_with};
+use crate::client::session::{Start, Started};
 use daemon::server::{ServerOptions, start_foreground_server};
 use daemon::workers::WorkerModel;
 use protocol::Route;
@@ -257,7 +257,7 @@ fn remove_ephemeral_session(ephemeral: bool, result: &Result<ClientResult, Strin
     let Ok(ClientResult::Prompted { session_id, .. }) = result else {
         return;
     };
-    let Ok(connection) = client::runtime::Connection::connect(&route.path, &route.server_id) else {
+    let Ok(connection) = crate::client::runtime::Connection::connect(&route.path, &route.server_id) else {
         return;
     };
     let target = connection.server_target();
@@ -301,7 +301,7 @@ pub fn run_prompt(
     env: &Env,
     prompt: Prompt,
     target: Target,
-    on_event: Option<client::runtime::EventListener>,
+    on_event: Option<crate::client::runtime::EventListener>,
 ) -> Result<Prompted, String> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};

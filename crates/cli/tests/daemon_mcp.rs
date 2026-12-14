@@ -7,7 +7,7 @@
 
 use crate::daemon_common as common;
 
-use client::runtime::Connection;
+use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, provider, start_server, text_reply};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};

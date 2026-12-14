@@ -5,7 +5,7 @@
 #[path = "daemon_common/mod.rs"]
 mod common;
 
-use client::runtime::{ClientCommand, ClientResult, Connection, run_client};
+use cli::client::runtime::{ClientCommand, ClientResult, Connection, run_client};
 use common::{Home, assert_no_processes, processes_mentioning, provider, start_server, text_reply};
 use protocol::RpcTarget;
 use serde_json::{Value, json};
@@ -466,7 +466,7 @@ fn cli_daemon_attach_to_unknown_session_and_detached_calls_fail_like_typescript(
         .unwrap_err();
     assert_eq!(
         error,
-        client::runtime::CallError::Server(protocol::ProtocolError::new(
+        cli::client::runtime::CallError::Server(protocol::ProtocolError::new(
             "session_not_found",
             "Unknown session: missing"
         ))
@@ -481,7 +481,7 @@ fn cli_daemon_attach_to_unknown_session_and_detached_calls_fail_like_typescript(
         .unwrap_err();
     assert_eq!(
         error,
-        client::runtime::CallError::Server(protocol::ProtocolError::new(
+        cli::client::runtime::CallError::Server(protocol::ProtocolError::new(
             "session_not_attached",
             "Session is not attached to this client"
         ))
@@ -494,7 +494,7 @@ fn cli_daemon_attach_to_unknown_session_and_detached_calls_fail_like_typescript(
         .unwrap_err();
     assert_eq!(
         error,
-        client::runtime::CallError::Server(protocol::ProtocolError::new(
+        cli::client::runtime::CallError::Server(protocol::ProtocolError::new(
             "wrong_server",
             "Request was addressed to another server"
         ))
@@ -504,7 +504,7 @@ fn cli_daemon_attach_to_unknown_session_and_detached_calls_fail_like_typescript(
         .unwrap_err();
     assert_eq!(
         error,
-        client::runtime::CallError::Server(protocol::ProtocolError::new(
+        cli::client::runtime::CallError::Server(protocol::ProtocolError::new(
             "service_not_allowed",
             "Remote service ultron.nothing is not allowlisted"
         ))

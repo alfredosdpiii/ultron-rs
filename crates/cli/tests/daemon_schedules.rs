@@ -8,7 +8,7 @@
 
 use crate::daemon_common as common;
 
-use client::runtime::Connection;
+use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, SERVER_ID, ServerProcess, assert_no_processes, provider, sse, text_reply};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

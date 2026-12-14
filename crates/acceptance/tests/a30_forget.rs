@@ -4,7 +4,7 @@
 //! with the same fake Hindsight bank (a `MemoryBackend` object in both). The rendered `/memory list` view is the TUI's:
 //! the session inspector's `memory.list` (`session_core::inspect`) rendered by `interactive::inspection`
 //! (`formatInspection`, replayed against TypeScript in crates/interactive/tests/inspection.rs). The worker's
-//! `refinements.*` are the session worker's local services (`services::LocalServices::worker` over the session's
+//! `refinements.*` are the session worker's local services (`session_core::services::LocalServices::worker` over the session's
 //! `rlm-modules/<session>/local.json`, as `session_core::compose` builds them).
 
 use kernel::store::FileDocumentStore;
@@ -117,12 +117,12 @@ fn services(store: &Path, bank: &Hindsight) -> impl Fn(&str, Value) -> Result<Va
     .unwrap();
     let refuse: Arc<dyn HostHandler> =
         Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Err(format!("Unknown host request: {kind}")));
-    let local = services::LocalServices::worker(Box::new(kernel_apis::artifacts::FileKeyedDocuments::new(
-        store.with_file_name("local.json"),
-    )));
+    let local = session_core::services::LocalServices::worker(Box::new(
+        kernel_apis::artifacts::FileKeyedDocuments::new(store.with_file_name("local.json")),
+    ));
     let worker = KernelApis::new(refuse)
         .with(Arc::new(MemoryApi { service: Some(service) }))
-        .with(Arc::new(services::LocalServicesModule {
+        .with(Arc::new(session_core::services::LocalServicesModule {
             services: Arc::new(local),
             branch: None,
         }));

@@ -5,14 +5,14 @@
 //! working directory, and the `ultron.bug-report` entry that records it in the session.
 
 use crate::Env;
-use client::session::SessionLink;
+use crate::client::session::SessionLink;
+use crate::telemetry::bug_report::BugReportBundle;
 use serde_json::{Map, Value, json};
 use session_core::core::Op;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use telemetry::bug_report::BugReportBundle;
 
 /// What the user chose in the dialogs.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,10 +46,10 @@ pub fn gateway_host(gateway: &str) -> String {
 
 /// The host details `collectEnvironment` reads (`os.release()`, `os.version()` from the kernel). The Rust build runs
 /// no Node: the runtime names the build.
-fn host() -> telemetry::bug_report::Host {
+fn host() -> crate::telemetry::bug_report::Host {
     let read = |path: &str| std::fs::read_to_string(path).map_or_default(|s| s.trim().to_string());
     let (platform, arch) = (jsrt::process::platform(), jsrt::process::arch());
-    telemetry::bug_report::Host {
+    crate::telemetry::bug_report::Host {
         version: config::version().to_string(),
         runtime: "rust".into(),
         platform: platform.into(),
@@ -271,7 +271,7 @@ fn provider_auth_status(
 /// a key), `getProviderAuthStatus` (the command line's `--api-key`, a stored credential, the models.json key, the
 /// environment) and whether the stored credential is an OAuth login.
 /// Header names stay empty: the composed provider carries no headers of its own (recorded from TypeScript).
-pub fn provider_info(env: &Env, provider: &str, runtime_key: bool) -> telemetry::bug_report::ProviderInfo {
+pub fn provider_info(env: &Env, provider: &str, runtime_key: bool) -> crate::telemetry::bug_report::ProviderInfo {
     let registry = session_core::lane::registry(env);
     let config = registry.config().provider(provider);
     let logins = interactive::selectors::provider_logins();
@@ -289,7 +289,7 @@ pub fn provider_info(env: &Env, provider: &str, runtime_key: bool) -> telemetry:
         .map(|(_, kind)| kind);
     let configured_key = config.and_then(|c| c.get("apiKey")).and_then(Value::as_str);
     let auth_status = provider_auth_status(env, provider, runtime_key, stored.is_some(), configured_key);
-    telemetry::bug_report::ProviderInfo {
+    crate::telemetry::bug_report::ProviderInfo {
         provider: definition,
         auth_status,
         using_oauth: stored.is_some_and(|kind| kind == "oauth"),
@@ -319,31 +319,32 @@ pub fn build_bundle(link: &SessionLink, env: &Env, request: &Request) -> Result<
     let project = Value::Object(settings.project_settings().clone());
     let messages = described["messages"].as_array().map_or(0, Vec::len) as u64;
     let thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
-    let metadata = telemetry::bug_report::collect_bug_report_metadata(&telemetry::bug_report::MetadataInput {
-        id: &id,
-        created_at: &created_at,
-        hint: request.hint.as_deref(),
-        session_id: &session_id,
-        cwd: &cwd,
-        include_session: request.include_session,
-        include_summary: request.summary.is_some(),
-        message_count: messages,
-        model,
-        provider: provider.as_ref(),
-        thinking_level: &thinking,
-        extensions: &[],
-        extension_errors: &[],
-        global_settings: &global,
-        project_settings: &project,
-        host: &host,
-        env: &vars,
-    });
+    let metadata =
+        crate::telemetry::bug_report::collect_bug_report_metadata(&crate::telemetry::bug_report::MetadataInput {
+            id: &id,
+            created_at: &created_at,
+            hint: request.hint.as_deref(),
+            session_id: &session_id,
+            cwd: &cwd,
+            include_session: request.include_session,
+            include_summary: request.summary.is_some(),
+            message_count: messages,
+            model,
+            provider: provider.as_ref(),
+            thinking_level: &thinking,
+            extensions: &[],
+            extension_errors: &[],
+            global_settings: &global,
+            project_settings: &project,
+            host: &host,
+            env: &vars,
+        });
     let entries = link.op(&Op::Entries { since: None })?.unwrap_or_default()["entries"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let crashes = telemetry::crash_log::read_crash_log(&telemetry::crash_log::crash_log_path(&agent_dir));
-    let diagnostics = telemetry::bug_report::collect_bug_report_diagnostics(&session_id, &entries, &crashes);
+    let crashes = crate::telemetry::crash_log::read_crash_log(&crate::telemetry::crash_log::crash_log_path(&agent_dir));
+    let diagnostics = crate::telemetry::bug_report::collect_bug_report_diagnostics(&session_id, &entries, &crashes);
     let session = if request.include_session {
         let share = link.op(&Op::ShareContext)?.unwrap_or_default();
         let branch = described["entries"].as_array().cloned().unwrap_or_default();
@@ -379,7 +380,7 @@ pub fn upload(
         .and_then(|base| base.join("/v1/bug-reports"))
         .map_err(|e| e.to_string())?;
     let boundary = format!("----ultron-bug-report-{}", jsrt::random::uuid_v4());
-    let body = telemetry::bug_report::multipart(bundle, &boundary);
+    let body = crate::telemetry::bug_report::multipart(bundle, &boundary);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -407,19 +408,22 @@ pub fn upload(
             answer = work => answer?,
             () = cancelled => return Ok(None),
         };
-        telemetry::bug_report::upload_answer(status.as_u16(), status.canonical_reason().unwrap_or(""), &text).map(Some)
+        crate::telemetry::bug_report::upload_answer(status.as_u16(), status.canonical_reason().unwrap_or(""), &text)
+            .map(Some)
     })
 }
 
 /// `exportZip`'s archive: `pi-bug-report-<id>.zip` in `cwd`, stamped with the local time now.
 pub fn export(bundle: &BugReportBundle, env: &Env) -> Result<PathBuf, String> {
     let id = bundle.metadata["id"].as_str().unwrap_or_default();
-    let path = env.cwd.join(telemetry::bug_report::bug_report_archive_file_name(id));
+    let path = env
+        .cwd
+        .join(crate::telemetry::bug_report::bug_report_archive_file_name(id));
     let now = jsrt::date::now_ms();
     let zone = jsrt::localtime::Zone::from_env((env.var)("TZ").as_deref());
     let fields = zone.fields(now as f64);
     let offset = zone.offset(now as f64);
-    let at = telemetry::zip::LocalDateTime {
+    let at = crate::telemetry::zip::LocalDateTime {
         year: fields.year.clamp(0, i64::from(u16::MAX)) as u16,
         month: fields.month as u8,
         day: fields.day as u8,
@@ -427,7 +431,7 @@ pub fn export(bundle: &BugReportBundle, env: &Env) -> Result<PathBuf, String> {
         minute: fields.minute as u8,
         second: ((now / 1000 + offset).rem_euclid(60)) as u8,
     };
-    telemetry::bug_report::write_bug_report_archive(bundle, &path, at).map_err(|e| e.to_string())?;
+    crate::telemetry::bug_report::write_bug_report_archive(bundle, &path, at).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -452,11 +456,11 @@ pub fn record(
         data.insert(key.clone(), value.clone());
     }
     op(Op::AppendCustom {
-        custom_type: telemetry::bug_report::BUG_REPORT_CUSTOM_ENTRY_TYPE.into(),
+        custom_type: crate::telemetry::bug_report::BUG_REPORT_CUSTOM_ENTRY_TYPE.into(),
         data: Value::Object(data),
     })?;
     if bundle.diagnostics["crashes"].as_array().is_some_and(|c| !c.is_empty()) {
-        telemetry::crash_log::clear_crash_log(&telemetry::crash_log::crash_log_path(&env.agent_dir()));
+        crate::telemetry::crash_log::clear_crash_log(&crate::telemetry::crash_log::crash_log_path(&env.agent_dir()));
     }
     Ok(())
 }

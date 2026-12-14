@@ -127,7 +127,7 @@ struct DialogInteraction {
     env: Env,
 }
 
-fn prompt_view(prompt: AuthPrompt) -> LoginPrompt {
+pub(crate) fn prompt_view(prompt: AuthPrompt) -> LoginPrompt {
     match prompt {
         AuthPrompt::Select { message, options } => LoginPrompt::Select {
             message,

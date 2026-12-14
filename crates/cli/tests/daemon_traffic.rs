@@ -295,8 +295,8 @@ fn renumber(value: &Value, ids: &mut HashMap<String, String>) -> Value {
     }
 }
 
-fn command_for(case: &Value, session_id: Option<String>) -> client::runtime::ClientCommand {
-    client::runtime::ClientCommand {
+fn command_for(case: &Value, session_id: Option<String>) -> cli::client::runtime::ClientCommand {
+    cli::client::runtime::ClientCommand {
         session_id: if case["resume"] == true { session_id } else { None },
         prompt: case["command"]["prompt"].as_str().map(str::to_string),
         no_session: case["noSession"] == true,
@@ -341,14 +341,14 @@ fn cli_daemon_traffic_matches_typescript() {
         let mut server = start_server(&home, common::SERVER_ID);
         let mut session_id = None;
         if case.get("setup").is_some() {
-            let setup = client::runtime::ClientCommand {
+            let setup = cli::client::runtime::ClientCommand {
                 prompt: case["setup"]["prompt"].as_str().map(str::to_string),
                 ..Default::default()
             };
-            match client::runtime::run_client(&setup, &server.route())
+            match cli::client::runtime::run_client(&setup, &server.route())
                 .unwrap_or_else(|e| panic!("{name} setup: {e:?}\nserver logs:\n{}", server_logs(&home.root)))
             {
-                client::runtime::ClientResult::Prompted { session_id: id, .. } => session_id = Some(id),
+                cli::client::runtime::ClientResult::Prompted { session_id: id, .. } => session_id = Some(id),
                 other => panic!("{name} setup: {other:?}"),
             }
             wait_workers_retired(&home.root);
@@ -359,7 +359,7 @@ fn cli_daemon_traffic_matches_typescript() {
             server_id: server.server_id.clone(),
             path: proxy_path,
         };
-        let result = client::runtime::run_client(&command_for(case, session_id), &route)
+        let result = cli::client::runtime::run_client(&command_for(case, session_id), &route)
             .unwrap_or_else(|e| panic!("{name}: {e:?}\nserver logs:\n{}", server_logs(&home.root)));
         wait_drained(&pumps);
         let mut got = frames.lock().unwrap().clone();

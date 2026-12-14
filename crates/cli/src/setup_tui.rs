@@ -719,30 +719,10 @@ struct Interaction {
     env: Env,
 }
 
-fn auth_prompt_view(prompt: AuthPrompt) -> LoginPrompt {
-    match prompt {
-        AuthPrompt::Select { message, options } => LoginPrompt::Select {
-            message,
-            options: options.into_iter().map(|o| (o.id, o.label)).collect(),
-        },
-        AuthPrompt::ManualCode { message, .. } => LoginPrompt::ManualCode { message },
-        AuthPrompt::Text { message, placeholder } => LoginPrompt::Text {
-            message,
-            placeholder,
-            secret: false,
-        },
-        AuthPrompt::Secret { message, placeholder } => LoginPrompt::Text {
-            message,
-            placeholder,
-            secret: true,
-        },
-    }
-}
-
 impl AuthInteraction for Interaction {
     fn prompt<'a>(&'a self, prompt: AuthPrompt, cancel: Option<AbortSignal>) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            let view = auth_prompt_view(prompt);
+            let view = crate::tui_login::prompt_view(prompt);
             if self.signal.aborted() || cancel.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(CANCELLED.into());
             }

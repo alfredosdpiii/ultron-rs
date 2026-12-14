@@ -5,6 +5,9 @@
 
 // Support modules are declared here, once; the files reach them through `crate::`.
 
+mod client_server_peer;
+#[path = "../../server/tests/support/mod.rs"]
+mod client_server_support;
 mod common;
 mod daemon_common;
 mod executable_support;
@@ -74,6 +77,20 @@ mod clear_command_tui;
 mod cli;
 #[path = "cli_proxy.rs"]
 mod cli_proxy;
+#[path = "client_fixture.rs"]
+mod client_fixture;
+#[path = "client_link_phase.rs"]
+mod client_link_phase;
+#[path = "client_lost.rs"]
+mod client_lost;
+#[path = "client_radius.rs"]
+mod client_radius;
+#[path = "client_radius_connection.rs"]
+mod client_radius_connection;
+#[path = "client_replica.rs"]
+mod client_replica;
+#[path = "client_unix.rs"]
+mod client_unix;
 #[path = "collect_waits.rs"]
 mod collect_waits;
 #[path = "composition.rs"]
@@ -182,6 +199,14 @@ mod native_run;
 mod oauth_login_tui;
 #[path = "optimize.rs"]
 mod optimize;
+#[path = "optimize_autoreview.rs"]
+mod optimize_autoreview;
+#[path = "optimize_judge.rs"]
+mod optimize_judge;
+#[path = "optimize_memory.rs"]
+mod optimize_memory;
+#[path = "optimize_store.rs"]
+mod optimize_store;
 #[path = "package_assets.rs"]
 mod package_assets;
 #[path = "package_dir.rs"]
@@ -244,6 +269,8 @@ mod startup_trace;
 mod subcommand_units;
 #[path = "subcommands.rs"]
 mod subcommands;
+#[path = "telemetry_reports.rs"]
+mod telemetry_reports;
 #[path = "terminal_settings.rs"]
 mod terminal_settings;
 #[path = "tool_env_warnings.rs"]

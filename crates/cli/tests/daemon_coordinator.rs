@@ -198,7 +198,7 @@ fn cli_daemon_server_registers_again_when_its_leased_coordinator_exits() {
     exiting.join().unwrap();
     let socket = sockets.endpoint(common::SERVER_ID);
     let deadline = Instant::now() + common::HANG_GUARD;
-    while client::runtime::Connection::connect(&socket, common::SERVER_ID).is_err() {
+    while cli::client::runtime::Connection::connect(&socket, common::SERVER_ID).is_err() {
         if let Some(status) = child.try_wait().unwrap() {
             let mut stderr = String::new();
             child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
