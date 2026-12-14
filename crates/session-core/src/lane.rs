@@ -636,8 +636,10 @@ fn initial_choice(flags: &ModelFlags, env: &Env, continuing: bool) -> Option<Mod
         default_thinking_level: config::keys::default_thinking_level(all),
         model_thinking_levels: levels,
     };
+    let has_agy =
+        (env.var)("PATH").is_some_and(|path| ai::antigravity::catalog::resolve_agy(&path, Some(&env.home)).is_some());
     let configured: Vec<String> = available.iter().map(|m| m.provider.clone()).collect();
-    let has_auth = |p: &str| configured.iter().any(|c| c == p);
+    let has_auth = |p: &str| configured.iter().any(|c| c == p) || (p == config::providers::ANTIGRAVITY_CLI && has_agy);
     let mut models = registry.all_models();
     if let (Some(p), Some(id)) = (&initial.default_provider, &initial.default_model_id)
         && let Some(found) = registry.find(p, id)

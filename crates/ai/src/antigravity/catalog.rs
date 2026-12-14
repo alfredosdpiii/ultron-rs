@@ -11,6 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DISK_CACHE_VERSION: u32 = 1;
 const DISK_CACHE_FILE: &str = "antigravity-models-v1.json";
+const AGY_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
+const CACHE_FRESH_TTL: Duration = Duration::from_secs(300);
+const CACHE_RETRY_BACKOFF: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FileStamp {
@@ -109,30 +112,52 @@ fn rebuild_models(cached: &[CachedModel]) -> Vec<Model> {
         .collect()
 }
 
-fn read_disk_cache(key: &CacheKey, now_ms: u64) -> Option<(Vec<Model>, Duration)> {
-    let raw = fs::read_to_string(&key.cache_path).ok()?;
-    let entry: DiskCache = serde_json::from_str(&raw).ok()?;
+enum DiskCacheLookup {
+    Fresh { models: Vec<Model>, remaining: Duration },
+    Stale { models: Vec<Model> },
+    Miss,
+}
+
+fn read_disk_cache(key: &CacheKey, now_ms: u64) -> DiskCacheLookup {
+    let Ok(raw) = fs::read_to_string(&key.cache_path) else {
+        return DiskCacheLookup::Miss;
+    };
+    let Ok(entry) = serde_json::from_str::<DiskCache>(&raw) else {
+        return DiskCacheLookup::Miss;
+    };
     if entry.version != DISK_CACHE_VERSION
         || entry.home != key.home.to_string_lossy()
         || entry.executable != key.executable.to_string_lossy()
         || entry.executable_stamp != key.executable_stamp
         || entry.settings_stamp != key.settings_stamp
-        || now_ms >= entry.expires_unix_ms
     {
-        return None;
+        return DiskCacheLookup::Miss;
     }
-    let remaining = Duration::from_millis(entry.expires_unix_ms - now_ms);
-    Some((rebuild_models(&entry.models), remaining))
+    let models = rebuild_models(&entry.models);
+    if models.is_empty() {
+        return DiskCacheLookup::Miss;
+    }
+    if now_ms < entry.expires_unix_ms {
+        DiskCacheLookup::Fresh {
+            models,
+            remaining: Duration::from_millis(entry.expires_unix_ms - now_ms),
+        }
+    } else {
+        DiskCacheLookup::Stale { models }
+    }
 }
 
-fn write_disk_cache(key: &CacheKey, ttl: Duration, models: &[Model]) {
+fn write_disk_cache(key: &CacheKey, now_ms: u64, ttl: Duration, models: &[Model]) {
+    if models.is_empty() {
+        return;
+    }
     let Some(parent) = key.cache_path.parent() else {
         return;
     };
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let expires_unix_ms = now_unix_ms().saturating_add(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX));
+    let expires_unix_ms = now_ms.saturating_add(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX));
     let payload = DiskCache {
         version: DISK_CACHE_VERSION,
         home: key.home.to_string_lossy().into_owned(),
@@ -153,7 +178,7 @@ fn write_disk_cache(key: &CacheKey, ttl: Duration, models: &[Model]) {
     }
 }
 
-fn run_agy_models(executable: &Path, path: &str, home: &Path) -> Vec<Model> {
+fn run_agy_models_with_timeout(executable: &Path, path: &str, home: &Path, timeout: Duration) -> Vec<Model> {
     let mut command = Command::new(executable);
     command
         .arg("models")
@@ -162,7 +187,7 @@ fn run_agy_models(executable: &Path, path: &str, home: &Path) -> Vec<Model> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let bound = Bound {
-        timeout: Some(Duration::from_secs(4)),
+        timeout: Some(timeout),
         keep: Some(256 * 1024),
         stop: Stop {
             group: true,
@@ -176,6 +201,52 @@ fn run_agy_models(executable: &Path, path: &str, home: &Path) -> Vec<Model> {
         .map_or_default(|tsv| parse(&tsv))
 }
 
+fn run_agy_models(executable: &Path, path: &str, home: &Path) -> Vec<Model> {
+    run_agy_models_with_timeout(executable, path, home, AGY_MODELS_TIMEOUT)
+}
+
+fn store_snapshot(cache: &mut Option<Snapshot>, key: CacheKey, expires: Instant, models: Vec<Model>) -> Vec<Model> {
+    *cache = Some(Snapshot {
+        key,
+        expires,
+        models: models.clone(),
+    });
+    models
+}
+
+fn discover_with_runner(
+    cache: &mut Option<Snapshot>,
+    key: CacheKey,
+    now_instant: Instant,
+    now_ms: u64,
+    run: impl FnOnce() -> Vec<Model>,
+) -> Vec<Model> {
+    if let Some(hit) = cache.as_ref().filter(|h| h.key == key && now_instant < h.expires) {
+        return hit.models.clone();
+    }
+    let fallback = match read_disk_cache(&key, now_ms) {
+        DiskCacheLookup::Fresh { models, remaining } => {
+            return store_snapshot(cache, key, now_instant + remaining, models);
+        }
+        DiskCacheLookup::Stale { models } => Some(models),
+        DiskCacheLookup::Miss => cache
+            .as_ref()
+            .filter(|h| h.key == key && !h.models.is_empty())
+            .map(|h| h.models.clone()),
+    };
+    let fresh = run();
+    if fresh.is_empty() {
+        return store_snapshot(
+            cache,
+            key,
+            now_instant + CACHE_RETRY_BACKOFF,
+            fallback.unwrap_or_default(),
+        );
+    }
+    write_disk_cache(&key, now_ms, CACHE_FRESH_TTL, &fresh);
+    store_snapshot(cache, key, now_instant + CACHE_FRESH_TTL, fresh)
+}
+
 pub fn discover(path: &str, home: &Path) -> Vec<Model> {
     discover_cached(path, home, &home.join(".ultron/agent/cache"))
 }
@@ -185,31 +256,11 @@ pub fn discover_cached(path: &str, home: &Path, cache_dir: &Path) -> Vec<Model> 
     let Some(executable) = resolve_agy(path, Some(home)) else {
         return vec![];
     };
-    let key = cache_key(cache_dir, home, executable);
+    let key = cache_key(cache_dir, home, executable.clone());
     let mut cache = jsrt::sync::lock(&CACHE);
-    if let Some(hit) = cache
-        .as_ref()
-        .filter(|hit| hit.key == key && Instant::now() < hit.expires)
-    {
-        return hit.models.clone();
-    }
-    if let Some((models, remaining)) = read_disk_cache(&key, now_unix_ms()) {
-        *cache = Some(Snapshot {
-            key,
-            expires: Instant::now() + remaining,
-            models: models.clone(),
-        });
-        return models;
-    }
-    let models = run_agy_models(&key.executable, path, home);
-    let ttl = Duration::from_secs(if models.is_empty() { 15 } else { 300 });
-    write_disk_cache(&key, ttl, &models);
-    *cache = Some(Snapshot {
-        key,
-        expires: Instant::now() + ttl,
-        models: models.clone(),
-    });
-    models
+    discover_with_runner(&mut cache, key, Instant::now(), now_unix_ms(), || {
+        run_agy_models(&executable, path, home)
+    })
 }
 
 fn parse(tsv: &str) -> Vec<Model> {
@@ -282,16 +333,29 @@ mod tests {
         assert_eq!(call_count(&count_file), 1);
 
         let key = cache_key(&cache_dir, &home, agy.clone());
-        let (disk_models, _) = read_disk_cache(&key, now_unix_ms()).expect("valid disk cache hit");
+        let DiskCacheLookup::Fresh {
+            models: disk_models, ..
+        } = read_disk_cache(&key, now_unix_ms())
+        else {
+            panic!("expected fresh disk cache hit");
+        };
         assert_eq!(disk_models.len(), 1);
         assert_eq!(disk_models[0].name, "Model A");
 
-        assert!(read_disk_cache(&key, u64::MAX).is_none());
+        let DiskCacheLookup::Stale { models: stale_models } = read_disk_cache(&key, u64::MAX) else {
+            panic!("expected stale disk cache entry past expiry");
+        };
+        assert_eq!(stale_models.len(), 1);
+        assert_eq!(stale_models[0].id, "model-a");
+
         let other_key = cache_key(&cache_dir, &tmp.path().join("other-home"), agy);
-        assert!(read_disk_cache(&other_key, now_unix_ms()).is_none());
+        assert!(matches!(
+            read_disk_cache(&other_key, now_unix_ms()),
+            DiskCacheLookup::Miss
+        ));
 
         fs::write(&key.cache_path, "{corrupt json").unwrap();
-        assert!(read_disk_cache(&key, now_unix_ms()).is_none());
+        assert!(matches!(read_disk_cache(&key, now_unix_ms()), DiskCacheLookup::Miss));
 
         write_fake_agy(&bin_dir, &count_file, "model-b\tModel B Extra\n");
         let refreshed = discover_cached(&path_env, &home, &cache_dir);
@@ -410,5 +474,195 @@ mod tests {
             ["slow-model"],
             "agy models taking >4s must not be killed prematurely"
         );
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+    }
+
+    struct PropModel {
+        cache_path: PathBuf,
+        home: PathBuf,
+        executable: PathBuf,
+        exec_gen: u64,
+        settings_gen: u64,
+        now_instant: Instant,
+        now_ms: u64,
+        mem: Option<Snapshot>,
+        expected_disk: Option<(u64, u64, Vec<String>, u64)>,
+    }
+
+    impl PropModel {
+        fn new(dir: &Path) -> Self {
+            Self {
+                cache_path: dir.join(DISK_CACHE_FILE),
+                home: dir.join("home"),
+                executable: dir.join("bin/agy"),
+                exec_gen: 1,
+                settings_gen: 1,
+                now_instant: Instant::now(),
+                now_ms: 1_700_000_000_000,
+                mem: None,
+                expected_disk: None,
+            }
+        }
+
+        fn key(&self) -> CacheKey {
+            CacheKey {
+                cache_path: self.cache_path.clone(),
+                home: self.home.clone(),
+                executable: self.executable.clone(),
+                executable_stamp: Some(FileStamp {
+                    mtime_ns: u128::from(self.exec_gen),
+                    len: self.exec_gen,
+                }),
+                settings_stamp: Some(FileStamp {
+                    mtime_ns: u128::from(self.settings_gen),
+                    len: self.settings_gen,
+                }),
+            }
+        }
+
+        fn advance(&mut self, secs: u64) {
+            self.now_instant += Duration::from_secs(secs);
+            self.now_ms += secs * 1_000;
+        }
+
+        fn run_discover(&mut self, seed: u64, step: usize, candidate: Vec<Model>) {
+            let key = self.key();
+            let mem_fresh = self
+                .mem
+                .as_ref()
+                .filter(|h| h.key == key && self.now_instant < h.expires)
+                .map(|h| ids(&h.models));
+            let mem_stale = self
+                .mem
+                .as_ref()
+                .filter(|h| h.key == key && !h.models.is_empty())
+                .map(|h| ids(&h.models));
+            let disk_for_key = self
+                .expected_disk
+                .as_ref()
+                .filter(|(eg, sg, _, _)| *eg == self.exec_gen && *sg == self.settings_gen)
+                .map(|(_, _, m, exp)| (m.clone(), *exp));
+            let disk_before = fs::read(&self.cache_path).ok();
+
+            let mut called = false;
+            let cand_ids = ids(&candidate);
+            let out = discover_with_runner(&mut self.mem, key, self.now_instant, self.now_ms, || {
+                called = true;
+                candidate
+            });
+            let out_ids = ids(&out);
+
+            if let Some(expected) = mem_fresh {
+                assert!(
+                    !called,
+                    "seed={seed} step={step}: fresh memory hit must not call runner"
+                );
+                assert_eq!(
+                    out_ids, expected,
+                    "seed={seed} step={step}: fresh memory models mismatch"
+                );
+                return;
+            }
+            if let Some((disk_models, _)) = disk_for_key.as_ref().filter(|(_, exp)| self.now_ms < *exp) {
+                assert!(!called, "seed={seed} step={step}: fresh disk hit must not call runner");
+                assert_eq!(
+                    out_ids, *disk_models,
+                    "seed={seed} step={step}: fresh disk models mismatch"
+                );
+                return;
+            }
+            assert!(called, "seed={seed} step={step}: cache miss/expired must invoke runner");
+            if !cand_ids.is_empty() {
+                assert_eq!(
+                    out_ids, cand_ids,
+                    "seed={seed} step={step}: fresh runner output mismatch"
+                );
+                let new_exp = self.now_ms + 300_000;
+                self.expected_disk = Some((self.exec_gen, self.settings_gen, cand_ids, new_exp));
+                let on_disk: DiskCache = serde_json::from_str(&fs::read_to_string(&self.cache_path).unwrap()).unwrap();
+                assert!(
+                    !on_disk.models.is_empty(),
+                    "seed={seed} step={step}: disk cache must be non-empty"
+                );
+            } else {
+                let fallback = disk_for_key.map(|(m, _)| m).or(mem_stale).unwrap_or_default();
+                assert_eq!(
+                    out_ids, fallback,
+                    "seed={seed} step={step}: failed refresh must preserve last-known-good models"
+                );
+                assert_eq!(
+                    fs::read(&self.cache_path).ok(),
+                    disk_before,
+                    "seed={seed} step={step}: failed refresh must never modify disk cache"
+                );
+            }
+        }
+    }
+
+    fn ids(models: &[Model]) -> Vec<String> {
+        models.iter().map(|m| m.id.clone()).collect()
+    }
+
+    fn sample_models(variant: u64) -> Vec<Model> {
+        match variant % 3 {
+            0 => parse("alpha\tAlpha\n"),
+            1 => parse("beta\tBeta\ngamma\tGamma\n"),
+            _ => parse("delta\tDelta\nepsilon\tEpsilon\n"),
+        }
+    }
+
+    impl PropModel {
+        fn apply_op(&mut self, seed: u64, step: usize, rng: &mut Rng) {
+            match rng.next() % 10 {
+                0..=2 => {
+                    let secs = match rng.next() % 3 {
+                        0 => (rng.next() % 10) + 1,
+                        1 => (rng.next() % 45) + 16,
+                        _ => (rng.next() % 300) + 301,
+                    };
+                    self.advance(secs);
+                }
+                3..=4 => self.run_discover(seed, step, sample_models(rng.next())),
+                5..=6 => self.run_discover(seed, step, vec![]),
+                7 => self.mem = None,
+                8 => {
+                    if rng.next() % 2 == 0 {
+                        fs::write(&self.cache_path, "{corrupt json").unwrap();
+                    } else {
+                        write_raw_disk_cache(&self.key(), self.now_ms + 300_000, vec![]);
+                    }
+                    self.expected_disk = None;
+                }
+                _ if rng.next() % 2 == 0 => self.exec_gen += 1,
+                _ => self.settings_gen += 1,
+            }
+        }
+    }
+
+    #[test]
+    fn antigravity_catalog_cache_state_machine_invariants() {
+        let mut total_ops = 0usize;
+        for seed in 1..=50u64 {
+            let tmp = tempfile::tempdir_in(jsrt::fs::temp_dir()).expect("tempdir");
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut state = PropModel::new(tmp.path());
+            for step in 0..250usize {
+                total_ops += 1;
+                state.apply_op(seed, step, &mut rng);
+            }
+        }
+        assert_eq!(total_ops, 12_500);
     }
 }
