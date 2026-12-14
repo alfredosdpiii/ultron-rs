@@ -383,6 +383,7 @@ async def _run_static_stage(
         all_static = (
             list(static_out.get("findings") or [])
             + static_checks.orphaned_private_helpers(git, scope)
+            + static_checks.broken_ci_references(git, scope)
             + pre_pr_findings
         )
         found_static = [item for item in all_static if item.get("host_confirmed")]

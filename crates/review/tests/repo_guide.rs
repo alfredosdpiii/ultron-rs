@@ -161,6 +161,7 @@ fn review_plan_names_preexisting_problems_without_blocking() {
             block_at: Some("medium".into()),
             never_request_changes: false,
             max_comments: Some(5),
+            max_pr_lines: None,
             promotion: None,
             fresh_lines: None,
         },

@@ -39,8 +39,10 @@ pub const DEFAULT_PLAN_STYLE: &str = "cell";
 pub const DEFAULT_PLAN_CELLS: f64 = 4.0;
 pub const MAX_PLAN_CELLS: f64 = 12.0;
 pub const DEFAULT_BLOCK_AT: &str = "medium";
-pub const DEFAULT_MAX_COMMENTS: f64 = 15.0;
-pub const MAX_MAX_COMMENTS: f64 = 30.0;
+pub const DEFAULT_MAX_COMMENTS: f64 = 25.0;
+pub const MAX_MAX_COMMENTS: f64 = 50.0;
+pub const DEFAULT_MAX_PR_LINES: f64 = 3000.0;
+pub const MAX_MAX_PR_LINES: f64 = 50_000.0;
 pub const DEFAULT_DEEP_ROUNDS: f64 = 4.0;
 pub const MAX_DEEP_ROUNDS: f64 = 8.0;
 pub const DEFAULT_VERIFY_BATCH: f64 = 4.0;
@@ -178,6 +180,7 @@ pub struct AutoreviewSettings {
     pub never_request_changes: Option<bool>,
     pub quiet_minutes: Option<f64>,
     pub max_comments: Option<f64>,
+    pub max_pr_lines: Option<f64>,
     pub run_tests: Option<bool>,
     pub test_owners: Option<Vec<String>>,
     pub test_runs: Option<f64>,
@@ -257,6 +260,7 @@ pub struct AutoreviewConfig {
     #[serde(default, skip_serializing_if = "is_zero_num")]
     pub quiet_minutes: Num,
     pub max_comments: Num,
+    pub max_pr_lines: Num,
     pub run_tests: bool,
     pub test_owners: Vec<String>,
     pub test_runs: Num,
@@ -389,6 +393,11 @@ pub fn resolve_config(settings: &AutoreviewSettings, fallbacks: &ModelFallbacks,
         never_request_changes: settings.never_request_changes.unwrap_or(false),
         quiet_minutes: Num(settings.quiet_minutes.unwrap_or(0.0).clamp(0.0, 1440.0).floor()),
         max_comments: Num(MAX_MAX_COMMENTS.min(settings.max_comments.unwrap_or(DEFAULT_MAX_COMMENTS))),
+        max_pr_lines: Num(settings
+            .max_pr_lines
+            .unwrap_or(DEFAULT_MAX_PR_LINES)
+            .clamp(0.0, MAX_MAX_PR_LINES)
+            .floor()),
         run_tests: settings.run_tests.unwrap_or(true),
         test_owners: strings(&settings.test_owners)
             .iter()
@@ -711,6 +720,8 @@ fn saved_policy_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
     );
     put_opt(out, "maxComments", saved_zero(c, "maxComments"));
     put_opt(out, "maxComments", saved_count(c, "maxComments"));
+    put_opt(out, "maxPrLines", saved_zero(c, "maxPrLines"));
+    put_opt(out, "maxPrLines", saved_count(c, "maxPrLines"));
     for key in [
         "neverRequestChanges",
         "runTests",

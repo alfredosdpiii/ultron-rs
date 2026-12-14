@@ -265,6 +265,7 @@ fn build_review_plan(
             block_at: Some(deps.config.block_at.clone()),
             never_request_changes: deps.config.never_request_changes,
             max_comments: Some(deps.config.max_comments.0 as i64),
+            max_pr_lines: Some(deps.config.max_pr_lines.0 as i64),
             promotion: diffs.promotion.as_ref().map(|delta| PromotionNote {
                 sources: delta.sources.clone(),
                 carried_lines: delta.carried_lines,
@@ -337,6 +338,15 @@ fn check_after_review(
     name: &str,
 ) -> Result<Result<PullRequest, Outcome>, Error> {
     let current = github.pull(&prepared.candidate.pull)?;
+    let state = pull_lifecycle_state(&current);
+    if pull_lifecycle_state(&prepared.pull) == "open" && state != "open" {
+        (deps.log)(&format!(
+            "{name}: the pull request was {state} during the review; discarded"
+        ));
+        return Ok(Err(Outcome::Skipped(format!(
+            "the pull request was {state} during the review"
+        ))));
+    }
     if current.head_sha != prepared.pull.head_sha {
         (deps.log)(&format!(
             "{name}: the head moved to {} during the review; discarded",

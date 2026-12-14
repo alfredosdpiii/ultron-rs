@@ -27,7 +27,8 @@
      "cliproxyapi/gpt-6-luna": 16
     },
     "blockAt": "medium",
-    "maxComments": 15,
+    "maxComments": 25,
+    "maxPrLines": 3000,
     "runTests": true,
     "testOwners": [],
     "testRuns": 6,
@@ -133,7 +134,8 @@
      "cliproxyapi/gpt-6-luna": 16
     },
     "blockAt": "medium",
-    "maxComments": 15,
+    "maxComments": 25,
+    "maxPrLines": 3000,
     "runTests": true,
     "testOwners": [],
     "testRuns": 6,
@@ -219,6 +221,7 @@
     "verifyCandidates": -3,
     "verifyBatch": 100,
     "maxComments": 99,
+    "maxPrLines": 99999,
     "testRuns": 99,
     "testTimeoutSeconds": 1,
     "deadlineSeconds": 5,
@@ -257,7 +260,8 @@
      "cliproxyapi/gpt-6-luna": 16
     },
     "blockAt": "medium",
-    "maxComments": 30,
+    "maxComments": 50,
+    "maxPrLines": 50000,
     "runTests": true,
     "testOwners": [],
     "testRuns": 30,
@@ -388,7 +392,8 @@
      "cliproxyapi/gpt-6-luna": 16
     },
     "blockAt": "medium",
-    "maxComments": 15,
+    "maxComments": 25,
+    "maxPrLines": 3000,
     "runTests": true,
     "testOwners": [],
     "testRuns": 6,
@@ -547,7 +552,8 @@
      "cliproxyapi/gpt-6-luna": 4
     },
     "blockAt": "high",
-    "maxComments": 15,
+    "maxComments": 25,
+    "maxPrLines": 3000,
     "runTests": false,
     "testOwners": [
      "acme",
@@ -654,7 +660,8 @@
      "cliproxyapi/gpt-6-luna": 16
     },
     "blockAt": "medium",
-    "maxComments": 15,
+    "maxComments": 25,
+    "maxPrLines": 3000,
     "runTests": true,
     "testOwners": [],
     "testRuns": 6,
@@ -764,7 +771,8 @@
      "cliproxyapi/gpt-6-luna": 16
     },
     "blockAt": "medium",
-    "maxComments": 15,
+    "maxComments": 25,
+    "maxPrLines": 3000,
     "runTests": true,
     "testOwners": [],
     "testRuns": 6,

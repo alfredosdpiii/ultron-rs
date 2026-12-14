@@ -7,9 +7,9 @@ import json
 import os
 import re
 import time
-import tomllib
 from typing import Any, Callable
 
+import tomllib
 from review_api import _DEF, FileDiff, Git, Scope, _text, file_kind
 
 TOOL_TIMEOUT_S = 60.0
@@ -45,6 +45,7 @@ LOKI_NIT_RULES = frozenset({
 STAGES = ("compile", "lint", "typecheck", "loki")
 LOKI_BATCH_BYTES = 512 * 1024
 MAX_ORPHAN_FINDINGS = 8
+MAX_CI_REFERENCE_FINDINGS = 8
 
 Which = Callable[[str], "str | None"]
 Executor = Callable[[list[str], str, dict[str, str], float], "tuple[int, str]"]
@@ -907,3 +908,78 @@ def find_orphaned_private_helpers(git: Git | None, scope: Scope) -> list[dict[st
         if len(findings) >= MAX_ORPHAN_FINDINGS:
             break
     return findings
+
+
+_WORKFLOW_GLOBS = (".github/workflows/*.yml", ".github/workflows/*.yaml")
+
+
+def _removed_paths(scope: Scope) -> list[str]:
+    removed: list[str] = []
+    for item in scope.files:
+        if item.status == "deleted":
+            removed.append(item.path)
+        elif item.old_path and item.old_path != item.path:
+            removed.append(item.old_path)
+    return removed
+
+
+def _names_live_file(suffix: str, present: list[str]) -> bool:
+    return any(path == suffix or path.endswith("/" + suffix) for path in present)
+
+
+def _reference_needles(removed: list[str], present: list[str]) -> dict[str, str]:
+    """Map each searchable form of a removed path (the full path, or a trailing suffix of two or more segments that
+    names no surviving file) to the removed path. A bare basename is too ambiguous to search."""
+    needles: dict[str, str] = {}
+    for path in removed:
+        parts = path.split("/")
+        needles.setdefault(path, path)
+        for start in range(1, len(parts) - 1):
+            suffix = "/".join(parts[start:])
+            if not _names_live_file(suffix, present):
+                needles.setdefault(suffix, path)
+    return needles
+
+
+def _workflow_hits(git: Git, rev: str | None, needles: dict[str, str]) -> list[tuple[str, int, str]]:
+    patterns = [arg for needle in needles for arg in ("-e", needle)]
+    code, stdout, _ = git.call("grep", "-n", "-I", "-F", *patterns, *([rev] if rev else []), "--", *_WORKFLOW_GLOBS)
+    return _parse_git_grep_hits(stdout, rev or "") if code == 0 else []
+
+
+def _ci_reference_finding(path: str, line_num: int, text: str, needle: str, gone: str) -> dict[str, Any]:
+    claim = (
+        f"CI workflow still references `{needle}`, but this change removes `{gone}`; "
+        "the workflow step will fail or silently skip it."
+    )
+    return _finding(
+        "ci-references",
+        path,
+        line_num,
+        claim,
+        f"{path}:{line_num}: {text.strip()}",
+        level="high",
+        category="correctness",
+        tool="ci-reference-check",
+    )
+
+
+def find_broken_ci_references(git: Git | None, scope: Scope) -> list[dict[str, Any]]:
+    """Find CI workflow lines that still name a file this change deleted or renamed away."""
+    removed = _removed_paths(scope)
+    if git is None or scope.grep_rev == "" or not removed:
+        return []
+    rev = scope.grep_rev
+    code, stdout, _ = git.call(*(("ls-tree", "-r", "--name-only", rev) if rev else ("ls-files",)))
+    if code != 0:
+        return []
+    needles = _reference_needles(removed, stdout.splitlines())
+    bounded = {
+        needle: re.compile(rf"(?:^|(?<=[\s'\"/=])){re.escape(needle)}(?=$|[\s'\",:;)\]}}])") for needle in needles
+    }
+    findings: list[dict[str, Any]] = []
+    for path, line_num, text in _workflow_hits(git, rev, needles):
+        needle = next((key for key, pattern in bounded.items() if pattern.search(text)), None)
+        if needle is not None:
+            findings.append(_ci_reference_finding(path, line_num, text, needle, needles[needle]))
+    return findings[:MAX_CI_REFERENCE_FINDINGS]

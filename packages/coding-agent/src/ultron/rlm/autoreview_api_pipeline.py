@@ -30,6 +30,156 @@ from autoreview_api_guides import (
     repo_review_guide,
     stated_intent,
 )
+from autoreview_api_pipeline_helpers import (
+    _HYBRID_INHERITED_KEYS as _HYBRID_INHERITED_KEYS,
+)
+from autoreview_api_pipeline_helpers import (
+    BRIEF_RECORD_CHARS as BRIEF_RECORD_CHARS,
+)
+from autoreview_api_pipeline_helpers import (
+    DEADLINE_ERROR as DEADLINE_ERROR,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_ASK_THINKING as DEFAULT_ASK_THINKING,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_CONCURRENCY as DEFAULT_CONCURRENCY,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_DEADLINE_S as DEFAULT_DEADLINE_S,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_DEEP_THINKING as DEFAULT_DEEP_THINKING,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_FRAME_TIMEOUT_S as DEFAULT_FRAME_TIMEOUT_S,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_MODE as DEFAULT_MODE,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_MODEL_CONCURRENCY as DEFAULT_MODEL_CONCURRENCY,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_PLAN_THINKING as DEFAULT_PLAN_THINKING,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_RETRY_BASE_S as DEFAULT_RETRY_BASE_S,
+)
+from autoreview_api_pipeline_helpers import (
+    DEFAULT_THINKING as DEFAULT_THINKING,
+)
+from autoreview_api_pipeline_helpers import (
+    FIND_DEADLINE_SHARE as FIND_DEADLINE_SHARE,
+)
+from autoreview_api_pipeline_helpers import (
+    MAX_CONCURRENCY as MAX_CONCURRENCY,
+)
+from autoreview_api_pipeline_helpers import (
+    MAX_MODEL_CONCURRENCY as MAX_MODEL_CONCURRENCY,
+)
+from autoreview_api_pipeline_helpers import (
+    MAX_PREEXISTING as MAX_PREEXISTING,
+)
+from autoreview_api_pipeline_helpers import (
+    MODES as MODES,
+)
+from autoreview_api_pipeline_helpers import (
+    OVERLAP_LINES as OVERLAP_LINES,
+)
+from autoreview_api_pipeline_helpers import (
+    UNLIMITED as UNLIMITED,
+)
+from autoreview_api_pipeline_helpers import (
+    _append_compiled_notes as _append_compiled_notes,
+)
+from autoreview_api_pipeline_helpers import (
+    _append_compiled_step_notes as _append_compiled_step_notes,
+)
+from autoreview_api_pipeline_helpers import (
+    _build_doc_sweep_entry as _build_doc_sweep_entry,
+)
+from autoreview_api_pipeline_helpers import (
+    _build_minimal_fast_plan as _build_minimal_fast_plan,
+)
+from autoreview_api_pipeline_helpers import (
+    _build_repo_and_brief as _build_repo_and_brief,
+)
+from autoreview_api_pipeline_helpers import (
+    _build_reviewer_task as _build_reviewer_task,
+)
+from autoreview_api_pipeline_helpers import (
+    _build_standard_fast_plan as _build_standard_fast_plan,
+)
+from autoreview_api_pipeline_helpers import (
+    _build_test_options as _build_test_options,
+)
+from autoreview_api_pipeline_helpers import (
+    _collect_compiled_findings as _collect_compiled_findings,
+)
+from autoreview_api_pipeline_helpers import (
+    _collect_knowledge_rule_lines as _collect_knowledge_rule_lines,
+)
+from autoreview_api_pipeline_helpers import (
+    _dedupe_compiled_findings as _dedupe_compiled_findings,
+)
+from autoreview_api_pipeline_helpers import (
+    _find_hybrid_twin as _find_hybrid_twin,
+)
+from autoreview_api_pipeline_helpers import (
+    _format_minimal_conventions_view as _format_minimal_conventions_view,
+)
+from autoreview_api_pipeline_helpers import (
+    _format_session_runs as _format_session_runs,
+)
+from autoreview_api_pipeline_helpers import (
+    _inherit_hybrid_verifications as _inherit_hybrid_verifications,
+)
+from autoreview_api_pipeline_helpers import (
+    _is_doc_only_chunk as _is_doc_only_chunk,
+)
+from autoreview_api_pipeline_helpers import (
+    _is_early_verify_duplicate as _is_early_verify_duplicate,
+)
+from autoreview_api_pipeline_helpers import (
+    _knowledge_rules_view as _knowledge_rules_view,
+)
+from autoreview_api_pipeline_helpers import (
+    _optional_str as _optional_str,
+)
+from autoreview_api_pipeline_helpers import (
+    _parse_budget_cap as _parse_budget_cap,
+)
+from autoreview_api_pipeline_helpers import (
+    _parse_loki_verify_model as _parse_loki_verify_model,
+)
+from autoreview_api_pipeline_helpers import (
+    _parse_model_concurrency as _parse_model_concurrency,
+)
+from autoreview_api_pipeline_helpers import (
+    _parse_run_config as _parse_run_config,
+)
+from autoreview_api_pipeline_helpers import (
+    _prepare_deep_context as _prepare_deep_context,
+)
+from autoreview_api_pipeline_helpers import (
+    _record_deep_diagnostics as _record_deep_diagnostics,
+)
+from autoreview_api_pipeline_helpers import (
+    _record_failed_investigators as _record_failed_investigators,
+)
+from autoreview_api_pipeline_helpers import (
+    _record_find_plan_notes as _record_find_plan_notes,
+)
+from autoreview_api_pipeline_helpers import (
+    _record_investigator_gaps as _record_investigator_gaps,
+)
+from autoreview_api_pipeline_helpers import (
+    _resolve_final_mode as _resolve_final_mode,
+)
+from autoreview_api_pipeline_helpers import (
+    _string_list as _string_list,
+)
 from autoreview_api_recheck import RECHECK_LINE_CHARS, _run_recheck_stage
 from autoreview_api_rules import (
     AUTOREVIEW_FINDINGS_CONTRACT,
@@ -91,58 +241,6 @@ from review_prompts import (
     Reviewer,
 )
 
-from autoreview_api_pipeline_helpers import (
-    DEFAULT_CONCURRENCY as DEFAULT_CONCURRENCY,
-    MAX_CONCURRENCY as MAX_CONCURRENCY,
-    DEFAULT_DEADLINE_S as DEFAULT_DEADLINE_S,
-    DEFAULT_FRAME_TIMEOUT_S as DEFAULT_FRAME_TIMEOUT_S,
-    UNLIMITED as UNLIMITED,
-    FIND_DEADLINE_SHARE as FIND_DEADLINE_SHARE,
-    DEFAULT_RETRY_BASE_S as DEFAULT_RETRY_BASE_S,
-    DEADLINE_ERROR as DEADLINE_ERROR,
-    DEFAULT_THINKING as DEFAULT_THINKING,
-    MODES as MODES,
-    DEFAULT_MODE as DEFAULT_MODE,
-    DEFAULT_DEEP_THINKING as DEFAULT_DEEP_THINKING,
-    DEFAULT_PLAN_THINKING as DEFAULT_PLAN_THINKING,
-    DEFAULT_ASK_THINKING as DEFAULT_ASK_THINKING,
-    OVERLAP_LINES as OVERLAP_LINES,
-    MAX_PREEXISTING as MAX_PREEXISTING,
-    BRIEF_RECORD_CHARS as BRIEF_RECORD_CHARS,
-    DEFAULT_MODEL_CONCURRENCY as DEFAULT_MODEL_CONCURRENCY,
-    MAX_MODEL_CONCURRENCY as MAX_MODEL_CONCURRENCY,
-    _optional_str as _optional_str,
-    _string_list as _string_list,
-    _parse_budget_cap as _parse_budget_cap,
-    _parse_model_concurrency as _parse_model_concurrency,
-    _parse_loki_verify_model as _parse_loki_verify_model,
-    _parse_run_config as _parse_run_config,
-    _collect_knowledge_rule_lines as _collect_knowledge_rule_lines,
-    _knowledge_rules_view as _knowledge_rules_view,
-    _build_test_options as _build_test_options,
-    _build_repo_and_brief as _build_repo_and_brief,
-    _prepare_deep_context as _prepare_deep_context,
-    _dedupe_compiled_findings as _dedupe_compiled_findings,
-    _append_compiled_step_notes as _append_compiled_step_notes,
-    _append_compiled_notes as _append_compiled_notes,
-    _collect_compiled_findings as _collect_compiled_findings,
-    _format_session_runs as _format_session_runs,
-    _format_minimal_conventions_view as _format_minimal_conventions_view,
-    _is_doc_only_chunk as _is_doc_only_chunk,
-    _build_doc_sweep_entry as _build_doc_sweep_entry,
-    _build_minimal_fast_plan as _build_minimal_fast_plan,
-    _record_find_plan_notes as _record_find_plan_notes,
-    _build_reviewer_task as _build_reviewer_task,
-    _build_standard_fast_plan as _build_standard_fast_plan,
-    _is_early_verify_duplicate as _is_early_verify_duplicate,
-    _HYBRID_INHERITED_KEYS as _HYBRID_INHERITED_KEYS,
-    _find_hybrid_twin as _find_hybrid_twin,
-    _inherit_hybrid_verifications as _inherit_hybrid_verifications,
-    _record_investigator_gaps as _record_investigator_gaps,
-    _record_failed_investigators as _record_failed_investigators,
-    _record_deep_diagnostics as _record_deep_diagnostics,
-    _resolve_final_mode as _resolve_final_mode,
-)
 
 class ReviewPipeline:
     """Stateful orchestrator for one `autoreview_api.run` execution."""
@@ -1349,8 +1447,10 @@ class ReviewPipeline:
         ]
         raw_static = self.static_out.get("findings") if isinstance(self.static_out, dict) else None
         static_findings = list(raw_static) if isinstance(raw_static, list) else []
-        self.found_static = static_findings + static_checks.orphaned_private_helpers(
-            self.git, self.scope
+        self.found_static = (
+            static_findings
+            + static_checks.orphaned_private_helpers(self.git, self.scope)
+            + static_checks.broken_ci_references(self.git, self.scope)
         )
         if self.minimal_started and self.minimal_started.get("observed"):
             self.found_static += list(self.minimal_started["observed"])

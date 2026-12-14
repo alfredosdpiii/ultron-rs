@@ -27,142 +27,357 @@ import autoreview_reference as reference_module
 import autoreview_tests as testing
 from autoreview_deep_brief import (
     _BEHAVIOUR as _BEHAVIOUR,
+)
+from autoreview_deep_brief import (
     _COMMENT as _COMMENT,
+)
+from autoreview_deep_brief import (
     _CONFIG_FILE as _CONFIG_FILE,
+)
+from autoreview_deep_brief import (
     _CONFIG_KEY as _CONFIG_KEY,
+)
+from autoreview_deep_brief import (
     _CONFIG_PATH as _CONFIG_PATH,
+)
+from autoreview_deep_brief import (
     _CONSTANT as _CONSTANT,
+)
+from autoreview_deep_brief import (
     _DESCRIPTION as _DESCRIPTION,
+)
+from autoreview_deep_brief import (
     _DOCLIKE as _DOCLIKE,
+)
+from autoreview_deep_brief import (
     _ENV as _ENV,
+)
+from autoreview_deep_brief import (
     _FIELD as _FIELD,
+)
+from autoreview_deep_brief import (
     _FLAG as _FLAG,
+)
+from autoreview_deep_brief import (
     _INPUT_HINT as _INPUT_HINT,
+)
+from autoreview_deep_brief import (
     _REQUEST_INPUT as _REQUEST_INPUT,
+)
+from autoreview_deep_brief import (
     _RISK as _RISK,
+)
+from autoreview_deep_brief import (
     _STRUCTURE as _STRUCTURE,
+)
+from autoreview_deep_brief import (
     _TABLE as _TABLE,
+)
+from autoreview_deep_brief import (
     _WORD as _WORD,
+)
+from autoreview_deep_brief import (
     Brief as Brief,
+)
+from autoreview_deep_brief import (
     build_brief as build_brief,
+)
+from autoreview_deep_brief import (
     extract as extract,
 )
 from autoreview_deep_findings import (
     _nearly_identical as _nearly_identical,
+)
+from autoreview_deep_findings import (
     _record as _record,
+)
+from autoreview_deep_findings import (
     _test_line as _test_line,
+)
+from autoreview_deep_findings import (
     assurance as assurance,
+)
+from autoreview_deep_findings import (
     check_citations as check_citations,
+)
+from autoreview_deep_findings import (
     cited_windows as cited_windows,
+)
+from autoreview_deep_findings import (
     merge as merge,
+)
+from autoreview_deep_findings import (
     merge_rules as merge_rules,
+)
+from autoreview_deep_findings import (
     normalize_deep as normalize_deep,
+)
+from autoreview_deep_findings import (
     prove_unpinned as prove_unpinned,
+)
+from autoreview_deep_findings import (
     refuted_leads as refuted_leads,
+)
+from autoreview_deep_findings import (
     regression_findings as regression_findings,
 )
 from autoreview_deep_investigate import (
     LAST_ROUND as LAST_ROUND,
+)
+from autoreview_deep_investigate import (
     SHAPE_LENS as SHAPE_LENS,
+)
+from autoreview_deep_investigate import (
     _mentions as _mentions,
+)
+from autoreview_deep_investigate import (
     investigate as investigate,
+)
+from autoreview_deep_investigate import (
     shapes_by_lens as shapes_by_lens,
 )
 from autoreview_deep_repo import (
-    ALLOWED_GIT as ALLOWED_GIT,
-    BRIEF_CHARS as BRIEF_CHARS,
-    CITATION_SLACK as CITATION_SLACK,
-    CITED_WINDOW as CITED_WINDOW,
-    DEDUPE_WINDOW as DEDUPE_WINDOW,
-    DEEP_CONTRACT as DEEP_CONTRACT,
-    DEFAULT_GREP_HITS as DEFAULT_GREP_HITS,
-    DEFAULT_ROUNDS as DEFAULT_ROUNDS,
-    DIFF_CHARS as DIFF_CHARS,
-    GIT_TIMEOUT_S as GIT_TIMEOUT_S,
-    LEADS_CHARS as LEADS_CHARS,
-    LEADS_HEADER as LEADS_HEADER,
-    LEDGER_LINE_CHARS as LEDGER_LINE_CHARS,
-    LEVEL_ORDER as LEVEL_ORDER,
-    MAX_BLAME_LINES as MAX_BLAME_LINES,
-    MAX_CITATIONS as MAX_CITATIONS,
-    MAX_COUNT_HITS as MAX_COUNT_HITS,
-    MAX_DEEP_FINDINGS as MAX_DEEP_FINDINGS,
-    MAX_FILE_BYTES as MAX_FILE_BYTES,
-    MAX_GREP_HITS as MAX_GREP_HITS,
-    MAX_HISTORY as MAX_HISTORY,
-    MAX_LEADS as MAX_LEADS,
-    MAX_LIKE as MAX_LIKE,
-    MAX_LIKE_SCANNED as MAX_LIKE_SCANNED,
-    MAX_LIST as MAX_LIST,
-    MAX_NOTES as MAX_NOTES,
-    MAX_PATTERN_CHARS as MAX_PATTERN_CHARS,
-    MAX_READ_LINES as MAX_READ_LINES,
-    MAX_RECORDED_QUERIES as MAX_RECORDED_QUERIES,
-    MAX_REFERENCES as MAX_REFERENCES,
-    MAX_REQUESTS as MAX_REQUESTS,
-    MAX_ROUNDS as MAX_ROUNDS,
-    MERGE_WINDOW as MERGE_WINDOW,
-    MIN_LOOKUPS as MIN_LOOKUPS,
-    NOTE_CHARS as NOTE_CHARS,
-    ROUND_CHARS as ROUND_CHARS,
-    SEVERITY_BY_LEVEL,
-    TRIAGE_CONTRACT as TRIAGE_CONTRACT,
-    Rejected as Rejected,
-    Repo as Repo,
     _CITATION as _CITATION,
+)
+from autoreview_deep_repo import (
     _GLOB as _GLOB,
+)
+from autoreview_deep_repo import (
     _NON_CODE as _NON_CODE,
+)
+from autoreview_deep_repo import (
     _SYMBOL as _SYMBOL,
+)
+from autoreview_deep_repo import (
+    ALLOWED_GIT as ALLOWED_GIT,
+)
+from autoreview_deep_repo import (
+    BRIEF_CHARS as BRIEF_CHARS,
+)
+from autoreview_deep_repo import (
+    CITATION_SLACK as CITATION_SLACK,
+)
+from autoreview_deep_repo import (
+    CITED_WINDOW as CITED_WINDOW,
+)
+from autoreview_deep_repo import (
+    DEDUPE_WINDOW as DEDUPE_WINDOW,
+)
+from autoreview_deep_repo import (
+    DEEP_CONTRACT as DEEP_CONTRACT,
+)
+from autoreview_deep_repo import (
+    DEFAULT_GREP_HITS as DEFAULT_GREP_HITS,
+)
+from autoreview_deep_repo import (
+    DEFAULT_ROUNDS as DEFAULT_ROUNDS,
+)
+from autoreview_deep_repo import (
+    DIFF_CHARS as DIFF_CHARS,
+)
+from autoreview_deep_repo import (
+    GIT_TIMEOUT_S as GIT_TIMEOUT_S,
+)
+from autoreview_deep_repo import (
+    LEADS_CHARS as LEADS_CHARS,
+)
+from autoreview_deep_repo import (
+    LEADS_HEADER as LEADS_HEADER,
+)
+from autoreview_deep_repo import (
+    LEDGER_LINE_CHARS as LEDGER_LINE_CHARS,
+)
+from autoreview_deep_repo import (
+    LEVEL_ORDER as LEVEL_ORDER,
+)
+from autoreview_deep_repo import (
+    MAX_BLAME_LINES as MAX_BLAME_LINES,
+)
+from autoreview_deep_repo import (
+    MAX_CITATIONS as MAX_CITATIONS,
+)
+from autoreview_deep_repo import (
+    MAX_COUNT_HITS as MAX_COUNT_HITS,
+)
+from autoreview_deep_repo import (
+    MAX_DEEP_FINDINGS as MAX_DEEP_FINDINGS,
+)
+from autoreview_deep_repo import (
+    MAX_FILE_BYTES as MAX_FILE_BYTES,
+)
+from autoreview_deep_repo import (
+    MAX_GREP_HITS as MAX_GREP_HITS,
+)
+from autoreview_deep_repo import (
+    MAX_HISTORY as MAX_HISTORY,
+)
+from autoreview_deep_repo import (
+    MAX_LEADS as MAX_LEADS,
+)
+from autoreview_deep_repo import (
+    MAX_LIKE as MAX_LIKE,
+)
+from autoreview_deep_repo import (
+    MAX_LIKE_SCANNED as MAX_LIKE_SCANNED,
+)
+from autoreview_deep_repo import (
+    MAX_LIST as MAX_LIST,
+)
+from autoreview_deep_repo import (
+    MAX_NOTES as MAX_NOTES,
+)
+from autoreview_deep_repo import (
+    MAX_PATTERN_CHARS as MAX_PATTERN_CHARS,
+)
+from autoreview_deep_repo import (
+    MAX_READ_LINES as MAX_READ_LINES,
+)
+from autoreview_deep_repo import (
+    MAX_RECORDED_QUERIES as MAX_RECORDED_QUERIES,
+)
+from autoreview_deep_repo import (
+    MAX_REFERENCES as MAX_REFERENCES,
+)
+from autoreview_deep_repo import (
+    MAX_REQUESTS as MAX_REQUESTS,
+)
+from autoreview_deep_repo import (
+    MAX_ROUNDS as MAX_ROUNDS,
+)
+from autoreview_deep_repo import (
+    MERGE_WINDOW as MERGE_WINDOW,
+)
+from autoreview_deep_repo import (
+    MIN_LOOKUPS as MIN_LOOKUPS,
+)
+from autoreview_deep_repo import (
+    NOTE_CHARS as NOTE_CHARS,
+)
+from autoreview_deep_repo import (
+    ROUND_CHARS as ROUND_CHARS,
+)
+from autoreview_deep_repo import (
+    SEVERITY_BY_LEVEL,
+)
+from autoreview_deep_repo import (
+    TRIAGE_CONTRACT as TRIAGE_CONTRACT,
+)
+from autoreview_deep_repo import (
+    Rejected as Rejected,
+)
+from autoreview_deep_repo import (
+    Repo as Repo,
+)
+from autoreview_deep_repo import (
     _add as _add,
+)
+from autoreview_deep_repo import (
     _definition_pattern as _definition_pattern,
+)
+from autoreview_deep_repo import (
     _flat as _flat,
+)
+from autoreview_deep_repo import (
     _hits as _hits,
+)
+from autoreview_deep_repo import (
     _int as _int,
+)
+from autoreview_deep_repo import (
     _list as _list,
+)
+from autoreview_deep_repo import (
     _loose as _loose,
+)
+from autoreview_deep_repo import (
     _numbered as _numbered,
+)
+from autoreview_deep_repo import (
     is_code as is_code,
 )
 from autoreview_deep_serve import (
     _PROBE_RUNNER as _PROBE_RUNNER,
+)
+from autoreview_deep_serve import (
     _serve_graph as _serve_graph,
+)
+from autoreview_deep_serve import (
     _serve_notes as _serve_notes,
+)
+from autoreview_deep_serve import (
     _serve_probe as _serve_probe,
+)
+from autoreview_deep_serve import (
     _serve_rules as _serve_rules,
+)
+from autoreview_deep_serve import (
     serve as serve,
+)
+from autoreview_deep_serve import (
     serve_blocks as serve_blocks,
+)
+from autoreview_deep_serve import (
     serve_request as serve_request,
 )
-from infer_api import FrameError as FrameError, Incomplete as Incomplete
+from infer_api import FrameError as FrameError
+from infer_api import Incomplete as Incomplete
 from knowledge_api import (
     GRAPH_SCHEMA as GRAPH_SCHEMA,
+)
+from knowledge_api import (
     Knowledge as Knowledge,
+)
+from knowledge_api import (
     QueryError as QueryError,
+)
+from knowledge_api import (
     construct_label as construct_label,
 )
 from review_api import (
     _CALL as _CALL,
+)
+from review_api import (
     _COMMON as _COMMON,
+)
+from review_api import (
     _DEF as _DEF,
+)
+from review_api import (
     _TEST as _TEST,
+)
+from review_api import (
     FileDiff,
     Runner,
     _clip,
-    _run_process as _run_process,
     _text,
     file_kind,
-    normalize_category as normalize_category,
     skip_reason,
+)
+from review_api import (
+    _run_process as _run_process,
+)
+from review_api import (
+    normalize_category as normalize_category,
 )
 from review_prompts import (
     DEEP_LENSES,
-    DEEP_NUDGE as DEEP_NUDGE,
-    DEEP_SHAPE_NUDGE as DEEP_SHAPE_NUDGE,
-    DEEP_SHAPES_HEADER as DEEP_SHAPES_HEADER,
-    DEEP_TRACE_NUDGE as DEEP_TRACE_NUDGE,
     RISK_TRIAGE_TASK,
-    deep_task as deep_task,
     risk_tracer_task,
+)
+from review_prompts import (
+    DEEP_NUDGE as DEEP_NUDGE,
+)
+from review_prompts import (
+    DEEP_SHAPE_NUDGE as DEEP_SHAPE_NUDGE,
+)
+from review_prompts import (
+    DEEP_SHAPES_HEADER as DEEP_SHAPES_HEADER,
+)
+from review_prompts import (
+    DEEP_TRACE_NUDGE as DEEP_TRACE_NUDGE,
+)
+from review_prompts import (
+    deep_task as deep_task,
 )
 
 LEVEL_TO_OLD = SEVERITY_BY_LEVEL

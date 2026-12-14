@@ -80,6 +80,7 @@ from autoreview_static_checks import (
 )
 from autoreview_static_checks import (
     collect_static_inputs,
+    find_broken_ci_references,
     find_orphaned_private_helpers,
     format_static_result,
     populate_workdir,
@@ -216,3 +217,8 @@ def notes(static: dict[str, Any]) -> list[str]:
 def orphaned_private_helpers(git: Git | None, scope: Scope) -> list[dict[str, Any]]:
     """Find private helpers whose call sites were removed and now have no callers."""
     return find_orphaned_private_helpers(git, scope)
+
+
+def broken_ci_references(git: Git | None, scope: Scope) -> list[dict[str, Any]]:
+    """Find CI workflow lines that still name a file this change deleted or renamed away."""
+    return find_broken_ci_references(git, scope)

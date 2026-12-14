@@ -338,7 +338,12 @@ fn review_github_incomplete_coverage_comments_and_a_failed_clone_reviews_the_dif
     context.hub.add_pull(FakePull::new("o", "r", 1).requested(&[BOT]));
     context.hub.lock().clone_fails = true;
     let outcome = posted(requested(&context));
-    assert_eq!(outcome.plan.event, "APPROVE");
+    assert_eq!(outcome.plan.event, "COMMENT");
+    assert!(
+        outcome.plan.body.contains("Coverage was incomplete."),
+        "{}",
+        outcome.plan.body
+    );
     let spec = &context.engine.specs()[0];
     assert!(spec.get("workDir").is_none());
     assert_eq!(spec["diff"], json!(DIFF));
@@ -411,6 +416,33 @@ fn review_github_a_dropped_inline_comment_is_reposted_and_a_rejected_review_goes
             .contains("These could not be attached to the diff: `calc.py:4` [high] total() skips the last item.")
     );
     assert_eq!(outcome.plan.body.split('\n').next_back(), Some(SIGNATURE));
+}
+
+#[test]
+fn review_github_a_pull_request_merged_during_the_review_is_discarded() {
+    let context = setup(
+        json!({}),
+        Some(engine(vec![engine_result(json!({ "findings": [major()] }))])),
+    );
+    context.hub.add_pull(FakePull::new("o", "r", 1).requested(&[BOT]));
+    let hub = context.hub.clone();
+    *context.engine.on_review.lock().expect("hook") = Some(Box::new(move || {
+        hub.with_pull(|pull| {
+            pull.state = "closed".into();
+            pull.merged = true;
+        });
+    }));
+    assert_eq!(
+        skipped(&requested(&context)),
+        "the pull request was merged during the review"
+    );
+    assert!(context.hub.api(r"^POST repos/o/r/pulls/1/reviews$").is_empty());
+    assert!(context.hub.api(r"^POST repos/o/r/pulls/1/comments$").is_empty());
+    assert!(
+        context
+            .logs()
+            .contains("the pull request was merged during the review; discarded")
+    );
 }
 
 #[test]

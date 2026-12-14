@@ -56,7 +56,7 @@ _DOCLIKE = re.compile(
 )
 _STRUCTURE = r"parametrize|fixture|it\.each|test\.each|describe\(|@pytest\.mark"
 _CONFIG_PATH = re.compile(
-    r"\.(ya?ml|toml|cfg|ini|tf|env|properties)$|\.sql$"
+    r"\.(ya?ml|toml|cfg|ini|tf|env|properties)$|\.sql$|(^|/)schema\.prisma$"
     r"|(^|/)(\.github|ci|deploy|k8s|helm|charts|infra|terraform|migrations?|alembic)/"
     r"|(^|/)(Dockerfile|docker-compose[^/]*|Makefile|package\.json|requirements[^/]*\.txt"
     r"|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|pom\.xml|build\.gradle[^/]*)$",
@@ -575,6 +575,37 @@ def _select_lenses(
     return [name for name, active in triggers if active]
 
 
+_POLICY_SUBJECT = re.compile(
+    r"(^|/)Dockerfile[^/]*$|(^|/)\.github/workflows/[^/]+\.ya?ml$|\.tf$|(^|/)(routes|controllers)/|router",
+    re.I,
+)
+_POLICY_TERMS = ("Dockerfile", "terraform", "audit_parity", "no_company", "hardening", "provider_pins")
+_TEST_PATH = re.compile(r"(^|/)tests?/|\.(spec|test)\.[^/]+$")
+MAX_POLICY_TESTS = 8
+
+
+def _collect_policy_test_sections(repo: Repo, reviewable: list[FileDiff]) -> list[str]:
+    subjects = [item.path for item in reviewable if _POLICY_SUBJECT.search(item.path)]
+    if not subjects:
+        return []
+    terms = dict.fromkeys([posixpath.basename(path) for path in subjects] + list(_POLICY_TERMS))
+    pattern = "|".join(re.escape(term) for term in terms)
+    changed = set(subjects)
+    found: list[str] = []
+    for path, _line, _matched in repo.grep(pattern, limit=400):
+        if path in changed or path in found or not _TEST_PATH.search(path):
+            continue
+        found.append(path)
+        if len(found) >= MAX_POLICY_TESTS:
+            break
+    if not found:
+        return []
+    return [
+        f"Policy tests that read the changed {', '.join(subjects[:4])} (check each assertion still holds): "
+        + ", ".join(found)
+    ]
+
+
 def _attach_reference(brief: Brief, reference: Any, reference_error: str) -> None:
     if reference is not None:
         try:
@@ -667,6 +698,7 @@ def build_brief(
     changed_paths = {item.path for item in files}
     like_sections, alike_for = _collect_like_sections(code_files, changed_paths, knowledge)
     sections.extend(_collect_beside_sections(code_files, repo.files(), alike_for))
+    sections.extend(_collect_policy_test_sections(repo, reviewable))
 
     claim_list = _collect_claims(repo, found, title, description, base)
     required = {

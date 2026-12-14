@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 import autoreview_deep as deep
+from autoreview_deep_brief import _POLICY_SUBJECT
 from review_api import FileDiff, _clip, _text
 from review_prompts import CHECK_CATALOGUE, TRIGGERED_SHAPES
 
@@ -185,7 +186,19 @@ _MANIFEST = re.compile(
     r"(^|/)Dockerfile|\.(ya?ml)$",
     re.I,
 )
-_MIGRATION = re.compile(r"\.sql$|(^|/)(migrations?|alembic)/.*\.(py|ts|js|rb|sql)$", re.I)
+_IAC = re.compile(r"\.tf$|\.tfvars$|\.tftest\.hcl$|(^|/)iam/|(^|/)[^/]*(iam|policy|policies)[^/]*\.(json|ya?ml|tf)$", re.I)
+_RUNTIME_MANIFEST = re.compile(
+    r"(^|/)Dockerfile[^/]*$|(^|/)package\.json$|(^|/)requirements[^/]*\.txt$|(^|/)requirements\.lock$|"
+    r"(^|/)pyproject\.toml$",
+    re.I,
+)
+_PATH_TRAVERSAL = re.compile(r"__file__|parents\[")
+_AUDIT_PATH = re.compile(r"(^|[/._-])(audit|siem|consent|activity|logging|logger)", re.I)
+_AUDIT_CODE = re.compile(r"\b(audit|siem|consent|activity_?log|activityLog)\w*", re.I)
+_ROLLING_SCHEMA = re.compile(
+    r"\.dto\.|(^|[/._-])schemas?[./]|validators?[./_-]|(^|[/._-])forms?[./_-]|config[-_]fields", re.I
+)
+_MIGRATION = re.compile(r"\.sql$|(^|/)schema\.prisma$|(^|/)(migrations?|alembic)/.*\.(py|ts|js|rb|sql)$", re.I)
 
 
 def as_list(value: Any) -> list[Any]:
@@ -695,6 +708,16 @@ def _detect_path_triggers(
     if migrations:
         triggered["migration-safety"] = ", ".join(migrations[:3])
 
+    for key, pattern in (
+        ("policy-test-coupling", _POLICY_SUBJECT),
+        ("iac-iam-wiring", _IAC),
+        ("runtime-lockfile-skew", _RUNTIME_MANIFEST),
+        ("rolling-deploy-compat", _ROLLING_SCHEMA),
+    ):
+        hits = _matching_paths(paths, pattern)
+        if hits:
+            triggered[key] = ", ".join(hits[:3])
+
 
 def _detect_guard_triggers(
     code: list[FileDiff],
@@ -710,6 +733,16 @@ def _detect_guard_triggers(
         triggered["guard-after-effect"] = "the new check beside a side-effecting operation"
     if _RETRY.search(added):
         triggered["failure-retry"] = "the new retry, timeout or polling code"
+    if deep._REQUEST_INPUT.search(added):
+        triggered["client-trusted-authz"] = "the handler that reads fields from the request"
+
+
+def _detect_deploy_code_triggers(code: list[FileDiff], added: str, triggered: dict[str, str]) -> None:
+    if _PATH_TRAVERSAL.search(added):
+        triggered.setdefault("runtime-lockfile-skew", "the new __file__ / parents[N] path resolution")
+    audit_files = [item.path for item in code if _AUDIT_PATH.search(item.path)]
+    if audit_files or (code and _AUDIT_CODE.search(added)):
+        triggered["audit-completeness"] = ", ".join(audit_files[:3]) or "the changed audit or SIEM calls"
 
 
 def _detect_error_and_twin_triggers(
@@ -795,6 +828,7 @@ def shape_items(brief: Any, files: list[FileDiff]) -> list[dict[str, str]]:
     _detect_file_kind_triggers(code, tests, triggered)
     _detect_path_triggers(paths, reviewable, triggered)
     _detect_guard_triggers(code, added, removed, triggered)
+    _detect_deploy_code_triggers(code, added, triggered)
     _detect_error_and_twin_triggers(added, removed, brief_text, triggered)
     return _format_shape_items(triggered)
 

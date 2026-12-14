@@ -227,6 +227,7 @@ pub fn offline_json(
         block_at: block_at.map(str::to_string),
         never_request_changes: false,
         max_comments,
+        max_pr_lines: None,
         promotion: None,
         fresh_lines: None,
     };

@@ -617,6 +617,7 @@ fn write_offline_output(
             block_at: Some(config.block_at.clone()),
             never_request_changes: config.never_request_changes,
             max_comments: Some(config.max_comments.0 as i64),
+            max_pr_lines: Some(config.max_pr_lines.0 as i64),
             promotion: None,
             fresh_lines: None,
         },

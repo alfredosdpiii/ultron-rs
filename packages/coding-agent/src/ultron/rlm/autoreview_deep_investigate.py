@@ -49,6 +49,12 @@ SHAPE_LENS = {
     "sibling-implementation": "siblings",
     "failure-retry": "siblings",
     "migration-safety": "deployment",
+    "client-trusted-authz": "inputs",
+    "policy-test-coupling": "deployment",
+    "iac-iam-wiring": "deployment",
+    "runtime-lockfile-skew": "deployment",
+    "audit-completeness": "siblings",
+    "rolling-deploy-compat": "deployment",
 }
 
 

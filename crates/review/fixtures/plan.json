@@ -353,22 +353,22 @@
     "signature": true
    },
    "verdict": {
-    "verdict": "approve",
-    "reason": "no confirmed finding at medium or above"
+    "verdict": "comment",
+    "reason": "coverage was incomplete"
    },
    "ranked": [],
    "plan": {
-    "verdict": "approve",
-    "event": "APPROVE",
-    "body": "**Approve** — `abcdef0` (1 file, +1 / -1)\nNo confirmed finding at medium or above.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
+    "verdict": "comment",
+    "event": "COMMENT",
+    "body": "**Comment** — `abcdef0` (1 file, +1 / -1)\nCoverage was incomplete.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
     "comments": [],
     "inSummary": [],
     "overCap": []
    },
    "withoutInline": {
-    "verdict": "approve",
-    "event": "APPROVE",
-    "body": "**Approve** — `abcdef0` (1 file, +1 / -1)\nNo confirmed finding at medium or above.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
+    "verdict": "comment",
+    "event": "COMMENT",
+    "body": "**Comment** — `abcdef0` (1 file, +1 / -1)\nCoverage was incomplete.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
     "comments": [],
     "inSummary": [],
     "overCap": []
@@ -1559,7 +1559,7 @@
       "path": "calc.py",
       "line": 3,
       "side": "RIGHT",
-      "body": "[low] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run the reviewer made. Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days.\n\n```suggestion\n    for i in range(len(items)):\n```\n\n<!-- ultron-autoreview:abcdef0-6 -->"
+      "body": "[low] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run. Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days.\n\n```suggestion\n    for i in range(len(items)):\n```\n\n<!-- ultron-autoreview:abcdef0-6 -->"
      }
     ],
     "inSummary": [
@@ -1580,7 +1580,7 @@
    "withoutInline": {
     "verdict": "request_changes",
     "event": "REQUEST_CHANGES",
-    "body": "**Request changes** — `abcdef0` (3 files, +120 / -7)\n6 blocking findings to resolve before merge.\n\n## Findings\n1. **[Critical]** `calc.py:100` (inline) — total() skips the last item.\n2. **[High]** `b.py:22` (inline) — total() skips the last item.\n3. **[Medium]** `calc.py:42` (inline) — total() skips the last item.\n4. **[Medium]** `calc.py:5` — total() skips the last item.\n5. **[Medium]** `nowhere.py:7` — word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word.\n6. **[Medium]** `c.py:4` — total() skips the last item.\n7. **[Low]** `calc.py:3` (inline) — total() skips the last item.\n8. **[Low]** `nowhere.py:8` (outside diff) — outside one.\n9. **[Low]** `nowhere.py:9` (outside diff) — outside two.\n10. **[Low]** `nowhere.py:10` (outside diff) — outside three.\n11. **[Low]** `nowhere.py:11` (outside diff) — outside four?\n\nNot posted: 3 lower-ranked findings (2 low, 1 nit). 1 finding is notes because this repository rarely accepted their kind. 2 findings were already raised by @al, @bo, @cy, @di and are not repeated.\n\nThese could not be attached to the diff: `calc.py:100` [critical] total() skips the last item. range(len(items) - 1) stops one short. `b.py:22` [high] total() skips the last item. input [] gives 0; should raise. Use range(len(items)). `calc.py:42` [medium] total() skips the last item. range(len(items) - 1) stops one short. `calc.py:3` [low] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run the reviewer made. Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days.\n\nAutomated review by Ultron",
+    "body": "**Request changes** — `abcdef0` (3 files, +120 / -7)\n6 blocking findings to resolve before merge.\n\n## Findings\n1. **[Critical]** `calc.py:100` (inline) — total() skips the last item.\n2. **[High]** `b.py:22` (inline) — total() skips the last item.\n3. **[Medium]** `calc.py:42` (inline) — total() skips the last item.\n4. **[Medium]** `calc.py:5` — total() skips the last item.\n5. **[Medium]** `nowhere.py:7` — word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word.\n6. **[Medium]** `c.py:4` — total() skips the last item.\n7. **[Low]** `calc.py:3` (inline) — total() skips the last item.\n8. **[Low]** `nowhere.py:8` (outside diff) — outside one.\n9. **[Low]** `nowhere.py:9` (outside diff) — outside two.\n10. **[Low]** `nowhere.py:10` (outside diff) — outside three.\n11. **[Low]** `nowhere.py:11` (outside diff) — outside four?\n\nNot posted: 3 lower-ranked findings (2 low, 1 nit). 1 finding is notes because this repository rarely accepted their kind. 2 findings were already raised by @al, @bo, @cy, @di and are not repeated.\n\nThese could not be attached to the diff: `calc.py:100` [critical] total() skips the last item. range(len(items) - 1) stops one short. `b.py:22` [high] total() skips the last item. input [] gives 0; should raise. Use range(len(items)). `calc.py:42` [medium] total() skips the last item. range(len(items) - 1) stops one short. `calc.py:3` [low] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run. Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days.\n\nAutomated review by Ultron",
     "comments": [],
     "inSummary": [
      2,
@@ -1607,9 +1607,9 @@
     "[medium] total() skips the last item. range(len(items) - 1) stops one short.",
     "[high] total() skips the last item. input [] gives 0; should raise. Use range(len(items)).",
     "[critical] total() skips the last item. range(len(items) - 1) stops one short.",
-    "[low] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run the reviewer made. Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days.",
+    "[low] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run. Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days.",
     "[nit] total() skips the last item. range(len(items) - 1) stops one short.",
-    "[low] total() skips the last item. range(len(items) - 1) stops one short. Stated by the reviewer from the files' structure; the verifier agreed it matters here.",
+    "[low] total() skips the last item. range(len(items) - 1) stops one short.",
     "[medium] word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word. word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word.",
     "[low] outside one. range(len(items) - 1) stops one short.",
     "[low] outside two. range(len(items) - 1) stops one short.",
@@ -1803,7 +1803,7 @@
     "[medium] total() skips the last item. range(len(items) - 1) stops one short.",
     "[critical] total() skips the last item. range(len(items) - 1) stops one short.",
     "[medium] total() skips the last item. range(len(items) - 1) stops one short.",
-    "[high] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run the reviewer made."
+    "[high] total() skips the last item. range(len(items) - 1) stops one short. Proven by a test run."
    ]
   },
   {

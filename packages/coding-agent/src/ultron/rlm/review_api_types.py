@@ -173,7 +173,7 @@ _RAISE = re.compile(r"\braise\b|\bthrow\b")
 
 CONVENTIONS_KEY = "conventions"
 CONVENTIONS_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "REVIEW.md", ".github/REVIEW.md")
-CONVENTIONS_CHARS: int | None = None
+CONVENTIONS_CHARS: int | None = 48_000
 
 SWEEP_KEY = "sweep"
 SWEEP_DIFF_CHARS = 60_000

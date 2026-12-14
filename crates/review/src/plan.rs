@@ -205,6 +205,9 @@ pub struct PlanOptions {
     #[serde(default)]
     pub never_request_changes: bool,
     pub max_comments: Option<i64>,
+    /// More changed lines (added plus removed) than this requests changes; `None` or `0` disables the limit.
+    #[serde(default)]
+    pub max_pr_lines: Option<i64>,
     /// A cherry-pick or promotion: only what differs from the merged pull requests it carries was read.
     #[serde(default)]
     pub promotion: Option<PromotionNote>,
@@ -454,24 +457,18 @@ pub fn comment_text(finding: &EngineFinding) -> String {
         _ => finding.why.as_str(),
     };
     let middle = sentence(evidence);
-    let rated = non_empty(&finding.level_reason)
-        .map_or_default(|reason| format!("Rated {}: {}", finding.level(), sentence(reason)));
-    [head, middle, rated, fix, certainty(finding)]
+    [head, middle, fix, certainty(finding)]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// How sure the review is, when it is more than the verifier's reading: a run the host made, or a fact read from the
-/// files' structure; and when the repository's history lowered it.
+/// How sure the review is, when a run the host made proves it; and when the repository's history lowered it.
 pub fn certainty(finding: &EngineFinding) -> String {
     let mut parts = Vec::new();
     if finding.strength.as_deref() == Some("test") {
-        parts.push("Proven by a test run the reviewer made.".to_string());
-    } else if finding.source.as_deref() == Some("deep:structure") {
-        parts
-            .push("Stated by the reviewer from the files' structure; the verifier agreed it matters here.".to_string());
+        parts.push("Proven by a test run.".to_string());
     }
     if let Some(lesson) = non_empty(&finding.lesson) {
         parts.push(format!("Posted as a note: this repository {lesson}."));
@@ -564,7 +561,18 @@ fn blocks(finding: &EngineFinding, block_at: &str, fresh: Option<&FreshLines>) -
 
 /// The verdict of a first review of an open pull request the reviewer did not author.
 pub fn decide_verdict(result: &EngineResult, block_at: Option<&str>) -> Decision {
-    decide_verdict_in(result, false, "open", block_at, None)
+    decide_verdict_in(result, false, "open", block_at, None, None)
+}
+
+fn oversized(result: &EngineResult, max_pr_lines: Option<i64>) -> Option<String> {
+    let limit = max_pr_lines.filter(|limit| *limit > 0)?;
+    let changed = result.added + result.removed;
+    (changed > limit).then(|| {
+        format!(
+            "{changed} changed lines across {} files, over the {limit} line limit; split this pull request",
+            result.files
+        )
+    })
 }
 
 /// [`decide_verdict`] of a re-review: findings outside `fresh` block only when critical.
@@ -574,6 +582,7 @@ pub fn decide_verdict_in(
     state: &str,
     block_at: Option<&str>,
     fresh: Option<&FreshLines>,
+    max_pr_lines: Option<i64>,
 ) -> Decision {
     let block_at = block_at.unwrap_or(DEFAULT_BLOCK_AT);
     let blocking = result
@@ -601,6 +610,8 @@ pub fn decide_verdict_in(
         decision(Verdict::Comment, "this account opened the pull request".into())
     } else if state != "open" {
         decision(Verdict::Comment, format!("the pull request is {state}"))
+    } else if let Some(reason) = oversized(result, max_pr_lines) {
+        decision(Verdict::RequestChanges, reason)
     } else if blocking > 0 {
         decision(
             Verdict::RequestChanges,
@@ -617,9 +628,11 @@ pub fn decide_verdict_in(
                 plural(still_open)
             ),
         )
+    } else if !result.complete || !result.incomplete.is_empty() {
+        decision(Verdict::Comment, "coverage was incomplete".into())
     } else if late > 0 {
         decision(
-            Verdict::Approve,
+            Verdict::Comment,
             "nothing that changed since the last review blocks the merge".into(),
         )
     } else {
@@ -1013,6 +1026,7 @@ pub fn plan_review(result: &EngineResult, options: &PlanOptions) -> ReviewPlan {
         &options.state,
         options.block_at.as_deref(),
         fresh,
+        options.max_pr_lines,
     );
     let verdict = if options.never_request_changes && raw_verdict == Verdict::RequestChanges {
         Verdict::Comment

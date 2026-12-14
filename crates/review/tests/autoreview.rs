@@ -8,6 +8,7 @@ use review::plan::{
     EngineFinding, EngineResult, LEVELS, PlanOptions, comment_marker, comment_text, decide_verdict_in, level_of,
     place_line, plan_review, rank_findings, severity_of, without_inline,
 };
+use review::plan::{Verdict, decide_verdict};
 use review::prepare::{
     ToolchainEntry, describe_toolchain, detect_ecosystems, environment_hash, find_mise, toolchain_requests,
 };
@@ -153,6 +154,7 @@ fn review_plan_posts_like_plan_ts() {
             &options.state,
             options.block_at.as_deref(),
             None,
+            options.max_pr_lines,
         );
         assert_eq!(json(&verdict), case["verdict"], "case {number}");
         assert_eq!(json(rank_findings(&result)), case["ranked"], "case {number}");
@@ -189,4 +191,109 @@ fn review_plan_posts_like_plan_ts() {
     let finding: EngineFinding =
         from(&serde_json::json!({ "file": "a", "line": 1, "claim": "c", "verification": "confirmed" }));
     assert_eq!(finding.level(), "low");
+}
+
+#[test]
+fn review_plan_incomplete_coverage_never_approves() {
+    for result in [
+        EngineResult::default(),
+        EngineResult {
+            complete: true,
+            incomplete: vec!["2 reviewer passes failed".into()],
+            ..EngineResult::default()
+        },
+    ] {
+        let decision = decide_verdict(&result, None);
+        assert_eq!(decision.verdict, Verdict::Comment, "{result:?}");
+        assert_eq!(decision.reason, "coverage was incomplete");
+    }
+    let complete = EngineResult {
+        complete: true,
+        ..EngineResult::default()
+    };
+    assert_eq!(decide_verdict(&complete, None).verdict, Verdict::Approve);
+}
+
+#[test]
+fn review_plan_comment_text_is_concise() {
+    let finding = EngineFinding {
+        level: Some("high".into()),
+        claim: "total() skips the last item".into(),
+        why: "range(len(items) - 1) stops one short".into(),
+        level_reason: Some("every caller loses money".into()),
+        source: Some("deep:structure".into()),
+        ..EngineFinding::default()
+    };
+    assert_eq!(
+        comment_text(&finding),
+        "[high] total() skips the last item. range(len(items) - 1) stops one short."
+    );
+    let proven = EngineFinding {
+        strength: Some("test".into()),
+        ..finding
+    };
+    assert!(
+        comment_text(&proven).ends_with(" Proven by a test run."),
+        "{}",
+        comment_text(&proven)
+    );
+}
+
+fn sized(added: i64, removed: i64) -> EngineResult {
+    EngineResult {
+        complete: true,
+        files: 7,
+        added,
+        removed,
+        ..EngineResult::default()
+    }
+}
+
+fn size_options(self_authored: bool, state: &str, max_pr_lines: Option<i64>) -> PlanOptions {
+    PlanOptions {
+        self_authored,
+        state: state.into(),
+        head_sha: "0".repeat(40),
+        since_sha: None,
+        signature: false,
+        block_at: None,
+        never_request_changes: false,
+        max_comments: None,
+        max_pr_lines,
+        promotion: None,
+        fresh_lines: None,
+    }
+}
+
+#[test]
+fn review_plan_blocks_pull_requests_over_the_size_limit() {
+    let over = plan_review(&sized(2001, 1000), &size_options(false, "open", Some(3000)));
+    assert_eq!(
+        over.verdict,
+        Verdict::RequestChanges,
+        "3001 changed lines is over a 3000 line limit"
+    );
+    assert!(
+        over.body
+            .contains("3001 changed lines across 7 files, over the 3000 line limit; split this pull request."),
+        "{}",
+        over.body
+    );
+    let at = plan_review(&sized(2000, 1000), &size_options(false, "open", Some(3000)));
+    assert_eq!(at.verdict, Verdict::Approve, "exactly the limit is allowed");
+    let off = plan_review(&sized(9000, 1000), &size_options(false, "open", Some(0)));
+    assert_eq!(off.verdict, Verdict::Approve, "a limit of 0 disables the guard");
+    let unset = plan_review(&sized(9000, 1000), &size_options(false, "open", None));
+    assert_eq!(unset.verdict, Verdict::Approve, "no limit given disables the guard");
+    for (self_authored, state) in [(true, "open"), (false, "closed")] {
+        let plan = plan_review(&sized(4000, 1000), &size_options(self_authored, state, Some(3000)));
+        assert_eq!(
+            plan.verdict,
+            Verdict::Comment,
+            "self_authored={self_authored} state={state}"
+        );
+    }
+    let mut quiet = size_options(false, "open", Some(3000));
+    quiet.never_request_changes = true;
+    assert_eq!(plan_review(&sized(4000, 1000), &quiet).verdict, Verdict::Comment);
 }
