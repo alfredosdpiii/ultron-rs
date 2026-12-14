@@ -155,7 +155,52 @@ fn extract_embedded_files(text: &str, attachments: &mut Vec<Value>) -> String {
     out
 }
 
-fn replace_user_block(block: &UserContent, attachments: &mut Vec<Value>) -> UserContent {
+fn extract_oversized_text(text: &str, max_inline: usize, attachments: &mut Vec<Value>) -> String {
+    if max_inline == 0 || text.len() <= max_inline {
+        return text.to_string();
+    }
+    let idx = attachments.len() + 1;
+    attachments.push(json!({
+        "type": "resource",
+        "resource": {
+            "uri": format!("ultron://pasted-text-{idx}.txt"),
+            "mimeType": "text/plain",
+            "text": text,
+        }
+    }));
+    if max_inline < 4096 {
+        return format!(
+            "[attached text #{idx}: {} bytes; full text in attached resource #{idx}]",
+            text.len()
+        );
+    }
+    let preview_cap = 1_000.min(max_inline / 4);
+    let mut head_end = preview_cap.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = text.len().saturating_sub(preview_cap);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    let head = &text[..head_end];
+    let tail = &text[tail_start..];
+    format!(
+        "[attached text #{idx}: {} bytes]\n{head}\n...[full text in attached resource #{idx}]...\n{tail}",
+        text.len()
+    )
+}
+
+fn needs_text_extraction(text: &str, max_inline: usize) -> bool {
+    text.contains("<file name=\"") || (max_inline > 0 && text.len() > max_inline)
+}
+
+fn extract_text_attachments(text: &str, max_inline: usize, attachments: &mut Vec<Value>) -> String {
+    let after_files = extract_embedded_files(text, attachments);
+    extract_oversized_text(&after_files, max_inline, attachments)
+}
+
+fn replace_user_block(block: &UserContent, max_inline: usize, attachments: &mut Vec<Value>) -> UserContent {
     match block {
         UserContent::Image(image) => {
             attachments.push(json!({
@@ -168,52 +213,54 @@ fn replace_user_block(block: &UserContent, attachments: &mut Vec<Value>) -> User
                 text_signature: None,
             })
         }
-        UserContent::Text(text) if text.text.contains("<file name=\"") => UserContent::Text(TextContent {
-            text: extract_embedded_files(&text.text, attachments),
+        UserContent::Text(text) if needs_text_extraction(&text.text, max_inline) => UserContent::Text(TextContent {
+            text: extract_text_attachments(&text.text, max_inline, attachments),
             text_signature: text.text_signature.clone(),
         }),
         other => other.clone(),
     }
 }
 
-fn replace_user_blocks(blocks: &[UserContent], attachments: &mut Vec<Value>) -> Vec<UserContent> {
+fn replace_user_blocks(blocks: &[UserContent], max_inline: usize, attachments: &mut Vec<Value>) -> Vec<UserContent> {
     blocks
         .iter()
-        .map(|block| replace_user_block(block, attachments))
+        .map(|block| replace_user_block(block, max_inline, attachments))
         .collect()
 }
 
-fn has_user_attachments(blocks: &[UserContent]) -> bool {
+fn has_user_attachments(blocks: &[UserContent], max_inline: usize) -> bool {
     blocks.iter().any(|block| match block {
         UserContent::Image(_) => true,
-        UserContent::Text(text) => text.text.contains("<file name=\""),
+        UserContent::Text(text) => needs_text_extraction(&text.text, max_inline),
     })
 }
 
-fn strip_user_message(user: &crate::types::UserMessage, attachments: &mut Vec<Value>) -> Option<Message> {
+fn strip_user_message(
+    user: &crate::types::UserMessage,
+    max_inline: usize,
+    attachments: &mut Vec<Value>,
+) -> Option<Message> {
     match &user.content {
-        UserMessageContent::Text(text) if text.contains("<file name=\"") => {
+        UserMessageContent::Text(text) if needs_text_extraction(text, max_inline) => {
             let mut cloned = user.clone();
-            cloned.content = UserMessageContent::Text(extract_embedded_files(text, attachments));
+            cloned.content = UserMessageContent::Text(extract_text_attachments(text, max_inline, attachments));
             Some(Message::User(cloned))
         }
-        UserMessageContent::Blocks(blocks) if has_user_attachments(blocks) => {
+        UserMessageContent::Blocks(blocks) if has_user_attachments(blocks, max_inline) => {
             let mut cloned = user.clone();
-            cloned.content = UserMessageContent::Blocks(replace_user_blocks(blocks, attachments));
+            cloned.content = UserMessageContent::Blocks(replace_user_blocks(blocks, max_inline, attachments));
             Some(Message::User(cloned))
         }
         _ => None,
     }
 }
 
-/// Replaces inline base64 `Image` blocks and `<file name="...">` attachments with compact placeholders and collects
-/// native ACP `image` / `resource` content blocks so attachments reach `agy` natively without bloating `PROMPT_BUDGET`.
-fn strip_images(message: &Message, attachments: &mut Vec<Value>) -> Message {
+fn strip_attachments_with_limit(message: &Message, max_inline: usize, attachments: &mut Vec<Value>) -> Message {
     match message {
-        Message::User(user) => strip_user_message(user, attachments).unwrap_or_else(|| message.clone()),
-        Message::ToolResult(result) if result.content.iter().any(|b| matches!(b, UserContent::Image(_))) => {
+        Message::User(user) => strip_user_message(user, max_inline, attachments).unwrap_or_else(|| message.clone()),
+        Message::ToolResult(result) if has_user_attachments(&result.content, max_inline) => {
             let mut cloned = result.clone();
-            cloned.content = replace_user_blocks(&result.content, attachments);
+            cloned.content = replace_user_blocks(&result.content, max_inline, attachments);
             Message::ToolResult(cloned)
         }
         _ => message.clone(),
@@ -227,8 +274,12 @@ pub(super) fn prompt_blocks_with_system(
     budget: usize,
     include_system: bool,
 ) -> io::Result<Vec<Value>> {
+    let max_inline = budget / 3;
     let mut probe_images = Vec::new();
-    let probe: Vec<Message> = messages.iter().map(|m| strip_images(m, &mut probe_images)).collect();
+    let probe: Vec<Message> = messages
+        .iter()
+        .map(|m| strip_attachments_with_limit(m, max_inline, &mut probe_images))
+        .collect();
     let (_, rest): (Vec<&Message>, Vec<&Message>) = probe.iter().partition(|m| matches!(m, Message::System(_)));
     let history_cap = if include_system { budget * 2 / 3 } else { budget };
     let (_, _, dropped) = collect_history(&rest, budget, history_cap)?;
@@ -244,10 +295,10 @@ pub(super) fn prompt_blocks_with_system(
             let keep_attachments = kept_non_system >= dropped;
             kept_non_system += 1;
             if keep_attachments {
-                strip_images(message, &mut images)
+                strip_attachments_with_limit(message, max_inline, &mut images)
             } else {
                 let mut discarded = Vec::new();
-                strip_images(message, &mut discarded)
+                strip_attachments_with_limit(message, max_inline, &mut discarded)
             }
         })
         .collect();
@@ -266,10 +317,14 @@ pub(super) fn prompt_blocks(messages: &[Message], budget: usize) -> io::Result<V
 
 /// Only the messages agy has not seen, for a live session; `None` when they do not fit one prompt.
 pub(super) fn delta_prompt(messages: &[Message]) -> Option<Vec<Value>> {
+    let max_inline = prompt_budget() / 3;
     let mut images = Vec::new();
     let json: Vec<String> = messages
         .iter()
-        .map(|m| serde_json::to_string(&strip_images(m, &mut images)).expect("transcript messages serialize"))
+        .map(|m| {
+            serde_json::to_string(&strip_attachments_with_limit(m, max_inline, &mut images))
+                .expect("transcript messages serialize")
+        })
         .collect();
     let text = format!(
         "New messages in this Ultron conversation; continue at the final one. {RULES}\nMessages: [{}]",

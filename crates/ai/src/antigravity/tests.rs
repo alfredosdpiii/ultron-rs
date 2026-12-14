@@ -615,13 +615,18 @@ fn prompt_blocks_discards_oversized_resource_from_dropped_old_messages() {
         })),
         message(json!({
             "role": "user",
-            "content": "y".repeat(1_200),
+            "content": "w".repeat(500),
             "timestamp": 1
         })),
         message(json!({
             "role": "user",
-            "content": "z".repeat(1_200),
+            "content": "y".repeat(500),
             "timestamp": 2
+        })),
+        message(json!({
+            "role": "user",
+            "content": "z".repeat(500),
+            "timestamp": 3
         })),
     ];
     let blocks = prompt_blocks(&messages, 2_000).expect("prompt_blocks should succeed after dropping old message");
@@ -630,8 +635,93 @@ fn prompt_blocks_discards_oversized_resource_from_dropped_old_messages() {
         1,
         "dropped old oversized message must not leak its ACP resource block: {blocks:?}"
     );
+    let text = blocks[0]["text"].as_str().unwrap();
     assert!(
-        !blocks[0]["text"].as_str().unwrap().contains("[attached text #"),
+        text.contains("oldest messages were left out to fit."),
+        "expected older messages to be dropped: {text}"
+    );
+    assert!(
+        !text.contains("[attached text #"),
         "dropped old message placeholder should not remain in transcript"
+    );
+}
+
+#[test]
+fn prompt_blocks_oversized_text_property_invariants() {
+    const SEEDS: u64 = 50;
+    const CASES_PER_SEED: usize = 200;
+    const ALPHABET: &[&str] = &["a", "Z", "0", " ", "\n", "é", "日", "🚀"];
+
+    let next_u64 = |state: &mut u64| -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    };
+
+    let mut total_cases = 0usize;
+    let mut oversized_cases = 0usize;
+
+    for seed in 1..=SEEDS {
+        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        for case in 0..CASES_PER_SEED {
+            let budget = 4_000 + (next_u64(&mut rng) as usize % 20_001);
+            let max_inline = budget / 3;
+            let target_len = match case % 4 {
+                0 => next_u64(&mut rng) as usize % (max_inline + 1),
+                1 => max_inline.saturating_sub(4) + (next_u64(&mut rng) as usize % 12),
+                2 => max_inline + 1 + (next_u64(&mut rng) as usize % 4_000),
+                _ => max_inline + 1 + (next_u64(&mut rng) as usize % 8_000),
+            };
+
+            let mut payload = String::with_capacity(target_len + 4);
+            while payload.len() < target_len {
+                let token = ALPHABET[next_u64(&mut rng) as usize % ALPHABET.len()];
+                payload.push_str(token);
+            }
+
+            let msg = match case % 3 {
+                0 => message(json!({
+                    "role": "user",
+                    "content": payload,
+                    "timestamp": 0
+                })),
+                1 => message(json!({
+                    "role": "user",
+                    "content": [{"type": "text", "text": payload}],
+                    "timestamp": 0
+                })),
+                _ => tool_result(&payload),
+            };
+
+            let blocks = prompt_blocks(&[msg], budget)
+                .unwrap_or_else(|e| panic!("seed={seed} case={case} budget={budget} len={}: {e}", payload.len()));
+            let text_block = blocks[0]["text"].as_str().unwrap();
+            assert!(
+                text_block.len() <= budget,
+                "seed={seed} case={case} budget={budget} text_block.len()={} exceeded budget",
+                text_block.len()
+            );
+
+            if payload.len() > max_inline {
+                oversized_cases += 1;
+                assert_eq!(blocks.len(), 2, "seed={seed} case={case} expected 1 ACP resource block");
+                assert_eq!(blocks[1]["type"], "resource", "seed={seed} case={case}");
+                assert_eq!(
+                    blocks[1]["resource"]["text"].as_str().unwrap(),
+                    payload,
+                    "seed={seed} case={case} resource text mismatch"
+                );
+            } else {
+                assert_eq!(blocks.len(), 1, "seed={seed} case={case} expected no resource block");
+            }
+            total_cases += 1;
+        }
+    }
+
+    assert_eq!(total_cases, SEEDS as usize * CASES_PER_SEED);
+    assert!(
+        oversized_cases > 5_000,
+        "expected majority oversized cases, got {oversized_cases}"
     );
 }

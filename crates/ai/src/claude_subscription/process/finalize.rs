@@ -1,7 +1,6 @@
 //! Finalization and reconciliation of a completed `claude -p` turn against the admission relay's captured response.
 
 use super::super::admission::Outcome;
-use super::super::history::TOOL;
 use super::super::limit::{self, Signals};
 use super::super::{ClaudeError, LOGGED_OUT_HINT};
 use super::{
@@ -132,22 +131,13 @@ fn build_admission_report(outcome: &Outcome) -> Value {
     report
 }
 
-fn reconcile_refusal_and_calls(
-    assistants: &[Value],
-    calls: &mut Vec<NativeCall>,
-) -> Result<(bool, Option<String>), ClaudeError> {
+fn reconcile_refusal_and_calls(assistants: &[Value], calls: &mut Vec<NativeCall>) -> (bool, Option<String>) {
     let refused = assistants.iter().any(|a| a["stop_reason"] == "refusal");
     if refused {
         calls.clear();
-        return Ok((true, extract_refusal(assistants)));
+        return (true, extract_refusal(assistants));
     }
-    if let Some(other) = calls.iter().find(|c| c.name != TOOL) {
-        return Err(ClaudeError::Failed(format!(
-            "The model called `{}`, which is not an Ultron tool: claude-subscription advertises exactly one tool, `{TOOL}`",
-            other.name
-        )));
-    }
-    Ok((false, None))
+    (false, None)
 }
 
 struct ReconciledTurn {
@@ -248,7 +238,7 @@ pub(super) fn finalize_response(
         .flat_map(|a| a["content"].as_array().cloned().unwrap_or_default())
         .collect();
     let tail = compute_text_tail(&blocks, &emitted)?;
-    let (refused, refusal) = reconcile_refusal_and_calls(&assistants, &mut calls)?;
+    let (refused, refusal) = reconcile_refusal_and_calls(&assistants, &mut calls);
     let finish = determine_finish(refused, &calls, &assistants);
     let cost = json!({
         "total_cost_usd": last_result.get("total_cost_usd").cloned().unwrap_or(Value::Null),
