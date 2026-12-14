@@ -1,7 +1,7 @@
 use crate::tables;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::ansi::strip_terminal_sequences;
+use super::ansi::{ansi_len, strip_terminal_sequences};
 
 fn in_table(table: &[(u32, u32)], cp: char) -> bool {
     let cp = cp as u32;
@@ -19,16 +19,20 @@ fn in_table(table: &[(u32, u32)], cp: char) -> bool {
 }
 
 pub fn is_cjk_break(c: char) -> bool {
-    in_table(tables::CJK_BREAK, c)
+    !c.is_ascii() && in_table(tables::CJK_BREAK, c)
 }
 
 pub fn is_cjk_punctuation(c: char) -> bool {
-    in_table(tables::CJK_PUNCT, c)
+    !c.is_ascii() && in_table(tables::CJK_PUNCT, c)
 }
 
 /// East Asian Width as reported by get-east-asian-width (2 for wide/fullwidth, else 1).
 fn east_asian_width(c: char) -> usize {
-    if in_table(tables::WIDE, c) { 2 } else { 1 }
+    if !c.is_ascii() && in_table(tables::WIDE, c) {
+        2
+    } else {
+        1
+    }
 }
 
 pub(super) fn is_printable_ascii(s: &str) -> bool {
@@ -122,10 +126,19 @@ fn trailing_grapheme_width(chars: std::str::Chars<'_>) -> usize {
     width
 }
 
+fn ascii_byte_width(byte: u8) -> usize {
+    match byte {
+        0x20..=0x7e => 1,
+        b'\t' => 3,
+        _ => 0,
+    }
+}
+
 /// Terminal width of one grapheme cluster.
 pub(crate) fn grapheme_width(segment: &str) -> usize {
-    if segment == "\t" {
-        return 3;
+    let bytes = segment.as_bytes();
+    if bytes.len() == 1 {
+        return ascii_byte_width(bytes[0]);
     }
     let Some(first) = segment.chars().next() else {
         return 0;
@@ -150,18 +163,51 @@ pub(crate) fn grapheme_width(segment: &str) -> usize {
     east_asian_width(cp) + trailing_grapheme_width(chars)
 }
 
+fn is_standalone_ascii(b: &[u8], i: usize) -> bool {
+    b[i] < 0x80 && b.get(i + 1).is_none_or(|&next| next < 0x80)
+}
+
+/// Sums grapheme widths over escape-free text, fast-skipping ASCII bytes not followed by non-ASCII.
+fn clean_visible_width(clean: &str) -> usize {
+    let b = clean.as_bytes();
+    let (mut i, mut width) = (0, 0);
+    while i < b.len() {
+        if is_standalone_ascii(b, i) {
+            width += ascii_byte_width(b[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < b.len() && !is_standalone_ascii(b, i) {
+            i += 1;
+        }
+        width += clean[start..i].graphemes(true).map(grapheme_width).sum::<usize>();
+    }
+    width
+}
+
+fn visible_width_unicode(s: &str) -> usize {
+    if !s.contains('\x1b') {
+        return clean_visible_width(s);
+    }
+    clean_visible_width(&strip_terminal_sequences(s))
+}
+
 /// Visible width of a string in terminal columns (tabs count 3, escape sequences 0).
 pub fn visible_width(s: &str) -> usize {
-    if is_printable_ascii(s) {
-        return s.len();
+    let b = s.as_bytes();
+    let (mut i, mut width) = (0, 0);
+    while i < b.len() {
+        let byte = b[i];
+        if byte == 0x1b {
+            i += ansi_len(s, i).unwrap_or(1);
+        } else if byte < 0x80 {
+            width += ascii_byte_width(byte);
+            i += 1;
+        } else {
+            return visible_width_unicode(s);
+        }
     }
-    let clean = if s.contains('\t') {
-        strip_terminal_sequences(&s.replace('\t', "   "))
-    } else {
-        strip_terminal_sequences(s)
-    };
-    if is_printable_ascii(&clean) {
-        return clean.len();
-    }
-    clean.graphemes(true).map(grapheme_width).sum()
+    width
 }

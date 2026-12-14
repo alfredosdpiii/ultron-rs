@@ -1,18 +1,28 @@
 /// Remove ANSI, OSC and APC sequences while preserving visible text.
 pub fn strip_terminal_sequences(s: &str) -> String {
-    if !s.contains('\x1b') {
+    let Some(first) = s.find('\x1b') else {
         return s.to_string();
-    }
+    };
     let mut out = String::with_capacity(s.len());
-    let mut i = 0;
+    out.push_str(&s[..first]);
+    let mut i = first;
     while i < s.len() {
         if let Some(len) = ansi_len(s, i) {
             i += len;
-            continue;
+        } else {
+            out.push('\x1b');
+            i += 1;
         }
-        let c = s[i..].chars().next().unwrap_or('\0');
-        out.push(c);
-        i += c.len_utf8();
+        match s[i..].find('\x1b') {
+            Some(off) => {
+                out.push_str(&s[i..i + off]);
+                i += off;
+            }
+            None => {
+                out.push_str(&s[i..]);
+                break;
+            }
+        }
     }
     out
 }
@@ -82,7 +92,8 @@ pub(super) fn text_run_end(s: &str, i: usize, stop_at_tab: bool) -> usize {
     let b = s.as_bytes();
     let mut end = i;
     while end < b.len() {
-        if (stop_at_tab && b[end] == b'\t') || ansi_len(s, end).is_some() {
+        let byte = b[end];
+        if (stop_at_tab && byte == b'\t') || (byte == 0x1b && ansi_len(s, end).is_some()) {
             break;
         }
         end += 1;
@@ -215,14 +226,56 @@ pub(super) fn active_osc8_close(prefix: &str) -> &'static str {
     active.map_or("", |h| osc8_close(&h))
 }
 
-fn parse_extended_sgr(parts: &[&str], i: usize) -> Option<(String, usize)> {
-    if parts.get(i + 1) == Some(&"5") && i + 2 < parts.len() {
-        Some((parts[i..i + 3].join(";"), 3))
-    } else if parts.get(i + 1) == Some(&"2") && i + 4 < parts.len() {
-        Some((parts[i..i + 5].join(";"), 5))
-    } else {
-        None
+#[derive(Clone, PartialEq)]
+enum SgrColor {
+    Basic(u8),
+    Indexed(u8, u8),
+    Rgb(u8, u8, u8, u8),
+    Raw(String),
+}
+
+impl SgrColor {
+    fn write_to(&self, out: &mut String) {
+        use std::fmt::Write;
+        match self {
+            Self::Basic(c) => {
+                let _ = write!(out, "{c}");
+            }
+            Self::Indexed(prefix, idx) => {
+                let _ = write!(out, "{prefix};5;{idx}");
+            }
+            Self::Rgb(prefix, r, g, b) => {
+                let _ = write!(out, "{prefix};2;{r};{g};{b}");
+            }
+            Self::Raw(s) => out.push_str(s),
+        }
     }
+}
+
+fn parse_extended_sgr(prefix_str: &str, prefix_code: u8, rest: &mut std::str::Split<'_, char>) -> Option<SgrColor> {
+    let mut look = rest.clone();
+    let mode = look.next()?;
+    let exact_prefix = (prefix_code == 38 && prefix_str == "38") || (prefix_code == 48 && prefix_str == "48");
+    if mode == "5" {
+        let idx = look.next()?;
+        *rest = look;
+        return Some(match (exact_prefix, idx.parse::<u8>()) {
+            (true, Ok(n)) => SgrColor::Indexed(prefix_code, n),
+            _ => SgrColor::Raw(format!("{prefix_str};5;{idx}")),
+        });
+    }
+    if mode != "2" {
+        return None;
+    }
+    let rgb = [look.next()?, look.next()?, look.next()?];
+    *rest = look;
+    if exact_prefix && let (Ok(r), Ok(g), Ok(b)) = (rgb[0].parse::<u8>(), rgb[1].parse::<u8>(), rgb[2].parse::<u8>()) {
+        return Some(SgrColor::Rgb(prefix_code, r, g, b));
+    }
+    Some(SgrColor::Raw(format!(
+        "{prefix_str};2;{};{};{}",
+        rgb[0], rgb[1], rgb[2]
+    )))
 }
 
 /// Tracks active SGR attributes and OSC 8 links so styles survive line breaks.
@@ -236,8 +289,8 @@ pub(crate) struct AnsiCodeTracker {
     inverse: bool,
     hidden: bool,
     strikethrough: bool,
-    fg: Option<String>,
-    bg: Option<String>,
+    fg: Option<SgrColor>,
+    bg: Option<SgrColor>,
     link: Option<Hyperlink>,
 }
 
@@ -279,8 +332,8 @@ impl AnsiCodeTracker {
         match code {
             39 => self.fg = None,
             49 => self.bg = None,
-            c if (30..=37).contains(&c) || (90..=97).contains(&c) => self.fg = Some(c.to_string()),
-            c if (40..=47).contains(&c) || (100..=107).contains(&c) => self.bg = Some(c.to_string()),
+            c if (30..=37).contains(&c) || (90..=97).contains(&c) => self.fg = Some(SgrColor::Basic(c as u8)),
+            c if (40..=47).contains(&c) || (100..=107).contains(&c) => self.bg = Some(SgrColor::Basic(c as u8)),
             _ => {}
         }
     }
@@ -296,26 +349,22 @@ impl AnsiCodeTracker {
     }
 
     fn process_sgr_parts(&mut self, params: &str) {
-        let parts: Vec<&str> = params.split(';').collect();
-        let mut i = 0;
-        while i < parts.len() {
-            let Some(code) = parse_int(parts[i]) else {
-                i += 1;
+        let mut iter = params.split(';');
+        while let Some(part) = iter.next() {
+            let Some(code) = parse_int(part) else {
                 continue;
             };
             if (code == 38 || code == 48)
-                && let Some((color, used)) = parse_extended_sgr(&parts, i)
+                && let Some(color) = parse_extended_sgr(part, code as u8, &mut iter)
             {
                 if code == 38 {
                     self.fg = Some(color);
                 } else {
                     self.bg = Some(color);
                 }
-                i += used;
                 continue;
             }
             self.apply_sgr_code(code);
-            i += 1;
         }
     }
 
@@ -352,8 +401,9 @@ impl AnsiCodeTracker {
         };
     }
 
-    pub(crate) fn active_codes(&self) -> String {
-        let mut codes: Vec<&str> = Vec::new();
+    fn write_active_sgr(&self, out: &mut String) {
+        out.push_str("\x1b[");
+        let mut sep = false;
         for (on, c) in [
             (self.bold, "1"),
             (self.dim, "2"),
@@ -365,32 +415,61 @@ impl AnsiCodeTracker {
             (self.strikethrough, "9"),
         ] {
             if on {
-                codes.push(c);
+                if sep {
+                    out.push(';');
+                }
+                out.push_str(c);
+                sep = true;
             }
         }
         if let Some(fg) = &self.fg {
-            codes.push(fg);
+            if sep {
+                out.push(';');
+            }
+            fg.write_to(out);
+            sep = true;
         }
         if let Some(bg) = &self.bg {
-            codes.push(bg);
+            if sep {
+                out.push(';');
+            }
+            bg.write_to(out);
         }
-        let mut out = if codes.is_empty() {
-            String::new()
-        } else {
-            format!("\x1b[{}m", codes.join(";"))
-        };
+        out.push('m');
+    }
+
+    pub(crate) fn active_codes(&self) -> String {
+        let has_sgr = self.bold
+            || self.dim
+            || self.italic
+            || self.underline
+            || self.blink
+            || self.inverse
+            || self.hidden
+            || self.strikethrough
+            || self.fg.is_some()
+            || self.bg.is_some();
+        if !has_sgr && self.link.is_none() {
+            return String::new();
+        }
+        let mut out = String::with_capacity(24);
+        if has_sgr {
+            self.write_active_sgr(&mut out);
+        }
         if let Some(h) = &self.link {
-            out.push_str(&format!(
-                "\x1b]8;{};{}{}",
-                h.params,
-                h.url,
-                if h.bel { "\x07" } else { "\x1b\\" }
-            ));
+            out.push_str("\x1b]8;");
+            out.push_str(&h.params);
+            out.push(';');
+            out.push_str(&h.url);
+            out.push_str(if h.bel { "\x07" } else { "\x1b\\" });
         }
         out
     }
 
     pub(crate) fn line_end_reset(&self) -> String {
+        if !self.underline && self.link.is_none() {
+            return String::new();
+        }
         let mut out = String::new();
         if self.underline {
             out.push_str("\x1b[24m");
@@ -403,7 +482,8 @@ impl AnsiCodeTracker {
 
     pub(super) fn update_from_text(&mut self, text: &str) {
         let mut i = 0;
-        while i < text.len() {
+        while let Some(off) = text[i..].find('\x1b') {
+            i += off;
             if let Some(len) = ansi_len(text, i) {
                 self.process(&text[i..i + len]);
                 i += len;
@@ -431,13 +511,22 @@ fn first_sgr_params(code: &str) -> Option<&str> {
 
 /// JavaScript `Number.parseInt(s, 10)` for SGR parameter strings.
 fn parse_int(s: &str) -> Option<u32> {
-    let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    let n = s.bytes().take_while(u8::is_ascii_digit).count();
+    s[..n].parse().ok()
 }
 
 /// Background color active at the end of an ANSI-styled string.
 pub fn get_active_background_ansi(text: &str) -> String {
     let mut t = AnsiCodeTracker::default();
     t.update_from_text(text);
-    t.bg.map_or(String::new(), |bg| format!("\x1b[{bg}m"))
+    match t.bg {
+        Some(bg) => {
+            let mut out = String::with_capacity(16);
+            out.push_str("\x1b[");
+            bg.write_to(&mut out);
+            out.push('m');
+            out
+        }
+        None => String::new(),
+    }
 }

@@ -474,10 +474,18 @@ pub fn validate_auth_file(content: &str) -> Result<AuthData, String> {
     Ok(data)
 }
 
+/// Read and parse all stored credentials from `auth.json` once; `None` when missing or malformed.
+pub fn read_stored_credentials(path: &Path) -> Option<AuthData> {
+    let content = fs::read_to_string(path).ok()?;
+    match parse(&content).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
 /// `readStoredCredential`: the raw entry, or `None` when the file is missing or malformed.
 pub fn read_stored_credential(path: &Path, provider: &str) -> Option<Value> {
-    let content = fs::read_to_string(path).ok()?;
-    parse(&content).ok()?.get(provider).cloned()
+    read_stored_credentials(path)?.get(provider).cloned()
 }
 
 /// The authority of `url` (`host[:port]`, lowercased, without `user:pass@`) and its scheme; `None` when `url` is

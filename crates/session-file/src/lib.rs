@@ -17,8 +17,8 @@ mod manager;
 mod paths;
 
 pub use context::{
-    Leaf, ProjectedEntry, SessionContext, SessionProjection, build_context_entries, build_session_context,
-    build_session_projection, current_system_message, current_tools, entry_messages,
+    Leaf, ProjectedEntry, SessionContext, SessionProjection, build_context_entries, build_projected_entries,
+    build_session_context, build_session_projection, current_system_message, current_tools, entry_messages,
 };
 pub use env::{Env, SystemEnv};
 pub use file::{

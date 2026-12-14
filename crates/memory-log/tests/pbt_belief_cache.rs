@@ -189,6 +189,10 @@ impl Harness {
             let actual = self.store.cache_peek(k).expect("model key missing in store");
             assert_eq!(actual.value, expected.value, "seed {seed} step {step} key {k}");
             assert_eq!(actual.status, expected.status, "seed {seed} step {step} key {k}");
+            assert_eq!(
+                actual.expires_ms, expected.expires_ms,
+                "seed {seed} step {step} key {k}"
+            );
         }
     }
 }

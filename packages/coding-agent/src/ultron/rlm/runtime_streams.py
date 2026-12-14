@@ -11,8 +11,6 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from infer_api import ContextHandle
-
 _SPILL_MAX_BYTES = 64 * 1024 * 1024
 _LAST_OUTPUT_MAX_BYTES = 16 * 1024 * 1024
 _SPILL_KEEP = 20
@@ -181,6 +179,8 @@ def bind_spilled_output(stdout: _MiddleTextIO, namespace: dict[str, Any]) -> Non
         raw = Path(path).read_bytes()
         text = raw.decode("utf-8", errors="replace")
         digest = hashlib.sha256(raw).hexdigest()
+        from infer_api import ContextHandle
+
         namespace["last_output"] = ContextHandle(text, digest, "last_output", len(raw))
 
 

@@ -1,6 +1,7 @@
 //! The session JSONL file: parsing, loading with repair, version migrations, header discovery,
 //! and listing sessions in a directory.
 
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 
@@ -39,13 +40,13 @@ fn is_header(entry: &Value) -> bool {
     entry_type(entry) == Some("session") && entry.get("id").is_some_and(Value::is_string)
 }
 
-fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+fn lossy(bytes: &[u8]) -> Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
 }
 
 fn read_entries_from_reader(reader: &mut BufReader<File>) -> io::Result<(Vec<Value>, bool)> {
     let mut entries = Vec::new();
-    let mut line = Vec::new();
+    let mut line = Vec::with_capacity(4096);
     let mut pending = false;
     loop {
         line.clear();
@@ -53,7 +54,8 @@ fn read_entries_from_reader(reader: &mut BufReader<File>) -> io::Result<(Vec<Val
             break;
         }
         let complete = line.last() == Some(&b'\n');
-        let text = lossy(if complete { &line[..line.len() - 1] } else { &line });
+        let raw = if complete { &line[..line.len() - 1] } else { &line };
+        let text = lossy(raw);
         pending = !complete;
         entries.extend(parse_line(&text));
     }
@@ -458,7 +460,8 @@ pub fn migrate_sessions_from_agent_root(agent_dir: &str) {
 
 fn move_root_session(agent_dir: &str, name: &str) -> Option<()> {
     let file = join(&[agent_dir, name]);
-    let content = lossy(&fs::read(&file).ok()?);
+    let bytes = fs::read(&file).ok()?;
+    let content = lossy(&bytes);
     let first_line = content
         .split('\n')
         .next()

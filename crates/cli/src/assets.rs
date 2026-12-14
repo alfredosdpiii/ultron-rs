@@ -24,6 +24,7 @@
 //! (lock free and older than [`STAGING_GRACE`]). An installer holds its staging directory's lock exclusively until
 //! the rename, then keeps it shared.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -121,9 +122,27 @@ static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
 /// Install if needed, take the shared lock, prune. A pruner that took the directory between the install and the
 /// lock leaves this process holding a lock file no longer at the path; it then installs again.
+fn try_use_existing(base: &Path, target: &Path) -> Option<PathBuf> {
+    let lock = open_lock(target, true).ok()?;
+    lock.lock_shared().ok()?;
+    if !same_file(&lock, &target.join(LOCK)) || !verified(target) {
+        return None;
+    }
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(lock);
+    prune(base, target);
+    Some(target.to_path_buf())
+}
+
 fn use_installed(base: &Path) -> Result<PathBuf, String> {
+    let target = install_dir(base);
+    if let Some(dir) = try_use_existing(base, &target) {
+        return Ok(dir);
+    }
     for _ in 0..8 {
         let (target, installing) = install_inner(base)?;
+        let fresh = installing.is_some();
         let lock = match installing {
             Some(lock) => lock,
             None => open_lock(&target, true)
@@ -131,7 +150,7 @@ fn use_installed(base: &Path) -> Result<PathBuf, String> {
         };
         lock.lock_shared()
             .map_err(|e| format!("Cannot lock Ultron's runtime files in {}: {e}", target.display()))?;
-        if same_file(&lock, &target.join(LOCK)) && verified(&target) {
+        if same_file(&lock, &target.join(LOCK)) && (fresh || verified(&target)) {
             HELD.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(lock);
@@ -285,7 +304,7 @@ fn unique(base: &Path, prefix: &str) -> PathBuf {
     ))
 }
 
-fn write_file_synced(path: &Path, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
+fn write_file(path: &Path, mode: u32, bytes: &[u8]) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -293,20 +312,31 @@ fn write_file_synced(path: &Path, mode: u32, bytes: &[u8]) -> std::io::Result<()
         .mode(mode)
         .open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    Ok(file)
 }
 
-fn write_asset(dir: &Path, asset: &Asset) -> std::io::Result<()> {
+fn write_file_synced(path: &Path, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
+    write_file(path, mode, bytes)?.sync_all()
+}
+
+fn write_asset<'a>(dir: &Path, asset: &'a Asset, created_dirs: &mut HashSet<&'a Path>) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    let path = dir.join(asset.path);
-    if let Some(parent) = path.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent)?;
+    let rel = Path::new(asset.path);
+    if let Some(rel_parent) = rel.parent()
+        && !rel_parent.as_os_str().is_empty()
+        && created_dirs.insert(rel_parent)
+    {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(dir.join(rel_parent))?;
     }
-    write_file_synced(&path, asset.mode, asset.bytes)
+    write_file(&dir.join(rel), asset.mode, asset.bytes)?;
+    Ok(())
 }
 
-/// Create `dir` with its lock file held exclusively (so no prune takes it), write every embedded file, then the
-/// marker. Returns the held lock.
+/// Create `dir` with its lock file held exclusively (so no prune takes it), write every embedded file, then sync
+/// the marker and directory before the caller renames it into place. Returns the held lock.
 fn write_tree(dir: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     std::fs::DirBuilder::new().mode(0o755).create(dir)?;
@@ -317,8 +347,9 @@ fn write_tree(dir: &Path) -> std::io::Result<File> {
         .mode(0o644)
         .open(dir.join(LOCK))?;
     lock.lock()?;
+    let mut created_dirs = HashSet::new();
     for asset in FILES {
-        write_asset(dir, asset)?;
+        write_asset(dir, asset, &mut created_dirs)?;
     }
     write_file_synced(&dir.join(MARKER), 0o644, format!("{HASH}\n").as_bytes())?;
     File::open(dir)?.sync_all()?;

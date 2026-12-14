@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;

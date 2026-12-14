@@ -1,19 +1,90 @@
 //! Model context from session entries: the active path, compaction, context edits, and settings.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
-use indexmap::IndexMap;
+use indexmap::{Equivalent, IndexMap};
 use serde_json::{Map, Value};
 
 use crate::js;
 
-/// Map key for an id value, matching JavaScript `Map` lookups by primitive: `undefined` is its own key.
-pub(crate) fn id_key(value: Option<&Value>) -> String {
-    value.map_or_else(|| "undefined".to_string(), jsrt::json::stringify)
+/// Owned map key for an id value, matching JavaScript `Map` lookups by primitive without JSON-quoting string ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OwnedIdKey {
+    Undefined,
+    Str(String),
+    Other(String),
 }
 
-pub(crate) fn str_key(id: &str) -> String {
-    jsrt::json::stringify(&Value::from(id))
+impl OwnedIdKey {
+    pub(crate) fn from_value(value: Option<&Value>) -> Self {
+        match value {
+            None => Self::Undefined,
+            Some(Value::String(s)) => Self::Str(s.clone()),
+            Some(v) => Self::Other(jsrt::json::stringify(v)),
+        }
+    }
+}
+
+impl Hash for OwnedIdKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Undefined => 0u8.hash(state),
+            Self::Str(s) => {
+                1u8.hash(state);
+                s.as_str().hash(state);
+            }
+            Self::Other(s) => {
+                2u8.hash(state);
+                s.as_str().hash(state);
+            }
+        }
+    }
+}
+
+/// Borrowed map key for an id value: zero allocation for string and `undefined` ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IdKey<'a> {
+    Undefined,
+    Str(&'a str),
+    Other(String),
+}
+
+impl<'a> IdKey<'a> {
+    pub(crate) fn from_value(value: Option<&'a Value>) -> Self {
+        match value {
+            None => Self::Undefined,
+            Some(Value::String(s)) => Self::Str(s.as_str()),
+            Some(v) => Self::Other(jsrt::json::stringify(v)),
+        }
+    }
+}
+
+impl Hash for IdKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Undefined => 0u8.hash(state),
+            Self::Str(s) => {
+                1u8.hash(state);
+                s.hash(state);
+            }
+            Self::Other(s) => {
+                2u8.hash(state);
+                s.as_str().hash(state);
+            }
+        }
+    }
+}
+
+impl Equivalent<OwnedIdKey> for IdKey<'_> {
+    fn equivalent(&self, key: &OwnedIdKey) -> bool {
+        match (self, key) {
+            (Self::Undefined, OwnedIdKey::Undefined) => true,
+            (Self::Str(a), OwnedIdKey::Str(b)) => *a == b.as_str(),
+            (Self::Other(a), OwnedIdKey::Other(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 pub(crate) fn field<'a>(entry: &'a Value, name: &str) -> Option<&'a Value> {
@@ -74,7 +145,7 @@ pub enum Leaf<'a> {
 pub(crate) fn walk_to_root<'a>(
     leaf: Option<&'a Value>,
     limit: usize,
-    lookup: impl Fn(&str) -> Option<&'a Value>,
+    lookup: impl Fn(&IdKey<'_>) -> Option<&'a Value>,
 ) -> Vec<&'a Value> {
     let mut path = Vec::new();
     let mut current = leaf;
@@ -87,7 +158,7 @@ pub(crate) fn walk_to_root<'a>(
         current = entry
             .get("parentId")
             .filter(|p| jsrt::value::truthy(Some(p)))
-            .and_then(|p| lookup(&id_key(Some(p))));
+            .and_then(|p| lookup(&IdKey::from_value(Some(p))));
     }
     path.reverse();
     path
@@ -95,12 +166,16 @@ pub(crate) fn walk_to_root<'a>(
 
 /// `buildSessionPath`: the entries from the root to the selected leaf.
 pub(crate) fn session_path<'a>(entries: &[&'a Value], leaf: Leaf<'_>) -> Vec<&'a Value> {
-    let by_id: HashMap<String, &Value> = entries.iter().map(|e| (id_key(e.get("id")), *e)).collect();
+    let mut by_id: HashMap<IdKey<'a>, &'a Value> = HashMap::with_capacity(entries.len());
+    for &entry in entries {
+        by_id.insert(IdKey::from_value(entry.get("id")), entry);
+    }
     let start = match leaf {
         Leaf::Root => return Vec::new(),
-        Leaf::Id(id) if jsrt::value::truthy(Some(id)) => {
-            by_id.get(&id_key(Some(id))).copied().or(entries.last().copied())
-        }
+        Leaf::Id(id) if jsrt::value::truthy(Some(id)) => by_id
+            .get(&IdKey::from_value(Some(id)))
+            .copied()
+            .or(entries.last().copied()),
         _ => entries.last().copied(),
     };
     walk_to_root(start, by_id.len(), |key| by_id.get(key).copied())
@@ -275,32 +350,52 @@ fn settings(path: &[&Value]) -> (Option<Value>, Option<Value>) {
     (thinking, model)
 }
 
-pub fn build_session_projection<'a>(entries: &'a [Value], leaf: Leaf<'_>) -> SessionProjection<'a> {
-    session_projection(&entries.iter().collect::<Vec<_>>(), leaf)
+pub(crate) fn context_entries_from_path(path: Vec<&Value>) -> Vec<&Value> {
+    context_entries_of_path(path)
 }
 
-pub(crate) fn session_projection<'a>(entries: &[&'a Value], leaf: Leaf<'_>) -> SessionProjection<'a> {
-    let path = session_path(entries, leaf);
-    let (thinking_level, model) = settings(&path);
-    let context = context_entries_of_path(path);
-    let mut edits: HashMap<String, &Value> = HashMap::new();
-    for entry in &context {
+fn project_context_entries<'a>(context: Vec<&'a Value>) -> Vec<ProjectedEntry<'a>> {
+    let mut edits: HashMap<IdKey<'a>, &'a Value> = HashMap::new();
+    for &entry in &context {
         if entry_type(entry) == Some("context_edit") {
-            edits.insert(id_key(entry.get("targetId")), entry);
+            edits.insert(IdKey::from_value(entry.get("targetId")), entry);
         }
     }
-    let projected: Vec<ProjectedEntry> = context
+    context
         .into_iter()
         .enumerate()
-        .map(|(i, source)| ProjectedEntry {
-            source,
-            messages: if entry_type(source) == Some("compaction") && i > 0 {
-                Vec::new()
+        .map(|(i, source)| {
+            let edit = if edits.is_empty() {
+                None
             } else {
-                project_entry(source, edits.get(&id_key(source.get("id"))).copied())
-            },
+                edits.get(&IdKey::from_value(source.get("id"))).copied()
+            };
+            ProjectedEntry {
+                source,
+                messages: if entry_type(source) == Some("compaction") && i > 0 {
+                    Vec::new()
+                } else {
+                    project_entry(source, edit)
+                },
+            }
         })
-        .collect();
+        .collect()
+}
+
+pub fn build_projected_entries<'a>(entries: &'a [Value], leaf: Leaf<'_>) -> Vec<ProjectedEntry<'a>> {
+    let refs: Vec<&'a Value> = entries.iter().collect();
+    let path = session_path(&refs, leaf);
+    project_context_entries(context_entries_of_path(path))
+}
+
+pub fn build_session_projection<'a>(entries: &'a [Value], leaf: Leaf<'_>) -> SessionProjection<'a> {
+    let refs: Vec<&'a Value> = entries.iter().collect();
+    session_projection_from_path(session_path(&refs, leaf))
+}
+
+pub(crate) fn session_projection_from_path<'a>(path: Vec<&'a Value>) -> SessionProjection<'a> {
+    let (thinking_level, model) = settings(&path);
+    let projected = project_context_entries(context_entries_of_path(path));
     SessionProjection {
         messages: projected.iter().flat_map(|e| e.messages.iter().cloned()).collect(),
         entries: projected,
@@ -309,8 +404,19 @@ pub(crate) fn session_projection<'a>(entries: &[&'a Value], leaf: Leaf<'_>) -> S
     }
 }
 
+pub(crate) fn session_context_from_path(path: Vec<&Value>) -> SessionContext {
+    let (thinking_level, model) = settings(&path);
+    let projected = project_context_entries(context_entries_of_path(path));
+    SessionContext {
+        messages: projected.into_iter().flat_map(|e| e.messages).collect(),
+        thinking_level,
+        model,
+    }
+}
+
 pub fn build_session_context(entries: &[Value], leaf: Leaf<'_>) -> SessionContext {
-    build_session_projection(entries, leaf).into()
+    let refs: Vec<&Value> = entries.iter().collect();
+    session_context_from_path(session_path(&refs, leaf))
 }
 
 impl From<SessionProjection<'_>> for SessionContext {
@@ -348,13 +454,13 @@ fn as_array(value: Option<&Value>) -> &[Value] {
 
 /// `getCurrentTools`: tools after replaying every system message's removals and additions.
 pub fn current_tools(messages: &[Value]) -> Vec<Value> {
-    let mut tools: IndexMap<String, &Value> = IndexMap::new();
+    let mut tools: IndexMap<IdKey<'_>, &Value> = IndexMap::new();
     for message in system_messages(messages) {
         for tool in as_array(message.get("toolsRemoved")) {
-            tools.shift_remove(&id_key(tool.get("name")));
+            tools.shift_remove(&IdKey::from_value(tool.get("name")));
         }
         for tool in as_array(message.get("toolsAdded")) {
-            tools.insert(id_key(tool.get("name")), tool);
+            tools.insert(IdKey::from_value(tool.get("name")), tool);
         }
     }
     tools.into_values().cloned().collect()

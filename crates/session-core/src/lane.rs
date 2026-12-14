@@ -664,36 +664,52 @@ pub fn initial_thinking(model: &Model, env: &Env) -> String {
     initial_level(settings.settings(), model)
 }
 
-/// The providers with credentials (`hasConfiguredAuth`): a stored credential, the models.json key, or the built-in
-/// provider's environment key.
-fn configured_providers(env: &Env, registry: &ModelRegistry) -> Vec<String> {
+fn stored_credentials(env: &Env) -> Option<config::auth::AuthData> {
     let auth = config::paths::AgentPaths::new(env.agent_dir()).auth();
+    config::auth::read_stored_credentials(&auth)
+}
+
+fn configured_providers_with(
+    env: &Env,
+    registry: &ModelRegistry,
+    stored: Option<&config::auth::AuthData>,
+) -> Vec<String> {
     registry
         .provider_ids()
         .into_iter()
         .filter(|p| {
-            config::auth::read_stored_credential(&auth, p).is_some()
+            stored.is_some_and(|map| map.contains_key(p))
                 || registry.auth_configured(p, &*env.var, env_api_key_with(env, registry, p).is_some())
         })
         .collect()
+}
+
+/// The providers with credentials (`hasConfiguredAuth`): a stored credential, the models.json key, or the built-in
+/// provider's environment key.
+fn configured_providers(env: &Env, registry: &ModelRegistry) -> Vec<String> {
+    let stored = stored_credentials(env);
+    configured_providers_with(env, registry, stored.as_ref())
 }
 
 /// The model runtime's available snapshot: the models of providers with credentials (a stored credential, the
 /// models.json key, or the built-in provider's environment key), ready for requests.
 pub fn available_models(env: &Env) -> Vec<Model> {
     let registry = registry(env);
-    let mut models: Vec<Model> = configured_providers(env, &registry)
+    let stored = stored_credentials(env);
+    let mut models: Vec<Model> = configured_providers_with(env, &registry, stored.as_ref())
         .into_iter()
         .flat_map(|p| {
             let registry = &registry;
-            provider_models(env, registry, &p)
+            let stored_cred = stored.as_ref().and_then(|map| map.get(&p));
+            provider_models(registry, &p, stored_cred)
                 .into_iter()
                 .map(move |m| prepare(registry, m, env))
         })
         .collect();
     models.extend(subscription_models(env, &registry, &models));
     if let Some(path) = (env.var)("PATH") {
-        for model in ai::antigravity::catalog::discover(&path, &env.home) {
+        let cache_dir = env.agent_dir().join("cache");
+        for model in ai::antigravity::catalog::discover_cached(&path, &env.home, &cache_dir) {
             if !models
                 .iter()
                 .any(|listed| listed.provider == model.provider && listed.id == model.id)
@@ -707,12 +723,9 @@ pub fn available_models(env: &Env) -> Vec<Model> {
 
 /// A configured provider's models as `getAvailable` lists them: [`ai::auth::filter_models`] with its stored
 /// credential.
-fn provider_models(env: &Env, registry: &ModelRegistry, provider: &str) -> Vec<Model> {
+fn provider_models(registry: &ModelRegistry, provider: &str, stored: Option<&Value>) -> Vec<Model> {
     let models = registry.models(provider);
-    let credential = || {
-        let auth = config::paths::AgentPaths::new(env.agent_dir()).auth();
-        config::auth::read_stored_credential(&auth, provider).and_then(|c| ai::auth::Credential::from_json(&c))
-    };
+    let credential = || stored.and_then(ai::auth::Credential::from_json);
     ai::auth::filter_models(provider, &models, |m| m.id.as_str(), credential)
         .into_iter()
         .cloned()

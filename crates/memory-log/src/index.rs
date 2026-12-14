@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::index_store::{self, Snapshot};
-use crate::log::EventLog;
+use crate::log::{EventLog, SessionLogReader};
 use crate::types::{Event, Result, SearchHit, SessionSummary};
 
 const BM25_K1: f64 = 1.2;
@@ -224,9 +224,10 @@ impl SearchIndex {
         });
         ranked.truncate(limit);
 
+        let mut cache = HitReaderCache::new(log);
         ranked
             .into_iter()
-            .filter_map(|(doc_id, score)| self.build_hit(log, doc_id, score, &query_terms))
+            .filter_map(|(doc_id, score)| self.build_hit(&mut cache, doc_id, score, &query_terms))
             .collect()
     }
 
@@ -278,10 +279,16 @@ impl SearchIndex {
         }
     }
 
-    fn build_hit(&self, log: &EventLog, doc_id: u32, score: f64, terms: &[String]) -> Option<SearchHit> {
+    fn build_hit(
+        &self,
+        cache: &mut HitReaderCache<'_>,
+        doc_id: u32,
+        score: f64,
+        terms: &[String],
+    ) -> Option<SearchHit> {
         let doc = self.dir.docs.get(doc_id as usize)?;
         let session_id = self.dir.session_names.get(doc.session_idx as usize)?;
-        let event = log.read_range(session_id, doc.seq, doc.seq).ok()?.into_iter().next()?;
+        let event = cache.read(doc.session_idx, session_id, doc.seq)?;
         if event
             .meta
             .get("document_id")
@@ -380,4 +387,34 @@ fn extract_snippet(text: &str, query_terms: &[String]) -> String {
     let prefix = if start_char > 0 { "..." } else { "" };
     let suffix = if end_char < total_chars { "..." } else { "" };
     format!("{prefix}{}{suffix}", slice.trim())
+}
+
+struct HitReaderCache<'a> {
+    log: &'a EventLog,
+    readers: HashMap<u32, Option<SessionLogReader>>,
+    buf: Vec<u8>,
+}
+
+impl<'a> HitReaderCache<'a> {
+    fn new(log: &'a EventLog) -> Self {
+        Self {
+            log,
+            readers: HashMap::new(),
+            buf: Vec::with_capacity(512),
+        }
+    }
+
+    fn read(&mut self, session_idx: u32, session_id: &str, seq: u64) -> Option<Event> {
+        let slot = self
+            .readers
+            .entry(session_idx)
+            .or_insert_with(|| self.log.open_session_reader(session_id).ok().flatten());
+        if let Some(reader) = slot.as_mut() {
+            match reader.read_event_into(session_id, seq, &mut self.buf) {
+                Ok(ev) => return ev,
+                Err(_) => *slot = None,
+            }
+        }
+        self.log.read_range(session_id, seq, seq).ok()?.into_iter().next()
+    }
 }

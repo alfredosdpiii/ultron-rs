@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use jsrt::string;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -8,65 +10,156 @@ fn js_is_blank(s: &str) -> bool {
     s.chars().all(string::is_space)
 }
 
-fn push_grapheme_token(
-    seg: &str,
-    current: &mut String,
-    pending: &mut String,
-    current_is_space: &mut Option<bool>,
-    tokens: &mut Vec<String>,
-) {
-    let is_space = seg == " ";
-    if !is_space && seg.chars().any(is_cjk_break) {
-        if !current.is_empty() {
-            tokens.push(std::mem::take(current));
-        }
-        *current_is_space = None;
-        tokens.push(std::mem::take(pending) + seg);
-        return;
-    }
-    if !current.is_empty() && *current_is_space != Some(is_space) {
-        tokens.push(std::mem::take(current));
-    }
-    current.push_str(&std::mem::take(pending));
-    *current_is_space = Some(is_space);
-    current.push_str(seg);
+struct WrapToken {
+    text: String,
+    width: usize,
+    has_ansi: bool,
+    is_ws: bool,
 }
 
-fn flush_trailing_pending(pending: String, current: &mut String, tokens: &mut Vec<String>) {
-    if !pending.is_empty() {
-        if !current.is_empty() {
-            current.push_str(&pending);
-        } else if let Some(last) = tokens.last_mut() {
-            last.push_str(&pending);
+#[derive(Default)]
+struct TokenBuilder {
+    tokens: Vec<WrapToken>,
+    current: String,
+    current_width: usize,
+    current_has_ansi: bool,
+    current_all_ascii: bool,
+    current_is_space: Option<bool>,
+    pending: String,
+}
+
+impl TokenBuilder {
+    fn flush_current(&mut self) {
+        if self.current.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.current);
+        let has_ansi = self.current_has_ansi;
+        let width = if has_ansi && !self.current_all_ascii {
+            visible_width(&text)
         } else {
-            *current = pending;
+            self.current_width
+        };
+        let is_ws = if self.current_all_ascii {
+            !has_ansi && self.current_is_space == Some(true)
+        } else {
+            js_is_blank(&text)
+        };
+        self.tokens.push(WrapToken {
+            text,
+            width,
+            has_ansi,
+            is_ws,
+        });
+        self.current_width = 0;
+        self.current_has_ansi = false;
+        self.current_all_ascii = true;
+    }
+
+    fn append_pending_to_current(&mut self) {
+        if !self.pending.is_empty() {
+            self.current.push_str(&self.pending);
+            self.pending.clear();
+            self.current_has_ansi = true;
         }
     }
-    if !current.is_empty() {
-        tokens.push(std::mem::take(current));
+
+    fn push_ascii_run(&mut self, run: &str) {
+        let bytes = run.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let is_space = bytes[i] == b' ';
+            let start = i;
+            while i < bytes.len() && (bytes[i] == b' ') == is_space {
+                i += 1;
+            }
+            let slice = &run[start..i];
+            if !self.current.is_empty() && self.current_is_space != Some(is_space) {
+                self.flush_current();
+            } else if self.current.is_empty() {
+                self.current_all_ascii = true;
+            }
+            self.append_pending_to_current();
+            self.current_is_space = Some(is_space);
+            self.current.push_str(slice);
+            self.current_width += slice.len();
+        }
+    }
+
+    fn push_grapheme(&mut self, seg: &str) {
+        let is_space = seg == " ";
+        if !is_space && seg.chars().any(is_cjk_break) {
+            self.flush_current();
+            self.current_is_space = None;
+            let has_ansi = !self.pending.is_empty();
+            let text = std::mem::take(&mut self.pending) + seg;
+            let width = grapheme_width(seg);
+            self.tokens.push(WrapToken {
+                is_ws: false,
+                text,
+                width,
+                has_ansi,
+            });
+            return;
+        }
+        if !self.current.is_empty() && self.current_is_space != Some(is_space) {
+            self.flush_current();
+        } else if self.current.is_empty() {
+            self.current_all_ascii = true;
+        }
+        self.append_pending_to_current();
+        self.current_is_space = Some(is_space);
+        self.current.push_str(seg);
+        if !is_printable_ascii(seg) {
+            self.current_all_ascii = false;
+        }
+        self.current_width += grapheme_width(seg);
+    }
+
+    fn finish(mut self) -> Vec<WrapToken> {
+        if !self.pending.is_empty() {
+            if !self.current.is_empty() {
+                self.current.push_str(&self.pending);
+                self.current_has_ansi = true;
+            } else if let Some(last) = self.tokens.last_mut() {
+                last.text.push_str(&self.pending);
+                last.has_ansi = true;
+                last.is_ws = false;
+            } else {
+                self.current = std::mem::take(&mut self.pending);
+                self.current_has_ansi = true;
+                self.current_all_ascii = true;
+            }
+        }
+        self.flush_current();
+        self.tokens
     }
 }
 
-fn split_into_tokens_with_ansi(text: &str) -> Vec<String> {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut pending = String::new();
-    let mut current_is_space: Option<bool> = None;
+fn split_into_tokens_with_ansi(text: &str) -> Vec<WrapToken> {
+    let mut builder = TokenBuilder {
+        current_all_ascii: true,
+        ..TokenBuilder::default()
+    };
     let mut i = 0;
     while i < text.len() {
         if let Some(len) = ansi_len(text, i) {
-            pending.push_str(&text[i..i + len]);
+            builder.pending.push_str(&text[i..i + len]);
             i += len;
             continue;
         }
         let end = text_run_end(text, i, false);
-        for seg in text[i..end].graphemes(true) {
-            push_grapheme_token(seg, &mut current, &mut pending, &mut current_is_space, &mut tokens);
+        let run = &text[i..end];
+        if is_printable_ascii(run) {
+            builder.push_ascii_run(run);
+        } else {
+            for seg in run.graphemes(true) {
+                builder.push_grapheme(seg);
+            }
         }
         i = end;
     }
-    flush_trailing_pending(pending, &mut current, &mut tokens);
-    tokens
+    builder.finish()
 }
 
 /// Word-wrap text to `width` columns, carrying active ANSI styles across breaks. No padding.
@@ -77,13 +170,20 @@ pub fn wrap_text_with_ansi(text: &str, width: usize) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     let mut tracker = AnsiCodeTracker::default();
     for input_line in split_lines(text) {
-        let prefix = if result.is_empty() {
-            String::new()
+        let line: Cow<'_, str> = if result.is_empty() {
+            Cow::Borrowed(input_line)
         } else {
-            tracker.active_codes()
+            let prefix = tracker.active_codes();
+            if prefix.is_empty() {
+                Cow::Borrowed(input_line)
+            } else {
+                Cow::Owned(prefix + input_line)
+            }
         };
-        result.extend(wrap_single_line(&(prefix + input_line), width));
-        tracker.update_from_text(input_line);
+        result.extend(wrap_single_line(&line, width));
+        if input_line.contains('\x1b') {
+            tracker.update_from_text(input_line);
+        }
     }
     result
 }
@@ -170,6 +270,14 @@ fn trim_line_end(line: &str) -> String {
     kept.into_iter().rev().fold(rest.to_string(), |line, code| line + code)
 }
 
+fn trim_line_end_in_place(line: &mut String) {
+    let trimmed_len = line.trim_end_matches(string::is_space).len();
+    line.truncate(trimmed_len);
+    if trailing_link_target(line).is_some() {
+        *line = trim_line_end(line);
+    }
+}
+
 fn wrap_single_line(line: &str, width: usize) -> Vec<String> {
     if line.is_empty() {
         return vec![String::new()];
@@ -182,23 +290,23 @@ fn wrap_single_line(line: &str, width: usize) -> Vec<String> {
     let mut current = String::new();
     let mut current_width = 0;
     for token in split_into_tokens_with_ansi(line) {
-        let token_width = visible_width(&token);
-        let is_ws = js_is_blank(&token);
-        if token_width > width && !is_ws {
-            current_width = wrap_oversized_token(&token, width, &mut tracker, &mut current, &mut wrapped);
+        if token.width > width && !token.is_ws {
+            current_width = wrap_oversized_token(&token.text, width, &mut tracker, &mut current, &mut wrapped);
             continue;
         }
         wrap_fitting_token(
-            &token,
-            token_width,
+            &token.text,
+            token.width,
             width,
-            is_ws,
+            token.is_ws,
             &tracker,
             &mut current,
             &mut current_width,
             &mut wrapped,
         );
-        tracker.update_from_text(&token);
+        if token.has_ansi {
+            tracker.update_from_text(&token.text);
+        }
     }
     if !current.is_empty() {
         wrapped.push(current);
@@ -206,7 +314,10 @@ fn wrap_single_line(line: &str, width: usize) -> Vec<String> {
     if wrapped.is_empty() {
         return vec![String::new()];
     }
-    wrapped.iter().map(|l| trim_line_end(l)).collect()
+    for l in &mut wrapped {
+        trim_line_end_in_place(l);
+    }
+    wrapped
 }
 
 fn break_long_word(word: &str, width: usize, tracker: &mut AnsiCodeTracker) -> Vec<String> {

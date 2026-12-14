@@ -7,37 +7,11 @@ import contextvars
 import io
 import json
 import os
-import re
 import signal
 import sys
 import threading
-import tokenize
-import weakref
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
 
-import agent_class_api
-import pstack_verify
 import waits
-from agents_api import Agents, Workflows
-from budget_api import BudgetEstimator
-from context_api import Context
-from diagram_api import Diagram
-from ext_api import install as install_extensions
-from family_api import AgentMessages
-from goal_api import Goal
-from hints_api import Hints
-from images_api import install as install_images
-from infer_api import install as install_inference
-from instances_api import Instances
-from judge_api import Judge
-from knowledge_api import KnowledgeApi
-from lanes_api import child_selectors
-from lanes_api import install as install_lanes
-from memory_api import Memory, Refinements
-from progress_api import Progress
-from release_gate_api import ReleaseGates
 from runtime_console import (
     _CORE_HOST_BINDINGS,
     ConsoleBuffer,
@@ -46,30 +20,6 @@ from runtime_console import (
 )
 from runtime_console import (
     ReplGlobalOverwrite as ReplGlobalOverwrite,
-)
-from runtime_image import (
-    _cleanup_temp_image as _cleanup_temp_image,
-)
-from runtime_image import (
-    _figure_png as _figure_png,
-)
-from runtime_image import (
-    _format_view_image_reply as _format_view_image_reply,
-)
-from runtime_image import (
-    _image_kind as _image_kind,
-)
-from runtime_image import (
-    _pil_png as _pil_png,
-)
-from runtime_image import (
-    _resolve_image_input as _resolve_image_input,
-)
-from runtime_image import (
-    _write_temp_image as _write_temp_image,
-)
-from runtime_image import (
-    view_image_with_bridge,
 )
 from runtime_limits import (
     _EXIT_CPU as _EXIT_CPU,
@@ -149,28 +99,6 @@ from runtime_preview import (
 from runtime_preview import (
     _type_name as _type_name,
 )
-from runtime_snapshot import (
-    SnapshotIntegrityError as SnapshotIntegrityError,
-)
-from runtime_snapshot import (
-    _checked_definitions as _checked_definitions,
-)
-from runtime_snapshot import (
-    _decode_value as _decode_value,
-)
-from runtime_snapshot import (
-    _encode_value as _encode_value,
-)
-from runtime_snapshot import (
-    _NonRestorable as _NonRestorable,
-)
-from runtime_snapshot import (
-    _persistable_namespace as _snapshot_persistable,
-)
-from runtime_snapshot import (
-    restore_snapshot_file,
-    save_snapshot_file,
-)
 from runtime_streams import (
     _LAST_OUTPUT_MAX_BYTES as _LAST_OUTPUT_MAX_BYTES,
 )
@@ -206,32 +134,359 @@ from runtime_streams import (
 from runtime_streams import (
     _open_spill as _open_spill,
 )
-from schedule_api import Schedule
-from schedules_api import Goals, Schedules
-from secret_patterns import REDACTION_MARKER
-from sessions_api import Sessions
-from skills_api import Skills
-from swarm_api import install as install_swarm
-from tools_api import Mcp, McpError, ToolCall, ToolError, ToolResult, Tools
-from web_api import Web
-from worktree_api import Worktrees, worktree_path
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from pathlib import Path
+    from typing import Any, Callable
+
+_LAZY_MODULE_EXPORTS: dict[str, str] = {
+    "SnapshotIntegrityError": "runtime_snapshot",
+    "_NonRestorable": "runtime_snapshot",
+    "_checked_definitions": "runtime_snapshot",
+    "_decode_value": "runtime_snapshot",
+    "_encode_value": "runtime_snapshot",
+    "_snapshot_persistable": "runtime_snapshot",
+    "restore_snapshot_file": "runtime_snapshot",
+    "save_snapshot_file": "runtime_snapshot",
+    "_cleanup_temp_image": "runtime_image",
+    "_figure_png": "runtime_image",
+    "_format_view_image_reply": "runtime_image",
+    "_image_kind": "runtime_image",
+    "_pil_png": "runtime_image",
+    "_resolve_image_input": "runtime_image",
+    "_write_temp_image": "runtime_image",
+    "view_image_with_bridge": "runtime_image",
+}
 
 
-@dataclass
+def __getattr__(name: str) -> Any:
+    mod_name = _LAZY_MODULE_EXPORTS.get(name)
+    if mod_name is not None:
+        mod = __import__(mod_name)
+        attr = "_persistable_namespace" if name == "_snapshot_persistable" else name
+        value = getattr(mod, attr)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+_AGENT_CLASS_API: Any = None
+_CURRENT_CELL_SOURCE: str | None = None
+_LANES_INSTALLED = False
+_SWARM_INSTALLED = False
+_IMAGES_INSTALLED = False
+_INFER_INSTALLED = False
+_RLM_LAZY_ATTRS = frozenset({
+    "results", "lanes", "cells", "cancel", "recovery", "lane", "cell",
+    "ask", "partial", "images", "worktrees",
+    "load", "open", "infer", "map", "map_reduce", "frames", "_models",
+})
+_LAZY_BRIDGE_APIS: tuple[tuple[str, str, str], ...] = (
+    ("agent_message", "family_api", "AgentMessages"),
+    ("hints", "hints_api", "Hints"),
+    ("goal", "goal_api", "Goal"),
+    ("agents", "agents_api", "Agents"),
+    ("workflows", "agents_api", "Workflows"),
+    ("budget", "budget_api", "BudgetEstimator"),
+    ("memory", "memory_api", "Memory"),
+    ("refinements", "memory_api", "Refinements"),
+    ("progress", "progress_api", "Progress"),
+    ("schedules", "schedules_api", "Schedules"),
+    ("goals", "schedules_api", "Goals"),
+    ("instances", "instances_api", "Instances"),
+    ("gates", "release_gate_api", "ReleaseGates"),
+    ("ctx", "context_api", "Context"),
+    ("schedule", "schedule_api", "Schedule"),
+    ("diagram", "diagram_api", "Diagram"),
+    ("sessions", "sessions_api", "Sessions"),
+    ("judge", "judge_api", "Judge"),
+    ("knowledge", "knowledge_api", "KnowledgeApi"),
+    ("web", "web_api", "Web"),
+)
+_TOOL_KEYS = ("tools", "mcp", "ToolCall", "ToolResult", "ToolError", "McpError")
+_AGENT_CLS_KEYS = ("agent", "Agent", "AgentCallError")
+_INFER_KEYS = ("Budget", "ContextHandle", "ContextView", "Incomplete", "MapResults", "FrameError", "InferenceError")
+_SWARM_KEYS = ("swarm", "board", "notes")
+
+
+def _ensure_lanes_installed() -> None:
+    global _LANES_INSTALLED
+    if not _LANES_INSTALLED:
+        from lanes_api import install as install_lanes
+
+        install_lanes(RLMNamespace)
+        _LANES_INSTALLED = True
+
+
+class _LazySpawn:
+    def __init__(self, fn: Any) -> None:
+        self._fn = fn
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        RLMNamespace.spawn = self._fn
+        _ensure_swarm_installed()
+        fn = RLMNamespace.spawn
+        return fn.__get__(obj, objtype) if obj is not None else fn
+
+
+class _ExistingModuleLoader:
+    def __init__(self, module: Any) -> None:
+        self._module = module
+
+    def create_module(self, spec: Any) -> Any:
+        return self._module
+
+    def exec_module(self, module: Any) -> None:
+        return None
+
+
+class _LazyCodeSkillsFinder:
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+        if fullname != "code_skills" and not fullname.startswith("code_skills."):
+            return None
+        if self in sys.meta_path:
+            sys.meta_path.remove(self)
+        import importlib.util
+
+        import skills_api
+
+        skills_api.install_code_skills()
+        if fullname == "code_skills":
+            loader: Any = _ExistingModuleLoader(sys.modules["code_skills"])
+            return importlib.util.spec_from_loader("code_skills", loader, is_package=True)
+        for finder in list(sys.meta_path):
+            find = getattr(finder, "find_spec", None)
+            if find is not None:
+                spec = find(fullname, path, target)
+                if spec is not None:
+                    return spec
+        return None
+
+
+def _ensure_swarm_installed() -> None:
+    global _SWARM_INSTALLED
+    if not _SWARM_INSTALLED:
+        from swarm_api import install as install_swarm
+
+        _SWARM_INSTALLED = True
+        raw_spawn = RLMNamespace.__dict__.get("spawn")
+        if isinstance(raw_spawn, _LazySpawn):
+            RLMNamespace.spawn = raw_spawn._fn
+        install_swarm(RLMNamespace, _STATE.namespace, _STATE.bridge)
+        for key in _SWARM_KEYS:
+            _STATE.bindings[key] = dict.__getitem__(_STATE.namespace, key)
+
+
+def _ensure_images_installed() -> None:
+    global _IMAGES_INSTALLED
+    if not _IMAGES_INSTALLED:
+        from images_api import install as install_images
+
+        install_images(RLMNamespace)
+        _IMAGES_INSTALLED = True
+
+
+def _ensure_inference_installed() -> None:
+    global _INFER_INSTALLED
+    if not _INFER_INSTALLED:
+        from infer_api import install as install_inference
+
+        _INFER_INSTALLED = True
+        install_inference(_STATE.namespace, _STATE.bridge)
+        for key in _INFER_KEYS:
+            _STATE.bindings[key] = dict.__getitem__(_STATE.namespace, key)
+
+
+def _ensure_agent_class_api() -> Any:
+    global _AGENT_CLASS_API
+    if _AGENT_CLASS_API is None:
+        import agent_class_api as mod
+
+        mod.configure(_STATE.bridge, lambda: _STATE.namespace, preview)
+        _AGENT_CLASS_API = mod
+        if _CURRENT_CELL_SOURCE is not None:
+            mod.begin_cell(_CURRENT_CELL_SOURCE)
+    return _AGENT_CLASS_API
+
+
+def _bind_group(ns: _LazyNamespace, bindings: dict[str, Any], group: dict[str, Any], attr: str) -> Any:
+    for k, v in group.items():
+        ns._pending.pop(k, None)
+        if not dict.__contains__(ns, k):
+            dict.__setitem__(ns, k, v)
+        bindings.setdefault(k, v)
+    return group[attr]
+
+
+def _load_tools_group(ns: _LazyNamespace, bridge: HostBridge, bindings: dict[str, Any], attr: str) -> Any:
+    from tools_api import Mcp, McpError, ToolCall, ToolError, ToolResult, Tools
+
+    tools_obj = Tools(bridge)
+    group = {
+        "tools": tools_obj,
+        "mcp": Mcp(tools_obj),
+        "ToolCall": ToolCall,
+        "ToolResult": ToolResult,
+        "ToolError": ToolError,
+        "McpError": McpError,
+    }
+    return _bind_group(ns, bindings, group, attr)
+
+
+
+
+
+def _has_ext_functions() -> bool:
+    raw = os.environ.get("ULTRON_EXT_FUNCTIONS", "")
+    if not raw:
+        return False
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed, list) and bool(parsed)
+
+
+class _LazyNamespace(dict):
+    """REPL global dict whose optional host APIs import and bind lazily on first access."""
+
+    def __init__(self, initial: dict[str, Any]) -> None:
+        super().__init__(initial)
+        self._factories: dict[str, Callable[[], Any]] = {}
+        self._pending: dict[str, Callable[[], Any]] = {}
+        self._bindings: dict[str, Any] = {}
+
+    def register_lazy(self, name: str, factory: Callable[[], Any]) -> None:
+        self._factories[name] = factory
+        self._pending[name] = factory
+
+    def _materialize(self, key: str) -> Any:
+        factory = self._pending.pop(key)
+        value = factory()
+        if not dict.__contains__(self, key):
+            dict.__setitem__(self, key, value)
+        self._bindings.setdefault(key, dict.__getitem__(self, key))
+        return dict.__getitem__(self, key)
+
+    def _materialize_all(self) -> None:
+        for key in list(self._pending):
+            if key in self._pending:
+                self._materialize(key)
+
+    def materialized_dict(self) -> dict[str, Any]:
+        return dict(dict.items(self))
+
+    def reset_to_bindings(self) -> None:
+        dict.clear(self)
+        dict.update(self, self._bindings)
+        self._pending = {k: f for k, f in self._factories.items() if not dict.__contains__(self, k)}
+
+    def __getitem__(self, key: Any) -> Any:
+        if key in self._pending:
+            return self._materialize(key)
+        return dict.__getitem__(self, key)
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        if key in self._pending:
+            return self._materialize(key)
+        return dict.get(self, key, default)
+
+    def __contains__(self, key: object) -> bool:
+        return dict.__contains__(self, key) or key in self._pending
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._pending.pop(key, None)
+        dict.__setitem__(self, key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        if key in self._pending:
+            self._pending.pop(key, None)
+            return
+        dict.__delitem__(self, key)
+
+    def pop(self, key: Any, *args: Any) -> Any:
+        if key in self._pending:
+            val = self._materialize(key)
+            dict.pop(self, key, None)
+            return val
+        return dict.pop(self, key, *args)
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key in self._pending:
+            return self._materialize(key)
+        return dict.setdefault(self, key, default)
+
+    def __len__(self) -> int:
+        return dict.__len__(self) + len(self._pending)
+
+    def __iter__(self) -> Any:
+        keys = list(dict.keys(self))
+        keys.extend(k for k in self._pending if not dict.__contains__(self, k))
+        return iter(keys)
+
+    def keys(self) -> Any:
+        keys = list(dict.keys(self))
+        keys.extend(k for k in self._pending if not dict.__contains__(self, k))
+        return keys
+
+    def items(self) -> Any:
+        self._materialize_all()
+        return dict.items(self)
+
+    def values(self) -> Any:
+        self._materialize_all()
+        return dict.values(self)
+
+    def copy(self) -> dict[str, Any]:
+        self._materialize_all()
+        return dict.copy(self)
+
+
 class SpawnHandle:
-    rlm_child_id: str
-    name: str
-    session_dir: str
-    model: str
-    timeout_ms: int
-    parent_branch_anchor: str
-    # `worktree=True`: {"branch", "path", "cwd"} of the child's private worktree, else None.
-    worktree: dict[str, Any] | None = None
+    def __init__(
+        self,
+        rlm_child_id: str,
+        name: str,
+        session_dir: str,
+        model: str,
+        timeout_ms: int,
+        parent_branch_anchor: str,
+        worktree: dict[str, Any] | None = None,
+    ) -> None:
+        self.rlm_child_id = rlm_child_id
+        self.name = name
+        self.session_dir = session_dir
+        self.model = model
+        self.timeout_ms = timeout_ms
+        self.parent_branch_anchor = parent_branch_anchor
+        self.worktree = worktree
 
     @property
     def id(self) -> str:
         """The child's id (``rlm_child_id``), as ``agents.result(id)`` and runtime events name it."""
         return self.rlm_child_id
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SpawnHandle):
+            return NotImplemented
+        return (
+            self.rlm_child_id,
+            self.name,
+            self.session_dir,
+            self.model,
+            self.timeout_ms,
+            self.parent_branch_anchor,
+            self.worktree,
+        ) == (
+            other.rlm_child_id,
+            other.name,
+            other.session_dir,
+            other.model,
+            other.timeout_ms,
+            other.parent_branch_anchor,
+            other.worktree,
+        )
 
     def __repr__(self) -> str:
         branch = f", branch={self.worktree['branch']!r}" if self.worktree else ""
@@ -453,7 +708,30 @@ class RLMNamespace:
 
     def __init__(self, bridge: HostBridge) -> None:
         self._bridge = bridge
-        self.worktrees = Worktrees(bridge)
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "worktrees":
+            from worktree_api import Worktrees
+
+            val = Worktrees(self._bridge)
+            self.__dict__["worktrees"] = val
+            return val
+        if name in ("results", "lanes", "cells", "cancel", "recovery", "lane", "cell"):
+            _ensure_lanes_installed()
+            return getattr(self, name)
+        if name in ("ask", "partial"):
+            _ensure_swarm_installed()
+            return getattr(self, name)
+        if name == "images":
+            _ensure_images_installed()
+            return getattr(self, name)
+        if name in ("load", "open", "infer", "map", "map_reduce", "frames", "_models"):
+            _ensure_inference_installed()
+            return getattr(self, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def __dir__(self) -> list[str]:
+        return sorted(set(super().__dir__()) | _RLM_LAZY_ATTRS)
 
     async def gather(
         self,
@@ -533,6 +811,10 @@ class RLMNamespace:
 
     def patch_id(self, ref: str = "HEAD", *, cwd: str | os.PathLike[str] | None = None) -> str | None:
         """Compute the stable `git patch-id` for a commit."""
+        from pathlib import Path
+
+        import pstack_verify
+
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         return pstack_verify.git_patch_id(target_dir, ref)
 
@@ -551,6 +833,10 @@ class RLMNamespace:
         expected_head: str | None = None,
     ) -> dict[str, Any]:
         """Write `<git_dir>/ultron-review/verifier-receipt.json` for `ref` (default HEAD)."""
+        from pathlib import Path
+
+        import pstack_verify
+
         model_name = (verifier_model or _configured_role_models().get("judgment") or "").strip()
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         return pstack_verify.write_verifier_receipt(
@@ -573,6 +859,10 @@ class RLMNamespace:
         cwd: str | os.PathLike[str] | None = None,
     ) -> dict[str, Any]:
         """Check whether a PASS/PASS+NOTES receipt matches `ref` by HEAD, tree, or `patchId`."""
+        from pathlib import Path
+
+        import pstack_verify
+
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         return pstack_verify.check_verifier_receipt(target_dir, ref)
 
@@ -587,6 +877,10 @@ class RLMNamespace:
         timeout_ms: int = 600_000,
     ) -> dict[str, Any]:
         """Fan out 4 independent verifier lanes (gates, live, stitch/formal, diff) and write a receipt."""
+        from pathlib import Path
+
+        import pstack_verify
+
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         expected_head = pstack_verify.git_stdout(target_dir, "rev-parse", target)
         skill_path, feature_files = pstack_verify.discover_verify_harness(
@@ -672,6 +966,10 @@ class RLMNamespace:
             else bool(require_verifier)
         )
         if enforce_verifier:
+            from pathlib import Path
+
+            import pstack_verify
+
             pstack_verify.require_merge_verifiers(items, Path.cwd())
         selectors = [_merge_selector(item) for item in items]
         return await self._bridge.request("rlm.merge", {
@@ -692,6 +990,8 @@ class RLMNamespace:
         running (each end arrives as a `child_done` event: do other work or end your turn, then collect again).
         `rlm.results()` never waits: it returns the results of children that ended and the ids of those still
         running."""
+        from lanes_api import child_selectors
+
         result = await self._bridge.request("rlm.collect", {
             "selectors": child_selectors(selectors),
             "timeout_ms": timeout_ms,
@@ -707,6 +1007,8 @@ class RLMNamespace:
         (it recorded its verdict) or stalled (failing cells in a row, or idle for minutes). The forecasts bound
         its remaining time by its timeout and project its cost at its spend rate so far. Finished children are
         left out (collect them). Never poll it while you wait: their results come to you."""
+        from lanes_api import child_selectors
+
         result = await self._bridge.request("rlm.progress", {"selectors": child_selectors(selectors)})
         return result.get("subagents", []) if isinstance(result, dict) else []
 
@@ -968,15 +1270,20 @@ class ShellJob:
 
 # Outside a work tree `git diff` prints its whole option list (about 130 lines, 7 KB) after the one line that
 # matters; every later turn re-reads it. Keep the warning and drop the list.
-_GIT_DIFF_USAGE = re.compile(
-    r"^usage: git diff --no-index [^\n]*\n(?:(?:[ \t][^\n]*|Diff [^\n]*|Other diff options[^\n]*|)(?:\n|$))*",
-    re.MULTILINE,
-)
+_GIT_DIFF_USAGE: Any = None
 
 
 def _quiet_git_usage(output: str) -> str:
+    global _GIT_DIFF_USAGE
     if "usage: git diff --no-index" not in output:
         return output
+    if _GIT_DIFF_USAGE is None:
+        import re
+
+        _GIT_DIFF_USAGE = re.compile(
+            r"^usage: git diff --no-index [^\n]*\n(?:(?:[ \t][^\n]*|Diff [^\n]*|Other diff options[^\n]*|)(?:\n|$))*",
+            re.MULTILINE,
+        )
     return _GIT_DIFF_USAGE.sub("(not a git work tree: no diff; compare against the text you read instead)\n", output)
 
 
@@ -1127,6 +1434,11 @@ async def read(path: str | os.PathLike[str]) -> Any:
     """
     if not isinstance(path, (str, os.PathLike)) or not str(path):
         raise ValueError("read path must be a non-empty string")
+    from pathlib import Path
+
+    from runtime_image import _image_kind
+    from worktree_api import worktree_path
+
     filepath = worktree_path(Path(path))
     if not filepath.is_absolute():
         filepath = Path.cwd() / filepath
@@ -1153,6 +1465,8 @@ async def read(path: str | os.PathLike[str]) -> Any:
 
 async def view_image(path_or_bytes: Any, *, detail: str | None = None) -> str:
     """Show an image to the model: it is attached to this cell's tool result as an image."""
+    from runtime_image import view_image_with_bridge
+
     return await view_image_with_bridge(_STATE.bridge, path_or_bytes, detail=detail)
 
 
@@ -1212,10 +1526,15 @@ async def _check_write(filepath: Path, content: str, display: str) -> None:
 
 # write() and edit() wait on the host's check between reading a file and writing it, so two of them on one file in
 # one gather would each write back the copy it read. They take turns per file; a lock lives while someone holds it.
-_PATH_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+_PATH_LOCKS: Any = None
 
 
 def _path_lock(filepath: Path) -> asyncio.Lock:
+    global _PATH_LOCKS
+    if _PATH_LOCKS is None:
+        import weakref
+
+        _PATH_LOCKS = weakref.WeakValueDictionary()
     key = os.path.realpath(filepath)
     lock = _PATH_LOCKS.get(key)
     if lock is None:
@@ -1239,6 +1558,10 @@ async def write(path: str | os.PathLike[str], text: str) -> str:
         raise ValueError("write path must be a non-empty string")
     if not isinstance(text, str):
         raise TypeError(f"write text must be a str, not {type(text).__name__}")
+    from pathlib import Path
+
+    from worktree_api import worktree_path
+
     filepath = worktree_path(Path(path))
     if not filepath.is_absolute():
         filepath = Path.cwd() / filepath
@@ -1263,6 +1586,10 @@ async def edit(path: str, old_str: str, new_str: str) -> str:
         (Loki guardrails, extension hooks) blocks the new content, or when something else changed
         the file while it was being checked; then nothing is written.
     """
+    from pathlib import Path
+
+    from worktree_api import worktree_path
+
     filepath = worktree_path(Path(path))
     if not filepath.is_absolute():
         filepath = Path.cwd() / filepath
@@ -1272,6 +1599,8 @@ async def edit(path: str, old_str: str, new_str: str) -> str:
         content = filepath.read_text()
         count = content.count(old_str)
         if count == 0 and isinstance(old_str, str):
+            from secret_patterns import REDACTION_MARKER
+
             marker = REDACTION_MARKER.search(old_str)
             if marker is not None:
                 # Cell output masks secrets, so text copied from it can hold a marker the file does not. Nothing is written.
@@ -1319,64 +1648,69 @@ class RuntimeState:
         self.execution_lock = asyncio.Lock()
         self.console = ConsoleBuffer()
         # asyncio is pre-imported: the guide batches independent work with asyncio.gather.
-        self.namespace: dict[str, Any] = {"__name__": "__main__", "asyncio": asyncio}
-        # The stdlib names cells most often use without importing (a NameError costs a whole turn).
-        self.namespace.update({"re": re, "json": json, "os": os, "Path": Path})
-        self.namespace["rlm"] = RLMNamespace(self.bridge)
-        self.namespace["agent_message"] = AgentMessages(self.bridge)
-        self.namespace["background"] = BackgroundNamespace(self.bridge)
-        self.namespace["bash"] = bash
-        self.namespace["edit"] = edit
-        self.namespace["write"] = write
-        self.namespace["read"] = read
-        self.namespace["view_image"] = view_image
-        self.namespace["hints"] = Hints(self.bridge)
-        self.namespace["goal"] = Goal(self.bridge)
-        # Extension tools (the built-in `mcp` gateway among them) as async skills.
-        self.namespace["tools"] = Tools(self.bridge)
-        self.namespace["mcp"] = Mcp(self.namespace["tools"])
-        self.namespace["ToolCall"] = ToolCall
-        self.namespace["ToolResult"] = ToolResult
-        self.namespace["ToolError"] = ToolError
-        self.namespace["McpError"] = McpError
-        self.namespace["SpawnHandle"] = SpawnHandle
-        self.namespace["ShellJob"] = ShellJob
-        self.namespace["agents"] = Agents(self.bridge)
-        self.namespace["workflows"] = Workflows(self.bridge)
-        self.namespace["budget"] = BudgetEstimator(self.bridge)
-        self.namespace["memory"] = Memory(self.bridge)
-        self.namespace["refinements"] = Refinements(self.bridge)
-        self.namespace["progress"] = Progress(self.bridge)
-        self.namespace["skills"] = Skills(self.bridge, self.namespace)
-        self.namespace["schedules"] = Schedules(self.bridge)
-        self.namespace["goals"] = Goals(self.bridge)
-        self.namespace["instances"] = Instances(self.bridge)
-        self.namespace["gates"] = ReleaseGates(self.bridge)
-        self.namespace["ctx"] = Context(self.bridge)
-        self.namespace["preview"] = preview
-        self.namespace["console"] = self.console
-        agent_class_api.configure(self.bridge, lambda: self.namespace, preview)
-        self.namespace["agent"] = agent_class_api.agent
-        self.namespace["Agent"] = agent_class_api.Agent
-        self.namespace["AgentCallError"] = agent_class_api.AgentCallError
-        install_inference(self.namespace, self.bridge)
+        self.namespace: _LazyNamespace = _LazyNamespace({
+            "__name__": "__main__",
+            "asyncio": asyncio,
+            "json": json,
+            "os": os,
+            "rlm": RLMNamespace(self.bridge),
+            "background": BackgroundNamespace(self.bridge),
+            "bash": bash,
+            "edit": edit,
+            "write": write,
+            "read": read,
+            "view_image": view_image,
+            "SpawnHandle": SpawnHandle,
+            "ShellJob": ShellJob,
+            "preview": preview,
+            "console": self.console,
+        })
+        self.bindings: dict[str, Any] = dict(dict.items(self.namespace))
+        self.namespace._bindings = self.bindings
+        self._register_lazy_apis()
         # Declared instance state survives reset_scratch; every other name is invocation scratch.
         initial_state: dict[str, Any] = {}
         roles = _configured_role_models()
         if roles:
             initial_state["models"] = roles
         self.namespace["state"] = initial_state
-        self.bindings = {name: value for name, value in self.namespace.items() if name != "state"}
+
+    def _register_lazy_apis(self) -> None:
+        bridge, ns, bindings = self.bridge, self.namespace, self.bindings
+        reg = ns.register_lazy
+        reg("re", lambda: __import__("re"))
+        reg("Path", lambda: __import__("pathlib").Path)
+        reg("skills", lambda: __import__("skills_api").Skills(bridge, ns))
+        for key, mod_name, cls_name in _LAZY_BRIDGE_APIS:
+            reg(key, lambda m=mod_name, c=cls_name: getattr(__import__(m), c)(bridge))
+        for key in _TOOL_KEYS:
+            reg(key, lambda attr=key: _load_tools_group(ns, bridge, bindings, attr))
+        for key in _AGENT_CLS_KEYS:
+            reg(
+                key,
+                lambda attr=key: _bind_group(
+                    ns,
+                    bindings,
+                    {k: getattr(_ensure_agent_class_api(), k) for k in _AGENT_CLS_KEYS},
+                    attr,
+                ),
+            )
+        for key in _INFER_KEYS:
+            reg(key, lambda attr=key: (_ensure_inference_installed(), dict.__getitem__(ns, attr))[1])
+        for key in _SWARM_KEYS:
+            reg(key, lambda attr=key: (_ensure_swarm_installed(), dict.__getitem__(ns, attr))[1])
+        if _has_ext_functions():
+            reg("ext", lambda: (__import__("ext_api").install(ns, bridge), dict.get(ns, "ext"))[1])
 
     def reset_scratch(self) -> None:
         state = self.namespace.get("state", {})
-        self.namespace.clear()
-        self.namespace.update(self.bindings)
+        self.namespace.reset_to_bindings()
         self.namespace["state"] = state
         self.console.clear()
         _DEFINITIONS.clear()
         # Agent classes and their instances live in `state`; define the classes again for the fresh scratch.
-        agent_class_api.rehydrate()
+        if _AGENT_CLASS_API is not None or (isinstance(state, dict) and "__agents__" in state):
+            _ensure_agent_class_api().rehydrate()
 
 # Fields that identify a frame; never shortened to fit it.
 _FRAME_KEYS = frozenset({"event", "id", "status"})
@@ -1449,11 +1783,7 @@ def _open_protocol() -> None:
             _RAW_STREAMS[name] = (fd, (stat.st_dev, stat.st_ino))
         except OSError:
             pass
-    try:
-        import ctypes
-        _LIBC_FFLUSH = ctypes.CDLL(None).fflush
-    except Exception:
-        _LIBC_FFLUSH = None
+    _LIBC_FFLUSH = False
     import builtins
 
     def _no_input(prompt: Any = "") -> str:
@@ -1478,9 +1808,17 @@ def emit(event: str, **fields: Any) -> None:
 
 
 def _flush_stdio_buffers() -> None:
+    global _LIBC_FFLUSH
     for stream in (sys.__stdout__, sys.__stderr__):
         with contextlib.suppress(BaseException):
             stream.flush()
+    if _LIBC_FFLUSH is False:
+        try:
+            import ctypes
+
+            _LIBC_FFLUSH = ctypes.CDLL(None).fflush
+        except Exception:
+            _LIBC_FFLUSH = None
     if _LIBC_FFLUSH is not None:
         with contextlib.suppress(BaseException):
             _LIBC_FFLUSH(None)
@@ -1566,7 +1904,9 @@ def _record_definitions(definitions: list[tuple[str, str]], before: dict[str, An
 
 
 def _persistable_namespace() -> tuple[dict[str, str], dict[str, str], list[tuple[str, str]]]:
-    return _snapshot_persistable(_STATE.namespace, _STATE.bindings, _DEFINITIONS)
+    from runtime_snapshot import _persistable_namespace as _snapshot_persistable
+
+    return _snapshot_persistable(_STATE.namespace.materialized_dict(), _STATE.bindings, _DEFINITIONS)
 
 
 def save_snapshot(path: str) -> dict[str, Any]:
@@ -1575,7 +1915,9 @@ def save_snapshot(path: str) -> dict[str, Any]:
     The digest detects corruption. Authenticity is the host's job: it signs the file with an
     HMAC key this process never sees and verifies it before any restore.
     """
-    return save_snapshot_file(path, _STATE.namespace, _STATE.bindings, _DEFINITIONS)
+    from runtime_snapshot import save_snapshot_file
+
+    return save_snapshot_file(path, _STATE.namespace.materialized_dict(), _STATE.bindings, _DEFINITIONS)
 
 
 def restore_snapshot(path: str, verified_sha256: Any = None) -> dict[str, Any]:
@@ -1584,12 +1926,13 @@ def restore_snapshot(path: str, verified_sha256: Any = None) -> dict[str, Any]:
     The host checks the HMAC signature line and passes the sha256 of the signed content; the bytes read
     here must hash to that value, so a file swapped after the host's check is refused as well.
     """
+    from runtime_snapshot import restore_snapshot_file
+
     return restore_snapshot_file(
         path, verified_sha256, _STATE.namespace, _DEFINITIONS, _remember_cell_source
     )
 
 
-_UNCLOSED = re.compile(r"^'([(\[{])' was never closed$")
 _CLOSERS = {"(": ")", "[": "]", "{": "}"}
 
 
@@ -1602,10 +1945,10 @@ def _parse_cell(source: str) -> tuple[ast.Module, str, str | None]:
         original = error = parse_error
     added = ""
     for _ in range(3):
-        match = _UNCLOSED.match(str(error.msg or ""))
-        if match is None:
+        msg = str(error.msg or "")
+        if not (len(msg) == 20 and msg.startswith("'") and msg.endswith("' was never closed") and msg[1] in _CLOSERS):
             break
-        added += _CLOSERS[match.group(1)]
+        added += _CLOSERS[msg[1]]
         repaired = source.rstrip() + added + "\n"
         try:
             tree = ast.parse(repaired, filename="<rlm-cell>", mode="exec")
@@ -1617,13 +1960,12 @@ def _parse_cell(source: str) -> tuple[ast.Module, str, str | None]:
 
 
 def _string_token_count(segment: str) -> int:
+    import tokenize
+
     try:
         return sum(1 for token in tokenize.generate_tokens(io.StringIO(segment).readline) if token.type == tokenize.STRING)
     except (tokenize.TokenError, SyntaxError):
         return -1
-
-
-_QUOTED_ESCAPE = re.compile(r"\\(?:\\|['\"])")
 
 
 def _raw_literal_segment(source: str, node: ast.expr) -> tuple[str, str] | None:
@@ -1633,7 +1975,7 @@ def _raw_literal_segment(source: str, node: ast.expr) -> tuple[str, str] | None:
     if not segment or "\\" not in segment:
         return None
     prefix = segment[: len(segment) - len(segment.lstrip("rRbBuUfF"))]
-    if prefix.lower() not in ("", "u") or _QUOTED_ESCAPE.search(segment):
+    if prefix.lower() not in ("", "u") or any(tok in segment for tok in ("\\\\", "\\'", '\\"')):
         return None
     if _string_token_count(segment) != 1:
         return None
@@ -1744,20 +2086,11 @@ def _error_preview(error: BaseException) -> dict[str, Any]:
     )
 
 
-_STATE = RuntimeState()
+setattr(RLMNamespace, "spawn", _LazySpawn(RLMNamespace.spawn))
+sys.meta_path.append(_LazyCodeSkillsFinder())
 
-install_lanes(RLMNamespace)
-install_extensions(_STATE.namespace, _STATE.bridge)
-install_swarm(RLMNamespace, _STATE.namespace, _STATE.bridge)
-install_images(RLMNamespace)
-_STATE.namespace["schedule"] = Schedule(_STATE.bridge)
-_STATE.namespace["diagram"] = Diagram(_STATE.bridge)
-_STATE.namespace["sessions"] = Sessions(_STATE.bridge)
-_STATE.namespace["judge"] = Judge(_STATE.bridge)
-_STATE.namespace["knowledge"] = KnowledgeApi(_STATE.bridge)
-_STATE.namespace["web"] = Web(_STATE.bridge)
-_STATE.bindings = {name: value for name, value in _STATE.namespace.items() if name != "state"}
-_PROTECTED_BINDINGS = frozenset(name for name in _STATE.bindings if name in _CORE_HOST_BINDINGS)
+_STATE = RuntimeState()
+_PROTECTED_BINDINGS = frozenset(name for name in _STATE.namespace if name in _CORE_HOST_BINDINGS)
 
 
 def _in_cell_frame(frame: Any) -> bool:
@@ -1861,15 +2194,20 @@ async def execute_cell(request_id: str, source: str) -> None:
                 stdout.write(note + "\n")
             _arm_cpu_limit()
             _STATE.cell_active = True
+            global _CURRENT_CELL_SOURCE
             try:
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                    agent_class_api.begin_cell(source)
+                    _CURRENT_CELL_SOURCE = source
+                    if _AGENT_CLASS_API is not None:
+                        _AGENT_CLASS_API.begin_cell(source)
                     try:
                         result = eval(compiled, _STATE.namespace, _STATE.namespace)
                         if asyncio.iscoroutine(result):
                             await result
                     finally:
-                        agent_class_api.end_cell()
+                        if _AGENT_CLASS_API is not None:
+                            _AGENT_CLASS_API.end_cell()
+                        _CURRENT_CELL_SOURCE = None
                         _record_definitions(definitions, bound_before)
                 result_text = _finalize_cell_result()
             finally:

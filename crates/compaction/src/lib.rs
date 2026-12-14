@@ -20,7 +20,7 @@ use indexmap::IndexSet;
 use jsrt::utf16;
 use protocol::custom_types;
 use serde_json::Value;
-use session_file::{Leaf, ProjectedEntry, SessionProjection, build_session_projection, current_system_message, js};
+use session_file::{Leaf, ProjectedEntry, SessionProjection, build_projected_entries, current_system_message, js};
 use session_journal::context::convert_to_llm;
 
 pub use branch::{
@@ -347,38 +347,51 @@ pub fn estimate_context_tokens(messages: &[Value]) -> ContextUsageEstimate {
     }
 }
 
-/// `estimateProjectedContextTokens`: like [`estimate_context_tokens`], but usage recorded before the latest context
-/// edit or compaction on the branch is stale, so then every projected message is estimated instead.
-pub fn estimate_projected_context_tokens(
-    projection: &SessionProjection<'_>,
-    branch_entries: &[Value],
-) -> ContextUsageEstimate {
-    let estimate = estimate_context_tokens(&projection.messages);
-    if let Some(last_usage) = estimate.last_usage_index {
-        let mut start = 0;
-        let mut usage_entry_id = None;
-        for entry in &projection.entries {
-            let next = start + entry.messages.len();
-            if last_usage < next {
-                usage_entry_id = entry.source.get("id").filter(|id| jsrt::value::truthy(Some(id)));
-                break;
+fn latest_projected_usage<'a>(entries: &[ProjectedEntry<'a>]) -> Option<(ContextUsageEstimate, Option<&'a Value>)> {
+    let mut msg_idx: usize = entries.iter().map(|e| e.messages.len()).sum();
+    let mut trailing_tokens = 0u64;
+    for entry in entries.iter().rev() {
+        for message in entry.messages.iter().rev() {
+            msg_idx -= 1;
+            if let Some(usage) = assistant_usage(message) {
+                let usage_tokens = calculate_context_tokens(usage);
+                let estimate = ContextUsageEstimate {
+                    tokens: usage_tokens + trailing_tokens,
+                    usage_tokens,
+                    trailing_tokens,
+                    last_usage_index: Some(msg_idx),
+                };
+                return Some((
+                    estimate,
+                    entry.source.get("id").filter(|id| jsrt::value::truthy(Some(id))),
+                ));
             }
-            start = next;
+            trailing_tokens += estimate_tokens(message);
         }
-        let usage_entry_index =
-            usage_entry_id.and_then(|id| branch_entries.iter().position(|e| e.get("id") == Some(id)));
+    }
+    None
+}
+
+fn estimate_projected_entries_tokens(entries: &[ProjectedEntry<'_>], branch_entries: &[Value]) -> ContextUsageEstimate {
+    if let Some((estimate, usage_entry_id)) = latest_projected_usage(entries) {
+        let usage_pos = usage_entry_id.and_then(|id| branch_entries.iter().position(|e| e.get("id") == Some(id)));
         let invalidating = branch_entries
             .iter()
             .rposition(|e| matches!(entry_type(e), Some("context_edit" | "compaction")));
-        if usage_entry_index.is_some_and(|u| invalidating.is_none_or(|i| u > i)) {
+        if usage_pos.is_some_and(|u| invalidating.is_none_or(|i| u > i)) {
             return estimate;
         }
     }
-    let system = current_system_message(&projection.messages).map_or(0, |m| estimate_tokens(&m));
-    let tokens = system
-        + projection
-            .messages
+    let system_msgs: Vec<Value> = entries
+        .iter()
+        .flat_map(|e| e.messages.iter())
+        .filter(|m| role(m) == Some("system"))
+        .cloned()
+        .collect();
+    let tokens = current_system_message(&system_msgs).map_or(0, |m| estimate_tokens(&m))
+        + entries
             .iter()
+            .flat_map(|e| e.messages.iter())
             .filter(|m| role(m) != Some("system"))
             .map(estimate_tokens)
             .sum::<u64>();
@@ -388,6 +401,15 @@ pub fn estimate_projected_context_tokens(
         trailing_tokens: tokens,
         last_usage_index: None,
     }
+}
+
+/// `estimateProjectedContextTokens`: like [`estimate_context_tokens`], but usage recorded before the latest context
+/// edit or compaction on the branch is stale, so then every projected message is estimated instead.
+pub fn estimate_projected_context_tokens(
+    projection: &SessionProjection<'_>,
+    branch_entries: &[Value],
+) -> ContextUsageEstimate {
+    estimate_projected_entries_tokens(&projection.entries, branch_entries)
 }
 
 /// `shouldCompact`: whether the context leaves less than `reserve_tokens` of the window.
@@ -606,13 +628,20 @@ pub struct CompactionPreparation {
     pub settings: CompactionSettings,
 }
 
-/// Messages an entry contributes to a summary: none for compactions, and never system messages (prompt state).
-fn summary_messages(entries: &[ProjectedEntry<'_>]) -> Vec<Value> {
-    entries
-        .iter()
-        .filter(|e| source_type(e) != Some("compaction"))
-        .flat_map(|e| e.messages.iter().filter(|m| role(m) != Some("system")).cloned())
-        .collect()
+/// Moves messages an entry contributes to a summary: none for compactions, and never system messages.
+fn take_summary_messages(entries: &mut [ProjectedEntry<'_>]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for entry in entries {
+        if source_type(entry) == Some("compaction") {
+            continue;
+        }
+        out.extend(
+            std::mem::take(&mut entry.messages)
+                .into_iter()
+                .filter(|m| role(m) != Some("system")),
+        );
+    }
+    out
 }
 
 /// Adds the read/modified lists a pi-generated (not extension) summary entry recorded in `details`.
@@ -637,7 +666,7 @@ fn add_recorded_files(entry: &Value, ops: &mut FileOperations) {
 }
 
 fn split_compaction_messages(
-    entries: &[ProjectedEntry<'_>],
+    entries: &mut [ProjectedEntry<'_>],
     boundary_start: usize,
     cut: &CutPoint,
 ) -> (Vec<Value>, Vec<Value>) {
@@ -645,23 +674,26 @@ fn split_compaction_messages(
         Some(turn_start) if cut.is_split_turn => turn_start,
         _ => cut.first_kept_entry_index,
     };
-    let messages_to_summarize = summary_messages(entries.get(boundary_start..history_end).unwrap_or_default());
+    let messages_to_summarize = entries
+        .get_mut(boundary_start..history_end)
+        .map_or_else(Vec::new, take_summary_messages);
     let turn_prefix_messages = match cut.turn_start_index {
-        Some(turn_start) if cut.is_split_turn => summary_messages(&entries[turn_start..cut.first_kept_entry_index]),
+        Some(turn_start) if cut.is_split_turn => {
+            take_summary_messages(&mut entries[turn_start..cut.first_kept_entry_index])
+        }
         _ => Vec::new(),
     };
     (messages_to_summarize, turn_prefix_messages)
 }
 
 fn collect_compaction_file_ops(
-    entries: &[ProjectedEntry<'_>],
-    prev_compaction: Option<usize>,
+    prev_compaction_source: Option<&Value>,
     messages_to_summarize: &[Value],
     turn_prefix_messages: &[Value],
 ) -> FileOperations {
     let mut file_ops = FileOperations::default();
-    if let Some(i) = prev_compaction {
-        add_recorded_files(entries[i].source, &mut file_ops);
+    if let Some(source) = prev_compaction_source {
+        add_recorded_files(source, &mut file_ops);
     }
     for message in messages_to_summarize.iter().chain(turn_prefix_messages) {
         extract_file_ops_from_message(message, &mut file_ops);
@@ -675,27 +707,27 @@ pub fn prepare_compaction(path_entries: &[Value], settings: CompactionSettings) 
     if path_entries.last().is_some_and(|e| entry_type(e) == Some("compaction")) {
         return None;
     }
-    let projection = build_session_projection(path_entries, Leaf::Last);
-    let entries = &projection.entries;
+    let mut entries = build_projected_entries(path_entries, Leaf::Last);
     let prev_compaction = entries
         .iter()
         .position(|e| source_type(e) == Some("compaction") && !e.messages.is_empty());
-    let previous_summary = prev_compaction
-        .and_then(|i| str_of(entries[i].source, "summary"))
+    let prev_compaction_source = prev_compaction.map(|i| entries[i].source);
+    let previous_summary = prev_compaction_source
+        .and_then(|s| str_of(s, "summary"))
         .map(str::to_string);
     let boundary_start = prev_compaction.map_or(0, |i| i + 1);
-    let tokens_before = estimate_projected_context_tokens(&projection, path_entries).tokens;
-    let cut = find_projected_cut_point(entries, boundary_start, entries.len(), settings.keep_recent_tokens);
+    let tokens_before = estimate_projected_entries_tokens(&entries, path_entries).tokens;
+    let cut = find_projected_cut_point(&entries, boundary_start, entries.len(), settings.keep_recent_tokens);
     let first_kept_entry_id = entries
         .get(cut.first_kept_entry_index)
         .and_then(|e| str_of(e.source, "id"))
         .filter(|id| !id.is_empty())?
         .to_string();
-    let (messages_to_summarize, turn_prefix_messages) = split_compaction_messages(entries, boundary_start, &cut);
+    let (messages_to_summarize, turn_prefix_messages) = split_compaction_messages(&mut entries, boundary_start, &cut);
     if messages_to_summarize.is_empty() && turn_prefix_messages.is_empty() {
         return None;
     }
-    let file_ops = collect_compaction_file_ops(entries, prev_compaction, &messages_to_summarize, &turn_prefix_messages);
+    let file_ops = collect_compaction_file_ops(prev_compaction_source, &messages_to_summarize, &turn_prefix_messages);
     Some(CompactionPreparation {
         first_kept_entry_id,
         messages_to_summarize,

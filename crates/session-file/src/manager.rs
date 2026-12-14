@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::context::{
-    self, Leaf, SessionContext, SessionProjection, entry_type, id_key, is_message_with_role, object, str_key,
+    self, IdKey, OwnedIdKey, SessionContext, SessionProjection, entry_type, is_message_with_role, object,
 };
 use crate::env::Env;
 use crate::file::{
@@ -122,8 +122,8 @@ pub struct SessionManager {
     persist: bool,
     flushed: bool,
     file_entries: Vec<Value>,
-    by_id: IndexMap<String, usize>,
-    labels: IndexMap<String, LabelState>,
+    by_id: IndexMap<OwnedIdKey, usize>,
+    labels: IndexMap<OwnedIdKey, LabelState>,
     leaf_id: Option<Value>,
 }
 
@@ -168,6 +168,28 @@ fn write_all(path: &str, entries: &[Value], create_new: bool) -> io::Result<()> 
 
 fn file_timestamp(iso: &str) -> String {
     iso.replace([':', '.'], "-")
+}
+
+fn sort_tree_children(nodes: &mut [TreeNode<'_>]) {
+    let mut times: Vec<Option<f64>> = Vec::new();
+    for i in 0..nodes.len() {
+        if nodes[i].children.len() <= 1 {
+            continue;
+        }
+        if times.is_empty() {
+            times.resize(nodes.len(), None);
+        }
+        let mut children = std::mem::take(&mut nodes[i].children);
+        for &child in &children {
+            if times[child].is_none() {
+                times[child] = Some(js::date_value(nodes[child].entry.get("timestamp")).map_or(f64::NAN, |t| t as f64));
+            }
+        }
+        js::sort_by(&mut children, |a, b| {
+            times[*a].unwrap_or(f64::NAN) - times[*b].unwrap_or(f64::NAN)
+        });
+        nodes[i].children = children;
+    }
 }
 
 impl SessionManager {
@@ -420,30 +442,32 @@ impl SessionManager {
         self.by_id.clear();
         self.labels.clear();
         self.leaf_id = None;
+        self.by_id.reserve(self.file_entries.len());
+        let mut last_idx = None;
         for (i, entry) in self.file_entries.iter().enumerate() {
             if entry_type(entry) == Some("session") {
                 continue;
             }
-            self.by_id.insert(id_key(entry.get("id")), i);
-            self.leaf_id = entry.get("id").cloned();
+            self.by_id.insert(OwnedIdKey::from_value(entry.get("id")), i);
+            last_idx = Some(i);
             if entry_type(entry) == Some("label") {
                 Self::apply_label(&mut self.labels, entry);
             }
         }
+        self.leaf_id = last_idx.and_then(|i| self.file_entries[i].get("id").cloned());
     }
 
-    fn apply_label(labels: &mut IndexMap<String, LabelState>, entry: &Value) {
-        let key = id_key(entry.get("targetId"));
+    fn apply_label(labels: &mut IndexMap<OwnedIdKey, LabelState>, entry: &Value) {
         if jsrt::value::truthy(entry.get("label")) {
             labels.insert(
-                key,
+                OwnedIdKey::from_value(entry.get("targetId")),
                 LabelState {
                     label: entry["label"].clone(),
                     timestamp: entry.get("timestamp").cloned().unwrap_or(Value::Null),
                 },
             );
         } else {
-            labels.shift_remove(&key);
+            labels.shift_remove(&IdKey::from_value(entry.get("targetId")));
         }
     }
 
@@ -481,7 +505,7 @@ impl SessionManager {
 
     fn append_entry(&mut self, entry: Value) -> Result<(), Error> {
         let index = self.file_entries.len();
-        self.by_id.insert(id_key(entry.get("id")), index);
+        self.by_id.insert(OwnedIdKey::from_value(entry.get("id")), index);
         self.leaf_id = entry.get("id").cloned();
         self.file_entries.push(entry);
         Ok(self.persist_entry(index)?)
@@ -489,7 +513,7 @@ impl SessionManager {
 
     fn new_id(&mut self) -> String {
         let by_id = &self.by_id;
-        generate_id(self.env.as_mut(), |id| by_id.contains_key(&str_key(id)))
+        generate_id(self.env.as_mut(), |id| by_id.contains_key(&IdKey::Str(id)))
     }
 
     fn now_iso(&mut self) -> String {
@@ -574,15 +598,15 @@ impl SessionManager {
         self.leaf_id
             .as_ref()
             .filter(|id| jsrt::value::truthy(Some(id)))
-            .and_then(|id| self.lookup(&id_key(Some(id))))
+            .and_then(|id| self.lookup(&IdKey::from_value(Some(id))))
     }
 
-    fn lookup(&self, key: &str) -> Option<&Value> {
+    fn lookup(&self, key: &IdKey<'_>) -> Option<&Value> {
         self.by_id.get(key).map(|i| &self.file_entries[*i])
     }
 
     pub fn entry(&self, id: &str) -> Option<&Value> {
-        self.lookup(&str_key(id))
+        self.lookup(&IdKey::Str(id))
     }
 
     /// `getChildren`: direct children in index order.
@@ -595,7 +619,7 @@ impl SessionManager {
     }
 
     pub fn label(&self, id: &str) -> Option<&Value> {
-        self.labels.get(&str_key(id)).map(|l| &l.label)
+        self.labels.get(&IdKey::Str(id)).map(|l| &l.label)
     }
 
     /// `getBranch`: root-first path to `from_id` (default: the leaf).
@@ -608,23 +632,37 @@ impl SessionManager {
         context::walk_to_root(start, self.by_id.len(), |key| self.lookup(key))
     }
 
-    fn leaf(&self) -> Leaf<'_> {
-        self.leaf_id.as_ref().map_or(Leaf::Root, Leaf::Id)
+    fn leaf_path(&self) -> Vec<&Value> {
+        let Some(leaf_id) = self.leaf_id.as_ref() else {
+            return Vec::new();
+        };
+        let last = || {
+            self.file_entries
+                .iter()
+                .rev()
+                .find(|e| entry_type(e) != Some("session"))
+        };
+        let start = if jsrt::value::truthy(Some(leaf_id)) {
+            self.lookup(&IdKey::from_value(Some(leaf_id))).or_else(last)
+        } else {
+            last()
+        };
+        context::walk_to_root(start, self.by_id.len(), |key| self.lookup(key))
     }
 
     /// `buildContextEntries` from the leaf.
     pub fn build_context_entries(&self) -> Vec<&Value> {
-        context::context_entries(&self.entries(), self.leaf())
+        context::context_entries_from_path(self.leaf_path())
     }
 
     /// `buildSessionProjection` from the leaf.
     pub fn build_session_projection(&self) -> SessionProjection<'_> {
-        context::session_projection(&self.entries(), self.leaf())
+        context::session_projection_from_path(self.leaf_path())
     }
 
     /// `buildSessionContext` from the leaf.
     pub fn build_session_context(&self) -> SessionContext {
-        self.build_session_projection().into()
+        context::session_context_from_path(self.leaf_path())
     }
 
     pub fn header(&self) -> Option<&Value> {
@@ -641,14 +679,15 @@ impl SessionManager {
 
     pub fn tree(&self) -> SessionTree<'_> {
         let entries = self.entries();
-        let mut node_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut node_of: std::collections::HashMap<IdKey<'_>, usize> =
+            std::collections::HashMap::with_capacity(entries.len());
         let mut nodes: Vec<TreeNode> = entries
             .iter()
             .enumerate()
-            .map(|(i, entry)| {
-                let key = id_key(entry.get("id"));
-                node_of.insert(key.clone(), i);
+            .map(|(i, &entry)| {
+                let key = IdKey::from_value(entry.get("id"));
                 let label = self.labels.get(&key);
+                node_of.insert(key, i);
                 TreeNode {
                     entry,
                     children: Vec::new(),
@@ -658,25 +697,18 @@ impl SessionManager {
             })
             .collect();
         let mut roots = Vec::new();
-        for entry in &entries {
-            let node = node_of[&id_key(entry.get("id"))];
+        for &entry in &entries {
+            let node = node_of[&IdKey::from_value(entry.get("id"))];
             let parent = entry.get("parentId");
             if parent == Some(&Value::Null) || parent == entry.get("id") {
                 roots.push(node);
+            } else if let Some(&p) = node_of.get(&IdKey::from_value(parent)) {
+                nodes[p].children.push(node);
             } else {
-                match node_of.get(&id_key(parent)) {
-                    Some(&p) => nodes[p].children.push(node),
-                    None => roots.push(node),
-                }
+                roots.push(node);
             }
         }
-        let times: Vec<f64> = nodes
-            .iter()
-            .map(|n| js::date_value(n.entry.get("timestamp")).map_or(f64::NAN, |t| t as f64))
-            .collect();
-        for node in &mut nodes {
-            js::sort_by(&mut node.children, |a, b| times[*a] - times[*b]);
-        }
+        sort_tree_children(&mut nodes);
         SessionTree { nodes, roots }
     }
 }
