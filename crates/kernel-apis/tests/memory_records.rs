@@ -778,3 +778,90 @@ fn kernel_apis_memory_import_plan_keys_refusals_and_reruns() {
         Action::Replace(stored["memoryId"].as_str().unwrap().into())
     );
 }
+
+#[test]
+fn kernel_apis_memory_get_reads_backend_visible_docs_and_preserves_isolation() {
+    let index = Arc::new(RecordIndex::in_memory());
+    let bank = Bank::new(tags("s1", "p1"));
+    bank.docs.lock().unwrap().insert(
+        "imported-global".into(),
+        ("Global template text".into(), json!(["ultron:global:home"])),
+    );
+    bank.docs.lock().unwrap().insert(
+        "other-session-project".into(),
+        ("Shared project fact".into(), json!(["ultron:project:p1"])),
+    );
+    bank.docs.lock().unwrap().insert(
+        "own-session-doc".into(),
+        ("Current session note".into(), json!(["ultron:session:s1"])),
+    );
+    bank.docs.lock().unwrap().insert(
+        "other-project-doc".into(),
+        ("Secret p2 fact".into(), json!(["ultron:project:p2"])),
+    );
+    bank.docs.lock().unwrap().insert(
+        "other-session-doc".into(),
+        ("Private s2 note".into(), json!(["ultron:session:s2"])),
+    );
+
+    let store = Arc::new(MemoryDocumentStore::default());
+    let borrowed_bank = bank.sibling(tags("s2", "p1"));
+    let reader = service(bank, &index, store.clone());
+
+    let global_read = call(&reader, "memory.get", json!({"id": "imported-global"})).unwrap();
+    assert_eq!(
+        global_read,
+        json!({
+            "id": "imported-global",
+            "scope": "global",
+            "state": "stored",
+            "operation": null,
+            "content": "Global template text",
+        })
+    );
+
+    let project_read = call(&reader, "memory.get", json!({"id": "other-session-project"})).unwrap();
+    assert_eq!(project_read["scope"], "project");
+    assert_eq!(project_read["content"], "Shared project fact");
+    assert_eq!(project_read["state"], "stored");
+    assert!(project_read["operation"].is_null());
+
+    let session_read = call(&reader, "memory.get", json!({"id": "own-session-doc"})).unwrap();
+    assert_eq!(session_read["scope"], "session");
+    assert_eq!(session_read["content"], "Current session note");
+
+    for denied in ["other-project-doc", "other-session-doc", "does-not-exist"] {
+        assert_eq!(
+            call(&reader, "memory.get", json!({"id": denied})),
+            Err("Memory operation did not complete (UNKNOWN_MEMORY)".into()),
+            "memory.get must reject inaccessible or missing id {denied}"
+        );
+    }
+
+    let stored = call(
+        &reader,
+        "memory.propose",
+        json!({"text": "Owned fact", "scope": "session", "evidence": [{"ref": "notes.md"}]}),
+    )
+    .unwrap();
+    let owned_id = stored["memoryId"].as_str().unwrap().to_string();
+    call(&reader, "memory.forget", json!({"id": owned_id})).unwrap();
+    assert_eq!(
+        call(&reader, "memory.get", json!({"id": owned_id})),
+        Err("Memory operation did not complete (FORGOTTEN)".into()),
+        "forgotten journal-owned id must still return FORGOTTEN"
+    );
+
+    let borrowed = service(borrowed_bank, &index, store);
+    let owned_other = call(
+        &reader,
+        "memory.propose",
+        json!({"text": "Session s1 only", "scope": "session", "evidence": [{"ref": "notes.md"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&borrowed, "memory.get", json!({"id": owned_other["memoryId"]})),
+        Err("Memory operation did not complete (UNSUPPORTED_SCOPE)".into()),
+        "borrowed journal with mismatched scope tags must still return UNSUPPORTED_SCOPE"
+    );
+}

@@ -948,4 +948,241 @@ mod tests {
             .unwrap();
         assert_eq!(active["claims"].as_array().unwrap().len(), 1);
     }
+
+    #[test]
+    fn memory_get_reads_imported_bare_string_l0_and_l2_events_and_rejects_misses() {
+        let dir = tempdir().unwrap();
+        let imported_key = "ultron:claude-code:session:0137758a-3735-412b-90c7-b0b7fb356fad:part:17";
+        let imported_text = "EOD - dayshift - 2026-09-30
+Status: On track
+Progress:
+• Shipped feature";
+        let l2_text = "Detailed checklist for quarterly release rollback verification steps.";
+        let l2_id;
+        {
+            let mut seed = MemoryStore::open(dir.path()).unwrap();
+            seed.cache_put(imported_key, json!(imported_text), Vec::new(), 1_000, None)
+                .unwrap();
+            let ev = seed
+                .append(
+                    "claude-imported",
+                    NewEvent {
+                        ts_ms: 2_000,
+                        role: "user".to_string(),
+                        kind: "user_input".to_string(),
+                        text: l2_text.to_string(),
+                        meta: Map::new(),
+                    },
+                )
+                .unwrap();
+            l2_id = format!("claude-imported:{}", ev.seq);
+        }
+
+        let backend = MemoryLogBackend::for_session(dir.path(), "s1", "/proj-a", "/home/u").unwrap();
+        let signal = Signal::new();
+
+        let raw_l0 = backend.get(imported_key, &signal).unwrap();
+        assert_eq!(raw_l0["original_text"], imported_text);
+        assert_eq!(raw_l0["tags"], backend.scope_tags()["global"]);
+
+        let raw_l2 = backend.get(&l2_id, &signal).unwrap();
+        assert_eq!(raw_l2["original_text"], l2_text);
+        assert_eq!(raw_l2["tags"], backend.scope_tags()["global"]);
+
+        let raw_l2_unit = backend.unit(&l2_id, &signal).unwrap();
+        assert_eq!(raw_l2_unit["text"], l2_text);
+        assert_eq!(raw_l2_unit["state"], "active");
+        assert_eq!(raw_l2_unit["tags"], backend.scope_tags()["global"]);
+
+        assert_eq!(backend.get("no-such-id", &signal), Err("UNKNOWN_MEMORY".into()));
+        assert_eq!(backend.unit("no-such-id", &signal), Err("UNKNOWN_MEMORY".into()));
+
+        let docs = Arc::new(MemoryDocumentStore::default());
+        let service = MemoryService::new(docs, Arc::new(backend), worker_gate()).unwrap();
+
+        let got_l0 = service
+            .get(&json!({"id": imported_key}).as_object().unwrap().clone(), &signal)
+            .unwrap();
+        assert_eq!(got_l0["scope"], "global");
+        assert_eq!(got_l0["state"], "stored");
+        assert_eq!(got_l0["content"], imported_text);
+        assert!(got_l0["operation"].is_null());
+
+        let got_l2 = service
+            .get(&json!({"id": l2_id}).as_object().unwrap().clone(), &signal)
+            .unwrap();
+        assert_eq!(got_l2["scope"], "global");
+        assert_eq!(got_l2["state"], "stored");
+        assert_eq!(got_l2["content"], l2_text);
+
+        let backend_b = MemoryLogBackend::for_session(dir.path(), "s2", "/proj-b", "/home/u").unwrap();
+        let proj_b_tags = backend_b.scope_tags()["project"].clone();
+        backend_b
+            .retain(
+                &json!({"items": [{
+                    "document_id": "proj-b-secret",
+                    "content": "Project B private key policy",
+                    "tags": proj_b_tags,
+                    "update_mode": "replace"
+                }]}),
+                &signal,
+            )
+            .unwrap();
+        let err = service
+            .get(&json!({"id": "proj-b-secret"}).as_object().unwrap().clone(), &signal)
+            .unwrap_err();
+        assert_eq!(err.code, "UNKNOWN_MEMORY");
+
+        backend_b
+            .curate(
+                "proj-b-secret",
+                &json!({"state": "invalidated", "reason": "stale"}),
+                &signal,
+            )
+            .unwrap();
+        assert_eq!(
+            backend_b.get("proj-b-secret", &signal),
+            Err("UNKNOWN_MEMORY".into()),
+            "falsified L0 entry must return UNKNOWN_MEMORY"
+        );
+    }
+
+    fn reflect_text(service: &MemoryService, query: &str, scope: Option<&str>, signal: &Signal) -> String {
+        let mut req = Map::new();
+        req.insert("query".into(), json!(query));
+        if let Some(scope) = scope {
+            req.insert("scope".into(), json!(scope));
+        }
+        service.reflect(&req, signal).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn memory_reflect_returns_full_text_respects_scope_budget_and_abort() {
+        let dir = tempdir().unwrap();
+        let long_template = format!(
+            "EOD - dayshift - YYYY-MM-DD
+Status: On track
+Progress:
+• {}
+Blockers:
+• None
+Next:
+• {}",
+            "Detailed bullet alpha ".repeat(12).trim_end(),
+            "Follow-up verification step ".repeat(10).trim_end(),
+        );
+        assert!(
+            long_template.len() > 300,
+            "test fixture must exceed 100-char L1 snippet"
+        );
+        let l2_long = format!(
+            "Global architecture guide with unicode café — {}",
+            "extended detail section ".repeat(12).trim_end()
+        );
+        {
+            let mut seed = MemoryStore::open(dir.path()).unwrap();
+            seed.cache_put("imported-eod", json!(long_template), Vec::new(), 1_000, None)
+                .unwrap();
+            seed.append(
+                "imported-l2",
+                NewEvent {
+                    ts_ms: 2_000,
+                    role: "user".to_string(),
+                    kind: "user_input".to_string(),
+                    text: l2_long.clone(),
+                    meta: Map::new(),
+                },
+            )
+            .unwrap();
+        }
+
+        let backend_a = MemoryLogBackend::for_session(dir.path(), "s1", "/proj-a", "/home/u").unwrap();
+        let backend_b = MemoryLogBackend::for_session(dir.path(), "s2", "/proj-b", "/home/u").unwrap();
+        let signal = Signal::new();
+
+        assert!(backend_a.supports("reflect"));
+        backend_a
+            .retain(
+                &json!({"items": [{
+                    "document_id": "proj-a-note",
+                    "content": "Project A deploys via cargo xtask release",
+                    "tags": backend_a.scope_tags()["project"],
+                    "update_mode": "replace"
+                }, {
+                    "document_id": "sess-a-note",
+                    "content": "Session s1 working note on cargo xtask",
+                    "tags": backend_a.scope_tags()["session"],
+                    "update_mode": "replace"
+                }]}),
+                &signal,
+            )
+            .unwrap();
+        backend_b
+            .retain(
+                &json!({"items": [{
+                    "document_id": "proj-b-note",
+                    "content": "Project B secret cargo xtask credentials",
+                    "tags": backend_b.scope_tags()["project"],
+                    "update_mode": "replace"
+                }]}),
+                &signal,
+            )
+            .unwrap();
+
+        let docs = Arc::new(MemoryDocumentStore::default());
+        let service = MemoryService::new(docs, Arc::new(backend_a), worker_gate()).unwrap();
+
+        let text = reflect_text(&service, "EOD dayshift Progress Blockers", None, &signal);
+        assert!(text.contains("[imported-eod]"), "missing id header: {text}");
+        assert!(
+            text.contains(&long_template),
+            "reflect must return full text rather than truncated snippet: {text}"
+        );
+
+        let l2_body = reflect_text(&service, "Global architecture guide unicode", Some("global"), &signal);
+        assert!(
+            l2_body.contains(&l2_long),
+            "reflect must hydrate full L2 event text: {l2_body}"
+        );
+
+        let proj_text = reflect_text(&service, "cargo xtask", Some("project"), &signal);
+        assert!(proj_text.contains("Project A deploys via cargo xtask release"));
+        assert!(!proj_text.contains("Project B secret"));
+        assert!(!proj_text.contains("Session s1 working note"));
+
+        let sess_text = reflect_text(&service, "cargo xtask", Some("session"), &signal);
+        assert!(sess_text.contains("Session s1 working note"));
+        assert!(!sess_text.contains("Project A deploys"));
+
+        let no_match = reflect_text(&service, "zzzznonexistenttoken9999", None, &signal);
+        assert_eq!(no_match, "No matching memories found.");
+
+        let backend_budget = MemoryLogBackend::for_session(dir.path(), "s1", "/proj-a", "/home/u").unwrap();
+        let budgeted = backend_budget
+            .reflect(
+                &json!({
+                    "query": "Global architecture guide unicode EOD dayshift",
+                    "tags": [backend_budget.scope_tags()["global"][0]],
+                    "tags_match": "any_strict",
+                    "max_tokens": 64
+                }),
+                &signal,
+            )
+            .unwrap();
+        let budgeted_text = budgeted["text"].as_str().unwrap();
+        assert!(
+            budgeted_text.len() <= 64 * 4,
+            "must respect max_tokens * 4 byte/char cap"
+        );
+
+        let aborted = Signal::new();
+        aborted.abort("cancelled");
+        let abort_err = backend_budget
+            .reflect(&json!({"query": "EOD", "tags": []}), &aborted)
+            .unwrap_err();
+        assert_eq!(abort_err, "ABORTED");
+    }
 }
