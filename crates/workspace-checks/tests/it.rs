@@ -1,3 +1,5 @@
+#[path = "prose_invariants.rs"]
+mod prose_invariants;
 #[path = "repo_invariants.rs"]
 mod repo_invariants;
 

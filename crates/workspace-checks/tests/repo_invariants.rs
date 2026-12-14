@@ -126,7 +126,7 @@ fn text_files(dir: &Path, exts: &[&str], skip_dir: &Path, out: &mut Vec<PathBuf>
 }
 
 /// True when `line` contains a hardcoded user home path (`/home/<ident>/` or `/Users/<ident>/`).
-fn contains_hardcoded_home_path(line: &str) -> bool {
+pub(super) fn contains_hardcoded_home_path(line: &str) -> bool {
     for prefix in ["/home/", "/Users/"] {
         let mut rest = line;
         while let Some(pos) = rest.find(prefix) {
@@ -177,20 +177,21 @@ fn no_hardcoded_home_paths_in_docs_and_skills() {
     assert!(hits.is_empty(), "hardcoded user home paths found:\n{}", hits.join("\n"));
 }
 
-fn skill_frontmatter_name(text: &str) -> Option<String> {
+pub(super) fn skill_frontmatter_field(text: &str, key: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
+    let prefix = format!("{key}:");
     for line in lines {
         let trimmed = line.trim();
         if trimmed == "---" {
             return None;
         }
-        if let Some(rest) = trimmed.strip_prefix("name:") {
-            let name = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-            if !name.is_empty() {
-                return Some(name.to_string());
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            let value = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
             }
         }
     }
@@ -224,7 +225,7 @@ fn project_skills_in_discovered_dirs_with_unique_names() {
             }
             let rel = skill_md.strip_prefix(&root).unwrap_or(&skill_md).display().to_string();
             let text = fs::read_to_string(&skill_md).unwrap();
-            match skill_frontmatter_name(&text) {
+            match skill_frontmatter_field(&text, "name") {
                 Some(name) => by_name.entry(name).or_default().push(rel),
                 None => violations.push(format!("{rel}: missing frontmatter `name:`")),
             }
