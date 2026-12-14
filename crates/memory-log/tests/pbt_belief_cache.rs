@@ -215,7 +215,11 @@ fn pbt_memory_log_belief_cache_and_filter_state_machine() {
                 _ => {
                     h.store.save_index().unwrap();
                     h.store = MemoryStore::open(dir.path()).unwrap();
-                    assert_eq!(h.store.cache_all().len(), h.model.len(), "seed {seed} step {step}: reopen");
+                    assert_eq!(
+                        h.store.cache_all().len(),
+                        h.model.len(),
+                        "seed {seed} step {step}: reopen"
+                    );
                 }
             }
             h.assert_invariants(seed, step);

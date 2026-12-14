@@ -547,8 +547,10 @@ class RLMNamespace:
         stitch_status: str | None = None,
         formal_status: str | None = None,
         bombadil_status: str | None = None,
+        ref: str = "HEAD",
+        expected_head: str | None = None,
     ) -> dict[str, Any]:
-        """Write `<git_dir>/ultron-review/verifier-receipt.json` for HEAD."""
+        """Write `<git_dir>/ultron-review/verifier-receipt.json` for `ref` (default HEAD)."""
         model_name = (verifier_model or _configured_role_models().get("judgment") or "").strip()
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         return pstack_verify.write_verifier_receipt(
@@ -560,6 +562,8 @@ class RLMNamespace:
             stitch_status=stitch_status,
             formal_status=formal_status,
             bombadil_status=bombadil_status,
+            ref=ref,
+            expected_head=expected_head,
         )
 
     def check_verifier_receipt(
@@ -584,6 +588,7 @@ class RLMNamespace:
     ) -> dict[str, Any]:
         """Fan out 4 independent verifier lanes (gates, live, stitch/formal, diff) and write a receipt."""
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
+        expected_head = pstack_verify.git_stdout(target_dir, "rev-parse", target)
         skill_path, feature_files = pstack_verify.discover_verify_harness(
             target_dir, verify_skill, features_dir
         )
@@ -612,6 +617,8 @@ class RLMNamespace:
                 stitch_status=summary.get("stitch_status"),
                 formal_status=summary.get("formal_status"),
                 bombadil_status=summary.get("bombadil_status"),
+                ref=target,
+                expected_head=expected_head,
             )
         return summary
 

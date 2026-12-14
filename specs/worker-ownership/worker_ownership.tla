@@ -10,10 +10,11 @@
 \*                                   demand_rejected), the on_retire callback (worker_retiring, then exit)
 \*   crates/daemon/src/lifecycle.rs  Lifecycle::set_demand, reconcile (retire once initialized with no demand, hold or
 \*                                   operation), the initial grace timer
-\*   crates/daemon/src/routed.rs     Hub::attach (acquire, release the previous attachment, attach_client), detach,
-\*                                   invalidate (a worker that ended with a restart pending: its clients go to
-\*                                   `reconnecting`), reattach (wait for the restart, check `reconnecting`, then
-\*                                   attach under `serialized`)
+\*   crates/daemon/src/routes.rs     Routes (one Route per connection: Attached or Reconnecting; begin_attach clears
+\*                                   other-session wait, attach replaces any wait, end_reconnect clears matching wait)
+\*   crates/daemon/src/routed.rs     Hub::attach (acquire, begin_attach/release previous, attach_client, record_attachment),
+\*                                   detach, invalidate (restarting clients enter Routes::Reconnecting), reattach (wait for
+\*                                   restart, recheck reconnecting under `serialized`, then attach)
 \*   crates/daemon/src/coordinator.rs route (per-connection order; a message is dropped only when its target is gone)
 \*
 \* One step of the model is one critical section of the code. One client connection, two sessions A and B, one

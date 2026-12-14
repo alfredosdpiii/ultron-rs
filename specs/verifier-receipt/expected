@@ -1,0 +1,2 @@
+code ReceiptMatchesVerifiedCommit=breaks NoUnverifiedMerge=breaks NoStaleVerdict=holds
+fixed ReceiptMatchesVerifiedCommit=holds NoUnverifiedMerge=holds NoStaleVerdict=holds

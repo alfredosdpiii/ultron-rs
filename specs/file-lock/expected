@@ -1,0 +1,5 @@
+code MutualExclusion=breaks NoLostUpdate=breaks NoFreshBreakIn=breaks
+code_stall OwnerOnlyRelease=breaks NoFreshBreakIn=breaks
+code_cold_only MutualExclusion=holds NoLostUpdate=breaks
+fixed MutualExclusion=holds NoLostUpdate=holds OwnerOnlyRelease=holds NoFreshBreakIn=holds
+fixed_stall OwnerOnlyRelease=holds NoFreshBreakIn=holds

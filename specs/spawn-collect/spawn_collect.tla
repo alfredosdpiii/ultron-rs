@@ -3,8 +3,8 @@
 \* delegation host of whichever worker owns the session.
 \*
 \* Code (names a reviewer can open):
-\*   crates/delegation/src/host.rs          Delegation::spawn (admit, transition "running", then the child starts),
-\*                                          Delegation::end (journal transition, a reattached task's too),
+\*   crates/delegation/src/host/spawn.rs    Delegation::spawn (admit, transition "running", then the child starts)
+\*   crates/delegation/src/host/mod.rs      Delegation::end (journal transition, a reattached task's too),
 \*                                          handle_with Request::Collect / Results (read the task's outcome)
 \*   crates/delegation/src/host/restore.rs  Delegation::restore, run_restored
 \*   crates/harness/src/task_store.rs       TaskJournal::reopen (reopening records every unfinished task interrupted,

@@ -6,10 +6,10 @@
 \*   crates/kernel-apis/src/goal.rs        GoalDriver::command (holds `state` for the whole command; pause, clear and
 \*                                         replace call stop_job under it), GoalDriver::task_ended / job_ended (take
 \*                                         `state`), start_job, TaskGoalJobs::stop_job (TaskHost::cancel)
-\*   crates/delegation/src/agents.rs       Agents::cancel (claims an unfinished task, commits it on the calling thread,
-\*                                         then cancels its unfinished children on threads of their own and joins
-\*                                         them), Agents::commit (sets the outcome, then calls on_task_end), finish
-\*   crates/session-core/src/compose.rs    on_task_end hook: goal.task_ended(id, result) for every task end
+\*   crates/delegation/src/agents/lifecycle.rs Agents::cancel (claims an unfinished task, commits it on the calling
+\*                                         thread, then cancels its unfinished children on threads of their own and
+\*                                         joins them), Agents::commit (sets the outcome, then calls on_task_end), finish
+\*   crates/session-core/src/compose/agents_wiring.rs on_task_end hook: goal.task_ended(id, result) for every task end
 \*
 \* One step of the model is one critical section of the code. The lock is `GoalDriver.state` (std Mutex, not
 \* re-entrant): a thread that asks for it while it holds it waits forever, and so does a thread whose helper waits for

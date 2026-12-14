@@ -197,7 +197,7 @@ fn delegation_rlm_cell_wrappers_list_and_cancel_a_parked_cell() {
     let r = root(CollectMode::Host, 2, false);
     r.lanes.open("side").unwrap();
     ok(&r.lanes, "main", "x = 7\nh = await rlm.spawn('brief', name='a')");
-    let cell = parked_cell(&r.lanes, "main", "await rlm.merge([h])");
+    let cell = parked_cell(&r.lanes, "main", "await rlm.merge([h], require_verifier=False)");
     assert_eq!(
         value(&r.lanes, "side", "await rlm.cells()"),
         format!(
@@ -251,7 +251,7 @@ fn delegation_running_work_views_list_detached_cells_and_named_subagents() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let cell = parked_cell(&r.lanes, "main", "await rlm.merge([h])");
+    let cell = parked_cell(&r.lanes, "main", "await rlm.merge([h], require_verifier=False)");
     let cells = r.lanes.detached_cells("main");
     assert_eq!(cells.len(), 1, "{cells:?}");
     assert_eq!(

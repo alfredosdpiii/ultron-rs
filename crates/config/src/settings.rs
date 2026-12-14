@@ -447,24 +447,14 @@ impl SettingsManager {
             &self.project
         };
         let modified = &self.modified[scope.index()];
-        let exists = path.exists();
-        let mut lock = if exists {
-            Some(acquire(&lock_path_for(path), SYNC).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
-        let current = Self::read_existing_settings(path, exists)?;
-        let merged = Self::merge_modified(&current, snapshot, modified);
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        if lock.is_none() {
-            lock = Some(acquire(&lock_path_for(path), SYNC).map_err(|e| e.to_string())?);
-        }
-        let written = crate::paths::write_private(path, &jsrt::json::stringify_pretty(&Value::Object(merged)))
-            .map_err(|e| e.to_string());
-        drop(lock);
-        written
+        let _lock = acquire(&lock_path_for(path), SYNC).map_err(|e| e.to_string())?;
+        let current = Self::read_existing_settings(path, path.exists())?;
+        let merged = Self::merge_modified(&current, snapshot, modified);
+        crate::paths::write_private(path, &jsrt::json::stringify_pretty(&Value::Object(merged)))
+            .map_err(|e| e.to_string())
     }
 
     fn save(&mut self, scope: Scope) {

@@ -228,6 +228,15 @@ impl Delegation {
         if state.closed {
             return Err("Ultron task host is closed".into());
         }
+        if parent.is_some()
+            && state.line(parent).iter().any(|ancestor| {
+                state
+                    .task(ancestor)
+                    .is_some_and(|t| t.finishing || t.outcome.is_some() || t.signal.is_aborted())
+            })
+        {
+            return Err("Parent task is already ended or cancelled".into());
+        }
         let (record, _) = state
             .journal
             .admit(CHILD, &fingerprint, &jsrt::random::uuid_v4(), parent)?;

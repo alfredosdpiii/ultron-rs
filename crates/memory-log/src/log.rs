@@ -84,11 +84,8 @@ impl EventLog {
         }
 
         let idx_path = self.idx_path(session_id);
-        if let Ok(meta) = fs::metadata(&idx_path) {
-            let len = meta.len();
-            if len > 0 && len.is_multiple_of(OFFSET_WIDTH as u64) {
-                return Ok(len / OFFSET_WIDTH as u64);
-            }
+        if let Some(count) = fast_valid_idx_count(&log_path, &idx_path)? {
+            return Ok(count);
         }
 
         let offsets = self.load_or_rebuild_offsets(session_id)?;
@@ -219,33 +216,90 @@ pub(crate) fn validate_session_id(session_id: &str) -> Result<()> {
     Ok(())
 }
 
+fn parse_strict_offsets(raw: &[u8], log_len: u64) -> Option<Vec<u64>> {
+    let (chunks, remainder) = raw.as_chunks::<OFFSET_WIDTH>();
+    if !remainder.is_empty() || (log_len > 0 && chunks.is_empty()) {
+        return None;
+    }
+    let mut offsets = Vec::with_capacity(chunks.len());
+    let mut prev: Option<u64> = None;
+    for chunk in chunks {
+        let offset = u64::from_le_bytes(*chunk);
+        if offset >= log_len || prev.is_some_and(|p| offset <= p) {
+            return None;
+        }
+        prev = Some(offset);
+        offsets.push(offset);
+    }
+    Some(offsets)
+}
+
 fn read_offsets_if_valid(log_path: &Path, idx_path: &Path) -> Result<Option<Vec<u64>>> {
     if !idx_path.is_file() {
         return Ok(None);
     }
-
     let mut raw = Vec::new();
     File::open(idx_path)?.read_to_end(&mut raw)?;
-    let (chunks, remainder) = raw.as_chunks::<OFFSET_WIDTH>();
-    if !remainder.is_empty() {
-        return Ok(None);
-    }
-
     let log_len = fs::metadata(log_path)?.len();
-    let mut offsets = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        let offset = u64::from_le_bytes(*chunk);
-        if offset >= log_len {
-            return Ok(None);
-        }
-        offsets.push(offset);
-    }
+    let Some(offsets) = parse_strict_offsets(&raw, log_len) else {
+        return Ok(None);
+    };
+    let tail_ok = match offsets.last() {
+        Some(&last) => idx_tail_covers_log(log_path, last, log_len)?,
+        None => true,
+    };
+    Ok(tail_ok.then_some(offsets))
+}
 
-    if log_len > 0 && offsets.is_empty() {
+fn fast_valid_idx_count(log_path: &Path, idx_path: &Path) -> Result<Option<u64>> {
+    let Ok(meta) = fs::metadata(idx_path) else {
+        return Ok(None);
+    };
+    let len = meta.len();
+    if len == 0 || !len.is_multiple_of(OFFSET_WIDTH as u64) {
         return Ok(None);
     }
+    let log_len = fs::metadata(log_path)?.len();
+    let mut idx_file = File::open(idx_path)?;
+    idx_file.seek(SeekFrom::End(-(OFFSET_WIDTH as i64)))?;
+    let mut tail = [0u8; OFFSET_WIDTH];
+    idx_file.read_exact(&mut tail)?;
+    let last_offset = u64::from_le_bytes(tail);
+    if !idx_tail_covers_log(log_path, last_offset, log_len)? {
+        return Ok(None);
+    }
+    Ok(Some(len / OFFSET_WIDTH as u64))
+}
 
-    Ok(Some(offsets))
+fn remaining_lines_blank(reader: &mut BufReader<File>) -> Result<bool> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(true);
+        }
+        if !line.trim().is_empty() {
+            return Ok(false);
+        }
+    }
+}
+
+fn idx_tail_covers_log(log_path: &Path, last_offset: u64, log_len: u64) -> Result<bool> {
+    if last_offset >= log_len {
+        return Ok(false);
+    }
+    let mut file = File::open(log_path)?;
+    file.seek(SeekFrom::Start(last_offset))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let first = reader.read_line(&mut line)?;
+    if first == 0 || line.trim().is_empty() {
+        return Ok(false);
+    }
+    if last_offset + first as u64 == log_len {
+        return Ok(true);
+    }
+    remaining_lines_blank(&mut reader)
 }
 
 fn rebuild_offsets(session_id: &str, log_path: &Path, idx_path: &Path) -> Result<Vec<u64>> {

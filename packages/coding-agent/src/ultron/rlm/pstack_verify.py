@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 PASS_VERDICTS = frozenset({"PASS", "PASS+NOTES"})
 
@@ -59,6 +60,8 @@ def write_verifier_receipt(
     stitch_status: str | None = None,
     formal_status: str | None = None,
     bombadil_status: str | None = None,
+    ref: str = "HEAD",
+    expected_head: str | None = None,
 ) -> dict[str, Any]:
     normalized = verdict.strip().upper()
     if normalized not in ("PASS", "PASS+NOTES", "FAIL"):
@@ -66,7 +69,12 @@ def write_verifier_receipt(
     if not model_name.strip():
         raise ValueError("verifier_model is required when ULTRON_RLM_ROLES has no 'judgment' entry")
 
-    head, tree, receipt_path = _git_revision_info(target_dir, "HEAD")
+    head, tree, receipt_path = _git_revision_info(target_dir, ref)
+    if expected_head is not None and head != expected_head:
+        raise RuntimeError(
+            f"verifier receipt refused: {ref} moved during verification "
+            f"(started at {expected_head[:8]}, now {head[:8]})"
+        )
     patch_id = git_patch_id(target_dir, head)
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
@@ -76,18 +84,17 @@ def write_verifier_receipt(
         "verifierModel": model_name.strip(),
         "evidence": str(evidence).strip(),
     }
-    if patch_id:
-        payload["patchId"] = patch_id
-    if lanes is not None:
-        payload["lanes"] = lanes
-    if stitch_status:
-        payload["stitchStatus"] = stitch_status
-    if formal_status:
-        payload["formalStatus"] = formal_status
-    if bombadil_status:
-        payload["bombadilStatus"] = bombadil_status
+    for key, val in (
+        ("patchId", patch_id),
+        ("lanes", lanes),
+        ("stitchStatus", stitch_status),
+        ("formalStatus", formal_status),
+        ("bombadilStatus", bombadil_status),
+    ):
+        if val is not None and val != "":
+            payload[key] = val
 
-    tmp_path = receipt_path.with_suffix(".json.tmp")
+    tmp_path = receipt_path.with_name(f"{receipt_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     tmp_path.replace(receipt_path)
     return {**payload, "path": str(receipt_path)}
@@ -349,10 +356,33 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+class _MergeTargets(NamedTuple):
+    targets: list[tuple[Path, str]]
+    unresolved: list[str]
+
+
+def _item_worktree_target(item: Any) -> tuple[Path, str] | None:
+    if not isinstance(item, dict):
+        return None
+    worktree = item.get("worktree")
+    if not isinstance(worktree, dict):
+        result = item.get("result")
+        worktree = result.get("worktree") if isinstance(result, dict) else None
+    if not isinstance(worktree, dict):
+        return None
+    wt_path = worktree.get("path")
+    if not isinstance(wt_path, str) or not Path(wt_path).is_dir():
+        return None
+    return (Path(wt_path), str(worktree.get("commit") or "HEAD"))
+
+
 def require_merge_verifiers(items: list[Any], cwd: Path) -> None:
-    targets = _extract_merge_targets(items, cwd)
-    failures: list[str] = []
-    for target_dir, ref in targets:
+    extracted = _extract_merge_targets(items, cwd)
+    failures: list[str] = [
+        f"unresolved merge item without worktree metadata: {item}"
+        for item in extracted.unresolved
+    ]
+    for target_dir, ref in extracted.targets:
         check = check_verifier_receipt(target_dir, ref)
         if not check["ok"]:
             failures.append(f"{target_dir}@{ref}: {check['reason']}")
@@ -365,18 +395,15 @@ def require_merge_verifiers(items: list[Any], cwd: Path) -> None:
         )
 
 
-def _extract_merge_targets(items: list[Any], cwd: Path) -> list[tuple[Path, str]]:
+def _extract_merge_targets(items: list[Any], cwd: Path) -> _MergeTargets:
+    if not items:
+        return _MergeTargets(targets=[(cwd, "HEAD")], unresolved=[])
     targets: list[tuple[Path, str]] = []
+    unresolved: list[str] = []
     for item in items:
-        if not isinstance(item, dict):
-            continue
-        worktree = item.get("worktree")
-        if not isinstance(worktree, dict):
-            result = item.get("result")
-            worktree = result.get("worktree") if isinstance(result, dict) else None
-        if isinstance(worktree, dict):
-            wt_path = worktree.get("path")
-            wt_commit = worktree.get("commit") or "HEAD"
-            if isinstance(wt_path, str) and Path(wt_path).is_dir():
-                targets.append((Path(wt_path), str(wt_commit)))
-    return targets if targets else [(cwd, "HEAD")]
+        target = _item_worktree_target(item)
+        if target is not None:
+            targets.append(target)
+        else:
+            unresolved.append(repr(item))
+    return _MergeTargets(targets=targets, unresolved=unresolved)

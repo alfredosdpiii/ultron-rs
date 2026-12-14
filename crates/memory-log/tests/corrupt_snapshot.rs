@@ -145,3 +145,69 @@ fn damaged_snapshot_is_rebuilt_without_panicking() {
         fs::remove_dir_all(&root).unwrap();
     }
 }
+
+#[test]
+fn stale_idx_after_crash_between_jsonl_and_idx_rebuilds_and_preserves_seq() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    let mut store = MemoryStore::open(root).unwrap();
+    store
+        .append(
+            "s-crash",
+            NewEvent {
+                ts_ms: 1_000,
+                role: "user".into(),
+                kind: "message".into(),
+                text: "alpha baseline event".into(),
+                meta: Map::new(),
+            },
+        )
+        .unwrap();
+    store
+        .append(
+            "s-crash",
+            NewEvent {
+                ts_ms: 2_000,
+                role: "user".into(),
+                kind: "message".into(),
+                text: "quasar crash survivor event".into(),
+                meta: Map::new(),
+            },
+        )
+        .unwrap();
+    drop(store);
+
+    // Simulate crash after writing event #1 to .jsonl but before appending its 8-byte offset to .idx
+    // (and index.v2 only persisted watermark=1).
+    let idx_path = root.join("sessions/s-crash.idx");
+    let raw_idx = fs::read(&idx_path).unwrap();
+    assert_eq!(raw_idx.len(), 16);
+    fs::write(&idx_path, &raw_idx[..8]).unwrap();
+    let _ = fs::remove_file(root.join("index.v2"));
+
+    let mut reopened = MemoryStore::open(root).unwrap();
+    let hits = reopened.sessions_search("quasar", Some("s-crash"), 10);
+    assert_eq!(
+        hits.len(),
+        1,
+        "durable L2 event after stale .idx must be indexed and searchable on reopen"
+    );
+
+    let third = reopened
+        .append(
+            "s-crash",
+            NewEvent {
+                ts_ms: 3_000,
+                role: "user".into(),
+                kind: "message".into(),
+                text: "nebula third event".into(),
+                meta: Map::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        third.seq, 2,
+        "next appended event must receive seq=2, not duplicate seq=1"
+    );
+}

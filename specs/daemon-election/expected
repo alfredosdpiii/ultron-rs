@@ -1,0 +1,2 @@
+code NoLiveServerKilled=breaks LiveSocketsProtected=breaks SingleActiveCoordinator=holds
+fixed NoLiveServerKilled=holds LiveSocketsProtected=holds SingleActiveCoordinator=holds

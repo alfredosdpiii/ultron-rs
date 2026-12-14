@@ -68,8 +68,28 @@ pub fn append(path: &Path, line: &str) -> Result<(), String> {
         .append(true)
         .open(path)
         .map_err(|e| format!("Failed to append JSONL storage {}: {e}", path.display()))?;
-    file.write_all(line.as_bytes())
-        .map_err(|e| format!("Failed to append JSONL storage {}: {e}", path.display()))
+    let before = file
+        .metadata()
+        .map_err(|e| format!("Failed to append JSONL storage {}: {e}", path.display()))?
+        .len();
+    append_with_rollback(&mut file, line.as_bytes(), |file| {
+        let _ = file.set_len(before);
+    })
+    .map_err(|e| format!("Failed to append JSONL storage {}: {e}", path.display()))
+}
+
+fn append_with_rollback<W: std::io::Write>(
+    writer: &mut W,
+    bytes: &[u8],
+    rollback: impl FnOnce(&mut W),
+) -> std::io::Result<()> {
+    match writer.write_all(bytes) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            rollback(writer);
+            Err(err)
+        }
+    }
 }
 
 pub fn mtime_ms(path: &Path) -> Option<f64> {
@@ -95,4 +115,51 @@ pub fn writes_after(path: &Path, offset: u64) -> Vec<serde_json::Value> {
             write => vec![write],
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    struct ShortWriteFile {
+        file: fs::File,
+        limit: usize,
+    }
+
+    impl io::Write for ShortWriteFile {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.limit == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "simulated short write"));
+            }
+            let take = buf.len().min(self.limit);
+            self.limit -= take;
+            self.file.write(&buf[..take])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    #[test]
+    fn partial_append_error_rolls_back_before_subsequent_append() {
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let path = dir.path().join("session.jsonl");
+        let header = "{\"type\":\"session\",\"storageVersion\":4}\n";
+        fs::write(&path, header).unwrap();
+        let before = fs::metadata(&path).unwrap().len();
+
+        let file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut short = ShortWriteFile { file, limit: 12 };
+        let err = append_with_rollback(&mut short, b"[{\"seq\":1,\"kind\":\"entry\"}]\n", |w| {
+            let _ = w.file.set_len(before);
+        });
+        assert!(err.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), header);
+
+        let next_line = "[{\"seq\":1}]\n";
+        append(&path, next_line).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{header}{next_line}"));
+    }
 }

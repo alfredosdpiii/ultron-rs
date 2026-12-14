@@ -189,7 +189,7 @@ fn delegation_parked_merge_detaches_and_other_lanes_run() {
         r.lanes
             .run(
                 "main",
-                "try:\n    await rlm.merge([h])\nexcept RuntimeError as e:\n    print(e, x + 1)",
+                "try:\n    await rlm.merge([h], require_verifier=False)\nexcept RuntimeError as e:\n    print(e, x + 1)",
                 BUDGET,
             )
             .unwrap(),
@@ -237,7 +237,11 @@ fn delegation_cancel_parked_cell_keeps_kernel_state() {
     let r = root(CollectMode::Host, 2);
     ok(&r.lanes, "main", "x = 7\nh = await rlm.spawn('brief', name='a')");
     let pid = r.lanes.kernel("main").unwrap().pid().unwrap();
-    let (cell, parked) = running(r.lanes.run("main", "await rlm.merge([h])", BUDGET).unwrap());
+    let (cell, parked) = running(
+        r.lanes
+            .run("main", "await rlm.merge([h], require_verifier=False)", BUDGET)
+            .unwrap(),
+    );
     assert!(parked);
     let started = Instant::now();
     let outcome = r.lanes.cancel(&cell, "user pressed escape").unwrap().unwrap();

@@ -1,0 +1,2 @@
+code ReopenableAfterCommit=breaks ParentAcyclic=holds SeqMonotonic=holds ForkIsolatesTransient=holds CompactionPreservesSummary=holds
+fixed ReopenableAfterCommit=holds ParentAcyclic=holds SeqMonotonic=holds ForkIsolatesTransient=holds CompactionPreservesSummary=holds

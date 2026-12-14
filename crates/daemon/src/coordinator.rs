@@ -60,13 +60,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
     });
     sockets::remove_stale_socket(&coordinator.control_path, "Coordinator")?;
     sockets::remove_stale_socket(&coordinator.public_path, "Coordinator")?;
-    let listeners = sockets::listen(&coordinator.control_path)
-        .and_then(|control| Ok((control, sockets::listen(&coordinator.public_path)?)));
-    let (control_listener, public_listener) = match listeners {
-        Ok(listeners) => listeners,
+    let control_listener = sockets::listen(&coordinator.control_path)?;
+    let public_listener = match sockets::listen(&coordinator.public_path) {
+        Ok(public) => public,
         Err(error) => {
+            // Only unlink the control socket that this process bound; never touch public_path owned by a winner.
             let _ = sockets::cleanup_socket(&coordinator.control_path);
-            let _ = sockets::cleanup_socket(&coordinator.public_path);
             return Err(error);
         }
     };
@@ -369,4 +368,31 @@ fn shutdown(coordinator: &Coordinator, mut state: std::sync::MutexGuard<'_, Stat
     let _ = sockets::cleanup_socket(&coordinator.public_path);
     let _ = sockets::cleanup_socket(&coordinator.control_path);
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinator_bind_failure_does_not_unlink_winning_coordinators_sockets() {
+        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let control = dir.path().join("ctrl.sock");
+        let public = dir.path().join("pub.sock");
+        let _winner_control = sockets::listen(&control).unwrap();
+        let _winner_public = sockets::listen(&public).unwrap();
+
+        let result = run(&[public.display().to_string(), control.display().to_string()]);
+        assert!(result.is_err(), "second coordinator must fail against live sockets");
+        assert!(control.exists(), "winning coordinator control socket must stay intact");
+        assert!(public.exists(), "winning coordinator public socket must stay intact");
+        assert!(
+            sockets::is_live(&control),
+            "winning coordinator control socket must remain live"
+        );
+        assert!(
+            sockets::is_live(&public),
+            "winning coordinator public socket must remain live"
+        );
+    }
 }

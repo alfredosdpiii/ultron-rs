@@ -1,0 +1,3 @@
+code NoOrphanLiveChild=breaks DepthBounded=holds ReservationsWithinLimit=holds AbortedParentSettled=holds
+fixed NoOrphanLiveChild=holds DepthBounded=holds ReservationsWithinLimit=holds AbortedParentSettled=holds
+broken_depth DepthBounded=breaks NoOrphanLiveChild=holds

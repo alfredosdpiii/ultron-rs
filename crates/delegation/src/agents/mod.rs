@@ -701,15 +701,18 @@ impl Agents {
             ..Task::default()
         };
         let done = task.done.clone();
-        let closed = {
+        let (closed, parent_cancelled) = {
             let mut state = self.state();
+            let parent_cancelled = Self::ancestor_cancelled(&state, parent);
             state.tasks.push(task);
-            state.closed
+            (state.closed, parent_cancelled)
         };
         self.spawn_deadline_watcher(&id, &request, done, now, deadline_at, admitted_at);
         let admitted = self.record(&id);
         if closed {
             let _ = self.cancel(&id, "Ultron task host closed");
+        } else if parent_cancelled {
+            let _ = self.cancel(&id, "Parent task is already cancelled");
         } else {
             let host = self.clone();
             let task_id = id.clone();
@@ -742,11 +745,15 @@ impl Agents {
             return Ok(existing);
         }
         let reservation = self.reserve_task_slot(&request, &key, parent)?;
-        let (record, created) = match self
-            .state()
-            .journal
-            .admit(&request.definition, &fingerprint, &key, parent)
-        {
+        let admitted = {
+            let mut state = self.state();
+            if Self::ancestor_cancelled(&state, parent) {
+                Err("Parent task is already ended or cancelled".to_string())
+            } else {
+                state.journal.admit(&request.definition, &fingerprint, &key, parent)
+            }
+        };
+        let (record, created) = match admitted {
             Ok(admitted) => admitted,
             Err(error) => {
                 self.settle_reservation(reservation.as_ref(), "unknown");
@@ -760,6 +767,20 @@ impl Agents {
             return Ok((id.clone(), self.record(&id)));
         }
         Ok(self.start_admitted_task(id, request, record, reservation, parent, notify))
+    }
+
+    fn ancestor_cancelled(state: &State, parent: Option<&str>) -> bool {
+        let mut current = parent.map(str::to_string);
+        while let Some(id) = current {
+            let Some(task) = state.task(&id) else {
+                break;
+            };
+            if task.signal.is_aborted() {
+                return true;
+            }
+            current = task.parent_id.clone();
+        }
+        false
     }
 
     /// A journal record this owner did not start (an earlier owner's, or a retried key's) joins the task table.

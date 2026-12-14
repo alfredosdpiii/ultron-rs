@@ -283,3 +283,60 @@ fn delegation_spawn_collect_finish_replay_typescript_scenarios() {
         );
     }
 }
+
+#[test]
+fn spawn_under_cancelled_parent_is_rejected_without_orphaned_child() {
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<(String, String)>();
+    let (attempt_tx, attempt_rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+    let allow_spawn = Arc::new((Mutex::new(false), Condvar::new()));
+    let allow_spawn_runner = allow_spawn.clone();
+    let runner: ChildRunner = Arc::new(move |run| {
+        let _ = started_tx.send((run.task_id.clone(), run.lane_name.clone()));
+        let (lock, cv) = &*allow_spawn_runner;
+        let mut go = lock.lock().unwrap();
+        while !*go {
+            go = cv.wait(go).unwrap();
+        }
+        let res = run.host.handle(
+            "rlm.spawn",
+            json!({"prompt": "orphan child", "kwargs": {"name": "orphan", "depth": 0}}),
+            &run.lane_name,
+        );
+        let _ = attempt_tx.send(res);
+        Ok("done".to_string())
+    });
+    let mut options = DelegationOptions::new(runner);
+    options.store = Box::new(Store(shared));
+    options.spawn_depth = 3;
+    let (host, _events) = Delegation::new(options);
+
+    let parent_reply = host
+        .handle(
+            "rlm.spawn",
+            json!({"prompt": "parent work", "kwargs": {"name": "parent", "depth": 2}}),
+            "main",
+        )
+        .unwrap();
+    let parent_id = parent_reply["rlm_child_id"].as_str().unwrap().to_string();
+    let (started_id, _lane) = started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(started_id, parent_id);
+
+    host.cancel(&parent_id, "user cancelled parent").unwrap();
+    *allow_spawn.0.lock().unwrap() = true;
+    allow_spawn.1.notify_all();
+
+    let child_attempt = attempt_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        child_attempt.is_err(),
+        "spawning a child under an already-cancelled parent must be rejected"
+    );
+    let running: Vec<Value> = host
+        .tasks()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t["state"] == "running")
+        .collect();
+    assert!(running.is_empty(), "no orphaned running child may exist: {running:?}");
+    host.close();
+}

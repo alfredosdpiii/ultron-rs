@@ -651,14 +651,14 @@ fn activation_command(
 }
 
 fn wait_for_activation(
-    route: Route,
+    routes: &[Route],
     pid: u32,
     exited: std::sync::mpsc::Receiver<Option<std::process::ExitStatus>>,
 ) -> io::Result<Route> {
     let deadline = Instant::now() + ACTIVATION_TIMEOUT;
     loop {
-        if reachable(&route) {
-            return Ok(route);
+        if let Some(route) = routes.iter().find(|r| reachable(r)) {
+            return Ok(route.clone());
         }
         let failure = if exited.try_recv().is_ok() {
             Some("Automatically activated server exited during startup")
@@ -679,29 +679,27 @@ fn wait_for_activation(
 pub fn activate_server(options: &ServerOptions, keep_alive: bool) -> io::Result<Route> {
     paths::ensure_private_directory(&options.directory)?;
     let server_id = paths::acquire_profile(&options.directory, options.server_id.as_deref())?.server_id;
-    let route = Route {
+    let mut routes = vec![Route {
         path: instance::socket_path(&options.directory, &server_id),
         server_id: server_id.clone(),
-    };
+    }];
+    routes.extend(
+        instance::legacy_sockets(&options.directory)
+            .into_iter()
+            .map(|legacy| Route {
+                path: legacy.endpoint(&server_id),
+                server_id: server_id.clone(),
+            }),
+    );
     let _activation = paths::acquire_activation(&options.directory, &server_id)?;
-    if reachable(&route) {
-        return Ok(route);
-    }
-    let legacy = instance::legacy_sockets(&options.directory)
-        .into_iter()
-        .map(|legacy| Route {
-            path: legacy.endpoint(&server_id),
-            server_id: server_id.clone(),
-        })
-        .find(reachable);
-    if let Some(route) = legacy {
-        return Ok(route);
+    if let Some(route) = routes.iter().find(|r| reachable(r)) {
+        return Ok(route.clone());
     }
     let (args, env) = activation_command(options, server_id, keep_alive);
     let child = process::spawn(Role::Server, &args, &env)?;
     let pid = child.id();
     let exited = process::watch(child);
-    wait_for_activation(route, pid, exited)
+    wait_for_activation(&routes, pid, exited)
 }
 
 fn parse_model(value: Option<&String>) -> Result<WorkerModel, String> {

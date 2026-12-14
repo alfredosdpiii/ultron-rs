@@ -1,0 +1,3 @@
+code NoInvisibleEvent=breaks UniqueMonotonicSeq=breaks CorruptIndexConverges=holds NamespacesDisjoint=holds NoUnsettledPrevious=holds
+fixed NoInvisibleEvent=holds UniqueMonotonicSeq=holds CorruptIndexConverges=holds NamespacesDisjoint=holds NoUnsettledPrevious=holds
+broken_switch NoUnsettledPrevious=breaks NamespacesDisjoint=holds

@@ -8,11 +8,10 @@
 \*   crates/session-journal/src/run/journal.rs  Run::admit_with (two commits: `starting`, then the first checkpoint),
 \*                                             begin_assistant_with, commit_assistant (an error answer is held in
 \*                                             memory until the terminal transaction), finish / finish_as
-\*   crates/session-core/src/core.rs            prompt_with, Core::open (settle when the session has no durable
-\*                                             records, else reopen_run), run_end (takes `run` before the terminal
-\*                                             commit; a failed commit reports the run failed), the message_end path
-\*                                             (a delivered user message is matched to a queued item by its text,
-\*                                             commit_queued), enqueue
+\*   crates/session-core/src/core.rs            commit_queued
+\*   crates/session-core/src/core/open.rs       Core::open (settle when the session has no durable records, else reopen_run)
+\*   crates/session-core/src/core/run_lifecycle.rs prompt_with, run_end (keeps `run` until terminal commit succeeds),
+\*                                             on_message_end (matches queued items via take_placed by submission id), enqueue
 \*   crates/session-core/src/core/durable_turns.rs start_turn (submit_run), harness_idle (live.run null and inbox
 \*                                             empty), generation, reopen_run (submit an unsubmitted prompt, else
 \*                                             catch_up; then submit_queued: a queued item whose submission is not
