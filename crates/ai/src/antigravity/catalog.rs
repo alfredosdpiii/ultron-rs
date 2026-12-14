@@ -299,4 +299,116 @@ mod tests {
         assert_eq!(refreshed[0].id, "model-b");
         assert_eq!(call_count(&count_file), 2);
     }
+
+    fn write_script(dir: &Path, body: &str) -> PathBuf {
+        let script = dir.join("agy");
+        fs::write(&script, body).expect("write fake agy");
+        let mut perms = fs::metadata(&script).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).expect("chmod");
+        script
+    }
+
+    fn write_raw_disk_cache(key: &CacheKey, expires_unix_ms: u64, models: Vec<CachedModel>) {
+        if let Some(parent) = key.cache_path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let payload = DiskCache {
+            version: DISK_CACHE_VERSION,
+            home: key.home.to_string_lossy().into_owned(),
+            executable: key.executable.to_string_lossy().into_owned(),
+            executable_stamp: key.executable_stamp.clone(),
+            settings_stamp: key.settings_stamp.clone(),
+            expires_unix_ms,
+            models,
+        };
+        fs::write(&key.cache_path, serde_json::to_vec(&payload).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failing_agy_does_not_poison_disk_cache_and_empty_disk_cache_is_ignored() {
+        let tmp = tempfile::tempdir_in(jsrt::fs::temp_dir()).expect("tempdir");
+        let bin_dir = tmp.path().join("bin");
+        let home = tmp.path().join("home");
+        let cache_dir = tmp.path().join("cache");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        write_script(&bin_dir, "#!/bin/sh\nexit 1\n");
+
+        let empty = discover_cached(&bin_dir.display().to_string(), &home, &cache_dir);
+        assert!(empty.is_empty(), "failing agy returns no models");
+        assert!(
+            !cache_dir.join(DISK_CACHE_FILE).exists(),
+            "failing agy must not write an empty disk cache file"
+        );
+
+        let bin_dir2 = tmp.path().join("bin2");
+        let home2 = tmp.path().join("home2");
+        let cache_dir2 = tmp.path().join("cache2");
+        fs::create_dir_all(&bin_dir2).unwrap();
+        fs::create_dir_all(&home2).unwrap();
+        let agy2 = write_script(&bin_dir2, "#!/bin/sh\nprintf 'recovered-model\tRecovered Model\n'\n");
+        let key2 = cache_key(&cache_dir2, &home2, agy2);
+        write_raw_disk_cache(&key2, now_unix_ms().saturating_add(300_000), vec![]);
+
+        let recovered = discover_cached(&bin_dir2.display().to_string(), &home2, &cache_dir2);
+        assert_eq!(
+            recovered.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["recovered-model"],
+            "pre-existing empty disk cache must be ignored"
+        );
+    }
+
+    #[test]
+    fn expired_disk_cache_falls_back_to_stale_models_when_agy_fails() {
+        let tmp = tempfile::tempdir_in(jsrt::fs::temp_dir()).expect("tempdir");
+        let bin_dir = tmp.path().join("bin");
+        let home = tmp.path().join("home");
+        let cache_dir = tmp.path().join("cache");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let agy = write_script(&bin_dir, "#!/bin/sh\nexit 1\n");
+        let key = cache_key(&cache_dir, &home, agy);
+        write_raw_disk_cache(
+            &key,
+            1,
+            vec![CachedModel {
+                id: "good-model".into(),
+                name: "Good Model".into(),
+            }],
+        );
+
+        let models = discover_cached(&bin_dir.display().to_string(), &home, &cache_dir);
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["good-model"],
+            "expired disk cache should still serve last-known-good models on agy failure"
+        );
+
+        let on_disk: DiskCache = serde_json::from_str(&fs::read_to_string(&key.cache_path).unwrap()).unwrap();
+        assert_eq!(
+            on_disk.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["good-model"],
+            "failed refresh must not clobber valid disk cache models"
+        );
+    }
+
+    #[test]
+    fn slow_agy_models_completes_beyond_four_second_timeout() {
+        let tmp = tempfile::tempdir_in(jsrt::fs::temp_dir()).expect("tempdir");
+        let bin_dir = tmp.path().join("bin");
+        let home = tmp.path().join("home");
+        let cache_dir = tmp.path().join("cache");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        write_script(&bin_dir, "#!/bin/sh\nsleep 4.2\nprintf 'slow-model\tSlow Model\n'\n");
+        let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
+
+        let models = discover_cached(&path_env, &home, &cache_dir);
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["slow-model"],
+            "agy models taking >4s must not be killed prematurely"
+        );
+    }
 }

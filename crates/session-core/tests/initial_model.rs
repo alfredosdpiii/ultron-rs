@@ -232,3 +232,43 @@ fn session_core_scoped_models_never_replace_a_resumed_sessions_model() {
     assert_eq!(reference(&model), pair("stubproxy", "plain"));
     assert_eq!(config["thinkingLevel"], "medium");
 }
+
+fn resolve_saved_antigravity_default(with_failing_agy: bool) -> (String, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if with_failing_agy {
+        let agy = bin.join("agy");
+        std::fs::write(&agy, "#!/bin/sh\nexit 1\n").unwrap();
+        let mut perms = std::fs::metadata(&agy).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&agy, perms).unwrap();
+    }
+    let settings = json!({
+        "defaultProvider": "antigravity-cli",
+        "defaultModel": "gemini-4-neon-medium",
+    });
+    let path_str = bin.display().to_string();
+    let env = env(dir.path(), settings, &[("PATH", &path_str), ("ANTHROPIC_API_KEY", "k")]);
+    reference(&lane::resolve_model(&ModelFlags::default(), &env).unwrap())
+}
+
+#[test]
+fn session_core_initial_model_honors_saved_antigravity_default_when_discovery_fails() {
+    assert_eq!(
+        resolve_saved_antigravity_default(true),
+        pair("antigravity-cli", "gemini-4-neon-medium"),
+        "saved antigravity-cli default should hold when agy is installed even if discovery fails"
+    );
+}
+
+#[test]
+fn session_core_initial_model_falls_back_from_antigravity_default_without_agy() {
+    assert_eq!(
+        resolve_saved_antigravity_default(false),
+        pair("anthropic", "claude-opus-4-8"),
+        "saved antigravity-cli default should fall back when agy is not installed"
+    );
+}
