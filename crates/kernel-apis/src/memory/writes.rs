@@ -442,6 +442,9 @@ impl MemoryService {
             (Err(error), Some(entry)) if error.code == ErrorCode::UnknownMemory => {
                 return self.get_indexed(entry, signal);
             }
+            (Err(error), None) if error.code == ErrorCode::UnknownMemory => {
+                return self.get_from_backend(&memory_id, signal);
+            }
             (Err(error), _) => return Err(error),
         };
         let mut read = self.get_owned(&memory_id, scope, tags, signal)?;
@@ -449,6 +452,42 @@ impl MemoryService {
             read["record"] = entry.typed.to_json();
         }
         Ok(read)
+    }
+
+    fn get_from_backend(&self, memory_id: &str, signal: &Signal) -> Result<Value> {
+        check_abort(signal)?;
+        if !self.backend.supports("get") {
+            return Err(MemoryError::code(ErrorCode::UnsupportedApi));
+        }
+        let document = self.backend.get(memory_id, signal).map_err(|error| {
+            let err = MemoryError::of(&error);
+            if matches!(err.code, ErrorCode::UnknownMemory | ErrorCode::HttpError) {
+                MemoryError::code(ErrorCode::UnknownMemory)
+            } else {
+                err
+            }
+        })?;
+        check_abort(signal)?;
+        if !document.is_object()
+            || document["id"] != memory_id
+            || !(document["original_text"].is_null() || document["original_text"].is_string())
+        {
+            return Err(MemoryError::code(ErrorCode::InvalidResponse));
+        }
+        let Some(scope) = super::dispatch::SCOPES
+            .iter()
+            .copied()
+            .find(|scope| self.tags(scope).is_ok_and(|own| same_tags(&document["tags"], &own)))
+        else {
+            return Err(MemoryError::code(ErrorCode::UnknownMemory));
+        };
+        Ok(json!({
+            "id": memory_id,
+            "scope": scope,
+            "state": "stored",
+            "operation": null,
+            "content": document["original_text"],
+        }))
     }
 
     /// `get` of an indexed record whose propose is not in this session's journal.

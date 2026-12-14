@@ -4,7 +4,7 @@
 //! the Rust-only [`MemoryService::recall_for_turn`], [`MemoryService::retain_session_tail`] and
 //! [`MemoryService::project_digest`]. The journal (`{version, namespace, operations}`) records every
 //! prepare/propose/correct/forget/get with hashes and references, never memory text; text lives in the backend
-//! (Hindsight). `memory.reflect` and `memory.invalidate` (Rust-only) are journaled nowhere. Only propose-created documents can be read, corrected or forgotten. A correction
+//! (Hindsight). `memory.reflect` and `memory.invalidate` (Rust-only) are journaled nowhere. Only propose-created documents can be corrected or forgotten; `memory.get` also reads backend documents whose tags match a visible scope. A correction
 //! supersedes the current claim on its document, and the local journal outranks a lagging backend index: recalled
 //! entries of a superseded claim or a forgotten document are withheld (`excluded`). Interrupted operations are
 //! settled on reopen and remote mutations are never replayed. A failed store write poisons the service. The journal

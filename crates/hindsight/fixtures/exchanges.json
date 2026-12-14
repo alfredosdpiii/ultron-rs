@@ -3765,7 +3765,13 @@
     "payload": {
      "id": "$0"
     },
-    "error": "UNKNOWN_MEMORY"
+    "result": {
+     "id": "<uuid-2>",
+     "scope": "global",
+     "state": "stored",
+     "operation": null,
+     "content": "The build uses cargo workspaces and nextest"
+    }
    },
    {
     "worker": "beta",
@@ -4247,6 +4253,20 @@
      ]
     ],
     "body": "{\"query\":\"deploys make\",\"tags\":[\"ultron:project:b4e242277325fc7c\"],\"tags_match\":\"exact\",\"types\":[\"world\",\"experience\",\"observation\"],\"budget\":\"mid\",\"max_tokens\":4096,\"trace\":false}"
+   },
+   {
+    "line": "GET /v1/default/banks/ultron/documents/<uuid-2> HTTP/1.1",
+    "headers": [
+     [
+      "accept",
+      "*/*"
+     ],
+     [
+      "content-type",
+      "application/json"
+     ]
+    ],
+    "body": ""
    },
    {
     "line": "POST /v1/default/banks/ultron/memories/recall HTTP/1.1",
