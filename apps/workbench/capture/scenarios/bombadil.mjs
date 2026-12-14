@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import { createOpenmouth } from "./openmouth.mjs";
@@ -310,13 +311,8 @@ function accumulateTraceRecord(summary, record) {
   recordTraceViolations(meta.violations, stateIndex, meta.action, summary.violationsByProperty);
 }
 
-export function parseTraceJsonl(jsonlText) {
-  const lines = String(jsonlText ?? "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  const summary = {
+function createTraceSummary() {
+  return {
     statesCount: 0,
     actionsCount: 0,
     snapshotStates: 0,
@@ -325,16 +321,29 @@ export function parseTraceJsonl(jsonlText) {
     observedByProperty: new Map(),
     violationsByProperty: new Map(),
   };
+}
 
-  for (const line of lines) {
-    const parsed = tryParseJson(line);
-    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") {
-      summary.parseErrors += 1;
-      continue;
-    }
-    accumulateTraceRecord(summary, parsed.value);
+function feedTraceLine(summary, rawLine) {
+  const line = String(rawLine ?? "").trim();
+  if (!line) return;
+  const parsed = tryParseJson(line);
+  if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+    summary.parseErrors += 1;
+    return;
   }
+  const meta = parsed.value.metadata;
+  if (meta !== undefined && meta !== null && typeof meta !== "object") {
+    summary.parseErrors += 1;
+    return;
+  }
+  accumulateTraceRecord(summary, parsed.value);
+}
 
+export function parseTraceJsonl(jsonlText) {
+  const summary = createTraceSummary();
+  for (const line of String(jsonlText ?? "").split(/\r?\n/)) {
+    feedTraceLine(summary, line);
+  }
   return summary;
 }
 
@@ -438,7 +447,22 @@ function buildViolatedReport({ profile, names, parsed, hasEvidence, trace, notes
   return reportEnvelope(profile, STATUS.VIOLATED, parsed.actionsCount, properties, trace, notes);
 }
 
-function buildZeroExitReport({ profile, names, parsed, hasEvidence, hasTraceFile, trace, notes }) {
+function collectTraceNotes(extraNotes, parsed, traceTruncated, traceIncomplete) {
+  const notes = [...extraNotes];
+  if (traceTruncated) notes.push("trace output was truncated; refusing to report passed on partial trace");
+  if (traceIncomplete && !notes.some((n) => n.includes("decode trace.bombadil"))) {
+    notes.push("trace decoding failed; refusing to report passed on partial trace");
+  }
+  if (parsed.parseErrors > 0) {
+    notes.push(`malformed trace JSON: ${parsed.parseErrors} invalid line(s); refusing to report passed`);
+  }
+  return notes;
+}
+
+function buildZeroExitReport({ profile, names, parsed, hasEvidence, traceDefective, hasTraceFile, trace, notes }) {
+  if (traceDefective) {
+    return reportEnvelope(profile, STATUS.INCONCLUSIVE, parsed.actionsCount, evaluateProperties(names, parsed, false), trace, notes);
+  }
   if (!hasEvidence) {
     notes.push(missingEvidenceReason(parsed, hasTraceFile));
     return reportEnvelope(profile, STATUS.INCONCLUSIVE, parsed.actionsCount, evaluateProperties(names, parsed, false), trace, notes);
@@ -458,6 +482,9 @@ export function buildPropertiesReport({
   stdout = "",
   stderr = "",
   traceJsonl = "",
+  parsedTrace = null,
+  traceTruncated = false,
+  traceIncomplete = false,
   declaredProperties = [],
   hasTraceFile = false,
   extraNotes = [],
@@ -466,16 +493,15 @@ export function buildPropertiesReport({
     throw new Error(`unsupported properties profile: ${String(profile)}`);
   }
 
-  const parsed = parseTraceJsonl(traceJsonl);
-  const notes = parsed.parseErrors > 0
-    ? [...extraNotes, `ignored ${parsed.parseErrors} malformed trace JSON line(s)`]
-    : [...extraNotes];
+  const parsed = parsedTrace ?? parseTraceJsonl(traceJsonl);
+  const traceDefective = Boolean(traceTruncated || traceIncomplete || parsed.parseErrors > 0);
+  const notes = collectTraceNotes(extraNotes, parsed, traceTruncated, traceIncomplete);
   const trace = hasTraceFile ? TRACE_FILENAME : null;
   const names = collectPropertyNames(declaredProperties, parsed.violationsByProperty);
   const hasEvidence = parsed.statesCount > 0 && parsed.actionsCount > 0 && parsed.snapshotStates > 0 && hasTraceFile;
 
   if (exitCode === 2 || parsed.violationsByProperty.size > 0) {
-    return buildViolatedReport({ profile, names, parsed, hasEvidence, trace, notes, stdout, stderr });
+    return buildViolatedReport({ profile, names, parsed, hasEvidence: hasEvidence && !traceDefective, trace, notes, stdout, stderr });
   }
   if (exitCode !== 0) {
     const diag = trimDiagnostic(stderr || stdout);
@@ -491,7 +517,7 @@ export function buildPropertiesReport({
       notes,
     });
   }
-  return buildZeroExitReport({ profile, names, parsed, hasEvidence, hasTraceFile, trace, notes });
+  return buildZeroExitReport({ profile, names, parsed, hasEvidence, traceDefective, hasTraceFile, trace, notes });
 }
 
 export function buildErrorPropertiesReport(profile, message, extraNotes = []) {
@@ -591,52 +617,112 @@ export function resolveSandboxChromeBin() {
   return null;
 }
 
-function execAsync(bin, args, env, maxBytes = 16 * 1024 * 1024) {
+function createCappedCollector(maxBytes) {
+  const chunks = [];
+  let len = 0;
+  let truncated = false;
+  return {
+    push(chunk) {
+      const remaining = maxBytes - len;
+      if (remaining <= 0) {
+        if (chunk.length > 0) truncated = true;
+        return;
+      }
+      if (chunk.length > remaining) {
+        chunks.push(chunk.subarray(0, remaining));
+        len += remaining;
+        truncated = true;
+        return;
+      }
+      chunks.push(chunk);
+      len += chunk.length;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+    truncated: () => truncated,
+  };
+}
+
+export function execAsync(bin, args, env, maxBytes = 16 * 1024 * 1024) {
   return new Promise((resolve) => {
     const child = spawn(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
-    const outChunks = [];
-    const errChunks = [];
-    let outLen = 0;
-    let errLen = 0;
+    const out = createCappedCollector(maxBytes);
+    const err = createCappedCollector(maxBytes);
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
 
-    child.stdout.on("data", (chunk) => {
-      if (outLen < maxBytes) {
-        outChunks.push(chunk);
-        outLen += chunk.length;
-      }
-    });
-    child.stderr.on("data", (chunk) => {
-      if (errLen < maxBytes) {
-        errChunks.push(chunk);
-        errLen += chunk.length;
-      }
-    });
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
     child.on("error", (error) => {
-      resolve({ status: null, signal: null, stdout: "", stderr: "", error });
+      finish({ status: null, signal: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, error });
     });
     child.on("close", (status, signal) => {
-      resolve({
+      finish({
         status,
         signal,
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: Buffer.concat(errChunks).toString("utf8"),
+        stdout: out.text(),
+        stderr: err.text(),
+        stdoutTruncated: out.truncated(),
+        stderrTruncated: err.truncated(),
         error: null,
       });
     });
   });
 }
 
-async function readTraceJsonlFromSandbox(bombadilBin, tracePath, env, extraNotes) {
-  const hasTrace = fs.existsSync(tracePath) && fs.lstatSync(tracePath).isFile() && fs.lstatSync(tracePath).size > 0;
-  if (!hasTrace) return { hasTraceFile: false, traceJsonl: "" };
+function createLineFeeder(summary) {
+  const decoder = new StringDecoder("utf8");
+  let carry = "";
+  return {
+    push(chunk) {
+      const parts = (carry + decoder.write(chunk)).split(/\r?\n/);
+      carry = parts.pop() ?? "";
+      for (const line of parts) feedTraceLine(summary, line);
+    },
+    end() {
+      const tail = carry + decoder.end();
+      if (tail) feedTraceLine(summary, tail);
+    },
+  };
+}
 
-  const traceRead = await execAsync(bombadilBin, ["trace", "--json", tracePath], env, 32 * 1024 * 1024);
-  if (traceRead.status === 0) {
-    return { hasTraceFile: true, traceJsonl: traceRead.stdout || "" };
+function streamTraceDecode(bin, args, env, maxStderrBytes = 1024 * 1024) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const summary = createTraceSummary();
+    const lines = createLineFeeder(summary);
+    const err = createCappedCollector(maxStderrBytes);
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    child.stdout.on("data", (chunk) => lines.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
+    child.on("error", (error) => finish({ status: null, signal: null, parsedTrace: summary, stderr: err.text(), error }));
+    child.on("close", (status, signal) => {
+      lines.end();
+      finish({ status, signal, parsedTrace: summary, stderr: err.text(), error: null });
+    });
+  });
+}
+
+export async function readTraceFromSandbox(bombadilBin, tracePath, env, extraNotes) {
+  const hasTrace = fs.existsSync(tracePath) && fs.lstatSync(tracePath).isFile() && fs.lstatSync(tracePath).size > 0;
+  if (!hasTrace) return { hasTraceFile: false, parsedTrace: createTraceSummary(), traceIncomplete: false };
+
+  const traceRead = await streamTraceDecode(bombadilBin, ["trace", "--json", tracePath], env);
+  if (traceRead.error || traceRead.status !== 0 || traceRead.signal) {
+    const readErr = traceRead.stderr || (traceRead.error ? traceRead.error.message : `exit ${traceRead.status ?? traceRead.signal}`);
+    extraNotes.push(`failed to decode trace.bombadil: ${trimDiagnostic(readErr)}`);
+    return { hasTraceFile: true, parsedTrace: traceRead.parsedTrace, traceIncomplete: true };
   }
-  const readErr = traceRead.stderr || (traceRead.error ? traceRead.error.message : "unknown error");
-  extraNotes.push(`failed to decode trace.bombadil: ${trimDiagnostic(readErr)}`);
-  return { hasTraceFile: true, traceJsonl: "" };
+  return { hasTraceFile: true, parsedTrace: traceRead.parsedTrace, traceIncomplete: false };
 }
 
 async function warmupStartUrl(chromeBin, startUrl, env, timeoutMs = 25_000) {
@@ -693,16 +779,16 @@ export async function runBombadilInSandbox({
   }
 
   const extraNotes = [];
-  const { hasTraceFile, traceJsonl } = await readTraceJsonlFromSandbox(bombadilBin, tracePath, env, extraNotes);
-  const exitCode = runResult.status ?? (runResult.signal ? 128 : 1);
+  const traceInfo = await readTraceFromSandbox(bombadilBin, tracePath, env, extraNotes);
   return buildPropertiesReport({
     profile,
-    exitCode,
+    exitCode: runResult.status ?? (runResult.signal ? 128 : 1),
     stdout: runResult.stdout || "",
     stderr: runResult.stderr || "",
-    traceJsonl,
+    parsedTrace: traceInfo.parsedTrace,
+    traceIncomplete: traceInfo.traceIncomplete,
     declaredProperties,
-    hasTraceFile,
+    hasTraceFile: traceInfo.hasTraceFile,
     extraNotes,
   });
 }

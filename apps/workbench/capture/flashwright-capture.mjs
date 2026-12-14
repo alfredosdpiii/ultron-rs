@@ -55,7 +55,7 @@ async function ensureDevServer(repoRoot, config) {
   const child = spawn(config.start_command, {
     cwd: repoRoot,
     shell: true,
-    env: { ...process.env, ...config.mock_env },
+    env: { ...process.env, ...(config.mock_env ?? {}) },
     stdio: "ignore",
   });
 

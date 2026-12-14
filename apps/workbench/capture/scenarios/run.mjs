@@ -6,13 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import {
-  buildErrorPropertiesReport,
-  createApiMockPlugin,
-  finalizePropertiesReport,
-  resolveBombadilBin,
-  runBombadilInSandbox,
-} from "./bombadil.mjs";
+let bombadilModulePromise;
+function loadBombadil() {
+  bombadilModulePromise ??= import("./bombadil.mjs");
+  return bombadilModulePromise;
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TIMEOUT_MS = 360_000;
@@ -527,7 +525,7 @@ function createPropertiesScratch(repo) {
   return scratch;
 }
 
-function preparePropertiesSandbox(opts, timeoutMs) {
+function preparePropertiesSandbox(opts, timeoutMs, resolveBombadilBin) {
   const trustedDir = fs.realpathSync(opts.trustedDir ?? HERE);
   const toolsNodeModules = findOptionalToolsNodeModules({ ...opts, trustedDir });
   const browserInfo = toolsNodeModules ? findPlaywrightBrowserDirs(toolsNodeModules) : { mounts: [], gaps: [] };
@@ -550,10 +548,11 @@ function preparePropertiesSandbox(opts, timeoutMs) {
 }
 
 async function runProperties(opts) {
+  const { buildErrorPropertiesReport, finalizePropertiesReport, resolveBombadilBin } = await loadBombadil();
   const timeoutMs = Math.min(opts.timeoutMs ?? DEFAULT_PROPERTIES_TIMEOUT_MS, MAX_PROPERTIES_TIMEOUT_MS);
   let scratch = null;
   try {
-    const setup = preparePropertiesSandbox(opts, timeoutMs);
+    const setup = preparePropertiesSandbox(opts, timeoutMs, resolveBombadilBin);
     scratch = setup.scratch;
     await runSandboxedProcess(setup.argv, timeoutMs);
 
@@ -716,11 +715,12 @@ function parseInnerArgs(argv) {
 
 async function runInner(innerArgv) {
   const { profile, properties, maxRoutes, maxTimeMs, timeLimitSec } = parseInnerArgs(innerArgv);
-  const extraPlugins = properties ? [createApiMockPlugin(profile)] : [];
+  const bombadil = properties ? await loadBombadil() : null;
+  const extraPlugins = properties ? [bombadil.createApiMockPlugin(profile)] : [];
   const { server, baseUrl } = await startViteServer(extraPlugins);
   try {
     if (properties) {
-      const rawProperties = await runBombadilInSandbox({
+      const rawProperties = await bombadil.runBombadilInSandbox({
         baseUrl,
         profile,
         timeLimitSec,

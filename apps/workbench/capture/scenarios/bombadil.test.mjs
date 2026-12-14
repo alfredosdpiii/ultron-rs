@@ -8,8 +8,10 @@ import { Readable } from "node:stream";
 import {
   buildPropertiesReport,
   createApiMockMiddleware,
+  execAsync,
   finalizePropertiesReport,
   parseTraceJsonl,
+  readTraceFromSandbox,
   resolveBombadilBin,
   selectSpecInfo,
 } from "./bombadil.mjs";
@@ -303,6 +305,143 @@ describe("parseTraceJsonl & buildPropertiesReport", () => {
     assert.equal(crashReport.status, "violated");
     assert.equal(crashReport.properties.find((p) => p.name === "noReactCrashPage")?.status, "violated");
     assert.equal(crashReport.properties.find((p) => p.name === "noNanOrInfinityTotals")?.status, "inconclusive");
+  });
+
+  it("refuses passed on malformed or truncated trace while retaining violations and trace file", () => {
+    const snaps = makeSnaps({ bodyText: "Clinic", isAppMounted: true });
+    const malformed = [traceLine(0, null, [], snaps), traceLine(1, "Wait", [], snaps), "{broken-json"].join("\n");
+    const malformedReport = buildPropertiesReport({
+      profile: "generic",
+      exitCode: 0,
+      traceJsonl: malformed,
+      declaredProperties: declared,
+      hasTraceFile: true,
+    });
+    assert.equal(malformedReport.status, "inconclusive");
+    assert.equal(malformedReport.trace, "trace.bombadil");
+    assert.ok(malformedReport.properties.every((p) => p.status === "inconclusive"));
+    assert.ok(malformedReport.notes.some((n) => n.includes("malformed trace JSON")));
+
+    const violatedMalformed = [
+      traceLine(0, null, [], snaps),
+      traceLine(1, "Wait", [{ name: "noUncaughtExceptions", violation: { Always: { condition: "clean" } } }], snaps),
+      "{broken-json",
+    ].join("\n");
+    const violReport = buildPropertiesReport({
+      profile: "generic",
+      exitCode: 0,
+      traceJsonl: violatedMalformed,
+      declaredProperties: declared,
+      hasTraceFile: true,
+    });
+    assert.equal(violReport.status, "violated");
+    assert.equal(violReport.trace, "trace.bombadil");
+    assert.equal(violReport.properties.find((p) => p.name === "noUncaughtExceptions")?.status, "violated");
+    assert.equal(violReport.properties.find((p) => p.name === "appRendersContent")?.status, "inconclusive");
+
+    const truncReport = buildPropertiesReport({
+      profile: "generic",
+      exitCode: 0,
+      traceJsonl: [traceLine(0, null, [], snaps), traceLine(1, "Wait", [], snaps)].join("\n"),
+      traceTruncated: true,
+      declaredProperties: declared,
+      hasTraceFile: true,
+    });
+    assert.equal(truncReport.status, "inconclusive");
+    assert.equal(truncReport.trace, "trace.bombadil");
+    assert.ok(truncReport.properties.every((p) => p.status === "inconclusive"));
+  });
+
+  it("accepts valid non-state terminal metadata without rejecting the trace", () => {
+    const snaps = makeSnaps({ bodyText: "Clinic", isAppMounted: true });
+    const terminalMeta = JSON.stringify({
+      action: { TypeText: { text: "325", delay_millis: null } },
+      action_template_key: "3698092e77b6f678",
+      error: { kind: "time_limit" },
+    });
+    const jsonl = [traceLine(0, null, [], snaps), traceLine(1, "Wait", [], snaps), terminalMeta].join("\n");
+    assert.equal(parseTraceJsonl(jsonl).parseErrors, 0);
+    const report = buildPropertiesReport({
+      profile: "generic",
+      exitCode: 0,
+      traceJsonl: jsonl,
+      declaredProperties: declared,
+      hasTraceFile: true,
+    });
+    assert.equal(report.status, "passed");
+    assert.equal(report.trace, "trace.bombadil");
+  });
+
+  it("detects stdout truncation precisely on chunk crossing in execAsync", async () => {
+    const exact = await execAsync(process.execPath, ["-e", "process.stdout.write('a'.repeat(16))"], process.env, 16);
+    assert.equal(exact.status, 0);
+    assert.equal(exact.stdout.length, 16);
+    assert.equal(exact.stdoutTruncated, false);
+
+    const singleChunkCross = await execAsync(
+      process.execPath,
+      ["-e", "process.stdout.write('a'.repeat(20))"],
+      process.env,
+      16,
+    );
+    assert.equal(singleChunkCross.status, 0);
+    assert.equal(singleChunkCross.stdout.length, 16);
+    assert.equal(singleChunkCross.stdoutTruncated, true);
+  });
+
+  function writeNodeDecoder(dir, name, scriptLines) {
+    const binPath = path.join(dir, name);
+    fs.writeFileSync(binPath, ["#" + "!" + process.execPath, ...scriptLines].join("\n"), { mode: 0o755 });
+    return binPath;
+  }
+
+  it("streams trace over 32MiB without dropping a late violation", async () => {
+    const dir = tempDir("bombadil-stream-");
+    const tracePath = path.join(dir, "trace.bombadil");
+    fs.writeFileSync(tracePath, Buffer.from("BINARY-TRACE"));
+    const okLine = traceLine(1, "Wait", [], makeSnaps({ bodyText: "x".repeat(64 * 1024) })) + "\n";
+    const late = traceLine(541, "Wait", [{ name: "noNanOrInfinityTotals", violation: { Always: { condition: "!NaN" } } }], makeSnaps({ bodyText: "NaN" })) + "\n";
+    const bin = writeNodeDecoder(dir, "decoder-bin", [
+      "const ok = " + JSON.stringify(okLine) + ";",
+      "for (let i = 0; i < 540; i += 1) process.stdout.write(ok);",
+      "process.stdout.write(" + JSON.stringify(late) + ");",
+    ]);
+    const notes = [];
+    const streamed = await readTraceFromSandbox(bin, tracePath, process.env, notes);
+    assert.equal(streamed.traceIncomplete, false);
+    assert.equal(streamed.parsedTrace.parseErrors, 0);
+    const report = buildPropertiesReport({
+      profile: "generic", exitCode: 0, parsedTrace: streamed.parsedTrace,
+      traceIncomplete: streamed.traceIncomplete, declaredProperties: declared,
+      hasTraceFile: streamed.hasTraceFile, extraNotes: notes,
+    });
+    assert.equal(report.status, "violated");
+    assert.equal(report.trace, "trace.bombadil");
+    assert.equal(report.properties.find((p) => p.name === "noNanOrInfinityTotals")?.status, "violated");
+  });
+
+  it("fails closed when trace decoder exits non-zero after partial output", async () => {
+    const dir = tempDir("bombadil-fail-");
+    const tracePath = path.join(dir, "trace.bombadil");
+    fs.writeFileSync(tracePath, Buffer.from("BINARY-TRACE"));
+    const okSnaps = makeSnaps({ bodyText: "Clinic", isAppMounted: true });
+    const partial = [traceLine(0, null, [], okSnaps), traceLine(1, "Wait", [], okSnaps)].join("\n") + "\n";
+    const bin = writeNodeDecoder(dir, "decoder-fail", [
+      "process.stdout.write(" + JSON.stringify(partial) + ");",
+      'process.stderr.write("corrupt record");',
+      "process.exitCode = 1;",
+    ]);
+    const notes = [];
+    const decoded = await readTraceFromSandbox(bin, tracePath, process.env, notes);
+    assert.equal(decoded.traceIncomplete, true);
+    const report = buildPropertiesReport({
+      profile: "generic", exitCode: 0, parsedTrace: decoded.parsedTrace,
+      traceIncomplete: decoded.traceIncomplete, declaredProperties: declared,
+      hasTraceFile: decoded.hasTraceFile, extraNotes: notes,
+    });
+    assert.equal(report.status, "inconclusive");
+    assert.equal(report.trace, "trace.bombadil");
+    assert.ok(report.properties.every((p) => p.status === "inconclusive"));
   });
 });
 
