@@ -11,6 +11,8 @@ mod catalog;
 mod codec_and_ids;
 #[path = "context_projectors.rs"]
 mod context_projectors;
+#[path = "index_equivalence.rs"]
+mod index_equivalence;
 #[path = "legacy_names.rs"]
 mod legacy_names;
 #[path = "listing_order.rs"]

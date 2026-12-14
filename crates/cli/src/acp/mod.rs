@@ -461,7 +461,7 @@ impl Server {
         let env = self.env_for(&cwd);
         let dir = crate::session::session_directory(self.parsed.session_dir.as_deref(), env);
         let cwd_text = cwd.display().to_string();
-        let sessions: Vec<Value> = session_journal::names::list_sessions(&dir, &cwd_text)
+        let sessions: Vec<Value> = session_journal::names::list_briefs(&dir, &cwd_text)
             .into_iter()
             .map(|s| {
                 let title = s

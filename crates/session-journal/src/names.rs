@@ -6,7 +6,6 @@
 //! name is automatic exactly while the two agree, so a name set later by any writer (`-n`, `/name`, the TypeScript
 //! product) is the user's and is never replaced.
 
-use crate::catalog;
 use crate::ns::SESSION_NAME;
 use crate::repo::{Metadata, SessionRepo};
 use crate::session::Session;
@@ -163,6 +162,16 @@ pub fn replace_auto_name(session: &mut Session, title: &str) -> Result<bool, Str
     Ok(true)
 }
 
+/// Compact session summary for CLI resume (`ultron -r`), pickers, and ACP listings (no full message bodies).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionBrief {
+    pub metadata: Metadata,
+    pub name: Option<String>,
+    pub automatic_name: bool,
+    /// Text of the first user message (text parts joined by spaces).
+    pub first_message: String,
+}
+
 /// One session as a picker lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionListing {
@@ -222,7 +231,7 @@ fn content_text(content: &Value) -> String {
 }
 
 #[derive(Default)]
-struct DetailsAcc {
+pub(crate) struct DetailsAcc {
     name: Option<String>,
     automatic: Option<String>,
     first: String,
@@ -231,8 +240,18 @@ struct DetailsAcc {
 }
 
 impl DetailsAcc {
-    fn apply_message(&mut self, m: &Value) {
+    pub(crate) fn needs_first_message(&self) -> bool {
+        self.first.is_empty()
+    }
+
+    fn apply_message(&mut self, m: &Value, summary_only: bool) {
         let role = &m["message"]["role"];
+        if summary_only {
+            if role == "user" && self.first.is_empty() {
+                self.first = content_text(&m["message"]["content"]);
+            }
+            return;
+        }
         if role != "user" && role != "assistant" {
             return;
         }
@@ -264,7 +283,7 @@ impl DetailsAcc {
         false
     }
 
-    fn apply_mutation(&mut self, m: &Value) {
+    pub(crate) fn apply_mutation_mode(&mut self, m: &Value, summary_only: bool) {
         let kind = m.get("kind").and_then(Value::as_str);
         if kind == Some("value") && self.apply_value_mutation(m) {
             return;
@@ -278,7 +297,25 @@ impl DetailsAcc {
             return;
         }
         if (kind == Some("entry") || kind.is_none()) && m["type"] == "message" {
-            self.apply_message(m);
+            self.apply_message(m, summary_only);
+        }
+    }
+
+    pub(crate) fn into_summary(self) -> crate::scan::SummaryFields {
+        crate::scan::SummaryFields {
+            automatic_name: self.name.is_some() && self.name == self.automatic,
+            name: self.name,
+            first_message: self.first,
+        }
+    }
+
+    pub(crate) fn into_details(self) -> SessionDetails {
+        SessionDetails {
+            automatic_name: self.name.is_some() && self.name == self.automatic,
+            name: self.name,
+            first_message: self.first,
+            all_messages_text: self.all.join(" "),
+            message_count: self.count,
         }
     }
 }
@@ -286,33 +323,13 @@ impl DetailsAcc {
 /// `nativeSessionDetails` of a file's text (format 4 or v3), plus whether the name is automatic and
 /// `allMessagesText`.
 pub fn session_details(text: &str) -> SessionDetails {
-    let mut acc = DetailsAcc::default();
-    for line in text.split('\n').filter(|l| !l.trim().is_empty()) {
-        let Ok(parsed) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let mut mutations = match parsed {
-            Value::Array(items) => items,
-            other => vec![other],
-        };
-        mutations.iter_mut().for_each(crate::codec::rename_legacy);
-        for m in mutations.iter().filter(|m| m.is_object()) {
-            acc.apply_mutation(m);
-        }
-    }
-    SessionDetails {
-        automatic_name: acc.name.is_some() && acc.name == acc.automatic,
-        name: acc.name,
-        first_message: acc.first,
-        all_messages_text: acc.all.join(" "),
-        message_count: acc.count,
-    }
+    crate::scan::scan_text_details(text)
 }
 
 /// The listing of one session file.
 pub fn listing(metadata: Metadata) -> SessionListing {
-    let text = std::fs::read_to_string(&metadata.path).unwrap_or_default();
-    let details = session_details(&text);
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let details = crate::scan::scan_file_details(&metadata.path, &mut buf);
     SessionListing {
         metadata,
         name: details.name,
@@ -323,50 +340,61 @@ pub fn listing(metadata: Metadata) -> SessionListing {
     }
 }
 
+/// Compact session summaries of `cwd` under `root`, most recently modified first (then newest created, then id).
+pub fn list_briefs(root: &Path, cwd: &str) -> Vec<SessionBrief> {
+    crate::index::list_briefs(root, cwd)
+}
+
 /// The sessions of `cwd` under `root`, most recently modified first (then newest created, then id).
 pub fn list_sessions(root: &Path, cwd: &str) -> Vec<SessionListing> {
-    catalog::list(root, Some(cwd)).into_iter().map(listing).collect()
+    crate::index::list_details(root, Some(cwd))
 }
 
 /// Every session under `root` (any cwd), most recently modified first.
 pub fn list_all_sessions(repo: &SessionRepo) -> Vec<SessionListing> {
-    catalog::list(Path::new(repo.root()), None)
-        .into_iter()
-        .map(listing)
-        .collect()
+    crate::index::list_details(Path::new(repo.root()), None)
 }
 
-fn describe(session: &SessionListing) -> String {
-    match &session.name {
-        Some(name) => format!("{} ({name})", session.metadata.id),
-        None => session.metadata.id.clone(),
+fn describe_pair(id: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{id} ({name})"),
+        None => id.to_string(),
     }
 }
 
-/// `--resume <selector>` among `sessions` (newest first): an exact id; else an exact name (case-insensitive; the
-/// most recent of several); else the one session whose id or name starts with the selector (names
-/// case-insensitively). Errors name the candidates.
-pub fn resolve_resume<'a>(sessions: &'a [SessionListing], selector: &str) -> Result<&'a SessionListing, String> {
-    if let Some(exact) = sessions.iter().find(|s| s.metadata.id == selector) {
+fn resolve_resume_by<'a, T>(
+    sessions: &'a [T],
+    selector: &str,
+    id_of: impl Fn(&T) -> &str,
+    name_of: impl Fn(&T) -> Option<&str>,
+) -> Result<&'a T, String> {
+    if let Some(exact) = sessions.iter().find(|s| id_of(s) == selector) {
         return Ok(exact);
     }
     let wanted = selector.trim().to_lowercase();
     if wanted.is_empty() {
         return Err("Session selector is empty".into());
     }
-    let name_of = |s: &SessionListing| s.name.as_deref().map(str::to_lowercase);
-    if let Some(named) = sessions.iter().find(|s| name_of(s).as_deref() == Some(wanted.as_str())) {
+    let lower_name = |s: &T| name_of(s).map(str::to_lowercase);
+    if let Some(named) = sessions
+        .iter()
+        .find(|s| lower_name(s).as_deref() == Some(wanted.as_str()))
+    {
         return Ok(named);
     }
-    let matches: Vec<&SessionListing> = sessions
+    let matches: Vec<&T> = sessions
         .iter()
-        .filter(|s| s.metadata.id.starts_with(selector) || name_of(s).is_some_and(|n| n.starts_with(&wanted)))
+        .filter(|s| id_of(s).starts_with(selector) || lower_name(s).is_some_and(|n| n.starts_with(&wanted)))
         .collect();
     match matches[..] {
         [one] => Ok(one),
         [] => {
             let mut message = format!("No session found matching '{selector}' in this directory.");
-            let named: Vec<String> = sessions.iter().filter(|s| s.name.is_some()).map(describe).collect();
+            let named: Vec<String> = sessions
+                .iter()
+                .filter(|s| name_of(s).is_some())
+                .map(|s| describe_pair(id_of(s), name_of(s)))
+                .collect();
             if !named.is_empty() {
                 message.push_str(&format!(" Named sessions: {}", named.join(", ")));
             }
@@ -374,7 +402,23 @@ pub fn resolve_resume<'a>(sessions: &'a [SessionListing], selector: &str) -> Res
         }
         _ => Err(format!(
             "Session selector '{selector}' is ambiguous; matches: {}",
-            matches.iter().map(|s| describe(s)).collect::<Vec<_>>().join(", ")
+            matches
+                .iter()
+                .map(|s| describe_pair(id_of(s), name_of(s)))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
+}
+
+/// `--resume <selector>` among `sessions` (newest first): an exact id; else an exact name (case-insensitive; the
+/// most recent of several); else the one session whose id or name starts with the selector (names
+/// case-insensitively). Errors name the candidates.
+pub fn resolve_resume<'a>(sessions: &'a [SessionListing], selector: &str) -> Result<&'a SessionListing, String> {
+    resolve_resume_by(sessions, selector, |s| &s.metadata.id, |s| s.name.as_deref())
+}
+
+/// `--resume <selector>` among compact `SessionBrief` rows (newest first).
+pub fn resolve_resume_brief<'a>(sessions: &'a [SessionBrief], selector: &str) -> Result<&'a SessionBrief, String> {
+    resolve_resume_by(sessions, selector, |s| &s.metadata.id, |s| s.name.as_deref())
 }

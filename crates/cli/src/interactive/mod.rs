@@ -235,7 +235,7 @@ pub(super) fn opened(link: &Link) -> Result<(SessionOpened, ModelInfo, Vec<Value
 /// `selectInteractiveSession` for `ultron -r`: this directory's sessions as a numbered list (with their names), read
 /// a number from stdin. One session is taken without asking.
 pub fn pick_session(
-    sessions: &[session_journal::names::SessionListing],
+    sessions: &[session_journal::names::SessionBrief],
     out: &mut dyn Write,
     input: &mut dyn BufRead,
 ) -> Option<session_journal::repo::Metadata> {
@@ -648,8 +648,8 @@ mod tests {
         TuiStream::default().events(event)
     }
 
-    fn listing(id: &str, name: Option<&str>) -> session_journal::names::SessionListing {
-        session_journal::names::SessionListing {
+    fn listing(id: &str, name: Option<&str>) -> session_journal::names::SessionBrief {
+        session_journal::names::SessionBrief {
             metadata: session_journal::repo::Metadata {
                 id: id.into(),
                 created_at: 0,
@@ -663,8 +663,6 @@ mod tests {
             name: name.map(str::to_string),
             automatic_name: false,
             first_message: "hi".into(),
-            all_messages_text: "hi".into(),
-            message_count: 1,
         }
     }
 

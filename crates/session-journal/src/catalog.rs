@@ -62,6 +62,11 @@ impl HeaderLine {
     }
 }
 
+#[doc(hidden)]
+pub fn metadata_from_header_for_test(header: &Map<String, Value>, path: &Path, modified_at: f64) -> Metadata {
+    metadata_from_header(header, path, modified_at)
+}
+
 pub(crate) fn metadata_from_header(header: &Map<String, Value>, path: &Path, modified_at: f64) -> Metadata {
     Metadata {
         id: codec::header_str(header, "id").unwrap_or("").into(),
@@ -127,31 +132,14 @@ pub fn sort_newest(sessions: &mut [Metadata]) {
 }
 
 /// The sessions under `root` started in `cwd` (every cwd when `None`), most recently modified first. Every directory
-/// is read: the directory name is lossy (`/a/b` and `/a-b` share one), so the header's cwd decides.
+/// is accounted for: the directory name is lossy (`/a/b` and `/a-b` share one), so the header's cwd decides.
 pub fn list(root: &Path, cwd: Option<&str>) -> Vec<Metadata> {
-    let cwd = cwd.map(absolute);
-    let mut found: Vec<Metadata> = session_files(root)
-        .iter()
-        .filter_map(|path| read_metadata(path))
-        .filter(|metadata| cwd.as_ref().is_none_or(|c| *c == metadata.cwd))
-        .collect();
-    sort_newest(&mut found);
-    found
+    crate::index::list_metadata(root, cwd)
 }
 
 /// The session `id` under `root` (`resolveSession` of the server): none, or an error when more than one file has it.
 pub fn find(root: &Path, id: &str) -> Result<Option<Metadata>, String> {
-    let files = session_files(root);
-    let mut found = files
-        .iter()
-        .filter_map(|path| read_metadata(path))
-        .filter(|metadata| metadata.id == id);
-    match (found.next(), found.next()) {
-        (Some(_), Some(_)) => Err(format!(
-            "Session {id} is ambiguous: more than one session file has this id"
-        )),
-        (only, _) => Ok(only),
-    }
+    crate::index::find_metadata(root, id)
 }
 
 /// Read a session file's transactions without opening the session (its worker may be writing it): every line after

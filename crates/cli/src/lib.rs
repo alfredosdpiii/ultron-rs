@@ -66,7 +66,7 @@ pub mod workbench_cli;
 use args::{Args, DiagnosticKind, ListModels, normalize_session_name, parse_args};
 use print_mode::Target;
 use session_journal::catalog;
-use session_journal::names::{self, SessionListing};
+use session_journal::names::{self, SessionBrief};
 use session_journal::{SessionRepo, SystemClock};
 use std::io::Write;
 use std::path::Path;
@@ -718,13 +718,13 @@ fn native_run(
 /// What the session flags select.
 enum Selection {
     /// `ultron -r` without a selector or prompt: the sessions of this directory.
-    List(Vec<SessionListing>),
+    List(Vec<SessionBrief>),
     Target(Target),
 }
 
 /// The listing `ultron -r` prints: one line per session of the cwd, newest first, as
 /// `<id>\t<modified ISO>\t<name>\t<first message (60 chars)>`.
-pub fn render_session_list(sessions: &[SessionListing], cwd: &str) -> String {
+pub fn render_session_list(sessions: &[SessionBrief], cwd: &str) -> String {
     if sessions.is_empty() {
         return format!("No sessions in {cwd}\n");
     }
@@ -791,9 +791,9 @@ fn select_resume(
     prompted: bool,
     terminal: bool,
 ) -> Result<Selection, String> {
-    let listed = names::list_sessions(Path::new(repo.root()), cwd);
+    let listed = names::list_briefs(Path::new(repo.root()), cwd);
     if let Some(selector) = &parsed.resume_selector {
-        let found = names::resolve_resume(&listed, selector)?;
+        let found = names::resolve_resume_brief(&listed, selector)?;
         return Ok(Selection::Target(Target::Open(found.metadata.clone())));
     }
     if !prompted {
@@ -819,15 +819,16 @@ fn select_continue(
     if let Some(newest) = sessions.first() {
         return open_or_new_session(session_dir, newest.id.clone());
     }
-    let all = names::list_all_sessions(repo);
+    let all = catalog::list(Path::new(repo.root()), None);
     Ok(Selection::Target(match all.into_iter().next() {
-        Some(newest) => Target::Open(newest.metadata),
+        Some(newest) => Target::Open(newest),
         None => Target::New { id: None },
     }))
 }
 
 fn load_catalog_sessions(parsed: &Args, env: &Env, session_dir: &Path) -> Vec<session_journal::Metadata> {
-    let needs_sessions = parsed.continue_ || parsed.resume || parsed.session.is_some() || parsed.fork.is_some();
+    let needs_sessions = parsed.fork.is_some()
+        || (parsed.session_id.is_none() && !parsed.resume && (parsed.continue_ || parsed.session.is_some()));
     if !needs_sessions {
         return Vec::new();
     }
