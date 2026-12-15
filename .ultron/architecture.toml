@@ -1,0 +1,904 @@
+version = 1
+strict_boundaries = false
+cross_cutting = [
+    "component.config",
+    "component.jsrt",
+    "component.signals",
+    "component.telemetry",
+    "component.theme",
+    "component.usage",
+    "component.workspace_checks",
+]
+invariants = []
+
+[[components]]
+id = "component._loki"
+name = ".loki"
+layer = "domain_fsm"
+description = "Auto-discovered module group rooted at `.loki`."
+paths = [".loki/**"]
+uses = []
+forbids = []
+
+[[components]]
+id = "component._ultron"
+name = ".ultron"
+layer = "domain_fsm"
+description = "Auto-discovered module group rooted at `.ultron`."
+paths = [".ultron/**"]
+uses = []
+forbids = []
+
+[[components]]
+id = "component.acceptance"
+name = "Acceptance"
+layer = "domain_fsm"
+description = "Rust evidence for Ultron acceptance rows A01-A56: process-level tests through the Rust kernel, host, inference, harness and the ultron binary"
+paths = ["crates/acceptance/**"]
+uses = [
+    "component.ai",
+    "component.cli",
+    "component.daemon",
+    "component.delegation",
+    "component.hindsight",
+    "component.host",
+    "component.inference",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.lanes",
+    "component.memorantado",
+    "component.protocol",
+    "component.services",
+    "component.session_core",
+    "component.session_file",
+    "component.session_journal",
+    "component.signals",
+]
+forbids = []
+
+[[components]]
+id = "component.agent"
+name = "Agent"
+layer = "domain_fsm"
+description = "Agent loop of packages/agent: turns over ai streaming, tool execution, steering/follow-up queues, abort, and the AgentEvent stream"
+paths = ["crates/agent/**"]
+uses = [
+    "component.ai",
+    "component.cli",
+    "component.jsonschema",
+    "component.jsrt",
+]
+forbids = []
+
+[[components]]
+id = "component.ai"
+name = "Ai"
+layer = "domain_fsm"
+description = "Provider layer of packages/ai: message model, streaming events, every API implementation (Anthropic, OpenAI completions/responses/codex, Azure, Google, Vertex, Mistral, Bedrock, pi-messages, Claude Code CLI, Claude subscription), provider auth and every OAuth flow, images API, model catalog, user models.json, env API keys"
+paths = ["crates/ai/**"]
+uses = [
+    "component.cli",
+    "component.client",
+    "component.config",
+    "component.jsrt",
+    "component.model_scope",
+    "component.signals",
+    "component.websocket",
+]
+forbids = []
+
+[[components]]
+id = "component.apps"
+name = "Apps"
+layer = "domain_fsm"
+description = "Auto-discovered module group rooted at `apps`."
+paths = ["apps/**"]
+uses = ["component.workbench"]
+forbids = []
+
+[[components]]
+id = "component.blocking_http"
+name = "Blocking Http"
+layer = "api_flow"
+description = "One blocking HTTP exchange for host-thread callers (Hindsight, the judge seat): a transport trait with a reqwest implementation on a private one-thread runtime, a size limit, a deadline and a cancelling signal"
+paths = ["crates/blocking-http/**"]
+uses = ["component.kernel"]
+forbids = []
+
+[[components]]
+id = "component.chord_delta"
+name = "Chord Delta"
+layer = "domain_fsm"
+description = "Chord delta operations over JSON: validation, application, and the wire codec"
+paths = ["crates/chord-delta/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.claude_root"
+name = "Claude Root"
+layer = "domain_fsm"
+description = "Claude Code as the root agent of Ultron: `ultron claude`, the Claude Code runner and its session bridge"
+paths = ["crates/claude-root/**"]
+uses = [
+    "component.agent",
+    "component.ai",
+    "component.cli",
+    "component.config",
+    "component.delegation",
+    "component.durable",
+    "component.harness",
+    "component.herdr",
+    "component.host",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.lanes",
+    "component.mcp",
+    "component.resources",
+    "component.session_core",
+    "component.session_journal",
+    "component.signals",
+    "component.usage",
+]
+forbids = []
+
+[[components]]
+id = "component.cli"
+name = "Cli"
+layer = "cli"
+description = "The `ultron` binary: composition root (host stack, kernel), argument parsing, help, version, --list-models, session selection, print/JSON/RPC modes and `sandbox doctor`"
+paths = ["crates/cli/**"]
+uses = [
+    "component.agent",
+    "component.ai",
+    "component.blocking_http",
+    "component.chord_delta",
+    "component.claude_root",
+    "component.client",
+    "component.coding_agent",
+    "component.config",
+    "component.daemon",
+    "component.delegation",
+    "component.herdr",
+    "component.hindsight",
+    "component.host",
+    "component.inference",
+    "component.interactive",
+    "component.jsrt",
+    "component.judge",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.knowledge",
+    "component.mcp",
+    "component.memorantado",
+    "component.model_scope",
+    "component.optimize",
+    "component.protocol",
+    "component.resources",
+    "component.review",
+    "component.rlm_views",
+    "component.sandbox",
+    "component.server",
+    "component.session_core",
+    "component.session_file",
+    "component.session_journal",
+    "component.signals",
+    "component.telemetry",
+    "component.theme",
+    "component.tui",
+    "component.usage",
+    "component.websocket",
+    "component.workbench",
+]
+forbids = []
+
+[[components]]
+id = "component.client"
+name = "Client"
+layer = "cli"
+description = "Ultron session client: handshake, request correlation, Unix socket discovery, the Radius relay client transport and reconnector"
+paths = ["crates/client/**"]
+uses = [
+    "component.chord_delta",
+    "component.jsrt",
+    "component.protocol",
+    "component.server",
+    "component.websocket",
+]
+forbids = []
+
+[[components]]
+id = "component.coding_agent"
+name = "Coding Agent"
+layer = "domain_fsm"
+description = "The package files the `ultron` binary embeds: the Python runtime, bundled skills, docs, changelog, export template and Loki engine"
+paths = ["packages/coding-agent/**"]
+uses = []
+forbids = []
+
+[[components]]
+id = "component.compaction"
+name = "Compaction"
+layer = "domain_fsm"
+description = "Context compaction and branch summarization of packages/coding-agent/src/core/compaction: token estimation, cut points, summary requests"
+paths = ["crates/compaction/**"]
+uses = [
+    "component.ai",
+    "component.cli",
+    "component.jsrt",
+    "component.protocol",
+    "component.session_file",
+    "component.session_journal",
+]
+forbids = []
+
+[[components]]
+id = "component.config"
+name = "Config"
+layer = "cross_cutting"
+description = "Ultron settings, auth.json, project trust and agent paths, file-compatible with the TypeScript product"
+paths = ["crates/config/**"]
+uses = [
+    "component.cli",
+    "component.jsrt",
+    "component.model_scope",
+    "component.signals",
+]
+forbids = []
+
+[[components]]
+id = "component.daemon"
+name = "Daemon"
+layer = "api_flow"
+description = "Ultron's local session daemon: coordinator, server generations, session worker supervision and the session worker process"
+paths = ["crates/daemon/**"]
+uses = [
+    "component.chord_delta",
+    "component.cli",
+    "component.config",
+    "component.jsrt",
+    "component.kernel_apis",
+    "component.mcp",
+    "component.model_scope",
+    "component.protocol",
+    "component.resources",
+    "component.review",
+    "component.server",
+    "component.session_core",
+    "component.session_journal",
+    "component.signals",
+]
+forbids = []
+
+[[components]]
+id = "component.delegation"
+name = "Delegation"
+layer = "domain_fsm"
+description = "Host side of rlm.spawn / collect / finish: the task journal, the kernel lane pool, subagent runs with host-side waits and completion events"
+paths = ["crates/delegation/**"]
+uses = [
+    "component.agent",
+    "component.ai",
+    "component.harness",
+    "component.host",
+    "component.jsonschema",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.lanes",
+    "component.model_scope",
+    "component.resources",
+    "component.signals",
+]
+forbids = []
+
+[[components]]
+id = "component.diagram"
+name = "Diagram"
+layer = "domain_fsm"
+description = "diagram.mermaid: Mermaid text rendered by node and the vendored Pele into an SVG in the Ultron theme's colours, with readable labels, and a PNG drawn by resvg"
+paths = ["crates/diagram/**"]
+uses = [
+    "component.cli",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.signals",
+    "component.theme",
+]
+forbids = []
+
+[[components]]
+id = "component.durable"
+name = "Durable"
+layer = "storage_infra"
+description = "Pi Durable storage: records, the Storage contract, and the in-memory working copy"
+paths = ["crates/durable/**"]
+uses = [
+    "component.chord_delta",
+    "component.jsrt",
+]
+forbids = []
+
+[[components]]
+id = "component.graph"
+name = "Graph"
+layer = "domain_fsm"
+description = "The REPL's knowledge API (relations across files on demand, settled by plain code and the judge, cached in the knowledge store) and its optional Neo4j mirror, with memorantado's memory relations mirrored read-only"
+paths = ["crates/graph/**"]
+uses = [
+    "component.blocking_http",
+    "component.config",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.knowledge",
+    "component.memorantado",
+]
+forbids = []
+
+[[components]]
+id = "component.harness"
+name = "Harness"
+layer = "domain_fsm"
+description = "Durable task runtime: the Pi Durable scheduler and conversation runtime (submissions, generation, durable REPL cells, children, swarm state), the RLM task journal, the lane snapshot reducer and the effect gate"
+paths = ["crates/harness/**"]
+uses = [
+    "component.ai",
+    "component.chord_delta",
+    "component.cli",
+    "component.compaction",
+    "component.durable",
+    "component.jsrt",
+    "component.kernel",
+    "component.model_scope",
+    "component.session_journal",
+]
+forbids = []
+
+[[components]]
+id = "component.herdr"
+name = "Herdr"
+layer = "domain_fsm"
+description = "Ultron in herdr's agents panel: pane detection from the injected env and a background reporter (state, session, metadata, release) over herdr's socket API"
+paths = ["crates/herdr/**"]
+uses = [
+    "component.config",
+    "component.jsrt",
+    "component.kernel",
+]
+forbids = []
+
+[[components]]
+id = "component.hindsight"
+name = "Hindsight"
+layer = "storage_infra"
+description = "Ultron's Hindsight memory client: the native Hindsight 0.9.2 document endpoints behind memory.* and autoreview's lessons, the Hindsight URL and bank resolution, over the blocking-http transport"
+paths = ["crates/hindsight/**"]
+uses = [
+    "component.blocking_http",
+    "component.config",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+]
+forbids = []
+
+[[components]]
+id = "component.host"
+name = "Host"
+layer = "domain_fsm"
+description = "Rust host operations behind the Python kernel API: bash, shell jobs, write checks"
+paths = ["crates/host/**"]
+uses = [
+    "component.cli",
+    "component.coding_agent",
+    "component.jsrt",
+    "component.kernel",
+    "component.sandbox",
+]
+forbids = []
+
+[[components]]
+id = "component.inference"
+name = "Inference"
+layer = "domain_fsm"
+description = "Host side of rlm.infer (and rlm.load): budgets, contract validation with bounded re-asks, Incomplete results"
+paths = ["crates/inference/**"]
+uses = [
+    "component.agent",
+    "component.ai",
+    "component.cli",
+    "component.config",
+    "component.jsonschema",
+    "component.jsrt",
+    "component.kernel",
+    "component.model_scope",
+]
+forbids = []
+
+[[components]]
+id = "component.interactive"
+name = "Interactive"
+layer = "ui"
+description = "Interactive-mode conversation components (messages, tool/rlm cells, bash, summaries, footer, diffs) on the tui crate"
+paths = ["crates/interactive/**"]
+uses = [
+    "component.ai",
+    "component.cli",
+    "component.coding_agent",
+    "component.config",
+    "component.jsrt",
+    "component.model_scope",
+    "component.protocol",
+    "component.rlm_views",
+    "component.theme",
+    "component.tui",
+]
+forbids = []
+
+[[components]]
+id = "component.jsonschema"
+name = "Jsonschema"
+layer = "domain_fsm"
+description = "TypeBox's JSON-schema checking as the TypeScript product runs it: the definition-registry meta-check, Check/Errors (keyword order, en_US messages, the eight-error cap), the registered string formats, Value.Convert, and tool-argument preparation and validation"
+paths = ["crates/jsonschema/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.jsrt"
+name = "Jsrt"
+layer = "cross_cutting"
+description = 'JavaScript semantics the TypeScript port is held to (JSON.stringify, String/Number/toFixed/Math.round, trim and \s, UTF-16 length and slice, Date.parse/toISOString/now, localeCompare, truthiness) and the small runtime helpers every crate had a copy of (base64, sha256 hex, UUIDs, poison-free locks, payload field checks)'
+paths = ["crates/jsrt/**"]
+uses = ["component.cli"]
+forbids = []
+
+[[components]]
+id = "component.judge"
+name = "Judge"
+layer = "domain_fsm"
+description = "The judge seat: closed-set decisions asked of Jev (TypeSafe System One), a d1 server or a chat model, with fallback, escalation to another model family, review verdicts, spend receipts and limits; judge.decide and ultron judge bench"
+paths = ["crates/judge/**"]
+uses = [
+    "component.ai",
+    "component.blocking_http",
+    "component.config",
+    "component.host",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+]
+forbids = []
+
+[[components]]
+id = "component.kernel"
+name = "Kernel"
+layer = "domain_fsm"
+description = "Supervisor for Ultron's persistent Python kernel (runtime.py): process, wire protocol, host requests"
+paths = ["crates/kernel/**"]
+uses = [
+    "component.cli",
+    "component.config",
+    "component.jsrt",
+    "component.protocol",
+    "component.sandbox",
+    "component.signals",
+]
+forbids = []
+
+[[components]]
+id = "component.kernel_apis"
+name = "Kernel Apis"
+layer = "api_flow"
+description = "Host operations behind the thin Python kernel APIs: code skills and the skill catalog, memory, hints, images"
+paths = ["crates/kernel-apis/**"]
+uses = [
+    "component.ai",
+    "component.compaction",
+    "component.config",
+    "component.host",
+    "component.jsrt",
+    "component.kernel",
+    "component.memory_log",
+    "component.model_scope",
+    "component.protocol",
+    "component.resources",
+    "component.session_journal",
+    "component.signals",
+]
+forbids = []
+
+[[components]]
+id = "component.knowledge"
+name = "Knowledge"
+layer = "storage_infra"
+description = "The knowledge graph: what each repository's files are made of (constructs and symbols, by git blob), shared by every repository and read by the kernel"
+paths = ["crates/knowledge/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.lanes"
+name = "Lanes"
+layer = "domain_fsm"
+description = "A root's REPL lanes: named kernels running one cell at a time, detachable and cancellable cells, side lanes for a busy lane, and the kernel pool bounding live kernels"
+paths = ["crates/lanes/**"]
+uses = [
+    "component.cli",
+    "component.jsrt",
+    "component.kernel",
+]
+forbids = []
+
+[[components]]
+id = "component.lsp"
+name = "Lsp"
+layer = "domain_fsm"
+description = "Language server diagnostics for every REPL file write: server detection, mise install, a stdio LSP client"
+paths = ["crates/lsp/**"]
+uses = [
+    "component.client",
+    "component.host",
+    "component.jsrt",
+    "component.sandbox",
+]
+forbids = []
+
+[[components]]
+id = "component.mcp"
+name = "Mcp"
+layer = "api_flow"
+description = "MCP client (JSON-RPC 2.0 over stdio), tool-result content conversion, and mcp.json configuration"
+paths = ["crates/mcp/**"]
+uses = [
+    "component.ai",
+    "component.client",
+    "component.config",
+    "component.jsrt",
+]
+forbids = []
+
+[[components]]
+id = "component.memorantado"
+name = "Memorantado"
+layer = "domain_fsm"
+description = "Ultron's memorantado memory client: memory.* over memorantado's REST API (scoped claims with keys, curation, file-snapshot evidence), the server and backend choice, over the blocking-http transport"
+paths = ["crates/memorantado/**"]
+uses = [
+    "component.blocking_http",
+    "component.config",
+    "component.graph",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+]
+forbids = []
+
+[[components]]
+id = "component.memory_log"
+name = "Memory Log"
+layer = "storage_infra"
+description = "Pure-Rust three-tier agent memory (L0 hot cache, L1 BM25 index, L2 immutable JSONL event log)"
+paths = ["crates/memory-log/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.model_scope"
+name = "Model Scope"
+layer = "domain_fsm"
+description = "Model patterns as the TypeScript resolver reads them (model-resolver.ts): minimatch globs, localeCompare, parseModelPattern and resolveModelScopeFromModels over any model record; shared by the provider layer and the TUI"
+paths = ["crates/model-scope/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.optimize"
+name = "Optimize"
+layer = "domain_fsm"
+description = "ultron optimize: Ultron's own pipelines (judge seat, memory recall, autoreview) run as versioned variants against frozen test sets, offline by default; cost/quality points, failures, the Pareto frontier, and fitted judge thresholds as a proposal"
+paths = ["crates/optimize/**"]
+uses = [
+    "component.ai",
+    "component.blocking_http",
+    "component.config",
+    "component.delegation",
+    "component.jsrt",
+    "component.judge",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.review",
+]
+forbids = []
+
+[[components]]
+id = "component.protocol"
+name = "Protocol"
+layer = "api_flow"
+description = "Ultron server/client wire protocol: strict CBOR, length-prefixed framing, validated messages"
+paths = ["crates/protocol/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.resources"
+name = "Resources"
+layer = "domain_fsm"
+description = "System prompt and resource assembly: context files, skills, the runtime guide"
+paths = ["crates/resources/**"]
+uses = [
+    "component.config",
+    "component.jsrt",
+    "component.protocol",
+]
+forbids = []
+
+[[components]]
+id = "component.review"
+name = "Review"
+layer = "domain_fsm"
+description = "Autoreview: the kernel review engine, its plan and the GitHub reviewer, daemon and service behind `ultron autoreview`"
+paths = ["crates/review/**"]
+uses = [
+    "component.ai",
+    "component.cli",
+    "component.config",
+    "component.hindsight",
+    "component.inference",
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.knowledge",
+    "component.model_scope",
+]
+forbids = []
+
+[[components]]
+id = "component.rlm_views"
+name = "Rlm Views"
+layer = "domain_fsm"
+description = "The live RLM views of the native TUI and `ultron watch` (run graph, docked panel, focus view, RLM pane, running work) and the one poll of the inspections they draw from"
+paths = ["crates/rlm-views/**"]
+uses = [
+    "component.interactive",
+    "component.jsrt",
+    "component.theme",
+    "component.tui",
+]
+forbids = []
+
+[[components]]
+id = "component.sandbox"
+name = "Sandbox"
+layer = "storage_infra"
+description = "Process isolation for the host's shell commands (bwrap, unshare, docker), its doctor and write containment"
+paths = ["crates/sandbox/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.scripts"
+name = "Scripts"
+layer = "domain_fsm"
+description = "Auto-discovered module group rooted at `scripts`."
+paths = ["scripts/**"]
+uses = []
+forbids = []
+
+[[components]]
+id = "component.server"
+name = "Server"
+layer = "api_flow"
+description = "Ultron server: the Radius relay host"
+paths = ["crates/server/**"]
+uses = [
+    "component.cli",
+    "component.config",
+    "component.jsrt",
+    "component.protocol",
+    "component.websocket",
+]
+forbids = []
+
+[[components]]
+id = "component.services"
+name = "Services"
+layer = "domain_fsm"
+description = "Ultron's local services as kernel-API host operations: refinements (lessons) and their review and activation flow, skill-proposal validation, experiment history, release gates, and documents kept as session values"
+paths = ["crates/services/**"]
+uses = [
+    "component.jsrt",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.session_journal",
+]
+forbids = []
+
+[[components]]
+id = "component.session_core"
+name = "Session Core"
+layer = "domain_fsm"
+description = "One session's runtime, shared by every mode through the session worker: the rlm lane (model, provider, system prompt, the single rlm tool), the composition root of its host stack, the format-4 run journal, session naming, Pi read views, and the session actor"
+paths = ["crates/session-core/**"]
+uses = [
+    "component.agent",
+    "component.ai",
+    "component.blocking_http",
+    "component.cli",
+    "component.coding_agent",
+    "component.compaction",
+    "component.config",
+    "component.delegation",
+    "component.diagram",
+    "component.durable",
+    "component.graph",
+    "component.harness",
+    "component.herdr",
+    "component.hindsight",
+    "component.host",
+    "component.inference",
+    "component.jsonschema",
+    "component.jsrt",
+    "component.judge",
+    "component.kernel",
+    "component.kernel_apis",
+    "component.knowledge",
+    "component.lanes",
+    "component.lsp",
+    "component.mcp",
+    "component.memorantado",
+    "component.memory_log",
+    "component.model_scope",
+    "component.protocol",
+    "component.resources",
+    "component.sandbox",
+    "component.services",
+    "component.session_file",
+    "component.session_journal",
+    "component.usage",
+    "component.verify_store",
+]
+forbids = []
+
+[[components]]
+id = "component.session_file"
+name = "Session File"
+layer = "storage_infra"
+description = "Ultron's Pi session JSONL format: entries, migrations, tree, model context, discovery"
+paths = ["crates/session-file/**"]
+uses = [
+    "component.config",
+    "component.jsrt",
+]
+forbids = []
+
+[[components]]
+id = "component.session_journal"
+name = "Session Journal"
+layer = "storage_infra"
+description = "Ultron's format-4 session journal (harness operation journal JSONL): storage, legacy v3 import, repository, fork, model context, run journal and session names"
+paths = ["crates/session-journal/**"]
+uses = [
+    "component.config",
+    "component.jsrt",
+]
+forbids = []
+
+[[components]]
+id = "component.signals"
+name = "Signals"
+layer = "cross_cutting"
+description = "Process signal handling without unsafe: SIGINT, SIGTERM and SIGHUP caught and dispatched to the running mode's handler, never blocked (children inherit default handling); child processes run with a timeout, cancel and stop"
+paths = ["crates/signals/**"]
+uses = []
+forbids = []
+
+[[components]]
+id = "component.stitch"
+name = "Stitch"
+layer = "domain_fsm"
+description = "Auto-discovered module group rooted at `stitch`."
+paths = ["stitch/**"]
+uses = [
+    "component.client",
+    "component.config",
+    "component.diagram",
+    "component.kernel",
+    "component.protocol",
+    "component.server",
+    "component.session_journal",
+    "component.tui",
+    "component.websocket",
+]
+forbids = []
+
+[[components]]
+id = "component.telemetry"
+name = "Telemetry"
+layer = "cross_cutting"
+description = "Bug-report payloads and archive, and the crash log the bug report reads"
+paths = ["crates/telemetry/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.theme"
+name = "Theme"
+layer = "cross_cutting"
+description = "Ultron themes: the theme document schema, the built-in dark and light themes, color resolution and conversion, ANSI palettes, text styles, the theme registry, and choosing a theme from the setting and the terminal's background"
+paths = ["crates/theme/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.tui"
+name = "Tui"
+layer = "ui"
+description = "Terminal UI: ANSI-aware width/wrap/truncate, key parsing, stdin splitting, components, and the diffing renderer"
+paths = ["crates/tui/**"]
+uses = [
+    "component.cli",
+    "component.jsrt",
+    "component.signals",
+    "component.theme",
+]
+forbids = []
+
+[[components]]
+id = "component.usage"
+name = "Usage"
+layer = "cross_cutting"
+description = "Session usage: a session file's usage log (`ultron/usage-cli.ts` reader), its session report and the report's text, for `ultron usage`, `/usage` and `ultron mcp`'s `usage.report`"
+paths = ["crates/usage/**"]
+uses = [
+    "component.config",
+    "component.durable",
+    "component.harness",
+    "component.jsrt",
+    "component.lanes",
+    "component.protocol",
+    "component.session_journal",
+]
+forbids = []
+
+[[components]]
+id = "component.verify_store"
+name = "Verify Store"
+layer = "storage_infra"
+description = "External per-repo verification store (~/.ultron/verify/<repo-id>/): formal specs, generative/mutation testing with Tailscale offload, AST codemods, dead-code ratchets, and change-gated rule evals"
+paths = ["crates/verify-store/**"]
+uses = []
+forbids = []
+
+[[components]]
+id = "component.websocket"
+name = "Websocket"
+layer = "ui"
+description = "RFC 6455 WebSocket framing without I/O: frames, a validating message decoder, close payloads, the handshake accept key"
+paths = ["crates/websocket/**"]
+uses = ["component.jsrt"]
+forbids = []
+
+[[components]]
+id = "component.workbench"
+name = "Workbench"
+layer = "domain_fsm"
+description = "Self-updating architecture workbench engine: zero-config discovery, Reflexion boundary verification, PR diffs, state machines, invariants, and code-to-reality overlay manifests"
+paths = ["crates/workbench/**"]
+uses = [
+    "component.jsrt",
+    "component.knowledge",
+]
+forbids = []
+
+[[components]]
+id = "component.workspace_checks"
+name = "Workspace Checks"
+layer = "cross_cutting"
+description = "Workspace-wide checks run by the test suite: every crate's tests/*.rs file is built"
+paths = ["crates/workspace-checks/**"]
+uses = []
+forbids = []
