@@ -44,7 +44,6 @@ from review_prompts import (
     autoreview_finder_task,
 )
 
-
 DEFAULT_CONCURRENCY = 8
 MAX_CONCURRENCY = 16
 DEFAULT_DEADLINE_S = 0
@@ -534,7 +533,10 @@ def _is_early_verify_duplicate(finding: dict[str, Any], pool: list[dict[str, Any
     for other in pool:
         if other["file"] != finding["file"] or other["category"] != finding["category"]:
             continue
-        close = abs(other["line"] - finding["line"]) <= deep.MERGE_WINDOW
+        close = (
+            abs(other["line"] - finding["line"]) <= deep.MERGE_WINDOW
+            and similar_claims(other["claim"], finding["claim"])
+        )
         if close or nearly_identical(other["claim"], finding["claim"]):
             return True
     return False
@@ -564,7 +566,7 @@ def _find_hybrid_twin(
             continue
         if abs(item["line"] - finding["line"]) > deep.DEDUPE_WINDOW:
             continue
-        if similar_claims(item["claim"], finding["claim"]) or item["category"] == finding["category"]:
+        if similar_claims(item["claim"], finding["claim"]):
             return item
     return None
 

@@ -340,7 +340,11 @@ def duplicate_record(dropped: dict[str, Any], into: dict[str, Any], stage: str) 
 def _is_fast_twin(group: dict[str, Any], finding: dict[str, Any]) -> bool:
     if group["category"] != finding["category"]:
         return False
-    same_spot = group["file"] == finding["file"] and abs(group["line"] - finding["line"]) <= MERGE_WINDOW
+    same_spot = (
+        group["file"] == finding["file"]
+        and abs(group["line"] - finding["line"]) <= MERGE_WINDOW
+        and similar_claims(group["claim"], finding["claim"])
+    )
     return same_spot or nearly_identical(group["claim"], finding["claim"])
 
 

@@ -1636,8 +1636,23 @@ class ReviewPipeline:
             }
             for entry in self.refuted_leads
         ]
+        rejected_findings = [
+            {
+                "file": item.get("file"),
+                "line": item.get("line"),
+                "level": item.get("level")
+                or (to_level(item["severity"]) if item.get("severity") else None),
+                "category": item.get("category"),
+                "claim": _text(item.get("claim"), 240),
+                "source": item.get("source") or "fast",
+                "evidence": _text(item.get("evidence"), 400),
+            }
+            for item in self.rejected
+            if isinstance(item, dict) and item
+        ]
         dropped: dict[str, Any] = {
             "rejected": len(self.rejected),
+            "rejectedFindings": rejected_findings,
             "duplicates": self.duplicates,
             "generic": len(self.dropped_generic),
             "refutedByTest": self.refuted,
