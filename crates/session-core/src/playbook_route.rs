@@ -138,7 +138,14 @@ pub const ROUTES: &[(&str, &str, &str)] = &[
     (
         "refactoring",
         "Refactoring",
-        r"(?i)\b(refactor\w*|rename\w*|extract|inline|restructure|reorgani[sz]e|clean ?up|split (up )?|move \w+ (to|into))\b",
+        concat!(
+            r"(?i)\b(refactor\w*|rename\w*|extract|inline|restructure|reorgani[sz]e|",
+            r"clean ?up|split (up )?|move \w+ (to|into)|simplif(y|ying)|dedup(licat(e|ing))?|",
+            r"poteto|no-?(prose|comments)|",
+            r"(remove|strip|cut|delete|drop) (all |unused |stale |dead |needless )?",
+            r"(comments?|dead code|prose|drift(ing)? (docs?|specs?)|bloat)|",
+            r"improv(e|ing) (this|the) (codebase|repo|code))\b",
+        ),
     ),
     (
         "feature",
@@ -199,7 +206,8 @@ static OPENS_AS_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(ok(ay)?,? |so |and |also |yes,? )*",
         r"(lets|let's|please|fix|add|implement|build|make|create|rename|refactor|",
-        r"clean ?up|prune|babysit|open|ship|land|prototype|eval(uate)?|fuzz|hill ?climb|",
+        r"clean ?up|prune|remove|strip|cut|simplify|dedup(licate)?|speed (it )?up|",
+        r"babysit|open|ship|land|prototype|eval(uate)?|fuzz|hill ?climb|",
         r"resume|pause|orchestrate|investigate|debug|trace|",
         r"i (want|need) (a|an|it to|ultron to|this to|the \w+ to))\b",
     ))
@@ -216,7 +224,12 @@ static ASKS_FOR_A_DOCUMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// "how do I fix the failing test" asks for the fix.
 static ASKS_FOR_A_FIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(fix|repair|solve)\b").expect("valid pattern"));
+    LazyLock::new(
+        || match Regex::new(r"(?i)\bhow (do|can|should) (i|we) (fix|repair|solve)\b") {
+            Ok(re) => re,
+            Err(err) => panic!("valid pattern: {err}"),
+        },
+    );
 
 static COMPILED: LazyLock<Vec<(&'static str, &'static str, Regex)>> = LazyLock::new(|| {
     ROUTES
@@ -273,11 +286,11 @@ pub fn shown(entries: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Core rigor rules (`## Non-negotiables` through `## Writing the reply`, stopping before `## Playbooks`) from
-/// `rigor_dir/SKILL.md`, attached once on the first routed playbook since the last compaction.
 fn rigor_core(rigor_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(rigor_dir.join("SKILL.md")).ok()?;
-    let start = raw.find("## Non-negotiables")?;
+    let start = raw
+        .find("## Automatic Tier Routing")
+        .or_else(|| raw.find("## Non-negotiables"))?;
     let tail = &raw[start..];
     let body = match tail.find("\n## Playbooks") {
         Some(end) => &tail[..end],
@@ -315,6 +328,8 @@ pub fn playbook_message(text: &str, rigor_dir: &Path, shown: &[String], timestam
             "playbook below: put its steps in state[\"plan\"] before your first edit ",
             "and work through them; a step you skip stays with `skip: <reason>`. ",
             "Name a better-fitting playbook in one line if this one is wrong. ",
+            "Close every completed reply with the principles that shaped decisions ",
+            "(only leaves read this session) and the playbook's Reply items. ",
             "Paths are relative to {dir}.{spec}"
         ),
         title = title,

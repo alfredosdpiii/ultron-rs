@@ -15,6 +15,14 @@
 6. For every reproducible crash, inspect `stitch exec <id> --trace`, classify harness bug vs real library bug, add a permanent regression test with the minimized input, fix the root cause, rebuild `stitch`, and verify `stitch exec <id>` reports `no crash`.
 7. Run **Opening a PR**.
 
+### Property & Model-Based Testing (Tear / PBT)
+
+Pair STITCH++ with Tear property and stateful model-based testing (`/skill:tear`) for deterministic shrinking and replayable counterexample tokens.
+
+1. Keep Tear targets and manifests outside the target repo in `~/.ultron/verify/<repo-id>/generative/pbt/`.
+2. Run `ultron verify pbt` to execute all matching Rust and TypeScript property/model targets.
+3. On failure, replay any counterexample token with `ultron verify pbt --replay <token> <target>`, add a permanent regression test, fix the root cause, and rerun `ultron verify pbt` until exit `0`.
+
 ### UI Fuzzing (Web & Terminal UIs with Bombadil)
 
 For web apps and terminal UIs (TUIs), pair API fuzzing with Bombadil UI property fuzzing (`/skill:bombadil`).

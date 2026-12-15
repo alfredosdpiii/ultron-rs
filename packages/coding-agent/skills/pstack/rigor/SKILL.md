@@ -22,12 +22,16 @@ changes get full isolation and swarm proof:
 
 - **Tier S (focused / single-subsystem, ≤3 files, coupled logic):** One owner implements + TDD (skip saved `architect`
   docs and needless delegation). Still mandatory: real-surface repro, repo gates + `loki pre-pr`, formal check when
-  stateful/concurrent/retry/lock/parser/auth, fast fuzzing (STITCH++ if available locally, else deterministic stateful
-  property fuzzer), and **1 fresh independent verifier** writing `verifier-receipt.json`.
+  stateful/concurrent/retry/lock/parser/auth, Tear PBT/MBT (`ultron verify pbt`), STITCH++ (or offline deterministic
+  stateful property fuzzer ≥10k ops across ≥50 seeds), Bombadil UI fuzzing (`ultron verify ui-fuzz` for web/TUI), and
+  **1 fresh independent verifier** writing `verifier-receipt.json`.
 - **Tier M (multi-file / cross-boundary feature or refactor):** `architect` shape first, delegate implementation in
-  `worktree=True` (`rlm.merge` back), and run the **4-lane `rlm.verify_swarm(target="HEAD")`** + **Opening a PR**.
-- **Tier L (multi-PR / unattended / overnight):** `orchestrate.md` or `/goal` with `goal.record_decision(...)`,
-  4-lane `rlm.verify_swarm` per PR, and `await goal.audit(rlm)` morning audit.
+  `worktree=True` (`rlm.merge` back), run Tear PBT/MBT (`ultron verify pbt`), STITCH++ (or offline stateful property
+  fuzzer), Bombadil UI fuzzing (`ultron verify ui-fuzz` for web/TUI), formal verification, and the **4-lane
+  `rlm.verify_swarm(target="HEAD")`** + **Opening a PR**.
+- **Tier L (multi-PR / unattended / overnight):** `orchestrate.md` or `/goal` with `goal.record_decision(...)`, full
+  verification gates (Tear PBT/MBT, STITCH++, Bombadil for web/TUI, formal checks, 4-lane `rlm.verify_swarm`) per PR,
+  and `await goal.audit(rlm)` morning audit.
 
 Paths here are relative to this skill's directory (`playbooks/bug-fix.md`, `../how/SKILL.md`); read them with
 `await read(...)`. You are the lead: you plan, review and verify, and you own every line that ships. You are the owner and long-term maintainer of this codebase, and its design is up to you.
@@ -64,13 +68,17 @@ choice it changed. Cite only principles whose leaf you read this session.
   a formal verify skill (`specs/`, `*.tla`, `*.qnt`, `.agents/skills/verify-formal-*`), also run
   `../maintain-formal-verification-skill/SKILL.md` to keep models true to the code (never weakening properties;
   reporting `in sync` | `updated` | `bug` | `blocked`).
-- Every code change → run STITCH++ (`playbooks/fuzzing.md` / `/skill:stitch-fuzz`): check `command -v stitch` or
-  `uvx --offline --from stitch-fuzz==0.2.0 stitch` first (reusing `stitch/<target>/` or an ephemeral harness in
-  `~/.ultron/stitch/ephemeral/<repo>-<id>`, never committed). If Docker or PyPI is unavailable, fail over immediately
-  without retrying to a deterministic stateful property fuzzer (≥10k randomized operations across ≥50 seeds) and record
-  that in the receipt. For web or terminal UIs, also run Bombadil UI fuzzing (`ultron verify ui-fuzz` /
-  `/skill:bombadil`), maintaining specs and trace outputs in `~/.ultron/verify/<repo-id>/generative/ui-fuzz/` and
-  recording `bombadilStatus` in the verifier receipt.
+- Every code change → run generative verification (`playbooks/fuzzing.md`):
+  - **Tear PBT/MBT (`ultron verify pbt` / `/skill:tear`):** Maintain property and stateful model-based targets in
+    `~/.ultron/verify/<repo-id>/generative/pbt/`, run `ultron verify pbt`, and replay counterexamples with
+    `ultron verify pbt --replay <token> <target>`.
+  - **STITCH++ (`/skill:stitch-fuzz`):** Check `command -v stitch` or `uvx --offline --from stitch-fuzz==0.2.0 stitch`
+    first (reusing `stitch/<target>/` or an ephemeral harness in `~/.ultron/stitch/ephemeral/<repo>-<id>`, never
+    committed). If Docker or PyPI is unavailable, fail over immediately without retrying to a deterministic stateful
+    property fuzzer (≥10k randomized operations across ≥50 seeds) and record that in the receipt.
+  - **Bombadil UI fuzzing (`ultron verify ui-fuzz` / `/skill:bombadil`):** For web or terminal UIs, maintain specs and
+    traces in `~/.ultron/verify/<repo-id>/generative/ui-fuzz/`, run `ultron verify ui-fuzz`, and record `bombadilStatus`
+    in the verifier receipt.
 - Every code change before declaring done or merging → run independent verification to write
   `<git_dir>/ultron-review/verifier-receipt.json` (`PASS` or `PASS+NOTES`): 1 fresh verifier lane for Tier S, or the
   4-lane `await rlm.verify_swarm(target="HEAD")` for Tier M/L. In non-Ultron harnesses without `rlm`, run an
