@@ -588,3 +588,94 @@ fn review_prepare_env_poetry_apps_use_declared_python_and_install_dependencies_w
         }));
     }
 }
+
+#[test]
+fn review_prepare_env_prepares_nested_node_packages_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_string_lossy().into_owned();
+    let repo = format!("{base}/repo");
+    build(
+        &base,
+        &json!([
+            { "path": "repo/backend/package.json", "content": "{\"name\":\"backend\"}" },
+            { "path": "repo/backend/package-lock.json", "content": "{\"lockfileVersion\":3}" },
+            { "path": "repo/backend/.npmrc", "content": "registry=https://registry.npmjs.org/\n" },
+            { "path": "repo/frontend/package.json", "content": "{\"name\":\"frontend\"}" },
+            { "path": "repo/frontend/pnpm-lock.yaml", "content": "lockfileVersion: 9\n" },
+            { "path": "repo/mobile/package.json", "content": "{\"name\":\"mobile\"}" },
+            { "path": "repo/mobile/yarn.lock", "content": "# yarn lockfile v1\n" },
+            { "path": "repo/orphan/package-lock.json", "content": "{}" },
+            { "path": "repo/scripts/package.json", "content": "{\"name\":\"scripts\"}" },
+            { "path": "opt/node/bin/node", "content": "" },
+            { "path": "opt/node/lib", "dir": true }
+        ]),
+    );
+    let run_case = |cache_name: &str, npm_code: i32, npm_err: &str| {
+        let runner = Scripted {
+            base: base.clone(),
+            rules: vec![
+                json!({"match": "npm ci", "results": [{"code": npm_code, "stdout": "", "stderr": npm_err}]}),
+                json!({"match": "pnpm install", "results": [{"code": 0, "stdout": "", "stderr": ""}]}),
+                json!({"match": "yarn install", "results": [{"code": 0, "stdout": "", "stderr": ""}]}),
+            ],
+            used: Mutex::default(),
+            calls: Mutex::default(),
+            hash: Mutex::new(environment_hash(Path::new(&repo), None)),
+        };
+        let options = PrepareOptions {
+            runner: &runner,
+            cache_dir: format!("{base}/{cache_name}"),
+            python: None,
+            mise: Some(Mise::Enabled(false)),
+            env: HashMap::from([("PATH".into(), format!("{base}/opt/node/bin"))]),
+            home: format!("{base}/home"),
+            log: &|_| {},
+            timeout_ms: None,
+            force: false,
+            now: &|| 0,
+        };
+        let prepared = prepare_environment(&repo, &options).unwrap();
+        let calls = runner.calls.lock().unwrap().clone();
+        (prepared, calls)
+    };
+
+    let (prepared, calls) = run_case("cache-ok", 0, "");
+    assert!(prepared.failures.is_empty(), "{:?}", prepared.failures);
+    assert_eq!(
+        prepared.prepared,
+        vec![
+            "node: npm ci --ignore-scripts --no-audit --no-fund (backend/package-lock.json)",
+            "node: pnpm install --frozen-lockfile --ignore-scripts (frontend/pnpm-lock.yaml)",
+            "node: yarn install --frozen-lockfile --ignore-scripts --non-interactive (mobile/yarn.lock)",
+        ]
+    );
+    for rel in [
+        "backend/package.json",
+        "backend/package-lock.json",
+        "backend/.npmrc",
+        "frontend/package.json",
+        "frontend/pnpm-lock.yaml",
+        "mobile/package.json",
+        "mobile/yarn.lock",
+    ] {
+        assert!(Path::new(&format!("{}/{rel}", prepared.dir)).exists(), "missing {rel}");
+    }
+    assert!(!Path::new(&format!("{}/orphan", prepared.dir)).exists());
+    assert!(!Path::new(&format!("{}/scripts", prepared.dir)).exists());
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0]["cwd"], "<root>/cache-ok/envs/<hash>/backend");
+    assert_eq!(calls[1]["cwd"], "<root>/cache-ok/envs/<hash>/frontend");
+    assert_eq!(calls[2]["cwd"], "<root>/cache-ok/envs/<hash>/mobile");
+
+    let (partial, _) = run_case("cache-partial", 1, "npm err");
+    assert_eq!(
+        partial.prepared,
+        vec![
+            "node: pnpm install --frozen-lockfile --ignore-scripts (frontend/pnpm-lock.yaml)",
+            "node: yarn install --frozen-lockfile --ignore-scripts --non-interactive (mobile/yarn.lock)",
+        ]
+    );
+    assert_eq!(partial.failures.len(), 1);
+    assert!(partial.failures[0].contains("backend"), "{:?}", partial.failures);
+    assert!(partial.failures[0].contains("npm err"), "{:?}", partial.failures);
+}

@@ -116,6 +116,7 @@ pub struct FakePull {
     pub body: String,
     pub state: String,
     pub merged: bool,
+    pub merged_at: Option<String>,
     pub author: String,
     pub head_sha: String,
     pub base_sha: String,
@@ -162,6 +163,7 @@ impl FakePull {
             body: "Sums prices.".into(),
             state: "open".into(),
             merged: false,
+            merged_at: None,
             author: "alice".into(),
             head_sha: head(),
             base_sha: "b".repeat(40),
@@ -204,6 +206,9 @@ impl FakePull {
         }
         if let Some(sha) = &self.merge_commit_sha {
             value["merge_commit_sha"] = json!(sha);
+        }
+        if let Some(at) = &self.merged_at {
+            value["merged_at"] = json!(at);
         }
         if self.additions + self.deletions > 0 {
             value["additions"] = json!(self.additions);

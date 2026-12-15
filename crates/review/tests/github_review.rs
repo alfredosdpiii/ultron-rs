@@ -1646,3 +1646,73 @@ fn review_github_a_cherry_pick_reads_in_full_a_file_whose_code_differs_on_its_br
         "{body}"
     );
 }
+
+#[test]
+fn review_github_post_merge_review_findings_are_not_rejected_as_merged_open() {
+    let after = setup(
+        json!({}),
+        Some(engine(vec![engine_result(
+            json!({ "findings": [major_with(json!({ "kind": "fast" }))] }),
+        )])),
+    );
+    let mut merged_pull = FakePull::new("o", "r", 1);
+    merged_pull.state = "closed".into();
+    merged_pull.merged = true;
+    merged_pull.merged_at = Some("2026-12-15T10:00:00Z".into());
+    merged_pull.issue_comments.push(FakeComment::new(
+        10,
+        "alice",
+        &format!("@{BOT} please review"),
+        "2026-12-15T10:00:00.100Z",
+    ));
+    after.hub.add_pull(merged_pull);
+    after.hub.set_now("2026-12-15T10:00:00.322Z");
+    posted(run(&after, &["mention"]));
+    after.hub.set_now("2026-12-15T10:05:00Z");
+    assert_eq!(run(&after, &["requested_changes"]).kind(), "skipped");
+    let post_merge_fates = after
+        .deps
+        .store
+        .read()
+        .lessons
+        .and_then(|mut l| l.shift_remove("github.com/o/r"))
+        .unwrap_or_default();
+    assert!(
+        post_merge_fates.is_empty(),
+        "post-merge review finding must not be rejected as merged open: {post_merge_fates:?}"
+    );
+    assert_eq!(after.pull_state().closed, Some(true));
+
+    let before = setup(
+        json!({}),
+        Some(engine(vec![engine_result(
+            json!({ "findings": [major_with(json!({ "kind": "fast" }))] }),
+        )])),
+    );
+    before.hub.add_pull(FakePull::new("o", "r", 1).requested(&[BOT]));
+    before.hub.set_now("2026-12-15T09:55:00.322Z");
+    posted(requested(&before));
+    before.hub.with_pull(|pull| {
+        pull.state = "closed".into();
+        pull.merged = true;
+        pull.merged_at = Some("2026-12-15T10:00:00Z".into());
+    });
+    before.hub.set_now("2026-12-15T10:05:00Z");
+    assert_eq!(run(&before, &["requested_changes"]).kind(), "skipped");
+    let pre_merge_fates = before
+        .deps
+        .store
+        .read()
+        .lessons
+        .and_then(|mut l| l.shift_remove("github.com/o/r"))
+        .unwrap_or_default();
+    assert_eq!(
+        pre_merge_fates.len(),
+        1,
+        "pre-merge open finding should be recorded on merge"
+    );
+    assert_eq!(
+        pre_merge_fates[0].how, "merged with the finding open",
+        "pre-merge open finding should be rejected as merged open"
+    );
+}

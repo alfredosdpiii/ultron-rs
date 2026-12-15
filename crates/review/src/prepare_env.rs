@@ -703,28 +703,8 @@ fn prepare_python_env(
     }
 }
 
-fn prepare_node_env(
-    runner: &EnvRunner<'_>,
-    found: &[String],
-    repo_dir: &str,
-    dir: &str,
-    prepared: &mut Vec<String>,
-    failures: &mut Vec<String>,
-) -> Result<(), String> {
-    let Some(lock) = NODE_LOCKS.iter().find(|name| found.iter().any(|item| item == *name)) else {
-        failures.push(
-            "no Node lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock): node_modules was not prepared".into(),
-        );
-        return Ok(());
-    };
-    for name in ["package.json", lock, ".npmrc"] {
-        let from = jsrt::path::join(&[repo_dir, name]);
-        if exists(&from) {
-            let to = jsrt::path::join(&[dir, name]);
-            fs::copy(&from, &to).map_err(|error| io_error("cannot copy", &from, error))?;
-        }
-    }
-    let argv: &[&str] = match *lock {
+fn node_install_argv(lock: &str) -> &'static [&'static str] {
+    match lock {
         "pnpm-lock.yaml" => &["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"],
         "yarn.lock" => &[
             "yarn",
@@ -734,13 +714,104 @@ fn prepare_node_env(
             "--non-interactive",
         ],
         _ => &["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-    };
-    let line = argv.join(" ");
-    let result = runner.run(argv.iter().map(std::string::ToString::to_string).collect(), dir, &[]);
-    if result.code == 0 {
-        prepared.push(format!("node: {line} ({lock})"));
-    } else {
-        failures.push(format!("{line} failed: {}", failure_output(&result)));
+    }
+}
+
+fn node_targets(found: &[String]) -> Vec<(&str, &'static str)> {
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for item in found {
+        let (subdir, file) = item.rsplit_once('/').unwrap_or(("", item.as_str()));
+        groups.entry(subdir).or_default().push(file);
+    }
+    groups
+        .into_iter()
+        .filter(|(subdir, files)| subdir.is_empty() || files.contains(&"package.json"))
+        .filter_map(|(subdir, files)| {
+            NODE_LOCKS
+                .iter()
+                .find(|name| files.contains(*name))
+                .map(|&lock| (subdir, lock))
+        })
+        .collect()
+}
+
+struct NodeEnv<'a> {
+    runner: &'a EnvRunner<'a>,
+    repo_dir: &'a str,
+    dir: &'a str,
+}
+
+impl NodeEnv<'_> {
+    fn stage_files(&self, subdir: &str, lock: &str) -> Result<String, String> {
+        let (src_dir, dst_dir) = if subdir.is_empty() {
+            (self.repo_dir.to_string(), self.dir.to_string())
+        } else {
+            let dst = jsrt::path::join(&[self.dir, subdir]);
+            fs::create_dir_all(&dst).map_err(|error| io_error("cannot create", &dst, error))?;
+            (jsrt::path::join(&[self.repo_dir, subdir]), dst)
+        };
+        for name in ["package.json", lock, ".npmrc"] {
+            let from = jsrt::path::join(&[&src_dir, name]);
+            if exists(&from) {
+                let to = jsrt::path::join(&[&dst_dir, name]);
+                fs::copy(&from, &to).map_err(|error| io_error("cannot copy", &from, error))?;
+            }
+        }
+        Ok(dst_dir)
+    }
+
+    fn install_package(
+        &self,
+        subdir: &str,
+        lock: &str,
+        prepared: &mut Vec<String>,
+        failures: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let dst_dir = self.stage_files(subdir, lock)?;
+        let argv = node_install_argv(lock);
+        let line = argv.join(" ");
+        let result = self.runner.run(
+            argv.iter().map(std::string::ToString::to_string).collect(),
+            &dst_dir,
+            &[],
+        );
+        if result.code == 0 {
+            let label = if subdir.is_empty() {
+                lock.to_string()
+            } else {
+                format!("{subdir}/{lock}")
+            };
+            prepared.push(format!("node: {line} ({label})"));
+        } else {
+            let scope = if subdir.is_empty() {
+                String::new()
+            } else {
+                format!(" ({subdir})")
+            };
+            failures.push(format!("{line}{scope} failed: {}", failure_output(&result)));
+        }
+        Ok(())
+    }
+}
+
+fn prepare_node_env(
+    runner: &EnvRunner<'_>,
+    found: &[String],
+    repo_dir: &str,
+    dir: &str,
+    prepared: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) -> Result<(), String> {
+    let targets = node_targets(found);
+    if targets.is_empty() {
+        failures.push(
+            "no Node lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock): node_modules was not prepared".into(),
+        );
+        return Ok(());
+    }
+    let node = NodeEnv { runner, repo_dir, dir };
+    for (subdir, lock) in targets {
+        node.install_package(subdir, lock, prepared, failures)?;
     }
     Ok(())
 }

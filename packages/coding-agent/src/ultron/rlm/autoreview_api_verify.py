@@ -36,24 +36,10 @@ MAX_VERIFY_BATCH = 8
 VERIFY_SOLO_CHARS = 6_000
 
 
-def _find_static_twin(
-    finding: dict[str, Any], found_static: list[dict[str, Any]]
+def _find_claim_twin(
+    finding: dict[str, Any], items: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
-    for item in found_static:
-        if item["file"] != finding["file"]:
-            continue
-        if item["line"] == finding["line"]:
-            return item
-        close_line = abs(item["line"] - finding["line"]) <= EARLIER_WINDOW
-        if close_line and similar_claims(item["claim"], finding["claim"]):
-            return item
-    return None
-
-
-def _find_earlier_twin(
-    finding: dict[str, Any], open_earlier: list[dict[str, Any]]
-) -> dict[str, Any] | None:
-    for item in open_earlier:
+    for item in items:
         if item["file"] != finding["file"]:
             continue
         if abs(item["line"] - finding["line"]) <= EARLIER_WINDOW and similar_claims(
@@ -61,6 +47,10 @@ def _find_earlier_twin(
         ):
             return item
     return None
+
+
+_find_static_twin = _find_claim_twin
+_find_earlier_twin = _find_claim_twin
 
 
 def _check_static_filter(

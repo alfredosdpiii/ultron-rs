@@ -334,9 +334,9 @@ def _is_static_duplicate(finding: dict[str, Any], all_static: list[dict[str, Any
     for item in all_static:
         if item["file"] != finding["file"]:
             continue
-        if item["line"] == finding["line"]:
-            return True
-        if abs(item["line"] - finding["line"]) <= DEDUPE_WINDOW and similar_claims(item["claim"], finding["claim"]):
+        if abs(item["line"] - finding["line"]) <= DEDUPE_WINDOW and similar_claims(
+            item["claim"], finding["claim"]
+        ):
             return True
     return False
 

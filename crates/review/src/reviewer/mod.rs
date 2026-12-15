@@ -637,6 +637,22 @@ fn evaluate_pull_decision(
     Ok((decided, mention_at))
 }
 
+fn reviewed_after_merge(pull: &PullRequest, saved: &PullState) -> bool {
+    if !pull.merged {
+        return false;
+    }
+    let Some(merged_at) = pull.merged_at.as_deref().filter(|at| !at.is_empty()) else {
+        return false;
+    };
+    let Some(reviewed_at) = saved.last_reviewed_at.as_deref().filter(|at| !at.is_empty()) else {
+        return false;
+    };
+    match (jsrt::date::parse_date(reviewed_at), jsrt::date::parse_date(merged_at)) {
+        (Some(reviewed_ms), Some(merged_ms)) => reviewed_ms > merged_ms,
+        _ => reviewed_at > merged_at,
+    }
+}
+
 fn learn_closed_fates(
     deps: &ReviewerDeps,
     github: &GitHub,
@@ -667,7 +683,7 @@ fn learn_closed_fates(
             now: jsrt::date::iso_string((deps.now)()),
             findings: saved.findings.iter().map(PostedFinding::ledger).collect(),
             threads: threads.map_or_default(|map| thread_states(map, &review_comments, &account.login)),
-            merged: pull.merged,
+            merged: pull.merged && !reviewed_after_merge(pull, saved),
             ..FateInput::default()
         });
         learn(

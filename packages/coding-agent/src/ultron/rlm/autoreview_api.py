@@ -59,190 +59,520 @@ import autoreview_deep as deep
 import autoreview_static as static_checks
 from autoreview_api_guides import (
     _AUTO_RISKY_TOKENS as _AUTO_RISKY_TOKENS,
+)
+from autoreview_api_guides import (
     _FRAMEWORK as _FRAMEWORK,
+)
+from autoreview_api_guides import (
     _KIND_ORDER as _KIND_ORDER,
+)
+from autoreview_api_guides import (
     _LANGUAGES as _LANGUAGES,
+)
+from autoreview_api_guides import (
     _OTHER_FILES as _OTHER_FILES,
+)
+from autoreview_api_guides import (
     CI_CHARS as CI_CHARS,
+)
+from autoreview_api_guides import (
     COMMENT_CHARS as COMMENT_CHARS,
+)
+from autoreview_api_guides import (
     DEFAULT_THINKING as DEFAULT_THINKING,
+)
+from autoreview_api_guides import (
     DESCRIPTION_CHARS as DESCRIPTION_CHARS,
+)
+from autoreview_api_guides import (
     GUIDE_CHARS as GUIDE_CHARS,
+)
+from autoreview_api_guides import (
     GUIDELINE_CHARS as GUIDELINE_CHARS,
+)
+from autoreview_api_guides import (
     GUIDELINE_FILES as GUIDELINE_FILES,
+)
+from autoreview_api_guides import (
     INTENT_CHARS as INTENT_CHARS,
+)
+from autoreview_api_guides import (
     INTENT_TOTAL_CHARS as INTENT_TOTAL_CHARS,
+)
+from autoreview_api_guides import (
     MAX_CONTEXT_COMMENTS as MAX_CONTEXT_COMMENTS,
+)
+from autoreview_api_guides import (
     MAX_GUIDE_FILES as MAX_GUIDE_FILES,
+)
+from autoreview_api_guides import (
     MERGE_ARCH_LINES as MERGE_ARCH_LINES,
+)
+from autoreview_api_guides import (
     OTHERS_WINDOW as OTHERS_WINDOW,
+)
+from autoreview_api_guides import (
     REVIEW_GUIDE_CHARS as REVIEW_GUIDE_CHARS,
+)
+from autoreview_api_guides import (
     REVIEW_GUIDE_FILES as REVIEW_GUIDE_FILES,
+)
+from autoreview_api_guides import (
     REVIEW_GUIDE_HEADER as REVIEW_GUIDE_HEADER,
+)
+from autoreview_api_guides import (
     SINGLE_SLICE_LINES as SINGLE_SLICE_LINES,
+)
+from autoreview_api_guides import (
     SLICE_SEPARATOR as SLICE_SEPARATOR,
+)
+from autoreview_api_guides import (
     THINKING_LEVELS as THINKING_LEVELS,
+)
+from autoreview_api_guides import (
     TITLE_CHARS as TITLE_CHARS,
+)
+from autoreview_api_guides import (
     _bounded as _bounded,
+)
+from autoreview_api_guides import (
     _number as _number,
+)
+from autoreview_api_guides import (
     _pick_auto_mode as _pick_auto_mode,
+)
+from autoreview_api_guides import (
     _read_text as _read_text,
+)
+from autoreview_api_guides import (
     _thinking as _thinking,
+)
+from autoreview_api_guides import (
     context_block as context_block,
+)
+from autoreview_api_guides import (
     diff_line_ranges as diff_line_ranges,
+)
+from autoreview_api_guides import (
     load_guides as load_guides,
+)
+from autoreview_api_guides import (
     map_line as map_line,
+)
+from autoreview_api_guides import (
     member_for as member_for,
+)
+from autoreview_api_guides import (
     merged_reviewers as merged_reviewers,
+)
+from autoreview_api_guides import (
     pack_chunks as pack_chunks,
+)
+from autoreview_api_guides import (
     raised_by_others as raised_by_others,
+)
+from autoreview_api_guides import (
     repo_review_guide as repo_review_guide,
+)
+from autoreview_api_guides import (
     stated_intent as stated_intent,
 )
 from autoreview_api_pipeline import (
     BRIEF_RECORD_CHARS as BRIEF_RECORD_CHARS,
+)
+from autoreview_api_pipeline import (
     DEADLINE_ERROR as DEADLINE_ERROR,
+)
+from autoreview_api_pipeline import (
     DEFAULT_ASK_THINKING as DEFAULT_ASK_THINKING,
+)
+from autoreview_api_pipeline import (
     DEFAULT_CONCURRENCY as DEFAULT_CONCURRENCY,
+)
+from autoreview_api_pipeline import (
     DEFAULT_DEADLINE_S as DEFAULT_DEADLINE_S,
+)
+from autoreview_api_pipeline import (
     DEFAULT_DEEP_THINKING as DEFAULT_DEEP_THINKING,
+)
+from autoreview_api_pipeline import (
     DEFAULT_FRAME_TIMEOUT_S as DEFAULT_FRAME_TIMEOUT_S,
+)
+from autoreview_api_pipeline import (
     DEFAULT_MODE as DEFAULT_MODE,
+)
+from autoreview_api_pipeline import (
     DEFAULT_MODEL_CONCURRENCY as DEFAULT_MODEL_CONCURRENCY,
+)
+from autoreview_api_pipeline import (
     DEFAULT_PLAN_THINKING as DEFAULT_PLAN_THINKING,
+)
+from autoreview_api_pipeline import (
     DEFAULT_RETRY_BASE_S as DEFAULT_RETRY_BASE_S,
+)
+from autoreview_api_pipeline import (
     FIND_DEADLINE_SHARE as FIND_DEADLINE_SHARE,
+)
+from autoreview_api_pipeline import (
     MAX_CONCURRENCY as MAX_CONCURRENCY,
+)
+from autoreview_api_pipeline import (
     MAX_MODEL_CONCURRENCY as MAX_MODEL_CONCURRENCY,
+)
+from autoreview_api_pipeline import (
     MAX_PREEXISTING as MAX_PREEXISTING,
+)
+from autoreview_api_pipeline import (
     MODES as MODES,
+)
+from autoreview_api_pipeline import (
     OVERLAP_LINES as OVERLAP_LINES,
+)
+from autoreview_api_pipeline import (
     UNLIMITED as UNLIMITED,
+)
+from autoreview_api_pipeline import (
     ReviewPipeline,
+)
+from autoreview_api_pipeline import (
     _build_test_options as _build_test_options,
+)
+from autoreview_api_pipeline import (
     _collect_compiled_findings as _collect_compiled_findings,
+)
+from autoreview_api_pipeline import (
     _knowledge_rules_view as _knowledge_rules_view,
+)
+from autoreview_api_pipeline import (
     _parse_run_config as _parse_run_config,
+)
+from autoreview_api_pipeline import (
     _prepare_deep_context as _prepare_deep_context,
 )
 from autoreview_api_recheck import (
     MAX_EARLIER as MAX_EARLIER,
+)
+from autoreview_api_recheck import (
     MAX_REPLIES as MAX_REPLIES,
+)
+from autoreview_api_recheck import (
     RECHECK_CONTRACT as RECHECK_CONTRACT,
+)
+from autoreview_api_recheck import (
     RECHECK_DIFF_CHARS as RECHECK_DIFF_CHARS,
+)
+from autoreview_api_recheck import (
     RECHECK_LINE_CHARS as RECHECK_LINE_CHARS,
+)
+from autoreview_api_recheck import (
     RECHECK_SHARE as RECHECK_SHARE,
+)
+from autoreview_api_recheck import (
     RECHECK_WINDOW as RECHECK_WINDOW,
+)
+from autoreview_api_recheck import (
     REPLY_CHARS as REPLY_CHARS,
+)
+from autoreview_api_recheck import (
     _elsewhere_text as _elsewhere_text,
+)
+from autoreview_api_recheck import (
     _hunks_text as _hunks_text,
+)
+from autoreview_api_recheck import (
     _recheck_change_views as _recheck_change_views,
+)
+from autoreview_api_recheck import (
     _run_recheck_stage as _run_recheck_stage,
+)
+from autoreview_api_recheck import (
     recheck_earlier as recheck_earlier,
 )
 from autoreview_api_rules import (
     _CITED as _CITED,
+)
+from autoreview_api_rules import (
     AUTOREVIEW_FINDINGS_CONTRACT as AUTOREVIEW_FINDINGS_CONTRACT,
+)
+from autoreview_api_rules import (
     AUTOREVIEW_VERDICT_BATCH_CONTRACT as AUTOREVIEW_VERDICT_BATCH_CONTRACT,
+)
+from autoreview_api_rules import (
     AUTOREVIEW_VERDICT_CONTRACT as AUTOREVIEW_VERDICT_CONTRACT,
+)
+from autoreview_api_rules import (
     IDENTICAL as IDENTICAL,
+)
+from autoreview_api_rules import (
     LESSON_DEMOTE_BELOW as LESSON_DEMOTE_BELOW,
+)
+from autoreview_api_rules import (
     LEVEL_TO_OLD as LEVEL_TO_OLD,
+)
+from autoreview_api_rules import (
     LEVELS as LEVELS,
+)
+from autoreview_api_rules import (
     MAX_REPLACEMENT_CHARS as MAX_REPLACEMENT_CHARS,
+)
+from autoreview_api_rules import (
     MAX_REPLACEMENT_SPAN as MAX_REPLACEMENT_SPAN,
+)
+from autoreview_api_rules import (
     MERGE_WINDOW as MERGE_WINDOW,
+)
+from autoreview_api_rules import (
     NEVER_SERIOUS as NEVER_SERIOUS,
+)
+from autoreview_api_rules import (
     OLD_TO_LEVEL as OLD_TO_LEVEL,
+)
+from autoreview_api_rules import (
     SERIOUS as SERIOUS,
+)
+from autoreview_api_rules import (
     SERIOUS_ONLY_IF_FAILS as SERIOUS_ONLY_IF_FAILS,
+)
+from autoreview_api_rules import (
     UNPINNED_SCHEMA as UNPINNED_SCHEMA,
+)
+from autoreview_api_rules import (
     _extras as _extras,
+)
+from autoreview_api_rules import (
     _final_level as _final_level,
+)
+from autoreview_api_rules import (
     _holds as _holds,
+)
+from autoreview_api_rules import (
     _public as _public,
+)
+from autoreview_api_rules import (
     apply_lessons as apply_lessons,
+)
+from autoreview_api_rules import (
     capped_level as capped_level,
+)
+from autoreview_api_rules import (
     check_view as check_view,
+)
+from autoreview_api_rules import (
     dedupe_fast as dedupe_fast,
+)
+from autoreview_api_rules import (
     duplicate_record as duplicate_record,
+)
+from autoreview_api_rules import (
     final_level as final_level,
+)
+from autoreview_api_rules import (
     finding_kind as finding_kind,
+)
+from autoreview_api_rules import (
     generic_reason as generic_reason,
+)
+from autoreview_api_rules import (
     group_root_causes as group_root_causes,
+)
+from autoreview_api_rules import (
     level_rank as level_rank,
+)
+from autoreview_api_rules import (
     nearly_identical as nearly_identical,
+)
+from autoreview_api_rules import (
     parse_rules as parse_rules,
+)
+from autoreview_api_rules import (
     set_level as set_level,
+)
+from autoreview_api_rules import (
     to_level as to_level,
 )
 from autoreview_api_verify import (
     DEFAULT_VERIFY_BATCH as DEFAULT_VERIFY_BATCH,
+)
+from autoreview_api_verify import (
     EARLIER_WINDOW as EARLIER_WINDOW,
+)
+from autoreview_api_verify import (
     MAX_VERIFY_BATCH as MAX_VERIFY_BATCH,
+)
+from autoreview_api_verify import (
     VERIFY_SOLO_CHARS as VERIFY_SOLO_CHARS,
+)
+from autoreview_api_verify import (
     _build_verify_jobs as _build_verify_jobs,
+)
+from autoreview_api_verify import (
     _build_verify_views as _build_verify_views,
+)
+from autoreview_api_verify import (
     _filter_verify_candidates as _filter_verify_candidates,
+)
+from autoreview_api_verify import (
     _run_verifier_stage as _run_verifier_stage,
+)
+from autoreview_api_verify import (
     _summarize_hybrid_verification as _summarize_hybrid_verification,
+)
+from autoreview_api_verify import (
     _unpack_verify_batch as _unpack_verify_batch,
 )
 from infer_api import Budget, FrameError, Incomplete
 from knowledge_api import Knowledge as Knowledge
 from review_api import (
     CHUNK_CHARS as CHUNK_CHARS,
+)
+from review_api import (
     CONVENTIONS_KEY as CONVENTIONS_KEY,
+)
+from review_api import (
     FIND_SHARE as FIND_SHARE,
+)
+from review_api import (
     FINDINGS_CONTRACT as FINDINGS_CONTRACT,
+)
+from review_api import (
     MAX_FINDINGS_PER_FRAME as MAX_FINDINGS_PER_FRAME,
+)
+from review_api import (
     MIN_BUDGET_TOKENS as MIN_BUDGET_TOKENS,
+)
+from review_api import (
     SWEEP_DIFF_CHARS as SWEEP_DIFF_CHARS,
+)
+from review_api import (
     VERDICT_CONTRACT as VERDICT_CONTRACT,
+)
+from review_api import (
     Chunk as Chunk,
+)
+from review_api import (
     FileDiff as FileDiff,
+)
+from review_api import (
     Git as Git,
+)
+from review_api import (
     ReviewError as ReviewError,
+)
+from review_api import (
     Runner as Runner,
+)
+from review_api import (
     Scope as Scope,
+)
+from review_api import (
     _clip as _clip,
+)
+from review_api import (
     _estimate_tokens as _estimate_tokens,
+)
+from review_api import (
     _failure as _failure,
+)
+from review_api import (
     _local_reader as _local_reader,
+)
+from review_api import (
     _rev_reader as _rev_reader,
+)
+from review_api import (
     _spent as _spent,
+)
+from review_api import (
     _text as _text,
+)
+from review_api import (
     _words as _words,
+)
+from review_api import (
     apply_verdicts as apply_verdicts,
+)
+from review_api import (
     build_chunks as build_chunks,
+)
+from review_api import (
     conventions_inventory as conventions_inventory,
+)
+from review_api import (
     conventions_reviewer as conventions_reviewer,
+)
+from review_api import (
     evidence_quotes_source as evidence_quotes_source,
+)
+from review_api import (
     file_kind as file_kind,
+)
+from review_api import (
     hunk_for as hunk_for,
+)
+from review_api import (
     needed_code as needed_code,
+)
+from review_api import (
     normalize_findings as normalize_findings,
+)
+from review_api import (
     out_of_diff_callers as out_of_diff_callers,
+)
+from review_api import (
     parse_diff as parse_diff,
+)
+from review_api import (
     plan_find as plan_find,
+)
+from review_api import (
     recall_project_memory as recall_project_memory,
+)
+from review_api import (
     related_code as related_code,
+)
+from review_api import (
     render_hunk as render_hunk,
+)
+from review_api import (
     similar_claims as similar_claims,
+)
+from review_api import (
     skip_reason as skip_reason,
+)
+from review_api import (
     source_window as source_window,
 )
 from review_prompts import (
     ALIASES as ALIASES,
+)
+from review_prompts import (
     AUTOREVIEW_SWEEP_TASK as AUTOREVIEW_SWEEP_TASK,
+)
+from review_prompts import (
     AUTOREVIEW_VERIFIER_BATCH_TASK as AUTOREVIEW_VERIFIER_BATCH_TASK,
+)
+from review_prompts import (
     AUTOREVIEW_VERIFIER_TASK as AUTOREVIEW_VERIFIER_TASK,
+)
+from review_prompts import (
     DOC_SWEEP_TASK as DOC_SWEEP_TASK,
+)
+from review_prompts import (
     GUIDANCE_HEADER as GUIDANCE_HEADER,
+)
+from review_prompts import (
     MINIMAL_FINDER_TASK as MINIMAL_FINDER_TASK,
+)
+from review_prompts import (
     RECHECK_TASK as RECHECK_TASK,
+)
+from review_prompts import (
     REVIEWERS as REVIEWERS,
+)
+from review_prompts import (
     Reviewer as Reviewer,
+)
+from review_prompts import (
     autoreview_finder_task as autoreview_finder_task,
 )
 
@@ -302,7 +632,7 @@ class _Usage:
 _TRANSIENT = re.compile(
     r"\b(408|409|425|429|500|502|503|504|529)\b|rate.?lim|too many requests|overload|temporar"
     r"|unavailable|timed? ?out|timeout|econnreset|etimedout|epipe|socket hang up|fetch failed"
-    r"|network|connection (reset|closed)",
+    r"|network|connection (reset|closed)|agy \(code -32602\): unknown model id",
     re.I,
 )
 _AUTH = re.compile(

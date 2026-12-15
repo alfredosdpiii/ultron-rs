@@ -297,3 +297,40 @@ fn review_plan_blocks_pull_requests_over_the_size_limit() {
     quiet.never_request_changes = true;
     assert_eq!(plan_review(&sized(4000, 1000), &quiet).verdict, Verdict::Comment);
 }
+
+#[test]
+fn review_prepare_discovers_nested_node_manifests_and_uv_lock() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    build(
+        repo.path(),
+        &serde_json::json!([
+            { "path": "backend/package.json", "content": "{\"name\":\"backend\"}" },
+            { "path": "backend/package-lock.json", "content": "{\"lockfileVersion\":3}" },
+            { "path": "frontend/package.json", "content": "{\"name\":\"frontend\"}" },
+            { "path": "frontend/pnpm-lock.yaml", "content": "lockfileVersion: 9\n" },
+            { "path": "ml/pyproject.toml", "content": "[project]\nname = \"ml\"\n" },
+            { "path": "ml/uv.lock", "content": "version = 1\n" },
+            { "path": "node_modules/pkg/package.json", "content": "{}" },
+            { "path": "frontend/dist/package-lock.json", "content": "{}" },
+            { "path": ".hidden/package.json", "content": "{}" },
+            { "path": "a/b/c/d/e/package.json", "content": "{}" }
+        ]),
+    );
+    let found = detect_ecosystems(repo.path());
+    assert_eq!(found.python, vec!["ml/pyproject.toml", "ml/uv.lock"]);
+    assert_eq!(
+        found.node,
+        vec![
+            "backend/package-lock.json",
+            "backend/package.json",
+            "frontend/package.json",
+            "frontend/pnpm-lock.yaml",
+        ]
+    );
+    let hash_before = environment_hash(repo.path(), None);
+    std::fs::write(repo.path().join("backend/package-lock.json"), "{\"lockfileVersion\":4}").expect("write");
+    assert_ne!(environment_hash(repo.path(), None), hash_before);
+    let hash_after_node = environment_hash(repo.path(), None);
+    std::fs::write(repo.path().join("ml/uv.lock"), "version = 2\n").expect("write");
+    assert_ne!(environment_hash(repo.path(), None), hash_after_node);
+}

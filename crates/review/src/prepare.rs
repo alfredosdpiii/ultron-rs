@@ -105,50 +105,87 @@ pub fn detect_ecosystems(repo: &Path) -> Ecosystems {
             .map(|name| format!("requirements/{name}"))
             .collect();
     }
-    let mut nested = Vec::new();
-    walk(repo, "", 0, &mut nested);
-    nested.sort_by(|a, b| jsrt::utf16::cmp(a, b));
+    let nested = collect_nested(repo);
     let mut python = present(&PYTHON);
     python.extend(present(&PYTHON_LOCKS));
     python.extend(extra);
-    python.extend(nested);
-    let mut unique: Vec<String> = Vec::new();
-    for item in python {
-        if !unique.contains(&item) {
-            unique.push(item);
-        }
-    }
+    python.extend(nested.python);
     let mut node = present(&NODE);
     node.extend(present(&NODE_LOCKS));
+    node.extend(nested.node);
     Ecosystems {
-        python: unique,
-        node,
+        python: dedup_preserve_order(python),
+        node: dedup_preserve_order(node),
         tools: present(&TOOLS),
     }
 }
 
-fn is_nested_python_manifest(name: &str) -> bool {
-    (name.starts_with("requirements") && name.ends_with(".txt") && name.len() >= "requirements.txt".len())
-        || matches!(name, "pyproject.toml" | "setup.py" | "poetry.lock")
+const NESTED_PYTHON: [&str; 4] = ["pyproject.toml", "setup.py", "poetry.lock", "uv.lock"];
+const NESTED_NODE: [&str; 5] = [
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "npm-shrinkwrap.json",
+];
+
+#[derive(Default)]
+struct NestedManifests {
+    python: Vec<String>,
+    node: Vec<String>,
 }
 
-fn walk(repo: &Path, dir: &str, depth: usize, nested: &mut Vec<String>) {
+fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        if !unique.contains(&item) {
+            unique.push(item);
+        }
+    }
+    unique
+}
+
+fn is_service_dir(name: &str) -> bool {
+    !name.starts_with('.') && !NOT_A_SERVICE_DIR.contains(&name)
+}
+
+fn is_nested_python_manifest(name: &str) -> bool {
+    NESTED_PYTHON.contains(&name) || (name.starts_with("requirements") && name.ends_with(".txt"))
+}
+
+fn collect_nested(repo: &Path) -> NestedManifests {
+    let mut nested = NestedManifests::default();
+    let mut stack: Vec<(String, usize)> = fs::read_dir(repo)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_service_dir(name))
+        .map(|name| (name, 1))
+        .collect();
+    while let Some((dir, depth)) = stack.pop() {
+        walk_dir(repo, &dir, depth, &mut stack, &mut nested);
+    }
+    nested.python.sort_by(|a, b| jsrt::utf16::cmp(a, b));
+    nested.node.sort_by(|a, b| jsrt::utf16::cmp(a, b));
+    nested
+}
+
+fn walk_dir(repo: &Path, dir: &str, depth: usize, stack: &mut Vec<(String, usize)>, nested: &mut NestedManifests) {
     let Ok(entries) = fs::read_dir(repo.join(dir)) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let relative = if dir.is_empty() {
-            name.clone()
-        } else {
-            format!("{dir}/{name}")
-        };
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            if depth < NESTED_DEPTH && !name.starts_with('.') && !NOT_A_SERVICE_DIR.contains(&name.as_str()) {
-                walk(repo, &relative, depth + 1, nested);
-            }
-        } else if !dir.is_empty() && is_nested_python_manifest(&name) {
-            nested.push(relative);
+        let relative = format!("{dir}/{name}");
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_dir && depth < NESTED_DEPTH && is_service_dir(&name) {
+            stack.push((relative, depth + 1));
+        } else if !is_dir && is_nested_python_manifest(&name) {
+            nested.python.push(relative);
+        } else if !is_dir && NESTED_NODE.contains(&name.as_str()) {
+            nested.node.push(relative);
         }
     }
 }

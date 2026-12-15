@@ -34,6 +34,14 @@ impl Error {
             Error::StaleHead(message) | Error::DaemonRunning(message) | Error::Other(message) => message,
         }
     }
+
+    pub(super) fn is_transient_transport(&self) -> bool {
+        match self {
+            Error::GitHub { status: 0, message } => message.contains("error connecting to"),
+            Error::GitHub { status: 502..=504, .. } => true,
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -194,6 +202,8 @@ pub struct PullRequest {
     /// `open` or `closed`.
     pub state: String,
     pub merged: bool,
+    #[serde(skip_serializing)]
+    pub merged_at: Option<String>,
     pub draft: bool,
     pub author: String,
     /// A GitHub App (Dependabot, Renovate, ...): `user.type` is `Bot`, or the login ends in `[bot]`.
@@ -314,6 +324,37 @@ pub struct RequestOptions {
     pub headers: Vec<(String, String)>,
     pub body: Option<Value>,
     pub allow: Vec<u16>,
+}
+
+impl RequestOptions {
+    pub(super) fn is_transient_failure(&self, method: &str, path: &str, error: &Error) -> bool {
+        let retryable = method.eq_ignore_ascii_case("GET")
+            || (method.eq_ignore_ascii_case("POST") && self.is_readonly_graphql(path));
+        retryable && error.is_transient_transport()
+    }
+
+    fn is_readonly_graphql(&self, path: &str) -> bool {
+        if path != "graphql" {
+            return false;
+        }
+        let Some(query) = self
+            .body
+            .as_ref()
+            .and_then(|value| value.get("query"))
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        let trimmed = query.trim_start();
+        let Some(rest) = trimmed
+            .get(..5)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("query"))
+            .map(|_| &trimmed[5..])
+        else {
+            return false;
+        };
+        rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '{' | '('))
+    }
 }
 
 pub type EnvSource = Arc<dyn Fn() -> Result<Env, Error> + Send + Sync>;

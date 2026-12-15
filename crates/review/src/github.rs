@@ -29,20 +29,8 @@ use crate::runner::Env;
 use crate::runner::{RunOptions, Runner};
 use types::{SleepFn, items, login};
 
-/// Backoff delays (ms) for transient `GET` transport/gateway failures; covers the 0-3 s connect blip window.
 const TRANSIENT_BACKOFF_MS: [u64; 3] = [500, 1_500, 3_000];
 const MAX_FAILED_LOG_FETCHES: usize = 3;
-
-fn is_transient_failure(method: &str, error: &Error) -> bool {
-    if !method.eq_ignore_ascii_case("GET") {
-        return false;
-    }
-    match error {
-        Error::GitHub { status: 0, message } => message.contains("error connecting to"),
-        Error::GitHub { status: 502..=504, .. } => true,
-        _ => false,
-    }
-}
 
 /// One account's view of GitHub.
 #[derive(Clone)]
@@ -76,7 +64,7 @@ impl GitHub {
         format!("repos/{}/{}", r.owner, r.repo)
     }
 
-    /// One API request, retrying transient `GET` connect and 502/503/504 failures with bounded backoff.
+    /// One API request, retrying transient `GET` and read-only GraphQL connect and 502/503/504 failures with bounded backoff.
     /// Fails with [`Error::RateLimit`] when GitHub says to wait, [`Error::GitHub`] otherwise.
     pub fn request(&self, method: &str, path: &str, options: &RequestOptions) -> Result<ApiResponse, Error> {
         let mut argv: Vec<String> = [
@@ -112,7 +100,7 @@ impl GitHub {
                     let Some(&delay_ms) = TRANSIENT_BACKOFF_MS.get(attempt) else {
                         return Err(error);
                     };
-                    if !is_transient_failure(method, &error) {
+                    if !options.is_transient_failure(method, path, &error) {
                         return Err(error);
                     }
                     (self.sleep)(delay_ms);
@@ -354,6 +342,7 @@ impl GitHub {
             .into(),
             merged: item.get("merged") == Some(&Value::Bool(true))
                 || matches!(item.get("merged_at"), Some(Value::String(_))),
+            merged_at: Some(text(item.get("merged_at"))).filter(|at| !at.is_empty()),
             draft: item.get("draft") == Some(&Value::Bool(true)),
             author_is_bot: item.get("user").and_then(|user| user.get("type")) == Some(&json!("Bot"))
                 || bot.is_match(&author),
@@ -1138,5 +1127,82 @@ mod tests {
             4,
             "one check-runs read and at most 3 log reads"
         );
+    }
+
+    #[test]
+    fn graphql_read_queries_retry_transient_connect_and_gateway_errors() {
+        for (query, failure) in [
+            (THREADS_QUERY, connect_err_reply()),
+            (NOTES_QUERY, status_reply(503, "busy")),
+            ("  QUERY { viewer { login } }", connect_err_reply()),
+        ] {
+            let ok = json_reply(&json!({ "data": { "ok": true } }));
+            let (client, runner, sleeps) = make_client(vec![failure, ok]);
+            let data = client
+                .graphql(query, json!({}))
+                .expect("read-only GraphQL query should retry transient failure");
+            assert_eq!(data, json!({ "ok": true }));
+            assert_eq!(*runner.attempts.lock().expect("attempts"), 2);
+            assert_eq!(*sleeps.lock().expect("sleeps"), vec![500]);
+        }
+    }
+
+    #[test]
+    fn graphql_mutations_and_non_graphql_posts_never_retry() {
+        for (path, body, failure) in [
+            (
+                "graphql",
+                Some(json!({ "query": RESOLVE_MUTATION })),
+                connect_err_reply(),
+            ),
+            (
+                "graphql",
+                Some(json!({ "query": "  MUTATION { noop }" })),
+                status_reply(503, "busy"),
+            ),
+            ("graphql", Some(json!({ "variables": {} })), connect_err_reply()),
+            ("graphql", None, connect_err_reply()),
+            (
+                "repos/o/r/pulls/1/reviews",
+                Some(json!({ "query": "query { x }" })),
+                connect_err_reply(),
+            ),
+        ] {
+            let (client, runner, sleeps) = make_client(vec![failure]);
+            let options = RequestOptions {
+                body,
+                ..RequestOptions::default()
+            };
+            let result = client.request("POST", path, &options);
+            assert!(result.is_err(), "POST {path} should not retry");
+            assert_eq!(*runner.attempts.lock().expect("attempts"), 1);
+            assert!(sleeps.lock().expect("sleeps").is_empty());
+        }
+    }
+
+    #[test]
+    fn pull_parses_merged_at_without_serializing_it() {
+        let (client, _, _) = make_client(vec![
+            json_reply(&json!({
+                "number": 1,
+                "state": "closed",
+                "merged": true,
+                "merged_at": "2026-12-15T10:00:00Z"
+            })),
+            json_reply(&json!({
+                "number": 1,
+                "state": "open",
+                "merged": false,
+                "merged_at": null
+            })),
+        ]);
+        let merged = client.pull(&pull()).expect("merged pull");
+        assert_eq!(merged.merged_at.as_deref(), Some("2026-12-15T10:00:00Z"));
+        let serialized = serde_json::to_value(&merged).expect("serialize");
+        assert!(serialized.get("mergedAt").is_none(), "{serialized}");
+        assert!(serialized.get("merged_at").is_none(), "{serialized}");
+
+        let open = client.pull(&pull()).expect("open pull");
+        assert_eq!(open.merged_at, None);
     }
 }
