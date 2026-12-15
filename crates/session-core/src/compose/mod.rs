@@ -469,6 +469,7 @@ struct ApiModules {
     progress: Arc<kernel_apis::ProgressModule>,
     family: Arc<kernel_apis::FamilyModule>,
     sessions: Arc<kernel_apis::SessionsModule>,
+    telemetry: Arc<kernel_apis::TelemetryModule>,
     web: Arc<crate::session_web::WebModule>,
 }
 
@@ -520,6 +521,16 @@ fn session_search(
         Some(store) => module.with_memory_log(store),
         None => module,
     }
+}
+
+/// `telemetry.*` of a session: the stores `sessions.*` searches, projected into `<agent_dir>/telemetry.sqlite`.
+fn telemetry(config: &Config, sessions_dir: &Path) -> kernel_apis::TelemetryModule {
+    kernel_apis::TelemetryModule::new(
+        session_roots(config, sessions_dir),
+        config.agent_dir.join("telemetry.sqlite"),
+        &config.cwd.display().to_string(),
+        kernel_apis::util::system_clock(),
+    )
 }
 
 /// A worktree subagent's lane: its working directory, extra environment and host.

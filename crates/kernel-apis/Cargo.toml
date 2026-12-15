@@ -22,10 +22,12 @@ memory-log = { package = "ultron-memory-log", path = "../memory-log", version = 
 model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
 protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
 resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 session-journal = { package = "ultron-session-journal", path = "../session-journal", version = "=1.0.2" }
+telemetry = { package = "ultron-telemetry", path = "../telemetry", version = "=1.0.2" }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["rt", "time"] }
 yaml-rust2 = "=0.13.0"
@@ -36,3 +38,8 @@ workspace = true
 [[test]]
 name = "it"
 path = "tests/it.rs"
+
+# Its own binary so `cargo test --test telemetry` checks the SQLite-backed module without linking every `it` test.
+[[test]]
+name = "telemetry"
+path = "tests/telemetry.rs"

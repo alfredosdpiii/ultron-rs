@@ -435,6 +435,7 @@ impl Runtime {
                 session_id,
                 self.memory_log.as_deref(),
             )),
+            telemetry: Arc::new(telemetry(config, &self.sessions_dir)),
             web: Arc::new(crate::session_web::WebModule::new(config.clone(), root_model, keys)),
         }
     }

@@ -2836,6 +2836,7 @@ dependencies = [
  "mimalloc",
  "regex",
  "reqwest",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -2873,6 +2874,7 @@ dependencies = [
  "ultron-session-file",
  "ultron-session-journal",
  "ultron-signals",
+ "ultron-telemetry",
  "ultron-theme",
  "ultron-tui",
  "ultron-usage",
@@ -3219,6 +3221,7 @@ version = "1.0.2"
 dependencies = [
  "base64 0.23.1",
  "fancy-regex 0.19.2",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -3234,6 +3237,7 @@ dependencies = [
  "ultron-resources",
  "ultron-session-journal",
  "ultron-signals",
+ "ultron-telemetry",
  "yaml-rust2",
 ]
 
@@ -3472,6 +3476,17 @@ dependencies = [
  "nix",
  "rustix",
  "signal-hook",
+]
+
+[[package]]
+name = "ultron-telemetry"
+version = "1.0.2"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ultron-session-journal",
 ]
 
 [[package]]

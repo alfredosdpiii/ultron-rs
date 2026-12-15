@@ -200,6 +200,7 @@ _LAZY_BRIDGE_APIS: tuple[tuple[str, str, str], ...] = (
     ("schedule", "schedule_api", "Schedule"),
     ("diagram", "diagram_api", "Diagram"),
     ("sessions", "sessions_api", "Sessions"),
+    ("telemetry", "telemetry_api", "Telemetry"),
     ("judge", "judge_api", "Judge"),
     ("knowledge", "knowledge_api", "KnowledgeApi"),
     ("web", "web_api", "Web"),

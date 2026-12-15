@@ -7,6 +7,8 @@
 //!   `ultron/memory.ts` and the dispatch of `ultron/worker-services.ts`;
 //! - `images.*`: image generation through the OpenRouter images API, saved to files ([`images`]);
 //! - `sessions.*`: stored sessions listed, grepped and read as spans, read-only ([`sessions`]);
+//! - `telemetry.*`: stored sessions projected into a SQLite store and queried for patterns, cost and scopes
+//!   ([`telemetry`]);
 //! - `hints.*`: per-lane hint mutes (`ultron/rlm/hints.ts`), and [`cell_hints`], the situational hints a cell's
 //!   result ends with;
 //! - `tools.*`: extension tool calls from the REPL, detached after `yield_after` (`ultron/rlm/extension-tools.ts`);
@@ -39,6 +41,7 @@ pub mod sessions;
 pub mod skills;
 pub mod store;
 pub mod tasks;
+pub mod telemetry;
 pub mod tool_calls;
 pub mod util;
 
@@ -62,6 +65,7 @@ pub use schedules::SchedulesModule;
 pub use sessions::SessionsModule;
 pub use skills::{PinnedSkill, SkillLoader, SkillSource, SkillsModule};
 pub use tasks::{RootOnly, TaskHost};
+pub use telemetry::TelemetryModule;
 pub use tool_calls::{ToolCallEnd, ToolCalls, ToolInfo, ToolRunner};
 
 /// One host request as a module sees it (TS `HostModuleRequest` plus the `NativeHostApi`).

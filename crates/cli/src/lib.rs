@@ -52,6 +52,7 @@ pub mod skills_cli;
 pub mod startup;
 pub mod startup_checks;
 pub mod telemetry;
+mod telemetry_cli;
 pub mod terminal_settings;
 pub mod themes;
 pub mod tools_manager;
@@ -256,6 +257,13 @@ const COMMANDS: &[Command] = &[
         proxy: false,
         typescript: false,
         run: |argv, env, out, err| session_cli::run(&argv[1..], env, out, err),
+    },
+    Command {
+        names: &["telemetry"],
+        package_files: false,
+        proxy: false,
+        typescript: false,
+        run: |argv, env, out, err| telemetry_cli::run(&argv[1..], env, out, err),
     },
     Command {
         names: &["judge"],
