@@ -185,6 +185,15 @@ class BuildEnsemblePlanTest(unittest.TestCase):
         lanes = ensemble.build_ensemble_plan(10, ["groq/a", "groq/b"])
         self.assertEqual([lane.model for lane in lanes], ["groq/a", "groq/b", "groq/a"])
         self.assertEqual([lane.name for lane in lanes], ["core-opus", "core-openai", "ops-haiku"])
+        three = ensemble.build_ensemble_plan(10, ["groq/a", "groq/b", "groq/c"])
+        self.assertEqual([lane.model for lane in three], ["groq/a", "groq/b", "groq/c"])
+
+    def test_single_or_no_finder_model_keeps_default_ensemble(self) -> None:
+        defaults = ["claude-subscription/claude-opus-5-5", "cliproxyapi/gpt-6.1-terra", "claude-subscription/claude-haiku-5-5"]
+        for finders in ([], ["claude-subscription/claude-sonnet-5-5"]):
+            lanes = ensemble.build_ensemble_plan(10, finders)
+            self.assertEqual([lane.model for lane in lanes], defaults, f"a both-mode finder list {finders} must not replace the ensemble")
+        self.assertEqual(lanes[2].thinking, "medium", "ops-haiku runs at medium thinking")
 
 
 class RunEnsembleTest(unittest.TestCase):
@@ -315,7 +324,7 @@ class EnsembleFallbackTest(unittest.TestCase):
         self.assertEqual(lanes["core-openai"].fallback_models, (SONNET, HAIKU))
         self.assertEqual(lanes["core-opus"].fallback_models, (SONNET, HAIKU))
         self.assertEqual(lanes["ops-haiku"].fallback_models, (), "ops-haiku already runs on the last fallback")
-        overridden = ensemble.build_ensemble_plan(10, [SONNET])
+        overridden = ensemble.build_ensemble_plan(10, [SONNET, TERRA])
         self.assertEqual(overridden[2].fallback_models, (HAIKU,), "a non-Haiku ops lane falls back to Haiku")
 
     def test_failed_primary_falls_back_to_sonnet_and_completes(self) -> None:

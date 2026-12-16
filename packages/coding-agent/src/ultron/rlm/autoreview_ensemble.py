@@ -96,14 +96,17 @@ def _fallbacks(lane: EnsembleLaneSpec) -> tuple[str, ...]:
 
 
 def build_ensemble_plan(changed_lines: int, finder_models: list[str]) -> list[EnsembleLaneSpec]:
-    """The three lanes; `finder_models`, when given, replace the default models in turn."""
+    """The three lanes; two or more `finder_models` replace the default models in turn.
+
+    A single finder model is the user's `both`-mode default, not an ensemble roster, so it keeps the defaults.
+    """
     opus_thinking = "high" if changed_lines <= LARGE_DIFF_LINES else "medium"
     lanes = [
         EnsembleLaneSpec("core-opus", "core", DEFAULT_CORE_ANTHROPIC, opus_thinking, CORE_ROUNDS, True),
         EnsembleLaneSpec("core-openai", "boundary", DEFAULT_CORE_OPENAI, "high", CORE_ROUNDS, True),
         EnsembleLaneSpec("ops-haiku", "ops", DEFAULT_OPS_ANTHROPIC, "medium", OPS_ROUNDS, False),
     ]
-    if finder_models:
+    if len(finder_models) >= 2:
         lanes = [replace(lane, model=finder_models[index % len(finder_models)]) for index, lane in enumerate(lanes)]
     return [replace(lane, fallback_models=_fallbacks(lane)) for lane in lanes]
 
