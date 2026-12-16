@@ -459,15 +459,22 @@ class EnsembleEditorialTest(unittest.TestCase):
         self.assertIn(same_lane, kept, "same-lane findings are never collapsed")
         self.assertIn(far, kept, "a lookalike more than 25 lines away stays")
 
-    def test_cap_keeps_the_ten_most_consequential_correctness_and_quint_findings(self) -> None:
+    def test_default_keeps_every_finding_and_an_explicit_limit_keeps_the_most_consequential(self) -> None:
         bugs = [_curated(f"m{k}.py", 1, f"bug {k}", level="high") for k in range(8)]
         quint_findings = [_curated(f"q{k}.qnt", 1, f"invariant {k}", source="ensemble:quint", level="medium",
                                    category="documentation") for k in range(2)]
         nits = [_curated(f"d{k}.md", 1, f"doc {k}", level="medium", category=category)
                 for k, category in enumerate(["documentation", "maintainability", "conventions", "nit"])]
         config = _curated("ci.yml", 1, "config nit", level="low", category="correctness")
-        kept, _, cut = ensemble.curate_ensemble_findings([*nits, config, *quint_findings, *bugs])
-        self.assertEqual(len(kept), ensemble.ENSEMBLE_MAX_FINDINGS)
+        items = [*nits, config, *quint_findings, *bugs]
+        everything, _, uncut = ensemble.curate_ensemble_findings(items)
+        self.assertEqual(len(everything), 15, "no hard cap by default")
+        self.assertEqual(uncut, 0)
+        self.assertEqual([item["level"] for item in everything[:10]], ["high"] * 8 + ["medium"] * 2,
+                         "most consequential first")
+        self.assertEqual(everything[-1]["claim"], "config nit", "low findings rank last")
+        kept, _, cut = ensemble.curate_ensemble_findings(items, limit=10)
+        self.assertEqual(len(kept), 10)
         self.assertEqual(cut, 5)
         self.assertEqual({item["claim"] for item in kept},
                          {item["claim"] for item in [*bugs, *quint_findings]},

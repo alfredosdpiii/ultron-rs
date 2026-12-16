@@ -314,9 +314,11 @@ def without_lint_noise(static: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [item for item in static if item.get("source") != LINT_SOURCE or item.get("level") not in LINT_NOISE_LEVELS]
 
 
-def curate_ensemble_findings(findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
-    """The ensemble's report: cross-lane near-duplicates collapsed into the most severe, best-evidenced of them, then
-    the `ENSEMBLE_MAX_FINDINGS` most consequential findings. Returns (kept, collapsed, cut)."""
+def curate_ensemble_findings(
+    findings: list[dict[str, Any]], *, limit: int | None = None
+) -> tuple[list[dict[str, Any]], int, int]:
+    """The ensemble's report: cross-lane near-duplicates collapsed into the most severe, best-evidenced of them,
+    ranked most consequential first and cut to `limit` only when one is given. Returns (kept, collapsed, cut)."""
     kept: list[dict[str, Any]] = []
     by_strength = sorted(findings, key=lambda item: (_level_index(item), -len(str(item.get("evidence") or ""))))
     for finding in by_strength:
@@ -326,4 +328,4 @@ def curate_ensemble_findings(findings: list[dict[str, Any]]) -> tuple[list[dict[
         else:
             twin["reviewers"] = list(dict.fromkeys([*twin["reviewers"], *finding["reviewers"]]))
     ranked = sorted(kept, key=_editorial_rank)
-    return ranked[:ENSEMBLE_MAX_FINDINGS], len(findings) - len(kept), len(ranked[ENSEMBLE_MAX_FINDINGS:])
+    return ranked[:limit], len(findings) - len(kept), len(ranked[limit:]) if limit is not None else 0
