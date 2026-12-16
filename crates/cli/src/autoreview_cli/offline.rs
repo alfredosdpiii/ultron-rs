@@ -77,6 +77,25 @@ fn put_when(out: &mut Map<String, Value>, key: &str, from: &Map<String, Value>, 
     }
 }
 
+/// Whether the review's adjudication of targeted findings asked anything: only then does the result carry
+/// `blind.ensemble`, and each finding's `blind` status.
+fn ensemble_asked(result: &Map<String, Value>) -> bool {
+    result
+        .get("blind")
+        .is_some_and(|blind| blind["ensemble"]["asked"].as_u64().is_some_and(|n| n > 0))
+}
+
+/// The top-level `blind`: the whole stage when it asked, or when only the ensemble's adjudication did.
+fn put_blind(out: &mut Map<String, Value>, result: &Map<String, Value>, ensemble_asked: bool) {
+    if ensemble_asked {
+        put_present(out, "blind", result, "blind");
+    } else {
+        put_when(out, "blind", result, |blind| {
+            blind["asked"].as_u64().is_some_and(|n| n > 0)
+        });
+    }
+}
+
 /// `x ?? fallback`: a missing or null value takes the fallback.
 fn or_else(from: &Map<String, Value>, field: &str, fallback: Value) -> Value {
     match from.get(field) {
@@ -159,6 +178,9 @@ fn format_offline_dropped(result: &Map<String, Value>, empty: &Map<String, Value
     dropped.insert("refutedByTest".into(), or_else(dropped_in, "refutedByTest", json!(0)));
     dropped.insert("duplicateOf".into(), or_else(dropped_in, "duplicateOf", json!([])));
     put_present(&mut dropped, "preexisting", dropped_in, "preexisting");
+    put_when(&mut dropped, "rejectedFindings", dropped_in, |records| {
+        records.as_array().is_some_and(|items| !items.is_empty())
+    });
     put_when(&mut dropped, "refutedByInvestigator", dropped_in, |entries| {
         entries.as_array().is_some_and(|items| !items.is_empty())
     });
@@ -239,13 +261,20 @@ pub fn offline_json(
         .enumerate()
         .map(|(position, index)| (index, position + 1))
         .collect();
+    let with_blind = ensemble_asked(result);
     let findings: Vec<Value> = result
         .get("findings")
         .and_then(Value::as_array)
         .map_or_default(Vec::as_slice)
         .iter()
         .enumerate()
-        .map(|(index, finding)| format_offline_finding(index, finding, &inline, &in_body, &ranks, &empty))
+        .map(|(index, finding)| {
+            let mut out = format_offline_finding(index, finding, &inline, &in_body, &ranks, &empty);
+            if let Some(status) = finding.get("blind").filter(|_| with_blind) {
+                out["blind"] = status.clone();
+            }
+            out
+        })
         .collect();
     let dropped = format_offline_dropped(result, &empty);
     let timing_in = object(result.get("timing"), &empty);
@@ -305,9 +334,7 @@ pub fn offline_json(
         found["findings"].as_u64().is_some_and(|n| n > 0)
             || found["contradicted"].as_array().is_some_and(|items| !items.is_empty())
     });
-    put_when(&mut out, "blind", result, |blind| {
-        blind["asked"].as_u64().is_some_and(|n| n > 0)
-    });
+    put_blind(&mut out, result, with_blind);
     out.insert("notChecked".into(), array_copy(result.get("notChecked")));
     Ok(Value::Object(out))
 }
@@ -855,3 +882,6 @@ pub(super) fn offline_spec(
     }
     Value::Object(spec)
 }
+
+#[cfg(test)]
+mod tests;

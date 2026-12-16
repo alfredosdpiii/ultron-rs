@@ -94,9 +94,10 @@ Options:
                                repository (nothing is executed); both (default) does one after the other, each
                                finding verified by a verifier frame. Experimental: hybrid runs both as discovery and
                                verifies each candidate with a host-written check program; compiled has one planner
-                               write the whole program; ensemble runs three whole-change investigators at once (two
-                               core lanes on Claude Opus and GPT, one ops lane on Claude Haiku; --finder-models
-                               replaces them in turn)
+                               write the whole program; ensemble runs role lanes at once: core on Claude Opus (a large
+                               change may be partitioned), boundary on GPT, integration on Claude Sonnet, ops on
+                               Claude Haiku; --finder-models replaces them in turn, and a single default finder
+                               does not override the lanes)
   --verify-candidates <n>      review --mode hybrid (experimental): candidates verified at most (default:
                                autoreview.verifyCandidates, 12)
   --deep-model <p/m>           review: the model of the deep pass's investigators (default: the finder model)

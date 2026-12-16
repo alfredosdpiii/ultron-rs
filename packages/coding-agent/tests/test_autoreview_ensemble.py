@@ -23,6 +23,7 @@ infer_api = importlib.import_module("infer_api")
 review_api = importlib.import_module("review_api")
 ensemble = importlib.import_module("autoreview_ensemble")
 quint = importlib.import_module("autoreview_quint_ephemeral")
+judge = importlib.import_module("autoreview_ensemble_judge")
 
 BASE_CALC = """def total(items):
     s = 0
@@ -69,6 +70,7 @@ class _World:
         _git(self.root, "commit", "-qm", "base")
         self.base = _git(self.root, "rev-parse", "HEAD")
         for name, text in (head or {"calc.py": HEAD_CALC}).items():
+            Path(self.root, name).parent.mkdir(parents=True, exist_ok=True)
             Path(self.root, name).write_text(text)
         _git(self.root, "add", ".")
         _git(self.root, "commit", "-qm", "head")
@@ -115,12 +117,17 @@ Reply = Callable[[int, str, list[str]], Any]
 class FakeFrames:
     """The `FramesRunner` surface `investigate` uses, scripted per lane label."""
 
-    def __init__(self, script: dict[str, Reply]) -> None:
+    def __init__(self, script: dict[str, Reply], *, gate: bool = True,
+                 fail: set[tuple[str, str]] | None = None) -> None:
         self.script = script
+        self.gate = gate
+        self.fail = fail or set()
         self.calls: list[dict[str, Any]] = []
         self.timings: list[dict[str, Any]] = []
         self.in_flight = 0
         self.peak = 0
+        self.lane_in_flight: dict[str, int] = {}
+        self.lane_peak: dict[str, int] = {}
         self.all_in = asyncio.Event()
 
     async def run(self, phase: str, jobs: list[Any], *, contract: Any, model: Any, thinking: Any,
@@ -128,27 +135,45 @@ class FakeFrames:
         (label, task, views), = jobs
         index = sum(1 for call in self.calls if call["label"] == label)
         self.calls.append({"phase": phase, "label": label, "task": task, "views": list(views),
-                           "contract": contract, "model": model, "thinking": thinking})
+                           "contract": contract, "model": model, "thinking": thinking, "cutoff": cutoff})
+        lane = label.split("#")[0]
         self.in_flight += 1
+        self.lane_in_flight[lane] = self.lane_in_flight.get(lane, 0) + 1
         self.peak = max(self.peak, self.in_flight)
-        if self.in_flight == 3:
+        self.lane_peak[lane] = max(self.lane_peak.get(lane, 0), self.lane_in_flight[lane])
+        if self.in_flight == len(self.script):
             self.all_in.set()
-        if index == 0:
+        if self.gate and index == 0:
             await asyncio.wait_for(self.all_in.wait(), timeout=2)
+        else:
+            for _ in range(5):
+                await asyncio.sleep(0)
         self.in_flight -= 1
-        return [self.script[label](index, task, views)]
+        self.lane_in_flight[lane] -= 1
+        if (label, str(model)) in self.fail:
+            return [infer_api.Incomplete({"reason": "quota"})]
+        reply = self.script[label] if label in self.script else self.script[lane]
+        return [reply(index, task, views)]
 
     def of(self, label: str) -> list[dict[str, Any]]:
         return [call for call in self.calls if call["label"] == label]
 
 
-def _run(world: _World, frames: FakeFrames, changed_lines: int = 3) -> dict[str, Any]:
+LANES = ("core-opus", "core-openai", "ops-haiku", "integration-sonnet")
+
+
+def _quiet() -> dict[str, Reply]:
+    return {name: (lambda index, task, views: _done()) for name in LANES}
+
+
+def _run(world: _World, frames: FakeFrames, changed_lines: int = 3, *, finder_models: list[str] | None = None,
+         cutoff: float | None = None) -> dict[str, Any]:
     repo = ensemble.open_repo(world.root, world.head, None, world.diff_text)
-    lanes = ensemble.build_ensemble_plan(changed_lines, [])
+    lanes = ensemble.build_ensemble_plan(changed_lines, finder_models or [])
     views = ensemble.base_views(world.diff_text, world.range, ["Title: calc fixes"])
     return asyncio.run(
         ensemble.run_ensemble(frames, repo, lanes, files=world.files, base_views=views,
-                              cutoff=None, clock=time.monotonic)
+                              cutoff=cutoff, clock=time.monotonic)
     )
 
 
@@ -161,35 +186,34 @@ class BuildEnsemblePlanTest(unittest.TestCase):
                 ("core-opus", "core", "claude-subscription/claude-opus-5-5"),
                 ("core-openai", "boundary", "cliproxyapi/gpt-6.1-terra"),
                 ("ops-haiku", "ops", "claude-subscription/claude-haiku-5-5"),
+                ("integration-sonnet", "integration", "claude-subscription/claude-sonnet-5-5"),
             ],
         )
-        self.assertEqual([lane.thinking for lane in lanes], ["high", "high", "medium"])
+        self.assertEqual([lane.thinking for lane in lanes], ["high", "high", "medium", "high"])
         for lane in lanes:
             provider = lane.model.split("/", 1)[0]
             self.assertIn(provider, ("claude-subscription", "cliproxyapi"), f"{lane.name} must stay on Anthropic or OpenAI")
-        self.assertEqual([lane.max_rounds for lane in lanes], [10, 10, 8])
-        self.assertEqual([lane.sweep for lane in lanes], [True, True, False], "only core lanes run the gap sweep")
+        self.assertEqual([lane.max_rounds for lane in lanes], [10, 10, 8, 10])
+        self.assertEqual([lane.sweep for lane in lanes], [True, True, False, False], "only core lanes run the gap sweep")
+        self.assertEqual(len({lane.name for lane in lanes}), 4, "every lane is a distinct job")
+        self.assertEqual(len({ensemble.lane_task(lane.role) for lane in lanes}), 4, "no two lanes share a prompt")
 
-    def test_core_opus_thinking_steps_down_above_large_diff_threshold(self) -> None:
-        at_limit = ensemble.build_ensemble_plan(ensemble.LARGE_DIFF_LINES, [])
-        above = ensemble.build_ensemble_plan(ensemble.LARGE_DIFF_LINES + 1, [])
-        self.assertEqual(ensemble.LARGE_DIFF_LINES, 2_500)
-        self.assertEqual(at_limit[0].thinking, "high", "<=2500 LOC keeps core-opus on high")
-        self.assertEqual(above[0].thinking, "medium", ">2500 LOC must drop core-opus to medium")
-        self.assertEqual(
-            [lane.thinking for lane in at_limit[1:]], [lane.thinking for lane in above[1:]],
-            "only core-opus reacts to the diff size",
-        )
+    def test_core_opus_stays_high_at_any_size_because_large_diffs_are_split_instead(self) -> None:
+        for lines in (10, ensemble.LARGE_DIFF_LINES, ensemble.LARGE_DIFF_LINES + 1, 50_000):
+            lanes = ensemble.build_ensemble_plan(lines, [])
+            self.assertEqual([lane.thinking for lane in lanes], ["high", "high", "medium", "high"], lines)
 
     def test_finder_models_override_lane_models_in_turn(self) -> None:
         lanes = ensemble.build_ensemble_plan(10, ["groq/a", "groq/b"])
-        self.assertEqual([lane.model for lane in lanes], ["groq/a", "groq/b", "groq/a"])
-        self.assertEqual([lane.name for lane in lanes], ["core-opus", "core-openai", "ops-haiku"])
+        self.assertEqual([lane.model for lane in lanes], ["groq/a", "groq/b", "groq/a", "groq/b"])
+        self.assertEqual([lane.name for lane in lanes], list(LANES))
         three = ensemble.build_ensemble_plan(10, ["groq/a", "groq/b", "groq/c"])
-        self.assertEqual([lane.model for lane in three], ["groq/a", "groq/b", "groq/c"])
+        self.assertEqual([lane.model for lane in three], ["groq/a", "groq/b", "groq/c", "groq/a"])
+        self.assertEqual([lane.thinking for lane in three], ["high", "high", "medium", "high"],
+                         "an override replaces the model, never the lane's job or effort")
 
     def test_single_or_no_finder_model_keeps_default_ensemble(self) -> None:
-        defaults = ["claude-subscription/claude-opus-5-5", "cliproxyapi/gpt-6.1-terra", "claude-subscription/claude-haiku-5-5"]
+        defaults = [OPUS, TERRA, HAIKU, SONNET]
         for finders in ([], ["claude-subscription/claude-sonnet-5-5"]):
             lanes = ensemble.build_ensemble_plan(10, finders)
             self.assertEqual([lane.model for lane in lanes], defaults, f"a both-mode finder list {finders} must not replace the ensemble")
@@ -215,10 +239,11 @@ class RunEnsembleTest(unittest.TestCase):
             "core-opus": opus,
             "core-openai": lambda index, task, views: _done(ZERO_DIVIDE) if index == 0 else _done(),
             "ops-haiku": lambda index, task, views: _done(),
+            "integration-sonnet": lambda index, task, views: _done(),
         })
         out = _run(self.world, frames)
 
-        self.assertEqual(frames.peak, 3, "the three lanes must be in flight together")
+        self.assertEqual(frames.peak, 4, "the four lanes must be in flight together")
         for call in frames.calls:
             self.assertIs(call["contract"], autoreview_deep_repo.DEEP_CONTRACT, f"{call['label']} must use DEEP_CONTRACT")
             self.assertTrue(any(self.world.range in view for view in call["views"]),
@@ -238,7 +263,7 @@ class RunEnsembleTest(unittest.TestCase):
         claims = sorted(item["claim"] for item in out["findings"])
         self.assertEqual(claims, sorted([OFF_BY_ONE["claim"], ZERO_DIVIDE["claim"], SWEEP_FIND["claim"]]))
         self.assertEqual(out["incomplete"], [])
-        self.assertEqual([record["lens"] for record in out["lanes"]], ["core-opus", "core-openai", "ops-haiku"])
+        self.assertEqual([record["lens"] for record in out["lanes"]], list(LANES))
 
     def test_distinct_neighbours_survive_and_true_duplicates_merge(self) -> None:
         neighbour = _raw(4, "Prices are read with items[i]['price'], so a missing price key raises KeyError for partial rows.",
@@ -247,6 +272,7 @@ class RunEnsembleTest(unittest.TestCase):
             "core-opus": lambda index, task, views: _done(OFF_BY_ONE) if index == 0 else _done(),
             "core-openai": lambda index, task, views: _done(neighbour) if index == 0 else _done(),
             "ops-haiku": lambda index, task, views: _done(OFF_BY_ONE_AGAIN),
+            "integration-sonnet": lambda index, task, views: _done(),
         })
         out = _run(self.world, frames)
         records: list[dict[str, Any]] = []
@@ -261,6 +287,7 @@ class RunEnsembleTest(unittest.TestCase):
             "core-opus": lambda index, task, views: _done(OFF_BY_ONE),
             "core-openai": lambda index, task, views: infer_api.Incomplete({"reason": "contract"}),
             "ops-haiku": lambda index, task, views: ["not", "an", "object"],
+            "integration-sonnet": lambda index, task, views: _done(),
         })
         out = _run(self.world, frames)
         self.assertEqual(len(out["incomplete"]), 1)
@@ -269,6 +296,7 @@ class RunEnsembleTest(unittest.TestCase):
         self.assertEqual({item["claim"] for item in out["findings"]}, {OFF_BY_ONE["claim"]})
 
 
+CLI_MARKER = "You review one pull request as one investigator of an ensemble"
 TERRA = "cliproxyapi/gpt-6.1-terra"
 OPUS = "claude-subscription/claude-opus-5-5"
 SONNET = "claude-subscription/claude-sonnet-5-5"
@@ -294,6 +322,8 @@ class _PipelineRlm:
         if tasks[0] in (quint.QUINT_TASK, quint.REPAIR_TASK):
             self.quint_models.append(model)
             return [self.quint_reply]
+        if tasks[0] == judge.TASK:
+            return [infer_api.FrameError({"error": f"{model}: no adjudication scripted"})]
         if not tasks[0].startswith(ensemble.ENSEMBLE_RULES):
             self.verifier_items.append(repr(items))
             if "several findings" in tasks[0]:
@@ -330,6 +360,7 @@ class EnsembleFallbackTest(unittest.TestCase):
         self.assertEqual(lanes["ops-haiku"].fallback_models, (), "ops-haiku already runs on the last fallback")
         overridden = ensemble.build_ensemble_plan(10, [SONNET, TERRA])
         self.assertEqual(overridden[2].fallback_models, (HAIKU,), "a non-Haiku ops lane falls back to Haiku")
+        self.assertEqual(lanes["integration-sonnet"].fallback_models, (HAIKU,), "Sonnet never falls back to itself")
 
     def test_failed_primary_falls_back_to_sonnet_and_completes(self) -> None:
         result, rlm = _review({OPUS: _done(), SONNET: _done(ZERO_DIVIDE), HAIKU: _done()})
@@ -355,36 +386,43 @@ class EnsembleFallbackTest(unittest.TestCase):
     def test_whole_chain_failing_fails_the_review_closed(self) -> None:
         result, rlm = _review({OPUS: _done(OFF_BY_ONE)})
         self.assertEqual(result["mode"], "ensemble")
-        self.assertEqual((rlm.models.count(TERRA), rlm.models.count(SONNET)), (1, 1),
-                         "core-openai tries its primary and Sonnet once each before Haiku")
+        self.assertEqual((rlm.models.count(TERRA), rlm.models.count(SONNET)), (1, 2),
+                         "core-openai tries its primary and Sonnet once; integration-sonnet's primary is Sonnet")
         self.assertFalse(result["complete"], "a lane whose every model failed must fail the review closed")
         self.assertTrue(any("core-openai" in note for note in result["incomplete"]))
         self.assertTrue(any("ops-haiku" in note for note in result["incomplete"]))
         self.assertIn(OFF_BY_ONE["claim"], _confirmed_claims(result), "the core-opus finding must still be reported")
         lanes = [record["lens"] for record in result["timing"]["investigators"]]
-        self.assertEqual(lanes, ["core-opus", "core-openai", "ops-haiku"])
+        self.assertEqual(lanes, list(LANES))
 
 
 class ComplementaryLanesTest(unittest.TestCase):
     def test_each_lane_gets_its_own_angle(self) -> None:
-        core, boundary, ops = (ensemble.lane_task(role) for role in ("core", "boundary", "ops"))
-        self.assertEqual(len({core, boundary, ops}), 3, "the three lanes must not share one prompt")
-        for marker in ("A. Line by line", "B. Removed behaviour", "C. Callers across files", "CLAUDE.md", "REVIEW.md"):
+        core, boundary, ops, integration = (
+            ensemble.lane_task(role) for role in ("core", "boundary", "ops", "integration")
+        )
+        self.assertEqual(len({core, boundary, ops, integration}), 4, "the four lanes must not share one prompt")
+        for marker in ("A. Line by line: read", "equivalent inputs", "B. Removed behaviour", "C. Callers across files"):
             self.assertIn(marker, core)
+        for marker in ("F. Caller paths", "G. Cross-path agreement", "grep"):
+            self.assertIn(marker, integration)
+        for task in (core, boundary, integration):
+            self.assertNotIn("CLAUDE.md", task, "conventions belong to the ops lane")
         for marker in ("D. Inputs at their limits", "E. State over time", "offsets that shift", "split across chunks",
                        "NULL", "retries", "Wrappers and proxies"):
             self.assertIn(marker, boundary)
-        for marker in ("migrations", "recovered", "guard tests", "no test pins", ".env", "README", "schemas"):
+        for marker in ("migrations", "recovered", "guard tests", "no test pins", ".env", "README", "schemas",
+                       "CLAUDE.md", "REVIEW.md", "conventions"):
             self.assertIn(marker, ops)
         self.assertNotIn("E. State over time", core)
         self.assertNotIn("A. Line by line", boundary)
 
     def test_lane_prompt_is_recall_first_with_the_lookup_protocol(self) -> None:
-        for role in ("core", "boundary", "ops"):
+        for role in ("core", "boundary", "ops", "integration"):
             task = ensemble.lane_task(role)
             self.assertIn("recall", task)
-            self.assertIn("at least 5 findings", task)
-            self.assertIn("up to 12", task)
+            self.assertIn("by scenario", task)
+            self.assertNotRegex(task, r"at least \d+ findings|up to \d+\b(?! round)|Target at least", "no finding quota")
             self.assertNotIn("Zero findings is a normal answer", task, "the precision stance starved the lanes")
             self.assertNotIn("precision matters more than coverage", task)
             for request in ('{"read":', '{"grep":', '{"list":', '{"recall":', "- findings:", "- done:"):
@@ -409,15 +447,215 @@ class ComplementaryLanesTest(unittest.TestCase):
     def test_lanes_receive_their_angle_in_a_run(self) -> None:
         world = _World()
         try:
-            frames = FakeFrames({name: (lambda index, task, views: _done())
-                                 for name in ("core-opus", "core-openai", "ops-haiku")})
+            frames = FakeFrames(_quiet())
             _run(world, frames)
         finally:
             world.close()
-        first = {label: frames.of(label)[0]["task"] for label in ("core-opus", "core-openai", "ops-haiku")}
+        first = {label: frames.of(label)[0]["task"] for label in LANES}
         self.assertIn("A. Line by line", first["core-opus"])
         self.assertIn("D. Inputs at their limits", first["core-openai"])
         self.assertIn("guard tests", first["ops-haiku"])
+        self.assertIn("F. Caller paths", first["integration-sonnet"])
+        for task in first.values():
+            self.assertTrue(task.startswith(CLI_MARKER), "the first prompt line is the marker the CLI fake keys on")
+
+
+def _spread_world() -> _World:
+    """Three production files in two directories, one test and one doc, each changed by two lines."""
+    names = ("pkg/a.py", "pkg/b.py", "svc/c.py", "tests/test_a.py", "docs/guide.md")
+    world = _World({name: "def f():\n    return 1\n" for name in names},
+                   {name: "def f():\n    return 2\n" for name in names})
+    world.diff_text = "\n".join(
+        f"File: {item.path} (modified)\n\n" + "\n".join(line for hunk in item.hunks for line in review_api.render_hunk(hunk))
+        for item in world.files
+    )
+    return world
+
+
+def _spread_finding(path: str, claim: str) -> dict[str, Any]:
+    return dict(OFF_BY_ONE, file=path, line=2, claim=claim, evidence=[{"path": path, "line": 2, "quote": "return 2"}])
+
+
+def _diff(path: str, added: int) -> Any:
+    hunk = review_api.Hunk(1, 0, 1, added, "", [review_api.DiffLine("+", "x", None, n) for n in range(1, added + 1)])
+    return review_api.FileDiff(path, hunks=[hunk])
+
+
+class PartitionCoreTest(unittest.TestCase):
+    def test_a_change_within_the_limit_is_one_core_context(self) -> None:
+        files = [_diff("a/x.py", 3), _diff("b/y.py", 2)]
+        self.assertEqual(ensemble.partition_core(files, 5), [])
+
+    def test_every_production_file_lands_in_exactly_one_context_grouped_by_directory(self) -> None:
+        files = [_diff("a/x.py", 3), _diff("b/y.py", 4), _diff("a/z.py", 2), _diff("tests/test_x.py", 90),
+                 _diff("docs/g.md", 90), _diff("c/w.py", 1)]
+        foci = ensemble.partition_core(files, 5)
+        owned = [path for focus in foci for path in focus.files]
+        self.assertEqual(sorted(owned), ["a/x.py", "a/z.py", "b/y.py", "c/w.py"], "tests and docs are not core scope")
+        self.assertEqual(len(owned), len(set(owned)))
+        self.assertEqual([focus.number for focus in foci], list(range(1, len(foci) + 1)))
+        self.assertTrue(all(focus.of == len(foci) for focus in foci))
+        self.assertTrue(all(focus.lines <= 5 for focus in foci), [focus.lines for focus in foci])
+        self.assertTrue(any({"a/x.py", "a/z.py"} <= set(focus.files) for focus in foci), "a directory stays together")
+
+    def test_an_oversized_directory_splits_by_file_and_an_oversized_file_stands_alone(self) -> None:
+        files = [_diff("a/x.py", 4), _diff("a/y.py", 4), _diff("a/huge.py", 9)]
+        foci = ensemble.partition_core(files, 5)
+        self.assertEqual(sorted(path for focus in foci for path in focus.files), ["a/huge.py", "a/x.py", "a/y.py"])
+        huge = next(focus for focus in foci if "a/huge.py" in focus.files)
+        self.assertEqual(huge.files, ("a/huge.py",))
+        self.assertEqual(huge.lines, 9, "a context over the limit is kept whole, not cut")
+
+
+class FocusedCoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.world = _spread_world()
+        patch = mock.patch.object(ensemble, "LARGE_DIFF_LINES", 4)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.world.close)
+
+    def test_large_core_runs_one_high_effort_context_per_focus_with_the_whole_change_map(self) -> None:
+        frames = FakeFrames(_quiet(), gate=False)
+        _run(self.world, frames, 5_000)
+        self.assertEqual(sorted({c["label"] for c in frames.calls}),
+                         ["core-openai", "core-opus#1", "core-opus#2", "integration-sonnet", "ops-haiku"])
+        first = {label: frames.of(label)[0] for label in ("core-opus#1", "core-opus#2")}
+        owners = {label: [p for p in ("pkg/a.py", "pkg/b.py", "svc/c.py") if f"File: {p}" in "\n".join(call["views"])]
+                  for label, call in first.items()}
+        self.assertEqual(sorted(path for paths in owners.values() for path in paths), ["pkg/a.py", "pkg/b.py", "svc/c.py"],
+                         "each production file is shown in exactly one core context")
+        for label, call in first.items():
+            text = "\n".join(call["views"])
+            self.assertEqual(call["thinking"], "high")
+            self.assertIn(self.world.range, text, "the original scope stays")
+            self.assertIn("Title: calc fixes", text, "the guides and context stay")
+            self.assertIn(f"context {label[-1]} of 2", text)
+            for path in ("pkg/a.py", "pkg/b.py", "svc/c.py", "tests/test_a.py", "docs/guide.md"):
+                self.assertIn(f"  {path} +1 -1", text, "the change map lists every changed file")
+            self.assertIn("A. Line by line: read", call["task"])
+        for label in ("core-openai", "ops-haiku", "integration-sonnet"):
+            text = "\n".join(frames.of(label)[0]["views"])
+            self.assertTrue(all(f"File: {p}" in text for p in ("pkg/a.py", "pkg/b.py", "svc/c.py", "tests/test_a.py")),
+                            f"{label} keeps the global view of the whole diff")
+
+    def test_focused_findings_survive_and_context_concurrency_is_capped(self) -> None:
+        script = _quiet()
+        first = _spread_finding("pkg/a.py", "pkg/a.py returns 2 where callers still expect 1.")
+        second = _spread_finding("svc/c.py", "svc/c.py returns 2 where callers still expect 1.")
+        script["core-opus#1"] = lambda index, task, views: _done(first) if index == 0 else _done()
+        script["core-opus#2"] = lambda index, task, views: _done(second) if index == 0 else _done()
+        with mock.patch.object(ensemble, "MAX_CORE_CONTEXTS", 1):
+            frames = FakeFrames(script, gate=False)
+            out = _run(self.world, frames, 5_000, cutoff=123.0)
+        self.assertEqual(frames.lane_peak["core-opus"], 1, "core contexts run behind the cap")
+        self.assertEqual({call["cutoff"] for call in frames.calls}, {123.0}, "every queued context keeps the cutoff")
+        self.assertEqual(sorted(item["claim"] for item in out["findings"]), sorted([first["claim"], second["claim"]]))
+        self.assertEqual([record["lens"] for record in out["lanes"]],
+                         ["core-opus#1", "core-opus#2", "core-openai", "ops-haiku", "integration-sonnet"])
+        self.assertEqual(out["incomplete"], [])
+
+    def test_a_focus_whose_diff_section_is_missing_gets_the_whole_diff(self) -> None:
+        repo = ensemble.open_repo(self.world.root, self.world.head, None, self.world.diff_text)
+        views = ensemble.base_views(self.world.diff_text, self.world.range, [])
+        focus = ensemble.ReviewFocus(1, 2, ("pkg/a.py", "gone/x.py"), 2)
+        self.assertEqual(ensemble.focus_views(views, focus, self.world.files, repo), views)
+
+    def test_a_failed_focus_falls_back_on_its_own_chain(self) -> None:
+        frames = FakeFrames(_quiet(), gate=False, fail={("core-opus#2", OPUS)})
+        out = _run(self.world, frames, 5_000)
+        self.assertEqual([c["model"] for c in frames.of("core-opus#2")][:2], [OPUS, SONNET])
+        self.assertEqual(out["incomplete"], [])
+        self.assertTrue(any("core-opus" in note and "fell back" in note for note in out["fallbacks"]))
+
+    def test_a_finding_source_names_the_context_and_model_that_answered(self) -> None:
+        finding = _spread_finding("pkg/a.py", "pkg/a.py returns 2 where callers still expect 1.")
+        script = _quiet()
+        script["core-opus#1"] = lambda index, task, views: _done(finding)
+        for failing, model in ((set(), OPUS), ({("core-opus#1", OPUS)}, SONNET)):
+            with self.subTest(model=model):
+                out = _run(self.world, FakeFrames(script, gate=False, fail=failing), 5_000)
+                self.assertTrue(out["findings"])
+                for item in out["findings"]:
+                    lens = item["source"].removeprefix("deep:")
+                    answered = [lane["model"] for lane in out["lanes"] if lane["lens"] == lens]
+                    self.assertEqual(answered, [model], f"{item['source']} names no single lane record")
+                    self.assertEqual(item["reviewers"], [item["source"]])
+
+    def test_overrides_replace_models_of_every_context_and_keep_the_jobs(self) -> None:
+        frames = FakeFrames(_quiet(), gate=False)
+        _run(self.world, frames, 5_000, finder_models=["local/a", "local/b"])
+        models = {label: {c["model"] for c in frames.of(label)} for label in
+                  ("core-opus#1", "core-opus#2", "core-openai", "ops-haiku", "integration-sonnet")}
+        self.assertEqual(models, {"core-opus#1": {"local/a"}, "core-opus#2": {"local/a"}, "core-openai": {"local/b"},
+                                  "ops-haiku": {"local/a"}, "integration-sonnet": {"local/b"}})
+
+
+class WholeChangeSizeTest(unittest.TestCase):
+    def test_a_large_change_of_mostly_tests_and_docs_still_narrows_the_core_to_production(self) -> None:
+        files = [_diff("a/x.py", 2), _diff("tests/test_x.py", 90), _diff("docs/g.md", 90)]
+        (focus,) = ensemble.partition_core(files, 5)
+        self.assertEqual((focus.number, focus.of, focus.files, focus.lines), (1, 1, ("a/x.py",), 2))
+
+    def test_a_small_change_and_a_change_without_production_files_keep_one_whole_core(self) -> None:
+        self.assertEqual(ensemble.partition_core([_diff("a/x.py", 2), _diff("tests/test_x.py", 2)], 5), [])
+        files = [_diff("tests/test_x.py", 90), _diff("docs/g.md", 90)]
+        self.assertEqual(ensemble.partition_core(files, 5), [])
+        lanes = ensemble.build_ensemble_plan(5_000, [])
+        self.assertEqual(ensemble.split_core(lanes, files), lanes)
+
+    def test_the_core_context_reads_production_files_only_while_other_lanes_keep_the_whole_diff(self) -> None:
+        world = _spread_world()
+        self.addCleanup(world.close)
+        with mock.patch.object(ensemble, "LARGE_DIFF_LINES", 8):
+            frames = FakeFrames(_quiet(), gate=False)
+            _run(world, frames, 5_000)
+        core = "\n".join(frames.of("core-opus#1")[0]["views"])
+        self.assertIn("context 1 of 1", core)
+        for path in ("pkg/a.py", "pkg/b.py", "svc/c.py"):
+            self.assertIn(f"File: {path}", core)
+        for path in ("tests/test_a.py", "docs/guide.md"):
+            self.assertNotIn(f"File: {path}", core, "tests and docs belong to the other lanes")
+            self.assertIn(f"  {path} +1 -1", core, "the change map still lists them")
+        for label in ("core-openai", "ops-haiku", "integration-sonnet"):
+            self.assertIn("File: tests/test_a.py", "\n".join(frames.of(label)[0]["views"]))
+
+
+class PromptRetentionTest(unittest.TestCase):
+    def test_the_prompt_does_not_ask_for_earlier_findings_the_host_already_keeps(self) -> None:
+        text = ensemble.ENSEMBLE_RULES
+        self.assertNotIn("you still hold", text, "no demand to repeat earlier findings")
+        self.assertIn("keeps every finding you report", text)
+        self.assertIn("refuted", text)
+
+
+class NoEvidenceLossTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.world = _World()
+        self.addCleanup(self.world.close)
+
+    def test_a_candidate_survives_a_later_read_or_empty_reply(self) -> None:
+        def opus(index: int, task: str, views: list[str]) -> Any:
+            if index == 0:
+                return {"findings": [OFF_BY_ONE], "requests": [{"read": {"path": "calc.py", "start": 1, "end": 11}}],
+                        "done": False}
+            if index == 1:
+                return {"findings": [], "requests": [{"read": {"path": "calc.py", "start": 1, "end": 5}}], "done": False}
+            return _done()
+
+        script = _quiet()
+        script["core-opus"] = opus
+        out = _run(self.world, FakeFrames(script))
+        self.assertEqual([item["claim"] for item in out["findings"]], [OFF_BY_ONE["claim"]])
+
+    def test_every_retained_candidate_is_reported_without_slicing(self) -> None:
+        many = [dict(OFF_BY_ONE, claim=f"Variant {n}: total() skips the last item because the loop stops one index short.")
+                for n in range(24)]
+        script = _quiet()
+        script["core-opus"] = lambda index, task, views: _done(*many) if index == 0 else _done()
+        out = _run(self.world, FakeFrames(script))
+        self.assertEqual(len(out["findings"]), 24)
+        self.assertEqual(out["dropped"], [])
 
 
 def _curated(file: str, line: int, claim: str, *, source: str = "deep:core-opus", level: str = "high",

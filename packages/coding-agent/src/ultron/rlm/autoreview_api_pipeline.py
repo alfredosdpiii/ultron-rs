@@ -11,6 +11,7 @@ import autoreview_blind as blind
 import autoreview_compiled as compiled
 import autoreview_deep as deep
 import autoreview_ensemble as ensemble
+import autoreview_ensemble_judge as ensemble_judge
 import autoreview_quint_ephemeral as quint_check
 import autoreview_static as static_checks
 from autoreview_api_guides import (
@@ -379,6 +380,7 @@ class ReviewPipeline:
         self.uncertain: list[dict[str, Any]] = []
         self.rejected: list[dict[str, Any]] = []
         self.blind_out: dict[str, Any] | None = None
+        self.adjudication: dict[str, Any] | None = None
 
     def _prepare_chunks_and_reviewers(self) -> None:
         post_text = _read_text(self.spec.get("postDiffPath"))
@@ -625,7 +627,7 @@ class ReviewPipeline:
                 self.stages,
                 self.not_checked,
             )
-        elif has_repo_chunks and self.mode == "minimal" and self.test_options is not None:
+        elif has_repo_chunks and self.mode in ("minimal", ensemble.MODE) and self.test_options is not None:
             self._run_minimal_tests()
         self._resolve_pass_flags()
 
@@ -1119,7 +1121,15 @@ class ReviewPipeline:
                     ensemble.build_ensemble_plan(self.changed_lines, self.cfg["finder_models"]),
                     files=self.scope.files,
                     base_views=ensemble.base_views(
-                        self.diff_text_all, diff_range, [self.shared, self.stated, self.path_guidance, rules]
+                        self.diff_text_all,
+                        diff_range,
+                        [
+                            self.shared,
+                            self.stated,
+                            self.path_guidance,
+                            rules,
+                            deep.tests_block(self.minimal_started) if self.minimal_started else "",
+                        ],
                     ),
                     cutoff=self.cfg["find_cutoff"],
                     clock=self.clock,
@@ -1504,6 +1514,33 @@ class ReviewPipeline:
         ]
         self.usage.cost += float(self.blind_out.get("costUsd") or 0)
 
+    def _record_adjudication(self, adjudication: dict[str, Any]) -> None:
+        self.not_checked += adjudication["notes"]
+        tally = {key: value for key, value in adjudication.items() if key != "notes"}
+        self.blind_out = {**(self.blind_out or {}), "ensemble": tally}
+
+    async def _adjudicate_observed(self, observed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Ensemble only: the opposite family judges the high or disputed lane findings the host merely pinned.
+        Returns `observed` less the refuted ones, which are posted as uncertain."""
+        if self.mode != ensemble.MODE:
+            return observed
+        lane_models = {record["lens"]: record["model"] for record in self.investigators if record.get("model")}
+        self.adjudication = await ensemble_judge.adjudicate(
+            self.frames_runner, observed, lane_models, self._blind_material,
+            thinking=self.cfg["verify_thinking"], cutoff=self.cfg["verify_cutoff"],
+        )
+        if self.adjudication is None:
+            return observed
+        self._record_adjudication(self.adjudication)
+        note = "the opposite model family did not find the claim in the code"
+        kept = []
+        for item in observed:
+            if item.get("blind") == "refuted":
+                self.uncertain.append(dict(item, verification=note))
+            else:
+                kept.append(item)
+        return kept
+
     def _collect_verification_candidates(
         self,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
@@ -1618,6 +1655,7 @@ class ReviewPipeline:
             )
 
         await self._run_blind_stage()
+        observed = await self._adjudicate_observed(observed)
         self._finalize_verification_results(
             observed, unverified, hybrid_confirmed, hybrid_refuted, hybrid_undecided
         )

@@ -76,6 +76,23 @@ fn verdict_for(body: &str, holds: bool) -> Value {
     json!({"verdict": "rejected", "evidence": "`if count == 0:` returns first.", "corrected_line": null, "severity": "minor", "scenario_holds": false})
 }
 
+/// Whether the request's reply contract requires `findings`, `requests` and `done`, in a deep pass or an ensemble lane.
+fn asks_deep_contract(body: &str) -> bool {
+    const MARK: &str = "Contract (JSON schema): ";
+    const REQUIRED: [&str; 3] = ["findings", "requests", "done"];
+    body.split(MARK).skip(1).any(|rest| {
+        let contract = rest.split("\nReply with only a JSON value").next().unwrap_or("");
+        let Ok(schema) = serde_json::from_str::<Value>(contract) else {
+            return false;
+        };
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        REQUIRED.iter().all(|name| required.contains(name))
+    })
+}
+
 /// The reply rules of the TypeScript test, over the request's messages as one decoded text.
 fn reply(body: &str, holds: bool) -> String {
     if body.contains("You check several findings of an automated pull request review") {
@@ -94,9 +111,7 @@ fn reply(body: &str, holds: bool) -> String {
     if body.contains("You check one finding of an automated pull request review") {
         return verdict_for(body, holds).to_string();
     }
-    if body.contains("You investigate one pull request beyond its diff")
-        || body.contains("You review one pull request as one of three investigators")
-    {
+    if asks_deep_contract(body) {
         if !body.contains("Your part: the claims") {
             return json!({"findings": [], "requests": [], "done": true}).to_string();
         }
@@ -458,184 +473,12 @@ fn case<'a>(recorded: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
-/// Where `ultron autoreview --help` differs from the recorded TypeScript text (recorded, Rust): the ban commands,
-/// `autoreview.ban`, `eval` and `register` are Rust only.
-const USAGE_EDITS: [(&str, &str); 6] = [
-    (
-        "  status                       Accounts, last poll, queue and recent reviews\n",
-        "  status                       Accounts, bans (when any), last poll, queue and recent reviews
-  ban <login> [--account <login | host/login | *>]
-                               Never review <login>'s pull requests, nor act on their review requests and mentions;
-                               for every logged-in account (*) unless --account limits it to one
-  unban <login> [--account <login | host/login | *>]
-                               Lift that ban (default: the one for every account, *)
-  bans                         The bans (autoreview.ban), by account
-",
-    ),
-    (
-        "  --json                       Machine-readable output (review, once, status)
-  --account <login>            review: the account to review as (default: the first logged-in account of the host)
-",
-        "  --json                       Machine-readable output (review, once, status, bans, eval, register)
-  --account <login>            review: the account to review as (default: the first logged-in account of the host);
-                               ban, unban: the reviewing account the ban is for (default: every account, *)
-",
-    ),
-    ("learn, skipBots.\n", "learn, skipBots, ban.\n"),
-    (
-        "investigators (default: the finder model)\n",
-        "investigators (default: the finder model)
-  --finder-models <p/m,p/m>    review: the finder frames take these models in turn (default: all on --model)
-",
-    ),
-    (
-        "  install | uninstall ",
-        "  eval <repo-dir>              Measure the reviewer on the repository's history: review the commits later reverted or
-                               fixed, and as many others as controls, and report how many it would have blocked
-  register [--repo owner/name] The failure-mode register: what went wrong in the recorded reviews (rejected
-                               findings, drops, what was not checked, the hits of the checks that caught their
-                               planted bug), and Loki rules proposed from review rules findings keep citing (written
-                               to <agent dir>/autoreview/loki-proposals.json for approval, never applied)
-  install | uninstall ",
-    ),
-    (
-        "                               autoreview.deadlineSeconds, none)\n",
-        "                               autoreview.deadlineSeconds, none)
-  --list                       eval: list the cases and review nothing (no model calls)
-  --limit <n>                  eval: reverted and fix-inducing commits reviewed at most (default 20)
-  --controls <n>               eval: other commits reviewed as controls (default: as many as --limit)
-  --scan <n>                   eval: commits of history searched for cases (default 2000)
-  --only <sha,...>             eval: review only the cases whose commits start with these
-  --labels <file>              eval: score recorded reviews against adjudicated labels instead (no review, no model
-                               call); with <repo-dir>, check that each defect's fix comes after its head
-  --packet                     eval --labels: print the blinded findings to label, and score nothing
-",
-    ),
-];
-
-/// Where the Rust review pipeline's verifier frames differ from the recorded TypeScript ones (recorded, Rust): a real
-/// problem in code the change did not touch is confirmed as pre-existing (`introduced: "before"`, reported apart and
-/// never blocking) instead of rejected.
-pub(crate) const VERIFIER_EDITS: [(&str, &str); 5] = [
-    (
-        "- rejected: the cited code does not do what the claim says, code shown elsewhere prevents the problem, the cited
-  line does not exist, or the claim concerns code this change did not touch. Also rejected: a tests finding
-  whose named change an existing test shown would catch, or that names no such change; a maintainability finding
-  without a problem that exists now; a finding that restates a trade-off the author states and explains, unless
-  you can cite why that reasoning is wrong.",
-        "- rejected: the cited code does not do what the claim says, code shown elsewhere prevents the problem, or the cited
-  line does not exist. Also rejected: a tests finding whose named change an existing test shown would catch, or
-  that names no such change; a maintainability finding without a problem that exists now; a finding that restates
-  a trade-off the author states and explains, unless you can cite why that reasoning is wrong.",
-    ),
-    (
-        "false when it is shown (quote it).\n\nseverity:",
-        "false when it is shown (quote it).
-
-introduced: \"this_change\" when the change adds the problem or makes it reachable; \"before\" when the problem sits in
-code the change did not alter and would fail the same way without it. A real problem that predates the change is
-confirmed with \"before\": it is reported apart, as pre-existing, and never blocks the change.
-
-severity:",
-    ),
-    (
-        r#""scenario_holds":{"enum":[true,false,"unknown"]},"#,
-        r#""scenario_holds":{"enum":[true,false,"unknown"]},"severity_reason":{"type":"string"},"needs":{"type":"array","maxItems":3,"items":{"type":"string"}},"introduced":{"enum":["this_change","before"]},"#,
-    ),
-    (
-        "say what is missing.\n\nscenario_holds:",
-        "say what is missing.
-
-needs: when the verdict is uncertain or scenario_holds is \"unknown\" because code is missing (a caller, a later
-stage, a helper), name it: up to three repository paths, `path:line` places or definition names. You are asked
-once more with that code.
-
-scenario_holds:",
-    ),
-    (
-        "lower it when the evidence is weaker than the level claims.\n",
-        "lower it when the evidence is weaker than the level claims.
-severity_reason: one sentence on why this level and not the one above or below it: what limits the damage, or
-what makes the failure reachable (\"only the report is affected; apply writes the manifest\").
-Rate the consequence when the scenario happens: what the user or operator ends up with. Only protection quoted
-from the views lowers a level; \"a later stage may catch it\" with no such code shown does not, so name that code
-in needs instead. When scenario_holds is true and the change removes or narrows something the code did before for
-that input (a check, a rewrite, a hold), the level is at least medium, however rare the input.\n",
-    ),
-];
-
-/// Where the Rust investigator and finder frames differ from the recorded ones (recorded, Rust).
-const INVESTIGATOR_EDITS: [(&str, &str); 13] = [
-    (
-        "necessary, not sufficient. Report what does not hold as findings, and in checked what you verified to hold.",
-        "necessary, not sufficient. Report what does not hold as findings, and in checked what you verified to hold.\nAlso audit deleted or replaced lines: for every guard, validation, error path or invariant the diff removes,\nverify where the new code re-establishes it or whether callers/data can now break.",
-    ),
-    (
-        "parametrize lists and fixtures elsewhere that lack the new cases; a public helper tested only through another\nmodule; test files that are not collected.",
-        "parametrize lists and fixtures elsewhere that lack the new cases; sync-vs-async fire-and-forget races (a sync test\nasserting immediately on a side effect scheduled via create_task by a newly-async collaborator); a public helper tested\nonly through another module; test files that are not collected.",
-    ),
-    (
-        "- Access control: new handlers, endpoints or commands that skip the authentication or ownership checks their neighbours perform.\n- Secrets: keys, tokens or passwords written into code, config, tests, fixtures or logs, or echoed in error messages.",
-        "- Access control: new handlers, endpoints or commands that skip the authentication, tenant-isolation or ownership checks their neighbours perform, or broadcast/fall back across tenants when identity is unknown.\n- Secrets: keys, tokens or passwords written into code, config, tests, fixtures or logs, or echoed in error messages; raw exception text (`str(exc)`) or internal details returned verbatim in API error responses.",
-    ),
-    (
-        "- Flakiness: sleeps, wall-clock time, unseeded randomness, network access, ordering assumptions, state shared between tests.",
-        "- Flakiness: sleeps, wall-clock time, unseeded randomness, network access, ordering assumptions, state shared between tests.\n- Sync-vs-async dispatch races: asserting immediately on a side effect after a synchronous TestClient/HTTP call when the injected or wrapped collaborator changed from sync to async def and is scheduled via create_task or fire-and-forget without awaiting or draining pending tasks.",
-    ),
-    (
-        "each naming the file and line.\n- done:",
-        "each naming the file and line; plus
-  one line for each owed check (T<n>) you made that holds or that does not apply, starting with its id.\n- done:",
-    ),
-    (
-        "Errors: check for swallowed exceptions and skipped cleanup. After a durable write, trace the next fallible call. If it fails, what stays committed, what does the caller see, and what will a retry read? Check rollback.",
-        "Errors: check for swallowed exceptions, wrong HTTP/error status mappings (e.g. not-found or validation errors mapped to 500/503), and skipped cleanup. After a durable write, trace the next fallible call. If it fails, what stays committed, what does the caller see, and what will a retry read? Check rollback and compensation.",
-    ),
-    (
-        "- Async and concurrency: a missing await, tasks or promises nobody waits for, shared state changed without ordering, check-then-use races.\n- Contracts: a changed return type, signature, default or side effect that callers visible in the view still depend on.",
-        "- Async and concurrency: a missing await, tasks or promises nobody waits for, blocking synchronous network/DB/SDK I/O directly inside an async handler/event loop without offloading (e.g. to_thread), shared state changed without ordering, check-then-use races.\n- Contracts: a changed return type, signature, default or side effect that callers visible in the view still depend on; global config/env overrides that silently shadow per-tenant or per-resource settings; renamed file paths, cache keys, or schemas that strand existing data without migration.",
-    ),
-    (
-        "- Data: integer division, overflow, float equality, time zones, text encodings, mutated default or shared arguments.",
-        "- Data: integer division, overflow, float equality, time zones, text encodings, mutated default or shared arguments.\n- Removed behavior: for every line the diff deletes or replaces, name the invariant or behavior it enforced and check where the new code re-establishes it (removed guard, dropped error path, narrowed validation, deleted test case).\n- Wrappers and proxies: when adding or editing a cache, proxy, decorator or adapter, verify every method routes to the wrapped delegate rather than back through a registry, session or global (re-entrancy or recursion), and forwards all methods callers use.",
-    ),
-    (
-        "- Complexity: branches nested so deep that the next edit will likely break them; dead or unreachable code left behind.",
-        "- Complexity: branches nested so deep that the next edit will likely break them; dead or unreachable code left behind, or Guard-and-Go patches that wrap obsolete logic in a new conditional/fallback instead of deleting it (name the exact line..end_line span to remove).\n- Altitude: prefer fixing the root cause in the underlying mechanism over layering fragile special cases onto shared infrastructure.\n- Efficiency: redundant computation or repeated I/O, unbounded full-table scans or unpaginated queries with post-read filtering, independent async/I/O operations run sequentially, blocking work on startup or hot paths, or long-lived objects holding closures that pin large enclosing scopes in memory.",
-    ),
-    (
-        "  report a missing test for it.\n- consequence:",
-        "  report a missing test for it. SQL CHECK constraints, triggers and migrations with database tests ARE behaviours:\n  check that the tests actually exercise the new branch, lane or constraint.\n- consequence:",
-    ),
-    (
-        "  {\"read\": {\"path\": \"...\", \"start\": 1, \"end\": 80}}   lines of a file (200 at most)\n",
-        "  {\"read\": {\"path\": \"...\", \"start\": 1, \"end\": 200}}   lines of a file (400 at most)\n  {\"read_diff\": {\"path\": \"...\", \"start\": 1, \"end\": 400}}   rendered diff hunks of a changed file (use for files past the diff cut)\n",
-    ),
-    (
-        "  {\"recall\": {\"id\": \"r1.2\"}}   an earlier result in full again (after round 1 they are listed by id, one line each)",
-        "  {\"recall\": {\"id\": \"r1.2\"}}   an earlier result in full again (after round 1 they are listed by id, one line each)\n  {\"probe\": {\"code\": \"...\"}}   run a tiny stdlib-only Python snippet (re, json, math, collections, itertools, functools, string, difflib, statistics, datetime; 5s cap, no fs/network) to test a regex, edge input or timing; print() what you want to see",
-    ),
-    (
-        "--- view 8: literal (317 chars) ---\nEvidence the investigator cites, as the host reads it at the reviewed commit (the quoted lines were checked to be there):\ncalc.py (cited line 12):\n    6 |     return result\n",
-        "--- view 8: literal (492 chars) ---\nEvidence the investigator cites, as the host reads it at the reviewed commit (the quoted lines were checked to be there):\ncalc.py (cited line 12):\n    1 | def total(items):\n    2 |     \"\"\"Sum of item prices.\"\"\"\n    3 |     result = 0\n    4 |     for i in range(len(items) - 1):\n    5 |         result += items[i][\"price\"]\n    6 |     return result\n",
-    ),
-];
-
-/// `value` with [`VERIFIER_EDITS`] and [`INVESTIGATOR_EDITS`] made in every string it holds.
-pub(crate) fn with_rust_verifier(value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            for (recorded, rust) in VERIFIER_EDITS.into_iter().chain(INVESTIGATOR_EDITS) {
-                if text.contains(recorded) {
-                    *text = text.replace(recorded, rust);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(with_rust_verifier),
-        Value::Object(map) => map.values_mut().for_each(with_rust_verifier),
-        _ => {}
-    }
-}
+#[path = "autoreview/expect.rs"]
+mod expect;
+use expect::USAGE_EDITS;
+use expect::expect_fast_finding_unmerged;
+use expect::expect_uncapped_frames;
+pub(crate) use expect::{strip_rejected_records, with_rust_verifier};
 
 fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
     let mut expected = case(recorded, name).clone();
@@ -656,6 +499,9 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
         assert_eq!(usage["frames"], 5);
         usage["frames"] = json!(4);
         usage["byPhase"]["find"]["frames"] = json!(3);
+    }
+    if name == "both" {
+        expect_fast_finding_unmerged(&mut expected);
     }
     if name == "text" {
         expected["stdout"] = json!(
@@ -733,6 +579,7 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
             "{name}: no TypeScript to check"
         );
     }
+    strip_rejected_records(name, &mut stdout);
     assert_eq!(
         i64::from(code),
         expected["code"].as_i64().unwrap(),
@@ -746,6 +593,9 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
     );
     assert_eq!(stderr, *expected["stderr"].as_array().unwrap(), "{name}: stderr");
     let mut wanted = expected["requests"].as_array().unwrap().clone();
+    if name == "fast" {
+        expect_uncapped_frames(&mut wanted);
+    }
     assert_eq!(requests.len(), wanted.len(), "{name}: request count");
     if name == "rate_limited" {
         // Which finder request the stub refuses first depends on arrival order: compare the distinct requests.
@@ -775,6 +625,24 @@ fn cli_autoreview_offline_fixture_repository_matches() {
     // The same commits as the recording: the fixed identity and clock make the shas equal.
     assert_eq!(world.base, recorded["base"].as_str().unwrap());
     assert_eq!(world.head, recorded["head"].as_str().unwrap());
+}
+
+#[test]
+fn cli_autoreview_help_roles() {
+    let world = World::new();
+    let (stdout, _) = assert_case(&world, &fixture(), "help");
+    let help = stdout
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for role in ["core", "boundary", "integration", "ops"] {
+        assert!(help.contains(role), "help lacks the {role} role: {help}");
+    }
+    assert!(!help.contains("three whole-change"), "{help}");
+    assert!(help.contains("partitioned"), "{help}");
+    assert!(help.contains("does not override the lanes"), "{help}");
 }
 
 /// "--help names the command, exits 0 and starts nothing".
@@ -1010,8 +878,8 @@ fn cli_autoreview_both_mode_investigates() {
     assert!(second.contains("leaves the repository"));
 }
 
-/// `--mode ensemble`: three lanes (two core, one ops) investigate with read-only lookups, on `--finder-models` when
-/// given; an unknown mode is a usage error that names it.
+/// `--mode ensemble`: four lanes (two core, one integration, one ops) investigate with read-only lookups, on
+/// `--finder-models` when given; an unknown mode is a usage error that names it.
 #[test]
 fn cli_autoreview_mode_accepts_ensemble() {
     let world = World::new();
@@ -1033,7 +901,7 @@ fn cli_autoreview_mode_accepts_ensemble() {
         .map(|record| record["lens"].as_str().unwrap())
         .collect();
     lanes.sort_unstable();
-    assert_eq!(lanes, ["core-openai", "core-opus", "ops-haiku"]);
+    assert_eq!(lanes, ["core-openai", "core-opus", "integration-sonnet", "ops-haiku"]);
     let bad = json!([
         "review",
         "--mode",
@@ -1296,6 +1164,65 @@ fn cli_autoreview_offline_json_refuses_an_unreadable_engine_result() {
     let error = cli::autoreview_cli::offline_json(&json!({"complete": true, "findings": "none"}), None, None, None)
         .unwrap_err();
     assert!(error.starts_with("the engine returned an unreadable result"), "{error}");
+}
+
+fn offline_with_dropped(dropped: Value) -> Value {
+    let raw = json!({
+        "complete": true,
+        "files": 1,
+        "added": 1,
+        "removed": 1,
+        "findings": [],
+        "dropped": dropped,
+        "timing": {"totalMs": 0},
+        "usage": {"costUsd": 0, "frames": 0, "tokens": 0},
+    });
+    cli::autoreview_cli::offline_json(&raw, None, None, None).unwrap()
+}
+
+#[test]
+fn cli_autoreview_keeps_rejected() {
+    let deep = json!({
+        "file": "calc.py",
+        "line": 12,
+        "level": "major",
+        "category": "correctness",
+        "claim": "average() divides by zero.",
+        "source": "deep:core-opus",
+        "evidence": "`if count == 0:` returns first.",
+    });
+    let fast = json!({
+        "file": "calc.py",
+        "line": 4,
+        "level": null,
+        "category": null,
+        "claim": "total() is slow.",
+        "source": "fast",
+        "evidence": "",
+    });
+    let records = json!([deep, fast]);
+    let counts = json!({"rejected": 7, "duplicates": 1, "rejectedFindings": records});
+    let out = offline_with_dropped(counts);
+    assert_eq!(out["dropped"]["rejectedFindings"], records);
+    assert_eq!(out["dropped"]["rejected"], 7);
+    assert_eq!(out["dropped"]["duplicates"], 1);
+}
+
+#[test]
+fn cli_autoreview_no_rejected_key() {
+    let legacy = json!({
+        "rejected": 1,
+        "duplicates": 0,
+        "generic": 0,
+        "refutedByTest": 0,
+        "duplicateOf": [],
+    });
+    assert_eq!(
+        offline_with_dropped(json!({"rejected": 1, "duplicates": 0}))["dropped"],
+        legacy
+    );
+    let empty = offline_with_dropped(json!({"rejected": 1, "duplicates": 0, "rejectedFindings": []}));
+    assert_eq!(empty["dropped"], legacy);
 }
 
 /// `register` with nothing recorded: every seeded check counts (each caught its planted bug), no mode, no proposal
