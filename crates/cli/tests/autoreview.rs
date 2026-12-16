@@ -94,7 +94,9 @@ fn reply(body: &str, holds: bool) -> String {
     if body.contains("You check one finding of an automated pull request review") {
         return verdict_for(body, holds).to_string();
     }
-    if body.contains("You investigate one pull request beyond its diff") {
+    if body.contains("You investigate one pull request beyond its diff")
+        || body.contains("You review one pull request as one of three investigators")
+    {
         if !body.contains("Your part: the claims") {
             return json!({"findings": [], "requests": [], "done": true}).to_string();
         }
