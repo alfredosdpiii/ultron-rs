@@ -420,6 +420,61 @@ class ComplementaryLanesTest(unittest.TestCase):
         self.assertIn("guard tests", first["ops-haiku"])
 
 
+def _curated(file: str, line: int, claim: str, *, source: str = "deep:core-opus", level: str = "high",
+             category: str = "correctness", evidence: str = "") -> dict[str, Any]:
+    return {"file": file, "line": line, "claim": claim, "source": source, "reviewers": [source], "level": level,
+            "category": category, "confidence": 0.9, "evidence": evidence}
+
+
+class EnsembleEditorialTest(unittest.TestCase):
+    def test_low_and_nit_lint_notes_drop_while_compile_and_serious_static_survive(self) -> None:
+        static = [
+            _curated("a.py", 1, "complexity too high", source="static:loki", level="low"),
+            _curated("a.py", 2, "naming style", source="static:loki", level="nit"),
+            _curated("a.py", 3, "unchecked secret write", source="static:loki", level="medium"),
+            _curated("a.py", 4, "syntax error", source="static:compile", level="low"),
+            _curated("a.py", 5, "type mismatch", source="static:typecheck", level="nit"),
+        ]
+        kept = [item["claim"] for item in ensemble.without_lint_noise(static)]
+        self.assertEqual(kept, ["unchecked secret write", "syntax error", "type mismatch"],
+                         "only Loki's low and nit notes are noise")
+
+    def test_cross_lane_near_duplicates_collapse_and_adjacent_distinct_bugs_stay(self) -> None:
+        opus = _curated("calc.py", 3, "total() skips the last item because the loop stops one index short.",
+                        evidence="for i in range(len(items) - 1): stops one short of the end")
+        terra = _curated("calc.py", 20, "The loop in total() stops short and drops the last item from the sum.",
+                         source="deep:core-openai", level="medium")
+        neighbour = _curated("calc.py", 4, "A missing price key raises KeyError for partial rows.",
+                             source="deep:core-openai")
+        same_lane = _curated("calc.py", 5, "total() loop stops one index short on the second pass too.")
+        far = dict(terra, line=40)
+        kept, collapsed, cut = ensemble.curate_ensemble_findings([terra, neighbour, opus, same_lane, far])
+        claims = [item["claim"] for item in kept]
+        self.assertEqual(collapsed, 1, f"only the cross-lane pair within 25 lines collapses: {claims}")
+        self.assertEqual(cut, 0)
+        self.assertNotIn(terra, kept, "the lower-severity twin folds into the high one")
+        self.assertIn(opus, kept)
+        self.assertEqual(opus["reviewers"], ["deep:core-opus", "deep:core-openai"])
+        self.assertIn(neighbour, kept, "a distinct bug on the next line stays")
+        self.assertIn(same_lane, kept, "same-lane findings are never collapsed")
+        self.assertIn(far, kept, "a lookalike more than 25 lines away stays")
+
+    def test_cap_keeps_the_ten_most_consequential_correctness_and_quint_findings(self) -> None:
+        bugs = [_curated(f"m{k}.py", 1, f"bug {k}", level="high") for k in range(8)]
+        quint_findings = [_curated(f"q{k}.qnt", 1, f"invariant {k}", source="ensemble:quint", level="medium",
+                                   category="documentation") for k in range(2)]
+        nits = [_curated(f"d{k}.md", 1, f"doc {k}", level="medium", category=category)
+                for k, category in enumerate(["documentation", "maintainability", "conventions", "nit"])]
+        config = _curated("ci.yml", 1, "config nit", level="low", category="correctness")
+        kept, _, cut = ensemble.curate_ensemble_findings([*nits, config, *quint_findings, *bugs])
+        self.assertEqual(len(kept), ensemble.ENSEMBLE_MAX_FINDINGS)
+        self.assertEqual(cut, 5)
+        self.assertEqual({item["claim"] for item in kept},
+                         {item["claim"] for item in [*bugs, *quint_findings]},
+                         "Quint outranks doc and style findings at the same level; low findings go first")
+        self.assertEqual([item["level"] for item in kept], ["high"] * 8 + ["medium"] * 2)
+
+
 class ReviewRulesTest(unittest.TestCase):
     HEADER = "Repository REVIEW.md rules (from base branch):"
 

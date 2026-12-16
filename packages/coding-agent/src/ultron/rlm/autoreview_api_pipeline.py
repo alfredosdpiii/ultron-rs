@@ -1519,6 +1519,8 @@ class ReviewPipeline:
         )
         if self.minimal_started and self.minimal_started.get("observed"):
             self.found_static += list(self.minimal_started["observed"])
+        if self.mode == ensemble.MODE:
+            self.found_static = ensemble.without_lint_noise(self.found_static)
 
         (
             candidates,
@@ -1774,6 +1776,14 @@ class ReviewPipeline:
     def _build_result_payload(self) -> dict[str, Any]:
         self.confirmed, merged_causes = group_root_causes(self.confirmed, self.duplicate_records)
         self.duplicates += merged_causes
+        if self.mode == ensemble.MODE:
+            self.confirmed, collapsed, cut = ensemble.curate_ensemble_findings(self.confirmed)
+            self.duplicates += collapsed
+            if cut:
+                self.not_checked.append(
+                    f"{cut} lower-ranked finding(s) left out; the ensemble reports its {ensemble.ENSEMBLE_MAX_FINDINGS} "
+                    "most consequential."
+                )
         self._check_all_frames_failed()
 
         findings, named_preexisting, unnamed_preexisting = self._partition_findings_for_output()

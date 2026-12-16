@@ -8,7 +8,14 @@ from typing import Any, Callable, Literal, NamedTuple
 
 import autoreview_deep as deep
 from autoreview_api_guides import REVIEW_GUIDE_FILES
-from autoreview_api_rules import capped_level, generic_reason, parse_rules, to_level
+from autoreview_api_rules import (
+    LEVELS,
+    _words,
+    capped_level,
+    generic_reason,
+    parse_rules,
+    to_level,
+)
 from autoreview_deep import _build_diff_lines
 from autoreview_deep_investigate import investigate
 from autoreview_deep_repo import MAX_DEEP_FINDINGS, Repo
@@ -23,6 +30,13 @@ DEFAULT_OPS_ANTHROPIC = "claude-subscription/claude-haiku-5-5"
 DEFAULT_FALLBACK_MODELS = ("claude-subscription/claude-sonnet-5-5", "claude-subscription/claude-haiku-5-5")
 #: Above this many changed lines core-opus thinks at medium: measured, high timed out on 3.5k+ line changes.
 LARGE_DIFF_LINES = 2_500
+ENSEMBLE_MAX_FINDINGS = 10
+NEAR_DUPLICATE_LINES = 25
+NEAR_DUPLICATE_OVERLAP = 0.35
+EDITORIAL_CATEGORIES = frozenset({"documentation", "maintainability", "conventions", "nit", "style"})
+PROVED_SOURCES = frozenset({"ensemble:quint", "static:compile"})
+LINT_SOURCE = "static:loki"
+LINT_NOISE_LEVELS = frozenset({"low", "nit"})
 CORE_ROUNDS = 10
 OPS_ROUNDS = 8
 
@@ -270,3 +284,46 @@ async def run_ensemble(frames: Any, repo: Repo, lanes: list[EnsembleLaneSpec], *
     if failed:
         out["incomplete"].append(f"{len(failed)} ensemble lane frame(s) failed: {', '.join(failed)}")
     return out
+
+
+def _level_index(finding: dict[str, Any]) -> int:
+    return LEVELS.index(to_level(finding.get("level") or finding.get("severity")) or "low")
+
+
+def _overlap(first: str, second: str) -> float:
+    left, right = _words(first), _words(second)
+    return len(left & right) / max(1, min(len(left), len(right)))
+
+
+def _near_duplicates(known: dict[str, Any], candidate: dict[str, Any]) -> bool:
+    return (
+        known.get("source") != candidate.get("source")
+        and known["file"] == candidate["file"]
+        and abs(known["line"] - candidate["line"]) <= NEAR_DUPLICATE_LINES
+        and _overlap(known["claim"], candidate["claim"]) >= NEAR_DUPLICATE_OVERLAP
+    )
+
+
+def _editorial_rank(finding: dict[str, Any]) -> tuple[int, bool, float]:
+    editorial = finding.get("category") in EDITORIAL_CATEGORIES and finding.get("source") not in PROVED_SOURCES
+    return (_level_index(finding), editorial, -float(finding.get("confidence") or 0))
+
+
+def without_lint_noise(static: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Static findings minus the Loki lint's low and nit complexity and style notes, which crowd out real defects."""
+    return [item for item in static if item.get("source") != LINT_SOURCE or item.get("level") not in LINT_NOISE_LEVELS]
+
+
+def curate_ensemble_findings(findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
+    """The ensemble's report: cross-lane near-duplicates collapsed into the most severe, best-evidenced of them, then
+    the `ENSEMBLE_MAX_FINDINGS` most consequential findings. Returns (kept, collapsed, cut)."""
+    kept: list[dict[str, Any]] = []
+    by_strength = sorted(findings, key=lambda item: (_level_index(item), -len(str(item.get("evidence") or ""))))
+    for finding in by_strength:
+        twin = next((item for item in kept if _near_duplicates(item, finding)), None)
+        if twin is None:
+            kept.append(finding)
+        else:
+            twin["reviewers"] = list(dict.fromkeys([*twin["reviewers"], *finding["reviewers"]]))
+    ranked = sorted(kept, key=_editorial_rank)
+    return ranked[:ENSEMBLE_MAX_FINDINGS], len(findings) - len(kept), len(ranked[ENSEMBLE_MAX_FINDINGS:])
