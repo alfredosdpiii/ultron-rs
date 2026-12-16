@@ -10,11 +10,15 @@ RLM_SRC = Path(__file__).resolve().parents[1] / "src" / "ultron" / "rlm"
 if str(RLM_SRC) not in sys.path:
     sys.path.insert(0, str(RLM_SRC))
 
+autoreview_api = importlib.import_module("autoreview_api")
 autoreview_api_pipeline = importlib.import_module("autoreview_api_pipeline")
 autoreview_api_pipeline_helpers = importlib.import_module("autoreview_api_pipeline_helpers")
 autoreview_api_rules = importlib.import_module("autoreview_api_rules")
 autoreview_deep_findings = importlib.import_module("autoreview_deep_findings")
 autoreview_reference_parsers = importlib.import_module("autoreview_reference_parsers")
+review_api = importlib.import_module("review_api")
+review_api_stages = importlib.import_module("review_api_stages")
+review_api_types = importlib.import_module("review_api_types")
 
 _SAMPLE_TS = """export interface FeedbackOptions {
   limit: number;
@@ -230,6 +234,140 @@ class RejectedFindingsPayloadTest(unittest.TestCase):
         self.assertEqual(second["level"], "critical")
         self.assertEqual(second["source"], "fast")
         self.assertEqual(second["evidence"], "Guarded by earlier check on line 12.")
+
+
+class FailedInvestigatorIncompleteTest(unittest.TestCase):
+    def test_failed_investigator_marks_incomplete_in_both_mode(self) -> None:
+        investigators = [
+            {"lens": "security", "status": "failed", "error": "budget_exhausted"},
+            {"lens": "correctness", "status": "failed", "error": "timeout"},
+        ]
+        not_checked: list[str] = []
+        incomplete: list[str] = []
+        autoreview_api_pipeline_helpers._record_failed_investigators(
+            investigators, True, not_checked, incomplete
+        )
+        self.assertEqual(len(incomplete), 1, "failed deep investigators in both mode must mark review incomplete")
+        self.assertIn("2 investigator(s) of the deep pass failed", incomplete[0])
+        self.assertEqual(not_checked, [], "failed investigators must not be hidden in not_checked")
+
+    def test_succeeded_investigators_do_not_mark_incomplete(self) -> None:
+        investigators = [{"lens": "security", "status": "ok"}]
+        not_checked: list[str] = []
+        incomplete: list[str] = []
+        autoreview_api_pipeline_helpers._record_failed_investigators(
+            investigators, True, not_checked, incomplete
+        )
+        self.assertEqual(incomplete, [])
+        self.assertEqual(not_checked, [])
+
+
+class _ConcurrentMapRlm:
+    def __init__(self) -> None:
+        import asyncio
+
+        self.seen_budgets: list[int | None] = []
+        self._release = asyncio.Event()
+
+    async def map(self, tasks: Any, items: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        _ = tasks, items
+        budget = kwargs.get("budget")
+        self.seen_budgets.append(None if budget is None else budget.tokens)
+        if len(self.seen_budgets) == 1:
+            await self._release.wait()
+        else:
+            self._release.set()
+        return [{"ok": True}]
+
+
+class FramesGrantAllocationTest(unittest.TestCase):
+    def _frames(self, cap: int | None, spent: int = 0) -> Any:
+        usage = autoreview_api._Usage()
+        usage.tokens = spent
+        return autoreview_api.Frames(object(), cap=cap, usage=usage)
+
+    def test_unlimited_cap_returns_zero_and_no_error(self) -> None:
+        frames = self._frames(cap=None)
+        self.assertEqual(frames._allocate_grant(50_000), (0, None))
+
+    def test_capped_grant_is_not_clamped_by_frame_grant(self) -> None:
+        frames = self._frames(cap=1_500_000, spent=100_000)
+        grant, err = frames._allocate_grant(20_000)
+        self.assertIsNone(err, "plenty of remaining budget must not fail")
+        self.assertEqual(
+            grant,
+            1_400_000,
+            "grant must equal remaining cap - usage.tokens without artificial per-frame ceiling",
+        )
+
+    def test_concurrent_frames_do_not_exhaust_each_other_via_over_reservation(self) -> None:
+        import asyncio
+
+        async def _run() -> tuple[list[Any], list[int | None]]:
+            stub = _ConcurrentMapRlm()
+            usage = autoreview_api._Usage()
+            frames = autoreview_api.Frames(stub, cap=1_500_000, usage=usage, concurrency=2)
+            out = await frames.run(
+                "deep",
+                [("a", "task", "item" * 100), ("b", "task", "item" * 100)],
+                contract={},
+                model=None,
+                thinking="high",
+            )
+            return out, stub.seen_budgets
+
+        results, seen_budgets = asyncio.run(_run())
+        self.assertEqual(results, [{"ok": True}, {"ok": True}])
+        self.assertEqual(seen_budgets, [1_500_000, 1_500_000])
+
+    def test_budget_exhausted_only_when_remaining_below_estimate_plus_min_output(self) -> None:
+        frames = self._frames(cap=25_000, spent=4_000)
+        grant, err = frames._allocate_grant(20_000)
+        self.assertEqual(grant, 0)
+        self.assertIsNotNone(err)
+        self.assertEqual(err.status, "budget_exhausted")
+
+        frames_ok = self._frames(cap=26_000, spent=4_000)
+        grant_ok, err_ok = frames_ok._allocate_grant(20_000)
+        self.assertIsNone(err_ok)
+        self.assertEqual(grant_ok, 22_000)
+
+
+class AutoBudgetPlanTest(unittest.TestCase):
+    def test_whole_local_review_auto_budget_is_not_capped_at_auto_budget_max(self) -> None:
+        big_text = "x" * 16_000
+        chunks = [
+            review_api_types.Chunk(
+                id=i,
+                path=f"src/file_{i}.py",
+                kind="code",
+                status="modified",
+                hunks=[],
+                text=big_text,
+            )
+            for i in range(90)
+        ]
+        scope = review_api_types.Scope(
+            label="local",
+            files=[],
+            read_file=lambda _p: None,
+            whole=True,
+            pr=None,
+        )
+        options = review_api_types.Options(budget_tokens=None, only=None)
+        reviewers = options.reviewers
+
+        find_budget, plan = review_api_stages._plan_review_budget(scope, options, chunks, reviewers)
+        self.assertIsNotNone(options.budget_tokens)
+        assert options.budget_tokens is not None
+        self.assertGreater(
+            options.budget_tokens,
+            review_api_types.AUTO_BUDGET_MAX,
+            "whole local review without --budget must not be capped at AUTO_BUDGET_MAX",
+        )
+        self.assertEqual(plan["dropped"], [], "no finder passes should be dropped when no --budget cap was requested")
+        self.assertGreater(find_budget, int(review_api_types.AUTO_BUDGET_MAX * review_api_types.FIND_SHARE))
+        self.assertEqual(review_api.AUTO_BUDGET_MAX, review_api_types.AUTO_BUDGET_MAX)
 
 
 if __name__ == "__main__":

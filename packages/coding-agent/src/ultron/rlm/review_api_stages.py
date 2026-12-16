@@ -40,7 +40,6 @@ from review_api_inventories import (
 from review_api_report import _finish, _write_receipt
 from review_api_types import (
     AUTO_BUDGET_HEADROOM,
-    AUTO_BUDGET_MAX,
     CHILD_POLL_S,
     CONTRACT_KEY,
     CONVENTIONS_KEY,
@@ -952,8 +951,8 @@ def _plan_review_budget(
         options.budget_tokens = DEFAULT_BUDGET_TOKENS
         if scope.whole and scope.pr is None and options.only is None:
             # This is the review a pull request waits on: a pass dropped for budget is a file nobody read.
-            need = plan_find(chunks, reviewers, AUTO_BUDGET_MAX)["estimate"] * AUTO_BUDGET_HEADROOM / FIND_SHARE
-            options.budget_tokens = min(AUTO_BUDGET_MAX, max(DEFAULT_BUDGET_TOKENS, int(need)))
+            need = plan_find(chunks, reviewers, 10**12)["estimate"] * AUTO_BUDGET_HEADROOM / FIND_SHARE
+            options.budget_tokens = max(DEFAULT_BUDGET_TOKENS, int(need))
     find_budget = int(options.budget_tokens * FIND_SHARE)
     return find_budget, plan_find(chunks, reviewers, find_budget)
 

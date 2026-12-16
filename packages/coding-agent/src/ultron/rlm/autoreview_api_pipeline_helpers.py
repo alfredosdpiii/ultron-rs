@@ -614,13 +614,12 @@ def _record_failed_investigators(
     not_checked: list[str],
     incomplete: list[str],
 ) -> None:
+    _ = run_fast, not_checked
     failed = [record for record in investigators if record["status"] == "failed"]
     if not failed:
         return
-    cut = any(record.get("error") == DEADLINE_ERROR for record in failed)
-    target = incomplete if cut or not run_fast else not_checked
     summary = ", ".join(f"{record['lens']} ({record.get('error', '')})" for record in failed)
-    target.append(f"{len(failed)} investigator(s) of the deep pass failed: {summary}")
+    incomplete.append(f"{len(failed)} investigator(s) of the deep pass failed: {summary}")
 
 
 def _record_deep_diagnostics(
