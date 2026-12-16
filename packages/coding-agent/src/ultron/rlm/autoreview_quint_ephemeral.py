@@ -58,6 +58,11 @@ module withdrawals {{
 }}
 Every action assigns every variable (primed). Use only int, bool, str, Set, List, Map and records."""
 
+REPAIR_TASK = f"""{QUINT_TASK}
+
+Your earlier spec below did not parse or typecheck: `quint run` failed with the error shown. Reply with the same
+JSON object, the spec fixed so it runs, modelling the same transition and the same invariant."""
+
 _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|testdata|fixtures)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
 _CODE_SUFFIX = re.compile(r"\.(py|rs|go|ts|tsx|js|jsx|mjs|java|kt|rb|swift|c|cc|cpp|h|hpp|cs|scala|sql|ex|exs|zig)$")
 _STATEFUL = re.compile(
@@ -148,12 +153,12 @@ class QuintSpec:
         return next((reason for failed, reason in problems if failed), spec)
 
 
-async def _spec(frames: FramesRunner, diff_text: str, models: list[str], cutoff: float | None,
+async def _spec(frames: FramesRunner, job: tuple[str, str, list[str]], models: list[str | None], cutoff: float | None,
                 changed: set[str]) -> QuintSpec | str:
     """The first model whose frame answers decides; a failed frame falls through to the next model."""
-    for model in models:
-        results = await frames.run("quint", [("quint", QUINT_TASK, [deep.diff_view(diff_text)])],
-                                   contract=QUINT_SPEC_CONTRACT, model=model, thinking="medium", cutoff=cutoff)
+    for model in filter(None, models):
+        results = await frames.run("quint", [job], contract=QUINT_SPEC_CONTRACT, model=model, thinking="medium",
+                                   cutoff=cutoff)
         if results and isinstance(results[0], dict):
             return QuintSpec.parse(results[0], changed)
     return "no model frame returned a spec"
@@ -186,7 +191,8 @@ def _verdict(spec: QuintSpec, code: int, output: str) -> dict[str, Any]:
             "why": f"A Quint model of the change violates `{spec.invariant}`: quint run found a counterexample.",
             "scenario": _text(output, 500), "suggested_fix": "", "confidence": 0.8,
             "reviewers": ["ensemble:quint"], "source": "ensemble:quint", "citations": [],
-            "evidence": output[-TRACE_CHARS:],
+            "evidence": output[-TRACE_CHARS:], "host_confirmed": True,
+            "how_verified": f"the host ran `quint run` on a model of the change and it violated `{spec.invariant}`",
         }
         return _outcome(True, f"Quint found a counterexample to `{spec.invariant}`", [finding])
     if code != 0:
@@ -209,9 +215,17 @@ async def run_ephemeral_quint(frames: FramesRunner, files: list[FileDiff], diff_
         return _outcome(False, "The Quint check was skipped: quint is not installed")
     started = clock()
     changed = {item.path for item in files if item.status != "deleted"}
-    spec = await _spec(frames, diff_text, [m for m in (model, fallback_model) if m], cutoff, changed)
+    models, run = [model, fallback_model], runner or _run_process
+    spec = await _spec(frames, ("quint", QUINT_TASK, [deep.diff_view(diff_text)]), models, cutoff, changed)
     if isinstance(spec, str):
         return _outcome(False, f"The Quint check was skipped: {spec}")
-    out = _verdict(spec, *_quint_run(binary, spec, runner or _run_process))
+    code, output = _quint_run(binary, spec, run)
+    if code != 0 and "[violation]" not in output:
+        views = [f"Spec {spec.filename}:\n{spec.text}", f"quint run error:\n{output[-TRACE_CHARS:]}"]
+        repaired = await _spec(frames, ("quint-repair", REPAIR_TASK, views), models, cutoff, changed)
+        if isinstance(repaired, QuintSpec):
+            spec = repaired
+            code, output = _quint_run(binary, spec, run)
+    out = _verdict(spec, code, output)
     out["seconds"] = round(clock() - started, 1)
     return out

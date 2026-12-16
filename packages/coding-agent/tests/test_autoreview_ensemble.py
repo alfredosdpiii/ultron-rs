@@ -291,10 +291,10 @@ class _PipelineRlm:
 
     async def map(self, tasks: list[str], items: list[Any], **options: Any) -> list[Any]:
         model = str(options.get("model"))
-        if tasks[0] == quint.QUINT_TASK:
+        if tasks[0] in (quint.QUINT_TASK, quint.REPAIR_TASK):
             self.quint_models.append(model)
             return [self.quint_reply]
-        if "You investigate one pull request" not in tasks[0]:
+        if not tasks[0].startswith(ensemble.ENSEMBLE_RULES):
             self.verifier_items.append(repr(items))
             if "several findings" in tasks[0]:
                 return [[dict(CONFIRMED, finding=k + 1) for k in range(len(item) if isinstance(item, list) else 1)]
@@ -304,6 +304,10 @@ class _PipelineRlm:
         self.investigator_items.append(repr(items))
         reply = self.lanes.get(model)
         return [infer_api.FrameError({"error": f"{model}: quota exhausted"}) if reply is None else reply]
+
+
+def _confirmed_claims(result: dict[str, Any]) -> list[str]:
+    return [item["claim"] for item in result["findings"] if item["verification"] == "confirmed"]
 
 
 def _review(lanes: dict[str, Any], world: _World | None = None,
@@ -336,8 +340,7 @@ class EnsembleFallbackTest(unittest.TestCase):
                 for note in result["notChecked"]),
             f"the fallback must be noted in notChecked: {result['notChecked']}",
         )
-        self.assertTrue(any("divides by zero" in item for item in rlm.verifier_items),
-                        "the fallback model's finding must reach the verifier")
+        self.assertIn(ZERO_DIVIDE["claim"], _confirmed_claims(result), "the fallback model's finding must be reported")
         lane = next(record for record in result["timing"]["investigators"] if record["lens"] == "core-openai")
         self.assertEqual(lane["model"], SONNET, "the lane record names the model that actually ran")
 
@@ -347,7 +350,7 @@ class EnsembleFallbackTest(unittest.TestCase):
         notes = [note for note in result["notChecked"] if "core-openai" in note]
         self.assertTrue(any(f"fell back to {SONNET}" in note for note in notes), notes)
         self.assertTrue(any(SONNET in note and f"fell back to {HAIKU}" in note for note in notes), notes)
-        self.assertTrue(any("divides by zero" in item for item in rlm.verifier_items))
+        self.assertIn(ZERO_DIVIDE["claim"], _confirmed_claims(result))
 
     def test_whole_chain_failing_fails_the_review_closed(self) -> None:
         result, rlm = _review({OPUS: _done(OFF_BY_ONE)})
@@ -357,8 +360,7 @@ class EnsembleFallbackTest(unittest.TestCase):
         self.assertFalse(result["complete"], "a lane whose every model failed must fail the review closed")
         self.assertTrue(any("core-openai" in note for note in result["incomplete"]))
         self.assertTrue(any("ops-haiku" in note for note in result["incomplete"]))
-        self.assertTrue(any("skips the last item" in item for item in rlm.verifier_items),
-                        "the core-opus finding must reach the normal verifier stage")
+        self.assertIn(OFF_BY_ONE["claim"], _confirmed_claims(result), "the core-opus finding must still be reported")
         lanes = [record["lens"] for record in result["timing"]["investigators"]]
         self.assertEqual(lanes, ["core-opus", "core-openai", "ops-haiku"])
 
@@ -376,6 +378,33 @@ class ComplementaryLanesTest(unittest.TestCase):
             self.assertIn(marker, ops)
         self.assertNotIn("E. State over time", core)
         self.assertNotIn("A. Line by line", boundary)
+
+    def test_lane_prompt_is_recall_first_with_the_lookup_protocol(self) -> None:
+        for role in ("core", "boundary", "ops"):
+            task = ensemble.lane_task(role)
+            self.assertIn("recall", task)
+            self.assertIn("at least 5 findings", task)
+            self.assertIn("up to 12", task)
+            self.assertNotIn("Zero findings is a normal answer", task, "the precision stance starved the lanes")
+            self.assertNotIn("precision matters more than coverage", task)
+            for request in ('{"read":', '{"grep":', '{"list":', '{"recall":', "- findings:", "- done:"):
+                self.assertIn(request, task)
+            self.assertNotIn("{{", task, "the template must be fully formatted")
+
+    def test_lane_findings_skip_the_verifier_but_are_deduped(self) -> None:
+        reworded = dict(OFF_BY_ONE, claim="total() skips the last item since the loop stops one index short.")
+        result, rlm = _review({OPUS: _done(OFF_BY_ONE, ZERO_DIVIDE), TERRA: _done(reworded), HAIKU: _done(OFF_BY_ONE)})
+        self.assertTrue(result["complete"], result["incomplete"])
+        self.assertEqual(rlm.verifier_items, [], "ensemble findings skip the static-window verifier")
+        claims = _confirmed_claims(result)
+        self.assertEqual(len(claims), 2, f"three lanes reporting one bug give one finding: {claims}")
+        self.assertIn(ZERO_DIVIDE["claim"], claims)
+        self.assertGreaterEqual(result["dropped"]["duplicates"], 2)
+
+    def test_unpinned_lane_findings_are_still_dropped(self) -> None:
+        bad_quote = dict(ZERO_DIVIDE, evidence=[{"path": "calc.py", "line": 9, "quote": "not in the file"}])
+        result, _ = _review({OPUS: _done(bad_quote), TERRA: _done(), HAIKU: _done()})
+        self.assertEqual(result["findings"], [], "normalize_deep still pins every quote to its line")
 
     def test_lanes_receive_their_angle_in_a_run(self) -> None:
         world = _World()
@@ -503,6 +532,21 @@ class _FakeQuint:
         return self.code, self.output, ""
 
 
+TYPO_SPEC = "module withdrawals { var blance: int }"
+TYPECHECK_ERROR = (1, "error: [QNT404] Name 'blance' not found\nerror: typechecking failed")
+PARSE_ERROR = (1, "Error [QNT000]: mismatched input '<EOF>'\nerror: parsing failed")
+
+
+class _ScriptedQuint(_FakeQuint):
+    def __init__(self, *results: tuple[int, str]) -> None:
+        super().__init__(0, "")
+        self.results = list(results)
+
+    def __call__(self, argv: list[str], cwd: str, timeout: float, env: dict[str, str]) -> tuple[int, str, str]:
+        self.code, self.output = self.results.pop(0)
+        return super().__call__(argv, cwd, timeout, env)
+
+
 class QuintEphemeralTest(unittest.TestCase):
     def setUp(self) -> None:
         self.world = _World({"bank.py": LOCK_BASE}, {"bank.py": LOCK_HEAD})
@@ -579,11 +623,40 @@ class QuintEphemeralTest(unittest.TestCase):
         self.assertIn("kept `noOverdraft`", out["note"])
         self._assert_repo_untouched()
 
-    def test_syntax_error_and_bad_replies_degrade_to_a_note(self) -> None:
-        parse_error = _FakeQuint(1, "Error [QNT000]: mismatched input '<EOF>'\nerror: parsing failed")
-        out = self._check(_QuintFrames(_spec_reply("module x { var n: int")), parse_error)
-        self.assertEqual((out["findings"], out["checked"]), ([], False))
+    def test_syntax_error_is_repaired_once_then_the_counterexample_counts(self) -> None:
+        runner = _ScriptedQuint(TYPECHECK_ERROR, (1, VIOLATION_OUT))
+        frames = _QuintFrames(_spec_reply(TYPO_SPEC), _spec_reply())
+        out = self._check(frames, runner)
+        self.assertEqual([call["jobs"][0][0] for call in frames.calls], ["quint", "quint-repair"],
+                         "one repair frame after the typecheck error")
+        repair_views = "\n".join(frames.calls[1]["jobs"][0][2])
+        self.assertIn("var blance", repair_views, "the repair frame sees the failed spec")
+        self.assertIn("typechecking failed", repair_views, "the repair frame sees the quint error")
+        self.assertIs(frames.calls[1]["contract"], quint.QUINT_SPEC_CONTRACT)
+        self.assertEqual([call["spec"] for call in runner.calls], [TYPO_SPEC, BROKEN_COUNTER])
+        (finding,) = out["findings"]
+        self.assertEqual((finding["level"], finding["host_confirmed"]), ("high", True))
+        self.assertTrue(out["checked"])
+        self._assert_repo_untouched()
+
+    def test_failed_repair_degrades_to_a_note(self) -> None:
+        runner = _ScriptedQuint(PARSE_ERROR, PARSE_ERROR)
+        out = self._check(_QuintFrames(_spec_reply(TYPO_SPEC), _spec_reply(TYPO_SPEC)), runner)
+        self.assertEqual((out["findings"], out["checked"], len(runner.calls)), ([], False, 2), "one repair round only")
         self.assertIn("parsing failed", out["note"])
+        unanswered = _ScriptedQuint(PARSE_ERROR)
+        failed = infer_api.FrameError({"error": "quota"})
+        out = self._check(_QuintFrames(_spec_reply(TYPO_SPEC), failed, failed), unanswered)
+        self.assertEqual((out["findings"], len(unanswered.calls)), ([], 1), "no repaired spec, no second run")
+        self.assertIn("parsing failed", out["note"])
+        self._assert_repo_untouched()
+
+    def test_failed_repair_keeps_the_review_complete(self) -> None:
+        result, rlm = self._pipeline(_ScriptedQuint(PARSE_ERROR, PARSE_ERROR), _spec_reply(TYPO_SPEC))
+        self.assertTrue(result["complete"], result["incomplete"])
+        self.assertEqual((result["findings"], len(rlm.quint_models)), ([], 2), "spec frame plus one repair frame")
+
+    def test_bad_replies_never_run(self) -> None:
         for reply in (_spec_reply(line=0) | {"file": "elsewhere.py"}, _spec_reply("module m {\n" * 121),
                       _spec_reply() | {"invariant": "no overdraft; rm -rf"}):
             runner = _FakeQuint(1, VIOLATION_OUT)
@@ -603,17 +676,20 @@ class QuintEphemeralTest(unittest.TestCase):
         self.assertEqual((missing["findings"], missing["checked"]), ([], False))
         self.assertIn("not installed", missing["note"])
 
-    def test_pipeline_runs_quint_beside_the_lanes(self) -> None:
-        runner = _FakeQuint(1, VIOLATION_OUT)
+    def _pipeline(self, runner: Any, reply: dict[str, Any]) -> tuple[dict[str, Any], _PipelineRlm]:
         with mock.patch.object(quint, "find_quint_binary", lambda which=None: ("/opt/quint", None)), \
                 mock.patch.object(quint, "_run_process", runner), \
                 mock.patch.dict(os.environ, {"HOME": self.home.name}):
             world = _World({"bank.py": LOCK_BASE}, {"bank.py": LOCK_HEAD})
-            result, rlm = _review({OPUS: _done(), TERRA: _done(), HAIKU: _done()}, world, _spec_reply())
+            return _review({OPUS: _done(), TERRA: _done(), HAIKU: _done()}, world, reply)
+
+    def test_pipeline_runs_quint_beside_the_lanes(self) -> None:
+        result, rlm = self._pipeline(_FakeQuint(1, VIOLATION_OUT), _spec_reply())
         self.assertEqual(rlm.quint_models, [SONNET])
         self.assertTrue(result["complete"], f"the Quint check never fails the review: {result['incomplete']}")
-        self.assertTrue(any("overdraw" in item for item in rlm.verifier_items),
-                        "the Quint finding must reach the verifier like a lane's")
+        self.assertEqual(rlm.verifier_items, [], "a proved counterexample skips the verifier")
+        (finding,) = [item for item in result["findings"] if item["source"] == "ensemble:quint"]
+        self.assertEqual((finding["verification"], finding["level"]), ("confirmed", "high"))
 
     def test_real_quint_finds_the_counterexample(self) -> None:
         out = asyncio.run(quint.run_ephemeral_quint(
