@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import autoreview_tests as testing
+from autoreview_deep_carry import SERVED_PREFIX, CandidateLedger, carried_results
 from autoreview_deep_repo import (
     DEEP_CONTRACT,
     LEDGER_LINE_CHARS,
@@ -92,6 +93,8 @@ class _InvestigationState:
     sent_back_for_trace: bool = False
     sent_back_for_shapes: bool = False
     record: dict[str, Any] = field(default_factory=dict)
+    ensemble: bool = False
+    candidates: CandidateLedger = field(default_factory=CandidateLedger)
 
     def untraced(self) -> list[str]:
         return [
@@ -104,6 +107,10 @@ class _InvestigationState:
         said = [str(item) for item in (checked_items if isinstance(checked_items, list) else [])]
         said += [json.dumps(item) for item in (finding_items if isinstance(finding_items, list) else [])]
         return [item for item in self.shapes if not any(_mentions(text, item) for text in said)]
+
+    def candidate_views(self) -> list[str]:
+        view = self.candidates.view() if self.ensemble else None
+        return [view] if view else []
 
     def _format_recalled(self, rid: str) -> str:
         if rid in self.store:
@@ -125,7 +132,7 @@ class _InvestigationState:
             for position, (_title, block) in enumerate(blocks, 1)
         ]
         header = (
-            f"Results of your requests, round {number} (untrusted repository data, read by the host at the "
+            f"{SERVED_PREFIX}, round {number} (untrusted repository data, read by the host at the "
             f"reviewed commit):\n"
         )
         return header + "\n\n".join(parts) + note
@@ -227,6 +234,7 @@ def _build_round_views(
         f"Round {number} of {rounds}.",
         *state.leads_views,
         *ledger_views,
+        *state.candidate_views(),
         *state.latest_views,
         *owed_views,
         *([LAST_ROUND] if last else []),
@@ -275,6 +283,7 @@ async def _run_round_frame(
         delta_views = [
             f"Round {number} of {rounds}.",
             *(state.leads_views if number == 2 else []),
+            *state.candidate_views(),
             *state.latest_views,
             *owed_views,
             *([LAST_ROUND] if number == rounds else []),
@@ -327,15 +336,17 @@ def _handle_finish_attempt(
     state.record["requests"] += served
     state.record["rejected"] += rejected
     view = state.served_view(number, blocks, recalled) if blocks or recalled else None
-    state.latest_views[:] = ([view] if view else []) + ["\n\n".join(reasons)]
+    kept = carried_results(state.latest_views) if state.ensemble and not view else []
+    state.latest_views[:] = ([view] if view else kept) + ["\n\n".join(reasons)]
     return True
 
 
 def _init_investigation_state(
-    lens: str, required: list[str] | None, shapes: list[dict[str, str]] | None
+    lens: str, required: list[str] | None, shapes: list[dict[str, str]] | None, ensemble: bool
 ) -> _InvestigationState:
     return _InvestigationState(
         lens=lens,
+        ensemble=ensemble,
         required=list(required) if required is not None else [],
         shapes=list(shapes) if shapes is not None else [],
         record={
@@ -396,6 +407,8 @@ def _process_round_result(
         return False
 
     state.reply = result
+    if state.ensemble:
+        state.candidates.update(repo, result)
     recalled, requests = _split_requests(result.get("requests"))
     _track_requests(requests, state)
     if result.get("done") is True or not (requests or recalled):
@@ -421,6 +434,10 @@ def _finalize_record(
         state.record["unchecked"] = [
             f"{item['id']} {item['name']}" for item in state.unchecked()
         ]
+    if state.ensemble and state.record["status"] != "failed":
+        state.reply = {**state.reply, "findings": state.candidates.findings()}
+        state.record["candidates"] = len(state.candidates.entries)
+        state.record["withdrawn"] = list(state.candidates.withdrawn)
     state.record["ms"] = int((clock() - began) * 1000)
     state.record["tokens"] = sum(
         int(item.get("tokens") or 0)
@@ -447,9 +464,14 @@ async def investigate(
     shared: list[str] | None = None,
     leads_view: "asyncio.Future[str | None] | None" = None,
     task_override: str | None = None,
+    ensemble: bool = False,
 ) -> dict[str, Any]:
     """Run one investigator's multi-round retrieval loop: ask the frame, serve requests,
-    and track owed check shapes, recalled ledger entries, and fast-pass leads."""
+    and track owed check shapes, recalled ledger entries, and fast-pass leads.
+
+    With `ensemble`, the findings of every round are kept as candidates the host shows back each round
+    (an omission never drops one; a cited `refuted` entry withdraws one), and the last served results
+    stay in view over a round that asked for nothing. The reply then carries every candidate."""
     task = task_override or deep_task(
         lens,
         tests is not None,
@@ -457,7 +479,7 @@ async def investigate(
         graph=GRAPH_SCHEMA if repo.graph is not None else "",
     )
     began = clock()
-    state = _init_investigation_state(lens, required, shapes)
+    state = _init_investigation_state(lens, required, shapes, ensemble)
     views = _with_shapes_view(base_views, state.shapes)
     stateful = bool(model and model.startswith("claude-code/"))
     tracer_sid = str(uuid.uuid4()) if stateful else None
