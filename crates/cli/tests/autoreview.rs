@@ -1019,7 +1019,7 @@ fn cli_autoreview_mode_accepts_ensemble() {
     let mode = args.iter().position(|arg| arg == "both").unwrap();
     args[mode] = json!("ensemble");
     args.push(json!("--finder-models"));
-    args.push(json!("groq/llama-3.1-8b-instant"));
+    args.push(json!("groq/llama-3.1-8b-instant,groq/llama-3.1-8b-instant"));
     let (code, stdout, stderr, _, _) = run_case(&world, &ensemble);
     assert_eq!(code, 0, "stderr {stderr:?}");
     assert_eq!(stdout["mode"], "ensemble");
