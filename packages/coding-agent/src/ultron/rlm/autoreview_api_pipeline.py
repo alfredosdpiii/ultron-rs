@@ -11,6 +11,7 @@ import autoreview_blind as blind
 import autoreview_compiled as compiled
 import autoreview_deep as deep
 import autoreview_ensemble as ensemble
+import autoreview_quint_ephemeral as quint_check
 import autoreview_static as static_checks
 from autoreview_api_guides import (
     DESCRIPTION_CHARS,
@@ -313,6 +314,7 @@ class ReviewPipeline:
 
         self.shared = ""
         self.guidance = ""
+        self.path_guidance = ""
         self.guide_names: list[str] = []
         self.stated = ""
         self.post_files: list[FileDiff] = self.scope.files
@@ -404,6 +406,7 @@ class ReviewPipeline:
         )
         repo_guide, repo_guide_note = repo_review_guide(self.scope, self.git, self.base_rev)
         self.guidance = "\n\n".join(part for part in (guidance, repo_guide) if part)
+        self.path_guidance = guidance
         if repo_guide_note:
             self.not_checked.append(repo_guide_note)
         self.stated = stated_intent(self.context, self.scope, self.git, self.spec)
@@ -1106,16 +1109,22 @@ class ReviewPipeline:
                 self.scope.root, self.deep_rev, self.runner, self.diff_text_all
             )
             diff_range = f"{self.base_rev}..{self.deep_rev}" if self.base_rev else self.scope.label
-            out = await ensemble.run_ensemble(
-                self.frames_runner,
-                self.ensemble_repo,
-                ensemble.build_ensemble_plan(self.changed_lines, self.cfg["finder_models"]),
-                files=self.scope.files,
-                base_views=ensemble.base_views(
-                    self.diff_text_all, diff_range, [self.shared, self.stated, self.guidance]
+            rules = ensemble.review_rules_view(
+                self.git, self.base_rev if isinstance(self.base_rev, str) else None
+            )
+            out, formal = await asyncio.gather(
+                ensemble.run_ensemble(
+                    self.frames_runner,
+                    self.ensemble_repo,
+                    ensemble.build_ensemble_plan(self.changed_lines, self.cfg["finder_models"]),
+                    files=self.scope.files,
+                    base_views=ensemble.base_views(
+                        self.diff_text_all, diff_range, [self.shared, self.stated, self.path_guidance, rules]
+                    ),
+                    cutoff=self.cfg["find_cutoff"],
+                    clock=self.clock,
                 ),
-                cutoff=self.cfg["find_cutoff"],
-                clock=self.clock,
+                self._run_quint_check(),
             )
         except Exception as error:
             detail = _text(f"{type(error).__name__}: {error}", 160)
@@ -1127,8 +1136,27 @@ class ReviewPipeline:
         self.not_checked += [note[0].upper() + note[1:] + "." for note in out["fallbacks"]]
         if out["dropped"]:
             self.not_checked.append(f"Ensemble findings dropped: {'; '.join(out['dropped'][:4])}.")
-        self.merged = dedupe_fast(out["findings"], self.duplicate_records)
-        self.duplicates += len(out["findings"]) - len(self.merged)
+        if formal["note"]:
+            (self.assurance if formal["checked"] else self.not_checked).append(formal["note"] + ".")
+        found = out["findings"] + formal["findings"]
+        self.merged = dedupe_fast(found, self.duplicate_records)
+        self.duplicates += len(found) - len(self.merged)
+
+    async def _run_quint_check(self) -> dict[str, Any]:
+        """The ephemeral Quint check; any failure of its own leaves a note and never fails the review."""
+        try:
+            return await quint_check.run_ephemeral_quint(
+                self.frames_runner,
+                self.scope.files,
+                self.diff_text_all,
+                model=quint_check.QUINT_MODEL,
+                fallback_model=ensemble.DEFAULT_OPS_ANTHROPIC,
+                clock=self.clock,
+                cutoff=self.cfg["find_cutoff"],
+            )
+        except Exception as error:
+            detail = _text(f"{type(error).__name__}: {error}", 160)
+            return {"checked": False, "note": f"The Quint check failed ({detail})", "findings": []}
 
     async def _run_deep_stage(self) -> None:
         deep_started = self.clock()

@@ -360,11 +360,30 @@ the object has `assurance`, `mode`, `timing.investigators` (rounds, lookups, tim
 once. Each one sees the whole diff and the explicit `base..head` range under review, asks for read-only lookups as
 the deep pass does, and answers in the deep pass's JSON contract.
 
-| Lane | Default model | Thinking | Rounds | Gap sweep |
-| --- | --- | --- | --- | --- |
-| `core-opus` | `claude-subscription/claude-opus-5-5` | `high`; `medium` above 2,500 changed lines | 10 | yes |
-| `core-openai` | `cliproxyapi/gpt-6.1-terra` | `high` | 10 | yes |
-| `ops-haiku` | `claude-subscription/claude-haiku-5-5` | `high` | 8 | no |
+| Lane | Role | Default model | Thinking | Rounds | Gap sweep |
+| --- | --- | --- | --- | --- | --- |
+| `core-opus` | `core` | `claude-subscription/claude-opus-5-5` | `high`; `medium` above 2,500 changed lines | 10 | yes |
+| `core-openai` | `boundary` | `cliproxyapi/gpt-6.1-terra` | `high` | 10 | yes |
+| `ops-haiku` | `ops` | `claude-subscription/claude-haiku-5-5` | `medium` | 8 | no |
+
+The lanes look from complementary angles. `core` reads every hunk with its enclosing function, the behaviour the
+change removes and the callers across files and services, and applies the repository's `CLAUDE.md`, `AGENTS.md`
+and `REVIEW.md` rules. `boundary` stresses the edges: regex and string offsets, streaming chunks split mid-token,
+SQL `NULL` and zero in division and aggregation, concurrent and retried state transitions, and wrappers that drop
+what they should forward. `ops` covers rollout and migration order, recovery, guard tests the change bypasses,
+behaviour no test pins, and drift in `.env` examples, the README, schemas and comments. Every lane also gets the
+repository's `REVIEW.md` (else `.github/REVIEW.md`) as the base commit has it, up to 150,000 characters, as
+untrusted data; a copy the pull request adds or edits is never read as rules.
+
+Beside the lanes, when a production code file's changed lines touch state (locks, retries, queues, streams,
+migrations, parsers, policies), one frame on `claude-subscription/claude-sonnet-5-5` (falling back to the ops
+lane's model) writes a Quint model of the riskiest changed transition and its invariant, at most 120 lines. The
+host runs `quint run --invariant <name> --max-samples 2000 --max-steps 20` with a 30 second timeout in a fresh
+directory under `~/.ultron/verify/ephemeral-quint/`, never in the repository, and removes it afterwards. `quint`
+comes from `PATH`, or from the newest `~/.local/share/mise/installs/node/*/bin` with that node first on `PATH`. A
+real counterexample (`[violation]`) becomes a `high` finding from `ensemble:quint` with the trace as evidence, and
+goes through the verifier like a lane's. A clean run is listed under `assurance`; a missing `quint`, a spec that
+does not parse or a failed frame is only a `notChecked` note and never marks the review incomplete.
 
 The defaults stay on Anthropic and OpenAI models. `--finder-models` (`autoreview.finderModels`) replaces them in
 turn, in the order of the table. A core lane that answers `done` with rounds left runs one gap sweep: a fresh look,
