@@ -370,8 +370,10 @@ The defaults stay on Anthropic and OpenAI models. `--finder-models` (`autoreview
 turn, in the order of the table. A core lane that answers `done` with rounds left runs one gap sweep: a fresh look,
 with its findings listed, for defects not yet listed. The lanes' findings merge with the claim-aware dedupe, so
 distinct findings a few lines apart stay apart, and then go through the static checks, the verifier and the
-publishing gates like those of `both`. A lane whose frame fails or breaks the contract marks the review incomplete,
-so it can never approve.
+publishing gates like those of `both`. A lane whose frame fails or breaks the contract (quota, provider error,
+invalid reply) runs again on `claude-subscription/claude-sonnet-5-5`, then `claude-subscription/claude-haiku-5-5`,
+skipping its own model; `ops-haiku` on its default model has no fallback. Each fallback is named in `notChecked`.
+Only a lane whose every model failed marks the review incomplete, so it can never approve.
 
 ## The hybrid mode: discovery by the passes, verification by checks (experimental)
 

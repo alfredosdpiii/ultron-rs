@@ -1124,6 +1124,7 @@ class ReviewPipeline:
         self.investigators = out["lanes"]
         self.dropped_generic += out["generic"]
         self.incomplete += out["incomplete"]
+        self.not_checked += [note[0].upper() + note[1:] + "." for note in out["fallbacks"]]
         if out["dropped"]:
             self.not_checked.append(f"Ensemble findings dropped: {'; '.join(out['dropped'][:4])}.")
         self.merged = dedupe_fast(out["findings"], self.duplicate_records)

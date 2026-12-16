@@ -252,8 +252,17 @@ class RunEnsembleTest(unittest.TestCase):
         self.assertEqual({item["claim"] for item in out["findings"]}, {OFF_BY_ONE["claim"]})
 
 
+TERRA = "cliproxyapi/gpt-6.1-terra"
+OPUS = "claude-subscription/claude-opus-5-5"
+SONNET = "claude-subscription/claude-sonnet-5-5"
+HAIKU = "claude-subscription/claude-haiku-5-5"
+CONFIRMED = {"verdict": "confirmed", "evidence": "for i in range(len(items) - 1): stops one short.",
+             "corrected_line": None, "scenario_holds": True, "introduced": "this_change", "severity": "high",
+             "severity_reason": "Wrong totals on every input.", "needs": []}
+
+
 class _PipelineRlm:
-    """`rlm.map` for a whole review: lanes by model, everything else fails."""
+    """`rlm.map` for a whole review: investigators by model (a missing model fails its frame), verifiers confirm."""
 
     def __init__(self, lanes: dict[str, Any]) -> None:
         self.lanes = lanes
@@ -262,36 +271,69 @@ class _PipelineRlm:
 
     async def map(self, tasks: list[str], items: list[Any], **options: Any) -> list[Any]:
         model = str(options.get("model"))
-        self.models.append(model)
         if "You investigate one pull request" not in tasks[0]:
             self.verifier_items.append(repr(items))
+            if "several findings" in tasks[0]:
+                return [[dict(CONFIRMED, finding=k + 1) for k in range(len(item) if isinstance(item, list) else 1)]
+                        for item in items]
+            return [dict(CONFIRMED) for _ in items]
+        self.models.append(model)
         reply = self.lanes.get(model)
-        if reply is None or "You investigate one pull request" not in tasks[0]:
-            return [infer_api.FrameError({"error": "not served"})]
-        return [reply]
+        return [infer_api.FrameError({"error": f"{model}: quota exhausted"}) if reply is None else reply]
 
 
-class EnsemblePipelineTest(unittest.TestCase):
-    def test_ensemble_mode_dispatches_and_fails_closed_on_lane_failure(self) -> None:
-        world = _World()
-        try:
-            rlm = _PipelineRlm({
-                "claude-subscription/claude-opus-5-5": _done(OFF_BY_ONE),
-                "claude-subscription/claude-haiku-5-5": _done(),
-            })
-            spec = {"repoDir": world.root, "base": world.base, "head": world.head, "mode": "ensemble",
-                    "model": "groq/stub"}
-            result = asyncio.run(autoreview_api.run(rlm, spec))
-        finally:
-            world.close()
-        self.assertEqual(result["mode"], "ensemble")
-        self.assertIn("cliproxyapi/gpt-6.1-terra", rlm.models)
-        self.assertFalse(result["complete"], "a failed lane must fail the review closed")
-        self.assertTrue(any("core-openai" in note for note in result["incomplete"]))
+def _review(lanes: dict[str, Any]) -> tuple[dict[str, Any], _PipelineRlm]:
+    world = _World()
+    try:
+        rlm = _PipelineRlm(lanes)
+        spec = {"repoDir": world.root, "base": world.base, "head": world.head, "mode": "ensemble",
+                "model": "groq/stub"}
+        return asyncio.run(autoreview_api.run(rlm, spec)), rlm
+    finally:
+        world.close()
+
+
+class EnsembleFallbackTest(unittest.TestCase):
+    def test_build_plan_gives_core_lanes_the_claude_fallback_chain(self) -> None:
+        lanes = {lane.name: lane for lane in ensemble.build_ensemble_plan(10, [])}
+        self.assertEqual(lanes["core-openai"].fallback_models, (SONNET, HAIKU))
+        self.assertEqual(lanes["core-opus"].fallback_models, (SONNET, HAIKU))
+        self.assertEqual(lanes["ops-haiku"].fallback_models, (), "ops-haiku already runs on the last fallback")
+        overridden = ensemble.build_ensemble_plan(10, [SONNET])
+        self.assertEqual(overridden[2].fallback_models, (HAIKU,), "a non-Haiku ops lane falls back to Haiku")
+
+    def test_failed_primary_falls_back_to_sonnet_and_completes(self) -> None:
+        result, rlm = _review({OPUS: _done(), SONNET: _done(ZERO_DIVIDE), HAIKU: _done()})
+        self.assertIn(TERRA, rlm.models, "core-openai must try its primary first")
+        self.assertTrue(result["complete"], f"a lane rescued by its fallback must not fail the review: {result['incomplete']}")
         self.assertTrue(
-            any("skips the last item" in item for item in rlm.verifier_items),
-            "the core-opus finding must reach the normal verifier stage",
+            any("core-openai" in note and TERRA in note and f"fell back to {SONNET}" in note
+                for note in result["notChecked"]),
+            f"the fallback must be noted in notChecked: {result['notChecked']}",
         )
+        self.assertTrue(any("divides by zero" in item for item in rlm.verifier_items),
+                        "the fallback model's finding must reach the verifier")
+        lane = next(record for record in result["timing"]["investigators"] if record["lens"] == "core-openai")
+        self.assertEqual(lane["model"], SONNET, "the lane record names the model that actually ran")
+
+    def test_terra_and_sonnet_fail_then_haiku_completes(self) -> None:
+        result, rlm = _review({OPUS: _done(), HAIKU: _done(ZERO_DIVIDE)})
+        self.assertTrue(result["complete"], f"Haiku must rescue core-openai: {result['incomplete']}")
+        notes = [note for note in result["notChecked"] if "core-openai" in note]
+        self.assertTrue(any(f"fell back to {SONNET}" in note for note in notes), notes)
+        self.assertTrue(any(SONNET in note and f"fell back to {HAIKU}" in note for note in notes), notes)
+        self.assertTrue(any("divides by zero" in item for item in rlm.verifier_items))
+
+    def test_whole_chain_failing_fails_the_review_closed(self) -> None:
+        result, rlm = _review({OPUS: _done(OFF_BY_ONE)})
+        self.assertEqual(result["mode"], "ensemble")
+        self.assertEqual((rlm.models.count(TERRA), rlm.models.count(SONNET)), (1, 1),
+                         "core-openai tries its primary and Sonnet once each before Haiku")
+        self.assertFalse(result["complete"], "a lane whose every model failed must fail the review closed")
+        self.assertTrue(any("core-openai" in note for note in result["incomplete"]))
+        self.assertTrue(any("ops-haiku" in note for note in result["incomplete"]))
+        self.assertTrue(any("skips the last item" in item for item in rlm.verifier_items),
+                        "the core-opus finding must reach the normal verifier stage")
         lanes = [record["lens"] for record in result["timing"]["investigators"]]
         self.assertEqual(lanes, ["core-opus", "core-openai", "ops-haiku"])
 
