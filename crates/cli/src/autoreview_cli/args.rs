@@ -1,8 +1,8 @@
 //! Argument parsing for `ultron autoreview`.
 
-use review::settings::MIN_BUDGET_TOKENS;
+use review::settings::{MIN_BUDGET_TOKENS, REVIEW_MODES};
 
-use super::{APP_NAME, LEVELS, PLAN_STYLES, REVIEW_MODES};
+use super::{APP_NAME, LEVELS, PLAN_STYLES};
 
 /// A command-line mistake: exit code 2.
 #[derive(Debug, Clone, PartialEq)]
@@ -290,7 +290,7 @@ fn apply_validated_option(
                 index,
                 arg,
                 &REVIEW_MODES,
-                "fast, deep, both, compiled, hybrid, auto or minimal",
+                "fast, deep, both, compiled, hybrid, auto, minimal or ensemble",
             )?);
         }
         "--python" => {

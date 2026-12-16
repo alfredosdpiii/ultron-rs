@@ -1008,6 +1008,46 @@ fn cli_autoreview_both_mode_investigates() {
     assert!(second.contains("leaves the repository"));
 }
 
+/// `--mode ensemble`: three lanes (two core, one ops) investigate with read-only lookups, on `--finder-models` when
+/// given; an unknown mode is a usage error that names it.
+#[test]
+fn cli_autoreview_mode_accepts_ensemble() {
+    let world = World::new();
+    let recorded = fixture();
+    let mut ensemble = case(&recorded, "both").clone();
+    let args = ensemble["args"].as_array_mut().unwrap();
+    let mode = args.iter().position(|arg| arg == "both").unwrap();
+    args[mode] = json!("ensemble");
+    args.push(json!("--finder-models"));
+    args.push(json!("groq/llama-3.1-8b-instant"));
+    let (code, stdout, stderr, _, _) = run_case(&world, &ensemble);
+    assert_eq!(code, 0, "stderr {stderr:?}");
+    assert_eq!(stdout["mode"], "ensemble");
+    assert_eq!(stdout["complete"], true, "{stdout}");
+    let mut lanes: Vec<&str> = stdout["timing"]["investigators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["lens"].as_str().unwrap())
+        .collect();
+    lanes.sort_unstable();
+    assert_eq!(lanes, ["core-openai", "core-opus", "ops-haiku"]);
+    let bad = json!([
+        "review",
+        "--mode",
+        "ensembles",
+        "--repo-dir",
+        "<repo>",
+        "--base",
+        "<base>",
+        "--head",
+        "<head>"
+    ]);
+    let (code, _, stderr) = world.run(&world.args(&bad));
+    assert_eq!(code, 2);
+    assert!(stderr.contains("ensemble, not ensembles"), "{stderr}");
+}
+
 /// "a bad commit is an error on stderr, exit code 1, and no JSON"; usage errors exit 2.
 #[test]
 fn cli_autoreview_errors_and_usage() {

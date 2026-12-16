@@ -10,6 +10,7 @@ from typing import Any, Callable
 import autoreview_blind as blind
 import autoreview_compiled as compiled
 import autoreview_deep as deep
+import autoreview_ensemble as ensemble
 import autoreview_static as static_checks
 from autoreview_api_guides import (
     DESCRIPTION_CHARS,
@@ -363,6 +364,7 @@ class ReviewPipeline:
         self.verify_estimate = 0
         self.verify_pool: list[dict[str, Any]] = []
         self.deep_out: dict[str, Any] | None = None
+        self.ensemble_repo: Any = None
         self.investigators: list[dict[str, Any]] = []
         self.assurance: list[str] = []
         self.program_records: list[dict[str, Any]] = []
@@ -1095,9 +1097,43 @@ class ReviewPipeline:
         self.test_report = self.deep_out["tests"]
         self.test_report["runs"] = _format_session_runs(self.prepared["started"]["session"])
 
+    async def _run_ensemble_pass(self) -> None:
+        if self.deep_rev is None:
+            self.incomplete.append("the ensemble lanes need the repository, which was not available")
+            return
+        try:
+            self.ensemble_repo = ensemble.open_repo(
+                self.scope.root, self.deep_rev, self.runner, self.diff_text_all
+            )
+            diff_range = f"{self.base_rev}..{self.deep_rev}" if self.base_rev else self.scope.label
+            out = await ensemble.run_ensemble(
+                self.frames_runner,
+                self.ensemble_repo,
+                ensemble.build_ensemble_plan(self.changed_lines, self.cfg["finder_models"]),
+                files=self.scope.files,
+                base_views=ensemble.base_views(
+                    self.diff_text_all, diff_range, [self.shared, self.stated, self.guidance]
+                ),
+                cutoff=self.cfg["find_cutoff"],
+                clock=self.clock,
+            )
+        except Exception as error:
+            detail = _text(f"{type(error).__name__}: {error}", 160)
+            self.incomplete.append(f"the ensemble pass failed ({detail})")
+            return
+        self.investigators = out["lanes"]
+        self.dropped_generic += out["generic"]
+        self.incomplete += out["incomplete"]
+        if out["dropped"]:
+            self.not_checked.append(f"Ensemble findings dropped: {'; '.join(out['dropped'][:4])}.")
+        self.merged = dedupe_fast(out["findings"], self.duplicate_records)
+        self.duplicates += len(out["findings"]) - len(self.merged)
+
     async def _run_deep_stage(self) -> None:
         deep_started = self.clock()
-        if self.chunks and self.run_deep_pass:
+        if self.chunks and self.mode == ensemble.MODE:
+            await self._run_ensemble_pass()
+        elif self.chunks and self.run_deep_pass:
             try:
                 await self._execute_deep_call()
             except Exception as error:
@@ -1383,7 +1419,7 @@ class ReviewPipeline:
             return self.compiled_out["repo"]
         if self.prepared:
             return self.prepared.get("repo")
-        return None
+        return self.ensemble_repo
 
     def _append_blind_context_sections(self, finding: dict[str, Any], window: str) -> str:
         blind_repo = self._active_blind_repo()

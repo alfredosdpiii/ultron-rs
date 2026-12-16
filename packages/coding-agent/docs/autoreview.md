@@ -214,7 +214,7 @@ reviewed.
 | `autoreview.concurrency` | `3` | Pull requests reviewed at once (maximum 8). |
 | `autoreview.model` | unset: `review.model`, then `rlm.frameModel`, then the default model | `provider/model` of the finder frames. |
 | `autoreview.verifyModel` | the finder model | `provider/model` of the verifier frames. |
-| `autoreview.mode` | `"both"` | `both`: the fast pass, then the deep one with its findings as leads, plus a gap-sweep pass, each finding verified by a verifier frame. `fast`: review the diff only. `deep`: only the investigation beyond the diff. `minimal`: static checks + a single senior-engineer diff pass + verifier (no 5-specialist fan-out; for benchmarking frontier models). Experimental: `hybrid` (the passes discover candidates and host-written check programs verify them) and `compiled` (one planner writes the whole review program); see below. |
+| `autoreview.mode` | `"both"` | `both`: the fast pass, then the deep one with its findings as leads, plus a gap-sweep pass, each finding verified by a verifier frame. `fast`: review the diff only. `deep`: only the investigation beyond the diff. `minimal`: static checks + a single senior-engineer diff pass + verifier (no 5-specialist fan-out; for benchmarking frontier models). `ensemble`: three whole-change investigators at once, verified like `both`; see below. Experimental: `hybrid` (the passes discover candidates and host-written check programs verify them) and `compiled` (one planner writes the whole review program); see below. |
 | `autoreview.verifyCandidates` | `12` | `hybrid` (experimental): candidates the host's checks decide per review at most (maximum 40); the rest go to the verifier frame. |
 | `autoreview.deepModel` | the finder model | `provider/model` of the deep pass's investigator frames. |
 | `autoreview.finderModels` | none | A list of `provider/model`: the fast pass's finder frames take them in turn, so one review mixes models. Empty or absent: every finder runs on `autoreview.model`. `--finder-models a,b,c` on the command line. |
@@ -353,6 +353,25 @@ The lookups are read-only by construction: the frames have no tools, and the hos
 With `--json`, findings carry `source` (`fast`, `deep:<part>` or `deep:structure`), `evidence` and `howVerified`;
 the object has `assurance`, `mode`, `timing.investigators` (rounds, lookups, time and tokens per investigator) and
 `timing.reference` (files, symbols, calls, families, workflows and Terraform blocks indexed, and the time it took).
+
+## The ensemble mode: three investigators over the whole change
+
+`autoreview.mode: "ensemble"` (or `--mode ensemble`) skips the sliced fast pass and runs three investigators at
+once. Each one sees the whole diff and the explicit `base..head` range under review, asks for read-only lookups as
+the deep pass does, and answers in the deep pass's JSON contract.
+
+| Lane | Default model | Thinking | Rounds | Gap sweep |
+| --- | --- | --- | --- | --- |
+| `core-opus` | `claude-subscription/claude-opus-5-5` | `high`; `medium` above 2,500 changed lines | 10 | yes |
+| `core-openai` | `cliproxyapi/gpt-6.1-terra` | `high` | 10 | yes |
+| `ops-haiku` | `claude-subscription/claude-haiku-5-5` | `high` | 8 | no |
+
+The defaults stay on Anthropic and OpenAI models. `--finder-models` (`autoreview.finderModels`) replaces them in
+turn, in the order of the table. A core lane that answers `done` with rounds left runs one gap sweep: a fresh look,
+with its findings listed, for defects not yet listed. The lanes' findings merge with the claim-aware dedupe, so
+distinct findings a few lines apart stay apart, and then go through the static checks, the verifier and the
+publishing gates like those of `both`. A lane whose frame fails or breaks the contract marks the review incomplete,
+so it can never approve.
 
 ## The hybrid mode: discovery by the passes, verification by checks (experimental)
 
@@ -642,7 +661,7 @@ into Hindsight too: one document per fate and one per rule, in the `ultron-autor
 `ultron:autoreview:project:<repository id>`, so a session can ask what a repository's reviewers accepted.
 
 A rule needs a sample: in the last 180 days, at least five findings of one category from one kind of pass
-(`fast`, `deep:<lens>`, `structure:<shape>`, `compiled`, `hybrid`) in that repository, fewer than half of them
+(`fast`, `deep:<lens>`, `structure:<shape>`, `compiled`, `hybrid`; an ensemble lane counts as `deep:<lane>`) in that repository, fewer than half of them
 accepted. A confirmed finding matching such a rule is still posted, at `low` (a note that never blocks), with
 the count beside it ("Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days"),
 and the summary says how many were lowered. Nothing is suppressed by memory alone, and the rule applies after

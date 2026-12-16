@@ -42,7 +42,6 @@ use offline::{eval_command, index_knowledge, labels_command, offline_spec, regis
 
 pub(super) const APP_NAME: &str = "ultron";
 pub(super) const LEVELS: [&str; 5] = ["critical", "high", "medium", "low", "nit"];
-pub(super) const REVIEW_MODES: [&str; 7] = ["fast", "deep", "both", "compiled", "hybrid", "auto", "minimal"];
 pub(super) const PLAN_STYLES: [&str; 2] = ["cell", "frame"];
 
 pub fn usage() -> String {
@@ -90,12 +89,14 @@ Options:
   --thinking <level>           review: thinking level of the finder frames (off, minimal, low, medium, high, ...;
                                default: autoreview.thinking, low)
   --verify-thinking <level>    review: thinking level of the verifier frames (default: autoreview.verifyThinking, low)
-  --mode <fast|deep|both|compiled|hybrid>
+  --mode <fast|deep|both|compiled|hybrid|ensemble>
                                review: fast reviews the diff; deep investigates beyond it by read-only lookups in the
                                repository (nothing is executed); both (default) does one after the other, each
                                finding verified by a verifier frame. Experimental: hybrid runs both as discovery and
                                verifies each candidate with a host-written check program; compiled has one planner
-                               write the whole program
+                               write the whole program; ensemble runs three whole-change investigators at once (two
+                               core lanes on Claude Opus and GPT, one ops lane on Claude Haiku; --finder-models
+                               replaces them in turn)
   --verify-candidates <n>      review --mode hybrid (experimental): candidates verified at most (default:
                                autoreview.verifyCandidates, 12)
   --deep-model <p/m>           review: the model of the deep pass's investigators (default: the finder model)

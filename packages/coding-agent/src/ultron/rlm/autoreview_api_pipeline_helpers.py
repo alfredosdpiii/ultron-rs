@@ -5,6 +5,7 @@ from typing import Any, Callable
 
 import autoreview_compiled as compiled
 import autoreview_deep as deep
+import autoreview_ensemble as ensemble
 from autoreview_api_guides import (
     DESCRIPTION_CHARS,
     SLICE_SEPARATOR,
@@ -54,7 +55,7 @@ DEFAULT_RETRY_BASE_S = 2.0
 DEADLINE_ERROR = "not finished before the review deadline"
 
 DEFAULT_THINKING = "low"
-MODES = ("fast", "deep", "both", "compiled", "hybrid", "auto", "minimal")
+MODES = ("fast", "deep", "both", "compiled", "hybrid", "auto", "minimal", ensemble.MODE)
 DEFAULT_MODE = "both"
 DEFAULT_DEEP_THINKING = "high"
 DEFAULT_PLAN_THINKING = "high"
@@ -653,8 +654,8 @@ def _resolve_final_mode(
         return "compiled"
     if hybrid:
         return "hybrid"
-    if mode == "minimal":
-        return "minimal"
+    if mode in ("minimal", ensemble.MODE):
+        return mode
     if deep_out is not None or mode == "fast":
         return "both" if mode == "hybrid" else mode
     return "fast"
