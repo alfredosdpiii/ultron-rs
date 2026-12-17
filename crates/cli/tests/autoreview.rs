@@ -901,7 +901,7 @@ fn cli_autoreview_mode_accepts_ensemble() {
         .map(|record| record["lens"].as_str().unwrap())
         .collect();
     lanes.sort_unstable();
-    assert_eq!(lanes, ["core-openai", "core-opus", "integration-sonnet", "ops-haiku"]);
+    assert_eq!(lanes, ["calibrate", "gpt-core", "haiku-ops", "opus-1ctx"]);
     let bad = json!([
         "review",
         "--mode",

@@ -338,7 +338,33 @@ pub(super) fn open_engine(
             review_model: saved.fallbacks_review_model.clone(),
             map_tokens: saved.map_tokens,
         },
-        kernel_env: Vec::new(),
+        kernel_env: {
+            let mut kenv = Vec::new();
+            if (env.var)("ULTRON_AUTOREVIEW_BIN").is_none()
+                && let Ok(exe) = std::env::current_exe()
+            {
+                kenv.push(("ULTRON_AUTOREVIEW_BIN".into(), exe.display().to_string()));
+            }
+            if (env.var)("ULTRON_AUTOREVIEW_AGENT_DIR").is_none() {
+                kenv.push((
+                    "ULTRON_AUTOREVIEW_AGENT_DIR".into(),
+                    env.agent_dir().display().to_string(),
+                ));
+            }
+            for key in [
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                "GROQ_API_KEY",
+                "GEMINI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ] {
+                if let Some(value) = (env.var)(key) {
+                    kenv.push((key.into(), value));
+                }
+            }
+            kenv
+        },
         modules: {
             let mut mods: Vec<Arc<dyn kernel_apis::ApiModule>> = vec![Arc::new(judge_module(env))];
             if let Some(memory) = memory_module(env, dir) {

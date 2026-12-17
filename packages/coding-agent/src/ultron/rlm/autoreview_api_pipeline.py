@@ -12,6 +12,7 @@ import autoreview_compiled as compiled
 import autoreview_deep as deep
 import autoreview_ensemble as ensemble
 import autoreview_ensemble_judge as ensemble_judge
+import autoreview_ensemble_v8 as ensemble_v8
 import autoreview_quint_ephemeral as quint_check
 import autoreview_static as static_checks
 from autoreview_api_guides import (
@@ -341,6 +342,7 @@ class ReviewPipeline:
         self.duplicates = 0
         self.refuted = 0
         self.refuted_leads: list[dict[str, Any]] = []
+        self._ensemble_v8_done = False
         self.test_options = _build_test_options(spec)
         self.test_report: dict[str, Any] = {
             "enabled": False,
@@ -627,7 +629,11 @@ class ReviewPipeline:
                 self.stages,
                 self.not_checked,
             )
-        elif has_repo_chunks and self.mode in ("minimal", ensemble.MODE) and self.test_options is not None:
+        elif (
+            has_repo_chunks
+            and (self.mode == "minimal" or (self.mode == ensemble.MODE and not ensemble_v8.is_enabled()))
+            and self.test_options is not None
+        ):
             self._run_minimal_tests()
         self._resolve_pass_flags()
 
@@ -1102,9 +1108,50 @@ class ReviewPipeline:
         self.test_report = self.deep_out["tests"]
         self.test_report["runs"] = _format_session_runs(self.prepared["started"]["session"])
 
+    async def _run_ensemble_v8_pass(self) -> None:
+        extra_guides = "\n\n".join(part for part in (self.shared, self.path_guidance) if part)
+        try:
+            out = await ensemble_v8.run_ensemble_v8(
+                self.scope.root,
+                self.base_rev if isinstance(self.base_rev, str) else None,
+                str(self.deep_rev),
+                finder_models=self.cfg["finder_models"],
+                extra_guides=extra_guides,
+                cutoff=self.cfg["find_cutoff"],
+                clock=self.clock,
+            )
+        except Exception as error:
+            detail = _text(f"{type(error).__name__}: {error}", 160)
+            self.incomplete.append(f"the ensemble-v8 pass failed ({detail})")
+            return
+        self._ensemble_v8_done = True
+        self.investigators = out["lanes"]
+        self.refuted_leads += out["refuted"]
+        self.incomplete += out["incomplete"]
+        self.not_checked += out["not_checked"]
+        self.merged = out["findings"]
+        v8_usage = out["usage"]
+        in_tok = int(v8_usage.get("input") or 0) + int(v8_usage.get("cacheWrite") or 0)
+        out_tok = int(v8_usage.get("output") or 0)
+        turns = int(v8_usage.get("turns") or 0)
+        self.usage.input += in_tok
+        self.usage.output += out_tok
+        self.usage.tokens += in_tok + out_tok
+        self.usage.frames += turns
+        self.usage.cost += float(v8_usage.get("costUsd") or 0.0)
+        self.usage.by_phase["ensemble"] = {
+            "frames": turns,
+            "tokens": in_tok + out_tok,
+            "inputTokens": in_tok,
+            "outputTokens": out_tok,
+        }
+
     async def _run_ensemble_pass(self) -> None:
         if self.deep_rev is None:
             self.incomplete.append("the ensemble lanes need the repository, which was not available")
+            return
+        if ensemble_v8.is_enabled():
+            await self._run_ensemble_v8_pass()
             return
         try:
             self.ensemble_repo = ensemble.open_repo(
@@ -1522,7 +1569,7 @@ class ReviewPipeline:
     async def _adjudicate_observed(self, observed: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Ensemble only: the opposite family judges the high or disputed lane findings the host merely pinned.
         Returns `observed` less the refuted ones, which are posted as uncertain."""
-        if self.mode != ensemble.MODE:
+        if self.mode != ensemble.MODE or self._ensemble_v8_done:
             return observed
         lane_models = {record["lens"]: record["model"] for record in self.investigators if record.get("model")}
         self.adjudication = await ensemble_judge.adjudicate(
@@ -1556,7 +1603,9 @@ class ReviewPipeline:
         )
         if self.minimal_started and self.minimal_started.get("observed"):
             self.found_static += list(self.minimal_started["observed"])
-        if self.mode == ensemble.MODE:
+        if self._ensemble_v8_done:
+            self.found_static = []
+        elif self.mode == ensemble.MODE:
             self.found_static = ensemble.without_lint_noise(self.found_static)
 
         (
@@ -1812,9 +1861,10 @@ class ReviewPipeline:
         }
 
     def _build_result_payload(self) -> dict[str, Any]:
-        self.confirmed, merged_causes = group_root_causes(self.confirmed, self.duplicate_records)
-        self.duplicates += merged_causes
-        if self.mode == ensemble.MODE:
+        if not self._ensemble_v8_done:
+            self.confirmed, merged_causes = group_root_causes(self.confirmed, self.duplicate_records)
+            self.duplicates += merged_causes
+        if self.mode == ensemble.MODE and not self._ensemble_v8_done:
             self.confirmed, collapsed, cut = ensemble.curate_ensemble_findings(self.confirmed)
             self.duplicates += collapsed
             if cut:
