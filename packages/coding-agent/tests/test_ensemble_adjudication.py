@@ -238,6 +238,17 @@ class EnsembleAdjudicationTest(unittest.TestCase):
                 shown(wrong, hunk, window),
                 f"{wrong!r} has a gutter the source does not render",
             )
+        long_window = '>    3 |     for i in range(len(items) - 1):\n     4 |         s += items[i]["price"]'
+        for wrapped in (
+            "Line 3: `for i in range(len(items) - 1):` stops one short.",
+            "```python\nfor i in range(len(items) - 1):\n```\nConfirms the off-by-one.",
+        ):
+            self.assertTrue(shown(wrapped, hunk, long_window), repr(wrapped))
+        for bad_wrapped in (
+            "Line 3: `range` is short.",
+            "Line 3: `the loop stops one short`.",
+        ):
+            self.assertFalse(shown(bad_wrapped, hunk, long_window), repr(bad_wrapped))
 
     def test_only_the_approved_default_pair_is_judged_by_the_actual_lane_model(
         self,

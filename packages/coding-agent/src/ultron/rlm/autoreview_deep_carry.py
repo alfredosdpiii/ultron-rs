@@ -22,6 +22,11 @@ CANDIDATES_HEADER = (
     'you checked and found false goes in refuted as {"lead": id, "why": "...", "evidence": [citations]}, '
     "citing the repository at the reviewed commit."
 )
+CHECKED_HEADER = (
+    "Already checked in your earlier rounds "
+    "(skip re-reading unless new evidence contradicts it):"
+)
+MAX_CHECKED = 20
 
 _CandidateKey = tuple[str, int, str]
 _RawFinding = dict[str, Any]
@@ -36,12 +41,13 @@ class _Candidate:
 
 @dataclass
 class CandidateLedger:
-    """Findings one ensemble lane has proposed, by stable id in first-seen order."""
+    """Findings and checked notes one ensemble lane has recorded, in first-seen order."""
 
     entries: dict[int, _Candidate] = field(default_factory=dict)
     ids: dict[_CandidateKey, int] = field(default_factory=dict)
     last_id: int = 0
     withdrawn: list[int] = field(default_factory=list)
+    checked: list[str] = field(default_factory=list)
 
     def update(self, repo: Repo, reply: _RawFinding) -> None:
         prior = set(self.entries)
@@ -51,28 +57,62 @@ class CandidateLedger:
         for item in _list(reply.get("refuted")):
             if isinstance(item, dict):
                 self._withdraw(repo, item, prior)
+        self._record_checked(reply.get("checked"))
 
     def findings(self) -> list[_RawFinding]:
         return [candidate.raw for candidate in self.entries.values()]
 
     def view(self) -> str | None:
+        sections: list[str] = []
+        budget = CARRY_VIEW_CHARS
+        candidates = self._candidates_block(budget)
+        if candidates:
+            sections.append(candidates)
+            budget -= len(candidates) + 2
+        checked = self._checked_block(budget)
+        if checked:
+            sections.append(checked)
+        return "\n\n".join(sections) if sections else None
+
+    def _record_checked(self, raw_notes: Any) -> None:
+        for note in _list(raw_notes):
+            if not isinstance(note, str) or len(self.checked) >= MAX_CHECKED:
+                continue
+            cleaned = _text(note, CLAIM_CHARS)
+            if cleaned and cleaned not in self.checked:
+                self.checked.append(cleaned)
+
+    def _candidates_block(self, budget: int) -> str | None:
         if not self.entries:
             return None
         lines: list[str] = []
-        size = 0
+        size = len(CANDIDATES_HEADER) + 1
         for ident, candidate in self.entries.items():
             path, line_number, claim = candidate.key
             line = f"  [{ident}] {path}:{line_number} {_clip(claim, CLAIM_CHARS)}"
-            if size + len(line) > CARRY_VIEW_CHARS:
+            if size + len(line) + 1 > budget:
                 break
             lines.append(line)
-            size += len(line)
+            size += len(line) + 1
         hidden = len(self.entries) - len(lines)
         if hidden:
             lines.append(
                 f"  ... {hidden} more candidate(s) not shown; the host still keeps them."
             )
         return CANDIDATES_HEADER + "\n" + "\n".join(lines)
+
+    def _checked_block(self, budget: int) -> str | None:
+        if not self.checked or budget <= len(CHECKED_HEADER) + 20:
+            return None
+        lines: list[str] = []
+        size = len(CHECKED_HEADER) + 1
+        for note in self.checked:
+            line = f"  - {note}"
+            if size + len(line) + 1 > budget:
+                break
+            lines.append(line)
+            size += len(line) + 1
+        return CHECKED_HEADER + "\n" + "\n".join(lines) if lines else None
 
     def _add(self, repo: Repo, raw: _RawFinding) -> None:
         key = _candidate_key(repo, raw)

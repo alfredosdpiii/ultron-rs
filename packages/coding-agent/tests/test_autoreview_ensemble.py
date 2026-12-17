@@ -506,6 +506,12 @@ class PartitionCoreTest(unittest.TestCase):
         self.assertEqual(huge.files, ("a/huge.py",))
         self.assertEqual(huge.lines, 9, "a context over the limit is kept whole, not cut")
 
+    def test_binary_files_are_excluded_from_core_focus_so_focus_views_does_not_fall_back(self) -> None:
+        binary = review_api.FileDiff(path="docs/catalog.pdf", binary=True)
+        files = [_diff("a/x.py", 3), binary, _diff("tests/test_x.py", 90)]
+        (focus,) = ensemble.partition_core(files, 5)
+        self.assertEqual(focus.files, ("a/x.py",))
+
 
 class FocusedCoreTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -718,6 +724,13 @@ class EnsembleEditorialTest(unittest.TestCase):
                          {item["claim"] for item in [*bugs, *quint_findings]},
                          "Quint outranks doc and style findings at the same level; low findings go first")
         self.assertEqual([item["level"] for item in kept], ["high"] * 8 + ["medium"] * 2)
+
+    def test_curate_drops_post_verify_loki_low_and_nit_without_counting_duplicates(self) -> None:
+        loki_low = _curated("big.py", 1, "file grew to 950 SLOC", source="static:loki", level="low")
+        loki_med = _curated("big.py", 9, "real loki medium bug", source="static:loki", level="medium")
+        kept, collapsed, cut = ensemble.curate_ensemble_findings([loki_low, loki_med])
+        self.assertEqual([item["claim"] for item in kept], ["real loki medium bug"])
+        self.assertEqual((collapsed, cut), (0, 0))
 
 
 class ReviewRulesTest(unittest.TestCase):

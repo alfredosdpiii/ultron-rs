@@ -22,7 +22,7 @@ from autoreview_api_rules import (
 from autoreview_deep import _build_diff_lines
 from autoreview_deep_investigate import investigate
 from autoreview_deep_repo import Repo
-from review_api import FileDiff, Git, Runner, _text, file_kind
+from review_api import FileDiff, Git, Runner, _text, file_kind, skip_reason
 from review_prompts import DEEP_RULES, SEVERITY_RUBRIC
 
 MODE = "ensemble"
@@ -46,10 +46,12 @@ OPS_ROUNDS = 8
 INTEGRATION_ROUNDS = 10
 
 CORE_PART = """Your part: the core of the change. Other passes sample the edges and the callers, so you read the changed
-lines line by line.
-A. Line by line: read every hunk and the whole enclosing function of each. Prove each new behaviour right or
-   wrong on concrete inputs, and on equivalent inputs: the same value spelled, ordered, defaulted or reached by a
-   different path must give the same answer; where two such inputs differ, that is a defect.
+lines line by line. Start from the changed functions in your diff before chasing distant callers, and report each
+defect as soon as the diff and enclosing code prove it.
+A. Line by line: read every hunk and the whole enclosing function of each. Prove each new behaviour right or wrong
+   on concrete inputs, combined or multi-topic inputs, brand or proper names that collide with domain keywords, and
+   equivalent inputs (the same value or meaning worded, formatted, defaulted or reached by another path, such as
+   "100%" vs "in full" or "$0" vs "no charge", must give the same answer; where two differ, that is a defect).
 B. Removed behaviour and compatibility: for every deleted or replaced line, what did it guarantee, and who still
    relies on it (callers, stored data, public APIs, older clients)?
 C. Callers across files and services: follow each changed signature, return value, error and default out of the
@@ -79,6 +81,8 @@ and `.env` examples, the README, schemas and comments that describe it. Apply th
 
 INTEGRATION_PART = """Your part: caller paths and cross-file agreement. Integration review means other investigators read each
 hunk and stress its edges, while you follow the change out of the diff along the paths that matter most.
+Prioritize the 2-3 highest-risk entry points (streaming vs non-streaming, cached or replay paths, error and
+fallback handlers, rollout or config wiring) and report each broken contract as soon as you read both sides.
 F. Caller paths: for each changed function, signature, return shape, error, default, option, event or stored value,
    find its consumers with grep, then read the highest-value paths (entry points, handlers, jobs, clients) from
    the entry through the changed code to what the user or caller observes.
@@ -114,8 +118,9 @@ half-believed candidates are the dominant cause of misses. Report as many findin
 not: a clean change has none.
 
 Reply with one JSON object:
-{_REQUESTS}- findings: the problems you find, new or corrected. The host keeps every finding you report until you withdraw
-  it in refuted, so you need not repeat earlier ones. Each has file and line (where the problem is, in the diff
+{_REQUESTS}- findings: the problems you find, new or corrected. Emit each finding in the round you spot it rather than
+  holding findings for the final round: the host keeps every finding you report until you withdraw it in refuted,
+  so you need not repeat earlier ones. Each has file and line (where the problem is, in the diff
   or not), severity, category, claim (one sentence), why, scenario (the concrete input or
   state, what happens, what should happen), suggested_fix, confidence, and evidence: the citations that show it,
   each {{"path", "line", "quote"}}, the quote one source line copied exactly from the diff or a result. The host
@@ -236,7 +241,11 @@ def _directory_units(production: list[tuple[str, int]], limit: int) -> list[tupl
 def partition_core(files: list[FileDiff], limit: int) -> list[ReviewFocus]:
     """Production files in contexts of at most `limit` changed lines (a file over it stands alone), grouped by
     directory; [] when the whole change, tests and docs included, fits `limit` or has no production file."""
-    production = sorted((item.path, _changed(item)) for item in files if file_kind(item.path) == "code")
+    production = sorted(
+        (item.path, _changed(item))
+        for item in files
+        if file_kind(item.path) == "code" and not skip_reason(item)
+    )
     if not production or sum(_changed(item) for item in files) <= limit:
         return []
     sizes = dict(production)
@@ -446,10 +455,12 @@ def without_lint_noise(static: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def curate_ensemble_findings(
     findings: list[dict[str, Any]], *, limit: int | None = None
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """The ensemble's report: cross-lane near-duplicates collapsed into the most severe, best-evidenced of them,
-    ranked most consequential first and cut to `limit` only when one is given. Returns (kept, collapsed, cut)."""
+    """The ensemble's report: post-verify Loki low/nit noise dropped, cross-lane near-duplicates collapsed into the
+    most severe, best-evidenced of them, ranked most consequential first and cut to `limit` only when one is given.
+    Returns (kept, collapsed, cut)."""
+    filtered = without_lint_noise(findings)
     kept: list[dict[str, Any]] = []
-    by_strength = sorted(findings, key=lambda item: (_level_index(item), -len(str(item.get("evidence") or ""))))
+    by_strength = sorted(filtered, key=lambda item: (_level_index(item), -len(str(item.get("evidence") or ""))))
     for finding in by_strength:
         twin = next((item for item in kept if _near_duplicates(item, finding)), None)
         if twin is None:
@@ -457,4 +468,4 @@ def curate_ensemble_findings(
         else:
             twin["reviewers"] = list(dict.fromkeys([*twin["reviewers"], *finding["reviewers"]]))
     ranked = sorted(kept, key=_editorial_rank)
-    return ranked[:limit], len(findings) - len(kept), len(ranked[limit:]) if limit is not None else 0
+    return ranked[:limit], len(filtered) - len(kept), len(ranked[limit:]) if limit is not None else 0

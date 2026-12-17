@@ -36,8 +36,8 @@ CONTRACT: dict[str, Any] = {
 }
 TASK = """You judge one claim about a code change. You see the claim, the diff hunk and the source around the line
 (and any cited source); you do not see how the claim was reached. Decide from the code shown alone.
-- "supported": the code shown itself shows what the claim says. Quote the deciding source in "evidence".
-- "refuted": the code shown shows otherwise. Quote the deciding source in "evidence".
+- "supported": the code shown itself shows what the claim says. In "evidence", copy ONLY the deciding source line(s) verbatim from the hunk or source shown (no commentary, line numbers, or backticks).
+- "refuted": the code shown shows otherwise. In "evidence", copy ONLY the deciding source line(s) verbatim from the hunk or source shown (no commentary, line numbers, or backticks).
 - "unclear": the claim needs facts the code shown does not contain, or you cannot tell.
 Reply with {"verdict": ..., "evidence": ...} only."""
 
@@ -97,12 +97,15 @@ def _has_content(evidence: str) -> bool:
     )
 
 
-def quotes_shown(evidence: object, hunk: str, window: str) -> bool:
-    """Whether `evidence` quotes consecutive lines of the hunk or of the source window, with or without their
-    gutters, and says something beyond a gutter. The two are checked apart, never as one text."""
-    if not isinstance(evidence, str) or not _has_content(evidence):
+_FENCE_SPAN = re.compile(r"```(?:[A-Za-z0-9_+-]*\n)?(.*?)```", re.S)
+_INLINE_SPAN = re.compile(r"`([^`\n]+)`")
+_MIN_EXTRACTED_CHARS = 6
+
+
+def _matches_shown(candidate: str, hunk: str, window: str) -> bool:
+    if not _has_content(candidate):
         return False
-    quote = _squash(evidence)
+    quote = _squash(candidate)
     for shown, gutter in ((hunk, _HUNK_GUTTER), (window, _WINDOW_GUTTER)):
         lines = [] if shown in _NOTHING_SHOWN else shown.splitlines()
         if quote in _squash("\n".join(lines)) or quote in _squash(
@@ -110,6 +113,20 @@ def quotes_shown(evidence: object, hunk: str, window: str) -> bool:
         ):
             return True
     return False
+
+
+def quotes_shown(evidence: object, hunk: str, window: str) -> bool:
+    """Whether `evidence` quotes consecutive lines of the hunk or of the source window (directly, or in a
+    backticked/fenced code span), with or without their gutters, and says something beyond a gutter."""
+    if not isinstance(evidence, str) or not _has_content(evidence):
+        return False
+    if _matches_shown(evidence, hunk, window):
+        return True
+    spans = [*_FENCE_SPAN.findall(evidence), *_INLINE_SPAN.findall(evidence)]
+    return any(
+        len(_squash(span)) >= _MIN_EXTRACTED_CHARS and _matches_shown(span, hunk, window)
+        for span in spans
+    )
 
 
 def _verdict(reply: object, question: "Question") -> str | None:

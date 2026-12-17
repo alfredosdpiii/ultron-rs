@@ -598,6 +598,18 @@ class CarryScopeTest(CarryTestCase):
         )
         self.assertNotIn("kept by the host", frames.joined(1))
 
+    def test_checked_notes_persist_across_rounds_without_duplicating(self) -> None:
+        _, frames = self.investigate(
+            [
+                _reply([], [READ_ALL], checked=["calc.py:1 average handles empty"]),
+                _reply([], [READ_HEAD], checked=["calc.py:1 average handles empty", "calc.py:4 total sums prices"]),
+                _reply([], [], done=True),
+            ]
+        )
+        self.assertIn("calc.py:1 average handles empty", frames.joined(1))
+        self.assertEqual(frames.joined(2).count("calc.py:1 average handles empty"), 1)
+        self.assertIn("calc.py:4 total sums prices", frames.joined(2))
+
 
 if __name__ == "__main__":
     unittest.main()
