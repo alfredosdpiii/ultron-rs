@@ -221,7 +221,7 @@ fn review_plan_incomplete_coverage_never_approves() {
         },
     ] {
         let decision = decide_verdict(&result, None);
-        assert_eq!(decision.verdict, Verdict::Comment, "{result:?}");
+        assert_eq!(decision.verdict, Verdict::RequestChanges, "{result:?}");
         assert_eq!(decision.reason, "coverage was incomplete");
     }
     let complete = EngineResult {

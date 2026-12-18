@@ -619,6 +619,7 @@ def resolve_scope(
         notes=[f"skipped {note}" for note in notes],
         whole=not paths,
         base=base,
+        diff_text=diff,
     )
 
 

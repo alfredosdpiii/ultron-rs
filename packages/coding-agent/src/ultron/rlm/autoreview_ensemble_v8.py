@@ -23,6 +23,7 @@ from autoreview_ensemble import (
     DEFAULT_CORE_OPENAI,
     DEFAULT_OPS_ANTHROPIC,
 )
+from review_api_diff import parse_diff
 
 BIN_ENV = "ULTRON_AUTOREVIEW_BIN"
 AGENT_DIR_ENV = "ULTRON_AUTOREVIEW_AGENT_DIR"
@@ -110,36 +111,60 @@ def _resolve_lane_models(finder_models: list[str]) -> tuple[str, str, str, str]:
     return DEFAULT_CORE_ANTHROPIC, DEFAULT_CORE_OPENAI, DEFAULT_OPS_ANTHROPIC, DEFAULT_CORE_ANTHROPIC
 
 
+def _norm_rel_path(path: str) -> str:
+    return re.sub(r"^(?:\./)+", "", path.strip())
+
+
 def _prep_context(
     repo: Path,
     base: str | None,
     head: str,
     extra_guides: str = "",
+    *,
+    scoped_diff: str | None = None,
+    scratch: Path | None = None,
 ) -> dict[str, Any]:
     """Stage 0: deterministic diff metadata, trusted base REVIEW.md/CLAUDE.md, and in-memory Python AST check."""
     diff_range = f"{base}..{head}" if base else head
-    _, numstat = _git(repo, "diff", "--numstat", diff_range) if base else _git(repo, "show", "--numstat", "--format=", head)
     changed: list[str] = []
     binary: list[str] = []
-    for line in numstat.splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) != 3:
-            continue
-        added, removed, path = parts
-        (binary if added == "-" and removed == "-" else changed).append(path)
+    scoped_diff_path: str | None = None
+
+    if scoped_diff is not None:
+        parsed_files = parse_diff(scoped_diff)
+        for item in parsed_files:
+            (binary if item.binary else changed).append(item.path)
+        added_lines = sum(item.added for item in parsed_files)
+        removed_lines = sum(item.removed for item in parsed_files)
+        shortstat = f"{len(parsed_files)} file(s) changed, +{added_lines} / -{removed_lines} (scoped diff)"
+        if scratch is not None:
+            diff_file = scratch / "scoped.diff"
+            diff_file.write_text(scoped_diff, encoding="utf-8")
+            scoped_diff_path = str(diff_file)
+    else:
+        _, numstat = _git(repo, "diff", "--numstat", diff_range) if base else _git(repo, "show", "--numstat", "--format=", head)
+        for line in numstat.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            added, removed, path = parts
+            (binary if added == "-" and removed == "-" else changed).append(path)
+        _, raw_shortstat = (
+            _git(repo, "diff", "--shortstat", diff_range)
+            if base
+            else _git(repo, "show", "--shortstat", "--format=", head)
+        )
+        shortstat = raw_shortstat.strip()
 
     trusted_docs = _read_base_docs(repo, base, changed)
     syntax_issues = _check_python_syntax(repo, changed)
-    _, shortstat = (
-        _git(repo, "diff", "--shortstat", diff_range)
-        if base
-        else _git(repo, "show", "--shortstat", "--format=", head)
-    )
     return {
         "diff_range": diff_range,
-        "shortstat": shortstat.strip(),
+        "shortstat": shortstat,
         "changed": changed,
         "binary": binary,
+        "scoped": scoped_diff is not None,
+        "scoped_diff_path": scoped_diff_path,
         "trusted_docs": trusted_docs,
         "extra_guides": extra_guides.strip(),
         "syntax_issues": syntax_issues,
@@ -203,13 +228,37 @@ def _docs_block(prep: dict[str, Any]) -> str:
     return "\n\n".join(blocks) if blocks else "(No base-branch REVIEW.md or CLAUDE.md found.)"
 
 
+def _diff_inspect_clause(prep: dict[str, Any]) -> str:
+    if prep["scoped"]:
+        if prep["scoped_diff_path"]:
+            return (
+                f"read the exact scoped diff at `{prep['scoped_diff_path']}` "
+                f"(e.g. `Path('{prep['scoped_diff_path']}').read_text()`) — "
+                f"do NOT run `git diff {prep['diff_range']}` across the whole branch"
+            )
+        return "inspect only the scoped changed files listed below"
+    return f"inspect `git diff {prep['diff_range']}`"
+
+
+def _scoped_boundary_note(prep: dict[str, Any]) -> str:
+    if not prep["scoped"]:
+        return ""
+    return (
+        "\nScope boundary (CRITICAL): this is an incremental/delta review covering ONLY the scoped diff above. "
+        "Read surrounding code and callers across the repo for context, but report ONLY defects introduced, exposed, "
+        "or left broken by the hunks in this scoped diff. Do NOT re-audit unchanged files from earlier commits, and "
+        "anchor every finding's `file` on one of the changed files listed above.\n"
+    )
+
+
 def _opus_prompt(prep: dict[str, Any]) -> str:
     files = "\n".join(f"- {path}" for path in prep["changed"]) or "(none)"
-    return f"""You are a senior code reviewer running a recall-first review of `{prep['diff_range']}` ({prep['shortstat']}).
-You have a persistent Python REPL (`rlm`). Use it to inspect `git diff {prep['diff_range']}`, read full enclosing functions and callers across the repo, AND **execute pure Python probes** (`re.compile`, importing or exec'ing pure helpers/regexes/parsers) to prove counterexamples directly!
+    target = "this scoped diff" if prep["scoped"] else f"`{prep['diff_range']}`"
+    return f"""You are a senior code reviewer running a recall-first review of {target} ({prep['shortstat']}).
+You have a persistent Python REPL (`rlm`). Use it to {_diff_inspect_clause(prep)}, read full enclosing functions and callers across the repo, AND **execute pure Python probes** (`re.compile`, importing or exec'ing pure helpers/regexes/parsers) to prove counterexamples directly!
 
 Changed non-binary files:
-{files}
+{files}{_scoped_boundary_note(prep)}
 
 Skipped binary files: {", ".join(prep["binary"]) or "none"}
 
@@ -238,11 +287,12 @@ Cell pacing (CRITICAL): batch your reads, greps, and Python counterexample probe
 
 def _gpt_prompt(prep: dict[str, Any]) -> str:
     files = "\n".join(f"- {path}" for path in prep["changed"]) or "(none)"
-    return f"""You are an independent adversarial core-correctness reviewer examining `{prep['diff_range']}` ({prep['shortstat']}).
-You have a persistent Python REPL (`rlm`). Use it to inspect `git diff {prep['diff_range']}`, read full files and callers, and **execute concrete counterexamples in Python** against regexes, parsers, normalizers, classifiers, and state transitions.
+    target = "this scoped diff" if prep["scoped"] else f"`{prep['diff_range']}`"
+    return f"""You are an independent adversarial core-correctness reviewer examining {target} ({prep['shortstat']}).
+You have a persistent Python REPL (`rlm`). Use it to {_diff_inspect_clause(prep)}, read full files and callers, and **execute concrete counterexamples in Python** against regexes, parsers, normalizers, classifiers, and state transitions.
 
 Changed non-binary files:
-{files}
+{files}{_scoped_boundary_note(prep)}
 
 Focus relentlessly on:
 - Silent wrong outputs, bypassed checks, and false rejections/withholds on realistic inputs.
@@ -258,11 +308,12 @@ Do not report style nits, file-size complaints, or generic advice. Every finding
 
 def _haiku_ops_prompt(prep: dict[str, Any]) -> str:
     files = "\n".join(f"- {path}" for path in prep["changed"]) or "(none)"
-    return f"""You are a specialist operational, deployment, CI/CD, migration, and test-guard reviewer for `{prep['diff_range']}` ({prep['shortstat']}).
-You have a persistent Python REPL (`rlm`). Use it to inspect `git diff {prep['diff_range']}` and search the repo (`.github/workflows/`, `k8s/`, `deployment/`, `terraform/`, `docs/`, `config.py`, `migrations/`, `tests/`).
+    target = "this scoped diff" if prep["scoped"] else f"`{prep['diff_range']}`"
+    return f"""You are a specialist operational, deployment, CI/CD, migration, and test-guard reviewer for {target} ({prep['shortstat']}).
+You have a persistent Python REPL (`rlm`). Use it to {_diff_inspect_clause(prep)} and search the repo (`.github/workflows/`, `k8s/`, `deployment/`, `terraform/`, `docs/`, `config.py`, `migrations/`, `tests/`).
 
 Changed non-binary files:
-{files}
+{files}{_scoped_boundary_note(prep)}
 
 {_docs_block(prep)}
 
@@ -284,8 +335,17 @@ Only report verified, concrete issues grounded in actual files and lines you rea
 
 def _calibrate_prompt(prep: dict[str, Any], pooled: list[dict[str, Any]]) -> str:
     payload = json.dumps(pooled, indent=2)
-    return f"""You are the lead reviewer consolidating and calibrating findings for `{prep['diff_range']}` ({prep['shortstat']}).
-You have a persistent Python REPL (`rlm`) in the repository (read-only).
+    target = "this scoped diff" if prep["scoped"] else f"`{prep['diff_range']}`"
+    scope_note = ""
+    if prep["scoped"]:
+        changed_list = ", ".join(prep["changed"]) or "(none)"
+        diff_hint = f" (diff at `{prep['scoped_diff_path']}`)" if prep["scoped_diff_path"] else ""
+        scope_note = (
+            f"\nScope boundary: this is a scoped incremental/delta review{diff_hint} covering ONLY: {changed_list}. "
+            "Drop any candidate outside these files or unrelated to the scoped diff hunks.\n"
+        )
+    return f"""You are the lead reviewer consolidating and calibrating findings for {target} ({prep['shortstat']}).
+You have a persistent Python REPL (`rlm`) in the repository (read-only).{scope_note}
 
 Three independent reviewers (`opus-1ctx`, `gpt-core`, `haiku-ops`) produced {len(pooled)} raw candidates below.
 
@@ -699,7 +759,7 @@ def _split_claim_and_fix(claim_text: str) -> tuple[str, str]:
 
 
 def _to_pipeline_finding(raw: dict[str, Any]) -> dict[str, Any] | None:
-    file_path = str(raw.get("file") or "").strip()
+    file_path = _norm_rel_path(str(raw.get("file") or ""))
     if not file_path:
         return None
     try:
@@ -798,6 +858,7 @@ async def run_ensemble_v8(
     *,
     finder_models: list[str] | None = None,
     extra_guides: str = "",
+    scoped_diff: str | None = None,
     cutoff: float | None = None,
     clock: Callable[[], float] = time.monotonic,
     ultron_bin: str | None = None,
@@ -817,7 +878,14 @@ async def run_ensemble_v8(
         calibrate_timeout_s = min(calibrate_timeout_s, max(15.0, budget * 0.25))
 
     with _headless_agent_env() as (scratch, env), _checkout_for_head(Path(repo_root), head_rev, scratch) as work_repo:
-        prep = _prep_context(work_repo, base_rev, head_rev, extra_guides=extra_guides)
+        prep = _prep_context(
+            work_repo,
+            base_rev,
+            head_rev,
+            extra_guides=extra_guides,
+            scoped_diff=scoped_diff,
+            scratch=scratch,
+        )
         lanes = [
             LaneConfig("opus-1ctx", opus_model, "medium", _opus_prompt(prep)),
             LaneConfig("gpt-core", gpt_model, "high", _gpt_prompt(prep)),
@@ -842,13 +910,17 @@ async def run_ensemble_v8(
 
         pooled: list[dict[str, Any]] = list(prep["syntax_issues"])
         incomplete: list[str] = []
+        allowed_files = {_norm_rel_path(path) for path in prep["changed"]} if prep["scoped"] else None
         for res in lane_results:
             if res["status"] != "ok":
                 incomplete.append(f"ensemble lane {res['name']} failed ({res.get('error') or res['status']})")
             items = res.get("parsed") if isinstance(res.get("parsed"), list) else []
             for item in items:
-                if isinstance(item, dict):
-                    pooled.append({**item, "sources": [res["name"]]})
+                if not isinstance(item, dict):
+                    continue
+                if allowed_files is not None and _norm_rel_path(str(item.get("file") or "")) not in allowed_files:
+                    continue
+                pooled.append({**item, "sources": [res["name"]]})
 
         cal_remaining = calibrate_timeout_s
         if cutoff is not None:
@@ -891,7 +963,13 @@ async def run_ensemble_v8(
             raw_final = list(cal_obj.get("findings") or [])[:ENSEMBLE_V8_MAX_FINDINGS]
             raw_refuted = list(cal_obj.get("refuted") or [])
 
-        findings = [f for item in raw_final if isinstance(item, dict) and (f := _to_pipeline_finding(item))]
+        findings = [
+            f
+            for item in raw_final
+            if isinstance(item, dict)
+            and (f := _to_pipeline_finding(item))
+            and (allowed_files is None or _norm_rel_path(f["file"]) in allowed_files)
+        ]
         refuted = [r for item in raw_refuted if (r := _to_refuted_lead(item))]
         all_results = [*lane_results, cal_result]
 

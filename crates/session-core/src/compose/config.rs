@@ -110,6 +110,9 @@ const SESSION_ENV_NAMES: &[&str] = &[
     kernel::env::RLM_OUTPUT_BYTES_ENV,
     kernel::env::RLM_MAX_TREE_MEMORY_MB_ENV,
     kernel::env::RLM_TREE_MEMORY_BACKEND_ENV,
+    "ULTRON_AUTOREVIEW_BIN",
+    "ULTRON_AUTOREVIEW_AGENT_DIR",
+    "ULTRON_ENSEMBLE_BACKEND",
 ];
 
 /// The environment a session's kernels and commands start from (TS: the worker's `process.env`, which kernel.ts

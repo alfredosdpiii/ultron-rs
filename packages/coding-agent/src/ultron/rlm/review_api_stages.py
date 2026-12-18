@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from infer_api import Budget, FrameError
-from review_api_diff import parse_args, plan_find, resolve_scope
+from review_api_diff import parse_args, parse_diff, plan_find, resolve_scope
 from review_api_findings import (
     apply_verdicts,
     dedupe,
@@ -1166,6 +1166,138 @@ async def _run_post_verify_stages(
     return confirmed, uncertain, rejected
 
 
+def _should_use_ensemble_v8(scope: Scope, options: Options) -> bool:
+    """Use stateful ensemble-v8 for local self-reviews unless explicit frame-only flags opt out."""
+    if scope.pr is not None or options.only is not None or options.model is not None or options.deep == 0:
+        return False
+    try:
+        import autoreview_ensemble_v8 as ensemble_v8
+    except ImportError:
+        return False
+    return bool(ensemble_v8.is_enabled())
+
+
+def _synthetic_untracked_diff(item: FileDiff) -> str:
+    added_lines = [line.text for hunk in item.hunks for line in hunk.lines if line.kind == "+"]
+    header = [
+        f"diff --git a/{item.path} b/{item.path}",
+        "new file mode 100644",
+        "--- /dev/null",
+        f"+++ b/{item.path}",
+        f"@@ -0,0 +1,{len(added_lines)} @@",
+    ]
+    return "\n".join([*header, *(f"+{line}" for line in added_lines)]) + "\n"
+
+
+def _self_review_scoped_diff(git: Git, scope: Scope) -> str | None:
+    """Return scoped unified diff text when working-tree/path state differs from `base..HEAD`, else None."""
+    if scope.whole and scope.base not in (None, "", EMPTY_TREE, "HEAD"):
+        status_code, status_out, _ = git.call("status", "--porcelain")
+        if status_code == 0 and not status_out.strip():
+            return None
+    base_diff = scope.diff_text or ""
+    tracked_paths = {item.path for item in parse_diff(base_diff)} if base_diff else set()
+    extras = [
+        _synthetic_untracked_diff(item)
+        for item in scope.files
+        if item.status == "added" and item.path not in tracked_paths and item.hunks
+    ]
+    parts = [part for part in (base_diff.rstrip("\n"), *(p.rstrip("\n") for p in extras)) if part]
+    return ("\n".join(parts) + "\n") if parts else None
+
+
+def _self_review_extra_guides(reviewers: list[Reviewer]) -> str:
+    guides = [
+        f"## {reviewer.title}\n{reviewer.focus}"
+        for reviewer in reviewers
+        if reviewer.key in ("lessons", "acceptance") and reviewer.focus.strip()
+    ]
+    return "\n\n".join(guides)
+
+
+async def _run_self_review_ensemble_v8(
+    rlm: Any,
+    git: Git,
+    scope: Scope,
+    options: Options,
+    reviewers: list[Reviewer],
+    chunks: list[Chunk],
+    not_checked: list[str],
+) -> Review | None:
+    import autoreview_ensemble_v8 as ensemble_v8
+
+    scoped_diff = _self_review_scoped_diff(git, scope)
+    base_rev = None if scope.base in (None, "", EMPTY_TREE) else scope.base
+    extra_guides = _self_review_extra_guides(reviewers)
+    try:
+        v8 = await ensemble_v8.run_ensemble_v8(
+            scope.root,
+            base_rev,
+            "HEAD",
+            extra_guides=extra_guides,
+            scoped_diff=scoped_diff,
+        )
+    except Exception as error:  # noqa: BLE001 - fall back to frame reviewers if subprocess launch fails
+        not_checked.append(
+            f"Ensemble v8 failed to start ({_text(f'{type(error).__name__}: {error}', 160)}); "
+            "fell back to frame reviewers."
+        )
+        return None
+
+    found_static: list[dict[str, Any]] = []
+    static_ran: list[str] = []
+    if chunks:
+        _, raw_static, static_ran = await _run_static_stage(rlm, git, scope, [], not_checked)
+        found_static = [
+            item for item in raw_static if item.get("source") == "static:stitch" or item.get("category") == "loki-pre-pr"
+        ]
+
+    confirmed = [*found_static, *list(v8.get("findings") or [])]
+    if scope.whole and scope.pr is None and options.only is None and chunks:
+        test_findings = _run_sandboxed_tests(git, scope, not_checked)
+        if test_findings:
+            confirmed = [*test_findings, *confirmed]
+
+    refuted = list(v8.get("refuted") or [])
+    incomplete_reasons = list(v8.get("incomplete") or [])
+    not_checked += incomplete_reasons
+    not_checked += list(v8.get("not_checked") or [])
+
+    usage = v8.get("usage") or {}
+    in_tok = int(usage.get("input") or 0) + int(usage.get("cacheWrite") or 0)
+    out_tok = int(usage.get("output") or 0)
+    turns = int(usage.get("turns") or 0)
+    lanes = list(v8.get("lanes") or [])
+    stats: dict[str, Any] = {
+        "budget": options.budget_tokens or 0,
+        "frames": turns,
+        "tokens": in_tok + out_tok,
+        "find_frames": turns,
+        "verify_frames": 0,
+        "subagents": len(lanes),
+        "raised": len(confirmed) + len(refuted),
+        "merged": len(confirmed) + len(refuted),
+    }
+    ensemble_reviewers = [
+        Reviewer("ensemble-v8", "Ensemble v8 (opus-1ctx, gpt-core, haiku-ops + calibrate)", "", ())
+    ]
+    return await _finalize_review_run(
+        rlm,
+        git,
+        scope,
+        options,
+        ensemble_reviewers,
+        chunks,
+        confirmed,
+        [],
+        refuted,
+        stats,
+        not_checked,
+        static_ran,
+        bool(incomplete_reasons),
+    )
+
+
 async def _execute_review_plan(
     rlm: Any,
     git: Git,
@@ -1180,6 +1312,12 @@ async def _execute_review_plan(
     find_budget: int,
     not_checked: list[str],
 ) -> Review:
+    if _should_use_ensemble_v8(scope, options):
+        v8_review = await _run_self_review_ensemble_v8(
+            rlm, git, scope, options, reviewers, chunks, not_checked
+        )
+        if v8_review is not None:
+            return v8_review
     _record_plan_notes(reviewers, plan, not_checked)
     stats: dict[str, Any] = {
         "budget": options.budget_tokens,

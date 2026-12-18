@@ -338,7 +338,7 @@ fn review_github_incomplete_coverage_comments_and_a_failed_clone_reviews_the_dif
     context.hub.add_pull(FakePull::new("o", "r", 1).requested(&[BOT]));
     context.hub.lock().clone_fails = true;
     let outcome = posted(requested(&context));
-    assert_eq!(outcome.plan.event, "COMMENT");
+    assert_eq!(outcome.plan.event, "REQUEST_CHANGES");
     assert!(
         outcome.plan.body.contains("Coverage was incomplete."),
         "{}",

@@ -11,6 +11,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 RLM_SRC = Path(__file__).resolve().parents[1] / "src" / "ultron" / "rlm"
@@ -325,6 +326,295 @@ class EnsembleV8UnitTests(unittest.TestCase):
             candidates, *_ = pipe._collect_verification_candidates()
         self.assertEqual([item["source"] for item in pipe.found_static], ["static:stitch"])
         self.assertEqual([item["source"] for item in candidates], ["static:stitch"])
+
+
+    def test_prep_context_scoped_diff_limits_files_and_writes_diff_file(self) -> None:
+        tmp, root, base, head = _make_repo(
+            base_files={
+                "CLAUDE.md": "BASE RULE",
+                "unchanged.py": "def ok():\n    return 1\n",
+                "touched.py": "x = 1\n",
+                ".github/workflows/ci.yml": "name: ci\n",
+            },
+            head_files={
+                "unchanged.py": "def broken(:\n    pass\n",
+                "touched.py": "x = 2\n",
+                ".github/workflows/ci.yml": "name: ci2\n",
+            },
+        )
+        scoped_diff = _git(root, "diff", base, head, "--", "touched.py", ".github/workflows/ci.yml")
+        try:
+            with tempfile.TemporaryDirectory() as scratch_tmp:
+                scratch = Path(scratch_tmp)
+                prep = v8._prep_context(
+                    root,
+                    base,
+                    head,
+                    scoped_diff=scoped_diff,
+                    scratch=scratch,
+                )
+                self.assertTrue(prep["scoped"])
+                self.assertEqual(prep["changed"], [".github/workflows/ci.yml", "touched.py"])
+                self.assertEqual(prep["syntax_issues"], [])
+                self.assertEqual(prep["trusted_docs"].get("CLAUDE.md"), "BASE RULE")
+                self.assertIsNotNone(prep["scoped_diff_path"])
+                self.assertEqual(Path(prep["scoped_diff_path"]).read_text(encoding="utf-8"), scoped_diff)
+                opus = v8._opus_prompt(prep)
+                self.assertIn(prep["scoped_diff_path"], opus)
+                self.assertIn("do NOT run `git diff", opus)
+        finally:
+            tmp.cleanup()
+
+    def test_run_ensemble_v8_scoped_diff_drops_unchanged_file_findings(self) -> None:
+        tmp, root, base, head = _make_repo(
+            base_files={
+                "unchanged.py": "def old():\n    return 1\n",
+                "touched.py": "def f():\n    return 1\n",
+                ".github/workflows/ci.yml": "name: ci\n",
+            },
+            head_files={
+                "unchanged.py": "def old():\n    return 2\n",
+                "touched.py": "def f():\n    return 2\n",
+                ".github/workflows/ci.yml": "name: ci2\n",
+            },
+        )
+        scoped_diff = _git(root, "diff", base, head, "--", "touched.py", ".github/workflows/ci.yml")
+        with tempfile.TemporaryDirectory() as bin_tmp:
+            bin_dir = Path(bin_tmp)
+            fake_bin = bin_dir / "fake-ultron"
+            fake_bin.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env python3
+                    import json, sys
+                    from pathlib import Path
+
+                    args = sys.argv[1:]
+                    prompt_path = Path(args[-1][1:])
+                    lane = prompt_path.name.split(".")[0]
+                    prompt_text = prompt_path.read_text(encoding="utf-8")
+                    assert "scoped.diff" in prompt_text, prompt_text
+
+                    if lane == "calibrate":
+                        assert "unchanged.py" not in prompt_text, prompt_text
+                        out = {
+                            "findings": [
+                                {
+                                    "file": "./touched.py",
+                                    "line": 2,
+                                    "severity": "medium",
+                                    "verdict": "CONFIRMED",
+                                    "category": "correctness",
+                                    "sources": ["opus-1ctx"],
+                                    "claim": "f returns 2. Fix: return 1.",
+                                    "failure_scenario": "f() == 2",
+                                    "evidence": "touched.py:2",
+                                },
+                                {
+                                    "file": ".github/workflows/ci.yml",
+                                    "line": 1,
+                                    "severity": "low",
+                                    "verdict": "CONFIRMED",
+                                    "category": "ops",
+                                    "sources": ["haiku-ops"],
+                                    "claim": "Workflow renamed. Fix: restore.",
+                                    "failure_scenario": "check name changed",
+                                    "evidence": ".github/workflows/ci.yml:1",
+                                },
+                                {
+                                    "file": "unchanged.py",
+                                    "line": 2,
+                                    "severity": "high",
+                                    "verdict": "CONFIRMED",
+                                    "category": "correctness",
+                                    "sources": ["gpt-core"],
+                                    "claim": "Calibrate hallucinated unchanged file. Fix: ignore.",
+                                    "failure_scenario": "stale file",
+                                    "evidence": "unchanged.py:2",
+                                },
+                            ],
+                            "refuted": [],
+                        }
+                    else:
+                        out = [
+                            {
+                                "file": "unchanged.py",
+                                "line": 2,
+                                "severity": "medium",
+                                "category": "correctness",
+                                "claim": "Stale finding on unchanged file. Fix: ignore.",
+                                "failure_scenario": "stale",
+                                "evidence": "unchanged.py:2",
+                            },
+                            {
+                                "file": "touched.py",
+                                "line": 2,
+                                "severity": "medium",
+                                "category": "correctness",
+                                "claim": "f returns 2. Fix: return 1.",
+                                "failure_scenario": "f() == 2",
+                                "evidence": "touched.py:2",
+                            },
+                        ]
+                    print(json.dumps({"text": "```json\\n" + json.dumps(out) + "\\n```", "sessionId": lane}))
+                    """
+                ),
+                encoding="utf-8",
+            )
+            fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+            try:
+                with mock.patch.object(v8, "LANE_STAGGER_S", 0.0):
+                    result = asyncio.run(
+                        v8.run_ensemble_v8(
+                            root,
+                            base,
+                            head,
+                            scoped_diff=scoped_diff,
+                            ultron_bin=str(fake_bin),
+                            lane_timeout_s=15.0,
+                            calibrate_timeout_s=10.0,
+                            stall_timeout_s=5.0,
+                        )
+                    )
+                self.assertEqual(result["incomplete"], [])
+                self.assertEqual(
+                    [item["file"] for item in result["findings"]],
+                    ["touched.py", ".github/workflows/ci.yml"],
+                )
+            finally:
+                tmp.cleanup()
+
+    def test_pipeline_scoped_diff_text_distinguishes_incremental_from_full(self) -> None:
+        pipeline_mod = importlib.import_module("autoreview_api_pipeline")
+        pipe = object.__new__(pipeline_mod.ReviewPipeline)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inc = root / "review.diff"
+            full = root / "pull.diff"
+            inc.write_text("diff --git a/a.py b/a.py\n", encoding="utf-8")
+            full.write_text("diff --git a/a.py b/a.py\ndiff --git a/b.py b/b.py\n", encoding="utf-8")
+
+            pipe.spec = {}
+            self.assertIsNone(pipe._scoped_diff_text())
+
+            pipe.spec = {"diffPath": str(full), "postDiffPath": str(full)}
+            self.assertIsNone(pipe._scoped_diff_text())
+
+            pipe.spec = {"diffPath": str(inc), "postDiffPath": str(full)}
+            self.assertEqual(pipe._scoped_diff_text(), "diff --git a/a.py b/a.py\n")
+
+    def test_self_review_wires_ensemble_v8_for_clean_dirty_and_incomplete_runs(self) -> None:
+        review_api = importlib.import_module("review_api")
+        review_api_stages = importlib.import_module("review_api_stages")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Test")
+            (repo / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+            _git(repo, "add", "app.py")
+            _git(repo, "commit", "-m", "base")
+            _git(repo, "checkout", "-b", "feat/self-review")
+            (repo / "app.py").write_text("def greet(name):\n    return f'hi {name}'\n", encoding="utf-8")
+            _git(repo, "add", "app.py")
+            _git(repo, "commit", "-m", "feat")
+
+            fake_bin = Path(tmp) / "fake-ultron"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+
+            calls: list[dict[str, Any]] = []
+            next_v8_out: dict[str, Any] = {
+                "findings": [
+                    {
+                        "file": "app.py",
+                        "line": 2,
+                        "level": "high",
+                        "severity": "major",
+                        "category": "correctness",
+                        "claim": "greet drops default arg",
+                        "why": "existing callers call greet()",
+                        "suggested_fix": "add default name='world'",
+                        "evidence": "app.py:1",
+                        "confidence": 0.9,
+                        "reviewers": ["opus-1ctx"],
+                        "host_confirmed": True,
+                    }
+                ],
+                "refuted": [{"lead": {"file": "app.py", "line": 1, "claim": "fp"}, "lens": "calibrate", "why": "ok"}],
+                "lanes": [
+                    {"lens": "opus-1ctx", "status": "ok"},
+                    {"lens": "gpt-core", "status": "ok"},
+                    {"lens": "haiku-ops", "status": "ok"},
+                    {"lens": "calibrate", "status": "ok"},
+                ],
+                "usage": {"turns": 12, "input": 1000, "output": 200, "cacheWrite": 50, "costUsd": 0.1},
+                "incomplete": [],
+                "not_checked": [],
+            }
+
+            async def _fake_run_v8(
+                repo_root: str | Path,
+                base_rev: str | None,
+                head_rev: str,
+                **kwargs: Any,
+            ) -> dict[str, Any]:
+                calls.append({"repo_root": str(repo_root), "base_rev": base_rev, "head_rev": head_rev, **kwargs})
+                return dict(next_v8_out)
+
+            async def _fake_static(*_args: Any, **_kwargs: Any) -> tuple[list[Any], list[Any], list[str]]:
+                return [], [], []
+
+            class _StubRlm:
+                async def infer(self, *_args: Any, **_kwargs: Any) -> list[str]:
+                    return ["update greet signature"]
+
+            with (
+                mock.patch.dict(os.environ, {v8.BIN_ENV: str(fake_bin)}, clear=False),
+                mock.patch.object(v8, "run_ensemble_v8", side_effect=_fake_run_v8),
+                mock.patch.object(review_api_stages, "_run_static_stage", side_effect=_fake_static),
+                mock.patch.object(review_api_stages, "_run_sandboxed_tests", return_value=[]),
+            ):
+                # 1. Clean committed branch -> scoped_diff is None, receipt written with confirmed=1, incomplete=False
+                rev = asyncio.run(review_api.run(_StubRlm(), "", cwd=str(repo)))
+                self.assertEqual(len(calls), 1)
+                self.assertIsNone(calls[0]["scoped_diff"])
+                self.assertEqual(calls[0]["head_rev"], "HEAD")
+                self.assertIn("Ensemble v8", rev.report)
+                self.assertEqual(len(rev.confirmed), 1)
+                receipt_path = repo / ".git" / "ultron-review" / "receipt.json"
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                self.assertEqual(receipt["confirmed"], 1)
+                self.assertFalse(receipt["incomplete"])
+
+                # 2. Incomplete ensemble-v8 -> receipt records incomplete=True (fail-closed)
+                next_v8_out["incomplete"] = ["ensemble lane gpt-core failed (timeout)"]
+                asyncio.run(review_api.run(_StubRlm(), "", cwd=str(repo)))
+                receipt_inc = json.loads(receipt_path.read_text(encoding="utf-8"))
+                self.assertTrue(receipt_inc["incomplete"])
+
+                # 3. Dirty working tree + untracked file -> passes scoped_diff covering both
+                next_v8_out["incomplete"] = []
+                (repo / "app.py").write_text("def greet(name='x'):\n    return name\n", encoding="utf-8")
+                (repo / "extra.py").write_text("VALUE = 1\n", encoding="utf-8")
+                asyncio.run(review_api.run(_StubRlm(), "", cwd=str(repo)))
+                self.assertEqual(len(calls), 3)
+                self.assertIsNotNone(calls[2]["scoped_diff"])
+                self.assertIn("app.py", calls[2]["scoped_diff"])
+                self.assertIn("extra.py", calls[2]["scoped_diff"])
+
+                # 4. Opt-outs (--only / --deep=0 / --model / ULTRON_ENSEMBLE_BACKEND=frames)
+                scope = review_api.resolve_scope(review_api.parse_args("", {}), str(repo))
+                self.assertTrue(review_api_stages._should_use_ensemble_v8(scope, review_api.parse_args("", {})))
+                self.assertFalse(review_api_stages._should_use_ensemble_v8(scope, review_api.parse_args("--only bugs", {})))
+                self.assertFalse(review_api_stages._should_use_ensemble_v8(scope, review_api.parse_args("--deep=0", {})))
+                self.assertFalse(
+                    review_api_stages._should_use_ensemble_v8(scope, review_api.parse_args("--model fake/m", {}))
+                )
+                with mock.patch.dict(os.environ, {v8.BACKEND_ENV: "frames"}, clear=False):
+                    self.assertFalse(review_api_stages._should_use_ensemble_v8(scope, review_api.parse_args("", {})))
 
 
 if __name__ == "__main__":

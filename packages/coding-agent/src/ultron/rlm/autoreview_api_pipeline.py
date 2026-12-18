@@ -1108,6 +1108,15 @@ class ReviewPipeline:
         self.test_report = self.deep_out["tests"]
         self.test_report["runs"] = _format_session_runs(self.prepared["started"]["session"])
 
+    def _scoped_diff_text(self) -> str | None:
+        diff_text = _read_text(self.spec.get("diffPath"))
+        if not diff_text:
+            return None
+        post_path = self.spec.get("postDiffPath")
+        if post_path and _read_text(post_path) == diff_text:
+            return None
+        return diff_text
+
     async def _run_ensemble_v8_pass(self) -> None:
         extra_guides = "\n\n".join(part for part in (self.shared, self.path_guidance) if part)
         try:
@@ -1117,6 +1126,7 @@ class ReviewPipeline:
                 str(self.deep_rev),
                 finder_models=self.cfg["finder_models"],
                 extra_guides=extra_guides,
+                scoped_diff=self._scoped_diff_text(),
                 cutoff=self.cfg["find_cutoff"],
                 clock=self.clock,
             )
