@@ -616,6 +616,98 @@ class EnsembleV8UnitTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {v8.BACKEND_ENV: "frames"}, clear=False):
                     self.assertFalse(review_api_stages._should_use_ensemble_v8(scope, review_api.parse_args("", {})))
 
+    def test_verify_repo_id_is_worktree_safe_and_discovers_external_stitch_harnesses(self) -> None:
+        stitch_mod = importlib.import_module("autoreview_stitch")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_repo = root / "checkout-main"
+            wt_dir = root / "linked-worktree-abc"
+            verify_root = root / "verify-store"
+            main_repo.mkdir()
+            _git(main_repo, "init", "-b", "main")
+            _git(main_repo, "config", "user.email", "test@example.com")
+            _git(main_repo, "config", "user.name", "Test")
+            (main_repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(main_repo, "add", "app.py")
+            _git(main_repo, "commit", "-m", "init")
+            _git(main_repo, "worktree", "add", "--detach", str(wt_dir), "HEAD")
+
+            # Remote-less local repo: both main and worktree share exact repo_id
+            local_main_id = stitch_mod._verify_repo_id(str(main_repo))
+            local_wt_id = stitch_mod._verify_repo_id(str(wt_dir))
+            self.assertEqual(local_main_id, local_wt_id)
+            self.assertTrue(local_main_id.startswith("checkout-main-local-"), local_main_id)
+
+            # With remote: slug comes from remote repo name, identical across worktrees
+            _git(main_repo, "remote", "add", "origin", "git@github.com:acme/demo.git")
+            remote_main_id = stitch_mod._verify_repo_id(str(main_repo))
+            remote_wt_id = stitch_mod._verify_repo_id(str(wt_dir))
+            self.assertEqual(remote_main_id, remote_wt_id)
+            self.assertTrue(remote_main_id.startswith("demo-"), remote_main_id)
+
+            # Persistent external STITCH++ harness under verify_root/<repo_id>/generative/fuzz/<name>/
+            ext_harness = verify_root / remote_main_id / "generative" / "fuzz" / "parser"
+            ext_harness.mkdir(parents=True)
+            (ext_harness / "stitch.toml").write_text(
+                'targets = ["app"]\n[project]\nstitch_version = "0.2.0"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"ULTRON_VERIFY_DIR": str(verify_root)}, clear=False):
+                targets = stitch_mod.discover_matching_harnesses(str(wt_dir), ["app/parser.py"])
+            self.assertEqual([t.name for t in targets], ["parser"])
+            self.assertEqual(targets[0].directory, str(ext_harness))
+
+    def test_ensemble_v8_runs_quint_in_parallel_and_merges_findings(self) -> None:
+        pipeline_mod = importlib.import_module("autoreview_api_pipeline")
+        pipe = object.__new__(pipeline_mod.ReviewPipeline)
+        pipe.deep_rev = "HEAD"
+        pipe.merged = []
+        pipe.assurance = []
+        pipe.not_checked = []
+        pipe.duplicate_records = []
+        pipe.duplicates = 0
+
+        async def _fake_v8() -> None:
+            pipe._ensemble_v8_done = True
+            pipe.merged = [
+                {
+                    "file": "a.py",
+                    "line": 3,
+                    "level": "high",
+                    "category": "correctness",
+                    "claim": "v8 bug",
+                    "reviewers": ["opus-1ctx"],
+                    "host_confirmed": True,
+                }
+            ]
+
+        quint_finding = {
+            "file": "state.py",
+            "line": 10,
+            "level": "high",
+            "severity": "major",
+            "category": "correctness",
+            "claim": "Quint counterexample on lock invariant",
+            "reviewers": ["ensemble:quint"],
+            "source": "ensemble:quint",
+            "host_confirmed": True,
+        }
+
+        async def _fake_quint() -> dict[str, Any]:
+            return {
+                "checked": True,
+                "note": "Quint found a counterexample to `NoDoubleLock`",
+                "findings": [quint_finding],
+            }
+
+        pipe._run_ensemble_v8_pass = _fake_v8  # type: ignore[method-assign]
+        pipe._run_quint_check = _fake_quint  # type: ignore[method-assign]
+        with mock.patch.object(pipeline_mod.ensemble_v8, "is_enabled", return_value=True):
+            asyncio.run(pipe._run_ensemble_pass())
+
+        self.assertEqual([item["file"] for item in pipe.merged], ["a.py", "state.py"])
+        self.assertIn("Quint found a counterexample to `NoDoubleLock`.", pipe.assurance)
+
 
 if __name__ == "__main__":
     unittest.main()

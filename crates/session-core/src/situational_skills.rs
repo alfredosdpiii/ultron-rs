@@ -120,7 +120,9 @@ const DEFAULT_RULES: &[(&str, &str, &[&str])] = &[
         &[
             "**/specs/**",
             "**/*.tla",
+            "**/*.tla.ts",
             "**/*.qnt",
+            "**/test/laws/**",
             "**/stitch/**",
             "**/.pi/skills/verify-*/**",
             "**/.agents/skills/verify-*/**",

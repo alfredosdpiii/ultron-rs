@@ -1,9 +1,10 @@
-//! Diff-triggered formal verification runner (`everystate`/TLA+, Z3Py, Alloy 6, Kani, Lean 4).
+//! Diff-triggered formal verification runner (`everystate`/TLA+, TLA-ts, Quint, Lynx/Lean 4 for Elixir, Z3Py, Alloy 6, Kani, Lean 4).
 
 use crate::repo_id::StorePaths;
-use crate::tools::{CARGO_ANNEAL, EVERYSTATE, on_path, resolve_tool};
+use crate::tools::{CARGO_ANNEAL, EVERYSTATE, QUINT, TLA_TS, find_mise_node_binary, on_path, resolve_tool};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -23,6 +24,8 @@ pub struct FormalSpecEntry {
     pub harness: Option<String>,
     #[serde(default)]
     pub trace: Option<String>,
+    #[serde(default)]
+    pub invariant: Option<String>,
     #[serde(default)]
     pub watch_prefixes: Vec<String>,
 }
@@ -245,57 +248,323 @@ fn run_lean(spec_path: &Path) -> Result<(), String> {
     }
 }
 
-/// Run all impacted formal specs declared in `<store>/formal/manifest.toml`.
+fn run_quint(spec_path: &Path, invariant: Option<&str>, cache: &Path) -> Result<(), String> {
+    let workdir = spec_path.parent().unwrap_or(cache);
+    let mut args = vec!["run".to_string()];
+    if let Some(inv) = invariant.filter(|s| !s.trim().is_empty()) {
+        args.push("--invariant".to_string());
+        args.push(inv.trim().to_string());
+    }
+    args.extend([
+        "--max-samples".to_string(),
+        "2000".to_string(),
+        "--max-steps".to_string(),
+        "20".to_string(),
+        spec_path.to_string_lossy().to_string(),
+    ]);
+
+    let mut cmd = if let Some((bin, node_dir)) = find_mise_node_binary("quint") {
+        let mut proc_cmd = Command::new(bin);
+        proc_cmd.args(&args).current_dir(workdir).stdin(Stdio::null());
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        proc_cmd.env("PATH", format!("{node_dir}:{current_path}"));
+        proc_cmd
+    } else if let Some(cmd_spec) = resolve_tool(&QUINT) {
+        cmd_spec.command(&args, workdir)
+    } else {
+        return Err("quint not installed and npx unavailable".to_string());
+    };
+    cmd.env("NO_COLOR", "1");
+    let output = cmd.output().map_err(|err| format!("spawn quint: {err}"))?;
+    check_exit("quint", &output)
+}
+
+/// Build TLC-compatible CLI arguments for `tla` (`tla-ts`).
+pub fn build_tla_ts_args(
+    spec_path: &Path,
+    cfg_path: Option<&Path>,
+    invariant: Option<&str>,
+    meta_dir: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "-deadlock".to_string(),
+        "-metadir".to_string(),
+        meta_dir.to_string_lossy().to_string(),
+    ];
+    if let Some(cfg) = cfg_path {
+        args.push("-config".to_string());
+        args.push(cfg.to_string_lossy().to_string());
+    }
+    if let Some(inv) = invariant.filter(|s| !s.trim().is_empty()) {
+        args.push("-inv".to_string());
+        args.push(inv.trim().to_string());
+    }
+    args.push(spec_path.to_string_lossy().to_string());
+    args
+}
+
+fn run_tla_ts(
+    spec_path: &Path,
+    cfg_path: Option<&Path>,
+    invariant: Option<&str>,
+    repo_root: &Path,
+    cache: &Path,
+) -> Result<(), String> {
+    let workdir = spec_path.parent().unwrap_or(repo_root);
+    let meta_dir = cache.join("tla-ts");
+    let _ = std::fs::create_dir_all(&meta_dir);
+    let args = build_tla_ts_args(spec_path, cfg_path, invariant, &meta_dir);
+
+    let mut cmd = if let Some((bin, node_dir)) = find_mise_node_binary("tla") {
+        let mut proc_cmd = Command::new(bin);
+        proc_cmd.args(&args).current_dir(workdir).stdin(Stdio::null());
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        proc_cmd.env("PATH", format!("{node_dir}:{current_path}"));
+        proc_cmd
+    } else if let Some(cmd_spec) = resolve_tool(&TLA_TS) {
+        cmd_spec.command(&args, workdir)
+    } else {
+        return Err("tla (tla-ts) not installed and npx unavailable".to_string());
+    };
+    cmd.env("TARGET_REPO_ROOT", repo_root).env("NO_COLOR", "1");
+    let output = cmd.output().map_err(|err| format!("spawn tla-ts: {err}"))?;
+    check_exit("tla-ts", &output)
+}
+
+/// Resolved command invocation for a Lynx (Elixir/Erlang + embedded Lean 4) proof target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LynxInvocation {
+    pub program: &'static str,
+    pub args: Vec<String>,
+    pub workdir: PathBuf,
+    pub build_root: Option<PathBuf>,
+}
+
+/// Decide how to run a Lynx proof stored either in `<store>/formal/lynx/` or in-repo `test/laws/`.
+pub fn resolve_lynx_invocation(spec_path: &Path, repo_root: &Path, cache: &Path) -> LynxInvocation {
+    if spec_path.is_dir() && spec_path.join("mix.exs").is_file() {
+        let name = spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("harness");
+        return LynxInvocation {
+            program: "mix",
+            args: vec!["test".to_string(), "--only".to_string(), "laws".to_string()],
+            workdir: spec_path.to_path_buf(),
+            build_root: Some(cache.join("lynx").join(name)),
+        };
+    }
+
+    if spec_path.is_file() {
+        if let Some(parent) = spec_path.parent()
+            && parent.join("mix.exs").is_file()
+        {
+            let name = parent.file_name().and_then(|n| n.to_str()).unwrap_or("harness");
+            return LynxInvocation {
+                program: "mix",
+                args: vec!["test".to_string(), spec_path.to_string_lossy().to_string()],
+                workdir: parent.to_path_buf(),
+                build_root: Some(cache.join("lynx").join(name)),
+            };
+        }
+        let content = std::fs::read_to_string(spec_path).unwrap_or_default();
+        if content.contains("Mix.install") {
+            return LynxInvocation {
+                program: "elixir",
+                args: vec![spec_path.to_string_lossy().to_string()],
+                workdir: repo_root.to_path_buf(),
+                build_root: None,
+            };
+        }
+        return LynxInvocation {
+            program: "mix",
+            args: vec!["test".to_string(), spec_path.to_string_lossy().to_string()],
+            workdir: repo_root.to_path_buf(),
+            build_root: None,
+        };
+    }
+
+    LynxInvocation {
+        program: "mix",
+        args: vec!["test".to_string(), "--only".to_string(), "laws".to_string()],
+        workdir: repo_root.to_path_buf(),
+        build_root: None,
+    }
+}
+
+fn run_lynx(spec_path: &Path, repo_root: &Path, cache: &Path) -> Result<(), String> {
+    let inv = resolve_lynx_invocation(spec_path, repo_root, cache);
+    let Some(bin) = on_path(inv.program) else {
+        return Err(format!("{} (Elixir/Lynx) not installed on PATH", inv.program));
+    };
+    let mut cmd = Command::new(bin);
+    cmd.args(&inv.args)
+        .current_dir(&inv.workdir)
+        .env("TARGET_REPO_ROOT", repo_root)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null());
+    if inv.program == "mix" && std::env::var_os("MIX_ENV").is_none() {
+        cmd.env("MIX_ENV", "test");
+    }
+    if let Some(build_root) = &inv.build_root {
+        let _ = std::fs::create_dir_all(build_root);
+        cmd.env("MIX_BUILD_ROOT", build_root);
+    }
+    let output = cmd.output().map_err(|err| format!("spawn lynx ({}): {err}", inv.program))?;
+    check_exit("lynx", &output)
+}
+
+fn is_ts_js_path(path: &str) -> bool {
+    [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+}
+
+fn is_elixir_path(path: &str) -> bool {
+    path == "mix.exs"
+        || path.ends_with("/mix.exs")
+        || [".ex", ".exs", ".heex", ".leex", ".erl", ".hrl"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+}
+
+/// Auto-discover unregistered `*.tla.ts` models in `<store>/formal/tla-ts/` when TS/JS files changed.
+pub fn discover_unregistered_tla_ts(paths: &StorePaths, registered: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(&paths.formal_tla_ts) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".tla.ts"))
+                && !registered.contains(p)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Auto-discover unregistered Lynx harnesses (Mix project dirs or `*.exs` files) in `<store>/formal/lynx/`.
+pub fn discover_unregistered_lynx(paths: &StorePaths, registered: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(&paths.formal_lynx) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let is_mix_project = p.is_dir() && p.join("mix.exs").is_file();
+            let is_exs_law = p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".exs"));
+            (is_mix_project || is_exs_law) && !registered.contains(p)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Run all impacted formal specs declared in `<store>/formal/manifest.toml`, plus any drop-in
+/// `formal/tla-ts/*.tla.ts` (for TS/JS diffs) and `formal/lynx/` harnesses (for Elixir/Phoenix diffs).
 pub fn run_formal_gate(repo_root: &Path, paths: &StorePaths, changed_files: &[String]) -> FormalOutcome {
     let mut outcome = FormalOutcome::default();
-    if !paths.formal_manifest.is_file() {
-        return outcome;
-    }
-    let text = match std::fs::read_to_string(&paths.formal_manifest) {
-        Ok(content) => content,
-        Err(err) => {
-            outcome
-                .blocking
-                .push(format!("verify/formal: cannot read manifest: {err}"));
-            return outcome;
-        }
-    };
-    let manifest: FormalManifest = match toml::from_str(&text) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            outcome
-                .blocking
-                .push(format!("verify/formal: invalid manifest.toml: {err}"));
-            return outcome;
-        }
-    };
+    let mut registered_paths = BTreeSet::new();
 
-    for entry in &manifest.spec {
-        if !spec_matches_diff(entry, changed_files) {
-            continue;
-        }
-        let spec_path = paths.formal.join(&entry.path);
-        let cfg_path = entry.config.as_ref().map(|cfg| paths.formal.join(cfg));
-        let trace_path = entry.trace.as_ref().map(|tr| paths.cache.join(tr));
-        let result = match entry.tool.as_str() {
-            "tla" | "everystate" => run_everystate(&spec_path, cfg_path.as_deref(), &paths.cache),
-            "conform" | "everystate-conform" => run_everystate_conform(&spec_path, trace_path.as_deref(), &paths.cache),
-            "z3" | "z3py" | "smt" => run_z3py(&spec_path, repo_root),
-            "alloy" | "alloy6" => run_alloy(&spec_path, &paths.cache),
-            "kani" => run_kani(&spec_path, entry.harness.as_deref()),
-            "anneal" | "cargo-anneal" => run_anneal(&spec_path, repo_root),
-            "lean" | "lean4" => run_lean(&spec_path),
-            other => {
+    if paths.formal_manifest.is_file() {
+        let text = match std::fs::read_to_string(&paths.formal_manifest) {
+            Ok(content) => content,
+            Err(err) => {
                 outcome
-                    .not_checked
-                    .push(format!("verify/formal ({}): unsupported tool `{other}`", entry.name));
-                continue;
+                    .blocking
+                    .push(format!("verify/formal: cannot read manifest: {err}"));
+                return outcome;
             }
         };
-        match result {
-            Ok(()) => outcome.passed.push(entry.name.clone()),
-            Err(err) => outcome.blocking.push(format!("verify/formal ({}): {err}", entry.name)),
+        let manifest: FormalManifest = match toml::from_str(&text) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                outcome
+                    .blocking
+                    .push(format!("verify/formal: invalid manifest.toml: {err}"));
+                return outcome;
+            }
+        };
+
+        for entry in &manifest.spec {
+            let spec_path = paths.formal.join(&entry.path);
+            registered_paths.insert(spec_path.clone());
+            if !spec_matches_diff(entry, changed_files) {
+                continue;
+            }
+            let cfg_path = entry.config.as_ref().map(|cfg| paths.formal.join(cfg));
+            let trace_path = entry.trace.as_ref().map(|tr| paths.cache.join(tr));
+            let result = match entry.tool.as_str() {
+                "tla" | "everystate" => run_everystate(&spec_path, cfg_path.as_deref(), &paths.cache),
+                "tla-ts" | "tlats" => run_tla_ts(
+                    &spec_path,
+                    cfg_path.as_deref(),
+                    entry.invariant.as_deref(),
+                    repo_root,
+                    &paths.cache,
+                ),
+                "quint" | "qnt" => run_quint(&spec_path, entry.invariant.as_deref(), &paths.cache),
+                "lynx" | "elixir-lean" | "lean-elixir" => run_lynx(&spec_path, repo_root, &paths.cache),
+                "conform" | "everystate-conform" => {
+                    run_everystate_conform(&spec_path, trace_path.as_deref(), &paths.cache)
+                }
+                "z3" | "z3py" | "smt" => run_z3py(&spec_path, repo_root),
+                "alloy" | "alloy6" => run_alloy(&spec_path, &paths.cache),
+                "kani" => run_kani(&spec_path, entry.harness.as_deref()),
+                "anneal" | "cargo-anneal" => run_anneal(&spec_path, repo_root),
+                "lean" | "lean4" => run_lean(&spec_path),
+                other => {
+                    outcome
+                        .not_checked
+                        .push(format!("verify/formal ({}): unsupported tool `{other}`", entry.name));
+                    continue;
+                }
+            };
+            match result {
+                Ok(()) => outcome.passed.push(entry.name.clone()),
+                Err(err) => outcome.blocking.push(format!("verify/formal ({}): {err}", entry.name)),
+            }
         }
     }
+
+    let ts_changed = changed_files.is_empty() || changed_files.iter().any(|f| is_ts_js_path(f));
+    if ts_changed {
+        for spec_path in discover_unregistered_tla_ts(paths, &registered_paths) {
+            let label = spec_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("tla-ts")
+                .to_string();
+            match run_tla_ts(&spec_path, None, None, repo_root, &paths.cache) {
+                Ok(()) => outcome.passed.push(label),
+                Err(err) => outcome.blocking.push(format!("verify/formal ({label}): {err}")),
+            }
+        }
+    }
+
+    let elixir_changed = changed_files.is_empty() || changed_files.iter().any(|f| is_elixir_path(f));
+    if elixir_changed {
+        for spec_path in discover_unregistered_lynx(paths, &registered_paths) {
+            let label = spec_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("lynx")
+                .to_string();
+            match run_lynx(&spec_path, repo_root, &paths.cache) {
+                Ok(()) => outcome.passed.push(label),
+                Err(err) => outcome.blocking.push(format!("verify/formal ({label}): {err}")),
+            }
+        }
+    }
+
     outcome
 }

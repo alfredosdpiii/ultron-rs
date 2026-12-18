@@ -90,7 +90,7 @@ fn detect_archetypes(root: &Path, langs: &[Language]) -> Vec<Archetype> {
     let cargo = read_text(&root.join("Cargo.toml"));
     let mix = read_text(&root.join("mix.exs"));
 
-    if contains_any(&pkg_json, FRONTEND_DEPS) {
+    if contains_any(&pkg_json, FRONTEND_DEPS) || mix.contains(":phoenix_live_view") {
         kinds.push(Archetype::Frontend);
     }
     if is_backend_repo(root, &pyproject, &pkg_json, &cargo, &mix) {

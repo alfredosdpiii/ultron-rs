@@ -134,33 +134,48 @@ def _infer_covered_prefixes(harness_dir: Path, name: str, explicit: list[str]) -
     return tuple(sorted(prefixes))
 
 
-def discover_matching_harnesses(repo_root: str, changed_paths: list[str]) -> list[StitchTarget]:
-    """Return every `stitch/<name>/` harness covering at least one changed file."""
-    stitch_root = Path(repo_root) / "stitch"
-    if not stitch_root.is_dir():
-        return []
+def _external_fuzz_root(repo_root: str) -> Path:
+    verify_override = os.environ.get("ULTRON_VERIFY_DIR", "").strip()
+    verify_root = (
+        Path(verify_override).expanduser()
+        if verify_override
+        else Path.home() / ".ultron" / "verify"
+    )
+    return verify_root / _verify_repo_id(repo_root) / "generative" / "fuzz"
 
+
+def discover_matching_harnesses(repo_root: str, changed_paths: list[str]) -> list[StitchTarget]:
+    """Return every in-repo `stitch/<name>/` or external verify-store `generative/fuzz/<name>/` harness."""
+    roots = [Path(repo_root) / "stitch", _external_fuzz_root(repo_root)]
     targets: list[StitchTarget] = []
-    for entry in sorted(stitch_root.iterdir()):
-        toml_path = entry / "stitch.toml"
-        if not entry.is_dir() or not toml_path.is_file():
+    seen_names: set[str] = set()
+    for stitch_root in roots:
+        if not stitch_root.is_dir():
             continue
-        version, explicit = _read_stitch_config(toml_path)
-        prefixes = _infer_covered_prefixes(entry, entry.name, explicit)
-        matched = tuple(
-            path
-            for path in changed_paths
-            if any(path.startswith(prefix) for prefix in prefixes)
-        )
-        if not matched:
-            continue
-        target = StitchTarget(
-            name=entry.name,
-            directory=str(entry),
-            stitch_version=version,
-            matched_files=matched,
-        )
-        targets.append(target)
+        for entry in sorted(stitch_root.iterdir()):
+            if entry.name in seen_names:
+                continue
+            toml_path = entry / "stitch.toml"
+            if not entry.is_dir() or not toml_path.is_file():
+                continue
+            version, explicit = _read_stitch_config(toml_path)
+            prefixes = _infer_covered_prefixes(entry, entry.name, explicit)
+            matched = tuple(
+                path
+                for path in changed_paths
+                if any(path.startswith(prefix) for prefix in prefixes)
+            )
+            if not matched:
+                continue
+            seen_names.add(entry.name)
+            targets.append(
+                StitchTarget(
+                    name=entry.name,
+                    directory=str(entry),
+                    stitch_version=version,
+                    matched_files=matched,
+                )
+            )
     return targets
 
 
@@ -361,20 +376,41 @@ def _git_stdout(repo_root: str, args: list[str]) -> str | None:
     return val if out.returncode == 0 and val else None
 
 
+def _sanitize_slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-").lower() or "repo"
+
+
+def _first_remote_url(repo_root: str) -> str | None:
+    origin = _git_stdout(repo_root, ["config", "--get", "remote.origin.url"])
+    if origin:
+        return origin
+    remotes = _git_stdout(repo_root, ["remote"])
+    if not remotes:
+        return None
+    names = sorted(line.strip() for line in remotes.splitlines() if line.strip())
+    if not names:
+        return None
+    return _git_stdout(repo_root, ["config", "--get", f"remote.{names[0]}.url"])
+
+
 def _verify_repo_id(repo_root: str) -> str:
-    """Match `verify_store::repo_id::repo_id_for` so STITCH++ shares `~/.ultron/verify/<repo-id>/`."""
+    """Match `verify_store::repo_id::repo_id_for` so all worktrees share `~/.ultron/verify/<repo-id>/`."""
     real = os.path.realpath(repo_root)
-    base_name = os.path.basename(real)
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", base_name).strip("-").lower() or "repo"
-    remote = _git_stdout(real, ["config", "--get", "remote.origin.url"])
+    remote = _first_remote_url(real)
     if remote:
-        digest = hashlib.sha256(_canonicalize_remote(remote).encode("utf-8")).hexdigest()[:12]
+        norm = _canonicalize_remote(remote)
+        remote_name = next((seg for seg in reversed(norm.split("/")) if seg), os.path.basename(real))
+        slug = _sanitize_slug(remote_name)
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
         return f"{slug}-{digest}"
     common = _git_stdout(real, ["rev-parse", "--git-common-dir"])
     if common:
         common_real = os.path.realpath(common if os.path.isabs(common) else os.path.join(real, common))
+        slug_target = os.path.dirname(common_real) if os.path.basename(common_real) == ".git" else common_real
+        slug = _sanitize_slug(os.path.basename(slug_target))
         digest = hashlib.sha256(common_real.encode("utf-8")).hexdigest()[:12]
         return f"{slug}-local-{digest}"
+    slug = _sanitize_slug(os.path.basename(real))
     digest = hashlib.sha256(real.encode("utf-8")).hexdigest()[:12]
     return f"{slug}-dir-{digest}"
 

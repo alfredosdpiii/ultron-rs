@@ -1161,7 +1161,16 @@ class ReviewPipeline:
             self.incomplete.append("the ensemble lanes need the repository, which was not available")
             return
         if ensemble_v8.is_enabled():
-            await self._run_ensemble_v8_pass()
+            _, formal = await asyncio.gather(
+                self._run_ensemble_v8_pass(),
+                self._run_quint_check(),
+            )
+            if formal["note"]:
+                (self.assurance if formal["checked"] else self.not_checked).append(formal["note"] + ".")
+            if formal["findings"]:
+                found = self.merged + formal["findings"]
+                self.merged = dedupe_fast(found, self.duplicate_records)
+                self.duplicates += len(found) - len(self.merged)
             return
         try:
             self.ensemble_repo = ensemble.open_repo(
@@ -1220,6 +1229,7 @@ class ReviewPipeline:
                 fallback_model=ensemble.DEFAULT_OPS_ANTHROPIC,
                 clock=self.clock,
                 cutoff=self.cfg["find_cutoff"],
+                repo_root=self.scope.root,
             )
         except Exception as error:
             detail = _text(f"{type(error).__name__}: {error}", 160)
