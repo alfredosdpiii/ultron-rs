@@ -283,5 +283,49 @@ class EnsembleV8UnitTests(unittest.TestCase):
                 tmp.cleanup()
 
 
+    def test_ensemble_v8_preserves_stitch_static_findings_only(self) -> None:
+        pipeline_mod = importlib.import_module("autoreview_api_pipeline")
+        pipe = object.__new__(pipeline_mod.ReviewPipeline)
+        pipe._ensemble_v8_done = True
+        pipe.mode = "ensemble"
+        pipe.earlier = []
+        pipe.open_earlier = []
+        pipe.others = []
+        pipe.merged = []
+        pipe.hybrid = False
+        pipe.duplicate_records = []
+        pipe.duplicates = 0
+        pipe.minimal_started = None
+        pipe.git = None
+        pipe.scope = mock.MagicMock(files=[])
+        stitch_hit = {
+            "file": "app/parser.py",
+            "line": 12,
+            "level": "critical",
+            "severity": "blocker",
+            "category": "bugs",
+            "claim": "STITCH++ harness reproduced crash c1",
+            "source": "static:stitch",
+            "host_confirmed": True,
+        }
+        loki_hit = {
+            "file": "app/parser.py",
+            "line": 15,
+            "level": "nit",
+            "severity": "nit",
+            "category": "style",
+            "claim": "loki lint warning",
+            "source": "static:loki",
+            "host_confirmed": False,
+        }
+        pipe.static_out = {"findings": [stitch_hit, loki_hit], "stages": {}}
+        with mock.patch.object(pipeline_mod.static_checks, "orphaned_private_helpers", return_value=[]), mock.patch.object(
+            pipeline_mod.static_checks, "broken_ci_references", return_value=[]
+        ):
+            candidates, *_ = pipe._collect_verification_candidates()
+        self.assertEqual([item["source"] for item in pipe.found_static], ["static:stitch"])
+        self.assertEqual([item["source"] for item in candidates], ["static:stitch"])
+
+
 if __name__ == "__main__":
     unittest.main()

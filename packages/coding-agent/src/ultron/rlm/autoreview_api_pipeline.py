@@ -1604,7 +1604,9 @@ class ReviewPipeline:
         if self.minimal_started and self.minimal_started.get("observed"):
             self.found_static += list(self.minimal_started["observed"])
         if self._ensemble_v8_done:
-            self.found_static = []
+            self.found_static = [
+                item for item in self.found_static if item.get("source") == "static:stitch"
+            ]
         elif self.mode == ensemble.MODE:
             self.found_static = ensemble.without_lint_noise(self.found_static)
 
