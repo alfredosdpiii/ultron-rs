@@ -17,11 +17,11 @@ use interactive::keybindings::native_app_keybindings;
 use interactive::lane::{LaneCommand, LaneEvent, SessionOpened};
 use interactive::run::{UiEvent, paint_loop_with};
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
-use tui::KeyContext;
-use tui::KeybindingsManager;
-use tui::KeyboardProtocol;
-use tui::strip_terminal_sequences;
+use ultron_json::JsonValue as Value;
+use tui::keys::KeyContext;
+use tui::keybindings::KeybindingsManager;
+use tui::keyboard_protocol::KeyboardProtocol;
+use tui::utils::strip_terminal_sequences;
 
 const W: usize = 80;
 const H: usize = 40;

@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "review",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai",
+        "//crates/config",
+        "//crates/hindsight",
+        "//crates/inference",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//crates/kernel-apis:kernel_apis",
+        "//crates/knowledge",
+        "//crates/model-scope:model_scope",
+        "//ffi/proc_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_hash",
+        "//libs/ultron_json",
+        "//libs/ultron_loki:loki",
+        "//libs/ultron_regex",
+    ],
+)

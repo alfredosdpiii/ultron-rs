@@ -5,7 +5,7 @@
 //! The Rust build runs without Node.js, so the environment check has no Node.js row; python3 is the interpreter the
 //! REPL kernel runs (`kernel::env::python`).
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -29,11 +29,11 @@ pub type ProbeCommand = Arc<dyn Fn(&str, &[&str]) -> Option<String> + Send + Syn
 
 /// `probeCommand`: `command args` on `path` (the run's PATH), stdout then stderr, first line trimmed; at most 5 s.
 pub fn probe_command(path: Option<&str>, command: &str, args: &[&str]) -> Option<String> {
-    let mut child = std::process::Command::new(command);
+    let mut child = proc_shim::command::Command::new(command);
     child
         .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stdout(proc_shim::command::Stdio::piped())
+        .stderr(proc_shim::command::Stdio::piped());
     match path {
         Some(path) => child.env("PATH", path),
         None => child.env_remove("PATH"),
@@ -143,7 +143,7 @@ pub fn validate_base_url(value: &str) -> Option<String> {
     if value.split("://").count() > 2 {
         return Some("That looks like two URLs run together; enter one".into());
     }
-    match url::Url::parse(value.trim()) {
+    match ultron_encoding::Url::parse(value.trim()) {
         Ok(url) if url.scheme() == "http" || url.scheme() == "https" => None,
         Ok(_) => Some("The URL must start with http:// or https://".into()),
         Err(_) => Some("Not a valid URL (e.g. http://localhost:11434/v1)".into()),
@@ -181,7 +181,7 @@ pub fn merge_custom_endpoint(existing: Option<&str>, endpoint: &CustomEndpoint) 
     let mut config = Map::new();
     if let Some(existing) = existing.filter(|text| !jsrt::string::trim(text).is_empty()) {
         let text = existing.strip_prefix('\u{feff}').unwrap_or(existing);
-        let parsed: Value = serde_json::from_str(&ai::model_config::strip_json_comments(text))
+        let parsed: Value = ultron_json::from_json_str(&ai::model_config::strip_json_comments(text))
             .map_err(|error| format!("models.json is not valid JSON: {error}"))?;
         match parsed {
             Value::Object(map) => config = map,
@@ -228,7 +228,7 @@ pub fn custom_provider_exists(models_json: &Path, provider_id: &str) -> bool {
         return false;
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str::<Value>(&ai::model_config::strip_json_comments(text))
+    ultron_json::parse(&ai::model_config::strip_json_comments(text))
         .ok()
         .and_then(|v| v.get("providers").and_then(Value::as_object).cloned())
         .is_some_and(|providers| providers.contains_key(provider_id))
@@ -255,8 +255,9 @@ pub type Fetch = Arc<dyn Fn(&FetchRequest) -> Result<FetchResponse, String> + Se
 /// connection reads as Node's errno does), HTTPS and a URL the proxies take through the provider transport.
 pub fn http_fetch_with(proxy: ai::net::ProxyEnv) -> Fetch {
     Arc::new(move |request: &FetchRequest| {
-        let url = url::Url::parse(&request.url).map_err(|_| format!("Failed to parse URL from {}", request.url))?;
-        let proxied = proxy.proxy_for(&url).is_some();
+        let url =
+            ultron_encoding::Url::parse(&request.url).map_err(|_| format!("Failed to parse URL from {}", request.url))?;
+        let proxied = proxy.proxy_for_str(&request.url).is_some();
         match url.scheme() {
             "http" if !proxied => plain_get(&url, request),
             "http" | "https" => transport_get(request, &proxy),
@@ -278,7 +279,7 @@ fn try_connect_addr(addr: &std::net::SocketAddr, deadline: Instant) -> Result<Op
     }
 }
 
-fn connect_plain(url: &url::Url, deadline: Instant) -> Result<std::net::TcpStream, String> {
+fn connect_plain(url: &ultron_encoding::Url, deadline: Instant) -> Result<std::net::TcpStream, String> {
     use std::net::ToSocketAddrs;
     let host_name = url.host_str().unwrap_or_default();
     let host = host_name.trim_start_matches('[').trim_end_matches(']');
@@ -301,15 +302,18 @@ fn connect_plain(url: &url::Url, deadline: Instant) -> Result<std::net::TcpStrea
     })
 }
 
-fn build_plain_request(url: &url::Url, headers: &[(String, String)]) -> String {
+fn build_plain_request(url: &ultron_encoding::Url, headers: &[(String, String)]) -> String {
     let host_name = url.host_str().unwrap_or_default();
     let host_header = match url.port() {
         Some(port) => format!("{host_name}:{port}"),
         None => host_name.to_string(),
     };
+    let target = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    };
     let mut head = format!(
-        "GET {} HTTP/1.1\r\nhost: {host_header}\r\nconnection: close\r\naccept: */*\r\n",
-        &url[url::Position::BeforePath..url::Position::AfterQuery]
+        "GET {target} HTTP/1.1\r\nhost: {host_header}\r\nconnection: close\r\naccept: */*\r\n",
     );
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -347,7 +351,7 @@ fn parse_plain_response(raw: &[u8]) -> Result<FetchResponse, String> {
     })
 }
 
-fn plain_get(url: &url::Url, request: &FetchRequest) -> Result<FetchResponse, String> {
+fn plain_get(url: &ultron_encoding::Url, request: &FetchRequest) -> Result<FetchResponse, String> {
     let deadline = Instant::now() + request.timeout;
     let mut stream = connect_plain(url, deadline)?;
     let left = deadline
@@ -378,16 +382,12 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
 
 fn transport_get(request: &FetchRequest, proxy: &ai::net::ProxyEnv) -> Result<FetchResponse, String> {
     use ai::http::Transport;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
     let config = ai::net::ClientConfig {
         proxy: Some(proxy.clone()),
         extra_roots: Vec::new(),
     };
     let transport = ai::http::ReqwestTransport::configured(config, Some(request.timeout))?;
-    runtime.block_on(async {
+    ultron_async::block_on(async {
         let response = transport
             .send(ai::http::HttpRequest {
                 method: "GET".into(),
@@ -413,14 +413,14 @@ pub fn list_endpoint_models(base_url: &str, api_key: Option<&str>, fetch: &Fetch
     let key = api_key.map(jsrt::string::trim).filter(|k| !k.is_empty());
     let response = fetch(&FetchRequest {
         url: format!("{}/models", base_url.trim_end_matches('/')),
-        headers: key.map_or_default(|k| vec![("authorization".to_string(), format!("Bearer {k}"))]),
+        headers: key.map_or_else(Vec::new, |k| vec![("authorization".to_string(), format!("Bearer {k}"))]),
         timeout: Duration::from_secs(5),
     })
     .ok()?;
     if !(200..300).contains(&response.status) {
         return None;
     }
-    let body: Value = serde_json::from_str(&response.body).ok()?;
+    let body: Value = ultron_json::from_json_str(&response.body).ok()?;
     let mut ids: Vec<String> = body
         .get("data")?
         .as_array()?
@@ -553,7 +553,7 @@ pub fn format_command(command: &str, args: &[String]) -> String {
 
 /// `hindsightPort`: the URL's port, else its scheme's default; 8888 for a URL that does not parse.
 pub fn hindsight_port(url: &str) -> u16 {
-    match url::Url::parse(url) {
+    match ultron_encoding::Url::parse(url) {
         Ok(parsed) => parsed
             .port()
             .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 }),
@@ -562,7 +562,7 @@ pub fn hindsight_port(url: &str) -> u16 {
 }
 
 pub fn is_local_url(url: &str) -> bool {
-    url::Url::parse(url)
+    ultron_encoding::Url::parse(url)
         .is_ok_and(|parsed| ["localhost", "127.0.0.1", "::1", "[::1]"].contains(&parsed.host_str().unwrap_or_default()))
 }
 

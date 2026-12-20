@@ -9,26 +9,26 @@ mod types;
 
 pub(crate) use assembly::adopt;
 pub use types::{
-    ConversationOwnership, EntryDraft, EntryHead, SubmissionCreate, SubmissionSettlement, TaskDefinition, TaskOptions,
-    TaskOwnership, TxScope,
+    ConversationOwnership, EntryDraft, EntryHead, SubmissionCreate, SubmissionSettlement,
+    TaskDefinition, TaskOptions, TaskOwnership, TxScope,
 };
 
 use crate::documents::{
-    Doc, DocDefinition, Owner, Resolved, address_id, address_of, check_record_scope, check_record_version,
-    document_create, materialize_value, object, resolve_address,
+    Doc, DocDefinition, Owner, Resolved, address_id, address_of, check_record_scope,
+    check_record_version, document_create, materialize_value, object, resolve_address,
 };
 use crate::session::{Inner, LineState, Loaded, Result, SessionError, lock};
 use crate::{
-    ConversationId, ConversationOwner, ConversationParent, ConversationQuery, ConversationRecord, Cursor,
-    DocumentAddress, DocumentCopySource, DocumentCreate, DocumentFork, DocumentId, DocumentPoint, DocumentQuery,
-    DocumentRecord, DocumentScope, EntryId, EntryQuery, EntryRecord, Page, ROOT_CONVERSATION_ID, StorageWrite,
-    SubmissionId, SubmissionRecord, TaskId, TaskQuery, TaskRecord, TaskState, TaskStatus,
+    ConversationId, ConversationOwner, ConversationParent, ConversationQuery, ConversationRecord,
+    Cursor, DocumentAddress, DocumentCopySource, DocumentCreate, DocumentFork, DocumentId,
+    DocumentPoint, DocumentQuery, DocumentRecord, DocumentScope, EntryId, EntryQuery, EntryRecord,
+    Page, ROOT_CONVERSATION_ID, StorageWrite, SubmissionId, SubmissionRecord, TaskId, TaskQuery,
+    TaskRecord, TaskState, TaskStatus,
 };
 use chord_delta::{Draft, Tracker};
-use indexmap::IndexMap;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use types::{DocEntry, SubmissionChange, Target, TaskWrite, TxTask};
+use types::{DocEntry, OrderedMap, SubmissionChange, Target, TaskWrite, TxTask};
+use ultron_json::JsonValue as Value;
 
 const INTERNAL_SCAN_PAGE_SIZE: usize = 256;
 
@@ -44,8 +44,8 @@ pub struct Tx<'a> {
     created_conversations: HashSet<ConversationId>,
     fork_source_conversations: HashSet<ConversationId>,
     fork_source_documents: HashSet<DocumentId>,
-    tasks: IndexMap<TaskId, TxTask>,
-    submissions: IndexMap<SubmissionId, SubmissionRecord>,
+    tasks: OrderedMap<TaskId, TxTask>,
+    submissions: OrderedMap<SubmissionId, SubmissionRecord>,
     submission_changes: Vec<(SubmissionId, SubmissionChange)>,
     documents: Vec<DocEntry>,
     /// Latest entry (index into `documents`) at each logical address.
@@ -63,21 +63,27 @@ impl<'a> Tx<'a> {
             created_conversations: HashSet::new(),
             fork_source_conversations: HashSet::new(),
             fork_source_documents: HashSet::new(),
-            tasks: IndexMap::new(),
-            submissions: IndexMap::new(),
+            tasks: OrderedMap::new(),
+            submissions: OrderedMap::new(),
             submission_changes: Vec::new(),
             documents: Vec::new(),
             latest: HashMap::new(),
         }
     }
 
-    fn read<T>(&mut self, call: impl FnOnce(&mut dyn crate::Storage) -> crate::Result<T>) -> Result<T> {
+    fn read<T>(
+        &mut self,
+        call: impl FnOnce(&mut dyn crate::Storage) -> crate::Result<T>,
+    ) -> Result<T> {
         self.inner.guard(self.line, true, call)
     }
 
     /// A read of committed Storage that ignores the read-after-write rule: the conversation runtime and the task
     /// scheduler (`crates/harness`) read inside their own commit callbacks, as upstream's read Storage directly.
-    pub fn committed<T>(&mut self, read: impl FnOnce(&dyn crate::Storage) -> crate::Result<T>) -> Result<T> {
+    pub fn committed<T>(
+        &mut self,
+        read: impl FnOnce(&dyn crate::Storage) -> crate::Result<T>,
+    ) -> Result<T> {
         self.read(|storage| read(storage))
     }
 
@@ -109,12 +115,15 @@ impl<'a> Tx<'a> {
             owner: None,
         };
         self.created_conversations.insert(record.id);
-        self.writes.push(StorageWrite::Conversation { value: record.clone() });
+        self.writes.push(StorageWrite::Conversation {
+            value: record.clone(),
+        });
         Ok(record)
     }
 
     fn mint(&mut self) -> Result<u64> {
-        self.inner.guard(self.line, false, |storage| storage.mint_id())
+        self.inner
+            .guard(self.line, false, |storage| storage.mint_id())
     }
 
     fn table_read(&self, method: &'static str) -> Result<()> {
@@ -132,7 +141,9 @@ impl<'a> Tx<'a> {
 
     pub fn entry(&mut self, id: EntryId) -> Result<Option<EntryRecord>> {
         self.table_read("entry")?;
-        Ok(self.read(|storage| storage.entry(id))?.map(|stored| stored.entry))
+        Ok(self
+            .read(|storage| storage.entry(id))?
+            .map(|stored| stored.entry))
     }
 
     /// `None` when the entry is absent or has another kind.
@@ -166,12 +177,20 @@ impl<'a> Tx<'a> {
     }
 
     /// Newest visible entry of the conversation that carries a `head`.
-    pub fn latest_head_marker(&mut self, conversation_id: ConversationId) -> Result<Option<EntryRecord>> {
+    pub fn latest_head_marker(
+        &mut self,
+        conversation_id: ConversationId,
+    ) -> Result<Option<EntryRecord>> {
         self.table_read("latestHeadMarker")?;
         self.read(|storage| storage.find_latest_head_marker(conversation_id, None))
     }
 
-    pub fn scan_tasks(&mut self, query: &TaskQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<TaskRecord>> {
+    pub fn scan_tasks(
+        &mut self,
+        query: &TaskQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<TaskRecord>> {
         self.table_read("scanTasks")?;
         self.read(|storage| storage.scan_tasks(query, limit, cursor))
     }
@@ -191,7 +210,10 @@ impl<'a> Tx<'a> {
         self.read(|storage| storage.submission_by_request(conversation_id, request_id))
     }
 
-    pub fn create_conversation(&mut self, ownership: ConversationOwnership) -> Result<ConversationRecord> {
+    pub fn create_conversation(
+        &mut self,
+        ownership: ConversationOwnership,
+    ) -> Result<ConversationRecord> {
         self.has_table_write = true;
         self.stage_conversation(None, ownership)
     }
@@ -228,31 +250,35 @@ impl<'a> Tx<'a> {
                         task_id.0
                     )));
                 };
-                Some(ConversationOwner {
-                    conversation_id: task.conversation_id,
-                    task_id,
-                })
+                let owner = ConversationOwner { conversation_id: task.conversation_id, task_id };
+                Some(owner)
             }
         };
         let record = ConversationRecord { id, parent, owner };
+        let copies = match &parent {
+            Some(parent) => self.fork_copies(parent.conversation_id, parent.at, id)?,
+            None => Vec::new(),
+        };
+        for (copy, source) in copies {
+            self.fork_source_documents.insert(source.id);
+            let address = address_of(&copy);
+            let entry = DocEntry {
+                address_id: address_id(&address),
+                definition: None,
+                draft: None,
+                target: Some(Target::ForkCopy { record: copy, source }),
+                retire: false,
+            };
+            self.latest.insert(entry.address_id.clone(), self.documents.len());
+            self.documents.push(entry);
+        }
         if let Some(parent) = parent {
-            for (copy, source) in self.fork_copies(parent.conversation_id, parent.at, id)? {
-                self.fork_source_documents.insert(source.id);
-                let address = address_of(&copy);
-                let entry = DocEntry {
-                    address_id: address_id(&address),
-                    definition: None,
-                    draft: None,
-                    target: Some(Target::ForkCopy { record: copy, source }),
-                    retire: false,
-                };
-                self.latest.insert(entry.address_id.clone(), self.documents.len());
-                self.documents.push(entry);
-            }
             self.fork_source_conversations.insert(parent.conversation_id);
         }
         self.created_conversations.insert(id);
-        self.writes.push(StorageWrite::Conversation { value: record.clone() });
+        self.writes.push(StorageWrite::Conversation {
+            value: record.clone(),
+        });
         Ok(record)
     }
 
@@ -281,7 +307,14 @@ impl<'a> Tx<'a> {
             (parent, DocumentPoint::Current, DocumentFork::Current),
         ];
         for (conversation_id, point, policy) in selections {
-            self.collect_fork_copies(conversation_id, point, policy, child, &mut copied, &mut copies)?;
+            self.collect_fork_copies(
+                conversation_id,
+                point,
+                policy,
+                child,
+                &mut copied,
+                &mut copies,
+            )?;
         }
         Ok(copies)
     }
@@ -302,7 +335,9 @@ impl<'a> Tx<'a> {
         };
         let mut cursor: Option<Cursor> = None;
         loop {
-            let page = self.read(|storage| storage.scan_documents(&query, INTERNAL_SCAN_PAGE_SIZE, cursor.as_ref()))?;
+            let page = self.read(|storage| {
+                storage.scan_documents(&query, INTERNAL_SCAN_PAGE_SIZE, cursor.as_ref())
+            })?;
             for source in page.items {
                 self.stage_fork_copy_source(&source, point, policy, child, copied, copies)?;
             }
@@ -322,7 +357,8 @@ impl<'a> Tx<'a> {
         copied: &mut HashSet<String>,
         copies: &mut Vec<(DocumentCreate, DocumentCopySource)>,
     ) -> Result<()> {
-        if !matches!(source.identity.scope, DocumentScope::Conversation { .. }) || source.identity.fork != Some(policy)
+        if !matches!(source.identity.scope, DocumentScope::Conversation { .. })
+            || source.identity.fork != Some(policy)
         {
             return Ok(());
         }
@@ -331,7 +367,9 @@ impl<'a> Tx<'a> {
             id,
             kind: source.identity.kind.clone(),
             key: source.identity.key.clone(),
-            scope: DocumentScope::Conversation { conversation_id: child },
+            scope: DocumentScope::Conversation {
+                conversation_id: child,
+            },
             history: source.identity.history,
             fork: source.identity.fork,
         };
@@ -355,7 +393,11 @@ impl<'a> Tx<'a> {
     }
 
     /// Append an entry; `head: SelfId` starts the active context at the new entry.
-    pub fn append_entry(&mut self, conversation_id: ConversationId, draft: EntryDraft) -> Result<EntryRecord> {
+    pub fn append_entry(
+        &mut self,
+        conversation_id: ConversationId,
+        draft: EntryDraft,
+    ) -> Result<EntryRecord> {
         self.has_table_write = true;
         self.require_conversation(conversation_id)?;
         let id = EntryId(self.mint()?);
@@ -372,30 +414,41 @@ impl<'a> Tx<'a> {
             edits: draft.edits,
             by_task_id: self.scope.task_id,
         };
-        self.writes.push(StorageWrite::Entry { value: record.clone() });
+        self.writes.push(StorageWrite::Entry {
+            value: record.clone(),
+        });
         Ok(record)
     }
 
-    pub fn create_task(&mut self, task: &TaskDefinition, input: Value, options: TaskOptions) -> Result<TaskId> {
+    pub fn create_task(
+        &mut self,
+        task: &TaskDefinition,
+        input: Value,
+        options: TaskOptions,
+    ) -> Result<TaskId> {
         self.has_table_write = true;
         let owner = match options.ownership {
             TaskOwnership::Conversation => None,
             TaskOwnership::Task(owner_id) => {
                 let Some(owner) = self.current_task(owner_id)? else {
-                    return Err(SessionError::Error(format!("Task owner {} does not exist", owner_id.0)));
-                };
-                if options.background {
-                    return Err(SessionError::Type("A child task cannot be background".into()));
-                }
-                if options.conversation_id.is_some_and(|id| id != owner.conversation_id) {
                     return Err(SessionError::Error(format!(
-                        "A child task lives in its owner's conversation {}",
-                        owner.conversation_id.0
+                        "Task owner {} does not exist",
+                        owner_id.0
                     )));
-                }
+                };
                 Some(owner)
             }
         };
+        if let Some(owner) = owner.as_ref() {
+            let conv = owner.conversation_id.0;
+            if options.background {
+                return Err(SessionError::Type("A child task cannot be background".into()));
+            }
+            if options.conversation_id.is_some_and(|id| id != owner.conversation_id) {
+                let message = format!("A child task lives in its owner's conversation {}", conv);
+                return Err(SessionError::Error(message));
+            }
+        }
         let Some(conversation_id) = owner
             .as_ref()
             .map(|owner| owner.conversation_id)
@@ -439,9 +492,8 @@ impl<'a> Tx<'a> {
     pub fn create_submission(&mut self, create: SubmissionCreate) -> Result<SubmissionRecord> {
         self.has_table_write = true;
         self.require_conversation(create.conversation_id)?;
-        let id = SubmissionId(self.mint()?);
         let record = SubmissionRecord {
-            id,
+            id: SubmissionId(self.mint()?),
             conversation_id: create.conversation_id,
             request_id: create.request_id,
             kind: create.kind,
@@ -451,20 +503,22 @@ impl<'a> Tx<'a> {
             reason: create.reason,
             detail: create.detail,
         };
-        self.submissions.insert(id, record.clone());
+        self.submissions.insert(record.id, record.clone());
         Ok(record)
     }
 
     /// Settle a queued or placed submission; resolved during assembly against this transaction's latest record.
     pub fn settle_submission(&mut self, id: SubmissionId, settlement: SubmissionSettlement) {
         self.has_table_write = true;
-        self.submission_changes.push((id, SubmissionChange::Settle(settlement)));
+        self.submission_changes
+            .push((id, SubmissionChange::Settle(settlement)));
     }
 
     /// Place a queued submission at `entry`: an input becomes `placed`, a write `done`.
     pub fn place_submission(&mut self, id: SubmissionId, entry: EntryId) {
         self.has_table_write = true;
-        self.submission_changes.push((id, SubmissionChange::Place(entry)));
+        self.submission_changes
+            .push((id, SubmissionChange::Place(entry)));
     }
 
     /// Replace one task record completely, stamping `startedAt` on its first change to `running` and `endedAt` on the
@@ -472,7 +526,7 @@ impl<'a> Tx<'a> {
     pub fn set_task(&mut self, value: TaskRecord) -> Result<()> {
         self.has_table_write = true;
         let now = &self.inner.now;
-        let task = self.tasks.entry(value.id).or_default();
+        let task = self.tasks.entry_or_default(value.id);
         let candidate = task.write.as_ref().map(|(_, record)| record);
         if let Some(candidate) = candidate {
             if candidate.state.status() == TaskStatus::Terminal {
@@ -482,10 +536,8 @@ impl<'a> Tx<'a> {
                 )));
             }
             if candidate.conversation_id != value.conversation_id {
-                return Err(SessionError::Error(format!(
-                    "Task {} cannot change conversations",
-                    value.id.0
-                )));
+                let message = format!("Task {} cannot change conversations", value.id.0);
+                return Err(SessionError::Error(message));
             }
         }
         let status = value.state.status();
@@ -522,7 +574,10 @@ impl<'a> Tx<'a> {
                 .and_then(|task| task.write.as_ref())
                 .is_some_and(|(_, record)| record.state.status() == TaskStatus::Terminal)
         {
-            return Err(SessionError::Error(format!("Task {} is terminal", task_id.0)));
+            return Err(SessionError::Error(format!(
+                "Task {} is terminal",
+                task_id.0
+            )));
         }
         let latest = self.latest.get(&resolved.id).copied();
         if let Some(index) = latest
@@ -537,7 +592,8 @@ impl<'a> Tx<'a> {
         }
         let skip_load = latest.is_some_and(|index| self.documents[index].retire);
         let (target, draft) = self.acquire(doc, &resolved, skip_load)?;
-        self.latest.insert(resolved.id.clone(), self.documents.len());
+        self.latest
+            .insert(resolved.id.clone(), self.documents.len());
         self.documents.push(DocEntry {
             address_id: resolved.id,
             definition: Some(doc.clone()),
@@ -548,12 +604,17 @@ impl<'a> Tx<'a> {
         Ok(draft)
     }
 
-    fn acquire(&mut self, doc: &Doc, resolved: &Resolved, skip_load: bool) -> Result<(Target, Draft)> {
+    fn acquire(
+        &mut self,
+        doc: &Doc,
+        resolved: &Resolved,
+        skip_load: bool,
+    ) -> Result<(Target, Draft)> {
         let definition = doc.definition();
         if !skip_load
-            && let Some(loaded) = self
-                .inner
-                .load(self.line, definition, &resolved.id, &resolved.address)?
+            && let Some(loaded) =
+                self.inner
+                    .load(self.line, definition, &resolved.id, &resolved.address)?
         {
             return begin_loaded_draft(definition, loaded);
         }
@@ -563,7 +624,9 @@ impl<'a> Tx<'a> {
 
     fn validate_new_document_scope(&mut self, scope: DocumentScope) -> Result<()> {
         match scope {
-            DocumentScope::Conversation { conversation_id } => self.require_conversation(conversation_id),
+            DocumentScope::Conversation { conversation_id } => {
+                self.require_conversation(conversation_id)
+            }
             DocumentScope::Task { task_id } => self.require_live_task(task_id),
             DocumentScope::Session => Ok(()),
         }
@@ -571,10 +634,13 @@ impl<'a> Tx<'a> {
 
     fn require_live_task(&mut self, task_id: TaskId) -> Result<()> {
         match self.current_task(task_id)? {
-            None => Err(SessionError::Error(format!("Task {} does not exist", task_id.0))),
-            Some(task) if task.state.status() == TaskStatus::Terminal => {
-                Err(SessionError::Error(format!("Task {} is terminal", task_id.0)))
-            }
+            None => Err(SessionError::Error(format!(
+                "Task {} does not exist",
+                task_id.0
+            ))),
+            Some(task) if task.state.status() == TaskStatus::Terminal => Err(SessionError::Error(
+                format!("Task {} is terminal", task_id.0),
+            )),
             Some(_) => Ok(()),
         }
     }
@@ -639,10 +705,15 @@ impl<'a> Tx<'a> {
     }
 
     fn require_conversation(&mut self, id: ConversationId) -> Result<()> {
-        if self.created_conversations.contains(&id) || self.read(|storage| storage.conversation(id))?.is_some() {
+        if self.created_conversations.contains(&id)
+            || self.read(|storage| storage.conversation(id))?.is_some()
+        {
             Ok(())
         } else {
-            Err(SessionError::Error(format!("Conversation {} does not exist", id.0)))
+            Err(SessionError::Error(format!(
+                "Conversation {} does not exist",
+                id.0
+            )))
         }
     }
 
@@ -659,7 +730,7 @@ impl<'a> Tx<'a> {
             return Ok(committed.clone());
         }
         let committed = self.read(|storage| storage.task(id))?;
-        self.tasks.entry(id).or_default().committed = Some(committed.clone());
+        self.tasks.entry_or_default(id).committed = Some(committed.clone());
         Ok(committed)
     }
 }
@@ -668,7 +739,11 @@ fn begin_loaded_draft(definition: &DocDefinition, loaded: Loaded) -> Result<(Tar
     let draft = {
         let document = lock(&loaded);
         check_record_scope(definition, &document.record.identity)?;
-        check_record_version(definition, &document.record.identity, document.stored_version)?;
+        check_record_version(
+            definition,
+            &document.record.identity,
+            document.stored_version,
+        )?;
         document.tracker.begin_change()?
     };
     Ok((Target::Loaded(loaded), draft))

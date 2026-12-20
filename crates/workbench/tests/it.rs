@@ -1,10 +1,13 @@
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use tempfile::TempDir;
+use common::{TempDir, tempdir};
+use ultron_json::{JsonValue, json_object, parse as parse_json, stringify_exact};
 use workbench::capture::{CaptureConfig, CliCaptureTarget, capture_cli_overlays, render_terminal_svg};
 use workbench::model::{EdgeStatus, OverlayKind, VerificationTier};
 use workbench::{diff_revisions, pin_boundary_rule, scan_repo};
@@ -18,7 +21,7 @@ fn write_file(root: &Path, rel: &str, body: &str) {
 }
 
 #[test]
-fn discovers_components_reflexion_rules_fsms_and_invariants() {
+fn discovers_repo_architecture() {
     let repo = TempDir::new().unwrap();
     let agent = TempDir::new().unwrap();
 
@@ -113,7 +116,14 @@ pub fn commit_page(valid: bool) {
             .any(|ov| ov.kind == OverlayKind::BackendFlow && ov.route_or_command == "/api/v1/health")
     );
 
-    let updated = pin_boundary_rule(repo.path(), agent.path(), "component.api", "component.storage", true).unwrap();
+    let updated = pin_boundary_rule(
+        repo.path(),
+        agent.path(),
+        "component.api",
+        "component.storage",
+        true,
+    )
+    .unwrap();
     assert!(!updated.health.all_checks_pass);
     assert_eq!(updated.health.violation_count, 1);
     assert!(
@@ -124,7 +134,7 @@ pub fn commit_page(valid: bool) {
 }
 
 #[test]
-fn computes_checkout_free_revision_diff_between_commits() {
+fn diff_revisions_between_commits() {
     let repo = TempDir::new().unwrap();
     let agent = TempDir::new().unwrap();
 
@@ -189,10 +199,11 @@ fn captures_cli_svg_preview_overlay() {
 }
 
 #[test]
-fn ael_parse_render_round_trip_and_malformed_input_is_panic_free() {
+fn ael_parse_and_render_round_trip() {
     use workbench::ael::{AelEntityKind, AelPillar, parse_ael, render_ael};
 
-    let source = r#"
+    let source = concat!(
+        r#"
 # Intent pillar
 ael.Assumption("fs_durable") {
     title = "Filesystem fsync durability",
@@ -227,7 +238,8 @@ ael.Component("pager") {
 ael.Component("api") {
     title = "HTTP API",
     statement = "Serves external JSON requests.",
-    uses = [ael.Use(ref.component("pager"), purpose = "Read and commit pages", via = [ref.interface("storage_api")])],
+    uses = [ael.Use(ref.component("pager"), purpose = "Read and commit pages", "#,
+        r#"via = [ref.interface("storage_api")])],
     forbids = [ael.Forbid(ref.component("raw_disk"), reason = "Must go through pager")],
 }
 
@@ -247,7 +259,8 @@ impl.Bind(ref.component("pager")) {
 impl.Bind(ref.invariant("crash_atomic_commit")) {
     verified_by = [impl.File("crates/pager/tests/crash.rs")],
 }
-"#;
+"#,
+    );
 
     let parsed = parse_ael(source).expect("valid AEL spec should parse");
     assert_eq!(parsed.entities.len(), 6);
@@ -295,7 +308,7 @@ impl.Bind(ref.invariant("crash_atomic_commit")) {
 }
 
 #[test]
-fn ael_audit_detects_all_diagnostic_classes_and_draft_saves_spec() {
+fn ael_audit_diagnostics_and_draft() {
     use workbench::ael::{AEL_SPEC_REL_PATH, AelDiagnosticKind, audit_ael, parse_ael};
     use workbench::discover::discover_working_tree;
     use workbench::draft_and_save_ael;
@@ -404,7 +417,7 @@ impl.Bind(ref.component("api")) {
 }
 
 #[test]
-fn detects_tear_pbt_and_tear_mbt_invariants() {
+fn detects_tear_invariants() {
     let repo = TempDir::new().unwrap();
     let agent = TempDir::new().unwrap();
 
@@ -463,10 +476,15 @@ export const sys = defineSystem({});
 }
 
 #[test]
-fn projections_compare_detects_renames_field_diffs_and_rule_verdicts() {
+fn compare_projections_rules() {
     use std::collections::BTreeMap;
     use workbench::projections::{
-        DeltaStatus, ProjectionEntity, ProjectionExtraction, ProjectionKind, ProjectionRelation, compare_extractions,
+        DeltaStatus,
+        ProjectionEntity,
+        ProjectionExtraction,
+        ProjectionKind,
+        ProjectionRelation,
+        compare_extractions,
     };
 
     let props = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
@@ -629,7 +647,7 @@ fn projections_compare_detects_renames_field_diffs_and_rule_verdicts() {
 }
 
 #[test]
-fn checkout_free_projection_comparison_spans_git_revisions() {
+fn compare_projections_across_commits() {
     use workbench::compare_projection;
     use workbench::projections::ProjectionKind;
 
@@ -667,7 +685,11 @@ fn checkout_free_projection_comparison_spans_git_revisions() {
     write_file(
         repo.path(),
         ".github/workflows/ci.yml",
-        "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n  lint:\n    needs: test\n    runs-on: ubuntu-latest\n",
+        concat!(
+            "name: CI\non: [push]\njobs:\n",
+            "  test:\n    runs-on: ubuntu-latest\n",
+            "  lint:\n    needs: test\n    runs-on: ubuntu-latest\n",
+        ),
     );
     git(&["add", "."]);
     git(&["commit", "-m", "v2"]);
@@ -678,14 +700,28 @@ fn checkout_free_projection_comparison_spans_git_revisions() {
     let delta = diff_revisions(repo.path(), agent.path(), "HEAD~1", "HEAD").unwrap();
     assert_eq!(delta.projections.len(), 5);
 
-    let api_cmp = compare_projection(repo.path(), agent.path(), "HEAD~1", "HEAD", ProjectionKind::PublicApi).unwrap();
+    let api_cmp = compare_projection(
+        repo.path(),
+        agent.path(),
+        "HEAD~1",
+        "HEAD",
+        ProjectionKind::PublicApi,
+    )
+    .unwrap();
     assert!(
         api_cmp.entities.iter().any(|e| e.label == "beta"),
         "expected beta symbol in PublicApi projection comparison: {:?}",
         api_cmp.entities
     );
 
-    let ci_cmp = compare_projection(repo.path(), agent.path(), "HEAD~1", "HEAD", ProjectionKind::CiAndVerify).unwrap();
+    let ci_cmp = compare_projection(
+        repo.path(),
+        agent.path(),
+        "HEAD~1",
+        "HEAD",
+        ProjectionKind::CiAndVerify,
+    )
+    .unwrap();
     assert!(
         ci_cmp.entities.iter().any(|e| e.label.contains("lint")),
         "expected lint job in CiAndVerify projection comparison: {:?}",
@@ -694,7 +730,7 @@ fn checkout_free_projection_comparison_spans_git_revisions() {
 }
 
 #[test]
-fn public_api_projection_distinguishes_unrelated_replacements_renames_and_signature_diffs() {
+fn public_api_projection_diffs() {
     use workbench::compare_projection;
     use workbench::projections::{DeltaStatus, ProjectionKind};
 
@@ -767,8 +803,14 @@ pub fn compute(x: i64, y: i64) -> i64 {
     git(&["add", "."]);
     git(&["commit", "-m", "v4"]);
 
-    let replace_cmp =
-        compare_projection(repo.path(), agent.path(), "HEAD~3", "HEAD~2", ProjectionKind::PublicApi).unwrap();
+    let replace_cmp = compare_projection(
+        repo.path(),
+        agent.path(),
+        "HEAD~3",
+        "HEAD~2",
+        ProjectionKind::PublicApi,
+    )
+    .unwrap();
     assert_eq!(
         replace_cmp.summary.removed, 1,
         "unrelated replacement must remove old symbol: {:?}",
@@ -802,8 +844,14 @@ pub fn compute(x: i64, y: i64) -> i64 {
         replace_rule.affected_ids
     );
 
-    let rename_cmp =
-        compare_projection(repo.path(), agent.path(), "HEAD~2", "HEAD~1", ProjectionKind::PublicApi).unwrap();
+    let rename_cmp = compare_projection(
+        repo.path(),
+        agent.path(),
+        "HEAD~2",
+        "HEAD~1",
+        ProjectionKind::PublicApi,
+    )
+    .unwrap();
     assert_eq!(
         rename_cmp.summary.renamed, 1,
         "create_order -> create_order_v2 must be detected as renamed: {:?}",
@@ -824,7 +872,14 @@ pub fn compute(x: i64, y: i64) -> i64 {
         rename_rule.affected_ids
     );
 
-    let sig_cmp = compare_projection(repo.path(), agent.path(), "HEAD~1", "HEAD", ProjectionKind::PublicApi).unwrap();
+    let sig_cmp = compare_projection(
+        repo.path(),
+        agent.path(),
+        "HEAD~1",
+        "HEAD",
+        ProjectionKind::PublicApi,
+    )
+    .unwrap();
     assert_eq!(
         sig_cmp.summary.modified, 1,
         "signature change must be detected as modified: {:?}",
@@ -848,10 +903,14 @@ pub fn compute(x: i64, y: i64) -> i64 {
 }
 
 #[test]
-fn ael_cli_parsers_handle_official_json_and_malformed_inputs() {
+fn ael_cli_json_parsers() {
     use workbench::ael::{AelDiagnosticKind, AelEntityKind};
     use workbench::ael_cli::{
-        parse_check_json, parse_contract_json, parse_inspect_all_json, parse_map_json, parse_reconcile_json,
+        parse_check_json,
+        parse_contract_json,
+        parse_inspect_all_json,
+        parse_map_json,
+        parse_reconcile_json,
     };
 
     let inspect_json = r#"{
@@ -995,7 +1054,7 @@ fn ael_cli_parsers_handle_official_json_and_malformed_inputs() {
 }
 
 #[test]
-fn ael_cli_end_to_end_draft_check_contract_and_lock() {
+fn ael_cli_draft_check_lock() {
     if workbench::ael_cli::resolve_ael_bin().is_none() {
         return;
     }
@@ -1011,7 +1070,12 @@ fn ael_cli_end_to_end_draft_check_contract_and_lock() {
     write_file(
         repo.path(),
         "src/http/routes.ts",
-        "import { append } from \"../storage/wal\";\nexport function handle(body: string): number {\n    return append(body);\n}\n",
+        concat!(
+            "import { append } from \"../storage/wal\";\n",
+            "export function handle(body: string): number {\n",
+            "    return append(body);\n",
+            "}\n",
+        ),
     );
     write_file(
         repo.path(),
@@ -1050,7 +1114,8 @@ uses = ["storage"]
     git(&["add", "."]);
     git(&["commit", "-m", "initial"]);
 
-    let drafted_snap = workbench::draft_and_save_ael(repo.path(), agent.path()).expect("draft_and_save_ael");
+    let drafted_snap = workbench::draft_and_save_ael(repo.path(), agent.path())
+        .expect("draft_and_save_ael");
     assert!(repo.path().join(".ael/kcl.mod").is_file(), ".ael/kcl.mod must exist");
     assert!(repo.path().join(".ael/system.k").is_file(), ".ael/system.k must exist");
 
@@ -1073,10 +1138,16 @@ uses = ["storage"]
     write_file(
         repo.path(),
         "src/storage/wal.ts",
-        "import { handle } from \"../http/routes\";\nexport function append(entry: string): number {\n    return handle(entry);\n}\n",
+        concat!(
+            "import { handle } from \"../http/routes\";\n",
+            "export function append(entry: string): number {\n",
+            "    return handle(entry);\n",
+            "}\n",
+        ),
     );
 
-    let violation_snap = workbench::run_ael_check(repo.path(), agent.path(), false).expect("run_ael_check");
+    let violation_snap = workbench::run_ael_check(repo.path(), agent.path(), false)
+        .expect("run_ael_check");
     let violation_ael = violation_snap.ael.expect("violation snapshot ael");
     let forbidden = violation_ael
         .diagnostics
@@ -1099,7 +1170,7 @@ uses = ["storage"]
 }
 
 #[test]
-fn batch_read_git_blobs_handles_utf8_binary_missing_and_large_batches() {
+fn batch_read_git_blobs() {
     let repo = TempDir::new().unwrap();
     write_file(
         repo.path(),
@@ -1187,7 +1258,7 @@ fn batch_read_git_blobs_handles_utf8_binary_missing_and_large_batches() {
 }
 
 #[test]
-fn revision_diff_and_projection_comparison_reuse_cache_with_binary_and_multi_commit_changes() {
+fn revision_diff_reuses_blob_cache() {
     use workbench::compare_projection;
     use workbench::projections::ProjectionKind;
 
@@ -1255,8 +1326,14 @@ pub fn v2() -> i32 { 2 }
         "unchanged file should not appear in changed_files"
     );
 
-    let api_cmp = compare_projection(repo.path(), agent.path(), "HEAD~1", "HEAD", ProjectionKind::PublicApi)
-        .expect("compare_projection");
+    let api_cmp = compare_projection(
+        repo.path(),
+        agent.path(),
+        "HEAD~1",
+        "HEAD",
+        ProjectionKind::PublicApi,
+    )
+    .expect("compare_projection");
     assert!(
         api_cmp.entities.iter().any(|e| e.label == "v2")
             && api_cmp.entities.iter().any(|e| e.label == "handle_request"),
@@ -1270,9 +1347,12 @@ pub fn v2() -> i32 { 2 }
     );
 }
 #[test]
-fn ael_scan_parser_and_indexed_kcl_rendering_normalize_anchors() {
+fn ael_scan_and_kcl_anchors() {
     use std::collections::{BTreeMap, BTreeSet};
-    use workbench::ael_cli::{parse_scan_indexed_files_json, render_official_kcl_for_indexed_files};
+    use workbench::ael_cli::{
+        parse_scan_indexed_files_json,
+        render_official_kcl_for_indexed_files,
+    };
     use workbench::discover::{DiscoveredComponent, DiscoveredGraph, bootstrap_spec};
     use workbench::model::ArchLayer;
     use workbench::spec::{ArchitectureSpec, ComponentRule};
@@ -1429,7 +1509,8 @@ fn ael_scan_parser_and_indexed_kcl_rendering_normalize_anchors() {
         "unindexed components must retain ael.Component declarations:\n{kcl}"
     );
     assert!(
-        !kcl.contains(r#"impl.Bind(ref.component("api"))"#) && !kcl.contains(r#"impl.Bind(ref.component("tests"))"#),
+        !kcl.contains(r#"impl.Bind(ref.component("api"))"#)
+            && !kcl.contains(r#"impl.Bind(ref.component("tests"))"#),
         "unindexed components must omit broken impl.Bind blocks:\n{kcl}"
     );
 
@@ -1442,7 +1523,7 @@ fn ael_scan_parser_and_indexed_kcl_rendering_normalize_anchors() {
 }
 
 #[test]
-fn ael_cli_mixed_repo_draft_produces_locked_zero_overlap_spec() {
+fn ael_cli_mixed_repo_draft() {
     let Some(ael_bin) = workbench::ael_cli::resolve_ael_bin() else {
         return;
     };
@@ -1454,7 +1535,12 @@ fn ael_cli_mixed_repo_draft_produces_locked_zero_overlap_spec() {
     write_file(
         repo.path(),
         "src/main.tsx",
-        "import { route } from \"./http/routes\";\nexport function start(): string {\n    return route();\n}\n",
+        concat!(
+            "import { route } from \"./http/routes\";\n",
+            "export function start(): string {\n",
+            "    return route();\n",
+            "}\n",
+        ),
     );
     write_file(
         repo.path(),
@@ -1555,21 +1641,22 @@ paths = ["tests/**"]
         "ael reconcile failed: {}",
         String::from_utf8_lossy(&reconcile_out.stderr)
     );
-    let reconcile: serde_json::Value = serde_json::from_slice(&reconcile_out.stdout).expect("parse reconcile JSON");
+    let reconcile_text = String::from_utf8(reconcile_out.stdout).expect("reconcile utf8");
+    let reconcile = parse_json(&reconcile_text).expect("parse reconcile JSON");
     assert_eq!(
-        reconcile.get("multi_owned_files").and_then(serde_json::Value::as_u64),
+        reconcile.get("multi_owned_files").and_then(JsonValue::as_u64),
         Some(0),
         "expected zero multi_owned_files: {reconcile}"
     );
     assert_eq!(
-        reconcile.get("unowned_files").and_then(serde_json::Value::as_u64),
+        reconcile.get("unowned_files").and_then(JsonValue::as_u64),
         Some(0),
         "expected zero unowned_files: {reconcile}"
     );
 }
 
 #[test]
-fn desktop_scan_auto_inits_ael_idempotently_without_touching_plain_scan() {
+fn desktop_scan_auto_inits_ael() {
     if workbench::ael_cli::resolve_ael_bin().is_none() {
         return;
     }
@@ -1580,7 +1667,12 @@ fn desktop_scan_auto_inits_ael_idempotently_without_touching_plain_scan() {
     write_file(
         repo.path(),
         "src/main.ts",
-        "import { route } from \"./http/routes\";\nexport function start(): string {\n    return route();\n}\n",
+        concat!(
+            "import { route } from \"./http/routes\";\n",
+            "export function start(): string {\n",
+            "    return route();\n",
+            "}\n",
+        ),
     );
     write_file(
         repo.path(),
@@ -1701,16 +1793,17 @@ fn http_exchange(
     (status, head, raw[sep + 4..].to_vec())
 }
 
-fn post_rpc(addr: std::net::SocketAddr, payload: &serde_json::Value) -> (u16, serde_json::Value) {
-    let body = serde_json::to_vec(payload).expect("encode rpc payload");
+fn post_rpc(addr: std::net::SocketAddr, payload: &JsonValue) -> (u16, JsonValue) {
+    let body = stringify_exact(payload).into_bytes();
     let (status, _, resp_body) =
         http_exchange(addr, "POST", "/api/rpc", &[("Content-Type", "application/json")], &body);
-    let json = serde_json::from_slice(&resp_body).expect("parse rpc json response");
+    let resp_text = String::from_utf8(resp_body).expect("rpc response utf8");
+    let json = parse_json(&resp_text).expect("parse rpc json response");
     (status, json)
 }
 
 #[test]
-fn http_server_serves_spa_rpc_assets_and_blocks_traversal() {
+fn http_server_spa_rpc_and_assets() {
     let root = TempDir::new().unwrap();
     let repo_dir = root.path().join("repo");
     let agent_dir = root.path().join("agent");
@@ -1764,10 +1857,14 @@ fn http_server_serves_spa_rpc_assets_and_blocks_traversal() {
 
     let (health_status, _, health_body) = http_exchange(addr, "GET", "/api/health", &[], &[]);
     assert_eq!(health_status, 200, "GET /api/health must return 200");
-    let health: serde_json::Value = serde_json::from_slice(&health_body).expect("parse health json");
-    assert_eq!(health["ok"], serde_json::json!(true));
-    assert_eq!(health["mode"], serde_json::json!("http"));
-    assert_eq!(health["default_repo"], serde_json::json!(repo_dir.to_string_lossy()));
+    let health_text = String::from_utf8(health_body).expect("health utf8");
+    let health = parse_json(&health_text).expect("parse health json");
+    assert_eq!(health.get("ok").and_then(JsonValue::as_bool), Some(true));
+    assert_eq!(health.get("mode").and_then(JsonValue::as_str), Some("http"));
+    assert_eq!(
+        health.get("default_repo").and_then(JsonValue::as_str),
+        Some(repo_dir.to_string_lossy().as_ref())
+    );
 
     let (csrf_status, _, _) = http_exchange(
         addr,
@@ -1781,17 +1878,23 @@ fn http_server_serves_spa_rpc_assets_and_blocks_traversal() {
         "POST /api/rpc without application/json must return 415"
     );
 
-    let (repo_status, repo_val) = post_rpc(addr, &serde_json::json!({ "method": "get_default_repo" }));
+    let (repo_status, repo_val) = post_rpc(addr, &json_object! { "method" => "get_default_repo" });
     assert_eq!(repo_status, 200);
-    assert_eq!(repo_val, serde_json::json!(repo_dir.to_string_lossy()));
+    assert_eq!(repo_val.as_str(), Some(repo_dir.to_string_lossy().as_ref()));
 
-    let (snap_status, snap_val) = post_rpc(addr, &serde_json::json!({ "method": "load_snapshot", "params": {} }));
+    let (snap_status, snap_val) = post_rpc(
+        addr,
+        &json_object! { "method" => "load_snapshot", "params" => json_object! {} },
+    );
     assert_eq!(snap_status, 200, "load_snapshot failed: {snap_val}");
-    assert_eq!(snap_val["repo_name"], serde_json::json!("repo"));
+    assert_eq!(snap_val.get("repo_name").and_then(JsonValue::as_str), Some("repo"));
 
     let (src_status, src_val) = post_rpc(
         addr,
-        &serde_json::json!({ "method": "read_source_file", "params": { "relPath": "crates/demo/src/lib.rs" } }),
+        &json_object! {
+            "method" => "read_source_file",
+            "params" => json_object! { "relPath" => "crates/demo/src/lib.rs" }
+        },
     );
     assert_eq!(src_status, 200);
     assert!(
@@ -1801,7 +1904,10 @@ fn http_server_serves_spa_rpc_assets_and_blocks_traversal() {
 
     let (bad_src_status, bad_src_val) = post_rpc(
         addr,
-        &serde_json::json!({ "method": "read_source_file", "params": { "relPath": "../secret.txt" } }),
+        &json_object! {
+            "method" => "read_source_file",
+            "params" => json_object! { "relPath" => "../secret.txt" }
+        },
     );
     assert_eq!(
         bad_src_status, 403,
@@ -1810,7 +1916,10 @@ fn http_server_serves_spa_rpc_assets_and_blocks_traversal() {
 
     let (asset_rpc_status, asset_url_val) = post_rpc(
         addr,
-        &serde_json::json!({ "method": "read_asset_data_url", "params": { "assetPath": overlay_png.to_string_lossy() } }),
+        &json_object! {
+            "method" => "read_asset_data_url",
+            "params" => json_object! { "assetPath" => overlay_png.to_string_lossy().into_owned() }
+        },
     );
     assert_eq!(asset_rpc_status, 200, "read_asset_data_url failed: {asset_url_val}");
     let asset_url = asset_url_val.as_str().expect("asset url string");
@@ -1850,8 +1959,8 @@ fn init_git_repo(dir: &std::path::Path) {
 }
 
 #[test]
-fn review_scope_discovers_origin_head_merge_base_and_distinguishes_scopes() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_scope_resolution() {
+    let tmp = tempdir().expect("tempdir");
     let remote = tmp.path().join("origin.git");
     let repo = tmp.path().join("repo");
     let agent = tmp.path().join("agent");
@@ -1893,7 +2002,10 @@ fn review_scope_discovers_origin_head_merge_base_and_distinguishes_scopes() {
     write_file(
         &repo,
         "src/payments.ts",
-        "export function pay(amount: number) { if (amount <= 0) throw new Error('invalid'); return true; }\n",
+        concat!(
+            "export function pay(amount: number) { ",
+            "if (amount <= 0) throw new Error('invalid'); return true; }\n",
+        ),
     );
     git_ok(&repo, &["add", "src/payments.ts"]);
     write_file(
@@ -1958,7 +2070,7 @@ fn review_scope_discovers_origin_head_merge_base_and_distinguishes_scopes() {
         wt_session.availability,
         workbench::review::ReviewAvailability::Available
     );
-    let wt_files: std::collections::BTreeMap<String, Option<workbench::review::WorktreeChangeState>> = wt_session
+    let wt_files: std::collections::BTreeMap<_, _> = wt_session
         .stories
         .iter()
         .flat_map(|s| s.files.iter())
@@ -1995,8 +2107,8 @@ fn review_scope_discovers_origin_head_merge_base_and_distinguishes_scopes() {
 }
 
 #[test]
-fn review_reports_honest_unavailable_and_empty_states() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_unavailable_states() {
+    let tmp = tempdir().expect("tempdir");
     let non_git = tmp.path().join("plain-dir");
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&non_git).expect("mkdir");
@@ -2037,8 +2149,8 @@ fn review_reports_honest_unavailable_and_empty_states() {
 }
 
 #[test]
-fn review_extracts_precise_symbols_hunks_callers_effects_tests_and_local_only_ael() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_story_detail_extraction() {
+    let tmp = tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&repo).expect("mkdir");
@@ -2047,7 +2159,11 @@ fn review_extracts_precise_symbols_hunks_callers_effects_tests_and_local_only_ae
     write_file(
         &repo,
         "src/billing.ts",
-        "export async function recordInvoice(db: any, row: any) {\n  return db.execute('INSERT INTO invoices VALUES (1)');\n}\n",
+        concat!(
+            "export async function recordInvoice(db: any, row: any) {\n",
+            "  return db.execute('INSERT INTO invoices VALUES (1)');\n",
+            "}\n",
+        ),
     );
     write_file(
         &repo,
@@ -2090,7 +2206,8 @@ fn review_extracts_precise_symbols_hunks_callers_effects_tests_and_local_only_ae
             "  if (!method) {\n",
             "    throw new Error('Payment method is required');\n",
             "  }\n",
-            "  const res = await fetch('/api/payments', { method: 'POST', body: JSON.stringify({ method, amount }) });\n",
+            "  const res = await fetch('/api/payments', ",
+            "{ method: 'POST', body: JSON.stringify({ method, amount }) });\n",
             "  if (!res.ok) {\n",
             "    throw new Error('Payment submission failed');\n",
             "  }\n",
@@ -2114,7 +2231,11 @@ fn review_extracts_precise_symbols_hunks_callers_effects_tests_and_local_only_ae
         &[
             "commit",
             "-m",
-            "fix(visits): prevent silent drop of package payments\n\n- Throw when payment method is missing instead of returning null.\n- Submit payment via POST /api/payments and rethrow failures.",
+            concat!(
+                "fix(visits): prevent silent drop of package payments\n\n",
+                "- Throw when payment method is missing instead of returning null.\n",
+                "- Submit payment via POST /api/payments and rethrow failures.",
+            ),
         ],
     );
 
@@ -2212,7 +2333,10 @@ fn review_extracts_precise_symbols_hunks_callers_effects_tests_and_local_only_ae
             .hunks
             .iter()
             .flat_map(|h| h.lines.iter())
-            .any(|l| l.kind == workbench::review::DiffLineKind::Add && l.text.contains("Payment method is required"))
+            .any(|l| {
+                l.kind == workbench::review::DiffLineKind::Add
+                    && l.text.contains("Payment method is required")
+            })
     );
 
     assert!(
@@ -2306,8 +2430,8 @@ fn review_extracts_precise_symbols_hunks_callers_effects_tests_and_local_only_ae
 }
 
 #[test]
-fn review_progress_persists_keyed_to_revisions_and_tracks_since_last_review() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_progress_persistence() {
+    let tmp = tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&repo).expect("mkdir");
@@ -2383,8 +2507,8 @@ fn working_tree_progress_key(repo: &Path, agent: &Path) -> String {
 }
 
 #[test]
-fn review_progress_key_uses_repo_identity_and_working_tree_content_fingerprint() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_working_tree_progress_key() {
+    let tmp = tempdir().expect("tempdir");
     let agent = tmp.path().join("agent");
     let mut keys = Vec::new();
     for parent in ["one", "two"] {
@@ -2424,8 +2548,8 @@ fn review_progress_key_uses_repo_identity_and_working_tree_content_fingerprint()
 }
 
 #[test]
-fn review_context_questions_answer_from_local_evidence_and_history() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_context_questions() {
+    let tmp = tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&repo).expect("mkdir");
@@ -2442,7 +2566,10 @@ fn review_context_questions_answer_from_local_evidence_and_history() {
     write_file(
         &repo,
         "src/auth.ts",
-        "export function verifySession(tok: string) { if (!tok.startsWith('v2_')) throw new Error('bad token'); return true; }\n",
+        concat!(
+            "export function verifySession(tok: string) { ",
+            "if (!tok.startsWith('v2_')) throw new Error('bad token'); return true; }\n",
+        ),
     );
     git_ok(&repo, &["add", "."]);
     git_ok(
@@ -2496,8 +2623,8 @@ fn review_context_questions_answer_from_local_evidence_and_history() {
 }
 
 #[test]
-fn review_http_rpc_exposes_bounded_endpoints_and_blocks_out_of_diff_files() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn review_http_rpc_endpoints() {
+    let tmp = tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
     let agent = tmp.path().join("agent");
     let dist = tmp.path().join("dist");
@@ -2525,50 +2652,74 @@ fn review_http_rpc_exposes_bounded_endpoints_and_blocks_out_of_diff_files() {
 
     let (st, sess) = post_rpc(
         addr,
-        &serde_json::json!({ "method": "load_review_session", "params": { "scopeKind": "latest" } }),
+        &json_object! {
+            "method" => "load_review_session",
+            "params" => json_object! { "scopeKind" => "latest" }
+        },
     );
     assert_eq!(st, 200, "load_review_session failed: {sess}");
-    assert_eq!(sess["availability"], serde_json::json!("available"));
-    let story_id = sess["stories"][0]["id"].as_str().expect("story id");
+    assert_eq!(sess.get("availability").and_then(JsonValue::as_str), Some("available"));
+    let story_id = sess
+        .get("stories")
+        .and_then(|stories| stories.get_index(0))
+        .and_then(|story| story.get("id"))
+        .and_then(JsonValue::as_str)
+        .expect("story id");
 
     let (dst, detail) = post_rpc(
         addr,
-        &serde_json::json!({
-            "method": "load_review_story_detail",
-            "params": { "scopeKind": "latest", "storyId": story_id }
-        }),
+        &json_object! {
+            "method" => "load_review_story_detail",
+            "params" => json_object! { "scopeKind" => "latest", "storyId" => story_id }
+        },
     );
     assert_eq!(dst, 200, "load_review_story_detail failed: {detail}");
-    assert_eq!(detail["story_id"], serde_json::json!(story_id));
+    assert_eq!(detail.get("story_id").and_then(JsonValue::as_str), Some(story_id));
 
     let (fst, fdiff) = post_rpc(
         addr,
-        &serde_json::json!({
-            "method": "load_review_file_diff",
-            "params": { "scopeKind": "latest", "relPath": "src/pay.ts" }
-        }),
+        &json_object! {
+            "method" => "load_review_file_diff",
+            "params" => json_object! { "scopeKind" => "latest", "relPath" => "src/pay.ts" }
+        },
     );
     assert_eq!(fst, 200, "load_review_file_diff failed: {fdiff}");
-    assert!(!fdiff["hunks"].as_array().expect("hunks").is_empty());
+    assert!(
+        !fdiff
+            .get("hunks")
+            .and_then(JsonValue::as_array)
+            .expect("hunks")
+            .is_empty()
+    );
 
     let (bad_st, _) = post_rpc(
         addr,
-        &serde_json::json!({
-            "method": "load_review_file_diff",
-            "params": { "scopeKind": "latest", "relPath": "src/keep.ts" }
-        }),
+        &json_object! {
+            "method" => "load_review_file_diff",
+            "params" => json_object! { "scopeKind" => "latest", "relPath" => "src/keep.ts" }
+        },
     );
     assert_eq!(bad_st, 403, "out-of-diff file must be rejected over HTTP RPC");
 
     let (qst, qans) = post_rpc(
         addr,
-        &serde_json::json!({
-            "method": "ask_review_question",
-            "params": { "scopeKind": "latest", "storyId": story_id, "question": "Why was pay changed?" }
-        }),
+        &json_object! {
+            "method" => "ask_review_question",
+            "params" => json_object! {
+                "scopeKind" => "latest",
+                "storyId" => story_id,
+                "question" => "Why was pay changed?"
+            }
+        },
     );
     assert_eq!(qst, 200, "ask_review_question failed: {qans}");
-    assert!(!qans["citations"].as_array().expect("citations").is_empty());
+    assert!(
+        !qans
+            .get("citations")
+            .and_then(JsonValue::as_array)
+            .expect("citations")
+            .is_empty()
+    );
 
     server.shutdown();
 }

@@ -4,7 +4,7 @@
 //! prompt or a notice for the login dialog, and the dialog's answers drive it to the credential `ModelRuntime.login`
 //! saves to `auth.json`. It is plain data, so the TUI drives it without waiting on anything.
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 use crate::lane::{LoginEvent, LoginPrompt};
 
@@ -75,8 +75,11 @@ fn credential(key: Option<&str>, env: &[(&str, &str)]) -> Step {
         map.insert("key".into(), json!(key));
     }
     if !env.is_empty() {
-        let env: Map<String, Value> = env.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-        map.insert("env".into(), Value::Object(env));
+        let mut env_map = Map::new();
+        for (k, v) in env {
+            env_map.insert(k.to_string(), json!(v));
+        }
+        map.insert("env".into(), Value::Object(env_map));
     }
     Step::Done(Value::Object(map))
 }

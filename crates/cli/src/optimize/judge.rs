@@ -15,6 +15,7 @@
 //! [`fit`] finds, per question kind and backend, the lowest threshold that accepts no recorded wrong answer; the
 //! result is a proposal for `judge.thresholds`, never applied here.
 
+use crate::json_ext::JsonExt;
 use crate::optimize::point::{Outcome, Point};
 use crate::optimize::store::valid_name;
 use blocking_http::{HttpRequest, HttpResponse, Transport, TransportError};
@@ -23,7 +24,7 @@ use judge::bench::Bench;
 use judge::question::wire_answers;
 use judge::seat::{Rung, Seat, SeatDeps, Verdict};
 use kernel::Signal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 /// The frozen cases (shared with the judge crate's own bench test).
 pub const CASES: &str = judge::bench::CASES;
 /// The frozen recording of a live run on [`CASES`].
-pub const RECORDING: &str = include_str!("../../sets/judgebench.recording.json");
+pub const RECORDING: &str = include_str!("judgebench.recording.json");
 
 /// Fewer answers than this of a kind and backend are not enough to fit a threshold.
 pub const MIN_FIT_ANSWERS: usize = 10;
@@ -94,24 +95,24 @@ pub struct Recording {
 
 impl Recording {
     pub fn parse(text: &str) -> Result<Recording, String> {
-        let file: Value = serde_json::from_str(text).map_err(|e| format!("recording: not JSON: {e}"))?;
-        let calls = file["calls"]
+        let file: Value = ultron_json::from_json_str(text).map_err(|e| format!("recording: not JSON: {e}"))?;
+        let calls = file.at("calls")
             .as_array()
             .ok_or("recording: calls must be a list")?
             .iter()
             .enumerate()
             .map(|(i, call)| {
-                let backend = call["backend"]
+                let backend = call.at("backend")
                     .as_str()
                     .filter(|b| config::keys::JUDGE_BACKENDS.contains(b));
-                match (backend, call["case"].as_u64(), call["answer"].is_object()) {
+                match (backend, call.at("case").as_u64(), call.at("answer").is_object()) {
                     (Some(backend), Some(case), true) => Ok(Call {
                         backend: backend.to_string(),
                         case: case as usize,
-                        answer: call["answer"].clone(),
-                        usage: call["usage"].clone(),
-                        model: call["model"].as_str().map(str::to_string),
-                        ms: call["ms"].as_f64().unwrap_or(0.0),
+                        answer: call.at("answer").clone(),
+                        usage: call.at("usage").clone(),
+                        model: call.at("model").as_str().map(str::to_string),
+                        ms: call.at("ms").as_f64().unwrap_or(0.0),
                     }),
                     _ => Err(format!(
                         "recording: calls[{i}] needs backend (subq|jev|d1), case and answer"
@@ -120,8 +121,8 @@ impl Recording {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Recording {
-            source: file["source"].as_str().unwrap_or("unnamed recording").to_string(),
-            set_hash: file["setHash"]
+            source: file.at("source").as_str().unwrap_or("unnamed recording").to_string(),
+            set_hash: file.at("setHash")
                 .as_str()
                 .ok_or("recording: setHash is missing")?
                 .to_string(),
@@ -136,10 +137,10 @@ impl Recording {
             .map(|c| {
                 let mut call = json!({"backend": c.backend, "case": c.case, "answer": c.answer, "ms": (c.ms * 10.0).round() / 10.0});
                 if !c.usage.is_null() {
-                    call["usage"] = c.usage.clone();
+                    call.set("usage", c.usage.clone());
                 }
                 if let Some(model) = &c.model {
-                    call["model"] = json!(model);
+                    call.set("model", json!(model));
                 }
                 call
             })
@@ -195,7 +196,7 @@ impl Transport for Replay {
         let (backend, text, body) = judge::backend::wire_case(&request).ok_or(TransportError::Failed)?;
         let case = self.set.case_of(&text).ok_or(TransportError::Failed)?;
         let call = self.recording.find(backend, case).ok_or(TransportError::Failed)?;
-        let name = body["questions"]
+        let name = body.at("questions")
             .as_object()
             .and_then(|q| q.keys().next())
             .ok_or(TransportError::Failed)?;
@@ -257,15 +258,15 @@ impl Transport for Recorder {
         let started = Instant::now();
         let response = self.inner.send(request, max_bytes, timeout, signal)?;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
-        let body: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-        let answer = body["answers"].as_object().and_then(|a| a.values().next()).cloned();
+        let body: Value = ultron_json::parse(&String::from_utf8_lossy(&response.body)).unwrap_or(Value::Null);
+        let answer = body.at("answers").as_object().and_then(|a| a.values().next()).cloned();
         if let (Some((backend, case)), true, Some(answer)) = (asked, (200..300).contains(&response.status), answer) {
             jsrt::sync::lock(&self.calls).push(Call {
                 backend: backend.to_string(),
                 case,
                 answer,
-                usage: body["usage"].clone(),
-                model: body["model"].as_str().map(str::to_string),
+                usage: body.at("usage").clone(),
+                model: body.at("model").as_str().map(str::to_string),
                 ms,
             });
         }
@@ -304,7 +305,7 @@ pub fn check_config(config: &Value) -> Result<(), String> {
 /// The seat a variant runs as offline: its config, answered by `replay`, with no chat model.
 pub fn replay_seat(config: &Value, replay: Arc<Replay>) -> Seat {
     let mut judge = config.clone();
-    judge["d1"] = json!({"url": REPLAY_D1_URL});
+    judge.set("d1", json!({"url": REPLAY_D1_URL}));
     let settings = config::keys::judge_settings(json!({"judge": judge}).as_object().expect("an object"));
     let key: judge::backend::KeySource = Arc::new(|_: &str| Ok(Some("replay".to_string())));
     let mut deps = SeatDeps::new(replay, key.clone(), key.clone());
@@ -443,11 +444,11 @@ fn tally_verdicts(
 
 /// The point of `verdicts` (one per case of `set`) of a variant with `config`; `ms` are the calls' latencies.
 pub fn point(set: &JudgeSet, config: &Value, verdicts: &[Verdict], ms: &[f64]) -> Point {
-    let escalate_model = config["escalateModel"].as_str();
+    let escalate_model = config.at("escalateModel").as_str();
     let rates = escalate_model.and_then(catalog_rates);
     let tally = tally_verdicts(set, verdicts, escalate_model, rates);
     let cases = set.bench.cases.len().max(1) as f64;
-    let kinds: Map<String, Value> = tally
+    let kinds: Map = tally
         .kinds
         .into_iter()
         .map(|(kind, [n, c, w, r])| (kind, json!({"cases": n, "correct": c, "wrong": w, "review": r})))
@@ -460,11 +461,14 @@ pub fn point(set: &JudgeSet, config: &Value, verdicts: &[Verdict], ms: &[f64]) -
     });
     let mut total = tally.cost;
     if let Some(model) = escalate_model {
-        metrics["escalation"] = json!({
-            "model": model, "wouldEscalate": tally.review, "estimatedCostUsd": tally.escalation_cost,
-            "answers": "not replayed: these verdicts count as unsettled",
-        });
-        metrics["note"] = json!(format!("{} would escalate to {model}", tally.review));
+        metrics.set(
+            "escalation",
+            json!({
+                "model": model, "wouldEscalate": tally.review, "estimatedCostUsd": tally.escalation_cost,
+                "answers": "not replayed: these verdicts count as unsettled",
+            }),
+        );
+        metrics.set("note", json!(format!("{} would escalate to {model}", tally.review)));
         total = total.zip(tally.escalation_cost).map(|(a, b)| a + b);
     }
     Point {
@@ -568,13 +572,15 @@ pub fn fit(set: &JudgeSet, recording: &Recording, current: &dyn Fn(&str, &str) -
 }
 
 /// The fitted thresholds as a `judge.thresholds` value: `{kind: {backend: t}}`.
-pub fn thresholds(fits: &[Fit]) -> Map<String, Value> {
+pub fn thresholds(fits: &[Fit]) -> Map {
     let mut out = Map::new();
     for fit in fits {
         if let Some(t) = fit.fitted {
-            out.entry(fit.kind.clone())
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
+            if !out.contains_key(&fit.kind) {
+                out.insert(fit.kind.clone(), json!({}));
+            }
+            out.get_mut(&fit.kind)
+                .and_then(Value::as_object_mut)
                 .expect("an object")
                 .insert(fit.backend.clone(), json!(t));
         }

@@ -2,10 +2,11 @@
 //! stored externally in `~/.ultron/verify/<repo-id>/generative/pbt/{py,ts,rs,go,ex,tear}`.
 
 use crate::repo_id::StorePaths;
+use crate::toml_parse::parse_toml;
 use crate::tools::{ResolvedCommand, TEAR, on_path, resolve_tool};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::JsonValue;
 
 #[derive(Debug, Clone, Default)]
 pub struct PbtOutcome {
@@ -36,7 +37,7 @@ pub fn extract_replay_token(text: &str) -> Option<String> {
         let after = &rest[idx + PREFIX.len()..];
         let tail_len = after
             .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
             .count();
         if tail_len > 0 {
             return Some(rest[idx..idx + PREFIX.len() + tail_len].to_string());
@@ -56,12 +57,12 @@ fn truncate_summary(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn json_summary_field(val: &Value) -> Option<String> {
+fn json_summary_field(val: &JsonValue) -> Option<String> {
     const KEYS: [&str; 6] = ["failure", "error", "message", "summary", "reason", "verdict"];
     let obj = val.as_object()?;
     let direct = KEYS
         .iter()
-        .filter_map(|key| obj.get(*key).and_then(Value::as_str))
+        .filter_map(|key| obj.get(key).and_then(JsonValue::as_str))
         .map(str::trim)
         .find(|text| !text.is_empty());
     if let Some(text) = direct {
@@ -69,13 +70,13 @@ fn json_summary_field(val: &Value) -> Option<String> {
     }
     ["failures", "tests", "results"]
         .iter()
-        .filter_map(|key| obj.get(*key).and_then(Value::as_array))
+        .filter_map(|key| obj.get(key).and_then(JsonValue::as_array))
         .flatten()
         .find_map(json_summary_field)
 }
 
 fn json_summary_from_text(trimmed_out: &str) -> Option<String> {
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed_out)
+    if let Ok(val) = ultron_json::parse(trimmed_out)
         && let Some(summary) = json_summary_field(&val)
     {
         return Some(summary);
@@ -85,7 +86,7 @@ fn json_summary_from_text(trimmed_out: &str) -> Option<String> {
         .rev()
         .map(str::trim)
         .filter(|line| line.starts_with('{'))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| ultron_json::parse(line).ok())
         .find_map(|val| json_summary_field(&val))
 }
 
@@ -102,14 +103,21 @@ fn summarize_tear_output(exit_code: i32, stdout: &str, stderr: &str) -> String {
     if let Some(summary) = json_summary_from_text(trimmed_out) {
         return truncate_summary(&summary, 240);
     }
-    let diag = trimmed_out.lines().map(str::trim).find(|line| is_diagnostic_line(line));
+    let diag = trimmed_out
+        .lines()
+        .map(str::trim)
+        .find(|line| is_diagnostic_line(line));
     if let Some(line) = diag {
         return truncate_summary(line, 240);
     }
-    if let Some(line) = stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
+    if let Some(line) = stderr.lines().map(str::trim).find(|line| !line.is_empty()) {
         return truncate_summary(line, 240);
     }
-    if let Some(line) = trimmed_out.lines().map(str::trim).find(|l| !l.is_empty()) {
+    if let Some(line) = trimmed_out
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    {
         return truncate_summary(line, 240);
     }
     format!("tear exited with code {exit_code}")
@@ -131,7 +139,7 @@ pub fn parse_tear_output(exit_code: i32, stdout: &str, stderr: &str) -> TearExit
 }
 
 fn is_tear_script(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+    let Some(name) = path.file_name().and_then(|file_name| file_name.to_str()) else {
         return false;
     };
     name.ends_with(".tear.ts") || name.ends_with(".system.ts") || name.ends_with(".tear.tsx")
@@ -139,7 +147,7 @@ fn is_tear_script(path: &Path) -> bool {
 
 fn should_skip_dir(path: &Path) -> bool {
     matches!(
-        path.file_name().and_then(|n| n.to_str()),
+        path.file_name().and_then(|file_name| file_name.to_str()),
         Some("target" | "node_modules" | ".git" | ".tear-failures")
     )
 }
@@ -148,11 +156,11 @@ fn cargo_toml_has_dep(manifest: &Path, dep: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(manifest) else {
         return false;
     };
-    if let Ok(val) = toml::from_str::<toml::Value>(&text) {
+    if let Ok(val) = parse_toml(&text) {
         for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
             if val
                 .get(section)
-                .and_then(toml::Value::as_table)
+                .and_then(JsonValue::as_object)
                 .is_some_and(|tbl| tbl.contains_key(dep))
             {
                 return true;
@@ -161,7 +169,7 @@ fn cargo_toml_has_dep(manifest: &Path, dep: &str) -> bool {
         if val
             .get("workspace")
             .and_then(|ws| ws.get("dependencies"))
-            .and_then(toml::Value::as_table)
+            .and_then(JsonValue::as_object)
             .is_some_and(|tbl| tbl.contains_key(dep))
         {
             return true;
@@ -264,7 +272,10 @@ fn run_python_pbt(repo_root: &Path, paths: &StorePaths, py_dir: &Path) -> Result
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("python pbt failed (exit {})", out.status.code().unwrap_or(1)))
+        Err(format!(
+            "python pbt failed (exit {})",
+            out.status.code().unwrap_or(1)
+        ))
     }
 }
 
@@ -287,7 +298,10 @@ fn run_ts_pbt(repo_root: &Path, ts_dir: &Path) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("ts pbt failed (exit {})", out.status.code().unwrap_or(1)))
+        Err(format!(
+            "ts pbt failed (exit {})",
+            out.status.code().unwrap_or(1)
+        ))
     }
 }
 
@@ -299,8 +313,10 @@ fn run_rust_pbt(paths: &StorePaths, rs_dir: &Path) -> Result<(), String> {
     let Some(cargo) = on_path("cargo") else {
         return Err("cargo not found on PATH".to_string());
     };
+
     let failure_dir = paths.cache.join("tear-failures");
     let _ = std::fs::create_dir_all(&failure_dir);
+
     let out = Command::new(cargo)
         .args(["test", "--manifest-path"])
         .arg(&manifest)
@@ -312,7 +328,10 @@ fn run_rust_pbt(paths: &StorePaths, rs_dir: &Path) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("rust pbt failed (exit {})", out.status.code().unwrap_or(1)))
+        Err(format!(
+            "rust pbt failed (exit {})",
+            out.status.code().unwrap_or(1)
+        ))
     }
 }
 
@@ -333,7 +352,10 @@ fn run_go_pbt(go_dir: &Path) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("go pbt failed (exit {})", out.status.code().unwrap_or(1)))
+        Err(format!(
+            "go pbt failed (exit {})",
+            out.status.code().unwrap_or(1)
+        ))
     }
 }
 
@@ -354,8 +376,25 @@ fn run_elixir_pbt(paths: &StorePaths, ex_dir: &Path) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("elixir pbt failed (exit {})", out.status.code().unwrap_or(1)))
+        Err(format!(
+            "elixir pbt failed (exit {})",
+            out.status.code().unwrap_or(1)
+        ))
     }
+}
+
+fn format_tear_counterexample(
+    label: &str,
+    target: &Path,
+    replay_token: Option<&str>,
+    summary: &str,
+) -> String {
+    let Some(token) = replay_token else {
+        return format!("verify/pbt (tear:{label}): counterexample ({summary})");
+    };
+    let target_display = target.display();
+    let prefix = format!("verify/pbt (tear:{label}): counterexample ({summary})");
+    format!("{prefix}; replay token={token}; run: tear test {target_display} --replay {token}")
 }
 
 fn run_tear_target(
@@ -367,8 +406,18 @@ fn run_tear_target(
 ) {
     let failure_dir = paths.cache.join("tear-failures");
     let _ = std::fs::create_dir_all(&failure_dir);
-    let label = target.strip_prefix(&paths.pbt).unwrap_or(target).display().to_string();
-    let args = vec!["test".to_string(), target.display().to_string(), "--json".to_string()];
+
+    let label = target
+        .strip_prefix(&paths.pbt)
+        .unwrap_or(target)
+        .display()
+        .to_string();
+    let args = vec![
+        "test".to_string(),
+        target.display().to_string(),
+        "--json".to_string(),
+    ];
+
     let output = cmd
         .command(&args, repo_root)
         .env("TARGET_REPO_ROOT", repo_root)
@@ -388,15 +437,16 @@ fn run_tear_target(
     let stderr = String::from_utf8_lossy(&out.stderr);
     match parse_tear_output(exit_code, &stdout, &stderr) {
         TearExitClass::Pass => outcome.passed.push(format!("tear:{label}")),
-        TearExitClass::Counterexample { replay_token, summary } => {
-            let detail = match replay_token {
-                Some(token) => format!(
-                    "verify/pbt (tear:{label}): counterexample ({summary}); replay token={token}; run: tear test {} --replay {token}",
-                    target.display()
-                ),
-                None => format!("verify/pbt (tear:{label}): counterexample ({summary})"),
-            };
-            outcome.blocking.push(detail);
+        TearExitClass::Counterexample {
+            replay_token,
+            summary,
+        } => {
+            outcome.blocking.push(format_tear_counterexample(
+                &label,
+                target,
+                replay_token.as_deref(),
+                &summary,
+            ));
         }
         TearExitClass::BoundedInconclusive { summary } => {
             outcome
@@ -418,7 +468,9 @@ pub fn run_tear_replay_with(
     token: &str,
 ) -> Result<String, String> {
     if extract_replay_token(token).as_deref() != Some(token) {
-        return Err(format!("invalid Tear replay token (expected tpbt1_...): {token}"));
+        return Err(format!(
+            "invalid Tear replay token (expected tpbt1_...): {token}"
+        ));
     }
     let args = vec![
         "test".to_string(),
@@ -426,11 +478,13 @@ pub fn run_tear_replay_with(
         "--replay".to_string(),
         token.to_string(),
     ];
+
     let out = cmd
         .command(&args, repo_root)
         .env("TARGET_REPO_ROOT", repo_root)
         .output()
         .map_err(|err| format!("spawn tear replay: {err}"))?;
+
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
@@ -461,13 +515,19 @@ fn record_result(label: &str, result: Result<(), String>, outcome: &mut PbtOutco
     match result {
         Ok(()) => outcome.passed.push(label.to_string()),
         Err(msg) if msg.contains("not found") => {
-            outcome.not_checked.push(format!("verify/pbt ({label}): {msg}"));
+            outcome
+                .not_checked
+                .push(format!("verify/pbt ({label}): {msg}"));
         }
         Err(msg) => outcome.blocking.push(format!("verify/pbt ({label}): {msg}")),
     }
 }
 
-pub fn run_pbt_gate_with_resolver<F>(repo_root: &Path, paths: &StorePaths, resolve_tear: F) -> PbtOutcome
+pub fn run_pbt_gate_with_resolver<F>(
+    repo_root: &Path,
+    paths: &StorePaths,
+    resolve_tear: F,
+) -> PbtOutcome
 where
     F: FnOnce() -> Option<ResolvedCommand>,
 {
@@ -490,7 +550,11 @@ where
         && !cargo_toml_has_dep(&tear_manifest, "tear-host")
         && cargo_toml_has_dep(&tear_manifest, "tear-pbt")
     {
-        record_result("rust-tear-pbt", run_rust_pbt(paths, &paths.pbt_tear), &mut outcome);
+        record_result(
+            "rust-tear-pbt",
+            run_rust_pbt(paths, &paths.pbt_tear),
+            &mut outcome,
+        );
     }
     let go_dir = paths.pbt.join("go");
     if go_dir.join("go.mod").is_file() {

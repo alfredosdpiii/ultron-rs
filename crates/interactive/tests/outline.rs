@@ -2,17 +2,18 @@
 //! mouse.ts parseSgrMouse, recorded by fixtures/generate-outline.mjs) against `interactive::outline` and
 //! `tui::sgr_mouse`, plus behavior tests of the scroll body and frame browser.
 
+use crate::support::JsonExt;
 use interactive::outline::{
     Align, Anchor, BrowserFrame, FrameBrowser, OutlineBuilder, OutlineEntry, OutlinePaint, OutlineStyle, OutlineTarget,
     ScrollBody, append_outline_entries, compose_outline_column, outline_rows, outline_rule, outline_visibility,
     scroll_offset_for_row, strip_prompt_zones,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::Fg;
-use tui::parse_sgr_mouse;
+use tui::mouse::parse_sgr_mouse;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/outline-parity.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/outline-parity.json")).unwrap()
 }
 
 fn fg(color: Fg, s: &str) -> String {
@@ -46,8 +47,8 @@ fn strings(v: &Value) -> Vec<String> {
 
 fn style(v: &Value) -> OutlineStyle {
     OutlineStyle {
-        color: v["color"].as_str().map(|c| Fg::from_name(c).unwrap()),
-        caption: v["caption"].as_str().map(str::to_string),
+        color: v.at("color").as_str().map(|c| Fg::from_name(c).unwrap()),
+        caption: v.at("caption").as_str().map(str::to_string),
     }
 }
 
@@ -56,11 +57,11 @@ fn targets(v: &Value) -> Vec<OutlineTarget> {
         .unwrap()
         .iter()
         .map(|t| OutlineTarget {
-            entry_id: t["entryId"].as_str().unwrap().into(),
-            turn_id: t["turnId"].as_str().unwrap().into(),
-            is_user_turn: t["isUserTurn"].as_bool().unwrap(),
-            start: t["start"].as_u64().unwrap() as usize,
-            end: t["end"].as_u64().unwrap() as usize,
+            entry_id: t.at("entryId").as_str().unwrap().into(),
+            turn_id: t.at("turnId").as_str().unwrap().into(),
+            is_user_turn: t.at("isUserTurn").as_bool().unwrap(),
+            start: t.at("start").as_u64().unwrap() as usize,
+            end: t.at("end").as_u64().unwrap() as usize,
             entries: Vec::new(),
         })
         .collect()
@@ -69,57 +70,57 @@ fn targets(v: &Value) -> Vec<OutlineTarget> {
 #[test]
 fn tui_outline_rules_and_rows_match_omp() {
     let f = fixture();
-    for case in f["rules"].as_array().unwrap() {
+    for case in f.at("rules").as_array().unwrap() {
         let got = outline_rule(
             &paint(),
             "╭",
             "╮",
-            case["inner"].as_u64().unwrap() as usize,
-            Fg::from_name(case["color"].as_str().unwrap()).unwrap(),
-            case["caption"].as_str(),
+            case.at("inner").as_u64().unwrap() as usize,
+            Fg::from_name(case.at("color").as_str().unwrap()).unwrap(),
+            case.at("caption").as_str(),
         );
-        assert_eq!(got, case["out"].as_str().unwrap(), "{case}");
+        assert_eq!(got, case.at("out").as_str().unwrap(), "{case}");
     }
-    for case in f["outlined"].as_array().unwrap() {
+    for case in f.at("outlined").as_array().unwrap() {
         let got = outline_rows(
             &paint(),
-            &strings(&case["rows"]),
-            case["inner"].as_u64().unwrap() as usize,
-            &style(&case["style"]),
+            &strings(case.at("rows")),
+            case.at("inner").as_u64().unwrap() as usize,
+            &style(case.at("style")),
         );
-        assert_eq!(got, strings(&case["out"]), "{case}");
+        assert_eq!(got, strings(case.at("out")), "{case}");
     }
 }
 
 #[test]
 fn tui_outline_compose_column_matches_omp() {
     let f = fixture();
-    let children: Vec<Vec<String>> = f["children"].as_array().unwrap().iter().map(strings).collect();
-    let targets = targets(&f["targets"]);
-    let cases = f["columns"].as_array().unwrap();
+    let children: Vec<Vec<String>> = f.at("children").as_array().unwrap().iter().map(strings).collect();
+    let targets = targets(f.at("targets"));
+    let cases = f.at("columns").as_array().unwrap();
     assert!(cases.len() > 300);
     for case in cases {
-        let selected = case["selected"].as_i64().unwrap();
-        let header = (!case["header"].is_null()).then(|| strings(&case["header"]));
+        let selected = case.at("selected").as_i64().unwrap();
+        let header = (!case.at("header").is_null()).then(|| strings(case.at("header")));
         let got = compose_outline_column(
             &paint(),
             &children,
-            case["from"].as_u64().unwrap() as usize,
-            case["to"].as_u64().unwrap() as usize,
+            case.at("from").as_u64().unwrap() as usize,
+            case.at("to").as_u64().unwrap() as usize,
             &targets,
             usize::try_from(selected).ok(),
-            case["width"].as_u64().unwrap() as usize,
+            case.at("width").as_u64().unwrap() as usize,
             header.as_deref(),
-            &style(&case["style"]),
+            &style(case.at("style")),
         );
-        assert_eq!(got.lines, strings(&case["lines"]), "{case}");
-        let expected = match (case["selStart"].as_i64().unwrap(), case["selEnd"].as_i64().unwrap()) {
+        assert_eq!(got.lines, strings(case.at("lines")), "{case}");
+        let expected = match (case.at("selStart").as_i64().unwrap(), case.at("selEnd").as_i64().unwrap()) {
             (-1, -1) => None,
             (s, e) => Some((s as usize, e as usize)),
         };
         assert_eq!(got.selection, expected, "{case}");
     }
-    let visibility: Vec<bool> = f["visibility"]
+    let visibility: Vec<bool> = f.at("visibility")
         .as_array()
         .unwrap()
         .iter()
@@ -131,7 +132,7 @@ fn tui_outline_compose_column_matches_omp() {
 #[test]
 fn tui_outline_strips_prompt_zones_like_omp() {
     let f = fixture();
-    assert_eq!(strip_prompt_zones(&strings(&f["zones"])), strings(&f["stripped"]));
+    assert_eq!(strip_prompt_zones(&strings(f.at("zones"))), strings(f.at("stripped")));
 }
 
 struct FakeBuilder {
@@ -157,15 +158,15 @@ impl OutlineBuilder for FakeBuilder {
 #[test]
 fn tui_outline_append_entries_folds_tool_results_like_omp() {
     let f = fixture();
-    for script in f["appends"].as_array().unwrap() {
-        let entries = script["entries"].as_array().unwrap();
+    for script in f.at("appends").as_array().unwrap() {
+        let entries = script.at("entries").as_array().unwrap();
         let mut builder = FakeBuilder {
             steps: entries
                 .iter()
                 .map(|e| {
                     (
-                        e["usage"].as_u64().unwrap() as usize,
-                        e["rows"].as_u64().unwrap() as usize,
+                        e.at("usage").as_u64().unwrap() as usize,
+                        e.at("rows").as_u64().unwrap() as usize,
                     )
                 })
                 .collect(),
@@ -174,27 +175,27 @@ fn tui_outline_append_entries_folds_tool_results_like_omp() {
         let outline: Vec<OutlineEntry> = entries
             .iter()
             .map(|e| OutlineEntry {
-                id: e["id"].as_str().unwrap().into(),
-                is_tool_result: e["role"] == "toolResult",
-                is_user_turn: e["isUserTurn"].as_bool().unwrap(),
+                id: e.at("id").as_str().unwrap().into(),
+                is_tool_result: e.at("role").as_str() == Some("toolResult"),
+                is_user_turn: e.at("isUserTurn").as_bool().unwrap(),
             })
             .collect();
         let got = append_outline_entries(&mut builder, &outline, 0);
-        let expected = script["targets"].as_array().unwrap();
+        let expected = script.at("targets").as_array().unwrap();
         assert_eq!(got.len(), expected.len(), "{script}");
         for (g, e) in got.iter().zip(expected) {
-            assert_eq!(g.entry_id, e["entryId"].as_str().unwrap());
-            assert_eq!(g.turn_id, e["turnId"].as_str().unwrap());
-            assert_eq!(g.is_user_turn, e["isUserTurn"].as_bool().unwrap());
+            assert_eq!(g.entry_id, e.at("entryId").as_str().unwrap());
+            assert_eq!(g.turn_id, e.at("turnId").as_str().unwrap());
+            assert_eq!(g.is_user_turn, e.at("isUserTurn").as_bool().unwrap());
             assert_eq!(
                 (g.start, g.end),
                 (
-                    e["start"].as_u64().unwrap() as usize,
-                    e["end"].as_u64().unwrap() as usize
+                    e.at("start").as_u64().unwrap() as usize,
+                    e.at("end").as_u64().unwrap() as usize
                 )
             );
             let ids: Vec<&str> = g.entries.iter().map(|i| outline[*i].id.as_str()).collect();
-            assert_eq!(ids, strings(&e["entries"]));
+            assert_eq!(ids, strings(e.at("entries")));
         }
     }
 }
@@ -202,7 +203,7 @@ fn tui_outline_append_entries_folds_tool_results_like_omp() {
 #[test]
 fn tui_outline_scroll_offset_for_row_matches_omp() {
     let f = fixture();
-    for case in f["scroll"].as_array().unwrap() {
+    for case in f.at("scroll").as_array().unwrap() {
         let c = case.as_array().unwrap();
         let align = match c[4].as_str().unwrap() {
             "start" => Align::Start,
@@ -224,20 +225,20 @@ fn tui_outline_scroll_offset_for_row_matches_omp() {
 #[test]
 fn tui_sgr_mouse_parses_like_omp() {
     let f = fixture();
-    for case in f["mice"].as_array().unwrap() {
-        let data = case[0].as_str().unwrap();
+    for case in f.at("mice").as_array().unwrap() {
+        let data = case.idx(0).as_str().unwrap();
         let got = parse_sgr_mouse(data);
-        let want = &case[1];
+        let want = &case.idx(1);
         match got {
             None => assert!(want.is_null(), "{data:?}"),
             Some(m) => {
-                assert_eq!(u64::from(m.button), want["button"].as_u64().unwrap(), "{data:?}");
-                assert_eq!(m.col, want["col"].as_i64().unwrap());
-                assert_eq!(m.row, want["row"].as_i64().unwrap());
-                assert_eq!(m.release, want["release"].as_bool().unwrap());
-                assert_eq!(m.wheel, want["wheel"].as_i64());
-                assert_eq!(m.motion, want["motion"].as_bool().unwrap());
-                assert_eq!(m.left_click, want["leftClick"].as_bool().unwrap());
+                assert_eq!(u64::from(m.button), want.at("button").as_u64().unwrap(), "{data:?}");
+                assert_eq!(m.col, want.at("col").as_i64().unwrap());
+                assert_eq!(m.row, want.at("row").as_i64().unwrap());
+                assert_eq!(m.release, want.at("release").as_bool().unwrap());
+                assert_eq!(m.wheel, want.at("wheel").as_i64());
+                assert_eq!(m.motion, want.at("motion").as_bool().unwrap());
+                assert_eq!(m.left_click, want.at("leftClick").as_bool().unwrap());
             }
         }
     }

@@ -1,0 +1,26 @@
+[package]
+name = "ultron-ai-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ai_auth"
+
+[dependencies]
+ai_catalog = { package = "ultron-ai-catalog", path = "../ai-catalog" }
+ai_types = { package = "ultron-ai-types", path = "../ai-types" }
+config = { package = "ultron-config", path = "../config" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+proc_shim = { path = "../../ffi/proc_shim" }
+signals = { package = "ultron-signals", path = "../signals" }
+tls_crypto_shim = { path = "../../ffi/tls_crypto_shim" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_hash = { path = "../../libs/ultron_hash" }
+ultron_http = { path = "../../libs/ultron_http" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+
+[lints]
+workspace = true

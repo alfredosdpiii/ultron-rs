@@ -1,11 +1,10 @@
 use resources::model_notes::model_notes;
 
 #[test]
-fn resources_model_notes_follow_the_model_family() {
+fn model_notes_follow_model_family() {
     let fable = model_notes("claude-fable-5.2").unwrap();
     assert_eq!(fable.lines().count(), 3);
     assert!(fable.contains("asyncio.gather"));
-    // The same model under its dashed id, and a dated snapshot of it.
     assert_eq!(
         model_notes("claude-fable-5-2-20261001").as_deref(),
         Some(fable.as_str())

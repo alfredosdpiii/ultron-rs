@@ -4,8 +4,9 @@
 //! nothing leaves the process), so the output, exit code, the provider requests and the credential left in auth.json
 //! must match.
 
+use crate::json_ext::JsonExt;
 use ai::http::{BoxFuture, HttpRequest, HttpResponse, Transport};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::stored_auth::OAuthOptions;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,7 @@ impl ai::http::Body for OneBody {
 
 /// The recording's stubs: `"<METHOD> <url prefix>"` to responses taken in order, the last one repeating.
 struct Stubs {
-    stubs: Map<String, Value>,
+    stubs: Map,
     used: Mutex<HashMap<String, usize>>,
     requests: Mutex<Vec<Value>>,
 }
@@ -54,12 +55,12 @@ impl Transport for Stubs {
         });
         Box::pin(async move {
             let response = response.ok_or_else(|| format!("unstubbed {key}"))?;
-            let body = match &response["body"] {
+            let body = match response.at("body").as_value() {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
             };
             Ok(HttpResponse {
-                status: response["status"].as_u64().unwrap_or(200) as u16,
+                status: response.at("status").as_u64().unwrap_or(200) as u16,
                 headers: [("content-type".to_string(), "application/json".to_string())]
                     .into_iter()
                     .collect(),
@@ -99,20 +100,20 @@ fn times(value: Value, started: i64) -> Value {
 
 #[test]
 fn cli_auth_for_builtin_and_models_json_providers_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/provider_auth.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/provider_auth.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 43);
     for case in cases {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let agent = tmp.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
-        if !case["models"].is_null() {
-            std::fs::write(agent.join("models.json"), case["models"].to_string()).unwrap();
+        if !case.at("models").is_null() {
+            std::fs::write(agent.join("models.json"), case.at("models").to_string()).unwrap();
         }
-        if !case["auth"].is_null() {
-            std::fs::write(agent.join("auth.json"), case["auth"].to_string()).unwrap();
+        if !case.at("auth").is_null() {
+            std::fs::write(agent.join("auth.json"), case.at("auth").to_string()).unwrap();
         }
-        let mut vars: HashMap<String, String> = case["env"]
+        let mut vars: HashMap<String, String> = case.at("env")
             .as_object()
             .unwrap()
             .iter()
@@ -126,13 +127,15 @@ fn cli_auth_for_builtin_and_models_json_providers_matches_typescript() {
             package: tmp.path().to_path_buf(),
         };
         let stubs = Arc::new(Stubs {
-            stubs: fixture[case["stubs"]
-                .as_str()
-                .map(|s| if s == "failing" { "failing" } else { "stubs" })
-                .unwrap()]
-            .as_object()
-            .unwrap()
-            .clone(),
+            stubs: fixture
+                .at(case
+                    .at("stubs")
+                    .as_str()
+                    .map(|s| if s == "failing" { "failing" } else { "stubs" })
+                    .unwrap())
+                .as_object()
+                .unwrap()
+                .clone(),
             used: Mutex::default(),
             requests: Mutex::default(),
         });
@@ -140,7 +143,7 @@ fn cli_auth_for_builtin_and_models_json_providers_matches_typescript() {
             transport: stubs.clone(),
             callback_port: None,
         };
-        let args: Vec<String> = case["args"]
+        let args: Vec<String> = case.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -153,28 +156,28 @@ fn cli_auth_for_builtin_and_models_json_providers_matches_typescript() {
         let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
         assert_eq!(
             out,
-            case["stdout"].as_str().unwrap(),
+            case.at("stdout").as_str().unwrap(),
             "{name}: stdout (stderr {err:?}, requests {:?})",
             stubs.requests.lock().unwrap()
         );
-        assert_eq!(err, case["stderr"].as_str().unwrap(), "{name}: stderr");
-        assert_eq!(i64::from(code), case["code"].as_i64().unwrap(), "{name}: exit code");
-        let expected: Vec<Value> = case["requests"]
+        assert_eq!(err, case.at("stderr").as_str().unwrap(), "{name}: stderr");
+        assert_eq!(i64::from(code), case.at("code").as_i64().unwrap(), "{name}: exit code");
+        let expected: Vec<Value> = case.at("requests")
             .as_array()
             .unwrap()
             .iter()
             .map(|r| {
-                json!({"method": r["method"], "url": r["url"], "body": r["body"],
-                    "authorization": r["headers"]["authorization"]})
+                json!({"method": r.at("method"), "url": r.at("url"), "body": r.at("body"),
+                    "authorization": r.at("headers").at("authorization")})
             })
             .collect();
         assert_eq!(*stubs.requests.lock().unwrap(), expected, "{name}: requests");
         let stored = std::fs::read_to_string(agent.join("auth.json"))
             .ok()
-            .map_or(Value::Null, |t| serde_json::from_str::<Value>(&t).unwrap());
+            .map_or(Value::Null, |t| ultron_json::parse(&t).unwrap());
         assert_eq!(
             jsrt::json::normalize_numbers(times(stored, started)),
-            jsrt::json::normalize_numbers(case["stored"].clone()),
+            jsrt::json::normalize_numbers(case.at("stored").clone()),
             "{name}: auth.json"
         );
     }

@@ -5,7 +5,7 @@
 
 use crate::tui_harness;
 
-use serde_json::json;
+
 use tui_harness::{Mock, QUIET, Reply, Tui, sse, text_reply};
 
 const MODEL: [&str; 2] = ["--model", "anthropic/claude-sonnet-4-5"];

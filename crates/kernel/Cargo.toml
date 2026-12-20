@@ -1,28 +1,20 @@
 [package]
 name = "ultron-kernel"
 version.workspace = true
-description = "Supervisor for Ultron's persistent Python kernel (runtime.py): process, wire protocol, host requests"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "kernel"
 
 [dependencies]
-command-fds = "=0.3.3"
-getrandom = "=0.4.3"
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-rustix = { version = "=1.1.5", features = ["process", "std"] }
-sandbox = { package = "ultron-sandbox", path = "../sandbox", version = "=1.0.2" }
-signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-
-[dev-dependencies]
-sha2 = "=0.10.9"
-tempfile = "=3.27.0"
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+proc_shim = { path = "../../ffi/proc_shim" }
+sandbox = { package = "ultron-sandbox", path = "../sandbox" }
+signals = { package = "ultron-signals", path = "../signals" }
+ultron_hash = { path = "../../libs/ultron_hash" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [lints]
 workspace = true

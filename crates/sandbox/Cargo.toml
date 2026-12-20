@@ -4,19 +4,15 @@ version.workspace = true
 description = "Process isolation for the host's shell commands (bwrap, unshare, docker), its doctor and write containment"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "sandbox"
 
 [dependencies]
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-rustix = { version = "=1.1.5", features = ["fs", "process", "std"] }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-
-[dev-dependencies]
-tempfile = "=3.27.0"
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+proc_shim = { path = "../../ffi/proc_shim" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [lints]
 workspace = true

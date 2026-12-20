@@ -12,11 +12,13 @@ use interactive::qol::{LINK_HOVER_ENV, PARITY_ENV, QolSettings};
 use interactive::render_settings::{self, RenderSettings};
 use interactive::run::{UiEvent, paint_loop};
 use interactive::{AssistantBlock, AssistantMessage, AssistantView};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use theme::Fg;
-use tui::{Component, LinkHover, strip_link_targets, strip_terminal_sequences};
+use tui::Component;
+use tui::fullscreen::LinkHover;
+use tui::utils::{strip_link_targets, strip_terminal_sequences};
 
 const URL: &str = "https://example.com/docs?q=1";
 const W: usize = 60;

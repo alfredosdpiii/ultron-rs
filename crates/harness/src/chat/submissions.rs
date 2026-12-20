@@ -4,13 +4,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use durable::{
-    CommitChange, ConversationId, Session, SessionError, StorageWrite, SubmissionCreate, SubmissionId,
-    SubmissionRecord, SubmissionSettlement, SubmissionStatus, SubmissionType, Tx, TxScope,
+    CommitChange, ConversationId, Session, SessionError, StorageWrite, SubmissionCreate,
+    SubmissionId, SubmissionRecord, SubmissionSettlement, SubmissionStatus, SubmissionType, Tx,
+    TxScope,
 };
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 use super::generation::start_run;
-use super::inbox::{At, QueueModes, apply_boundary, entry_draft, is_stale, items, prepare_boundary, remove_inbox_item};
+use super::inbox::{
+    At, QueueModes, apply_boundary, entry_draft, is_stale, items, prepare_boundary,
+    remove_inbox_item,
+};
 use super::live::live;
 use super::util::{d, strict};
 use crate::scheduler::cancel::{Ctx, Waiters};
@@ -37,7 +41,10 @@ pub enum SubmissionDraft {
         request_id: Option<String>,
     },
     /// `entry` is an `EntryDraft` as JSON: `{ kind, model?, data?, head?: id | "self", edits? }`.
-    Write { entry: Value, request_id: Option<String> },
+    Write {
+        entry: Value,
+        request_id: Option<String>,
+    },
 }
 
 impl SubmissionDraft {
@@ -59,7 +66,9 @@ impl SubmissionDraft {
     pub fn when_busy(self, mode: WhenBusy) -> SubmissionDraft {
         match self {
             SubmissionDraft::Input {
-                content, request_id, ..
+                content,
+                request_id,
+                ..
             } => SubmissionDraft::Input {
                 content,
                 when_busy: mode,
@@ -71,7 +80,9 @@ impl SubmissionDraft {
 
     pub fn request_id(self, id: &str) -> SubmissionDraft {
         match self {
-            SubmissionDraft::Input { content, when_busy, .. } => SubmissionDraft::Input {
+            SubmissionDraft::Input {
+                content, when_busy, ..
+            } => SubmissionDraft::Input {
                 content,
                 when_busy,
                 request_id: Some(id.to_owned()),
@@ -92,9 +103,8 @@ impl SubmissionDraft {
 
     fn request(&self) -> Option<&str> {
         match self {
-            SubmissionDraft::Input { request_id, .. } | SubmissionDraft::Write { request_id, .. } => {
-                request_id.as_deref()
-            }
+            SubmissionDraft::Input { request_id, .. }
+            | SubmissionDraft::Write { request_id, .. } => request_id.as_deref(),
         }
     }
 }
@@ -149,7 +159,9 @@ fn inbox_item_for_draft(id: SubmissionId, draft: &SubmissionDraft) -> Value {
         SubmissionDraft::Write { entry, .. } => {
             json!({ "id": id.0, "mode": "write", "entry": strict(entry.clone()) })
         }
-        SubmissionDraft::Input { content, when_busy, .. } => {
+        SubmissionDraft::Input {
+            content, when_busy, ..
+        } => {
             let mode = if *when_busy == WhenBusy::Steer {
                 "steer"
             } else {
@@ -226,7 +238,10 @@ fn place_input_submission(
     request_id: Option<&str>,
     now: u64,
 ) -> Result<SubmissionId> {
-    let entry = tx.append_entry(conversation_id, super::inbox::user_entry(&strict(content.clone()), now))?;
+    let entry = tx.append_entry(
+        conversation_id,
+        super::inbox::user_entry(&strict(content.clone()), now),
+    )?;
     let mut placed = raw(
         conversation_id,
         request_id,
@@ -260,9 +275,12 @@ fn admit_idle_submission(
             admit_idle_write(tx, conversation_id, boundary, entry, request_id.as_deref())
         }
         SubmissionDraft::Input {
-            content, request_id, ..
+            content,
+            request_id,
+            ..
         } => {
-            let id = place_input_submission(tx, conversation_id, content, request_id.as_deref(), now)?;
+            let id =
+                place_input_submission(tx, conversation_id, content, request_id.as_deref(), now)?;
             start_run(tx, conversation_id, live, vec![id])?;
             Ok(id)
         }
@@ -307,7 +325,14 @@ pub fn admit_submission(
     if waiting {
         return queue_submission(tx, conversation_id, draft, &live, boundary, now);
     }
-    admit_idle_submission(tx, conversation_id, &boundary.expect("idle"), &live, draft, now)
+    admit_idle_submission(
+        tx,
+        conversation_id,
+        &boundary.expect("idle"),
+        &live,
+        draft,
+        now,
+    )
 }
 
 fn can_admit_with_steering(
@@ -325,7 +350,9 @@ fn can_admit_with_steering(
     }
     for draft in drafts {
         if let Some(request_id) = draft.request()
-            && tx.submission_by_request(conversation_id, request_id)?.is_some()
+            && tx
+                .submission_by_request(conversation_id, request_id)?
+                .is_some()
         {
             return Ok(false);
         }
@@ -359,7 +386,9 @@ pub(crate) fn admit_run_with_steering(
     let mut ids = Vec::new();
     for draft in drafts {
         let SubmissionDraft::Input {
-            content, request_id, ..
+            content,
+            request_id,
+            ..
         } = draft
         else {
             unreachable!("checked above")
@@ -385,8 +414,16 @@ pub(crate) fn place_initial_input(
     now: u64,
 ) -> Result<SubmissionId> {
     let live = live(tx, conversation_id)?;
-    let entry = tx.append_entry(conversation_id, super::inbox::user_entry(&strict(content.clone()), now))?;
-    let mut placed = raw(conversation_id, None, SubmissionType::Input, SubmissionStatus::Placed);
+    let entry = tx.append_entry(
+        conversation_id,
+        super::inbox::user_entry(&strict(content.clone()), now),
+    )?;
+    let mut placed = raw(
+        conversation_id,
+        None,
+        SubmissionType::Input,
+        SubmissionStatus::Placed,
+    );
     placed.entry = Some(entry.id);
     let id = tx.create_submission(placed)?.id;
     start_run(tx, conversation_id, &live, vec![id])?;
@@ -403,7 +440,10 @@ pub enum SubmissionAbort {
 }
 
 fn is_settled(record: &SubmissionRecord) -> bool {
-    matches!(record.status, SubmissionStatus::Done | SubmissionStatus::Unanswered)
+    matches!(
+        record.status,
+        SubmissionStatus::Done | SubmissionStatus::Unanswered
+    )
 }
 
 /// Waits and withdrawal of the submissions of one Harness.
@@ -422,14 +462,10 @@ impl Submissions {
         });
         let weak = Arc::downgrade(&submissions);
         session.subscribe_commits(move |publication| {
-            let Some(submissions) = weak.upgrade() else { return };
-            for change in &publication.changes {
-                if let CommitChange::Table(StorageWrite::Submission { value }) = change
-                    && is_settled(value)
-                {
-                    submissions.waiters.resolve(&value.id, value.clone());
-                }
-            }
+            let Some(submissions) = weak.upgrade() else {
+                return;
+            };
+            resolve_settled_submissions(&submissions, &publication.changes);
         })?;
         let weak = Arc::downgrade(&submissions);
         session.subscribe_close(move || {
@@ -474,30 +510,51 @@ impl Submissions {
     }
 
     /// Withdraw a queued submission and remove its inbox item; placed inputs and settled submissions are reported.
-    pub(crate) fn abort(&self, id: SubmissionId, conversation_id: Option<ConversationId>) -> Result<SubmissionAbort> {
-        self.commit(|tx| {
-            let Some(record) = tx.submission(id)? else {
-                return Ok(SubmissionAbort::NotFound);
-            };
-            if conversation_id.is_some_and(|conversation| conversation != record.conversation_id) {
-                return Ok(SubmissionAbort::NotFound);
-            }
-            match record.status {
-                SubmissionStatus::Queued => {
-                    tx.settle_submission(
-                        id,
-                        SubmissionSettlement::Unanswered {
-                            reason: "aborted".into(),
-                            detail: None,
-                        },
-                    );
-                    remove_inbox_item(tx, record.conversation_id, id)?;
-                    Ok(SubmissionAbort::Aborted)
-                }
-                SubmissionStatus::Placed => Ok(SubmissionAbort::AlreadyPlaced),
-                _ => Ok(SubmissionAbort::Settled),
-            }
-        })
+    pub(crate) fn abort(
+        &self,
+        id: SubmissionId,
+        conversation_id: Option<ConversationId>,
+    ) -> Result<SubmissionAbort> {
+        self.commit(|tx| abort_in_tx(tx, id, conversation_id))
+    }
+}
+
+fn resolve_settled_submissions(submissions: &Submissions, changes: &[CommitChange]) {
+    for change in changes {
+        let CommitChange::Table(StorageWrite::Submission { value }) = change else {
+            continue;
+        };
+        if is_settled(value) {
+            submissions.waiters.resolve(&value.id, value.clone());
+        }
+    }
+}
+
+fn abort_in_tx(
+    tx: &mut Tx<'_>,
+    id: SubmissionId,
+    conversation_id: Option<ConversationId>,
+) -> Result<SubmissionAbort> {
+    let Some(record) = tx.submission(id)? else {
+        return Ok(SubmissionAbort::NotFound);
+    };
+    if conversation_id.is_some_and(|conversation| conversation != record.conversation_id) {
+        return Ok(SubmissionAbort::NotFound);
+    }
+    match record.status {
+        SubmissionStatus::Queued => {
+            tx.settle_submission(
+                id,
+                SubmissionSettlement::Unanswered {
+                    reason: "aborted".into(),
+                    detail: None,
+                },
+            );
+            remove_inbox_item(tx, record.conversation_id, id)?;
+            Ok(SubmissionAbort::Aborted)
+        }
+        SubmissionStatus::Placed => Ok(SubmissionAbort::AlreadyPlaced),
+        _ => Ok(SubmissionAbort::Settled),
     }
 }
 

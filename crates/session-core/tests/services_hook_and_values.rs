@@ -4,9 +4,10 @@
 //! session-value stores (`ultron.local` keyed documents scanned by prefix and namespace, whole documents replaced,
 //! both restored when the session is reopened).
 
+use crate::common::JsonExt;
 use kernel::store::DocumentStore;
 use kernel_apis::artifacts::{KeyedDocuments, MemoryKeyedDocuments};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::services::local::{LocalOptions, LocalServices};
 use session_core::services::{SessionValues, instruction_hook};
 use session_journal::{SessionRepo, SystemClock};
@@ -28,7 +29,7 @@ fn services_instruction_hook_yields_the_active_instruction_of_a_definition_and_n
                          "evidence": [{ "run": "r" }] }),
                 None,
             )
-            .unwrap()["id"]
+            .unwrap().at("id")
             .clone();
         services
             .handle("refinements.activate", &json!({ "id": id }), None)
@@ -42,10 +43,10 @@ fn services_instruction_hook_yields_the_active_instruction_of_a_definition_and_n
         hook("rlm-child").unwrap(),
         vec![json!({ "id": text, "version": 1, "text": "Check empty inputs." })]
     );
-    assert_eq!(hook("correctness-reviewer").unwrap()[0]["text"], r#"{"rule":"x"}"#);
-    assert_eq!(hook("correctness-reviewer").unwrap()[0]["id"], object);
-    assert_eq!(hook("tests-reviewer").unwrap()[0]["text"], r#"["a",null,3]"#);
-    assert_eq!(hook("tests-reviewer").unwrap()[0]["id"], list);
+    assert_eq!(hook("correctness-reviewer").unwrap()[0].at("text").as_str(), Some(r#"{"rule":"x"}"#));
+    assert_eq!(*hook("correctness-reviewer").unwrap()[0].at("id"), object);
+    assert_eq!(hook("tests-reviewer").unwrap()[0].at("text").as_str(), Some(r#"["a",null,3]"#));
+    assert_eq!(*hook("tests-reviewer").unwrap()[0].at("id"), list);
     assert_eq!(hook("style-reviewer").unwrap(), Vec::<Value>::new());
     services
         .handle("refinements.rollback", &json!({ "id": text }), None)
@@ -55,7 +56,7 @@ fn services_instruction_hook_yields_the_active_instruction_of_a_definition_and_n
 
 #[test]
 fn services_session_values_keep_documents_per_namespace_and_survive_a_reopen() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::common::tempdir().unwrap();
     let repo = SessionRepo::new(&temp.path().join("sessions"), SystemClock::shared());
     let session = repo
         .create(&temp.path().display().to_string(), Some("v"), None)

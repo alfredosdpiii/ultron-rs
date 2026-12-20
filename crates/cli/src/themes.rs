@@ -26,7 +26,7 @@ pub fn screen_theme(env: &crate::Env, settings: &SettingsManager) -> Theme {
         settings.theme_setting().as_deref(),
         (env.var)("COLORFGBG").as_deref(),
         &config::paths::AgentPaths::new(env.agent_dir()).custom_themes_dir(),
-        tui::color_mode(&caps),
+        tui::image::color_mode(&caps),
     )
 }
 
@@ -77,7 +77,7 @@ fn load_theme_path(path: &Path, mode: ColorMode, loaded: &mut LoadedThemes) {
     }
     if path.is_dir() {
         let mut files: Vec<std::path::PathBuf> =
-            std::fs::read_dir(path).map_or_default(|dir| dir.flatten().map(|e| e.path()).collect());
+            std::fs::read_dir(path).map_or_else(|_| Vec::new(), |dir| dir.flatten().map(|e| e.path()).collect());
         files.sort();
         for file in files {
             if is_json_file(&file) {
@@ -99,7 +99,7 @@ fn dedupe_themes(loaded: LoadedThemes) -> LoadedThemes {
     for theme in loaded.themes {
         let name = theme.name.as_deref().unwrap_or("unnamed");
         if kept.iter().any(|k| k.name.as_deref().unwrap_or("unnamed") == name) {
-            diagnostics.push(("collision".into(), theme.source_path.unwrap_or_default()));
+            diagnostics.push(("collision".into(), theme.source_path.clone().unwrap_or_default()));
         } else {
             kept.push(theme);
         }

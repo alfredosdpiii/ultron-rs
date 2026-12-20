@@ -1,11 +1,12 @@
-//! This crate's integration tests as one test binary: each `tests/*.rs` file is a module of it, so the tests link
-//! once rather than once per file. A file that re-runs or exits its own test binary (`current_exe`,
-//! `process::exit`) stays a test binary of its own in Cargo.toml. `crates/workspace-checks` keeps both lists whole.
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+//! Integration tests for `ultron-sandbox` linked as one test binary.
 
-// Support modules are declared here, once; the files reach them through `crate::`.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests may use the system temp directory"
+)]
 
 mod backends_support;
+mod common;
 
 #[path = "escape.rs"]
 mod escape;
@@ -13,10 +14,9 @@ mod escape;
 mod fixtures;
 #[path = "launch_env.rs"]
 mod launch_env;
+#[path = "pbt_sandbox.rs"]
+mod pbt_sandbox;
 #[path = "refusal.rs"]
 mod refusal;
 #[path = "settings.rs"]
 mod settings;
-
-#[path = "pbt_sandbox.rs"]
-mod pbt_sandbox;

@@ -1,15 +1,8 @@
-//! The shell job journal (session value `ultron.module/jobs`) and job-done events, ported from
-//! ultron/rlm/shell-jobs.ts (`#load`, `#persist`, `jobSummary`, `#fileTail`) and
-//! experimental/session-worker.ts `jobEvent`.
-//!
-//! TypeScript: processes do not outlive the worker that owned them, so on restore a job the journal still lists as
-//! running becomes `interrupted` ("worker restarted") and the journal is rewritten. The Rust host keeps a job's
-//! process running past its worker (see `Host::with_journal`): a record that names its keeper process (`pid`,
-//! `pidStart`) is left running here ([`restore_durable`]) and settled by the host from the process and its exit file.
+//! The shell job journal (session value `ultron.module/jobs`) and job-done events.
 
-use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use ultron_json::{JsonMap, JsonValue};
 
 pub const JOURNAL_NAMESPACE: &str = "ultron.module/jobs";
 const JOURNAL_VERSION: u64 = 1;
@@ -73,77 +66,90 @@ pub struct JobRecord {
     pub retained_bytes: u64,
     pub tail: String,
     pub error: Option<String>,
-    /// The job's keeper process (its process group leader) and that process's start time in clock ticks since boot,
-    /// so a reopened worker can tell the job's own process from a reused pid. Absent in TypeScript journals.
+    /// The job's keeper process (its process group leader) and its start time in clock ticks since boot.
     pub pid: Option<i64>,
     pub pid_start: Option<u64>,
 }
 
-fn text_of(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
-fn int_of(value: &Value, key: &str) -> Option<u64> {
+fn text_of(value: &JsonValue, key: &str) -> String {
     value
         .get(key)
-        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
-/// A number as JSON.stringify writes it: integral values without a fraction.
-fn js_number(value: f64) -> Value {
+fn int_of(value: &JsonValue, key: &str) -> Option<u64> {
+    value
+        .get(key)
+        .and_then(|item| item.as_u64().or_else(|| item.as_f64().map(|num| num as u64)))
+}
+
+fn js_number(value: f64) -> JsonValue {
     jsrt::json::number(value)
 }
 
 impl JobRecord {
-    pub fn from_value(value: &Value) -> JobRecord {
+    pub fn from_value(value: &JsonValue) -> JobRecord {
+        let opt_str = |key: &str| value.get(key).and_then(JsonValue::as_str).map(str::to_owned);
+
         JobRecord {
             id: text_of(value, "id"),
             lane: text_of(value, "lane"),
-            root_id: value.get("rootId").and_then(Value::as_str).map(str::to_owned),
+            root_id: opt_str("rootId"),
             command: text_of(value, "command"),
             cwd: text_of(value, "cwd"),
-            timeout: value.get("timeout").and_then(Value::as_f64),
+
+            timeout: value.get("timeout").and_then(JsonValue::as_f64),
             status: Status::from_name(&text_of(value, "status")),
-            exit_code: value.get("exitCode").and_then(Value::as_i64),
+            exit_code: value.get("exitCode").and_then(JsonValue::as_i64),
             started_at: int_of(value, "startedAt").unwrap_or(0),
             ended_at: int_of(value, "endedAt"),
+
             output_path: text_of(value, "outputPath"),
             output_bytes: int_of(value, "outputBytes").unwrap_or(0),
             retained_bytes: int_of(value, "retainedBytes").unwrap_or(0),
             tail: text_of(value, "tail"),
-            error: value.get("error").and_then(Value::as_str).map(str::to_owned),
-            pid: value.get("pid").and_then(Value::as_i64),
+            error: opt_str("error"),
+
+            pid: value.get("pid").and_then(JsonValue::as_i64),
             pid_start: int_of(value, "pidStart"),
         }
     }
 
-    pub fn to_value(&self) -> Value {
-        let mut out = json!({
-            "id": self.id,
-            "lane": self.lane,
-            "rootId": self.root_id,
-            "command": self.command,
-            "cwd": self.cwd,
-            "timeout": self.timeout.map(js_number),
-            "status": self.status.as_str(),
-            "exitCode": self.exit_code,
-            "startedAt": self.started_at,
-            "endedAt": self.ended_at,
-            "outputPath": self.output_path,
-            "outputBytes": self.output_bytes,
-            "retainedBytes": self.retained_bytes,
-            "tail": self.tail,
-        });
+    pub fn to_value(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+
+        map.insert("id".into(), JsonValue::from(self.id.as_str()));
+        map.insert("lane".into(), JsonValue::from(self.lane.as_str()));
+        map.insert(
+            "rootId".into(),
+            self.root_id.as_deref().map_or(JsonValue::Null, JsonValue::from),
+        );
+        map.insert("command".into(), JsonValue::from(self.command.as_str()));
+        map.insert("cwd".into(), JsonValue::from(self.cwd.as_str()));
+
+        map.insert("timeout".into(), self.timeout.map_or(JsonValue::Null, js_number));
+        map.insert("status".into(), JsonValue::from(self.status.as_str()));
+        map.insert("exitCode".into(), self.exit_code.map_or(JsonValue::Null, JsonValue::from));
+        map.insert("startedAt".into(), JsonValue::from(self.started_at));
+        map.insert("endedAt".into(), self.ended_at.map_or(JsonValue::Null, JsonValue::from));
+
+        map.insert("outputPath".into(), JsonValue::from(self.output_path.as_str()));
+        map.insert("outputBytes".into(), JsonValue::from(self.output_bytes));
+        map.insert("retainedBytes".into(), JsonValue::from(self.retained_bytes));
+        map.insert("tail".into(), JsonValue::from(self.tail.as_str()));
+
         if let Some(error) = &self.error {
-            out["error"] = json!(error);
+            map.insert("error".into(), JsonValue::from(error.as_str()));
         }
         if let Some(pid) = self.pid {
-            out["pid"] = json!(pid);
+            map.insert("pid".into(), JsonValue::from(pid));
         }
         if let Some(start) = self.pid_start {
-            out["pidStart"] = json!(start);
+            map.insert("pidStart".into(), JsonValue::from(start));
         }
-        out
+        JsonValue::Object(map)
     }
 }
 
@@ -157,7 +163,6 @@ fn read_text(path: &str, cursor: u64, max: u64) -> String {
     String::from_utf8_lossy(&buffer).into_owned()
 }
 
-/// The last `max` bytes of `text`, starting on a character boundary.
 fn keep_tail(text: &str, max: usize) -> &str {
     let mut start = text.len().saturating_sub(max);
     while !text.is_char_boundary(start) {
@@ -166,7 +171,6 @@ fn keep_tail(text: &str, max: usize) -> &str {
     &text[start..]
 }
 
-/// The last bytes of a job's spill file, when the file holds all of its output.
 fn file_tail(record: &JobRecord) -> String {
     if record.retained_bytes != record.output_bytes || record.retained_bytes == 0 {
         return String::new();
@@ -183,36 +187,43 @@ fn file_tail(record: &JobRecord) -> String {
 /// The jobs restored from a journal, and the document to write back when restoring changed a record.
 pub struct Restored {
     pub records: Vec<JobRecord>,
-    pub persist: Option<Value>,
+    pub persist: Option<JsonValue>,
 }
 
-/// Restore the journal (`saved` is the session value, None when unset) at time `now` (ms) for a host that keeps job
-/// processes past their worker: a running record that names its keeper process stays `running` for the host to
-/// settle; one without (a TypeScript journal) becomes `interrupted` ("worker restarted"), as TypeScript restores
-/// every running job.
-pub fn restore_durable(saved: Option<&Value>, now: u64) -> Result<Restored, String> {
-    let jobs = match saved {
-        Some(Value::Object(document)) => {
-            if let Some(version) = document.get("version")
-                && version.as_f64() != Some(JOURNAL_VERSION as f64)
-            {
-                return Err(format!(
-                    "Cannot resume: session value {JOURNAL_NAMESPACE} has format version {version}, but this Ultron reads only format version {JOURNAL_VERSION}. It was left unchanged; open the session with the Ultron version that wrote it, or upgrade."
-                ));
-            }
-            document
-                .get("jobs")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
+fn saved_jobs(saved: Option<&JsonValue>) -> Result<Vec<JsonValue>, String> {
+    let Some(JsonValue::Object(document)) = saved else {
+        return Ok(Vec::new());
     };
+    if let Some(version) = document.get("version")
+        && version.as_f64() != Some(JOURNAL_VERSION as f64)
+    {
+        return Err(format!(
+            concat!(
+                "Cannot resume: session value {ns} has format version {version}, ",
+                "but this Ultron reads only format version {expected}. It was left unchanged; ",
+                "open the session with the Ultron version that wrote it, or upgrade."
+            ),
+            ns = JOURNAL_NAMESPACE,
+            version = version,
+            expected = JOURNAL_VERSION,
+        ));
+    }
+    Ok(document
+        .get("jobs")
+        .and_then(JsonValue::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// Restore the journal (`saved` is the session value, None when unset) at time `now` (ms).
+pub fn restore_durable(saved: Option<&JsonValue>, now: u64) -> Result<Restored, String> {
+    let jobs = saved_jobs(saved)?;
+
     let mut changed = false;
     let records = jobs
         .iter()
-        .map(|saved| {
-            let mut job = JobRecord::from_value(saved);
+        .map(|entry| {
+            let mut job = JobRecord::from_value(entry);
             if job.tail.is_empty() {
                 job.tail = file_tail(&job);
             }
@@ -225,21 +236,27 @@ pub fn restore_durable(saved: Option<&Value>, now: u64) -> Result<Restored, Stri
             job
         })
         .collect::<Vec<_>>();
+
     let persist = changed.then(|| persisted(&records));
     Ok(Restored { records, persist })
 }
 
-/// The journal document: every record with its tail left out (it would be rewritten with every job).
-pub fn persisted(records: &[JobRecord]) -> Value {
-    let jobs: Vec<Value> = records
+/// The journal document: every record with its tail left out.
+pub fn persisted(records: &[JobRecord]) -> JsonValue {
+    let jobs: Vec<JsonValue> = records
         .iter()
         .map(|record| {
             let mut value = record.to_value();
-            value["tail"] = json!("");
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("tail".into(), JsonValue::from(""));
+            }
             value
         })
         .collect();
-    json!({ "version": JOURNAL_VERSION, "jobs": jobs })
+    let mut map = JsonMap::new();
+    map.insert("version".into(), JsonValue::from(JOURNAL_VERSION));
+    map.insert("jobs".into(), JsonValue::Array(jobs));
+    JsonValue::Object(map)
 }
 
 /// One-line completion summary: the last three non-empty output lines, at most `max_chars` UTF-16 units.
@@ -254,14 +271,19 @@ pub fn job_summary(record: &JobRecord, max_chars: usize) -> String {
     let status = match (record.status, &record.error) {
         (Status::Completed, _) => format!(
             "exit {}",
-            record.exit_code.map_or("null".to_owned(), |code| code.to_string())
+            record
+                .exit_code
+                .map_or("null".to_owned(), |code| code.to_string())
         ),
         (status, Some(error)) if !error.is_empty() => format!("{}: {error}", status.as_str()),
         (status, _) => status.as_str().to_owned(),
     };
     let units: Vec<u16> = text.encode_utf16().collect();
     let body = if units.len() > max_chars {
-        format!("…{}", String::from_utf16_lossy(&units[units.len() - (max_chars - 1)..]))
+        format!(
+            "…{}",
+            String::from_utf16_lossy(&units[units.len() - (max_chars - 1)..])
+        )
     } else {
         text
     };
@@ -273,20 +295,22 @@ pub fn job_summary(record: &JobRecord, max_chars: usize) -> String {
 }
 
 /// The `job_done` event for a job that ended while nobody waited on it and its root turn was not aborted.
-pub fn job_event(record: &JobRecord, awaited: bool, root_aborted: bool) -> Option<Value> {
+pub fn job_event(record: &JobRecord, awaited: bool, root_aborted: bool) -> Option<JsonValue> {
     if awaited || root_aborted {
         return None;
     }
-    let mut event = json!({
-        "kind": "job_done",
-        "id": record.id,
-        "status": record.status.as_str(),
-        "summary": job_summary(record, 240),
-        "fetch": format!("await rlm.job(\"{}\")", record.id),
-        "lane": record.lane,
-    });
+    let mut map = JsonMap::new();
+    map.insert("kind".into(), JsonValue::from("job_done"));
+    map.insert("id".into(), JsonValue::from(record.id.as_str()));
+    map.insert("status".into(), JsonValue::from(record.status.as_str()));
+    map.insert("summary".into(), JsonValue::from(job_summary(record, 240)));
+    map.insert(
+        "fetch".into(),
+        JsonValue::from(format!("await rlm.job(\"{}\")", record.id)),
+    );
+    map.insert("lane".into(), JsonValue::from(record.lane.as_str()));
     if let Some(root) = &record.root_id {
-        event["rootId"] = json!(root);
+        map.insert("rootId".into(), JsonValue::from(root.as_str()));
     }
-    Some(event)
+    Some(JsonValue::Object(map))
 }

@@ -5,6 +5,9 @@
 
 // Support modules are declared here, once; the files reach them through `crate::`.
 
+#[macro_use]
+#[path = "common/json_macro.rs"]
+mod json_macro;
 mod agents_support;
 mod common;
 mod g3_support;

@@ -1,17 +1,12 @@
 //! Isolation for the host's operations, from the `sandbox` crate.
-//!
-//! [`Host::sandboxed`] turns it on: shell commands (blocking bash and shell jobs) run under the session's
-//! [`sandbox::Launcher`]. Writes (runtime.py's `write`/`edit`, through `files.before_write`) are also contained:
-//! outside the sandbox's writable paths they are blocked, as the shell's would be. There are no approvals: every
-//! operation the sandbox contains is allowed.
 
 use crate::{Guard, Host};
 use sandbox::Settings;
 use sandbox::launcher::{Launcher, Mechanism, Policy, SANDBOX_PATH};
 use sandbox::settings::Mode;
-use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
+use ultron_json::{JsonMap, JsonValue};
 
 /// The write containment check in front of another guard (Loki, file hooks), which still runs after it.
 pub struct SandboxGuard {
@@ -24,11 +19,14 @@ impl Guard for SandboxGuard {
         self.inner.before_shell(lane, command)
     }
 
-    fn before_write(&self, lane: &str, path: &str, content: &str) -> Value {
+    fn before_write(&self, lane: &str, path: &str, content: &str) -> JsonValue {
         if self.launcher.mode != Mode::Off {
             let target = self.launcher.policy.cwd.join(path);
             if !self.launcher.policy.may_write(&target) {
-                return json!({ "blocked": true, "reason": outside_message(&self.launcher.policy) });
+                let mut map = JsonMap::new();
+                map.insert("blocked".into(), JsonValue::from(true));
+                map.insert("reason".into(), JsonValue::from(outside_message(&self.launcher.policy)));
+                return JsonValue::Object(map);
             }
         }
         self.inner.before_write(lane, path, content)
@@ -38,7 +36,7 @@ impl Guard for SandboxGuard {
         self.inner.after_read(lane, path, content)
     }
 
-    fn guard_stats(&self) -> Vec<Value> {
+    fn guard_stats(&self) -> Vec<JsonValue> {
         self.inner.guard_stats()
     }
 
@@ -71,10 +69,6 @@ impl Guard for SandboxGuard {
     }
 }
 
-/// The environment a sandbox policy is built from: the host's base environment (the session's, see
-/// [`Host::with_base_env`]); a host without one gets an empty environment plus `PATH` = [`SANDBOX_PATH`] and `HOME` =
-/// the sandbox's `home`, never this process's environment (its PATH, credentials or `DOCKER_HOST` would otherwise
-/// reach the sandbox and its launcher).
 fn sandbox_host_env(base: Option<&[(String, String)]>, home: &Path) -> Vec<(String, String)> {
     match base {
         Some(env) => env.to_vec(),
@@ -86,7 +80,11 @@ fn sandbox_host_env(base: Option<&[(String, String)]>, home: &Path) -> Vec<(Stri
 }
 
 fn outside_message(policy: &Policy) -> String {
-    let roots: Vec<String> = policy.writable.iter().map(|p| p.display().to_string()).collect();
+    let roots: Vec<String> = policy
+        .writable
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
     format!(
         "it is outside the sandbox's writable paths ({}); add the path to sandbox.writable to allow it",
         roots.join(", ")
@@ -94,18 +92,15 @@ fn outside_message(policy: &Policy) -> String {
 }
 
 impl Host {
-    /// Run this host's shell commands isolated and contain its writes by `settings` (`sandbox.*`). `home` is the
-    /// user's home, `tmp` the session temp dir, also bound over /tmp inside (None: a fresh one under
-    /// `jsrt::fs::temp_dir()`).
-    pub fn sandboxed(self, settings: &Value, home: &Path, tmp: Option<&Path>) -> Self {
+    /// Run this host's shell commands isolated and contain its writes by `settings` (`sandbox.*`).
+    pub fn sandboxed(self, settings: &JsonValue, home: &Path, tmp: Option<&Path>) -> Self {
         self.sandboxed_under(settings, home, tmp, None)
     }
 
-    /// [`Host::sandboxed`] under `mechanism` instead of the strongest one that works here (tests run every backend
-    /// this way; None runs unisolated, as `auto` does when nothing works).
+    /// [`Host::sandboxed`] under `mechanism` instead of the strongest one that works here.
     pub fn sandboxed_with_mechanism(
         self,
-        settings: &Value,
+        settings: &JsonValue,
         home: &Path,
         tmp: Option<&Path>,
         mechanism: Option<Mechanism>,
@@ -115,7 +110,7 @@ impl Host {
 
     fn sandboxed_under(
         mut self,
-        settings: &Value,
+        settings: &JsonValue,
         home: &Path,
         tmp: Option<&Path>,
         mechanism: Option<Option<Mechanism>>,

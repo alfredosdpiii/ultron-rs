@@ -6,11 +6,12 @@
 //! list` reads the journals, `ultron schedule cancel` goes through the running server, and without a server it
 //! writes the journal itself.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, SERVER_ID, ServerProcess, assert_no_processes, provider, sse, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -95,27 +96,27 @@ fn fired(sessions: &Path) -> Vec<(String, u64)> {
     let text = std::fs::read_to_string(session_file(sessions)).unwrap();
     text.lines()
         .skip(1)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| ultron_json::parse(l).ok())
         .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
-        .filter(|w| w["kind"] == "entry" && w["type"] == "message" && w["message"]["customType"] == "ultron.schedule")
+        .filter(|w| w.at("kind") == "entry" && w.at("type") == "message" && w.at("message").at("customType") == "ultron.schedule")
         .map(|e| {
-            let details = &e["message"]["details"];
+            let details = e.at("message").at("details").as_value();
             (
-                details["name"].as_str().unwrap_or_default().to_string(),
-                details["run"].as_u64().unwrap_or(0),
+                details.at("name").as_str().unwrap_or_default().to_string(),
+                details.at("run").as_u64().unwrap_or(0),
             )
         })
         .collect()
 }
 
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
@@ -154,7 +155,7 @@ fn cli_daemon_schedules_fire_restart_collapse_and_cancel_through_the_product() {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -176,7 +177,7 @@ fn cli_daemon_schedules_fire_restart_collapse_and_cancel_through_the_product() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(answered["error"], Value::Null, "{answered}");
+    assert_eq!(answered.at("error"), Value::Null, "{answered}");
     connection.disconnect();
     // The worker retires without its client; the schedule stays with the session.
     wait_until("the worker retires", &home.root, || workers(&home.root) == 0);
@@ -287,8 +288,8 @@ fn generations(home: &Home) -> usize {
 /// `{error, at, due}` the server kept for the session's schedule `id`.
 fn kept_error(home: &Home, session: &str, id: &str) -> Option<Value> {
     let text = std::fs::read_to_string(home.server_dir().join("schedule-errors.json")).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    Some(value[session][id].clone()).filter(|v| !v.is_null())
+    let value: Value = ultron_json::from_json_str(&text).ok()?;
+    Some(value.at(session).at(id).clone()).filter(|v| !v.is_null())
 }
 
 #[test]
@@ -333,10 +334,10 @@ fn cli_daemon_schedules_list_wakes_the_instance_and_a_failed_delivery_stays_due(
     });
     let kept = kept_error(&home, &session, &id).unwrap();
     assert_eq!(
-        (kept["at"].clone(), kept["due"].clone()),
+        (kept.at("at").clone(), kept.at("due").clone()),
         (json!(T0 + HOUR + 5), json!(T0 + HOUR))
     );
-    let error = kept["error"].as_str().unwrap().to_string();
+    let error = kept.at("error").as_str().unwrap().to_string();
     assert!(error.contains("No API key found for anthropic"), "{error}");
     // Not counted: still due on its slot, the error shown.
     let (_, out, _) = no_key(&["schedule", "list"]);
@@ -348,7 +349,7 @@ fn cli_daemon_schedules_list_wakes_the_instance_and_a_failed_delivery_stays_due(
     wait_until("the worker retires", &home.root, || workers(&home.root) == 0);
     std::fs::write(&clock, (T0 + HOUR + 5 + 60_000).to_string()).unwrap();
     wait_until("the retry", &home.root, || {
-        kept_error(&home, &session, &id).is_some_and(|e| e["at"] == json!(T0 + HOUR + 5 + 60_000))
+        kept_error(&home, &session, &id).is_some_and(|e| e.at("at") == json!(T0 + HOUR + 5 + 60_000))
     });
     assert_eq!(generations(&home), 1);
     // Cancelled: nothing is pending and the server retires.

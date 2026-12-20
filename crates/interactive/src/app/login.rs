@@ -203,7 +203,7 @@ impl App {
             enabled.filter(|ids| !(ids.len() == available.len() && ids.iter().all(|id| available.contains(id))));
         let value = patterns
             .as_ref()
-            .map_or(serde_json::Value::Null, |p| serde_json::json!(p));
+            .map_or(ultron_json::JsonValue::Null, |p| json!(p));
         self.send(LaneCommand::SaveSetting {
             key: "enabledModels".into(),
             value,
@@ -260,7 +260,7 @@ impl App {
         }
         match option.api_key_method.clone() {
             Some((method, true)) if option.generic_login => {
-                let mut input = tui::Input::new(self.keys.clone()).with_options(None, None, None, Some("•"));
+                let mut input = tui::input::Input::new(self.keys.clone()).with_options(None, None, None, Some("•"));
                 input.focused = true;
                 self.set_panel(Some(Panel::LoginPrompt {
                     provider: option,

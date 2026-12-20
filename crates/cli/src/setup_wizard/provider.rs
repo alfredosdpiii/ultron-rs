@@ -9,7 +9,7 @@ use crate::setup_core::{self, CustomEndpoint};
 use ai::Model;
 use config::settings::SettingsManager;
 use interactive::selectors::AuthProvider;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -323,7 +323,7 @@ fn ask_endpoint_model_ids<U: SetupUi>(
         };
         let ids = setup_core::parse_model_ids(&answer);
         let unknown: Vec<String> =
-            listed.map_or_default(|l| ids.iter().filter(|id| !l.contains(id)).cloned().collect());
+            listed.map_or_else(Vec::new, |l| ids.iter().filter(|id| !l.contains(id)).cloned().collect());
         if unknown.is_empty()
             || confirm(
                 ui,
@@ -473,7 +473,7 @@ fn save_default_model<U: SetupUi>(
         &format!(
             "✓ Default model saved: {}{}.",
             describe(model),
-            thinking.map_or_default(|t| format!(", thinking {t}"))
+            thinking.map_or_else(String::new, |t| format!(", thinking {t}"))
         ),
         Tone::Success,
     );
@@ -561,7 +561,7 @@ fn test_and_report<U: SetupUi>(ui: &mut U, deps: &SetupDeps, model: &Model) -> R
     )?;
     let seconds = jsrt::number::to_fixed(result.ms as f64 / 1000.0, 1);
     if result.ok {
-        let reply = result.reply.as_deref().map_or_default(|r| {
+        let reply = result.reply.as_deref().map_or_else(String::new, |r| {
             let collapsed = r
                 .split(jsrt::string::is_space)
                 .filter(|s| !s.is_empty())

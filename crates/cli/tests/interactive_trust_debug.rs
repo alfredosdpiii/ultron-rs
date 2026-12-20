@@ -22,9 +22,10 @@ fn cli_interactive_trust_debug_and_reload_work_through_the_worker() {
     tui.wait("Saved decision: none");
     tui.send_keys(&["Down", "Down", "Enter"]);
     tui.wait("Saved trust decision: untrusted. Restart ultron for this to take effect.");
-    let trust: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(agent.join("trust.json")).unwrap()).unwrap();
-    assert_eq!(trust[cwd.display().to_string()], false, "{trust}");
+    use crate::json_ext::JsonExt;
+    let trust: ultron_json::JsonValue =
+        ultron_json::from_json_str(&std::fs::read_to_string(agent.join("trust.json")).unwrap()).unwrap();
+    assert_eq!(trust.at(&cwd.display().to_string()), false, "{trust}");
     // Reopened, the saved decision is shown and preselected.
     tui.send_text("/trust");
     tui.send_keys(&["Enter"]);

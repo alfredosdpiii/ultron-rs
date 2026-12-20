@@ -5,34 +5,35 @@
 //! queued while the session is idle reach the next prompt's request before the prompt, in the order they were queued
 //! (lane.ts `selectAcceptedInbox`). A prompt template's `/name args` is expanded in the session itself.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, SERVER_ID, assert_no_processes, provider, start_server, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::time::{Duration, Instant};
 
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
 
 /// The message the TypeScript controller's `operation` hands its lane for `text`.
 fn typescript(operation: &str, text: &str) -> String {
-    let fixture: Value = serde_json::from_str(include_str!("../../session-core/fixtures/review_command.json")).unwrap();
-    fixture["cases"]
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../session-core/fixtures/review_command.json")).unwrap();
+    fixture.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["operation"] == operation && c["text"] == text)
-        .unwrap()["message"]
+        .find(|c| c.at("operation") == operation && c.at("text") == text)
+        .unwrap().at("message")
         .as_str()
         .unwrap()
         .to_string()
@@ -53,7 +54,7 @@ fn cli_daemon_review_command_expands_for_every_client_entry_like_typescript() {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -78,8 +79,8 @@ fn cli_daemon_review_command_expands_for_every_client_entry_like_typescript() {
             .unwrap()
     };
 
-    assert_eq!(controller("steer", "/review main")["accepted"], true);
-    assert_eq!(controller("followUp", "plain text")["accepted"], true);
+    assert_eq!(controller("steer", "/review main").at("accepted"), true);
+    assert_eq!(controller("followUp", "plain text").at("accepted"), true);
     // The TUI's and RPC clients' command set.
     connection
         .call(
@@ -90,7 +91,7 @@ fn cli_daemon_review_command_expands_for_every_client_entry_like_typescript() {
         )
         .unwrap();
     let answered = controller("prompt", "/review");
-    assert_eq!(answered["accepted"], true, "{answered}");
+    assert_eq!(answered.at("accepted"), true, "{answered}");
     let deadline = Instant::now() + HANG_GUARD;
     while provider.requests.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "no request");
@@ -131,7 +132,7 @@ fn cli_daemon_prompt_templates_expand_for_prompts_and_queued_messages() {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -156,11 +157,11 @@ fn cli_daemon_prompt_templates_expand_for_prompts_and_queued_messages() {
             .unwrap()
     };
 
-    assert_eq!(controller("steer", "/fix cache \"in lru.rs\"")["accepted"], true);
-    assert_eq!(controller("followUp", "/nofix keep me")["accepted"], true);
-    assert_eq!(controller("followUp", "please /fix this")["accepted"], true);
+    assert_eq!(controller("steer", "/fix cache \"in lru.rs\"").at("accepted"), true);
+    assert_eq!(controller("followUp", "/nofix keep me").at("accepted"), true);
+    assert_eq!(controller("followUp", "please /fix this").at("accepted"), true);
     let answered = controller("prompt", "/fix parser in lexer.rs");
-    assert_eq!(answered["accepted"], true, "{answered}");
+    assert_eq!(answered.at("accepted"), true, "{answered}");
     let deadline = Instant::now() + HANG_GUARD;
     while provider.requests.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "no request");

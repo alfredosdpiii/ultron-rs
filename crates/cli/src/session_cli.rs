@@ -5,7 +5,7 @@
 use crate::Env;
 use daemon::instance::{self, Kind};
 use protocol::RpcTarget;
-use serde_json::json;
+
 use std::io::{Read, Write};
 
 const USAGE: &str = "Usage: ultron session send <session id> <message|->";

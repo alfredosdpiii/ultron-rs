@@ -6,7 +6,8 @@
 //! wins (`options.x ?? settings.x`). An invalid timeout fails the request with `Invalid <setting> setting: <value>`,
 //! as TypeScript's `parseTimeoutSetting` throws while building it.
 
-use serde_json::{Map, Value};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RequestSettings {
@@ -38,7 +39,7 @@ impl RequestSettings {
         };
         RequestSettings {
             thinking_budgets: config::keys::thinking_budgets(settings)
-                .and_then(|budgets| serde_json::from_value(budgets.clone()).ok()),
+                .and_then(|budgets| ultron_json::JsonDecode::from_json(budgets).ok()),
             websocket_connect_timeout_ms: config::keys::websocket_connect_timeout_ms(settings),
             stream: config::keys::provider_request_options(settings).map(Some),
             transport: settings.get("transport").and_then(Value::as_str).map(str::to_string),
@@ -53,7 +54,7 @@ impl RequestSettings {
     /// The stream options as the session's harness keeps them (an operation's `streamOptions`): `None` when the
     /// settings fill none or are invalid.
     pub fn stream_options(&self) -> Option<Value> {
-        let mut options: Map<String, Value> = match &self.stream {
+        let mut options: Map = match &self.stream {
             Ok(Some(Value::Object(options))) => options.clone(),
             _ => return None,
         };
@@ -83,15 +84,15 @@ impl RequestSettings {
 
 fn apply_stream_defaults(base: &mut ai::StreamOptions, stream: &Value) {
     if base.timeout_ms.is_none() {
-        base.timeout_ms = stream["timeoutMs"]
+        base.timeout_ms = stream.at("timeoutMs")
             .as_f64()
             .filter(|t| t.is_finite() && *t >= 0.0)
             .map(|t| t.floor() as u64);
     }
     if base.max_retries.is_none() {
-        base.max_retries = stream["maxRetries"].as_u64().map(|n| n.min(u64::from(u32::MAX)) as u32);
+        base.max_retries = stream.at("maxRetries").as_u64().map(|n| n.min(u64::from(u32::MAX)) as u32);
     }
     if base.max_retry_delay_ms.is_none() {
-        base.max_retry_delay_ms = stream["maxRetryDelayMs"].as_f64();
+        base.max_retry_delay_ms = stream.at("maxRetryDelayMs").as_f64();
     }
 }

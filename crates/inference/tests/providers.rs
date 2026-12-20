@@ -1,38 +1,29 @@
-//! Frames reach every provider API the session streams. Replays crates/inference/fixtures/providers.json, recorded by
-//! fixtures/generate-providers.mjs from the TypeScript host (NativeRlmHost + InferenceRuntime of inference.ts) whose
-//! frame lanes call pi-ai's `streamSimple` of the model's API with the runtime's system prompt and `before_payload`
-//! hook: the same `rlm.infer` goes through `Inference` and crates/ai's API dispatch over real HTTP to a 127.0.0.1
-//! server answering with the same canned responses (taken from the ai crate's provider fixtures), and must send the
-//! same requests (method, path, JSON body: system prompt, output cap, thinking budget, response schema) and return
-//! the same result. The Claude Code CLI frame runs the ai crate's fake `claude` and must hand it the same argv,
-//! output cap and prompt. The fixture's capOutputTokens / withContractSchema table is replayed against `payload`.
+//! Replays `fixtures/providers.json` against `Inference` over real local HTTP and the fake
+//! `claude` CLI, plus the `cap_output_tokens` / `with_contract_schema` table.
 
 use crate::common;
 
 use ai::ReqwestTransport;
+use common::{TempDir, ai_fixtures_dir, json_obj};
 use inference::Inference;
 use inference::payload::{cap_output_tokens, with_contract_schema};
 use kernel::{EchoHandler, HostHandler, Signal};
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonDecode, JsonValue};
 
-const AI_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ai/fixtures");
-
-fn fixture() -> Value {
+fn fixture() -> JsonValue {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/providers.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// A provider on 127.0.0.1: records each request, answers with the next canned response (status, headers, chunks)
-/// and closes; a WebSocket upgrade is refused with 404, as the generator's server does.
 #[derive(Clone, Default)]
 struct Server {
-    queue: Arc<Mutex<Vec<Value>>>,
-    requests: Arc<Mutex<Vec<Value>>>,
+    queue: Arc<Mutex<Vec<JsonValue>>>,
+    requests: Arc<Mutex<Vec<JsonValue>>>,
 }
 
 impl Server {
@@ -50,77 +41,40 @@ impl Server {
         addr
     }
 
-    fn serve(&self, stream: TcpStream) {
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
-        }
-        let mut parts = line.split_whitespace();
-        let method = parts.next().unwrap_or_default().to_string();
-        let url = parts.next().unwrap_or_default().to_string();
-        let mut headers = HashMap::new();
-        loop {
-            let mut header = String::new();
-            reader.read_line(&mut header).unwrap();
-            let header = header.trim_end();
-            if header.is_empty() {
-                break;
-            }
-            if let Some((name, value)) = header.split_once(':') {
-                headers.insert(name.trim().to_lowercase(), value.trim().to_string());
-            }
-        }
-        let mut stream = stream;
-        if headers.contains_key("upgrade") {
-            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-            return;
-        }
+    fn read_request_body(
+        reader: &mut BufReader<TcpStream>,
+        headers: &HashMap<String, String>,
+    ) -> Vec<u8> {
         let mut body = Vec::new();
         if let Some(length) = headers.get("content-length") {
             body.resize(length.parse().unwrap(), 0);
             reader.read_exact(&mut body).unwrap();
-        } else if headers
-            .get("transfer-encoding")
-            .is_some_and(|te| te.contains("chunked"))
-        {
-            loop {
-                let mut size = String::new();
-                reader.read_line(&mut size).unwrap();
-                let size = usize::from_str_radix(size.trim(), 16).unwrap();
-                let mut chunk = vec![0; size + 2];
-                reader.read_exact(&mut chunk).unwrap();
-                if size == 0 {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..size]);
-            }
+            return body;
         }
-        // Codex sends its SSE body zstd-compressed (`Content-Encoding: zstd`), as the TS server decodes it.
-        let body = ai::http::decode_wire_body(headers.get("content-encoding").map(String::as_str), &body).unwrap();
-        let text = String::from_utf8_lossy(&body).into_owned();
-        let body = if text.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&text).unwrap_or(Value::String(text))
-        };
-        self.requests
-            .lock()
-            .unwrap()
-            .push(json!({"method": method, "url": url, "body": body}));
-        let canned = {
-            let mut queue = self.queue.lock().unwrap();
-            (!queue.is_empty()).then(|| queue.remove(0))
-        };
-        let Some(canned) = canned else {
-            let _ = stream.write_all(
-                b"HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"unexpected request\"}}",
-            );
-            return;
-        };
-        let status = canned["status"].as_u64().unwrap_or(200);
+        let is_chunked = headers
+            .get("transfer-encoding")
+            .is_some_and(|val| val.contains("chunked"));
+        if !is_chunked {
+            return body;
+        }
+        loop {
+            let mut size_line = String::new();
+            reader.read_line(&mut size_line).unwrap();
+            let size = usize::from_str_radix(size_line.trim(), 16).unwrap();
+            let mut chunk = vec![0; size + 2];
+            reader.read_exact(&mut chunk).unwrap();
+            if size == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..size]);
+        }
+        body
+    }
+
+    fn write_canned(stream: &mut TcpStream, canned: &JsonValue) {
+        let status = canned.get("status").and_then(JsonValue::as_u64).unwrap_or(200);
         let mut head = format!("HTTP/1.1 {status} OK\r\nconnection: close\r\n");
-        match canned["headers"].as_object() {
+        match canned.get("headers").and_then(JsonValue::as_object) {
             Some(headers) => {
                 for (name, value) in headers {
                     head.push_str(&format!("{name}: {}\r\n", value.as_str().unwrap()));
@@ -130,36 +84,106 @@ impl Server {
         }
         head.push_str("\r\n");
         let _ = stream.write_all(head.as_bytes());
-        for chunk in canned["chunks"].as_array().unwrap() {
+
+        for chunk in canned.get("chunks").and_then(JsonValue::as_array).unwrap() {
             let bytes: Vec<u8> = match chunk {
-                Value::String(text) => text.as_bytes().to_vec(),
-                Value::Array(bytes) => bytes.iter().map(|b| b.as_u64().unwrap() as u8).collect(),
+                JsonValue::String(text) => text.as_bytes().to_vec(),
+                JsonValue::Array(items) => items
+                    .iter()
+                    .map(|item| item.as_u64().unwrap() as u8)
+                    .collect(),
                 other => panic!("bad chunk {other}"),
             };
             let _ = stream.write_all(&bytes);
             let _ = stream.flush();
         }
     }
+
+    fn serve(&self, mut stream: TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+
+        let mut parts = line.split_whitespace();
+        let method = parts.next().unwrap_or_default().to_string();
+        let url = parts.next().unwrap_or_default().to_string();
+        let mut headers = HashMap::new();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let trimmed = header.trim_end();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':') {
+                headers.insert(name.trim().to_lowercase(), value.trim().to_string());
+            }
+        }
+
+        if headers.contains_key("upgrade") {
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+            return;
+        }
+
+        let raw_body = Self::read_request_body(&mut reader, &headers);
+        let text = String::from_utf8_lossy(&raw_body).into_owned();
+        let body = if text.is_empty() {
+            JsonValue::Null
+        } else {
+            ultron_json::parse(&text).unwrap_or(JsonValue::String(text))
+        };
+
+        self.requests.lock().unwrap().push(json_obj([
+            ("method", JsonValue::from(method)),
+            ("url", JsonValue::from(url)),
+            ("body", body),
+        ]));
+
+        let canned = {
+            let mut queue = self.queue.lock().unwrap();
+            (!queue.is_empty()).then(|| queue.remove(0))
+        };
+        let Some(canned) = canned else {
+            let reply = concat!(
+                "HTTP/1.1 500 Internal Server Error\r\n",
+                "content-type: application/json\r\n",
+                "connection: close\r\n\r\n",
+                r#"{"error":{"message":"unexpected request"}}"#,
+            );
+            let _ = stream.write_all(reply.as_bytes());
+            return;
+        };
+
+        Self::write_canned(&mut stream, &canned);
+    }
 }
 
-fn substituted(value: &Value, host: &str) -> Value {
-    serde_json::from_str(
+fn substituted(value: &JsonValue, host: &str, fixtures_dir: &str) -> JsonValue {
+    ultron_json::parse(
         &value
             .to_string()
             .replace("<host>", host)
-            .replace("<fixtures>", AI_FIXTURES),
+            .replace("<fixtures>", fixtures_dir),
     )
     .unwrap()
 }
 
-fn normalized(value: &Value, host: &str) -> Value {
+fn normalized(value: &JsonValue, host: &str) -> JsonValue {
     let text = value.to_string().replace(host, "<host>");
     let mut out = String::new();
     let mut rest = text.as_str();
-    while let Some(at) = rest.find("frame-") {
-        out.push_str(&rest[..at + 6]);
-        let tail = &rest[at + 6..];
-        if tail.len() >= 36 && tail[..36].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+    while let Some(pos) = rest.find("frame-") {
+        out.push_str(&rest[..pos + 6]);
+        let tail = &rest[pos + 6..];
+        if tail.len() >= 36
+            && tail[..36]
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
             out.push_str("ID");
             rest = &tail[36..];
         } else {
@@ -167,22 +191,36 @@ fn normalized(value: &Value, host: &str) -> Value {
         }
     }
     out.push_str(rest);
-    serde_json::from_str(&out).unwrap()
+    ultron_json::parse(&out).unwrap()
 }
 
-/// One scenario's `rlm.infer` through `Inference` over real HTTP: the host's result and the requests sent.
-fn run(scenario: &Value, dir: &Path) -> (Value, Vec<Value>, Option<String>) {
+fn run(scenario: &JsonValue, dir: &Path) -> (JsonValue, Vec<JsonValue>, Option<String>) {
+    let fixtures_dir = ai_fixtures_dir().display().to_string();
     let server = Server::default();
-    *server.queue.lock().unwrap() = scenario["responses"].as_array().cloned().unwrap_or_default();
+    *server.queue.lock().unwrap() = scenario
+        .get("responses")
+        .and_then(JsonValue::as_array)
+        .cloned()
+        .unwrap_or_default();
     let host = server.start();
-    let model: ai::Model = serde_json::from_value(substituted(&scenario["model"], &host)).unwrap();
-    let mut env: ai::env::ProviderEnv = serde_json::from_value(substituted(
-        scenario.get("env").filter(|e| !e.is_null()).unwrap_or(&json!({})),
-        &host,
-    ))
-    .unwrap();
+
+    let model_json = substituted(scenario.get("model").unwrap(), &host, &fixtures_dir);
+    let model = ai::Model::from_json(&model_json).unwrap();
+    let empty_obj = json_obj([]);
+    let raw_env = scenario
+        .get("env")
+        .filter(|val| !val.is_null())
+        .unwrap_or(&empty_obj);
+    let env_json = substituted(raw_env, &host, &fixtures_dir);
+    let mut env: ai::env::ProviderEnv = env_json
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, val)| (key.clone(), val.as_str().unwrap().to_string()))
+        .collect();
+
     let mut log = None;
-    if let Some(reply) = scenario["cliReply"].as_str() {
+    if let Some(reply) = scenario.get("cliReply").and_then(JsonValue::as_str) {
         let cli = dir.join("claude-DIR");
         std::fs::create_dir_all(&cli).unwrap();
         std::fs::write(cli.join("reply"), reply).unwrap();
@@ -190,7 +228,7 @@ fn run(scenario: &Value, dir: &Path) -> (Value, Vec<Value>, Option<String>) {
         for (key, value) in [
             (
                 ai::claude_code_cli::CLAUDE_CODE_BIN_ENV,
-                format!("{AI_FIXTURES}/fake-claude/claude"),
+                format!("{fixtures_dir}/fake-claude/claude"),
             ),
             (ai::claude_code_cli::CLAUDE_CODE_WARM_ENV, "0".into()),
             ("FAKE_CLAUDE_REPLY", cli.join("reply").display().to_string()),
@@ -200,127 +238,146 @@ fn run(scenario: &Value, dir: &Path) -> (Value, Vec<Value>, Option<String>) {
         }
         log = Some(cli.join("log"));
     }
-    let transport: Arc<dyn ai::Transport> = Arc::new(ReqwestTransport::new(None));
+
+    let transport: Arc<dyn ai::Transport> = Arc::new(ReqwestTransport::for_env(&|_| None, None));
     let handler = Inference::new(
         Arc::new(EchoHandler),
         model,
-        scenario["apiKey"].as_str().map(str::to_string),
+        scenario
+            .get("apiKey")
+            .and_then(JsonValue::as_str)
+            .map(str::to_string),
         transport.clone(),
         dir.join("context"),
     )
     .with_stream(Arc::new(common::EnvStream { env, transport }));
-    let Value::Object(payload) = scenario["payload"].clone() else {
-        panic!("payload")
+
+    let JsonValue::Object(payload) = scenario.get("payload").unwrap().clone() else {
+        panic!("payload must be an object");
     };
     let result = handler.handle("rlm.infer", payload, &Signal::new()).unwrap();
     let requests = server.requests.lock().unwrap().clone();
-    let cli = log.map(|log| {
-        std::fs::read_to_string(log)
+    let cli = log.map(|log_path| {
+        std::fs::read_to_string(log_path)
             .unwrap()
             .replace(&dir.display().to_string(), "<dir>")
-            .replace(AI_FIXTURES, "<fixtures>")
+            .replace(&fixtures_dir, "<fixtures>")
     });
-    let requests = requests.iter().map(|r| normalized(r, &host)).collect();
+    let requests = requests
+        .iter()
+        .map(|req| normalized(req, &host))
+        .collect();
     (normalized(&result, &host), requests, cli)
 }
 
 fn replay(name: &str) {
-    let fixture = fixture();
-    let scenario = fixture["scenarios"]
-        .as_array()
+    let data = fixture();
+    let scenario = data
+        .get("scenarios")
+        .and_then(JsonValue::as_array)
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|item| item.get("name").and_then(JsonValue::as_str) == Some(name))
         .unwrap_or_else(|| panic!("no scenario {name}"));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new("providers");
     let (result, requests, cli) = run(scenario, dir.path());
-    assert_eq!(result, scenario["result"], "{name}: rlm.infer result");
+    assert_eq!(&result, scenario.get("result").unwrap(), "{name}: rlm.infer result");
+
     match cli {
-        Some(cli) => assert_eq!(json!(cli), scenario["cli"], "{name}: the fake claude's argv and stdin"),
+        Some(cli) => assert_eq!(
+            &JsonValue::from(cli),
+            scenario.get("cli").unwrap(),
+            "{name}: the fake claude's argv and stdin"
+        ),
         None => {
-            let expected = scenario["requests"].as_array().unwrap();
+            let expected = scenario
+                .get("requests")
+                .and_then(JsonValue::as_array)
+                .unwrap();
             assert_eq!(requests.len(), expected.len(), "{name}: requests {requests:#?}");
             for (actual, expected) in requests.iter().zip(expected) {
-                assert_eq!(actual["method"], expected["method"], "{name}: method");
-                assert_eq!(actual["url"], expected["url"], "{name}: path");
-                assert_eq!(
-                    jsrt::json::normalize_numbers(actual["body"].clone()).to_string(),
-                    jsrt::json::normalize_numbers(expected["body"].clone()).to_string(),
-                    "{name}: body"
-                );
+                assert_eq!(actual.get("method"), expected.get("method"), "{name}: method");
+                assert_eq!(actual.get("url"), expected.get("url"), "{name}: path");
+                let actual_body =
+                    jsrt::json::normalize_numbers(actual.get("body").cloned().unwrap()).to_string();
+                let expected_body =
+                    jsrt::json::normalize_numbers(expected.get("body").cloned().unwrap())
+                        .to_string();
+                assert_eq!(actual_body, expected_body, "{name}: body");
             }
         }
     }
 }
 
 #[test]
-fn inference_frames_call_anthropic_messages_like_typescript() {
+fn provider_anthropic_messages() {
     replay("anthropic-messages");
 }
 
 #[test]
-fn inference_frames_cap_anthropic_thinking_budgets_like_typescript() {
+fn provider_anthropic_thinking_cap() {
     replay("anthropic-messages-thinking");
 }
 
 #[test]
-fn inference_frames_call_openai_completions_like_typescript() {
+fn provider_openai_completions() {
     replay("openai-completions");
 }
 
 #[test]
-fn inference_frames_call_openai_responses_like_typescript() {
+fn provider_openai_responses() {
     replay("openai-responses");
 }
 
 #[test]
-fn inference_frames_call_azure_openai_responses_like_typescript() {
+fn provider_azure_openai_responses() {
     replay("azure-openai-responses");
 }
 
 #[test]
-fn inference_frames_call_openai_codex_responses_like_typescript() {
+fn provider_openai_codex_responses() {
     replay("openai-codex-responses");
 }
 
 #[test]
-fn inference_frames_call_google_generative_ai_like_typescript() {
+fn provider_google_generative_ai() {
     replay("google-generative-ai");
 }
 
 #[test]
-fn inference_frames_call_google_vertex_like_typescript() {
+fn provider_google_vertex() {
     replay("google-vertex");
 }
 
 #[test]
-fn inference_frames_call_mistral_conversations_like_typescript() {
+fn provider_mistral_conversations() {
     replay("mistral-conversations");
 }
 
 #[test]
-fn inference_frames_call_bedrock_converse_stream_like_typescript() {
+fn provider_bedrock_converse_stream() {
     replay("bedrock-converse-stream");
 }
 
 #[test]
-fn inference_frames_call_pi_messages_like_typescript() {
+fn provider_pi_messages() {
     replay("pi-messages");
 }
 
 #[test]
-fn inference_frames_hand_the_contract_to_the_claude_code_cli_like_typescript() {
+fn provider_claude_code_cli_contract() {
     replay("claude-code-cli");
 }
 
-/// Every scenario of the fixture has a test above.
 #[test]
-fn inference_frames_every_recorded_provider_scenario_is_replayed() {
-    let names: Vec<String> = fixture()["scenarios"]
-        .as_array()
+fn every_provider_scenario_replayed() {
+    let data = fixture();
+    let names: Vec<String> = data
+        .get("scenarios")
+        .and_then(JsonValue::as_array)
         .unwrap()
         .iter()
-        .map(|s| s["name"].as_str().unwrap().to_string())
+        .map(|item| item.get("name").and_then(JsonValue::as_str).unwrap().to_string())
         .collect();
     let source = include_str!("providers.rs");
     for name in names {
@@ -332,19 +389,20 @@ fn inference_frames_every_recorded_provider_scenario_is_replayed() {
 }
 
 #[test]
-fn inference_frame_payload_caps_match_typescript() {
-    for case in fixture()["caps"].as_array().unwrap() {
-        let api = case["api"].as_str().unwrap();
-        let contract = Some(&case["contract"]).filter(|c| !c.is_null());
+fn payload_caps_match_typescript() {
+    let data = fixture();
+    for case in data.get("caps").and_then(JsonValue::as_array).unwrap() {
+        let api = case.get("api").and_then(JsonValue::as_str).unwrap();
+        let contract = case.get("contract").filter(|val| !val.is_null());
         let out = cap_output_tokens(
-            with_contract_schema(case["payload"].clone(), contract, api),
-            case["limit"].as_u64().unwrap(),
+            with_contract_schema(case.get("payload").unwrap().clone(), contract, api),
+            case.get("limit").and_then(JsonValue::as_u64).unwrap(),
             api,
-            case["provider"].as_str().unwrap(),
+            case.get("provider").and_then(JsonValue::as_str).unwrap(),
         );
         assert_eq!(
             jsrt::json::normalize_numbers(out),
-            jsrt::json::normalize_numbers(case["out"].clone()),
+            jsrt::json::normalize_numbers(case.get("out").unwrap().clone()),
             "{case}"
         );
     }

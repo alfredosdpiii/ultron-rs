@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "config",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/jsrt",
+        "//crates/model-scope:model_scope",
+        "//crates/signals",
+        "//ffi/proc_shim",
+        "//libs/ultron_json",
+    ],
+)

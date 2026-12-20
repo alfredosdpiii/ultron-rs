@@ -8,7 +8,8 @@ use crate::agents_support;
 
 use agents_support::{Fixture, Memory, Options, Script, aborted, fixture, lock};
 use kernel::Signal;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -46,7 +47,7 @@ fn assert_matches(got: &Value, want: &Value) {
 fn acceptance_a05_runs_an_explicit_background_job_through_the_same_durable_task_host() {
     let f = host(lane("background answer"), None);
     let started = f.call("background.start", json!({"prompt": "do work"})).unwrap();
-    let id = started["id"].clone();
+    let id = started.at("id").clone();
     assert_matches(
         &f.call("background.result", json!({"id": id})).unwrap(),
         &json!({"status": "succeeded", "value": "background answer", "verification": "unverified"}),
@@ -72,7 +73,7 @@ fn acceptance_a05_runs_deterministic_agents_and_preserves_durable_task_records()
         &json!({"status": "succeeded", "value": {"answer": 42}, "verification": "unverified"}),
     );
     let status = f.call("agents.status", json!({})).unwrap();
-    let last = status["tasks"].as_array().unwrap().last().unwrap().clone();
+    let last = status.at("tasks").as_array().unwrap().last().unwrap().clone();
     assert_matches(&last, &json!({"state": "completed", "result": {"status": "succeeded"}}));
     f.agents.close();
 }
@@ -113,7 +114,7 @@ fn acceptance_a05_cancellation_commits_a_terminal_result_without_waiting_for_a_s
             json!({"definition": "security-reviewer@1", "input": {"request": "review"}}),
         )
         .unwrap();
-    let id = spawned["id"].clone();
+    let id = spawned.at("id").clone();
     assert_eq!(
         f.call("agents.cancel", json!({"id": id})).unwrap(),
         json!({"cancelled": true})
@@ -159,7 +160,7 @@ fn acceptance_a05_timeout_has_a_bounded_range_and_commits_cancellation() {
         )
         .unwrap();
     assert_matches(
-        &f.call("agents.result", json!({"id": spawned["id"]})).unwrap(),
+        &f.call("agents.result", json!({"id": spawned.at("id")})).unwrap(),
         &json!({"status": "cancelled"}),
     );
     let refused = f

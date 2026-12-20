@@ -10,11 +10,22 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use serde_json::{Value, json};
+use ultron_json::{JsonMap, JsonValue as Value};
+
+fn empty_object() -> Value {
+    Value::Object(JsonMap::new())
+}
+
+fn single_field_object(key: &str, value: Value) -> Value {
+    let mut map = JsonMap::new();
+    map.insert(key.to_string(), value);
+    Value::Object(map)
+}
 
 use crate::visualizer::{
-    AgentsStatus, RlmClock, RlmContextState, RlmFrame, RlmPool, RlmProgress, RlmRootCell, RlmSnapshot, RlmTurn,
-    parse_agents_status, parse_context_state, parse_frames, parse_pool, parse_progress, parse_retained,
+    AgentsStatus, RlmClock, RlmContextState, RlmFrame, RlmPool, RlmProgress, RlmRootCell,
+    RlmSnapshot, RlmTurn, parse_agents_status, parse_context_state, parse_frames, parse_pool,
+    parse_progress, parse_retained,
 };
 
 /// Frame summaries the native TUI fetches per poll (client-tui.ts `RLM_FRAME_LIMIT`).
@@ -83,18 +94,22 @@ impl RlmPoller {
                 payload,
             });
         };
-        send("frames", "rlm.frames", json!({ "limit": self.frame_limit }));
-        send("pool", "rlm.pool", json!({}));
-        send("context", "ctx.state", json!({}));
-        send("instances", "instances.list", json!({}));
+        send(
+            "frames",
+            "rlm.frames",
+            single_field_object("limit", Value::from(self.frame_limit)),
+        );
+        send("pool", "rlm.pool", empty_object());
+        send("context", "ctx.state", empty_object());
+        send("instances", "instances.list", empty_object());
     }
 
     /// `agents.status {graph: true}`, or the plain listing once the worker rejected the graph field.
     fn inspect_agents_status(&self, inspect: &mut dyn FnMut(Inspect)) {
         let payload = if self.plain_listing {
-            json!({})
+            empty_object()
         } else {
-            json!({ "graph": true })
+            single_field_object("graph", Value::Bool(true))
         };
         inspect(Inspect {
             tag: "agents".into(),
@@ -106,45 +121,51 @@ impl RlmPoller {
     /// The answer to the inspection tagged `tag`. A failed `agents.status` keeps the last listing and shows the
     /// error; one that rejects `{graph: true}` is asked again at once for the plain listing. A failed `rlm.pool` or
     /// `ctx.state` leaves them unknown; a failed `rlm.frames` or `instances.list` keeps the last answer.
-    pub fn answer(&mut self, tag: &str, result: Result<Value, String>, inspect: &mut dyn FnMut(Inspect)) -> Answered {
-        if let Some((round, id)) = tag.strip_prefix("progress:").and_then(|rest| rest.split_once(':')) {
+    pub fn answer(
+        &mut self,
+        tag: &str,
+        result: Result<Value, String>,
+        inspect: &mut dyn FnMut(Inspect),
+    ) -> Answered {
+        if let Some((round, id)) = tag
+            .strip_prefix("progress:")
+            .and_then(|rest| rest.split_once(':'))
+        {
             return self.progress_answered(round.parse().unwrap_or_default(), id, result);
         }
         if tag == "agents" {
             return self.agents_answered(result, inspect);
         }
         match tag {
-            "frames" => {
-                if let Ok(value) = result {
-                    self.frames = parse_frames(&value);
-                }
-            }
+            "frames" => self.frames = result.map_or_else(|_| self.frames.clone(), |v| parse_frames(&v)),
             "pool" => self.pool = result.ok().and_then(|v| parse_pool(&v)),
             "context" => self.context = result.ok().and_then(|v| parse_context_state(&v)),
             "instances" => {
-                if let Ok(value) = result {
-                    self.retained = parse_retained(&value);
-                }
+                self.retained = result.map_or_else(|_| self.retained.clone(), |v| parse_retained(&v))
             }
             _ => return Answered::NotMine,
         }
         Answered::Other
     }
 
-    fn agents_answered(&mut self, result: Result<Value, String>, inspect: &mut dyn FnMut(Inspect)) -> Answered {
-        match result {
+    fn agents_answered(
+        &mut self,
+        result: Result<Value, String>,
+        inspect: &mut dyn FnMut(Inspect),
+    ) -> Answered {
+        let error = match result {
             Ok(value) => {
                 self.status = Some(parse_agents_status(&value));
                 self.error = None;
+                return Answered::Agents;
             }
-            Err(error) => {
-                if !self.plain_listing && error.contains("Unknown payload field") {
-                    self.plain_listing = true;
-                    self.inspect_agents_status(inspect);
-                }
-                self.error = Some(error);
-            }
+            Err(error) => error,
+        };
+        if !self.plain_listing && error.contains("Unknown payload field") {
+            self.plain_listing = true;
+            self.inspect_agents_status(inspect);
         }
+        self.error = Some(error);
         Answered::Agents
     }
 
@@ -163,14 +184,19 @@ impl RlmPoller {
             inspect(Inspect {
                 tag: format!("progress:{round}:{id}"),
                 request: "progress.assess",
-                payload: json!({ "task_id": id }),
+                payload: single_field_object("task_id", Value::String(id.clone())),
             });
         }
     }
 
     /// One `progress.assess` answer of round `round`; the round's assessments replace the shown ones when the last
     /// answer arrives (a failed or unreadable one is left out).
-    fn progress_answered(&mut self, round: u64, id: &str, result: Result<Value, String>) -> Answered {
+    fn progress_answered(
+        &mut self,
+        round: u64,
+        id: &str,
+        result: Result<Value, String>,
+    ) -> Answered {
         let (current, answers, left) = &mut self.assessing;
         if *current != round || *left == 0 {
             return Answered::Other;

@@ -3,10 +3,11 @@
 //! file, an edited one, a blocked-or-unchanged write and a cell that writes nothing (whose details stay `{}`, as in
 //! TypeScript). The interactive mode draws it under the expanded cell.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 /// Every toolResult message the session committed, in order.
 fn tool_results(value: &Value, out: &mut Vec<Value>) {
@@ -53,7 +54,7 @@ fn session_core_cell_results_carry_the_diff_of_the_files_the_cell_wrote() {
         },
     );
     let ended = a.prompt("edit files");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     assert_eq!(
         std::fs::read_to_string(a.cwd.join("src/app.py")).unwrap(),
         app.replace("return 1", "return 2")
@@ -66,25 +67,23 @@ fn session_core_cell_results_carry_the_diff_of_the_files_the_cell_wrote() {
         results
             .iter()
             .rev()
-            .find(|r| r["toolCallId"] == id)
+            .find(|r| r.at("toolCallId").as_str() == Some(id))
             .unwrap_or_else(|| panic!("no result for {id}: {results:?}"))
             .clone()
     };
     let first = by_call("toolu_1");
-    assert_eq!(first["isError"], false, "{first}");
-    assert_eq!(
-        first["details"],
-        json!({"fileChanges": [
+    assert_eq!(first.at("isError").as_bool(), Some(false), "{first}");
+    assert_eq!(*(first.at("details")), json!({"fileChanges": [
             {"path": "notes/new.txt", "created": true, "diff": "+1 first\n+2 second"},
             {"path": "src/app.py", "created": false,
              "diff": " 1 def f():\n-2     return 1\n+2     return 2\n 3 \n 4 \n   ..."},
         ]})
     );
-    assert_eq!(by_call("toolu_2")["details"], json!({}));
+    assert_eq!(*(by_call("toolu_2").at("details")), json!({}));
     // Secrets are masked in the diff as in the cell's output (the file itself keeps them).
-    let keys = by_call("toolu_3")["details"]["fileChanges"][0].clone();
-    assert_eq!(keys["path"], "keys.env", "{keys}");
-    let diff = keys["diff"].as_str().unwrap();
+    let keys = by_call("toolu_3").at("details").at("fileChanges").idx(0).clone();
+    assert_eq!(keys.at("path").as_str(), Some("keys.env"), "{keys}");
+    let diff = keys.at("diff").as_str().unwrap();
     assert!(
         diff.starts_with("+1 KEY=") && !diff.contains("AKIAQ7XRJ2M4PL3ZWNVB"),
         "{diff}"

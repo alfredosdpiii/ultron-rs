@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "blocking_http",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/kernel",
+        "//ffi/tls_crypto_shim",
+        "//libs/ultron_http",
+    ],
+)

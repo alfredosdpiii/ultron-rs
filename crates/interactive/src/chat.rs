@@ -2,12 +2,13 @@
 //! assistant messages, tool calls drawn by their renderers (the `rlm` cell renderer for `rlm`), notices from
 //! commands, the queued-message display and the working indicator, driven by [`LaneEvent`]s.
 
+use crate::json_ext::JsonExt;
 use std::rc::Rc;
 
 use protocol::custom_types;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
-use tui::Loader;
+use tui::select::Loader;
 use tui::{Component, Spacer, Text, TruncatedText};
 
 use crate::components::{
@@ -20,27 +21,27 @@ use protocol::watch::QueueKind;
 
 /// What the chat shows for a nudge: `auto-continue (n/max)`.
 pub fn nudge_line(message: &Value) -> String {
-    let details = &message["details"];
-    if details["keepGoing"] == true {
-        if details["final"] == true {
+    let details = &message.at("details");
+    if details.at("keepGoing").as_bool() == Some(true) {
+        if details.at("final").as_bool() == Some(true) {
             return "keep-going: limit reached, final report".into();
         }
         return format!(
             "keep-going ({}/{})",
-            details["nudge"].as_u64().unwrap_or(1),
-            details["max"].as_u64().unwrap_or(100)
+            details.at("nudge").as_u64().unwrap_or(1),
+            details.at("max").as_u64().unwrap_or(100)
         );
     }
-    if let Some(guard) = details["guard"].as_str() {
-        return match (details["nudge"].as_u64(), details["max"].as_u64()) {
+    if let Some(guard) = details.at("guard").as_str() {
+        return match (details.at("nudge").as_u64(), details.at("max").as_u64()) {
             (Some(n), Some(max)) => format!("auto-continue: {guard} ({n}/{max})"),
             _ => format!("auto-continue: {guard}"),
         };
     }
     format!(
         "auto-continue ({}/{})",
-        details["nudge"].as_u64().unwrap_or(1),
-        details["max"].as_u64().unwrap_or(5)
+        details.at("nudge").as_u64().unwrap_or(1),
+        details.at("max").as_u64().unwrap_or(5)
     )
 }
 
@@ -48,9 +49,9 @@ pub fn nudge_line(message: &Value) -> String {
 /// project's brief, `memory: project brief, 3 recalled (...)` (or `memory: project brief` alone); `, 1 stale` when
 /// recalled memories quote file text that is gone.
 pub fn memory_line(message: &Value) -> String {
-    let brief = message["details"]["digest"].is_string();
-    let scopes = message["details"]["scopes"].as_array().map_or_default(Vec::as_slice);
-    let count = |scope: &str| scopes.iter().filter(|s| *s == scope).count();
+    let brief = message.at("details").at("digest").is_string();
+    let scopes = message.at("details").at("scopes").as_array().map_or_else(Default::default, Vec::as_slice);
+    let count = |scope: &str| scopes.iter().filter(|s| s.as_str() == Some(scope)).count();
     let parts: Vec<String> = ["project", "global"]
         .into_iter()
         .filter(|scope| count(scope) > 0)
@@ -61,7 +62,7 @@ pub fn memory_line(message: &Value) -> String {
         (true, n) => format!("memory: project brief, {n} recalled ({})", parts.join(", ")),
         (false, n) => format!("memory: {n} recalled ({})", parts.join(", ")),
     };
-    match message["details"]["stale"].as_u64() {
+    match message.at("details").at("stale").as_u64() {
         Some(stale) if stale > 0 => format!("{line}, {stale} stale"),
         _ => line,
     }
@@ -69,23 +70,23 @@ pub fn memory_line(message: &Value) -> String {
 
 /// What the chat shows for a fired schedule: `scheduled: <name> (run n)`.
 pub fn schedule_line(message: &Value) -> String {
-    let details = &message["details"];
+    let details = &message.at("details");
     format!(
         "scheduled: {} (run {})",
-        details["name"].as_str().unwrap_or("schedule"),
-        details["run"].as_u64().unwrap_or(1)
+        details.at("name").as_str().unwrap_or("schedule"),
+        details.at("run").as_u64().unwrap_or(1)
     )
 }
 
 /// What `AssistantMessageComponent` reads from an assistant message.
 pub fn assistant_view(message: &Value) -> AssistantView {
-    let content = message["content"].as_array().map_or_default(|blocks| {
+    let content = message.at("content").as_array().map_or_else(Default::default, |blocks| {
         blocks
             .iter()
-            .filter_map(|b| match b["type"].as_str() {
-                Some("text") => Some(AssistantBlock::Text(b["text"].as_str().unwrap_or("").to_string())),
+            .filter_map(|b| match b.at("type").as_str() {
+                Some("text") => Some(AssistantBlock::Text(b.at("text").as_str().unwrap_or("").to_string())),
                 Some("thinking") => Some(AssistantBlock::Thinking(
-                    b["thinking"].as_str().unwrap_or("").to_string(),
+                    b.at("thinking").as_str().unwrap_or("").to_string(),
                 )),
                 Some("toolCall") => Some(AssistantBlock::ToolCall),
                 _ => None,
@@ -94,22 +95,22 @@ pub fn assistant_view(message: &Value) -> AssistantView {
     });
     AssistantView {
         content,
-        stop_reason: message["stopReason"].as_str().unwrap_or("stop").to_string(),
-        error_message: message["errorMessage"].as_str().map(str::to_string),
+        stop_reason: message.at("stopReason").as_str().unwrap_or("stop").to_string(),
+        error_message: message.at("errorMessage").as_str().map(str::to_string),
     }
 }
 
 fn tool_result_view(message: &Value) -> ToolResultView {
-    let display = message["details"]["displayImages"].as_array().into_iter().flatten();
-    let content = message["content"].as_array().map_or_default(|blocks| {
+    let display = message.at("details").at("displayImages").as_array().into_iter().flatten();
+    let content = message.at("content").as_array().map_or_else(Default::default, |blocks| {
         blocks
             .iter()
             .chain(display)
-            .filter_map(|b| match b["type"].as_str() {
-                Some("text") => Some(ToolContent::Text(b["text"].as_str().unwrap_or("").to_string())),
+            .filter_map(|b| match b.at("type").as_str() {
+                Some("text") => Some(ToolContent::Text(b.at("text").as_str().unwrap_or("").to_string())),
                 Some("image") => Some(ToolContent::Image {
-                    data: b["data"].as_str().unwrap_or("").to_string(),
-                    mime_type: b["mimeType"].as_str().map(str::to_string),
+                    data: b.at("data").as_str().unwrap_or("").to_string(),
+                    mime_type: b.at("mimeType").as_str().map(str::to_string),
                 }),
                 _ => None,
             })
@@ -117,8 +118,8 @@ fn tool_result_view(message: &Value) -> ToolResultView {
     });
     ToolResultView {
         content,
-        is_error: message["isError"] == true,
-        file_changes: crate::components::FileChange::from_details(&message["details"]),
+        is_error: message.at("isError").as_bool() == Some(true),
+        file_changes: crate::components::FileChange::from_details(message.at("details")),
     }
 }
 
@@ -141,10 +142,10 @@ struct Tool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageSettings {
     /// `None`: the terminal cannot draw images here (they are named in the text instead).
-    pub protocol: Option<tui::ImageProtocol>,
+    pub protocol: Option<tui::image::ImageProtocol>,
     pub show: bool,
     pub width_cells: u32,
-    pub cell: tui::Dimensions,
+    pub cell: tui::image::Dimensions,
 }
 
 impl Default for ImageSettings {
@@ -153,7 +154,7 @@ impl Default for ImageSettings {
             protocol: None,
             show: true,
             width_cells: 60,
-            cell: tui::DEFAULT_CELL,
+            cell: tui::image::DEFAULT_CELL,
         }
     }
 }
@@ -211,8 +212,8 @@ fn custom_message_text(content: &Value) -> String {
         Value::Array(parts) => parts
             .iter()
             .map(|p| {
-                if p["type"] == "text" {
-                    p["text"].as_str().unwrap_or("")
+                if p.at("type").as_str() == Some("text") {
+                    p.at("text").as_str().unwrap_or("")
                 } else {
                     ""
                 }
@@ -340,7 +341,7 @@ impl ChatView {
             })
             .collect();
         while tool.image_ids.len() < blocks.len() {
-            tool.image_ids.push(tui::allocate_image_id());
+            tool.image_ids.push(tui::image::allocate_image_id());
         }
         let ids = tool.image_ids.clone();
         let mut images = Vec::new();
@@ -348,7 +349,7 @@ impl ChatView {
             if data.is_empty() || mime.is_empty() {
                 continue;
             }
-            let (data, mime) = if protocol == tui::ImageProtocol::Kitty && mime != "image/png" {
+            let (data, mime) = if protocol == tui::image::ImageProtocol::Kitty && mime != "image/png" {
                 let converter = self
                     .converter
                     .get_or_insert_with(crate::image_convert::PngConverter::new);
@@ -362,7 +363,7 @@ impl ChatView {
             images.push(InlineImage {
                 data,
                 mime,
-                image_id: (protocol == tui::ImageProtocol::Kitty).then_some(id),
+                image_id: (protocol == tui::image::ImageProtocol::Kitty).then_some(id),
             });
         }
         Some(InlineImages {
@@ -411,26 +412,26 @@ impl ChatView {
     /// summaries, custom entries, messages.
     pub fn add_entry(&mut self, entry: &Value) {
         let t = Rc::clone(&self.style.theme);
-        match entry["type"].as_str() {
+        match entry.at("type").as_str() {
             Some("compaction") => {
-                let tokens = match &entry["tokensBefore"] {
+                let tokens = match &entry.at("tokensBefore") {
                     Value::Null => "undefined".to_string(),
                     v => v.to_string(),
                 };
                 self.append_notice_text(&t.fg(Fg::Muted, &format!("[compaction] compacted from {tokens} tokens")));
-                for retained in entry["retainedTail"].as_array().into_iter().flatten() {
+                for retained in entry.at("retainedTail").as_array().into_iter().flatten() {
                     self.add_message(retained);
                 }
             }
             Some("branch_summary") => {
                 self.append_notice_text(&t.fg(Fg::Muted, "[branch summary]"));
-                self.append_notice_text(entry["summary"].as_str().unwrap_or(""));
+                self.append_notice_text(entry.at("summary").as_str().unwrap_or(""));
             }
             Some("custom") => {
-                let kind = entry["customType"].as_str().unwrap_or("");
+                let kind = entry.at("customType").as_str().unwrap_or("");
                 self.append_notice_text(&t.fg(Fg::Muted, &format!("[{kind}]")));
             }
-            _ => self.add_message(&entry["message"]),
+            _ => self.add_message(entry.at("message")),
         }
     }
 
@@ -446,7 +447,7 @@ impl ChatView {
     }
 
     pub fn add_message(&mut self, message: &Value) {
-        match message["role"].as_str() {
+        match message.at("role").as_str() {
             Some("user") => {
                 self.push(Kind::Spacer);
                 self.push(Kind::User(protocol::pi_message::text(message)));
@@ -477,8 +478,8 @@ impl ChatView {
     }
 
     fn add_tool_result_message(&mut self, message: &Value) {
-        let name = message["toolName"].as_str().unwrap_or("");
-        let id = message["toolCallId"].as_str().unwrap_or("");
+        let name = message.at("toolName").as_str().unwrap_or("");
+        let id = message.at("toolCallId").as_str().unwrap_or("");
         let i = self.tool(name, id, None);
         if let Kind::Tool(t) = &mut self.items[i].kind {
             t.result = Some(tool_result_view(message));
@@ -489,30 +490,30 @@ impl ChatView {
 
     fn add_bash_message(&mut self, message: &Value) {
         let mut bash = self.bash_component(
-            message["command"].as_str().unwrap_or(""),
-            message["excludeFromContext"] == true,
+            message.at("command").as_str().unwrap_or(""),
+            message.at("excludeFromContext").as_bool() == Some(true),
         );
-        if let Some(output) = message["output"].as_str().filter(|o| !o.is_empty()) {
+        if let Some(output) = message.at("output").as_str().filter(|o| !o.is_empty()) {
             bash.append_output(output);
         }
         bash.set_complete(
-            message["exitCode"].as_i64(),
-            message["cancelled"] == true,
-            message["truncated"] == true,
-            message["fullOutputPath"].as_str(),
+            message.at("exitCode").as_i64(),
+            message.at("cancelled").as_bool() == Some(true),
+            message.at("truncated").as_bool() == Some(true),
+            message.at("fullOutputPath").as_str(),
         );
         self.push(Kind::Bash(Box::new(bash)));
     }
 
     fn add_custom_message(&mut self, message: &Value) {
-        let line = match message["customType"].as_str() {
+        let line = match message.at("customType").as_str() {
             Some(custom_types::NUDGE) => nudge_line(message),
             Some(custom_types::SCHEDULE) => schedule_line(message),
             Some(custom_types::RECALLED_MEMORY) => memory_line(message),
-            Some(custom_types::MEMORY_KEPT) => message["content"].as_str().unwrap_or_default().to_string(),
-            _ if message["display"] == true => {
-                let kind = message["customType"].as_str().unwrap_or("");
-                let text = custom_message_text(&message["content"]);
+            Some(custom_types::MEMORY_KEPT) => message.at("content").as_str().unwrap_or_default().to_string(),
+            _ if message.at("display").as_bool() == Some(true) => {
+                let kind = message.at("customType").as_str().unwrap_or("");
+                let text = custom_message_text(message.at("content"));
                 format!("[{kind}]\n{text}")
             }
             _ => return,
@@ -814,8 +815,8 @@ impl ChatView {
 
     /// `handleMouse` of item `i` (`event` in its own rows): a left click on a tool's call or result toggles its
     /// expansion, on a thinking run shows or hides it. The item is drawn again.
-    pub fn handle_item_mouse(&mut self, i: usize, event: &tui::MouseEvent) -> Option<tui::MouseResult> {
-        use tui::{MouseButton, MouseEventType, MouseResult};
+    pub fn handle_item_mouse(&mut self, i: usize, event: &tui::mouse::MouseEvent) -> Option<tui::mouse::MouseResult> {
+        use tui::mouse::{MouseButton, MouseEventType, MouseResult};
         let item = self.items.get_mut(i)?;
         let (x, y) = (usize::try_from(event.x).ok()?, usize::try_from(event.y).ok()?);
         let region = *item.regions.iter().find(|r| r.contains(x, y))?;
@@ -989,7 +990,7 @@ impl ChatView {
     }
 
     pub fn render_status(&mut self, width: usize) -> Vec<String> {
-        self.indicator.as_mut().map_or_default(|i| i.render(width))
+        self.indicator.as_mut().map_or_else(Default::default, |i| i.render(width))
     }
 }
 
@@ -1022,15 +1023,15 @@ fn truncated(text: String, width: usize) -> Vec<String> {
 
 /// `(name, id, arguments)` of each tool call in an assistant message.
 fn tool_calls(message: &Value) -> Vec<(String, String, Value)> {
-    message["content"].as_array().map_or_default(|blocks| {
+    message.at("content").as_array().map_or_else(Default::default, |blocks| {
         blocks
             .iter()
-            .filter(|b| b["type"] == "toolCall")
+            .filter(|b| b.at("type").as_str() == Some("toolCall"))
             .map(|b| {
                 (
-                    b["name"].as_str().unwrap_or("").to_string(),
-                    b["id"].as_str().unwrap_or("").to_string(),
-                    b["arguments"].clone(),
+                    b.at("name").as_str().unwrap_or("").to_string(),
+                    b.at("id").as_str().unwrap_or("").to_string(),
+                    b.at("arguments").clone(),
                 )
             })
             .collect()

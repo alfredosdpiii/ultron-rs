@@ -2,14 +2,43 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use ultron_json::{
+    expect_object, to_json_string_pretty, JsonDecode, JsonDecodeError, JsonEncode, JsonMap,
+    JsonValue,
+};
 
-use crate::types::{BeliefStatus, CacheEntry, EventRef, Result};
+use crate::types::{decode_json_bytes, BeliefStatus, CacheEntry, EventRef, Result};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 struct CacheFile {
     entries: HashMap<String, CacheEntry>,
+}
+
+impl JsonEncode for CacheFile {
+    fn to_json(&self) -> JsonValue {
+        let mut entries = JsonMap::new();
+        for (key, entry) in &self.entries {
+            entries.insert(key.clone(), entry.to_json());
+        }
+        let mut root = JsonMap::new();
+        root.insert(String::from("entries"), JsonValue::Object(entries));
+        JsonValue::Object(root)
+    }
+}
+
+impl JsonDecode for CacheFile {
+    fn from_json(value: &JsonValue) -> std::result::Result<Self, JsonDecodeError> {
+        let root = expect_object(value)?;
+        let entries_val = root
+            .get("entries")
+            .ok_or_else(|| JsonDecodeError::new("missing required field 'entries'"))?;
+        let object = expect_object(entries_val)?;
+        let mut entries = HashMap::with_capacity(object.len());
+        for (key, entry) in object.iter() {
+            entries.insert(key.clone(), CacheEntry::from_json(entry)?);
+        }
+        Ok(Self { entries })
+    }
 }
 
 /// L0 hot cache: materialized views with L2 event citations and explicit invalidation.
@@ -23,7 +52,7 @@ impl HotCache {
         let path = root.join("cache.json");
         let entries = if path.is_file() {
             let bytes = fs::read(&path)?;
-            let parsed: CacheFile = serde_json::from_slice(&bytes)?;
+            let parsed: CacheFile = decode_json_bytes(&bytes)?;
             parsed.entries
         } else {
             HashMap::new()
@@ -35,7 +64,7 @@ impl HotCache {
     pub(crate) fn put_unflushed(
         &mut self,
         key: impl Into<String>,
-        value: Value,
+        value: JsonValue,
         citations: Vec<EventRef>,
         now_ms: i64,
         expires_ms: Option<i64>,
@@ -64,7 +93,7 @@ impl HotCache {
     pub(crate) fn put(
         &mut self,
         key: impl Into<String>,
-        value: Value,
+        value: JsonValue,
         citations: Vec<EventRef>,
         now_ms: i64,
         expires_ms: Option<i64>,
@@ -128,7 +157,7 @@ impl HotCache {
         &mut self,
         old_key: &str,
         new_key: impl Into<String>,
-        value: Value,
+        value: JsonValue,
         citations: Vec<EventRef>,
         now_ms: i64,
     ) -> Result<CacheEntry> {
@@ -215,8 +244,8 @@ impl HotCache {
         let file = CacheFile {
             entries: self.entries.clone(),
         };
-        let encoded = serde_json::to_vec_pretty(&file)?;
-        jsrt::fs::atomic_write(&self.path, &encoded)?;
+        let encoded = to_json_string_pretty(&file);
+        jsrt::fs::atomic_write(&self.path, encoded.as_bytes())?;
         Ok(())
     }
 }

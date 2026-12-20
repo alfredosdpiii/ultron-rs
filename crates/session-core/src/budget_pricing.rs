@@ -94,13 +94,13 @@ mod tests {
     /// (`judge.subq.pricePerMTok` input, 0 output), else Jev when configured, else unpriced.
     #[test]
     fn session_core_budget_prices_a_judge_unit_by_active_backend() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
-        let config_with = |judge: serde_json::Value| {
+        let config_with = |judge: ultron_json::JsonValue| {
             std::fs::write(
                 agent.join("settings.json"),
-                serde_json::json!({"judge": judge}).to_string(),
+                json!({"judge": judge}).to_string(),
             )
             .unwrap();
             let agent = agent.display().to_string();
@@ -114,7 +114,7 @@ mod tests {
         let root = Arc::new(Mutex::new(
             ai::models::builtin_models("anthropic").next().unwrap().clone(),
         ));
-        let default_subq = pricing(&config_with(serde_json::json!({})), root.clone());
+        let default_subq = pricing(&config_with(json!({})), root.clone());
         assert_eq!(
             default_subq("judge", None),
             Priced {
@@ -126,7 +126,7 @@ mod tests {
             }
         );
         let custom_subq = pricing(
-            &config_with(serde_json::json!({"subq": {"model": "subq-snap-latest", "pricePerMTok": 0.08}})),
+            &config_with(json!({"subq": {"model": "subq-snap-latest", "pricePerMTok": 0.08}})),
             root.clone(),
         );
         assert_eq!(
@@ -140,7 +140,7 @@ mod tests {
             }
         );
         let jev_first = pricing(
-            &config_with(serde_json::json!({"provider": ["jev", "d1"], "jev": {"pricePerMTok": 0.4}})),
+            &config_with(json!({"provider": ["jev", "d1"], "jev": {"pricePerMTok": 0.4}})),
             root.clone(),
         );
         assert_eq!(
@@ -154,7 +154,7 @@ mod tests {
             }
         );
         let jev_ahead_of_subq_unpriced = pricing(
-            &config_with(serde_json::json!({"provider": ["jev", "subq"]})),
+            &config_with(json!({"provider": ["jev", "subq"]})),
             root.clone(),
         );
         assert_eq!(
@@ -168,11 +168,11 @@ mod tests {
             }
         );
         let d1_only = pricing(
-            &config_with(serde_json::json!({"provider": ["d1"], "jev": {"pricePerMTok": 0.4}})),
+            &config_with(json!({"provider": ["d1"], "jev": {"pricePerMTok": 0.4}})),
             root.clone(),
         );
         assert_eq!(d1_only("judge", None), Priced::default());
-        let jev_only_unpriced = pricing(&config_with(serde_json::json!({"provider": ["jev"]})), root);
+        let jev_only_unpriced = pricing(&config_with(json!({"provider": ["jev"]})), root);
         assert_eq!(jev_only_unpriced("judge", None), Priced::default());
     }
 }

@@ -17,9 +17,9 @@ use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneCommand, LaneEvent, ModelInfo, SessionOpened};
 use interactive::qol::QolSettings;
 use interactive::run::{UiEvent, paint_loop};
-use serde_json::{Value, json};
-use tui::strip_terminal_sequences;
-use tui::{Clipboard, ClipboardService};
+use ultron_json::JsonValue as Value;
+use tui::utils::strip_terminal_sequences;
+use tui::clipboard::{Clipboard, ClipboardService};
 
 fn record(command: &LaneCommand) -> Option<String> {
     match command {
@@ -171,7 +171,7 @@ impl Clipboard for Recording {
         self.0.lock().unwrap().push(text.to_string());
         Ok(())
     }
-    fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
+    fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
         Err("none".into())
     }
 }
@@ -208,7 +208,7 @@ fn interactive_fullscreen_copy_failure_flashes_the_clipboard_error() {
         fn set_text(&mut self, _: &str) -> Result<(), String> {
             Err("Clipboard unavailable".into())
         }
-        fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
+        fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
             Err("x".into())
         }
     }
@@ -274,7 +274,7 @@ fn interactive_fullscreen_overlays_take_the_mouse_and_focus_reports_stay_with_th
 #[test]
 fn interactive_fullscreen_paint_loop_captures_and_releases_the_mouse() {
     let (mut app, _) = app(2);
-    app.set_mouse_tracking(Some(tui::ENABLE_BUTTON_MOTION_MOUSE));
+    app.set_mouse_tracking(Some(tui::fullscreen::ENABLE_BUTTON_MOTION_MOUSE));
     let (tx, rx) = mpsc::channel();
     tx.send(UiEvent::Input("\x1b[<64;3;3M".into())).unwrap();
     tx.send(UiEvent::InputClosed).unwrap();
@@ -296,7 +296,7 @@ fn interactive_fullscreen_paint_loop_captures_and_releases_the_mouse() {
     );
     let release = writes
         .iter()
-        .position(|w| w == &tui::AltScreen::release_mouse())
+        .position(|w| w == &tui::screen::AltScreen::release_mouse())
         .unwrap();
     assert!(writes[release + 1].contains("\x1b[?1049l"), "{writes:?}");
     // The wheel report scrolled the transcript; nothing reached the editor.
@@ -421,8 +421,8 @@ impl Clipboard for ImageAndText {
     fn set_text(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
-        Ok(tui::ClipboardImage {
+    fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
+        Ok(tui::clipboard::ClipboardImage {
             bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
             mime_type: "image/png".into(),
         })
@@ -437,7 +437,7 @@ impl Clipboard for TextClipboard {
     fn set_text(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
+    fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
         Err("none".into())
     }
 }

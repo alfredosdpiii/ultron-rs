@@ -11,13 +11,14 @@
 //! the scope tags (kernel_apis `worker_scope_tags`) keep sessions, projects and the user's global memory apart.
 
 use crate::backend::{MemorantadoBackend, MemorantadoOptions};
+use crate::json_ext::parse_bytes;
 use blocking_http::{HttpRequest, Transport};
 use kernel::Signal;
 use kernel_apis::MemoryError;
 use kernel_apis::memory::worker_scope_tags;
-use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
+use ultron_json::{JsonMap, JsonValue};
 
 pub const MEMORANTADO_URL_ENV: &str = "ULTRON_MEMORANTADO_URL";
 pub const MEMORANTADO_PROJECT_ENV: &str = "ULTRON_MEMORANTADO_PROJECT";
@@ -54,7 +55,7 @@ impl Choice {
 }
 
 fn trimmed(value: Option<&str>) -> Option<&str> {
-    value.map(jsrt::string::trim).filter(|v| !v.is_empty())
+    value.map(jsrt::string::trim).filter(|text| !text.is_empty())
 }
 
 /// The global `memory.backend` setting, when it names a backend.
@@ -64,13 +65,14 @@ pub fn choice(manager: &config::settings::SettingsManager) -> Option<Choice> {
 
 /// The global `memorantadoUrl` setting, trimmed, when a non-blank string.
 pub fn setting_url(manager: &config::settings::SettingsManager) -> Option<String> {
-    trimmed(manager.global_settings().get(URL_SETTING).and_then(Value::as_str)).map(String::from)
+    trimmed(manager.global_settings().get(URL_SETTING).and_then(JsonValue::as_str)).map(String::from)
 }
 
 /// The environment, else the setting, else the default, without a trailing `/`; off: `None`
 /// ([`config::settings::service_url`]).
 pub fn memorantado_url(env: Option<&str>, setting: Option<&str>) -> Option<String> {
-    config::settings::service_url(env, setting, DEFAULT_MEMORANTADO_URL).map(|url| url.trim_end_matches('/').into())
+    config::settings::service_url(env, setting, DEFAULT_MEMORANTADO_URL)
+        .map(|url| url.trim_end_matches('/').into())
 }
 
 /// Whether a memorantado server answers at `url` (`GET /api/health` is `{status: "ok"}`), within [`PROBE_TIMEOUT`].
@@ -85,8 +87,8 @@ pub fn answers(transport: &dyn Transport, url: &str) -> bool {
         .send(request, 4096, PROBE_TIMEOUT, &Signal::new())
         .ok()
         .filter(|response| (200..300).contains(&response.status))
-        .and_then(|response| serde_json::from_slice::<Value>(&response.body).ok())
-        .is_some_and(|health| health["status"] == "ok")
+        .and_then(|response| parse_bytes(&response.body))
+        .is_some_and(|health| health.get("status").and_then(JsonValue::as_str) == Some("ok"))
 }
 
 /// [`answers`] over a fresh HTTP client (a client that cannot be built: no answer).
@@ -218,18 +220,27 @@ impl Endpoint {
     /// What a session says when memorantado is the backend but does not answer.
     pub fn paused_notice(&self) -> String {
         format!(
-            "Memory is paused: memorantado does not answer at {}. Nothing is kept elsewhere; memory resumes once it answers (`ultron setup` chooses the memory backend).",
+            concat!(
+                "Memory is paused: memorantado does not answer at {}. ",
+                "Nothing is kept elsewhere; memory resumes once it answers ",
+                "(`ultron setup` chooses the memory backend)."
+            ),
             self.url
         )
     }
 
     /// A backend with `scope_tags`.
-    pub fn backend(&self, scope_tags: serde_json::Map<String, Value>) -> Result<MemorantadoBackend, MemoryError> {
+    pub fn backend(&self, scope_tags: JsonMap) -> Result<MemorantadoBackend, MemoryError> {
         MemorantadoBackend::new(MemorantadoOptions::new(&self.url, &self.project, scope_tags))
     }
 
     /// The session worker's backend, tagged for the session, its project directory and the home directory.
-    pub fn session_backend(&self, session_id: &str, cwd: &str, home: &str) -> Result<MemorantadoBackend, MemoryError> {
+    pub fn session_backend(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        home: &str,
+    ) -> Result<MemorantadoBackend, MemoryError> {
         self.backend(worker_scope_tags(session_id, cwd, home))
     }
 }

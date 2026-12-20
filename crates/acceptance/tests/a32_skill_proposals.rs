@@ -6,7 +6,8 @@
 
 use crate::services_support;
 
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use services_support::{Documents, rejects};
 use session_core::services::SessionValues;
 use session_core::services::local::{LocalOptions, LocalServices, Validator};
@@ -23,7 +24,7 @@ fn validate_skill() -> Validator {
         };
         Ok(["problem", "procedure", "input", "output", "tests"]
             .iter()
-            .all(|key| map.get(*key).is_some_and(|v| v.is_string() || v.is_array())))
+            .all(|key| map.get(key).is_some_and(|v| v.is_string() || v.is_array())))
     })
 }
 
@@ -71,29 +72,29 @@ fn skill(overrides: Value) -> Value {
         "evidence": repeated_runs(), "scope": "project",
     });
     for (key, value) in overrides.as_object().unwrap() {
-        out[key] = value.clone();
+        out.set(key, value.clone());
     }
     out
 }
 
 fn assert_has(got: &Value, want: Value) {
     for (key, value) in want.as_object().unwrap() {
-        assert_eq!(&got[key], value, "{key} of {got}");
+        assert_eq!(got.at(key), value, "{key} of {got}");
     }
 }
 
 fn revised() -> Value {
     let mut content = procedure();
-    content["procedure"] = json!("Re-run five times.");
+    content.set("procedure", json!("Re-run five times."));
     content
 }
 
 fn history(record: &Value) -> Vec<&str> {
-    record["history"]
+    record.at("history")
         .as_array()
         .unwrap()
         .iter()
-        .map(|entry| entry["state"].as_str().unwrap())
+        .map(|entry| entry.at("state").as_str().unwrap())
         .collect()
 }
 
@@ -105,10 +106,10 @@ fn acceptance_a32_a_repeated_procedure_proposal_activates_only_with_evidence_and
         .call("refinements.propose", skill(json!({ "evidence": [] })))
         .unwrap();
     rejects(
-        call.call("refinements.activate", json!({ "id": unsupported["id"] })),
+        call.call("refinements.activate", json!({ "id": unsupported.at("id") })),
         "nonempty evidence",
     );
-    call.call("refinements.reject", json!({ "id": unsupported["id"] }))
+    call.call("refinements.reject", json!({ "id": unsupported.at("id") }))
         .unwrap();
 
     let proposed = call.call("refinements.propose", skill(json!({}))).unwrap();
@@ -117,7 +118,7 @@ fn acceptance_a32_a_repeated_procedure_proposal_activates_only_with_evidence_and
         json!({ "state": "proposed", "approval": null, "evidence": repeated_runs() }),
     );
     let active = call
-        .call("refinements.activate", json!({ "id": proposed["id"] }))
+        .call("refinements.activate", json!({ "id": proposed.at("id") }))
         .unwrap();
     // Approval is off by default (no-friction amendment); the record says so explicitly.
     assert_has(
@@ -134,7 +135,7 @@ fn acceptance_a32_a_repeated_procedure_proposal_activates_only_with_evidence_and
         .unwrap();
     assert_has(
         &current,
-        json!({ "id": proposed["id"], "approval": "not_required", "version": 1 }),
+        json!({ "id": proposed.at("id"), "approval": "not_required", "version": 1 }),
     );
 }
 
@@ -144,11 +145,13 @@ fn acceptance_a32_an_equivalent_pending_or_active_proposal_is_a_duplicate_a_real
     let first = call.call("refinements.propose", skill(json!({}))).unwrap();
     rejects(
         call.call("refinements.propose", skill(json!({}))),
-        &format!("Duplicate refinement proposal: {}", first["id"].as_str().unwrap()),
+        &format!("Duplicate refinement proposal: {}", first.at("id").as_str().unwrap()),
     );
     // Key order and fresh evidence do not make the same procedure new while it is pending.
-    let mut reordered = serde_json::Map::new();
-    for (key, value) in procedure().as_object().unwrap().iter().rev() {
+    let mut reordered = ultron_json::JsonMap::new();
+    let proc_val = procedure();
+    let entries: Vec<_> = proc_val.as_object().unwrap().iter().collect();
+    for (key, value) in entries.into_iter().rev() {
         reordered.insert(key.clone(), value.clone());
     }
     rejects(
@@ -158,7 +161,7 @@ fn acceptance_a32_an_equivalent_pending_or_active_proposal_is_a_duplicate_a_real
         ),
         "Duplicate refinement proposal",
     );
-    call.call("refinements.activate", json!({ "id": first["id"] })).unwrap();
+    call.call("refinements.activate", json!({ "id": first.at("id") })).unwrap();
     rejects(call.call("refinements.propose", skill(json!({}))), "(active)");
 
     // A changed procedure against the active version, and the same one in another scope, are not duplicates.
@@ -168,11 +171,11 @@ fn acceptance_a32_an_equivalent_pending_or_active_proposal_is_a_duplicate_a_real
             skill(json!({ "baseVersion": 1, "content": revised() })),
         )
         .unwrap();
-    assert_eq!(changed["state"], "proposed");
+    assert_eq!(changed.at("state"), "proposed");
     let other_scope = call
         .call("refinements.propose", skill(json!({ "scope": "session" })))
         .unwrap();
-    assert_eq!(other_scope["state"], "proposed");
+    assert_eq!(other_scope.at("state"), "proposed");
 }
 
 #[test]
@@ -186,41 +189,41 @@ fn acceptance_a32_invalid_skill_content_fails_validation_and_enabled_approval_ca
         )
         .unwrap();
     rejects(
-        call.call("refinements.activate", json!({ "id": invalid["id"] })),
+        call.call("refinements.activate", json!({ "id": invalid.at("id") })),
         "Activation requires approval",
     );
     let approved = call
-        .call("refinements.approve", json!({ "id": invalid["id"] }))
+        .call("refinements.approve", json!({ "id": invalid.at("id") }))
         .unwrap();
-    assert_eq!(approved["approval"], "approved");
+    assert_eq!(approved.at("approval"), "approved");
     rejects(
-        call.call("refinements.activate", json!({ "id": invalid["id"] })),
+        call.call("refinements.activate", json!({ "id": invalid.at("id") })),
         "validation failed",
     );
     assert_has(
-        &call.call("refinements.get", json!({ "id": invalid["id"] })).unwrap(),
+        &call.call("refinements.get", json!({ "id": invalid.at("id") })).unwrap(),
         json!({ "state": "proposed", "version": null }),
     );
 
     let valid = call.call("refinements.propose", skill(json!({}))).unwrap();
     rejects(
-        call.call("refinements.activate", json!({ "id": valid["id"] })),
+        call.call("refinements.activate", json!({ "id": valid.at("id") })),
         "Activation requires approval",
     );
-    call.call("refinements.approve", json!({ "id": valid["id"] })).unwrap();
+    call.call("refinements.approve", json!({ "id": valid.at("id") })).unwrap();
     assert_has(
-        &call.call("refinements.activate", json!({ "id": valid["id"] })).unwrap(),
+        &call.call("refinements.activate", json!({ "id": valid.at("id") })).unwrap(),
         json!({ "state": "active", "approval": "approved" }),
     );
     // Approval is only for proposed records and never re-opens a decided one.
     rejects(
-        call.call("refinements.approve", json!({ "id": valid["id"] })),
+        call.call("refinements.approve", json!({ "id": valid.at("id") })),
         "Only a proposed",
     );
     // The approval is durable: a restart with the control on still sees it.
     let restarted = services(&store, true);
     assert_eq!(
-        restarted.call("refinements.get", json!({ "id": valid["id"] })).unwrap()["approval"],
+        restarted.call("refinements.get", json!({ "id": valid.at("id") })).unwrap().at("approval"),
         "approved"
     );
 }
@@ -232,27 +235,27 @@ fn acceptance_a32_rejection_and_rollback_hold_across_restart_a_declined_proposal
     let declined = call
         .call("refinements.propose", skill(json!({ "target": "skill:auto-rebase" })))
         .unwrap();
-    call.call("refinements.reject", json!({ "id": declined["id"] }))
+    call.call("refinements.reject", json!({ "id": declined.at("id") }))
         .unwrap();
 
     let v1 = call.call("refinements.propose", skill(json!({}))).unwrap();
-    call.call("refinements.activate", json!({ "id": v1["id"] })).unwrap();
+    call.call("refinements.activate", json!({ "id": v1.at("id") })).unwrap();
     let v2 = call
         .call(
             "refinements.propose",
             skill(json!({ "baseVersion": 1, "content": revised() })),
         )
         .unwrap();
-    call.call("refinements.activate", json!({ "id": v2["id"] })).unwrap();
-    call.call("refinements.rollback", json!({ "id": v2["id"] })).unwrap();
+    call.call("refinements.activate", json!({ "id": v2.at("id") })).unwrap();
+    call.call("refinements.rollback", json!({ "id": v2.at("id") })).unwrap();
 
     call = services(&store, false); // restart
     assert_eq!(
-        call.call("refinements.get", json!({ "id": declined["id"] })).unwrap()["state"],
+        call.call("refinements.get", json!({ "id": declined.at("id") })).unwrap().at("state"),
         "rejected"
     );
     rejects(
-        call.call("refinements.activate", json!({ "id": declined["id"] })),
+        call.call("refinements.activate", json!({ "id": declined.at("id") })),
         "Only a proposed",
     );
     rejects(
@@ -270,7 +273,7 @@ fn acceptance_a32_rejection_and_rollback_hold_across_restart_a_declined_proposal
             skill(json!({ "target": "skill:auto-rebase", "evidence": more })),
         )
         .unwrap();
-    assert_ne!(resurfaced["id"], declined["id"]);
+    assert_ne!(resurfaced.at("id"), declined.at("id"));
 
     let current = call
         .call(
@@ -278,27 +281,27 @@ fn acceptance_a32_rejection_and_rollback_hold_across_restart_a_declined_proposal
             json!({ "kind": "skill", "target": "skill:flaky-test-triage" }),
         )
         .unwrap();
-    assert_has(&current, json!({ "id": v1["id"], "version": 1, "state": "active" }));
-    let rolled_back = call.call("refinements.get", json!({ "id": v2["id"] })).unwrap();
+    assert_has(&current, json!({ "id": v1.at("id"), "version": 1, "state": "active" }));
+    let rolled_back = call.call("refinements.get", json!({ "id": v2.at("id") })).unwrap();
     assert_has(&rolled_back, json!({ "state": "rolled_back", "version": 2 }));
     assert_eq!(history(&rolled_back), ["proposed", "active", "rolled_back"]);
     assert_eq!(
-        history(&call.call("refinements.get", json!({ "id": v1["id"] })).unwrap()),
+        history(&call.call("refinements.get", json!({ "id": v1.at("id") })).unwrap()),
         ["proposed", "active", "superseded", "active"]
     );
     rejects(
-        call.call("refinements.activate", json!({ "id": v2["id"] })),
+        call.call("refinements.activate", json!({ "id": v2.at("id") })),
         "Only a proposed",
     );
     rejects(
-        call.call("refinements.rollback", json!({ "id": v2["id"] })),
+        call.call("refinements.rollback", json!({ "id": v2.at("id") })),
         "latest active",
     );
 }
 
 #[test]
 fn acceptance_a32_the_workers_refinement_service_refuses_malformed_skills_and_accepts_a_loadable_skill_md() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::common::temp::tempdir().unwrap();
     let repo = session_journal::SessionRepo::new(&temp.path().join("sessions"), session_journal::SystemClock::shared());
     let session = repo
         .create(&temp.path().display().to_string(), Some("s"), None)
@@ -313,7 +316,7 @@ fn acceptance_a32_the_workers_refinement_service_refuses_malformed_skills_and_ac
                          "evidence": [{ "repeated": 3 }] }),
                 None,
             )
-            .unwrap()["id"]
+            .unwrap().at("id")
             .clone()
     };
     let activate = |id: Value| services.handle("refinements.activate", &json!({ "id": id }), None);

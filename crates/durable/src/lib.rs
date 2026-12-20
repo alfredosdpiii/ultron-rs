@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Pi Durable storage: typed records, the [`Storage`] contract, and [`MemoryStorage`].
 //!
 //! Port of `packages/durable/src/{types,errors}.ts` and `storage/memory-storage.ts` from earendil-works/pi (MIT); the
@@ -20,15 +22,17 @@ mod transaction;
 pub use documents::{CheckpointInfo, Doc, DocDefinition, DocSemantics, Owner};
 pub use memory::{CommitSink, MemoryStorage, PreparedCommit};
 pub use records::*;
-pub use session::{CommitChange, CommitPublication, Session, SessionEnd, SessionError, Subscription};
+pub use session::{
+    CommitChange, CommitPublication, Session, SessionEnd, SessionError, Subscription,
+};
 pub use transaction::{
-    ConversationOwnership, EntryDraft, EntryHead, SubmissionCreate, SubmissionSettlement, TaskDefinition, TaskOptions,
-    TaskOwnership, Tx, TxScope,
+    ConversationOwnership, EntryDraft, EntryHead, SubmissionCreate, SubmissionSettlement,
+    TaskDefinition, TaskOptions, TaskOwnership, Tx, TxScope,
 };
 
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt;
+use ultron_json::{JsonDecode, JsonMap, JsonValue as Value};
 
 /// A Storage failure. `Request` fails only that read (upstream `StorageRequestError`, no durable effect); every
 /// other error, and any error from `commit` or `mint_id`, is fatal to the Session.
@@ -52,7 +56,9 @@ impl StorageError {
 
     pub fn message(&self) -> &str {
         match self {
-            StorageError::Request(message) | StorageError::Failed(message) | StorageError::Corrupt(message) => message,
+            StorageError::Request(message)
+            | StorageError::Failed(message)
+            | StorageError::Corrupt(message) => message,
         }
     }
 }
@@ -94,16 +100,30 @@ pub trait Storage {
     ) -> Result<Page<ConversationRecord>>;
     fn entry(&self, id: EntryId) -> Result<Option<StoredEntry>>;
     /// One entry only when it is visible through the conversation's fork ancestry.
-    fn visible_entry(&self, conversation_id: ConversationId, id: EntryId) -> Result<Option<StoredEntry>>;
+    fn visible_entry(
+        &self,
+        conversation_id: ConversationId,
+        id: EntryId,
+    ) -> Result<Option<StoredEntry>>;
     /// The newest visible entry with a `head` at or below the optional inclusive cutoff.
     fn find_latest_head_marker(
         &self,
         conversation_id: ConversationId,
         at_or_before: Option<EntryId>,
     ) -> Result<Option<EntryRecord>>;
-    fn scan_entries(&self, query: &EntryQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<EntryRecord>>;
+    fn scan_entries(
+        &self,
+        query: &EntryQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<EntryRecord>>;
     fn task(&self, id: TaskId) -> Result<Option<TaskRecord>>;
-    fn scan_tasks(&self, query: &TaskQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<TaskRecord>>;
+    fn scan_tasks(
+        &self,
+        query: &TaskQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<TaskRecord>>;
     fn submission(&self, id: SubmissionId) -> Result<Option<SubmissionRecord>>;
     fn scan_submissions(
         &self,
@@ -117,7 +137,11 @@ pub trait Storage {
         request_id: &str,
     ) -> Result<Option<SubmissionRecord>>;
     /// The incarnation occupying one exact logical address at the point.
-    fn find_document(&self, address: &DocumentAddress, at: DocumentPoint) -> Result<Option<DocumentRecord>>;
+    fn find_document(
+        &self,
+        address: &DocumentAddress,
+        at: DocumentPoint,
+    ) -> Result<Option<DocumentRecord>>;
     /// Materialize one incarnation by ID at the point, without following a replacement at its address.
     fn document(&self, id: DocumentId, at: DocumentPoint) -> Result<Option<StoredDocument>>;
     fn scan_documents(
@@ -166,7 +190,7 @@ pub(crate) fn scan_start(
     };
     let order = match cursor.get("order") {
         None => fallback,
-        Some(value) => match serde_json::from_value::<ScanOrder>(value.clone()) {
+        Some(value) => match ScanOrder::from_json(value) {
             Ok(order) => order,
             Err(_) => return request("Invalid storage cursor"),
         },
@@ -188,10 +212,10 @@ pub(crate) fn scan_start(
 
 /// The continuation of a scan whose last returned item has `id`.
 pub(crate) fn next_cursor(id: u64, order: ScanOrder) -> Cursor {
-    match json!({ "after": id, "order": order.as_str() }) {
-        Value::Object(cursor) => cursor,
-        _ => unreachable!("json! object literal"),
-    }
+    let mut cursor = JsonMap::with_capacity(2);
+    cursor.insert(String::from("after"), Value::from(id));
+    cursor.insert(String::from("order"), Value::from(order.as_str()));
+    cursor
 }
 
 /// The table that owns an ID in the Session-global namespace.
@@ -235,7 +259,12 @@ fn write_table_id(write: &StorageWrite) -> Option<(Table, u64)> {
     }
 }
 
-fn check_id_claim(id: u64, table: Table, existing: Option<Table>, earlier: Option<Table>) -> Result<()> {
+fn check_id_claim(
+    id: u64,
+    table: Table,
+    existing: Option<Table>,
+    earlier: Option<Table>,
+) -> Result<()> {
     if matches!(table, Table::Conversation | Table::Entry | Table::Document) {
         if let Some(existing) = existing {
             return failed(format!("ID {id} already belongs to {existing}"));
@@ -287,7 +316,12 @@ impl DocumentAction {
         self.create.is_some() || self.content.is_some() || self.copy.is_some()
     }
 
-    fn record_create(&mut self, id: u64, record: &DocumentCreate, content: &DocumentContent) -> Result<()> {
+    fn record_create(
+        &mut self,
+        id: u64,
+        record: &DocumentCreate,
+        content: &DocumentContent,
+    ) -> Result<()> {
         if self.has_content_command() {
             return failed(format!("Document {id} has more than one content command"));
         }
@@ -296,7 +330,12 @@ impl DocumentAction {
         Ok(())
     }
 
-    fn record_copy(&mut self, id: u64, record: &DocumentCreate, source: DocumentCopySource) -> Result<()> {
+    fn record_copy(
+        &mut self,
+        id: u64,
+        record: &DocumentCreate,
+        source: DocumentCopySource,
+    ) -> Result<()> {
         if self.has_content_command() {
             return failed(format!("Document {id} has more than one content command"));
         }
@@ -323,7 +362,9 @@ impl DocumentAction {
 
     fn apply_write(&mut self, id: u64, write: &StorageWrite) -> Result<()> {
         match write {
-            StorageWrite::DocumentCreate { record, content } => self.record_create(id, record, content),
+            StorageWrite::DocumentCreate { record, content } => {
+                self.record_create(id, record, content)
+            }
             StorageWrite::DocumentCopy { record, source } => self.record_copy(id, record, *source),
             StorageWrite::DocumentChange { content, .. } => self.record_change(id, content),
             StorageWrite::DocumentRetire { .. } => self.record_retire(id),
@@ -334,7 +375,9 @@ impl DocumentAction {
 
 pub(crate) fn document_write_id(write: &StorageWrite) -> Option<u64> {
     match write {
-        StorageWrite::DocumentCreate { record, .. } | StorageWrite::DocumentCopy { record, .. } => Some(record.id.0),
+        StorageWrite::DocumentCreate { record, .. } | StorageWrite::DocumentCopy { record, .. } => {
+            Some(record.id.0)
+        }
         StorageWrite::DocumentChange { id, .. } | StorageWrite::DocumentRetire { id } => Some(id.0),
         _ => None,
     }
@@ -360,7 +403,12 @@ pub(crate) fn document_actions(writes: &[StorageWrite]) -> Result<Vec<(u64, Docu
 }
 
 /// At most `limit` items, and a cursor after the last one when more matched.
-pub(crate) fn page<T>(mut values: Vec<T>, limit: usize, order: ScanOrder, id: impl Fn(&T) -> u64) -> Page<T> {
+pub(crate) fn page<T>(
+    mut values: Vec<T>,
+    limit: usize,
+    order: ScanOrder,
+    id: impl Fn(&T) -> u64,
+) -> Page<T> {
     if values.len() <= limit {
         return Page {
             items: values,
@@ -369,5 +417,8 @@ pub(crate) fn page<T>(mut values: Vec<T>, limit: usize, order: ScanOrder, id: im
     }
     values.truncate(limit);
     let next = values.last().map(|last| next_cursor(id(last), order));
-    Page { items: values, next }
+    Page {
+        items: values,
+        next,
+    }
 }

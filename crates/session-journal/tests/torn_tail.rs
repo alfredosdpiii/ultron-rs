@@ -1,20 +1,23 @@
-//! A journal whose last line was torn by a killed writer opens with that line cut off in place: the complete lines
-//! are kept byte for byte and the file is not republished (a new file renamed over it).
+//! A journal whose last line was torn by a killed writer opens with that line cut off in place.
 
-use serde_json::{Value, json};
+use crate::common::TempDir;
 use session_journal::{SessionRepo, TestClock, Write};
 use std::os::unix::fs::MetadataExt;
+use ultron_json::{JsonValue as Value, json_object};
 
 #[test]
-fn session_journal_open_cuts_a_torn_tail_in_place() {
-    let dir = tempfile::tempdir().unwrap();
+fn open_cuts_torn_tail_in_place() {
+    let dir = TempDir::new("torn-tail");
     let repo = SessionRepo::new(dir.path(), TestClock::shared(1_790_000_000_000, 1));
     let mut session = repo.create("/work", None, None).unwrap();
     session
         .commit(&[Write::set("ultron.branch.tip", "main", Value::Null)])
         .unwrap();
     session
-        .append_message("main", json!({"role": "user", "content": "hi", "timestamp": 1}))
+        .append_message(
+            "main",
+            json_object!("role" => "user", "content" => "hi", "timestamp" => 1),
+        )
         .unwrap();
     let metadata = session.metadata().clone();
     drop(session);

@@ -1,8 +1,9 @@
 use super::*;
+use crate::json_ext::JsonExt;
 use crate::verdict::{MAX_VERDICT_REJECTIONS, validate_verdict};
 use jsonschema::json_equal;
 
-pub(super) fn object_input(value: Option<&Value>) -> Result<&Map<String, Value>, String> {
+pub(super) fn object_input(value: Option<&Value>) -> Result<&Map, String> {
     value
         .and_then(Value::as_object)
         .ok_or_else(|| "agent input must be a JSON object".to_string())
@@ -20,7 +21,7 @@ pub(super) fn json_from(text: &str) -> Result<Value, String> {
             rest.strip_suffix("\n```")
         })
         .unwrap_or(trimmed);
-    serde_json::from_str(body).map_err(|error| {
+    ultron_json::parse(body).map_err(|error| {
         let shown = if utf16::len(body) > 32 {
             format!("{}...", utf16::head(body, 32))
         } else {
@@ -38,7 +39,9 @@ pub(super) fn text_of(value: &Value) -> Option<String> {
 pub(super) fn condition_met(value: Option<&Value>, field: Option<&str>, equals: &Value) -> bool {
     let actual = match field {
         None => value,
-        Some(field) => value.and_then(Value::as_object).and_then(|map| map.get(field)),
+        Some(field) => value
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(field)),
     };
     actual.is_some_and(|actual| json_equal(actual, equals))
 }
@@ -46,59 +49,67 @@ pub(super) fn condition_met(value: Option<&Value>, field: Option<&str>, equals: 
 /// `boundValue`: a subagent's checked verdict when it gave one, else the node's value.
 pub(super) fn bound_value(outcome: Option<&Value>) -> Option<Value> {
     let outcome = outcome?;
-    let verdict = &outcome["verdict"];
+    let verdict = &outcome.at("verdict");
     if !verdict.is_object() {
         return outcome.get("value").cloned();
     }
     Some(json!({
-        "status": verdict["status"], "summary": verdict["summary"], "outputs": verdict["outputs"],
-        "evidence": verdict["evidence"], "changed_files": verdict["changed_files"],
-        "check": outcome["check"]["outcome"].as_str().unwrap_or("unchecked"),
-        "reply": outcome["value"].as_str().map_or(Value::Null, |text| json!(text)),
+        "status": verdict.at("status"), "summary": verdict.at("summary"), "outputs": verdict.at("outputs"),
+        "evidence": verdict.at("evidence"), "changed_files": verdict.at("changed_files"),
+        "check": outcome.at("check").at("outcome").as_str().unwrap_or("unchecked"),
+        "reply": outcome.at("value").as_str().map_or(Value::Null, |text| json!(text)),
     }))
 }
 
 /// `verdictGate`: a subagent node succeeds only when its verdict passed and was not contradicted.
 pub(super) fn verdict_gate(result: Value) -> Value {
-    let verdict = &result["verdict"];
-    if result["status"] != "succeeded" || !verdict.is_object() {
+    let verdict = &result.at("verdict");
+    if result.at("status").as_str() != Some("succeeded") || !verdict.is_object() {
         return result;
     }
     let mut gated = result.clone();
-    if verdict["status"] != "passed" {
-        gated["status"] = json!("failed");
-        gated["error"] = json!(format!(
-            "Subagent verdict {}: {}",
-            verdict["status"].as_str().unwrap_or_default(),
-            verdict["summary"].as_str().unwrap_or_default()
-        ));
+    if verdict.at("status").as_str() != Some("passed") {
+        gated.set("status", json!("failed"));
+        gated.set(
+            "error",
+            json!(format!(
+                "Subagent verdict {}: {}",
+                verdict.at("status").as_str().unwrap_or_default(),
+                verdict.at("summary").as_str().unwrap_or_default()
+            )),
+        );
         return gated;
     }
-    if result["check"]["outcome"] == "contradicted" {
-        let unobserved: Vec<String> = result["check"]["unobserved"]
+    if result.at("check").at("outcome").as_str() == Some("contradicted") {
+        let unobserved: Vec<String> = result
+            .at("check")
+            .at("unobserved")
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(text_of)
             .collect();
-        gated["status"] = json!("failed");
-        gated["error"] = json!(format!(
-            "Subagent verdict contradicted: declared as changed but unchanged: {}",
-            unobserved.join(", ")
-        ));
+        gated.set("status", json!("failed"));
+        gated.set(
+            "error",
+            json!(format!(
+                "Subagent verdict contradicted: declared as changed but unchanged: {}",
+                unobserved.join(", ")
+            )),
+        );
     }
     gated
 }
 
 fn format_refinement_note(r: &Value) -> String {
-    let version = match &r["version"] {
+    let version = match &r.at("version") {
         Value::Null => "unversioned".to_string(),
         other => json::stringify(other),
     };
     format!(
         "Active refinement {} (version {version}):\n{}",
-        r["id"].as_str().unwrap_or_default(),
-        r["text"].as_str().unwrap_or_default()
+        r.at("id").as_str().unwrap_or_default(),
+        r.at("text").as_str().unwrap_or_default()
     )
 }
 
@@ -237,17 +248,26 @@ impl Agents {
         let public = definition.public();
         let mut repair: Option<Value> = None;
         for attempt in 0..=definition.max_repairs() {
-            let value = self.run_predict_attempt(id, attempt, request, &public, &adapter, repair.clone(), signal)?;
+            let value = self.run_predict_attempt(
+                id,
+                attempt,
+                request,
+                &public,
+                &adapter,
+                repair.clone(),
+                signal,
+            )?;
             match self.output_error(definition, &value) {
                 None => return Ok(succeeded(value)),
                 Some(error) => {
-                    repair = Some(json!({ "attempt": attempt + 1, "previous": value, "error": error }));
+                    repair =
+                        Some(json!({ "attempt": attempt + 1, "previous": value, "error": error }));
                 }
             }
         }
         let error = repair
             .as_ref()
-            .and_then(|r| r["error"].as_str())
+            .and_then(|r| r.at("error").as_str())
             .unwrap_or("Predict adapter returned an invalid output")
             .to_string();
         Err(match definition.max_repairs() {
@@ -273,7 +293,10 @@ impl Agents {
         {
             hook(&lane)?;
         }
-        let model = request.model.clone().or_else(|| definition.model().map(String::from));
+        let model = request
+            .model
+            .clone()
+            .or_else(|| definition.model().map(String::from));
         {
             let mut state = self.state();
             state.lane_tasks.insert(lane.clone(), id.into());
@@ -296,7 +319,12 @@ impl Agents {
         signal: &Signal,
     ) -> Result<String, String> {
         let base = if definition.id() == "rlm-child" {
-            request.input["prompt"].as_str().unwrap_or_default().to_string()
+            request
+                .input
+                .at("prompt")
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
         } else {
             format!(
                 "{}\n\nInput data:\n{}\n\nOutput contract:\n{}",
@@ -357,7 +385,12 @@ impl Agents {
         Ok(())
     }
 
-    fn finish_lane_output(&self, id: &str, definition: &Definition, text: &str) -> Result<Value, String> {
+    fn finish_lane_output(
+        &self,
+        id: &str,
+        definition: &Definition,
+        text: &str,
+    ) -> Result<Value, String> {
         if definition.id() == "rlm-child" {
             return self.child_result(id, text);
         }
@@ -394,12 +427,15 @@ impl Agents {
         let (lane, model) = self.register_lane_task(id, request, definition, signal)?;
         let prompt = self.build_lane_prompt(request, definition, signal)?;
         let reservation = self.reserve_model(id, format!("{id}:model"), request)?;
-        let deadline = reservation.as_ref().and_then(Reservation::deadline_at).or_else(|| {
-            self.state()
-                .task(id)
-                .and_then(|t| t.reservation.as_ref())
-                .and_then(Reservation::deadline_at)
-        });
+        let deadline = reservation
+            .as_ref()
+            .and_then(Reservation::deadline_at)
+            .or_else(|| {
+                self.state()
+                    .task(id)
+                    .and_then(|t| t.reservation.as_ref())
+                    .and_then(Reservation::deadline_at)
+            });
         let reply = runner(LaneRun {
             task_id: id.into(),
             lane,
@@ -430,7 +466,10 @@ impl Agents {
             state.lane_tasks.insert(lane.clone(), id.into());
             let task = state.task_mut(id).ok_or("Unknown Ultron task")?;
             task.lane = Some(lane.clone());
-            task.model = request.model.as_deref().map(|m| json::preview(&json!(m), 80));
+            task.model = request
+                .model
+                .as_deref()
+                .map(|m| json::preview(&json!(m), 80));
             let reservation = task.reservation.as_ref();
             (
                 reservation.map(|r| r.root_id().to_string()),
@@ -461,7 +500,9 @@ impl Agents {
             return Err("Agent produced no assistant result at the completed tip".into());
         }
         let value = if string::trim(text).is_empty() {
-            verdict.as_ref().map_or(Value::Null, |v| v["summary"].clone())
+            verdict
+                .as_ref()
+                .map_or(Value::Null, |v| v.at("summary").clone())
         } else {
             json!(text)
         };
@@ -472,15 +513,15 @@ impl Agents {
             "reason": "no workspace to compare",
         });
         if task.verdict_invalid {
-            check["problems"] = json!(task.verdict_problems);
+            check.set("problems", json!(task.verdict_problems));
         }
         let mut result = json!({ "status": "succeeded", "value": value, "verification": "unverified",
                                  "verdict": verdict.clone().unwrap_or(Value::Null) });
         if verdict.is_some() || task.verdict_invalid {
-            result["check"] = check;
+            result.set("check", check);
         }
         if verdict.is_none() {
-            result["unverified"] = json!(true);
+            result.set("unverified", json!(true));
         }
         Ok(result)
     }
@@ -511,7 +552,8 @@ impl Agents {
             .filter(|other| other.id != task.id && other.lane.is_some())
             .filter(|other| !other.definition.starts_with("rlm-frame@"))
             .filter(|other| {
-                other.started_at.is_some_and(|s| s <= end) && other.ended_at.unwrap_or(f64::INFINITY) >= start
+                other.started_at.is_some_and(|s| s <= end)
+                    && other.ended_at.unwrap_or(f64::INFINITY) >= start
             })
             .filter(|other| !ancestors.contains(&other.id) && !descends(other))
             .map(|other| other.id.clone())
@@ -519,23 +561,36 @@ impl Agents {
     }
 
     /// `rlm.finish` from a subagent lane this host started (`agents.spawn` of `rlm-child@1`).
-    pub(super) fn finish_request(&self, payload: Map<String, Value>, parent: Option<&str>) -> Result<Value, String> {
+    pub(super) fn finish_request(
+        &self,
+        payload: Map,
+        parent: Option<&str>,
+    ) -> Result<Value, String> {
         let mut state = self.state();
         let Some(task) = parent.and_then(|id| state.task_mut(id)) else {
-            return Err("rlm.finish is for subagents started with rlm.spawn; here, answer in your reply".into());
+            return Err(
+                "rlm.finish is for subagents started with rlm.spawn; here, answer in your reply"
+                    .into(),
+            );
         };
         if task.definition != "rlm-child@1" {
-            return Err("rlm.finish is for subagents started with rlm.spawn; here, answer in your reply".into());
+            return Err(
+                "rlm.finish is for subagents started with rlm.spawn; here, answer in your reply"
+                    .into(),
+            );
         }
         if task.outcome.is_some() || task.finishing {
             return Err("rlm.finish: this subagent has already ended".into());
         }
         if task.verdict_invalid {
-            return Err("rlm.finish: no attempts left; end your turn, your reply is returned unverified".into());
+            return Err(
+                "rlm.finish: no attempts left; end your turn, your reply is returned unverified"
+                    .into(),
+            );
         }
         match validate_verdict(&payload, None) {
             Ok(verdict) => {
-                let status = verdict["status"].clone();
+                let status = verdict.at("status").clone();
                 task.verdict = Some(verdict);
                 Ok(json!({ "recorded": true, "status": status,
                     "next": "End your turn now with a short reply; the host checks changed_files against the files that changed while you ran." }))
@@ -544,7 +599,11 @@ impl Agents {
                 task.verdict_rejections += 1;
                 task.verdict_problems = problems.clone();
                 let left = (MAX_VERDICT_REJECTIONS + 1).saturating_sub(task.verdict_rejections);
-                let listed = problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
+                let listed = problems
+                    .iter()
+                    .map(|p| format!("- {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 if left > 0 || task.verdict.is_some() {
                     let tail = if task.verdict.is_none() {
                         format!(" ({left} attempt{} left)", if left == 1 { "" } else { "s" })

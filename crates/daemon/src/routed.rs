@@ -3,6 +3,7 @@
 //! server-scoped services (session directory, management, presentation plugins), session attachments routed to
 //! session workers, and per-subscription state encoding.
 
+use crate::json_ext::JsonExt;
 use crate::catalog::{self, Meta};
 use crate::chord::{Call, Endpoint, Provider, Publish, Service, ServiceError, ServiceResult, State, WireEncoder};
 use crate::chord::{subscribe_id, unsubscribe_id};
@@ -13,7 +14,7 @@ use protocol::{
     ClientMessage, ClientMessageDecoder, MAX_SERVER_FRAME_LENGTH, PROTOCOL_VERSION, ProtocolError, RpcTarget,
     ServerMessage, SessionTarget, encode_server_message, is_supported_protocol_version,
 };
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -153,7 +154,7 @@ const RESTART_WAIT: Duration = Duration::from_secs(120);
 
 /// The shared state of one generation's endpoint.
 pub struct Hub {
-    me: std::sync::Weak<Hub>,
+    me: std::sync::OnceLock<std::sync::Weak<Hub>>,
     pub server_id: String,
     pub session_dir: PathBuf,
     pub cwd: String,
@@ -184,12 +185,12 @@ impl Hub {
         log_path: PathBuf,
         on_connections: Box<dyn Fn(usize) + Send + Sync>,
     ) -> Arc<Hub> {
-        let cwd = std::env::current_dir().map_or_default(|d| d.display().to_string());
+        let cwd = std::env::current_dir().map_or_else(|_| String::new(), |d| d.display().to_string());
         let mut sessions = catalog::list(&session_dir);
         sessions.sort_by(|a, b| a.id.cmp(&b.id).then(a.created_at.cmp(&b.created_at)));
         let sessions: Vec<Value> = sessions.iter().map(|m| m.summary(&server_id)).collect();
-        Arc::new_cyclic(|me| Hub {
-            me: me.clone(),
+        let hub = Arc::new(Hub {
+            me: std::sync::OnceLock::new(),
             server_id,
             session_dir,
             cwd,
@@ -204,7 +205,13 @@ impl Hub {
             closing: AtomicBool::new(false),
             on_connections,
             log_path,
-        })
+        });
+        let _ = hub.me.set(Arc::downgrade(&hub));
+        hub
+    }
+
+    fn me(&self) -> std::sync::Weak<Hub> {
+        self.me.get().cloned().unwrap_or_default()
     }
 
     fn router(&self) -> MutexGuard<'_, Router> {
@@ -236,8 +243,8 @@ impl Hub {
             *revision
         };
         self.directory.change(|state| {
-            state["revision"] = json!(revision);
-            state["sessions"] = Value::Array(sessions);
+            state.set("revision", json!(revision));
+            state.set("sessions", Value::Array(sessions));
         });
     }
 
@@ -343,7 +350,7 @@ impl Hub {
             },
         );
         drop(router);
-        let hub = self.me.clone();
+        let hub = self.me();
         let (id, path, terminated) = (meta.id.clone(), meta.path, handle.terminated.clone());
         terminated.on_resolve(Box::new(move |error| {
             if let Some(hub) = hub.upgrade() {
@@ -522,19 +529,19 @@ impl Hub {
     }
 
     fn create(&self, options: &Value) -> ServiceResult {
-        let id = options["id"].as_str().map(str::to_string);
-        let name = options["name"].as_str();
-        let created = match options["forkFromSessionId"].as_str() {
+        let id = options.at("id").as_str().map(str::to_string);
+        let name = options.at("name").as_str();
+        let created = match options.at("forkFromSessionId").as_str() {
             Some(source) => {
                 let source = self.resolve(source)?;
-                let path = catalog::ForkPath::from_json(&options["forkPath"]);
+                let path = catalog::ForkPath::from_json(options.at("forkPath"));
                 catalog::fork(&self.session_dir, &source, id, name, &path)?
             }
             None => catalog::create(&self.session_dir, &self.cwd, id, name)?,
         };
         self.refresh();
         let mut summary = created.summary(&self.server_id);
-        summary["sessionFile"] = json!(created.path.display().to_string());
+        summary.set("sessionFile", json!(created.path.display().to_string()));
         Ok(Some(summary))
     }
 
@@ -551,13 +558,13 @@ impl Hub {
             .map(|m| {
                 let details = catalog::details(&m);
                 let mut listing = m.summary(&self.server_id);
-                listing["cwd"] = json!(m.cwd);
-                listing["sessionFile"] = json!(m.path.display().to_string());
-                listing["name"] = json!(details.name);
-                listing["firstMessage"] = json!(details.first_message);
-                listing["allMessagesText"] = json!(details.all_messages_text);
-                listing["messageCount"] = json!(details.message_count);
-                listing["parentSessionId"] = json!(m.parent_session_id);
+                listing.set("cwd", json!(m.cwd));
+                listing.set("sessionFile", json!(m.path.display().to_string()));
+                listing.set("name", json!(details.name));
+                listing.set("firstMessage", json!(details.first_message));
+                listing.set("allMessagesText", json!(details.all_messages_text));
+                listing.set("messageCount", json!(details.message_count));
+                listing.set("parentSessionId", json!(m.parent_session_id));
                 listing
             })
             .collect();
@@ -647,13 +654,13 @@ impl Hub {
 
     fn management_service(&self, conn: &Arc<Conn>) -> Service {
         let (h1, h2, h3, h4, h5, h6, h7) = (
-            self.me.clone(),
-            self.me.clone(),
-            self.me.clone(),
-            self.me.clone(),
-            self.me.clone(),
-            self.me.clone(),
-            self.me.clone(),
+            self.me(),
+            self.me(),
+            self.me(),
+            self.me(),
+            self.me(),
+            self.me(),
+            self.me(),
         );
         let (c1, c2) = (Arc::downgrade(conn), Arc::downgrade(conn));
         Service::new(protocol::names::SESSION_MANAGEMENT)
@@ -663,12 +670,12 @@ impl Hub {
                 hub.serialized(|| hub.create(args.first().unwrap_or(&Value::Null)))
             })
             .method("describe", move |args| {
-                Self::upgrade_hub(&h3)?.describe(args.first().and_then(|o| o["cwd"].as_str()))
+                Self::upgrade_hub(&h3)?.describe(args.first().and_then(|o| o.at("cwd").as_str()))
             })
             .method("detach", move |_| Self::cmd_detach(&h4, &c2))
             .method("importPi", move |args| {
                 let hub = Self::upgrade_hub(&h5)?;
-                let content = args.first().and_then(|s| s["content"].as_str()).unwrap_or_default();
+                let content = args.first().and_then(|s| s.at("content").as_str()).unwrap_or_default();
                 hub.serialized(|| hub.import_pi(content))
             })
             .method("remove", move |args| {
@@ -683,18 +690,18 @@ impl Hub {
     }
 
     fn plugins_service(&self, conn: &Arc<Conn>) -> Service {
-        let (h1, h2) = (self.me.clone(), self.me.clone());
+        let (h1, h2) = (self.me(), self.me());
         let (c1, c2) = (Arc::downgrade(conn), Arc::downgrade(conn));
         Service::new(protocol::names::PRESENTATION_PLUGINS)
             .method("prepareSession", move |args| {
                 let (hub, conn) = (Self::upgrade_hub(&h1)?, Self::upgrade_conn(&c1)?);
                 let request = args.first().unwrap_or(&Value::Null);
-                let id = request["sessionId"].as_str().unwrap_or_default();
+                let id = request.at("sessionId").as_str().unwrap_or_default();
                 hub.serialized(|| {
                     hub.resolve(id)?;
-                    let paths: Vec<String> = request["packagePaths"]
+                    let paths: Vec<String> = request.at("packagePaths")
                         .as_array()
-                        .map_or_default(|p| p.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                        .map_or_else(Vec::new, |p| p.iter().filter_map(Value::as_str).map(str::to_string).collect());
                     *jsrt::sync::lock(&conn.prepared_plugins) = Some(paths);
                     Ok(Some(presentation_facet_data()))
                 })
@@ -717,8 +724,8 @@ impl Hub {
                 directory,
                 self.management_service(conn),
                 self.plugins_service(conn),
-                crate::prompt_schedules::server_service(self.me.clone()),
-                crate::session_inbox::server_service(self.me.clone()),
+                crate::prompt_schedules::server_service(self.me()),
+                crate::session_inbox::server_service(self.me()),
             ],
         }
     }

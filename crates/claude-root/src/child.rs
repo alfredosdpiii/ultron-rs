@@ -8,10 +8,10 @@
 use crate::claude_cli::skip_permissions_args;
 use crate::guide::CLAUDE_RLM_TOOL;
 use crate::self_cmd::SelfCommand;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Child, ChildStderr, Command, Stdio};
 use std::time::Duration;
 
 pub const CHILD_CWD_ENV: &str = "ULTRON_CHILD_CWD";
@@ -187,8 +187,8 @@ fn fold_assistant_message(body: &Value, stats: &mut StreamStats) {
 }
 
 /// Fold one stream-json line of `claude -p` into `stats`; returns the final result message if it is one.
-pub fn fold_stream_line(line: &str, stats: &mut StreamStats) -> Option<Map<String, Value>> {
-    let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
+pub fn fold_stream_line(line: &str, stats: &mut StreamStats) -> Option<Map> {
+    let Ok(Value::Object(message)) = ultron_json::parse(line) else {
         return None;
     };
     match message.get("type").and_then(Value::as_str) {
@@ -225,7 +225,7 @@ pub struct ChildResult {
 
 /// The task result from the final `result` message (or why the child failed).
 pub fn child_result(
-    result: Option<&Map<String, Value>>,
+    result: Option<&Map>,
     stats: &StreamStats,
     code: Option<i32>,
     stderr: &str,
@@ -288,8 +288,7 @@ fn spawn_claude_process(
     run: &ChildRun,
     args: &[String],
     cwd: &str,
-) -> Result<std::process::Child, String> {
-    use std::os::unix::process::CommandExt;
+) -> Result<Child, String> {
     let mut command = Command::new(options.claude);
     command
         .args(args)
@@ -306,7 +305,7 @@ fn spawn_claude_process(
     command.spawn().map_err(|e| e.to_string())
 }
 
-fn spawn_stderr_tail(mut stderr_pipe: std::process::ChildStderr) -> std::thread::JoinHandle<String> {
+fn spawn_stderr_tail(mut stderr_pipe: ChildStderr) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         let mut text = Vec::new();
         let _ = stderr_pipe.read_to_end(&mut text);
@@ -320,9 +319,9 @@ fn spawn_stderr_tail(mut stderr_pipe: std::process::ChildStderr) -> std::thread:
 }
 
 fn read_child_stream(
-    stdout: std::process::ChildStdout,
+    stdout: proc_shim::command::ChildStdout,
     progress: &dyn Fn(&StreamStats),
-) -> (StreamStats, Option<Map<String, Value>>) {
+) -> (StreamStats, Option<Map>) {
     let mut stats = StreamStats::default();
     let mut result = None;
     for line in BufReader::new(stdout).lines() {

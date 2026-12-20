@@ -4,6 +4,8 @@ use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
+use ultron_json::{from_json_str, to_json_string};
+
 use crate::types::{Error, Event, NewEvent, Result};
 
 const OFFSET_WIDTH: usize = size_of::<u64>();
@@ -54,7 +56,7 @@ impl EventLog {
                 meta: input.meta,
             };
 
-            let line = serde_json::to_string(&event)?;
+            let line = to_json_string(&event);
             idx_buf.extend_from_slice(&cursor.to_le_bytes());
             log_buf.extend_from_slice(line.as_bytes());
             log_buf.push(b'\n');
@@ -155,7 +157,7 @@ impl EventLog {
             if line.trim().is_empty() {
                 continue;
             }
-            let event: Event = serde_json::from_str(&line)?;
+            let event: Event = from_json_str(&line)?;
             events.push(event);
         }
 
@@ -218,8 +220,8 @@ impl SessionLogReader {
         if seq + 1 < self.count {
             let mut raw = [0u8; OFFSET_WIDTH * 2];
             read_exact_at_pos(&self.idx_file, &mut raw, seq * OFFSET_WIDTH as u64)?;
-            let start = u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]);
-            let end = u64::from_le_bytes([raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]]);
+            let start = le_word(&raw, 0);
+            let end = le_word(&raw, 8);
             Ok((start, end))
         } else {
             Ok((self.offset_at(seq)?, self.log_len))
@@ -227,7 +229,12 @@ impl SessionLogReader {
     }
 
     /// Reads one event by sequence number using O(1) positioned `.idx` + `.jsonl` reads.
-    pub(crate) fn read_event_into(&mut self, session_id: &str, seq: u64, buf: &mut Vec<u8>) -> Result<Option<Event>> {
+    pub(crate) fn read_event_into(
+        &mut self,
+        session_id: &str,
+        seq: u64,
+        buf: &mut Vec<u8>,
+    ) -> Result<Option<Event>> {
         if seq >= self.count {
             return Ok(None);
         }
@@ -248,7 +255,7 @@ impl SessionLogReader {
             session_id: session_id.to_string(),
             detail: err.to_string(),
         })?;
-        Ok(Some(serde_json::from_str(line.trim_end())?))
+        Ok(Some(from_json_str(line.trim_end())?))
     }
 
     fn read_range(&mut self, session_id: &str, from_seq: u64, to_seq: u64) -> Result<Vec<Event>> {
@@ -275,7 +282,7 @@ impl SessionLogReader {
                     detail: format!("unexpected EOF at seq {seq}"),
                 });
             }
-            events.push(serde_json::from_str(line.trim_end())?);
+            events.push(from_json_str(line.trim_end())?);
         }
         Ok(events)
     }
@@ -325,6 +332,12 @@ fn idx_tail_covers_log(log_path: &Path, last_offset: u64, log_len: u64) -> Resul
         return Ok(true);
     }
     remaining_lines_blank(&mut reader)
+}
+
+fn le_word(raw: &[u8], at: usize) -> u64 {
+    let mut word = [0u8; OFFSET_WIDTH];
+    word.copy_from_slice(&raw[at..at + OFFSET_WIDTH]);
+    u64::from_le_bytes(word)
 }
 
 #[cfg(unix)]
@@ -385,7 +398,7 @@ fn rebuild_offsets(session_id: &str, log_path: &Path, idx_path: &Path) -> Result
         }
 
         if !line.trim().is_empty() {
-            let _: Event = serde_json::from_str(line.trim_end()).map_err(|err| Error::CorruptLog {
+            let _: Event = from_json_str(line.trim_end()).map_err(|err| Error::CorruptLog {
                 session_id: session_id.to_string(),
                 detail: err.to_string(),
             })?;

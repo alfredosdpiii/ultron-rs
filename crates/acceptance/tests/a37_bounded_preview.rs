@@ -183,7 +183,7 @@ fn hostile_exceptions(kernel: &kernel::Kernel) {
 
 #[test]
 fn acceptance_a37_kernel_preview_is_bounded_and_keeps_full_values_ported_part() {
-    let (recorder, kinds) = Recorder::new(|_: &str, _, _: &_| Ok(serde_json::Value::Null));
+    let (recorder, kinds) = Recorder::new(|_: &str, _, _: &_| Ok(ultron_json::JsonValue::Null));
     let kernel = kernel_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), recorder);
     large_values(&kernel);
     cycles(&kernel);

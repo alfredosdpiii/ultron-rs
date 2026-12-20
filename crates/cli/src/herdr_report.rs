@@ -12,11 +12,12 @@
 //! Every report goes through the herdr reporter's own thread: the watch and link threads only update its queue, and
 //! the render thread never touches it. The agent is released when the TUI (or the run) exits, also on a signal.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use crate::args::Args;
 use herdr::{BlockKind, Metadata, Reporter, Session, State};
 use interactive::lane::{ModelInfo, SessionOpened};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::sync::{Mutex, OnceLock};
 
 pub const DISPLAY_AGENT: &str = "Ultron";
@@ -80,10 +81,10 @@ fn first_line(text: &str) -> String {
 
 /// The state (and optional OSC 7501 block kind) a run's end reports: its status, error and the final assistant text.
 pub fn run_end_report(event: &Value, final_text: &str) -> (State, Option<BlockKind>, Option<String>) {
-    match event["status"].as_str() {
+    match event.at("status").as_str() {
         Some("aborted") => (State::Idle, None, Some("Aborted".into())),
         Some("failed") => {
-            let error = event["error"]["message"].as_str().unwrap_or("The run failed");
+            let error = event.at("error").at("message").as_str().unwrap_or("The run failed");
             if herdr::needs_user(error) {
                 (State::Blocked, Some(BlockKind::Auth), Some(first_line(error)))
             } else {
@@ -98,8 +99,8 @@ pub fn run_end_report(event: &Value, final_text: &str) -> (State, Option<BlockKi
 }
 
 fn message_cost(message: &Value) -> f64 {
-    if message["role"] == "assistant" {
-        message["usage"]["cost"]["total"].as_f64().unwrap_or(0.0)
+    if message.at("role").as_str() == Some("assistant") {
+        message.at("usage").at("cost").at("total").as_f64().unwrap_or(0.0)
     } else {
         0.0
     }
@@ -167,7 +168,7 @@ impl TuiReport {
             track.first_prompt = session
                 .messages
                 .iter()
-                .find(|m| m["role"] == "user")
+                .find(|m| m.at("role").as_str() == Some("user"))
                 .map(|m| first_line(&protocol::pi_message::text(m)))
                 .filter(|t| !t.is_empty());
             self.reporter.session(Session {
@@ -196,25 +197,25 @@ impl TuiReport {
     }
 
     fn on_tool_start(&self, event: &Value) {
-        if let Some(id) = event["toolCallId"].as_str().filter(|s| !s.is_empty()) {
-            let tool = event["toolName"].as_str().unwrap_or("rlm");
+        if let Some(id) = event.at("toolCallId").as_str().filter(|s| !s.is_empty()) {
+            let tool = event.at("toolName").as_str().unwrap_or("rlm");
             self.reporter
                 .task_state(&format!("tool/{id}"), State::Working, None, Some(tool), None);
         }
     }
 
     fn on_tool_end(&self, event: &Value) {
-        if let Some(id) = event["toolCallId"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(id) = event.at("toolCallId").as_str().filter(|s| !s.is_empty()) {
             self.reporter.task_clear(&format!("tool/{id}"));
         }
     }
 
     fn on_message_end(&self, track: &mut Track, message: &Value) {
-        if message["role"] == "assistant" {
+        if message.at("role").as_str() == Some("assistant") {
             track.final_text = protocol::pi_message::text(message);
             track.cost += message_cost(message);
         }
-        if message["role"] == "user" && track.first_prompt.is_none() {
+        if message.at("role").as_str() == Some("user") && track.first_prompt.is_none() {
             let text = first_line(&protocol::pi_message::text(message));
             track.first_prompt = (!text.is_empty()).then_some(text);
         }
@@ -223,7 +224,7 @@ impl TuiReport {
     }
 
     fn on_entry_added(&self, track: &mut Track, event: &Value) {
-        if event["entry"]["type"] == "compaction" {
+        if event.at("entry").at("type").as_str() == Some("compaction") {
             track.transcript.clear();
             track.compacted = true;
             self.send_metadata(track);
@@ -233,20 +234,20 @@ impl TuiReport {
     /// One lane-watch event of the attached session (the link's watch thread).
     pub fn lane_event(&self, event: &Value) {
         let mut track = self.track();
-        match event["type"].as_str() {
+        match event.at("type").as_str() {
             Some("run_start") => {
                 track.final_text.clear();
                 self.reporter.state(State::Working, None);
             }
             Some("tool_execution_start") => self.on_tool_start(event),
             Some("tool_execution_end") => self.on_tool_end(event),
-            Some("message_end") => self.on_message_end(&mut track, &event["message"]),
+            Some("message_end") => self.on_message_end(&mut track, event.at("message")),
             Some("run_end") => {
                 let (state, kind, message) = run_end_report(event, &track.final_text);
                 self.reporter.state_with_kind(state, kind, message);
             }
             Some("session_name") => {
-                track.name = event["name"].as_str().map(str::to_string);
+                track.name = event.at("name").as_str().map(str::to_string);
                 self.send_metadata(&track);
             }
             Some("entry_added") => self.on_entry_added(&mut track, event),
@@ -264,7 +265,7 @@ impl TuiReport {
             && !model.id.is_empty()
         {
             metadata.tokens.insert("model".into(), model.id.clone());
-            let measured = track.transcript.iter().any(|m| m["role"] == "assistant");
+            let measured = track.transcript.iter().any(|m| m.at("role").as_str() == Some("assistant"));
             if (!track.compacted || measured)
                 && let Some((_, percent)) = interactive::app::context_usage(&track.transcript, model.context_window)
             {
@@ -296,9 +297,9 @@ impl PrintReport {
 
     pub fn finish(&self, result: Result<&str, &str>) {
         let (state, kind, message) = match result {
-            Ok(text) => run_end_report(&serde_json::json!({"status": "completed"}), text),
+            Ok(text) => run_end_report(&json!({"status": "completed"}), text),
             Err(error) => run_end_report(
-                &serde_json::json!({"status": "failed", "error": {"message": error}}),
+                &json!({"status": "failed", "error": {"message": error}}),
                 "",
             ),
         };
@@ -324,13 +325,13 @@ impl RpcReport {
 
     pub fn event(&self, event: &Value) {
         let mut text = jsrt::sync::lock(&self.final_text);
-        match event["type"].as_str() {
+        match event.at("type").as_str() {
             Some("run_start") => {
                 text.clear();
                 self.reporter.state(State::Working, None);
             }
-            Some("message_end") if event["message"]["role"] == "assistant" => {
-                *text = protocol::pi_message::text(&event["message"]);
+            Some("message_end") if event.at("message").at("role").as_str() == Some("assistant") => {
+                *text = protocol::pi_message::text(event.at("message"));
             }
             Some("run_end") => {
                 let (state, kind, message) = run_end_report(event, &text);

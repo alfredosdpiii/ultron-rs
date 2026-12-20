@@ -7,6 +7,7 @@
 //! (`createSessionTaskStore`: value `ultron.tasks` / `root`), so finished results stay collectable after a restart,
 //! and `rlm.results()`, `rlm.collect` and `rlm.list_subagents()` read the same tasks.
 
+use crate::json_ext::JsonExt;
 use crate::compose::{AgentStores, Stack, SubagentHost, child_setup};
 use crate::durable_store::{SharedSession, lock};
 use crate::services::SessionValues;
@@ -19,11 +20,11 @@ use harness::scheduler::{Cancel, Ctx};
 use jsrt::sync;
 use kernel::Signal;
 use kernel::store::DocumentStore;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_journal::Write;
 use session_journal::ns::{self, DEFINITIONS_ROOT, TASKS_ROOT};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The lane of another root conversation of the session (`ultron.conversation.<id>`).
 pub const CONVERSATION_LANE_PREFIX: &str = "ultron.conversation.";
@@ -68,7 +69,7 @@ impl SessionUsageStore {
     }
 
     fn saw(&self, document: Option<&Value>) {
-        let ids = document.and_then(|document| document["roots"].as_object());
+        let ids = document.and_then(|document| document.at("roots").as_object());
         *jsrt::sync::lock(&self.seen) = ids.into_iter().flat_map(|roots| roots.keys().cloned()).collect();
     }
 }
@@ -86,12 +87,20 @@ impl DocumentStore for SessionUsageStore {
         let mut folded = std::collections::BTreeSet::new();
         if let Some(stored) = session_journal::ledger::read(&session) {
             let seen = jsrt::sync::lock(&self.seen);
-            let count = |root: &Value| root["turns"]["count"].as_f64().unwrap_or(0.0);
-            for (id, root) in stored["roots"].as_object().into_iter().flatten() {
-                match merged["roots"].get(id) {
+            let count = |root: &Value| root.at("turns").at("count").as_f64().unwrap_or(0.0);
+            for (id, root) in stored.at("roots").as_object().into_iter().flatten() {
+                match merged.at("roots").get(id) {
                     None if seen.contains(id) => drop(folded.insert(id.clone())),
-                    None if merged["roots"].is_object() => merged["roots"][id] = root.clone(),
-                    Some(mine) if count(root) > count(mine) => merged["roots"][id]["turns"] = root["turns"].clone(),
+                    None if merged.at("roots").is_object() => {
+                        if let Some(roots) = merged.get_mut("roots") {
+                            roots.set(id, root.clone());
+                        }
+                    }
+                    Some(mine) if count(root) > count(mine) => {
+                        if let Some(target) = merged.get_mut("roots").and_then(|r| r.get_mut(id)) {
+                            target.set("turns", root.at("turns").clone());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -109,16 +118,16 @@ pub fn unfinished(session: &SharedSession) -> Vec<String> {
     let session = lock(session);
     session
         .value(TASKS_ROOT.namespace, TASKS_ROOT.key)
-        .and_then(|document| document["tasks"].as_array().cloned())
+        .and_then(|document| document.at("tasks").as_array().cloned())
         .unwrap_or_default()
         .iter()
         .filter(|task| {
-            task["state"]
+            task.at("state")
                 .as_str()
                 .and_then(harness::task_store::TaskState::parse)
                 .is_none_or(|state| !state.is_terminal())
         })
-        .filter_map(|task| task["id"].as_str().map(str::to_string))
+        .filter_map(|task| task.at("id").as_str().map(str::to_string))
         .collect()
 }
 
@@ -165,14 +174,14 @@ impl DurableChildren {
         let value = |namespace, key| Box::new(values.document(namespace, key)) as Box<dyn DocumentStore>;
         SubagentHost {
             store: value(TASKS_ROOT.namespace, TASKS_ROOT.key),
-            runner: Box::new(move |stack: Weak<Stack>| -> ChildRunner {
+            runner: Box::new(move |stack: crate::compose::StackRef| -> ChildRunner {
                 Arc::new(move |run: ChildRun| children.run(&stack, run))
             }),
             agents: Some(AgentStores {
                 tasks: value(ns::TASKS, "agents"),
                 definitions: value(DEFINITIONS_ROOT.namespace, DEFINITIONS_ROOT.key),
                 usage: Box::new(SessionUsageStore::new(session.clone())),
-                lanes: Box::new(move |stack: Weak<Stack>| -> LaneRunner {
+                lanes: Box::new(move |stack: crate::compose::StackRef| -> LaneRunner {
                     Arc::new(move |run: LaneRun| lanes.run_lane(&stack, run))
                 }),
                 frames: Arc::new(crate::frames::SessionTraceStore(session)),
@@ -181,7 +190,7 @@ impl DurableChildren {
     }
 
     /// Start `run` as a child conversation and wait for its answer.
-    fn run(&self, stack: &Weak<Stack>, run: ChildRun) -> Result<String, String> {
+    fn run(&self, stack: &crate::compose::StackRef, run: ChildRun) -> Result<String, String> {
         let chat = self.chat.get().cloned().ok_or("The durable runtime is not open")?;
         let stack = stack.upgrade().ok_or("The session is closed")?;
         let setup = child_setup(&stack, &run);
@@ -225,7 +234,7 @@ impl DurableChildren {
     }
 
     /// A typed agent's `rlm` run, as a child conversation on the lane the task host named.
-    pub fn run_lane(&self, stack: &Weak<Stack>, run: LaneRun) -> Result<LaneReply, String> {
+    pub fn run_lane(&self, stack: &crate::compose::StackRef, run: LaneRun) -> Result<LaneReply, String> {
         let chat = self.chat.get().cloned().ok_or("The durable runtime is not open")?;
         let stack = stack.upgrade().ok_or("The session is closed")?;
         if run.reuse
@@ -295,7 +304,7 @@ impl DurableChildren {
         let messages: Vec<(String, Vec<Value>)> = entries
             .iter()
             .map(|entry| {
-                let id = entry["id"].as_str().unwrap_or_default().to_string();
+                let id = entry.at("id").as_str().unwrap_or_default().to_string();
                 (id, session_journal::context::entry_context_messages(entry))
             })
             .collect();
@@ -324,7 +333,7 @@ impl DurableChildren {
         let entries = self.root_context()?;
         let end = entries
             .iter()
-            .position(|e| e["id"] == entry)
+            .position(|e| e.at("id").as_str() == Some(entry))
             .ok_or("rlm.spawn fork=True: the fork point is no longer in the root's context")?;
         let applied = session_journal::context::apply_context_edits(&entries[..=end]);
         let messages: Vec<Value> = applied
@@ -334,7 +343,7 @@ impl DurableChildren {
         Ok(crate::lane::to_llm(&messages)
             .into_iter()
             .filter(|message| !matches!(message, ai::Message::System(_)))
-            .filter_map(|message| serde_json::to_value(message).ok())
+            .map(|message| ultron_json::JsonEncode::to_json(&message))
             .collect())
     }
 
@@ -369,16 +378,16 @@ impl DurableChildren {
             loop {
                 let page = tx.scan_tasks(&query, 256, cursor.as_ref())?;
                 for task in page.items {
-                    if task.input["name"].as_str() != Some(lane) {
+                    if task.input.at("name").as_str() != Some(lane) {
                         continue;
                     }
                     let conversation = match &task.state {
                         durable::TaskState::Running { checkpoint }
                         | durable::TaskState::Pending { checkpoint }
-                        | durable::TaskState::Waiting { checkpoint, .. } => checkpoint["conversation"].as_u64(),
+                        | durable::TaskState::Waiting { checkpoint, .. } => checkpoint.at("conversation").as_u64(),
                         _ => None,
                     };
-                    let input = serde_json::from_value::<ChildInput>(task.input).ok();
+                    let input = <ChildInput as ultron_json::JsonDecode>::from_json(&task.input).ok();
                     return Ok(input.map(|input| (input, conversation.map(ConversationId))));
                 }
                 match page.next {
@@ -431,7 +440,7 @@ impl DurableChildren {
                 Ok(tx
                     .task(owner.task_id)?
                     .filter(|task| task.kind == CHILD_KIND)
-                    .and_then(|task| serde_json::from_value::<ChildInput>(task.input).ok()))
+                    .and_then(|task| <ChildInput as ultron_json::JsonDecode>::from_json(&task.input).ok()))
             })
             .ok()
             .flatten()?;
@@ -455,7 +464,7 @@ impl DurableChildren {
             Ok(tx
                 .task(owner.task_id)?
                 .filter(|task| task.kind == CHILD_KIND)
-                .and_then(|task| task.input["name"].as_str().map(str::to_string)))
+                .and_then(|task| task.input.at("name").as_str().map(str::to_string)))
         })
         .ok()
         .flatten()
@@ -584,7 +593,7 @@ fn child_tasks(chat: &ChatHarness) -> Result<HashMap<String, (TaskId, ChildInput
             let page = tx.scan_tasks(&query, 256, cursor.as_ref())?;
             for task in page.items {
                 let terminal = task.state.status() == durable::TaskStatus::Terminal;
-                if let Ok(input) = serde_json::from_value::<ChildInput>(task.input.clone()) {
+                if let Ok(input) = <ChildInput as ultron_json::JsonDecode>::from_json(&task.input.clone()) {
                     found.insert(input.name.clone(), (task.id, input, terminal));
                 }
             }
@@ -608,17 +617,17 @@ fn wait_child(chat: &ChatHarness, task: TaskId, signal: &Signal) -> Result<Strin
     match waited {
         Ok(record) => {
             let report = child_report(&record).ok_or("The subagent ended without a result")?;
-            let result = &report["result"];
-            if result["status"] == "succeeded" {
-                Ok(match &result["value"] {
+            let result = &report.at("result");
+            if result.at("status").as_str() == Some("succeeded") {
+                Ok(match &result.at("value") {
                     Value::String(text) => text.clone(),
                     Value::Null => String::new(),
                     other => other.to_string(),
                 })
             } else {
-                Err(result["error"]
+                Err(result.at("error")
                     .as_str()
-                    .map_or_else(|| format!("The subagent ended {}", result["status"]), str::to_string))
+                    .map_or_else(|| format!("The subagent ended {}", result.at("status")), str::to_string))
             }
         }
         Err(error) => {

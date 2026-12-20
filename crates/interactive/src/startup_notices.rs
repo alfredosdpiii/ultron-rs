@@ -7,9 +7,9 @@
 use std::rc::Rc;
 
 use theme::{Fg, Theme};
-use tui::markdown_tokens;
+use tui::marked::markdown_tokens;
 use tui::{Component, Spacer, Text};
-use tui::{Markdown, MarkdownOptions};
+use tui::markdown::{Markdown, MarkdownOptions};
 
 use crate::changelog::{Entry, normalize_links, parse};
 use crate::components::{bold, dynamic_border, markdown_theme};
@@ -46,7 +46,7 @@ pub fn changelog_for_display(
             save: Some(current.to_string()),
         };
     };
-    let entries = content.map_or_default(parse);
+    let entries = content.map_or_else(Default::default, parse);
     let floor = loose_version(last);
     let new: Vec<&Entry> = entries.iter().filter(|e| e.version > floor).collect();
     if new.is_empty() {
@@ -154,13 +154,11 @@ impl Component for WhatsNewNotice {
 
 /// `/##\s+\[?(\d+\.\d+\.\d+)\]?/`: the first version heading.
 fn newest_version(markdown: &str) -> Option<String> {
-    static VERSION: std::sync::LazyLock<fancy_regex::Regex> =
-        std::sync::LazyLock::new(|| fancy_regex::Regex::new(r"##\s+\[?(\d+\.\d+\.\d+)\]?").expect("version pattern"));
+    static VERSION: std::sync::LazyLock<ultron_regex::Regex> =
+        std::sync::LazyLock::new(|| ultron_regex::Regex::new(r"##\s+\[?(\d+\.\d+\.\d+)\]?").expect("version pattern"));
     VERSION
         .captures(markdown)
-        .ok()
-        .flatten()
-        .map(|caps| caps[1].to_string())
+        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
 }
 
 /// `showNewVersionNotification`'s block.
@@ -182,7 +180,7 @@ impl Component for NewVersionNotice {
         );
         let url = format!("{RELEASES_URL}/tag/v{}", self.version);
         let link = if self.hyperlinks {
-            tui::hyperlink(&t.fg(Fg::Accent, &url), &url)
+            tui::image::hyperlink(&t.fg(Fg::Accent, &url), &url)
         } else {
             t.fg(Fg::Accent, &url)
         };

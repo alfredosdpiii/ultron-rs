@@ -3,24 +3,25 @@
 //! N model turns, M tokens]`) under a turn cap, an explicit token cap, or both, from the environment or the
 //! `rootBudget` settings; without a cap that shows, the result is unchanged.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool, tool_results};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::sync::LazyLock;
 
 static FIXTURE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../fixtures/budget_line.json")).expect("fixture parses"));
+    LazyLock::new(|| ultron_json::from_json_str(include_str!("../fixtures/budget_line.json")).expect("fixture parses"));
 
 fn budget_case(name: &str) {
-    let case = &FIXTURE["cases"][name];
-    let vars = case["env"]
+    let case = FIXTURE.at("cases").at(name);
+    let vars = case.at("env")
         .as_object()
         .unwrap()
         .iter()
         .map(|(k, v)| (&*Box::leak(k.clone().into_boxed_str()), v.as_str().unwrap().to_string()))
         .collect();
-    let settings = (!case["settings"].is_null()).then(|| case["settings"].clone());
+    let settings = (!case.at("settings").is_null()).then(|| case.at("settings").clone());
     let a = actor(
         in_order(vec![
             tool("toolu_1", "print('one')"),
@@ -35,10 +36,10 @@ fn budget_case(name: &str) {
     );
     a.prompt("count");
     let requests = a.requests();
-    assert_eq!(json!(requests.len()), case["requests"], "{name}: requests");
+    assert_eq!(&json!(requests.len()), case.at("requests"), "{name}: requests");
     assert_eq!(
         json!(tool_results(requests.last().unwrap())),
-        case["toolResults"],
+        *case.at("toolResults"),
         "{name}: tool results"
     );
 }

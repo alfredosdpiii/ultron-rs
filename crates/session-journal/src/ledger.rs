@@ -1,18 +1,13 @@
-//! The usage ledger as session values. The ledger is one document (`{version, roots: {<rootId>: root}, history}`),
-//! and the session file is a log that stores a value whole on every write, so the document is kept in parts:
+//! The usage ledger as session values. The ledger is one document
+//! (`{version, roots: {<rootId>: root}, history}`), kept in parts:
 //! - the head at `ultron.usage/root`: every field but the roots;
-//! - each root at `ultron.usage/roots/<rootId>` as `{index, root}`, `index` being its place in the document and
-//!   `root` the root without its call records;
+//! - each root at `ultron.usage/roots/<rootId>` as `{index, root}`;
 //! - a root's call records as the list `ultron.usage/calls/<rootId>`, one append per call;
-//! - a root the ledger folded into `history` at `ultron.usage/folded/<rootId>`, whole, for the usage report: the
-//!   ledger does not load it again, so a restart cannot fold it twice.
-//!
-//! A change then appends what changed. Sessions written before this hold every root inside the head; they read the
-//! same, and their first ledger write moves the roots out.
+//! - a root the ledger folded into `history` at `ultron.usage/folded/<rootId>`, whole.
 
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 use crate::ns::USAGE;
 use crate::{Session, Write};
@@ -22,8 +17,11 @@ pub const ROOT_PREFIX: &str = "roots/";
 pub const FOLDED_PREFIX: &str = "folded/";
 pub const CALLS_PREFIX: &str = "calls/";
 
-/// `root` with `calls` after its reservations, where the ledger writes them; a root that has its calls is returned
-/// as it is.
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+/// `root` with `calls` after its reservations; a root that already has `calls` is returned as is.
 fn with_calls(root: &Value, calls: Vec<Value>) -> Value {
     let Some(fields) = root.as_object().filter(|fields| !fields.contains_key("calls")) else {
         return root.clone();
@@ -32,24 +30,28 @@ fn with_calls(root: &Value, calls: Vec<Value>) -> Value {
     let mut whole = Map::new();
     for (name, value) in fields {
         whole.insert(name.clone(), value.clone());
-        if name == "reservations" {
-            whole.extend(calls.take().map(|calls| ("calls".to_string(), calls)));
+        if name == "reservations"
+            && let Some(c) = calls.take()
+        {
+            whole.insert("calls".into(), c);
         }
     }
-    whole.extend(calls.map(|calls| ("calls".to_string(), calls)));
+    if let Some(c) = calls {
+        whole.insert("calls".into(), c);
+    }
     Value::Object(whole)
 }
 
 fn without_calls(root: &Value) -> Value {
     let mut body = root.clone();
     if let Some(fields) = body.as_object_mut() {
-        fields.shift_remove("calls");
+        fields.remove("calls");
     }
     body
 }
 
-/// The ledger document from its stored parts: the head, the keyed roots (`(rootId, {index, root})`) and each root's
-/// call records.
+/// The ledger document from its stored parts: the head, the keyed roots (`(rootId, {index, root})`)
+/// and each root's call records.
 pub fn assemble<'a>(
     head: Option<&Value>,
     keyed: impl IntoIterator<Item = (&'a str, &'a Value)>,
@@ -59,14 +61,17 @@ pub fn assemble<'a>(
     if head.is_none() && keyed.is_empty() {
         return None;
     }
-    keyed.sort_by_key(|(_, stored)| stored["index"].as_u64());
-    let mut document = head.cloned().unwrap_or_else(|| json!({"version": 1}));
+    keyed.sort_by_key(|(_, stored)| stored.get("index").and_then(Value::as_u64));
+    let mut document = head.cloned().unwrap_or_else(|| json_object!("version" => 1));
     let fields = document.as_object_mut()?;
     if !fields.get("roots").is_some_and(Value::is_object) {
-        fields.insert("roots".into(), json!({}));
+        fields.insert("roots".into(), empty_object());
     }
-    for (id, stored) in keyed {
-        document["roots"][id] = with_calls(&stored["root"], calls(id));
+    if let Some(roots) = fields.get_mut("roots").and_then(Value::as_object_mut) {
+        for (id, stored) in keyed {
+            let root = stored.get("root").unwrap_or(&Value::Null);
+            roots.insert(id.into(), with_calls(root, calls(id)));
+        }
     }
     Some(document)
 }
@@ -107,15 +112,15 @@ pub fn read_all(session: &Session) -> Option<Value> {
 /// One root of the session's ledger, without its call records unless an old head holds it.
 pub fn root(session: &Session, id: &str) -> Option<Value> {
     match session.value(USAGE, &format!("{ROOT_PREFIX}{id}")) {
-        Some(stored) => Some(stored["root"].clone()),
-        None => session.value(USAGE, HEAD)?["roots"].get(id).cloned(),
+        Some(stored) => Some(stored.get("root").cloned().unwrap_or(Value::Null)),
+        None => session.value(USAGE, HEAD)?.get("roots")?.get(id).cloned(),
     }
 }
 
 fn append_folded_writes(
     session: &Session,
     folded: &BTreeSet<String>,
-    old_head: Option<&Map<String, Value>>,
+    old_head: Option<&Map>,
     mint: &mut impl FnMut() -> Value,
     writes: &mut Vec<Write>,
 ) {
@@ -123,11 +128,17 @@ fn append_folded_writes(
     for id in folded {
         let key = format!("{ROOT_PREFIX}{id}");
         let calls_key = format!("{CALLS_PREFIX}{id}");
-        let (index, root) = match (state.value(USAGE, &key), old_head.and_then(|roots| roots.get(id))) {
+        let stored_pair = (
+            state.value(USAGE, &key),
+            old_head.and_then(|roots| roots.get(id)),
+        );
+        let (index, root) = match stored_pair {
             (Some(stored), _) => {
                 writes.push(Write::delete(USAGE, &key));
-                let root = with_calls(&stored.value["root"], stored_calls(session, id));
-                (stored.value["index"].clone(), root)
+                let stored_root = stored.value.get("root").unwrap_or(&Value::Null);
+                let root = with_calls(stored_root, stored_calls(session, id));
+                let idx = stored.value.get("index").cloned().unwrap_or(Value::Null);
+                (idx, root)
             }
             (None, Some(root)) => (mint(), root.clone()),
             (None, None) => continue,
@@ -138,18 +149,19 @@ fn append_folded_writes(
         writes.push(Write::set(
             USAGE,
             &format!("{FOLDED_PREFIX}{id}"),
-            json!({"index": index, "root": root}),
+            json_object!("index" => index, "root" => root),
         ));
     }
 }
 
 fn append_root_calls_writes(session: &Session, id: &str, root: &Value, writes: &mut Vec<Write>) {
-    let Some(calls) = root["calls"].as_array() else {
+    let Some(calls) = root.get("calls").and_then(Value::as_array) else {
         return;
     };
     let calls_key = format!("{CALLS_PREFIX}{id}");
     let stored = session.state().list(USAGE, &calls_key);
-    let kept = stored.len() <= calls.len() && stored.iter().zip(calls).all(|(old, new)| old.value == *new);
+    let kept = stored.len() <= calls.len()
+        && stored.iter().zip(calls).all(|(old, new)| old.value == *new);
     if !kept {
         writes.push(Write::delete_list(USAGE, &calls_key));
     }
@@ -171,27 +183,32 @@ fn append_root_write(
     let key = format!("{ROOT_PREFIX}{id}");
     let body = without_calls(root);
     match session.state().value(USAGE, &key) {
-        Some(stored) if stored.value["root"] == body => {}
-        Some(stored) => writes.push(Write::set(
-            USAGE,
-            &key,
-            json!({"index": stored.value["index"], "root": body}),
-        )),
-        None => writes.push(Write::set(USAGE, &key, json!({"index": mint(), "root": body}))),
+        Some(stored) if stored.value.get("root") == Some(&body) => {}
+        Some(stored) => {
+            let idx = stored.value.get("index").cloned().unwrap_or(Value::Null);
+            writes.push(Write::set(USAGE, &key, json_object!("index" => idx, "root" => body)));
+        }
+        None => {
+            let idx = mint();
+            writes.push(Write::set(USAGE, &key, json_object!("index" => idx, "root" => body)));
+        }
     }
     append_root_calls_writes(session, id, root, writes);
 }
 
-/// The writes that store `document`: its head when that changed, each root that differs from the stored one, and
-/// the call records a root gained. A stored root the document lacks stays, unless `folded` names it: that one moves
-/// to the folded roots.
+/// The writes that store `document`: its head when that changed, each root that differs from the
+/// stored one, and the call records a root gained. A stored root the document lacks stays, unless
+/// `folded` names it: that one moves to the folded roots.
 pub fn writes(session: &Session, document: &Value, folded: &BTreeSet<String>) -> Vec<Write> {
     let Some(fields) = document.as_object() else {
         return vec![Write::set(USAGE, HEAD, document.clone())];
     };
-    let head: Map<String, Value> = fields
+    let head: Map = fields
         .iter()
-        .map(|(name, value)| (name.clone(), if name == "roots" { json!({}) } else { value.clone() }))
+        .map(|(name, value)| {
+            let entry = if name == "roots" { empty_object() } else { value.clone() };
+            (name.clone(), entry)
+        })
         .collect();
     let head = Value::Object(head);
     let stored_head = session.value(USAGE, HEAD);
@@ -199,24 +216,27 @@ pub fn writes(session: &Session, document: &Value, folded: &BTreeSet<String>) ->
     if stored_head != Some(&head) {
         writes.push(Write::set(USAGE, HEAD, head));
     }
+
     let state = session.state();
     let mut next = [ROOT_PREFIX, FOLDED_PREFIX]
         .iter()
         .flat_map(|prefix| state.scan_values(USAGE, prefix))
-        .filter_map(|stored| stored.value["index"].as_u64())
+        .filter_map(|stored| stored.value.get("index").and_then(Value::as_u64))
         .max()
         .map_or(0, |last| last + 1);
+
     let mut mint = || {
         next += 1;
-        json!(next - 1)
+        Value::from(next - 1)
     };
+
     let roots = fields.get("roots").and_then(Value::as_object);
-    let old_head = stored_head.and_then(|head| head["roots"].as_object());
+    let old_head = stored_head.and_then(|head| head.get("roots")).and_then(Value::as_object);
     append_folded_writes(session, folded, old_head, &mut mint, &mut writes);
-    let inside_head = old_head
-        .into_iter()
-        .flatten()
-        .filter(|(id, _)| !folded.contains(*id) && !roots.is_some_and(|roots| roots.contains_key(*id)));
+
+    let inside_head = old_head.into_iter().flatten().filter(|(id, _)| {
+        !folded.contains(*id) && !roots.is_some_and(|roots| roots.contains_key(id))
+    });
     for (id, root) in inside_head.chain(roots.into_iter().flatten()) {
         append_root_write(session, id, root, &mut mint, &mut writes);
     }
@@ -228,11 +248,13 @@ pub fn root_writes(session: &Session, id: &str, root: Value) -> Vec<Write> {
     let mut document = match session.value(USAGE, HEAD) {
         Some(Value::Object(head)) => {
             let mut head = head.clone();
-            head.insert("roots".into(), json!({}));
+            head.insert("roots".into(), empty_object());
             Value::Object(head)
         }
-        _ => json!({"version": 1, "roots": {}}),
+        _ => json_object!("version" => 1, "roots" => empty_object()),
     };
-    document["roots"][id] = root;
+    if let Some(roots) = document.get_mut("roots").and_then(Value::as_object_mut) {
+        roots.insert(id.into(), root);
+    }
     writes(session, &document, &BTreeSet::new())
 }

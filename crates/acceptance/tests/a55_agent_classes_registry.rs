@@ -8,7 +8,8 @@ use crate::common;
 use agents_support::{Fixture, Options, fixture, lock};
 use common::{null_handler, runtime};
 use kernel::{ExecutionResult, Kernel, KernelOptions, Status};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,14 +29,14 @@ fn lane_script(reply: Reply) -> agents_support::Script {
             .nth(1)
             .and_then(|rest| rest.split("\n\nOutput contract:\n").next())
             .ok_or("no input")?;
-        Ok(reply(method, &serde_json::from_str(input).unwrap()))
+        Ok(reply(method, &ultron_json::parse(input).unwrap()))
     })
 }
 
 struct Setup {
     fixture: Fixture,
-    spill: tempfile::TempDir,
-    snapshots: tempfile::TempDir,
+    spill: crate::common::temp::TempDir,
+    snapshots: crate::common::temp::TempDir,
 }
 
 fn setup(reply: Reply) -> Setup {
@@ -45,8 +46,8 @@ fn setup(reply: Reply) -> Setup {
     });
     Setup {
         fixture,
-        spill: tempfile::tempdir().unwrap(),
-        snapshots: tempfile::tempdir().unwrap(),
+        spill: crate::common::temp::tempdir().unwrap(),
+        snapshots: crate::common::temp::tempdir().unwrap(),
     }
 }
 
@@ -110,7 +111,7 @@ class Triage:
 fn label_reply() -> Reply {
     Arc::new(|method, input| {
         assert_eq!(method, "classify");
-        let report = input["args"]["report"].as_str().unwrap_or_default();
+        let report = input.at("args").at("report").as_str().unwrap_or_default();
         json!({ "kind": if report.contains("crash") { "bug" } else { "feature" }, "confidence": 0.9 }).to_string()
     })
 }
@@ -143,10 +144,10 @@ fn acceptance_a55_a_model_driven_method_is_one_typed_agents_invoke_docstrings_ar
     assert!(!prompt.split("Input data:").next().unwrap().contains("crashes"));
     let tasks = s.fixture.journal();
     assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0]["definition"], "triage--classify@1");
-    assert_eq!(tasks[0]["state"], "completed");
+    assert_eq!(tasks[0].at("definition"), "triage--classify@1");
+    assert_eq!(tasks[0].at("state"), "completed");
     assert_eq!(
-        tasks[0]["result"],
+        tasks[0].at("result"),
         json!({ "status": "succeeded", "value": { "kind": "bug", "confidence": 0.9 }, "verification": "unverified" })
     );
     let listed = s.fixture.call("agents.list", json!({})).unwrap();
@@ -154,14 +155,14 @@ fn acceptance_a55_a_model_driven_method_is_one_typed_agents_invoke_docstrings_ar
         .as_array()
         .unwrap()
         .iter()
-        .find(|d| d["id"] == "triage--classify")
+        .find(|d| d.at("id") == "triage--classify")
         .unwrap();
     assert_eq!(
-        (derived["version"].clone(), derived["strategy"].clone()),
+        (derived.at("version").clone(), derived.at("strategy").clone()),
         (json!("1"), json!("rlm"))
     );
     assert!(
-        derived["inputDescription"]
+        derived.at("inputDescription")
             .as_str()
             .unwrap()
             .contains("args: {report: string")
@@ -173,10 +174,10 @@ fn acceptance_a55_a_model_driven_method_is_one_typed_agents_invoke_docstrings_ar
 #[test]
 fn acceptance_a55_large_arguments_reach_the_model_as_bounded_previews_with_a_file_holding_the_full_value() {
     let s = setup(Arc::new(|_, input| {
-        let doc = &input["args"]["doc"];
-        let path = doc["path"].as_str().unwrap();
+        let doc = &input.at("args").at("doc");
+        let path = doc.at("path").as_str().unwrap();
         let text = std::fs::read_to_string(path).unwrap();
-        json!(format!("{}:{}", doc["bytes"], text.encode_utf16().count())).to_string()
+        json!(format!("{}:{}", doc.at("bytes"), text.encode_utf16().count())).to_string()
     }));
     let k = s.kernel();
     let out = run(
@@ -230,12 +231,12 @@ fn acceptance_a55_a_bad_return_is_rejected_with_the_schema_error_and_never_recor
     let tasks = s.fixture.journal();
     assert_eq!(tasks.len(), 4);
     for task in &tasks {
-        assert_eq!(task["state"], "failed");
+        assert_eq!(task.at("state"), "failed");
         assert_eq!(
-            (task["result"]["status"].clone(), task["result"]["verification"].clone()),
+            (task.at("result").at("status").clone(), task.at("result").at("verification").clone()),
             (json!("failed"), json!("unverified"))
         );
-        assert!(task["result"].get("value").is_none());
+        assert!(task.at("result").get("value").is_none());
     }
     // Input contracts are checked in the kernel before any task is admitted.
     let wrong = execute(&k, "await Triage(\"main\").classify(42)").error.unwrap();
@@ -355,8 +356,8 @@ fn acceptance_a55_the_class_its_generation_and_instance_fields_survive_a_snapsho
         .as_array()
         .unwrap()
         .iter()
-        .filter(|d| d["id"] == "triage--classify")
-        .map(|d| &d["version"])
+        .filter(|d| d.at("id") == "triage--classify")
+        .map(|d| d.at("version").as_value())
         .collect();
     assert_eq!(versions, [&json!("1")]);
     assert!(
@@ -399,7 +400,12 @@ fn acceptance_a55_redefinition_makes_a_new_generation_older_generations_stay_inv
         "{1: {'current': True, 'restorable': True}, 2: {'current': False, 'restorable': True}}\n"
     );
     assert!(!s.prompts().last().unwrap().contains("GEN2"));
-    let definitions: Vec<Value> = s.fixture.journal().iter().map(|t| t["definition"].clone()).collect();
+    let definitions: Vec<String> = s
+        .fixture
+        .journal()
+        .iter()
+        .map(|t| t.at("definition").as_str().unwrap().to_string())
+        .collect();
     assert_eq!(
         definitions,
         [

@@ -1,11 +1,12 @@
 //! A server generation's coordinator connection (`CoordinatorConnection` in experimental/coordinator.ts) and
 //! `ensureCoordinator`.
 
+use crate::json_ext::JsonExt;
 use crate::control::{LineReader, LineWriter};
 use crate::coordinator::COORDINATOR_PROTOCOL_VERSION;
 use crate::process::{self, Role};
 use crate::sockets;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashSet;
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -72,16 +73,16 @@ pub struct CoordinatorConnection {
 
 impl CoordinatorConnection {
     fn decode_event(&self, message: &Value) -> Option<Event> {
-        match message["type"].as_str() {
-            Some("peer_connected") => message["peerId"].as_str().map(|p| {
+        match message.at("type").as_str() {
+            Some("peer_connected") => message.at("peerId").as_str().map(|p| {
                 self.peers().insert(p.to_string());
                 Event::PeerConnected(p.to_string())
             }),
-            Some("peer_disconnected") => message["peerId"].as_str().map(|p| {
+            Some("peer_disconnected") => message.at("peerId").as_str().map(|p| {
                 self.peers().remove(p);
                 Event::PeerDisconnected(p.to_string())
             }),
-            Some("message") => message["from"].as_str().map(|from| Event::Message {
+            Some("message") => message.at("from").as_str().map(|from| Event::Message {
                 from: from.to_string(),
                 payload: message.get("payload").cloned().unwrap_or(Value::Null),
             }),
@@ -123,16 +124,17 @@ impl CoordinatorConnection {
             Ok(Some(message)) => message,
             _ => return Err(Ok(RegistrationRejected(control_path.display().to_string()))),
         };
-        if registered["type"] != "server_registered" || registered["serverConnectionId"] != json!(server_connection_id)
+        if registered.at("type").as_str() != Some("server_registered")
+            || registered.at("serverConnectionId").as_str() != Some(server_connection_id.as_str())
         {
             writer.shutdown();
             return Err(Err(io::Error::other(
                 "Coordinator returned an invalid server registration",
             )));
         }
-        let peers = registered["peers"]
+        let peers = registered.at("peers")
             .as_array()
-            .map_or_default(|p| p.iter().filter_map(Value::as_str).map(str::to_string).collect());
+            .map_or_else(HashSet::new, |p| p.iter().filter_map(Value::as_str).map(str::to_string).collect());
         let connection = Arc::new(CoordinatorConnection {
             server_connection_id,
             control_path: control_path.to_path_buf(),

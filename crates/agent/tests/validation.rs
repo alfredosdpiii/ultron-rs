@@ -1,84 +1,55 @@
-//! Replays `fixtures/validation.json` (recorded from the TypeScript `validateToolArguments` and `runAgentLoop` by
-//! `fixtures/validation.mjs`): the validated arguments or error text for a matrix of arguments over TypeBox tool
-//! schemas, and agent-loop runs whose tool calls have bad arguments, a `prepareArguments` tool, and
-//! `beforeToolCall` hooks. The Rust loop must emit the same events and call the hooks the same way. The Rust loop has
-//! no `afterToolCall` hook: the fixture's `after_*` scenarios are not replayed, and the other scenarios' `after` hook
-//! calls (which leave the result as it is) are not expected.
+//! Replays `fixtures/validation.json` (recorded from the TypeScript `validateToolArguments` and
+//! `runAgentLoop` by `fixtures/validation.mjs`): the validated arguments or error text for a
+//! matrix of arguments over TypeBox tool schemas, and agent-loop runs whose tool calls have bad
+//! arguments, a `prepareArguments` tool, and `beforeToolCall` hooks. The Rust loop must emit the
+//! same events and call the hooks the same way. The Rust loop has no `afterToolCall` hook: the
+//! fixture's `after_*` scenarios are not replayed, and the other scenarios' `after` hook calls
+//! (which leave the result as it is) are not expected.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use agent::{
-    AgentContext, AgentEvent, AgentLoopConfig, AgentTool, AgentToolResult, BeforeToolCall, BeforeToolCallResult,
-    StreamFn, ToolUpdate, agent_loop,
+    AgentContext, AgentEvent, AgentLoopConfig, AgentTool, AgentToolResult, BeforeToolCall,
+    BeforeToolCallContext, BeforeToolCallResult, StreamFn, ToolUpdate, agent_loop,
 };
-use ai::http::BoxFuture;
-use ai::{AbortSignal, AssistantMessage, AssistantMessageEvent, EventSink, Message, Model, SimpleStreamOptions};
-use ai::{TranscriptContext, UserContent};
-use serde_json::{Value, json};
+use ai_types::http::BoxFuture;
+use ai_types::{
+    AbortSignal, AssistantMessage, AssistantMessageEvent, EventSink, Model, SimpleStreamOptions,
+    TranscriptContext, UserContent,
+};
+use ultron_json::{JsonDecode, JsonEncode, JsonValue, parse};
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/validation.json")).unwrap()
-}
+use crate::{field, json_object, normalize, text_blocks, user_message};
 
-fn normalize(value: Value) -> Value {
-    fn zero(value: &mut Value) {
-        match value {
-            Value::Object(map) => {
-                for (key, v) in map.iter_mut() {
-                    if key == "timestamp" {
-                        *v = json!(0);
-                    } else {
-                        zero(v);
-                    }
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(zero),
-            _ => {}
-        }
-    }
-    let mut value = jsrt::json::normalize_numbers(value);
-    zero(&mut value);
-    if let Value::Array(events) = &mut value {
-        order_concurrent_completions(events);
-    }
-    value
-}
-
-/// Concurrent tools finish in completion order, which differs between JS microtasks and Rust polling: sort each run
-/// of consecutive update/end events by tool call id (stable), as `tests/loop.rs` does.
-fn order_concurrent_completions(events: &mut [Value]) {
-    let is_completion = |e: &Value| matches!(e["type"].as_str(), Some("tool_execution_update" | "tool_execution_end"));
-    let mut start = 0;
-    while start < events.len() {
-        let mut end = start;
-        while end < events.len() && is_completion(&events[end]) {
-            end += 1;
-        }
-        if end > start {
-            events[start..end].sort_by(|a, b| a["toolCallId"].as_str().cmp(&b["toolCallId"].as_str()));
-            start = end;
-        } else {
-            start += 1;
-        }
-    }
+fn fixture() -> JsonValue {
+    parse(include_str!("../fixtures/validation.json")).unwrap()
 }
 
 #[test]
-fn agent_validate_tool_arguments_matches_typescript() {
+fn validate_tool_arguments() {
     let fixture = fixture();
-    let schemas = &fixture["schemas"];
-    let cases = fixture["cases"].as_array().unwrap();
+    let schemas = field(&fixture, "schemas");
+    let cases = field(&fixture, "cases").as_array().unwrap();
     assert_eq!(cases.len(), 53);
+
     for case in cases {
-        let name = case["schema"].as_str().unwrap();
-        let actual = jsonschema::validate_tool_arguments(name, &schemas[name], &case["args"]);
-        let label = format!("{name} {}", case["args"]);
+        let name = field(case, "schema").as_str().unwrap();
+        let args = field(case, "args");
+        let actual = jsonschema::validate_tool_arguments(name, field(schemas, name), args);
+        let label = format!("{name} {args}");
+
         match (&actual, case.get("ok")) {
-            (Ok(args), Some(expected)) => {
-                assert_eq!(normalize(args.clone()), normalize(expected.clone()), "{label}");
+            (Ok(validated), Some(expected)) => {
+                assert_eq!(
+                    normalize(validated.clone()),
+                    normalize(expected.clone()),
+                    "{label}"
+                );
             }
-            (Err(error), None) => assert_eq!(error, case["error"].as_str().unwrap(), "{label}"),
+            (Err(error), None) => {
+                assert_eq!(error, field(case, "error").as_str().unwrap(), "{label}");
+            }
             _ => panic!("{label}: got {actual:?}, TypeScript {case}"),
         }
     }
@@ -111,14 +82,10 @@ impl StreamFn for Scripted {
 }
 
 struct FixtureTool {
-    tool: ai::Tool,
+    tool: ai_types::Tool,
 }
 
-fn text(t: &str) -> Vec<UserContent> {
-    serde_json::from_value(json!([{ "type": "text", "text": t }])).unwrap()
-}
-
-fn result(content: Vec<UserContent>, details: Value) -> AgentToolResult {
+fn tool_result(content: Vec<UserContent>, details: JsonValue) -> AgentToolResult {
     AgentToolResult {
         content,
         details,
@@ -128,46 +95,64 @@ fn result(content: Vec<UserContent>, details: Value) -> AgentToolResult {
 }
 
 impl AgentTool for FixtureTool {
-    fn tool(&self) -> &ai::Tool {
+    fn tool(&self) -> &ai_types::Tool {
         &self.tool
     }
+
     fn execute<'a>(
         &'a self,
         _id: &'a str,
-        args: Value,
+        args: JsonValue,
         _signal: &'a AbortSignal,
         on_update: &'a ToolUpdate<'a>,
     ) -> BoxFuture<'a, Result<AgentToolResult, String>> {
         Box::pin(async move {
-            on_update(result(text("working"), json!({ "step": 1 })));
-            let arg = args["text"].as_str().unwrap_or_default();
-            Ok(result(text(&format!("echo: {arg}")), json!({ "text": arg })))
+            on_update(tool_result(
+                text_blocks("working"),
+                json_object(&[("step", JsonValue::from(1))]),
+            ));
+            let arg = args
+                .get("text")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            Ok(tool_result(
+                text_blocks(&format!("echo: {arg}")),
+                json_object(&[("text", JsonValue::from(arg))]),
+            ))
         })
     }
 }
 
-fn tool(name: &str, schema: &Value) -> Arc<dyn AgentTool> {
+fn fixture_tool(name: &str, schema: &JsonValue) -> Arc<dyn AgentTool> {
     assert_eq!(name, "echo", "unknown fixture tool");
     Arc::new(FixtureTool {
-        tool: serde_json::from_value(json!({
-            "name": name,
-            "description": "Echo the text back",
-            "parameters": schema,
-        }))
-        .unwrap(),
+        tool: ai_types::Tool {
+            name: name.to_string(),
+            description: "Echo the text back".to_string(),
+            parameters: schema.clone(),
+            constrained_sampling: None,
+        },
     })
 }
 
-type Calls = Arc<Mutex<Vec<Value>>>;
+type Calls = Arc<Mutex<Vec<JsonValue>>>;
+
+fn record_before_call(calls: &Calls, ctx: &BeforeToolCallContext<'_>) {
+    calls.lock().unwrap().push(json_object(&[
+        ("hook", JsonValue::from("before")),
+        ("id", JsonValue::from(ctx.tool_call.id.as_str())),
+        ("toolCallArgs", ctx.tool_call.arguments.clone()),
+        ("args", ctx.args.clone()),
+    ]));
+}
 
 /// The fixture's `policy` hook (its `before` half).
 fn policy(calls: &Calls) -> BeforeToolCall {
     let before_calls = calls.clone();
-    let before: BeforeToolCall = Arc::new(move |ctx, _signal| {
-        before_calls.lock().unwrap().push(json!({
-            "hook": "before", "id": ctx.tool_call.id, "toolCallArgs": ctx.tool_call.arguments, "args": ctx.args,
-        }));
-        let decision = match ctx.args["text"].as_str() {
+    Arc::new(move |ctx, _signal| {
+        record_before_call(&before_calls, &ctx);
+        let text = ctx.args.get("text").and_then(JsonValue::as_str);
+        let decision = match text {
             Some("block") => Ok(Some(BeforeToolCallResult {
                 block: true,
                 reason: Some("blocked by policy".into()),
@@ -187,32 +172,16 @@ fn policy(calls: &Calls) -> BeforeToolCall {
             _ => Ok(None),
         };
         Box::pin(async move { decision })
-    });
-    before
+    })
 }
 
-async fn replay(name: &str) {
-    let fixture = fixture();
-    let scenario = fixture["scenarios"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == name)
-        .expect(name);
-    let responses: VecDeque<AssistantMessage> = serde_json::from_value(scenario["responses"].clone()).unwrap();
-    let stream = Scripted(Mutex::new(responses));
-    let mut config = AgentLoopConfig::new(serde_json::from_value(fixture["model"].clone()).unwrap());
-    let calls: Calls = Arc::default();
-    match scenario["hooks"].as_str() {
-        Some("policy") => {
-            config.before_tool_call = Some(policy(&calls));
-        }
+fn build_hook(kind: Option<&str>, calls: &Calls) -> Option<BeforeToolCall> {
+    match kind {
+        Some("policy") => Some(policy(calls)),
         Some("abortBlock") => {
             let before_calls = calls.clone();
-            config.before_tool_call = Some(Arc::new(move |ctx, signal| {
-                before_calls.lock().unwrap().push(json!({
-                    "hook": "before", "id": ctx.tool_call.id, "toolCallArgs": ctx.tool_call.arguments, "args": ctx.args,
-                }));
+            Some(Arc::new(move |ctx, signal| {
+                record_before_call(&before_calls, &ctx);
                 signal.abort();
                 Box::pin(async {
                     Ok(Some(BeforeToolCallResult {
@@ -221,107 +190,140 @@ async fn replay(name: &str) {
                         terminate: None,
                     }))
                 })
-            }));
+            }))
         }
         Some("abort") => {
             let before_calls = calls.clone();
-            config.before_tool_call = Some(Arc::new(move |ctx, signal| {
-                before_calls.lock().unwrap().push(json!({
-                    "hook": "before", "id": ctx.tool_call.id, "toolCallArgs": ctx.tool_call.arguments, "args": ctx.args,
-                }));
+            Some(Arc::new(move |ctx, signal| {
+                record_before_call(&before_calls, &ctx);
                 signal.abort();
                 Box::pin(async { Ok(None) })
-            }));
+            }))
         }
-        _ => {}
+        _ => None,
     }
-    let context = AgentContext {
-        messages: Vec::new(),
-        tools: scenario["tools"]
+}
+
+fn replay(name: &str) {
+    ultron_async::block_on(async {
+        let fixture = fixture();
+        let scenario = field(&fixture, "scenarios")
             .as_array()
             .unwrap()
             .iter()
-            .map(|n| tool(n.as_str().unwrap(), &fixture["toolSchema"]))
-            .collect(),
-    };
-    let prompt: Message = serde_json::from_value(
-        json!({ "role": "user", "content": [{ "type": "text", "text": "go" }], "timestamp": 1 }),
-    )
-    .unwrap();
-    let mut events = Vec::new();
-    let mut emit = |event: AgentEvent| events.push(serde_json::to_value(&event).unwrap());
-    let signal = AbortSignal::new();
-    let messages = agent_loop(vec![prompt], context, config, &mut emit, &signal, &stream).await;
+            .find(|item| item.get("name").and_then(JsonValue::as_str) == Some(name))
+            .expect(name);
 
-    let expected = normalize(scenario["events"].clone());
-    let actual = normalize(Value::Array(events));
-    let (expected, actual) = (expected.as_array().unwrap(), actual.as_array().unwrap());
-    for (i, (e, a)) in expected.iter().zip(actual).enumerate() {
-        assert_eq!(a, e, "{name}: event {i}");
-    }
-    assert_eq!(actual.len(), expected.len(), "{name}: event count");
-    assert_eq!(
-        normalize(Value::Array(calls.lock().unwrap().clone())),
-        normalize(Value::Array(
-            scenario["hookCalls"]
+        let responses: VecDeque<AssistantMessage> =
+            Vec::<AssistantMessage>::from_json(field(scenario, "responses"))
+                .unwrap()
+                .into();
+        let response_count = responses.len();
+        let stream = Scripted(Mutex::new(responses));
+
+        let model = Model::from_json(field(&fixture, "model")).unwrap();
+        let mut config = AgentLoopConfig::new(model);
+        let calls: Calls = Arc::default();
+        config.before_tool_call = build_hook(
+            scenario.get("hooks").and_then(JsonValue::as_str),
+            &calls,
+        );
+
+        let tool_schema = field(&fixture, "toolSchema");
+        let context = AgentContext {
+            messages: Vec::new(),
+            tools: field(scenario, "tools")
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|call| call["hook"] != "after")
-                .cloned()
-                .collect()
-        )),
-        "{name}: hook calls"
-    );
-    assert_eq!(
-        normalize(serde_json::to_value(&messages).unwrap()),
-        normalize(scenario["messages"].clone()),
-        "{name}: messages"
-    );
-    let used = scenario["responses"].as_array().unwrap().len() - stream.0.lock().unwrap().len();
-    assert_eq!(
-        used as u64,
-        scenario["calls"].as_u64().unwrap(),
-        "{name}: provider calls"
-    );
-}
+                .map(|entry| fixture_tool(entry.as_str().unwrap(), tool_schema))
+                .collect(),
+        };
 
-#[tokio::test]
-async fn agent_loop_invalid_arguments_fail_like_typescript_in_parallel() {
-    replay("invalid_parallel").await;
-}
+        let prompt = user_message("go");
+        let mut events = Vec::new();
+        let mut emit = |event: AgentEvent| events.push(event.to_json());
+        let signal = AbortSignal::new();
+        let messages =
+            agent_loop(vec![prompt], context, config, &mut emit, &signal, &stream).await;
 
-#[tokio::test]
-async fn agent_loop_before_tool_call_blocks_and_throws_like_typescript() {
-    replay("before_hooks").await;
-}
+        let expected = normalize(field(scenario, "events").clone());
+        let actual = normalize(JsonValue::Array(events));
+        let expected_list = expected.as_array().unwrap();
+        let actual_list = actual.as_array().unwrap();
+        for (index, (exp, act)) in expected_list.iter().zip(actual_list).enumerate() {
+            assert_eq!(act, exp, "{name}: event {index}");
+        }
+        assert_eq!(actual_list.len(), expected_list.len(), "{name}: event count");
 
-#[tokio::test]
-async fn agent_loop_before_tool_call_terminate_ends_the_run_like_typescript() {
-    replay("before_terminate").await;
-}
+        let expected_hooks: Vec<JsonValue> = field(scenario, "hookCalls")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| call.get("hook").and_then(JsonValue::as_str) != Some("after"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            normalize(JsonValue::Array(calls.lock().unwrap().clone())),
+            normalize(JsonValue::Array(expected_hooks)),
+            "{name}: hook calls"
+        );
+        assert_eq!(
+            normalize(messages.to_json()),
+            normalize(field(scenario, "messages").clone()),
+            "{name}: messages"
+        );
 
-#[tokio::test]
-async fn agent_loop_abort_during_a_blocking_before_tool_call_reports_the_abort_like_typescript() {
-    replay("abort_and_block_in_before").await;
+        let used = response_count - stream.0.lock().unwrap().len();
+        assert_eq!(
+            used as u64,
+            field(scenario, "calls").as_u64().unwrap(),
+            "{name}: provider calls"
+        );
+    });
 }
-
-#[tokio::test]
-async fn agent_loop_abort_during_before_tool_call_like_typescript() {
-    replay("abort_in_before").await;
-}
-
-/// Recorded scenarios of upstream seams this port does not have: sequential tool execution and `prepareArguments`
-/// (no tool of the product adapts or runs its calls one at a time).
-const NOT_PORTED: [&str; 3] = ["invalid_sequential", "prepare_arguments", "before_hooks_sequential"];
 
 #[test]
-fn agent_validation_fixture_covers_every_scenario() {
-    let names: Vec<String> = fixture()["scenarios"]
+fn invalid_arguments_parallel() {
+    replay("invalid_parallel");
+}
+
+#[test]
+fn before_hook_blocks_and_throws() {
+    replay("before_hooks");
+}
+
+#[test]
+fn before_hook_terminate() {
+    replay("before_terminate");
+}
+
+#[test]
+fn abort_and_block_in_before() {
+    replay("abort_and_block_in_before");
+}
+
+#[test]
+fn abort_in_before() {
+    replay("abort_in_before");
+}
+
+/// Recorded scenarios of upstream seams this port does not have: sequential tool execution and
+/// `prepareArguments` (no tool of the product adapts or runs its calls one at a time).
+const NOT_PORTED: [&str; 3] = [
+    "invalid_sequential",
+    "prepare_arguments",
+    "before_hooks_sequential",
+];
+
+#[test]
+fn covers_validation_scenarios() {
+    let fixture = fixture();
+    let names: Vec<String> = field(&fixture, "scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| s["name"].as_str().unwrap().to_string())
+        .map(|item| field(item, "name").as_str().unwrap().to_string())
         .filter(|name| !name.starts_with("after_") && !NOT_PORTED.contains(&name.as_str()))
         .collect();
     assert_eq!(

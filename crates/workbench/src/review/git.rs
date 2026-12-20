@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
+use proc_shim::command::Command;
 
-use sha2::{Digest, Sha256};
+use ultron_hash::{Sha256, hex};
 
 use crate::model::Error;
 use crate::review::types::{
-    DiffHunk, DiffLine, DiffLineKind, ReviewAvailability, ReviewCommit, ReviewRefOption, ReviewScopeKind,
-    ReviewScopeOption, ReviewScopeRequest, ReviewScopeResolved, WorktreeChangeState,
+    DiffHunk, DiffLine, DiffLineKind, ReviewAvailability, ReviewCommit, ReviewRefOption,
+    ReviewScopeKind, ReviewScopeOption, ReviewScopeRequest, ReviewScopeResolved,
+    WorktreeChangeState,
 };
 
 const MAX_COMMITS_FETCHED: usize = 300;
@@ -70,16 +71,26 @@ struct RangeDescriptor<'a> {
 
 /// Runs a read-only git command in `repo_root` and returns trimmed stdout if it succeeded.
 pub fn git_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).current_dir(repo_root).output().ok()?;
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(repo_root)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
-    String::from_utf8(output.stdout).ok().map(|s| s.trim_end().to_string())
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|s| s.trim_end().to_string())
 }
 
 /// Runs a read-only git command and returns raw stdout without trimming leading spaces.
 pub fn git_stdout_raw(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(args).current_dir(repo_root).output().ok()?;
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(repo_root)
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -89,14 +100,19 @@ pub fn git_stdout_raw(repo_root: &Path, args: &[&str]) -> Option<String> {
 /// Stable identity for a checkout: its display name plus a hash of the canonical path and root commit,
 /// so two repositories that share a basename never share review progress.
 pub fn repo_identity(repo_root: &Path) -> String {
-    let name = repo_root.file_name().and_then(|n| n.to_str()).unwrap_or("repo");
+    let name = repo_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo");
     let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let root_commit = git_stdout(repo_root, &["rev-list", "--max-parents=0", "HEAD"]).unwrap_or_default();
+    let root_commit =
+        git_stdout(repo_root, &["rev-list", "--max-parents=0", "HEAD"]).unwrap_or_default();
     let mut hasher = Sha256::new();
     hasher.update(canonical.to_string_lossy().as_bytes());
     hasher.update(b"\0");
     hasher.update(root_commit.as_bytes());
-    format!("{name}@{}", &format!("{:x}", hasher.finalize())[..12])
+    let digest = hex(&hasher.finalize());
+    format!("{name}@{}", &digest[..12])
 }
 
 /// Hashes the tracked working-tree revision: each changed path with its staging state and current bytes.
@@ -107,10 +123,11 @@ pub fn working_tree_fingerprint(repo_root: &Path, changed_files: &[RawChangedFil
     for file in files {
         hasher.update(file.path.as_bytes());
         hasher.update(format!("\0{}\0{:?}\0", file.status, file.worktree_state).as_bytes());
-        hasher.update(std::fs::read(repo_root.join(&file.path)).unwrap_or_default());
+        let contents = std::fs::read(repo_root.join(&file.path)).unwrap_or_default();
+        hasher.update(&contents);
         hasher.update(b"\n");
     }
-    format!("{:x}", hasher.finalize())[..16].to_string()
+    hex(&hasher.finalize())[..16].to_string()
 }
 
 pub fn short_sha(full: &str) -> String {
@@ -119,7 +136,9 @@ pub fn short_sha(full: &str) -> String {
 
 /// Discovers the default base branch ref, preferring `refs/remotes/origin/HEAD`.
 pub fn discover_default_base_ref(repo_root: &Path) -> Option<String> {
-    if let Some(sym) = git_stdout(repo_root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
+    if let Some(sym) =
+        git_stdout(repo_root, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+    {
         let candidate = sym.trim().strip_prefix("refs/remotes/").unwrap_or(sym.trim());
         if verify_rev(repo_root, candidate).is_some() {
             return Some(candidate.to_string());
@@ -140,7 +159,12 @@ pub fn verify_rev(repo_root: &Path, rev: &str) -> Option<String> {
     }
     git_stdout(
         repo_root,
-        &[GIT_REV_PARSE, "--verify", "--quiet", &format!("{trimmed}^{{commit}}")],
+        &[
+            GIT_REV_PARSE,
+            "--verify",
+            "--quiet",
+            &format!("{trimmed}^{{commit}}"),
+        ],
     )
 }
 
@@ -151,7 +175,10 @@ pub fn resolve_git_scope(repo_root: &Path, request: &ReviewScopeRequest) -> Reso
         return unavailable_scope(
             fallback_kind,
             "Directory is not a Git repository",
-            Some("Open a Git repository to review branch, commit, or working-tree changes.".to_string()),
+            Some(
+                "Open a Git repository to review branch, commit, or working-tree changes."
+                    .to_string(),
+            ),
             Vec::new(),
             Vec::new(),
         );
@@ -165,7 +192,9 @@ pub fn resolve_git_scope(repo_root: &Path, request: &ReviewScopeRequest) -> Reso
             Vec::new(),
         );
     };
-    let chosen_kind = request.kind.unwrap_or_else(|| pick_default_scope_kind(&meta));
+    let chosen_kind = request
+        .kind
+        .unwrap_or_else(|| pick_default_scope_kind(&meta));
     resolve_chosen_scope(repo_root, meta, chosen_kind, request)
 }
 
@@ -225,7 +254,10 @@ fn resolve_branch_scope(repo_root: &Path, meta: RepoGitMeta) -> ResolvedGitScope
         return unavailable_scope(
             ReviewScopeKind::Branch,
             "No base branch found (origin/HEAD, origin/main, or main missing)",
-            Some("Choose Latest commit, Working tree, or Custom range in the scope selector.".to_string()),
+            Some(
+                "Choose Latest commit, Working tree, or Custom range in the scope selector."
+                    .to_string(),
+            ),
             meta.available_scopes,
             meta.available_refs,
         );
@@ -234,7 +266,10 @@ fn resolve_branch_scope(repo_root: &Path, meta: RepoGitMeta) -> ResolvedGitScope
         return unavailable_scope(
             ReviewScopeKind::Branch,
             &format!("Could not compute merge-base between {base_ref} and HEAD"),
-            Some("Branches may have unrelated histories; try Custom range or Latest commit.".to_string()),
+            Some(
+                "Branches may have unrelated histories; try Custom range or Latest commit."
+                    .to_string(),
+            ),
             meta.available_scopes,
             meta.available_refs,
         );
@@ -281,7 +316,8 @@ fn resolve_working_tree_scope(repo_root: &Path, meta: RepoGitMeta) -> ResolvedGi
         ReviewAvailability::Available
     };
     let hint = changed_files.is_empty().then(|| {
-        "Working tree has no tracked staged or unstaged edits; switch to Branch or Latest commit.".to_string()
+        "Working tree has no tracked staged or unstaged edits; switch to Branch or Latest commit."
+            .to_string()
     });
     let scope = ReviewScopeResolved {
         kind: ReviewScopeKind::WorkingTree,
@@ -311,13 +347,20 @@ fn resolve_working_tree_scope(repo_root: &Path, meta: RepoGitMeta) -> ResolvedGi
     }
 }
 
-fn resolve_local_ref_scope(repo_root: &Path, meta: RepoGitMeta, request: &ReviewScopeRequest) -> ResolvedGitScope {
+fn resolve_local_ref_scope(
+    repo_root: &Path,
+    meta: RepoGitMeta,
+    request: &ReviewScopeRequest,
+) -> ResolvedGitScope {
     let head_ref = non_empty_opt(request.head_rev.as_deref()).unwrap_or("HEAD");
     let Some(head_sha) = verify_rev(repo_root, head_ref) else {
         return unavailable_scope(
             ReviewScopeKind::LocalRef,
             &format!("Local ref `{head_ref}` could not be resolved"),
-            Some("Pick a local branch, remote ref, or refs/pull/* ref from the selector.".to_string()),
+            Some(
+                "Pick a local branch, remote ref, or refs/pull/* ref from the selector."
+                    .to_string(),
+            ),
             meta.available_scopes,
             meta.available_refs,
         );
@@ -326,8 +369,8 @@ fn resolve_local_ref_scope(repo_root: &Path, meta: RepoGitMeta, request: &Review
         .or(meta.default_base_ref.as_deref())
         .unwrap_or("HEAD~1")
         .to_string();
-    let base_sha =
-        git_stdout(repo_root, &["merge-base", &base_ref, &head_sha]).or_else(|| verify_rev(repo_root, &base_ref));
+    let base_sha = git_stdout(repo_root, &["merge-base", &base_ref, &head_sha])
+        .or_else(|| verify_rev(repo_root, &base_ref));
     let Some(resolved_base) = base_sha else {
         return unavailable_scope(
             ReviewScopeKind::LocalRef,
@@ -348,7 +391,11 @@ fn resolve_local_ref_scope(repo_root: &Path, meta: RepoGitMeta, request: &Review
     finalize_revision_range(repo_root, meta, desc)
 }
 
-fn resolve_custom_scope(repo_root: &Path, meta: RepoGitMeta, request: &ReviewScopeRequest) -> ResolvedGitScope {
+fn resolve_custom_scope(
+    repo_root: &Path,
+    meta: RepoGitMeta,
+    request: &ReviewScopeRequest,
+) -> ResolvedGitScope {
     let base_ref = non_empty_opt(request.base_rev.as_deref())
         .or(meta.default_base_ref.as_deref())
         .unwrap_or("HEAD~1")
@@ -387,7 +434,11 @@ fn non_empty_opt(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn finalize_revision_range(repo_root: &Path, meta: RepoGitMeta, desc: RangeDescriptor<'_>) -> ResolvedGitScope {
+fn finalize_revision_range(
+    repo_root: &Path,
+    meta: RepoGitMeta,
+    desc: RangeDescriptor<'_>,
+) -> ResolvedGitScope {
     let changed_files = list_revision_changed_files(repo_root, desc.base_sha, desc.head_sha);
     let (commits, total_commit_count) = list_range_commits(repo_root, desc.base_sha, desc.head_sha);
     let is_empty = changed_files.is_empty() && commits.is_empty();
@@ -413,8 +464,10 @@ fn finalize_revision_range(repo_root: &Path, meta: RepoGitMeta, desc: RangeDescr
             ReviewAvailability::Available
         },
         unavailable_reason: None,
-        hint: is_empty
-            .then(|| "No changes between resolved base and head; try Latest commit or Working tree.".to_string()),
+        hint: is_empty.then(|| {
+            "No changes between resolved base and head; try Latest commit or Working tree."
+                .to_string()
+        }),
         scope,
         available_scopes: meta.available_scopes,
         available_refs: meta.available_refs,
@@ -470,7 +523,9 @@ fn build_scope_options(meta: &RepoGitMeta) -> Vec<ReviewScopeOption> {
 
 fn branch_scope_option(meta: &RepoGitMeta) -> ReviewScopeOption {
     let detail = match (meta.default_base_ref.as_deref(), meta.merge_base.as_deref()) {
-        (Some(base), Some(mb)) if mb == meta.head_sha => format!("0 commits ahead of {base} ({})", short_sha(mb)),
+        (Some(base), Some(mb)) if mb == meta.head_sha => {
+            format!("0 commits ahead of {base} ({})", short_sha(mb))
+        }
         (Some(base), Some(mb)) => format!(
             "{}..{} (merge-base of {base})",
             short_sha(mb),
@@ -525,9 +580,16 @@ fn worktree_scope_option(wt: &WorktreeCounts) -> ReviewScopeOption {
 }
 
 fn local_ref_scope_option(meta: &RepoGitMeta) -> ReviewScopeOption {
-    let pr_count = meta.available_refs.iter().filter(|r| r.category == "pr").count();
+    let pr_count = meta
+        .available_refs
+        .iter()
+        .filter(|r| r.category == "pr")
+        .count();
     let detail = if pr_count > 0 {
-        format!("{pr_count} local PR refs · {} total refs", meta.available_refs.len())
+        format!(
+            "{pr_count} local PR refs · {} total refs",
+            meta.available_refs.len()
+        )
     } else {
         format!("{} local/remote refs", meta.available_refs.len())
     };
@@ -621,7 +683,11 @@ fn parse_ref_option_line(line: &str) -> Option<ReviewRefOption> {
     })
 }
 
-fn list_range_commits(repo_root: &Path, base_sha: &str, head_sha: &str) -> (Vec<ReviewCommit>, usize) {
+fn list_range_commits(
+    repo_root: &Path,
+    base_sha: &str,
+    head_sha: &str,
+) -> (Vec<ReviewCommit>, usize) {
     let range = format!("{base_sha}..{head_sha}");
     let total = git_stdout(repo_root, &["rev-list", "--count", &range])
         .and_then(|s| s.trim().parse::<usize>().ok())
@@ -631,7 +697,10 @@ fn list_range_commits(repo_root: &Path, base_sha: &str, head_sha: &str) -> (Vec<
     }
     let limit = format!("-n{MAX_COMMITS_FETCHED}");
     let format = "--format=\x1e%H\x1f%h\x1f%s\x1f%b\x1f%an\x1f%ct\x1f";
-    let Some(raw) = git_stdout_raw(repo_root, &["log", "--reverse", &limit, format, "--name-only", &range]) else {
+    let Some(raw) = git_stdout_raw(
+        repo_root,
+        &["log", "--reverse", &limit, format, "--name-only", &range],
+    ) else {
         return (Vec::new(), total);
     };
     let commits = raw.split('\x1e').filter_map(parse_commit_chunk).collect();
@@ -663,17 +732,28 @@ fn parse_commit_chunk(chunk: &str) -> Option<ReviewCommit> {
     })
 }
 
-fn list_revision_changed_files(repo_root: &Path, base_sha: &str, head_sha: &str) -> Vec<RawChangedFile> {
-    let status_raw = git_stdout(repo_root, &["diff", "--name-status", "-M", base_sha, head_sha]).unwrap_or_default();
-    let numstat_raw = git_stdout(repo_root, &["diff", "--numstat", "-M", base_sha, head_sha]).unwrap_or_default();
+fn list_revision_changed_files(
+    repo_root: &Path,
+    base_sha: &str,
+    head_sha: &str,
+) -> Vec<RawChangedFile> {
+    let status_raw =
+        git_stdout(repo_root, &["diff", "--name-status", "-M", base_sha, head_sha])
+            .unwrap_or_default();
+    let numstat_raw =
+        git_stdout(repo_root, &["diff", "--numstat", "-M", base_sha, head_sha]).unwrap_or_default();
     merge_diff_lists(&status_raw, &numstat_raw, None)
 }
 
 fn list_worktree_changed_files(repo_root: &Path) -> Vec<RawChangedFile> {
-    let status_raw = git_stdout(repo_root, &["diff", "--name-status", "-M", "HEAD"]).unwrap_or_default();
-    let numstat_raw = git_stdout(repo_root, &["diff", "--numstat", "-M", "HEAD"]).unwrap_or_default();
-    let staged_raw = git_stdout(repo_root, &["diff", "--cached", "--name-only", "-M"]).unwrap_or_default();
-    let unstaged_raw = git_stdout(repo_root, &["diff", "--name-only", "-M"]).unwrap_or_default();
+    let status_raw =
+        git_stdout(repo_root, &["diff", "--name-status", "-M", "HEAD"]).unwrap_or_default();
+    let numstat_raw =
+        git_stdout(repo_root, &["diff", "--numstat", "-M", "HEAD"]).unwrap_or_default();
+    let staged_raw =
+        git_stdout(repo_root, &["diff", "--cached", "--name-only", "-M"]).unwrap_or_default();
+    let unstaged_raw =
+        git_stdout(repo_root, &["diff", "--name-only", "-M"]).unwrap_or_default();
     let staged: BTreeSet<&str> = staged_raw.lines().filter(|l| !l.is_empty()).collect();
     let unstaged: BTreeSet<&str> = unstaged_raw.lines().filter(|l| !l.is_empty()).collect();
     merge_diff_lists(&status_raw, &numstat_raw, Some((&staged, &unstaged)))
@@ -706,9 +786,25 @@ fn parse_numstat_map(numstat_raw: &str) -> BTreeMap<String, (usize, usize, bool)
         let is_binary = cols[0] == "-" || cols[1] == "-";
         let additions = cols[0].parse::<usize>().unwrap_or(0);
         let deletions = cols[1].parse::<usize>().unwrap_or(0);
-        counts.insert(resolve_numstat_path(cols[2]), (additions, deletions, is_binary));
+        counts.insert(
+            resolve_numstat_path(cols[2]),
+            (additions, deletions, is_binary),
+        );
     }
     counts
+}
+
+fn worktree_change_state(
+    path: &str,
+    wt_sets: Option<(&BTreeSet<&str>, &BTreeSet<&str>)>,
+) -> Option<WorktreeChangeState> {
+    let (staged, unstaged) = wt_sets?;
+    let state = match (staged.contains(path), unstaged.contains(path)) {
+        (true, true) => WorktreeChangeState::StagedAndUnstaged,
+        (true, false) => WorktreeChangeState::Staged,
+        _ => WorktreeChangeState::Unstaged,
+    };
+    Some(state)
 }
 
 fn merge_diff_lists(
@@ -721,14 +817,9 @@ fn merge_diff_lists(
     statuses
         .into_iter()
         .map(|(path, (status, old_path))| {
-            let (additions, deletions, is_binary) = counts.get(&path).copied().unwrap_or((0, 0, false));
-            let worktree_state = wt_sets.map(|(staged, unstaged)| {
-                match (staged.contains(path.as_str()), unstaged.contains(path.as_str())) {
-                    (true, true) => WorktreeChangeState::StagedAndUnstaged,
-                    (true, false) => WorktreeChangeState::Staged,
-                    _ => WorktreeChangeState::Unstaged,
-                }
-            });
+            let (additions, deletions, is_binary) =
+                counts.get(&path).copied().unwrap_or((0, 0, false));
+            let worktree_state = worktree_change_state(&path, wt_sets);
             RawChangedFile {
                 path,
                 old_path,
@@ -898,7 +989,10 @@ fn parse_hunk_span(part: &str) -> Option<(i64, i64)> {
 
 /// Reads file text at `rev` (or confined working tree when `rev == "WORKING_TREE"`).
 pub fn read_file_at_rev(repo_root: &Path, rev: &str, rel_path: &str) -> Option<String> {
-    if rel_path.contains('\0') || rel_path.starts_with('/') || rel_path.split('/').any(|seg| seg == "..") {
+    if rel_path.contains('\0')
+        || rel_path.starts_with('/')
+        || rel_path.split('/').any(|seg| seg == "..")
+    {
         return None;
     }
     if rev == "WORKING_TREE" {
@@ -920,7 +1014,12 @@ pub fn blob_sha_at_rev(repo_root: &Path, rev: &str, rel_path: &str) -> Option<St
     }
     git_stdout(
         repo_root,
-        &[GIT_REV_PARSE, "--quiet", "--verify", &format!("{rev}:{rel_path}")],
+        &[
+            GIT_REV_PARSE,
+            "--quiet",
+            "--verify",
+            &format!("{rev}:{rel_path}"),
+        ],
     )
 }
 
@@ -929,14 +1028,27 @@ pub fn path_exists_in_rev(repo_root: &Path, rev: &str, rel_path: &str) -> bool {
     if rev == "WORKING_TREE" || rev.is_empty() {
         return false;
     }
-    git_stdout(repo_root, &["ls-tree", "--name-only", rev, "--", rel_path]).is_some_and(|out| !out.trim().is_empty())
+    git_stdout(repo_root, &["ls-tree", "--name-only", rev, "--", rel_path])
+        .is_some_and(|out| !out.trim().is_empty())
 }
 
 /// Returns recent commit subjects touching `rel_path` up to `head_rev` for grounded history Q&A.
-pub fn file_commit_history(repo_root: &Path, head_rev: &str, rel_path: &str, limit: usize) -> Vec<(String, String)> {
-    let rev = if head_rev == "WORKING_TREE" { "HEAD" } else { head_rev };
+pub fn file_commit_history(
+    repo_root: &Path,
+    head_rev: &str,
+    rel_path: &str,
+    limit: usize,
+) -> Vec<(String, String)> {
+    let rev = if head_rev == "WORKING_TREE" {
+        "HEAD"
+    } else {
+        head_rev
+    };
     let limit_arg = format!("-n{limit}");
-    let Some(raw) = git_stdout(repo_root, &["log", &limit_arg, "--format=%h\t%s", rev, "--", rel_path]) else {
+    let Some(raw) = git_stdout(
+        repo_root,
+        &["log", &limit_arg, "--format=%h\t%s", rev, "--", rel_path],
+    ) else {
         return Vec::new();
     };
     raw.lines()
@@ -952,7 +1064,10 @@ pub fn validate_diff_path<'a>(
     changed_files: &'a [RawChangedFile],
     rel_path: &str,
 ) -> Result<&'a RawChangedFile, Error> {
-    if rel_path.contains('\0') || rel_path.starts_with('/') || rel_path.split('/').any(|seg| seg == "..") {
+    if rel_path.contains('\0')
+        || rel_path.starts_with('/')
+        || rel_path.split('/').any(|seg| seg == "..")
+    {
         return Err(Error("invalid review file path".to_string()));
     }
     changed_files

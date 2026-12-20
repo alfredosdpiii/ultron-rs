@@ -2,6 +2,7 @@
 //! `checkForNewVersion`, recorded with the registry stubbed by fixtures/generate-version-check.mjs) against a
 //! 127.0.0.1 fake registry that the run's environment names (`ULTRON_LATEST_VERSION_URL`); never the real one.
 
+use crate::json_ext::JsonExt;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cli::Env;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 /// A registry answering each request with the next reply; it records each request's method, path and accept.
 struct FakeRegistry {
@@ -58,16 +59,16 @@ fn registry(replies: Vec<(u16, String)>) -> FakeRegistry {
 
 #[test]
 fn cli_startup_version_check_matches_ts_check_for_new_version() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/version-check.json")).unwrap();
-    let current = fixture["current"].as_str().unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
-        let reply = &case["reply"];
-        let body = match &reply["body"] {
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/version-check.json")).unwrap();
+    let current = fixture.at("current").as_str().unwrap();
+    for case in fixture.at("cases").as_array().unwrap() {
+        let reply = case.at("reply").as_value();
+        let body = match reply.at("body").as_value() {
             Value::String(text) => text.clone(),
             other => other.to_string(),
         };
-        let fake = registry(vec![(reply["status"].as_u64().unwrap() as u16, body)]);
-        let mut vars: HashMap<String, String> = case["env"]
+        let fake = registry(vec![(reply.at("status").as_u64().unwrap() as u16, body)]);
+        let mut vars: HashMap<String, String> = case.at("env")
             .as_object()
             .unwrap()
             .iter()
@@ -84,13 +85,13 @@ fn cli_startup_version_check_matches_ts_check_for_new_version() {
             package: PathBuf::new(),
         };
         let newer = cli::startup_checks::check_for_new_version(&env, current);
-        assert_eq!(json!(newer), case["newer"], "{case}");
+        assert_eq!(json!(newer), case.at("newer"), "{case}");
         let requests = fake.requests.lock().unwrap().clone();
-        let want: Vec<Value> = case["requests"]
+        let want: Vec<Value> = case.at("requests")
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| json!({"method": r["method"], "path": "/ultron-agent/latest", "accept": r["accept"]}))
+            .map(|r| json!({"method": r.at("method"), "path": "/ultron-agent/latest", "accept": r.at("accept")}))
             .collect();
         assert_eq!(requests, want, "{case}");
     }

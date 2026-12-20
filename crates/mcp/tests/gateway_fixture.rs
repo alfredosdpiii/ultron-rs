@@ -1,32 +1,30 @@
-//! Replays crates/mcp/fixtures/gateway.json, recorded from the TypeScript `mcp` gateway (extensions/mcp/index.ts) by
-//! generate-gateway.mjs: the same mcp.json files, fake servers and steps run through the Rust gateway, and every
-//! result (content and details), notice, server log and lifecycle trace must match.
+//! Replays crates/mcp/fixtures/gateway.json, recorded from the TypeScript `mcp` gateway
+//! (extensions/mcp/index.ts) by generate-gateway.mjs: the same mcp.json files, fake servers and
+//! steps run through the Rust gateway, and every result (content and details), notice, server log
+//! and lifecycle trace must match.
 
+use crate::common::{json_map, json_obj, parse_json, python, tempdir};
 use mcp::CancelToken;
 use mcp::config::ServerEntry;
 use mcp::connection::{ConnectionEnv, SecretSink};
 use mcp::gateway::{Gateway, GatewayOptions, server_names_of};
 use mcp::log::ServerLog;
-use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 /// Hang guard for every wait on a condition.
 const GUARD: Duration = Duration::from_secs(120);
 
-fn fixture() -> &'static Value {
-    static FIXTURE: OnceLock<Value> = OnceLock::new();
+fn fixture() -> &'static JsonValue {
+    static FIXTURE: OnceLock<JsonValue> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/gateway.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        parse_json(&std::fs::read_to_string(path).unwrap())
     })
-}
-
-fn python() -> String {
-    kernel::env::python(|name| std::env::var(name).ok())
 }
 
 fn fixtures_dir() -> PathBuf {
@@ -34,7 +32,10 @@ fn fixtures_dir() -> PathBuf {
 }
 
 fn server_script() -> String {
-    fixtures_dir().join("fake_gateway_server.py").display().to_string()
+    fixtures_dir()
+        .join("fake_gateway_server.py")
+        .display()
+        .to_string()
 }
 
 /// Waits for `ready` (a condition on files or state), failing after the hang guard.
@@ -73,36 +74,36 @@ impl Drop for HttpServer {
 }
 
 /// The TypeScript generator's placeholders, filled.
-fn fill(config: &Value, port: &str, log_alpha: &Path) -> Value {
+fn fill(config: &JsonValue, port: &str, log_alpha: &Path) -> JsonValue {
     let text = config
         .to_string()
         .replace("<PY>", &python())
         .replace("<SERVER>", &server_script())
         .replace("<LOG_ALPHA>", &log_alpha.display().to_string())
         .replace("<PORT>", port);
-    serde_json::from_str(&text).unwrap()
+    parse_json(&text)
 }
 
 /// Paths of saved binary resources (`<dir>/ultron-mcp-<16 hex><ext>`) as `<SAVED><ext>`.
 fn replace_saved(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(at) = rest.find("ultron-mcp-") {
-        let hex: String = rest[at + 11..].chars().take(16).collect();
-        if hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            let before = &rest[..at];
+    while let Some(offset) = rest.find("ultron-mcp-") {
+        let hex: String = rest[offset + 11..].chars().take(16).collect();
+        if hex.len() == 16 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            let before = &rest[..offset];
             let start = before
-                .rfind(|c: char| c == '"' || c.is_whitespace())
-                .map_or(0, |i| i + 1);
+                .rfind(|ch: char| ch == '"' || ch.is_whitespace())
+                .map_or(0, |pos| pos + 1);
             if before[start..].starts_with('/') {
                 out.push_str(&before[..start]);
                 out.push_str("<SAVED>");
-                rest = &rest[at + 27..];
+                rest = &rest[offset + 27..];
                 continue;
             }
         }
-        out.push_str(&rest[..at + 11]);
-        rest = &rest[at + 11..];
+        out.push_str(&rest[..offset + 11]);
+        rest = &rest[offset + 11..];
     }
     out.push_str(rest);
     out
@@ -116,7 +117,7 @@ struct Scenario {
 }
 
 impl Scenario {
-    fn normalize(&self, value: &Value) -> Value {
+    fn normalize(&self, value: &JsonValue) -> JsonValue {
         let text = value
             .to_string()
             .replace(&server_script(), "<SERVER>")
@@ -125,7 +126,7 @@ impl Scenario {
             .replace(&self.agent.display().to_string(), "<AGENT>")
             .replace(&self.base.display().to_string(), "<BASE>")
             .replace(&format!("127.0.0.1:{}", self.port), "127.0.0.1:<PORT>");
-        serde_json::from_str(&replace_saved(&text)).unwrap()
+        parse_json(&replace_saved(&text))
     }
 }
 
@@ -143,27 +144,173 @@ fn mask_times(text: &str) -> String {
         .collect()
 }
 
-fn read_lines(path: &Path) -> Vec<String> {
+fn read_lines(path: &Path) -> Vec<JsonValue> {
     let mut lines: Vec<String> = std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
-        .filter(|l| !l.is_empty())
+        .filter(|line| !line.is_empty())
         .map(String::from)
         .collect();
     lines.sort();
-    lines
+    lines.into_iter().map(JsonValue::from).collect()
 }
 
-fn run(recorded: &Value) {
-    let tmp = tempfile::tempdir().unwrap();
+fn run_event(
+    gateway: &Arc<Gateway>,
+    expected: &JsonValue,
+    agent: &Path,
+    log_alpha: &Path,
+    secrets: &Arc<Mutex<Vec<String>>>,
+) -> JsonValue {
+    let mut got = JsonMap::new();
+    for key in ["op", "params", "server", "tool", "text"] {
+        if let Some(value) = expected.get(key)
+            && !(key == "tool" && expected.get("op").and_then(JsonValue::as_str) == Some("tool"))
+        {
+            got.insert(key.into(), value.clone());
+        }
+    }
+
+    let execute = |params: &JsonValue| -> JsonValue {
+        match gateway.execute(params.as_object().unwrap(), None) {
+            Ok(result) => json_obj([("result", result)]),
+            Err(error) => json_obj([("threw", JsonValue::from(error))]),
+        }
+    };
+
+    match expected.get("op").unwrap().as_str().unwrap() {
+        "tool" => {
+            let tool = gateway.tool().map_or(JsonValue::Null, |item| {
+                json_obj([
+                    ("name", JsonValue::from(item.name)),
+                    ("label", JsonValue::from(item.label)),
+                    ("description", JsonValue::from(item.description)),
+                    ("parameters", item.parameters),
+                ])
+            });
+            got.insert("tool".into(), tool);
+        }
+        "call" => {
+            if let Some(map) = execute(expected.get("params").unwrap()).as_object() {
+                for (key, val) in map {
+                    got.insert(key.clone(), val.clone());
+                }
+            }
+        }
+        "start" => {
+            let notices: Vec<JsonValue> = gateway
+                .start(None)
+                .into_iter()
+                .map(|(message, level)| {
+                    json_obj([
+                        ("message", JsonValue::from(message)),
+                        ("level", JsonValue::from(level)),
+                    ])
+                })
+                .collect();
+            got.insert("notices".into(), JsonValue::Array(notices));
+        }
+        "waitConnected" => {
+            gateway.settle();
+            let status = gateway.status();
+            let servers = status
+                .get("details")
+                .and_then(|details| details.get("servers"))
+                .and_then(JsonValue::as_array)
+                .unwrap();
+
+            let server = servers
+                .iter()
+                .find(|srv| srv.get("name") == expected.get("server"))
+                .unwrap()
+                .get("status")
+                .unwrap()
+                .clone();
+
+            got.insert("status".into(), server);
+        }
+
+        "waitTool" => {
+            let mut found = false;
+            wait_until("the changed tool list", || {
+                let listed = execute(&json_obj([("server", expected.get("server").unwrap().clone())]));
+                found = listed
+                    .get("result")
+                    .and_then(|res| res.get("details"))
+                    .and_then(|details| details.get("tools"))
+                    .and_then(JsonValue::as_array)
+                    .is_some_and(|tools| tools.contains(expected.get("tool").unwrap()));
+                found
+            });
+            got.insert("found".into(), JsonValue::Bool(found));
+        }
+
+        "log" => {
+            let text = std::fs::read_to_string(agent.join("mcp.log")).unwrap_or_default();
+            got.insert("text".into(), JsonValue::from(mask_times(&text)));
+        }
+
+        "mask" => {
+            let mut text = expected.get("text").unwrap().as_str().unwrap().to_string();
+            for secret in secrets.lock().unwrap().iter() {
+                text = text.replace(secret.as_str(), "[REDACTED:known_secret]");
+            }
+            got.insert("masked".into(), JsonValue::from(text));
+        }
+
+        "shutdown" => gateway.close(),
+
+        "serverLog" => {
+            got.insert("lines".into(), JsonValue::Array(read_lines(log_alpha)));
+        }
+
+        "cancel" => {
+            let calls = || {
+                std::fs::read_to_string(log_alpha)
+                    .unwrap_or_default()
+                    .matches("tools/call hang")
+                    .count()
+            };
+
+            let before = calls();
+            let cancel = CancelToken::new();
+            let params = expected.get("params").unwrap().as_object().unwrap().clone();
+
+            let outcome = std::thread::scope(|scope| {
+                let running = scope.spawn(|| gateway.execute(&params, Some(&cancel)));
+                wait_until("the server to receive the call", || calls() > before);
+                cancel.cancel(None);
+                running.join().unwrap()
+            });
+
+            match outcome {
+                Ok(result) => {
+                    got.insert("result".into(), result);
+                }
+                Err(error) => {
+                    got.insert("threw".into(), JsonValue::from(error));
+                }
+            }
+        }
+        other => panic!("unknown op {other}"),
+    }
+
+    JsonValue::Object(got)
+}
+
+fn run(recorded: &JsonValue) {
+    let tmp = tempdir();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     let agent = base.join("agent");
     let cwd = base.join("project");
+
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
     std::fs::create_dir_all(&agent).unwrap();
-    let name = recorded["name"].as_str().unwrap();
+
+    let name = recorded.get("name").unwrap().as_str().unwrap();
     let dir = base.join(name);
     std::fs::create_dir_all(&dir).unwrap();
+
     let log_alpha = dir.join("alpha.log");
     let http = HttpServer::start(&dir);
     let scenario = Scenario {
@@ -172,36 +319,49 @@ fn run(recorded: &Value) {
         cwd: cwd.clone(),
         port: http.1.clone(),
     };
+
     let config = if name == "empty" {
-        json!({})
+        JsonValue::Object(JsonMap::new())
     } else {
-        fixture()["config"].clone()
+        fixture().get("config").unwrap().clone()
     };
     if let Some(global) = config.get("global") {
-        std::fs::write(agent.join("mcp.json"), fill(global, &http.1, &log_alpha).to_string()).unwrap();
+        std::fs::write(
+            agent.join("mcp.json"),
+            fill(global, &http.1, &log_alpha).to_string(),
+        )
+        .unwrap();
     }
     if let Some(project) = config.get("project") {
-        std::fs::write(cwd.join(".pi/mcp.json"), fill(project, &http.1, &log_alpha).to_string()).unwrap();
+        std::fs::write(
+            cwd.join(".pi/mcp.json"),
+            fill(project, &http.1, &log_alpha).to_string(),
+        )
+        .unwrap();
     }
+
     let secrets: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink_secrets = secrets.clone();
     let sink: SecretSink = Arc::new(move |values: &[String]| {
         let mut known = sink_secrets.lock().unwrap();
-        for value in values.iter().map(|v| v.trim()) {
-            if value.chars().count() >= 8 && !known.iter().any(|k| k == value) {
+        for value in values.iter().map(|val| val.trim()) {
+            if value.chars().count() >= 8 && !known.iter().any(|item| item == value) {
                 known.push(value.to_string());
             }
         }
     });
-    let env_overlay = fixture()["env"]
+
+    let env_overlay = fixture()
+        .get("env")
+        .unwrap()
         .as_object()
         .unwrap()
         .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+        .map(|(key, val)| (key.clone(), val.as_str().unwrap().to_string()))
         .collect();
     let gateway = Gateway::new(GatewayOptions {
         agent_dir: agent.clone(),
-        project_trusted: recorded["trusted"] == true,
+        project_trusted: recorded.get("trusted") == Some(&JsonValue::Bool(true)),
         servers: None,
         env: ConnectionEnv {
             cwd,
@@ -214,148 +374,73 @@ fn run(recorded: &Value) {
         },
         open_url: None,
     });
-    let execute = |params: &Value| -> Value {
-        match gateway.execute(params.as_object().unwrap(), None) {
-            Ok(result) => json!({ "result": result }),
-            Err(error) => json!({ "threw": error }),
-        }
-    };
-    for (index, expected) in recorded["events"].as_array().unwrap().iter().enumerate() {
-        let mut got: Map<String, Value> = Map::new();
-        for key in ["op", "params", "server", "tool", "text"] {
-            if let Some(value) = expected.get(key)
-                && !(key == "tool" && expected["op"] == "tool")
-            {
-                got.insert(key.into(), value.clone());
-            }
-        }
-        match expected["op"].as_str().unwrap() {
-            "tool" => {
-                let tool = gateway.tool().map_or(Value::Null, |t| {
-                    json!({ "name": t.name, "label": t.label, "description": t.description, "parameters": t.parameters })
-                });
-                got.insert("tool".into(), tool);
-            }
-            "call" => {
-                got.extend(execute(&expected["params"]).as_object().unwrap().clone());
-            }
-            "start" => {
-                let notices: Vec<Value> = gateway
-                    .start(None)
-                    .into_iter()
-                    .map(|(message, level)| json!({ "message": message, "level": level }))
-                    .collect();
-                got.insert("notices".into(), json!(notices));
-            }
-            "waitConnected" => {
-                gateway.settle();
-                let status = gateway.status();
-                let server = status["details"]["servers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s["name"] == expected["server"])
-                    .unwrap()["status"]
-                    .clone();
-                got.insert("status".into(), server);
-            }
-            "waitTool" => {
-                let mut found = false;
-                wait_until("the changed tool list", || {
-                    let listed = execute(&json!({ "server": expected["server"] }));
-                    found = listed["result"]["details"]["tools"]
-                        .as_array()
-                        .is_some_and(|tools| tools.contains(&expected["tool"]));
-                    found
-                });
-                got.insert("found".into(), json!(found));
-            }
-            "log" => {
-                let text = std::fs::read_to_string(agent.join("mcp.log")).unwrap_or_default();
-                got.insert("text".into(), json!(mask_times(&text)));
-            }
-            "mask" => {
-                let mut text = expected["text"].as_str().unwrap().to_string();
-                for secret in secrets.lock().unwrap().iter() {
-                    text = text.replace(secret.as_str(), "[REDACTED:known_secret]");
-                }
-                got.insert("masked".into(), json!(text));
-            }
-            "shutdown" => gateway.close(),
-            "serverLog" => {
-                got.insert("lines".into(), json!(read_lines(&log_alpha)));
-            }
-            "cancel" => {
-                let calls = || {
-                    std::fs::read_to_string(&log_alpha)
-                        .unwrap_or_default()
-                        .matches("tools/call hang")
-                        .count()
-                };
-                let before = calls();
-                let cancel = CancelToken::new();
-                let params = expected["params"].as_object().unwrap().clone();
-                let outcome = std::thread::scope(|scope| {
-                    let running = scope.spawn(|| gateway.execute(&params, Some(&cancel)));
-                    wait_until("the server to receive the call", || calls() > before);
-                    cancel.cancel(None);
-                    running.join().unwrap()
-                });
-                match outcome {
-                    Ok(result) => got.insert("result".into(), result),
-                    Err(error) => got.insert("threw".into(), json!(error)),
-                };
-            }
-            other => panic!("unknown op {other}"),
-        }
-        let got = scenario.normalize(&Value::Object(got));
-        assert_eq!(&got, expected, "{name} event {index}");
+
+    for (index, expected) in recorded
+        .get("events")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let got = run_event(&gateway, expected, &agent, &log_alpha, &secrets);
+        let normalized = scenario.normalize(&got);
+        assert_eq!(&normalized, expected, "{name} event {index}");
     }
     gateway.close();
 }
 
-fn scenario(name: &str) -> &'static Value {
-    fixture()["scenarios"]
+fn scenario(name: &str) -> &'static JsonValue {
+    fixture()
+        .get("scenarios")
+        .unwrap()
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|item| item.get("name").and_then(JsonValue::as_str) == Some(name))
         .unwrap()
 }
 
 #[test]
-fn mcp_gateway_matches_typescript_over_stdio_and_http() {
+fn gateway_stdio_and_http_parity() {
     run(scenario("main"));
 }
 
 #[test]
-fn mcp_gateway_reads_the_project_config_only_when_trusted() {
+fn gateway_project_config_when_trusted() {
     run(scenario("untrusted"));
 }
 
 #[test]
-fn mcp_gateway_is_not_registered_without_servers() {
+fn gateway_unregistered_without_servers() {
     run(scenario("empty"));
 }
 
 #[test]
-fn mcp_gateway_description_names_the_enabled_servers_for_the_runtime_guide() {
-    let tool = &scenario("main")["events"][0]["tool"];
-    let names = server_names_of(tool["description"].as_str().unwrap());
+fn gateway_description_names_enabled() {
+    let tool = scenario("main")
+        .get("events")
+        .unwrap()
+        .get_index(0)
+        .unwrap()
+        .get("tool")
+        .unwrap();
+    let names = server_names_of(tool.get("description").unwrap().as_str().unwrap());
     assert_eq!(names, ["alpha", "beta-srv", "plain", "dies", "missing", "web"]);
 }
 
 #[test]
-fn mcp_gateway_given_servers_skip_the_config_files() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        tmp.path().join("mcp.json"),
-        json!({ "mcpServers": { "fromfile": { "command": "x" } } }).to_string(),
-    )
-    .unwrap();
+fn gateway_given_servers_skip_files() {
+    let tmp = tempdir();
+    let file_cfg = json_obj([(
+        "mcpServers",
+        json_obj([("fromfile", json_obj([("command", JsonValue::from("x"))]))]),
+    )]);
+    std::fs::write(tmp.path().join("mcp.json"), file_cfg.to_string()).unwrap();
+
     let entry = ServerEntry {
         name: "given".into(),
-        config: json!({ "command": "x" }).as_object().unwrap().clone(),
+        config: json_map([("command", JsonValue::from("x"))]),
         source: "test".into(),
         scope: mcp::config::Scope::Global,
     };
@@ -364,7 +449,8 @@ fn mcp_gateway_given_servers_skip_the_config_files() {
         servers: Some(vec![entry]),
         ..GatewayOptions::default()
     });
-    // The gateway tool's description names the enabled servers (what the runtime guide shows).
-    let tool = gateway.tool().expect("a gateway with a server registers its tool");
+    let tool = gateway
+        .tool()
+        .expect("a gateway with a server registers its tool");
     assert_eq!(server_names_of(&tool.description), ["given"]);
 }

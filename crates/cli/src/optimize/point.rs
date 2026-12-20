@@ -1,6 +1,7 @@
 //! A measured variant: one cost/quality point, its failures, and the Pareto frontier over points of one set.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 
 /// The failure surface's verdict on a run (the experiment ledger's `outcome` words).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,12 +82,12 @@ impl Point {
             if on_frontier { "*" } else { " " },
             self.label(),
             self.outcome.name(),
-            self.metrics["quality"].as_str().unwrap_or("quality"),
+            self.metrics.at("quality").as_str().unwrap_or("quality"),
             self.quality,
-            self.metrics["penalty"].as_str().unwrap_or("penalty"),
+            self.metrics.at("penalty").as_str().unwrap_or("penalty"),
             self.penalty,
             self.failures.len(),
-            self.metrics["note"]
+            self.metrics.at("note")
                 .as_str()
                 .map_or_else(String::new, |note| format!("  ({note})")),
         )

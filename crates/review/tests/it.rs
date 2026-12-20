@@ -5,10 +5,13 @@
 
 // Support modules are declared here, once; the files reach them through `crate::`.
 
-#[path = "../../hindsight/tests/common/mod.rs"]
+#[macro_use]
 mod common;
-#[path = "../../cli/tests/executable_support/mod.rs"]
-mod executable_support;
+#[path = "../../hindsight/tests/common/mod.rs"]
+mod hindsight_common;
+mod executable_support {
+    pub use crate::common::install;
+}
 mod github_common;
 
 #[path = "autoreview.rs"]

@@ -8,6 +8,7 @@
 //! so operations keep being answered while a run streams. Runs and compactions are journaled as the harness journals
 //! them ([`crate::journal`], [`crate::compaction_op`]); reads see the session as Pi entries ([`crate::pi_view`]).
 
+use crate::json_ext::JsonExt;
 use crate::compaction_op::CompactionOp;
 use jsrt::sync;
 
@@ -27,7 +28,7 @@ use agent::{AgentEvent, StreamFn};
 use ai::{AbortSignal, AssistantMessage, Message, Model, SimpleStreamOptions, StreamOptions};
 use jsrt::date::now_ms;
 use protocol::pi_message::text as message_text;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_file::SessionManager;
 use session_journal::ns::PENDING_ENTRY;
 use session_journal::ns::{BRANCH_TIP, LANE_CONFIG, LANE_STATE};
@@ -312,8 +313,8 @@ pub fn user_message(text: String, images: Vec<Value>) -> Value {
 
 /// A transcript message as stored: a failed tool's result carries no `details`.
 fn stored(message: &Message) -> Value {
-    let mut value = serde_json::to_value(message).unwrap_or(Value::Null);
-    if value["role"] == "toolResult" && value["isError"] == true && value["details"] == json!({}) {
+    let mut value = ultron_json::JsonEncode::to_json(&message);
+    if value.at("role").as_str() == Some("toolResult") && value.at("isError").as_bool() == Some(true) && *value.at("details") == json!({}) {
         value.as_object_mut().map(|m| m.remove("details"));
     }
     value
@@ -376,7 +377,7 @@ pub fn record_usage_row(session: &mut Session, usage: Value, details: Value) -> 
 
 /// Apply a naming response: its usage as a row of its own, and its title while the name is still automatic.
 pub fn record_naming(session: &mut Session, response: &AssistantMessage) -> Result<(), String> {
-    let usage = serde_json::to_value(&response.usage).map_err(|e| e.to_string())?;
+    let usage = ultron_json::JsonEncode::to_json(&response.usage);
     record_usage_row(
         session,
         usage,
@@ -412,14 +413,14 @@ impl Core {
             .unwrap_or_default();
         let mut usage = session_journal::usage::empty_usage();
         for row in lock_session(&self.session).state().usage_rows() {
-            usage = session_journal::usage::add_usage(&usage, &row["usage"]);
+            usage = session_journal::usage::add_usage(&usage, row.at("usage"));
         }
         json!({
             "lane": MAIN_LANE,
             "transcript": entries,
             "tipId": lock_session(&self.session).branch_tip(MAIN_LANE).flatten(),
             "configuration": {"model": {"provider": self.model.provider, "modelId": self.model.id}, "thinkingLevel": self.thinking, "activeToolNames": ["rlm"]},
-            "stats": {"messageCount": entries.iter().filter(|e| e["type"] == "message").count(), "usage": usage},
+            "stats": {"messageCount": entries.iter().filter(|e| e.at("type").as_str() == Some("message")).count(), "usage": usage},
             "operation": null,
             "queues": [],
             "faulted": false,
@@ -589,7 +590,7 @@ impl Core {
             let totals = rows[..=index]
                 .iter()
                 .fold(session_journal::usage::empty_usage(), |total, row| {
-                    session_journal::usage::add_usage(&total, &row["usage"])
+                    session_journal::usage::add_usage(&total, row.at("usage"))
                 });
             self.emit(WatchEvent::Usage {
                 lane: MAIN_LANE.into(),
@@ -699,8 +700,8 @@ impl Core {
             .value(LANE_CONFIG, MAIN_LANE)
             .cloned()
             .unwrap_or_else(|| run::lane_config("", "", "", &["rlm"]));
-        config["model"] = json!({"provider": self.model.provider, "modelId": self.model.id});
-        config["thinkingLevel"] = json!(self.thinking);
+        config.set("model", json!({"provider": self.model.provider, "modelId": self.model.id}));
+        config.set("thinkingLevel", json!(self.thinking));
         if lock_session(&self.session).value(LANE_CONFIG, MAIN_LANE) != Some(&config) {
             lock_session(&self.session).commit(&[Write::set(LANE_CONFIG, MAIN_LANE, config)])?;
         }
@@ -821,10 +822,14 @@ impl Core {
 
     fn shutdown_durable_and_lane(&mut self, hand_over: bool) {
         self.durable.stop.abort();
-        for id in self.durable.chat.provider_session_ids().unwrap_or_default() {
-            ai::openai_codex_responses::close_openai_codex_websocket_sessions(Some(&id));
+        let ws_ids = self.durable.chat.provider_session_ids().unwrap_or_default();
+        for id in &ws_ids {
+            ai::openai_codex_responses::close_ws_sessions(Some(id));
         }
         let _ = self.durable.chat.close();
+        if !ws_ids.is_empty() {
+            ultron_async::block_on(ultron_async::yield_now());
+        }
         if let Some(signal) = &self.bash {
             signal.abort("closing");
         }
@@ -868,8 +873,8 @@ pub fn spawn(options: OpenOptions, sink: EventSink) -> Result<(Sender<Input>, Jo
     });
     let ready = ready_rx.recv().map_err(|e| e.to_string())??;
     let (snapshot, model, thinking) = ready;
-    let mut summary = json!({"snapshot": snapshot, "model": serde_json::to_value(&model).unwrap_or(Value::Null)});
-    summary["thinkingLevel"] = json!(thinking);
+    let mut summary = json!({"snapshot": snapshot, "model": ultron_json::JsonEncode::to_json(&model)});
+    summary.set("thinkingLevel", json!(thinking));
     Ok((tx, handle, summary))
 }
 

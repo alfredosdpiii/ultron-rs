@@ -14,7 +14,8 @@ use crate::live_support;
 
 use cli::rpc::client::RpcClient;
 use live_support::{LiveInstall, braced};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::time::{Duration, Instant};
 
 const SESSION_ID: &str = "a46-live-demo";
@@ -74,7 +75,7 @@ fn inspect(client: &mut RpcClient, request: &str, payload: Value) -> Result<Valu
 fn verify(
     second: &mut RpcClient,
     install: &LiveInstall,
-    record: &mut Map<String, Value>,
+    record: &mut Map,
     answer: &Value,
     messages: &[Value],
     top: &str,
@@ -85,33 +86,35 @@ fn verify(
     let instances = inspect(second, "instances.list", json!({}))?;
     let experiments = inspect(second, "experiments.list", json!({}))?;
     let refinements = inspect(second, "refinements.list", json!({}))?;
-    let tasks = status["tasks"].as_array().cloned().unwrap_or_default();
+    let tasks = status.at("tasks").as_array().cloned().unwrap_or_default();
     record.insert(
         "tasks".into(),
         tasks
             .iter()
             .map(|task| {
-                let error = task["result"]["error"]
+                let error = task.at("result").at("error")
                     .as_str()
                     .map(|e| format!(" ({})", e.chars().take(300).collect::<String>()));
                 Value::from(format!(
                     "{}:{}{}",
-                    task["definition"].as_str().unwrap_or_default(),
-                    task["state"].as_str().unwrap_or_default(),
+                    task.at("definition").as_str().unwrap_or_default(),
+                    task.at("state").as_str().unwrap_or_default(),
                     error.unwrap_or_default()
                 ))
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
     );
     record.insert("gates".into(), inspect(second, "gates.list", json!({}))?);
     record.insert(
         "gate".into(),
-        history["attempts"]
+        history.at("attempts")
             .as_array()
             .into_iter()
             .flatten()
-            .map(|attempt| attempt["decision"].clone())
-            .collect(),
+            .map(|attempt| attempt.at("decision").clone())
+            .collect::<Vec<_>>()
+            .into(),
     );
     let instances = instances.as_array().cloned().unwrap_or_default();
     record.insert("instances".into(), instances.len().into());
@@ -126,11 +129,12 @@ fn verify(
             .map(|item| {
                 Value::from(format!(
                     "{}:{}",
-                    item["target"].as_str().unwrap_or_default(),
-                    item["state"].as_str().unwrap_or_default()
+                    item.at("target").as_str().unwrap_or_default(),
+                    item.at("state").as_str().unwrap_or_default()
                 ))
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
     );
 
     let mut failed = Vec::new();
@@ -140,37 +144,37 @@ fn verify(
         }
     };
     expect(
-        answer["top_location"] == top,
-        format!("top_location {} is not {top}", answer["top_location"]),
+        answer.at("top_location") == top,
+        format!("top_location {} is not {top}", answer.at("top_location")),
     );
     expect(
-        history["attempts"]
+        history.at("attempts")
             .as_array()
             .and_then(|a| a.last())
-            .is_some_and(|a| a["decision"] == "passed"),
-        format!("the last live-unit gate attempt did not pass: {}", history["attempts"]),
+            .is_some_and(|a| a.at("decision") == "passed"),
+        format!("the last live-unit gate attempt did not pass: {}", history.at("attempts")),
     );
     expect(
         tasks.iter().any(|task| {
-            answer["review_task_id"].is_string()
-                && task["id"] == answer["review_task_id"]
-                && task["definition"] == "correctness-reviewer@1"
-                && task["state"] == "completed"
+            answer.at("review_task_id").is_string()
+                && task.at("id") == answer.at("review_task_id")
+                && task.at("definition") == "correctness-reviewer@1"
+                && task.at("state") == "completed"
         }),
-        format!("no completed correctness-reviewer@1 task {}", answer["review_task_id"]),
+        format!("no completed correctness-reviewer@1 task {}", answer.at("review_task_id")),
     );
     // The retained reviewer: an instance of the review task with exactly one follow-up invocation.
     expect(
         instances.iter().any(|instance| {
-            answer["review_task_id"].is_string()
-                && instance["task_id"] == answer["review_task_id"]
-                && instance["invocations"]
+            answer.at("review_task_id").is_string()
+                && instance.at("task_id") == answer.at("review_task_id")
+                && instance.at("invocations")
                     .as_array()
                     .is_some_and(|calls| calls.len() == 1 && calls[0].is_object())
         }),
         format!(
             "no retained instance of {} with one invocation: {}",
-            answer["review_task_id"],
+            answer.at("review_task_id"),
             Value::Array(instances.clone())
         ),
     );
@@ -183,7 +187,7 @@ fn verify(
             .as_array()
             .into_iter()
             .flatten()
-            .any(|item| item["target"] == "instruction:correctness-reviewer" && item["state"] == "rolled_back"),
+            .any(|item| item.at("target") == "instruction:correctness-reviewer" && item.at("state") == "rolled_back"),
         "no rolled-back instruction:correctness-reviewer refinement".into(),
     );
     // The fix happened in an isolated copy; the original repository is untouched.
@@ -192,7 +196,7 @@ fn verify(
         "repo/calc.py was modified".into(),
     );
     // The dataset never entered the conversation.
-    let transcript = serde_json::to_string(messages).unwrap();
+    let transcript = Value::Array(messages.to_vec()).to_string();
     expect(
         !transcript.contains("row-199999"),
         "the transcript holds row-199999".into(),
@@ -250,20 +254,21 @@ fn acceptance_a46_live_model_fixes_reviews_and_improves_through_the_typed_rlm_ap
             answer_text.chars().take(2000).collect::<String>().into(),
         );
         let answer: Value = braced(&answer_text)
-            .and_then(|json| serde_json::from_str(json).ok())
+            .and_then(|json| ultron_json::parse(json).ok())
             .unwrap_or_else(|| json!({}));
         let messages = first.get_messages()?;
         record.insert(
             "transcriptChars".into(),
-            serde_json::to_string(&messages).unwrap().len().into(),
+            ultron_json::to_json_string(&messages).len().into(),
         );
         record.insert(
             "toolOutputs".into(),
             messages
                 .iter()
-                .filter(|m| m["role"] == "toolResult")
-                .map(|m| Value::from(m["content"].to_string().chars().take(1500).collect::<String>()))
-                .collect(),
+                .filter(|m| m.at("role") == "toolResult")
+                .map(|m| Value::from(m.at("content").to_string().chars().take(1500).collect::<String>()))
+                .collect::<Vec<_>>()
+                .into(),
         );
         record.insert("cliExit".into(), json!({"code": first.stop()}));
 
@@ -294,7 +299,7 @@ fn acceptance_a46_live_model_fixes_reviews_and_improves_through_the_typed_rlm_ap
         dir.join(format!("a46-live-{}.json", live_support::file_stem(&model))),
         live_support::scrub(&format!(
             "{}\n",
-            serde_json::to_string_pretty(&Value::Object(record)).unwrap()
+            ultron_json::to_json_string_pretty(&Value::Object(record))
         )),
     )
     .unwrap();

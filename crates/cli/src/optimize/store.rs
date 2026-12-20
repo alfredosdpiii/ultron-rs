@@ -6,8 +6,9 @@
 //! - `proposals/`: fitted settings for a person to apply (never applied here).
 //! - `recordings/`: live judge answers, replayable offline with `--recording`.
 
+use crate::json_ext::JsonExt;
 use crate::optimize::point::Point;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -29,9 +30,9 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 
-fn read_variants(path: &Path) -> Result<Map<String, Value>, String> {
+fn read_variants(path: &Path) -> Result<Map, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(text) => ultron_json::from_json_str(&text).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
         Err(e) => Err(io(path)(e)),
     }
@@ -41,10 +42,10 @@ fn matching_version(versions: &[Value], config: &Value, path: &Path, name: &str)
     let Some(latest) = versions.last() else {
         return Ok(None);
     };
-    if latest["config"] != *config {
+    if latest.at("config") != config {
         return Ok(None);
     }
-    latest["version"]
+    latest.at("version")
         .as_u64()
         .map(Some)
         .ok_or_else(|| format!("{}: {name} has no version", path.display()))
@@ -71,10 +72,12 @@ impl Store {
         }
         let path = self.pipeline(pipeline)?.join("variants.json");
         let mut all = read_variants(&path)?;
+        if !all.contains_key(name) {
+            all.insert(name.to_string(), json!([]));
+        }
         let versions = all
-            .entry(name)
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
+            .get_mut(name)
+            .and_then(Value::as_array_mut)
             .ok_or_else(|| format!("{}: {name} is not a list", path.display()))?;
         if let Some(version) = matching_version(versions, config, &path, name)? {
             return Ok(version);
@@ -103,7 +106,7 @@ impl Store {
             Ok(text) => text
                 .lines()
                 .filter(|line| !line.trim().is_empty())
-                .map(|line| serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display())))
+                .map(|line| ultron_json::from_json_str(line).map_err(|e| format!("{}: {e}", path.display())))
                 .collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(io(&path)(e)),

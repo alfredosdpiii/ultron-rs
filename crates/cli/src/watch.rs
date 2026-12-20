@@ -3,12 +3,13 @@
 //! true}`, `instances.list`, `rlm.pool`, `ctx.state`, `rlm.frames`) plus the root cells Claude Code ran, and draws
 //! them with the TUI's RLM views: a header, the docked RLM panel, then the RLM pane. `--once` prints one frame.
 
+use crate::json_ext::JsonExt;
 use claude_root::control::{ControlClient, ServerQuery, control_dir, find_server, list_servers};
 use rlm_views::pane::RlmPane;
 use rlm_views::poller::{RlmPoller, WATCH_FRAME_LIMIT};
 use rlm_views::visualizer::RlmSnapshot;
 use rlm_views::visualizer::{RlmClock, RlmStyle, RlmTurn, parse_cell};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use theme::Fg;
@@ -115,7 +116,7 @@ fn watch_style(plain: bool, cwd: &str, var: &dyn Fn(&str) -> Option<String>) -> 
 
 fn write_once(
     parsed: &WatchArgs,
-    keys: &tui::KeybindingsManager,
+    keys: &tui::keybindings::KeybindingsManager,
     snapshot: &RlmSnapshot,
     status: &Value,
     style: &RlmStyle,
@@ -127,7 +128,7 @@ fn write_once(
     let lines = render_watch_frame(&mut pane, keys, snapshot, status, width, 40, style, false, 30);
     let text = lines.join("\n");
     let text = if plain {
-        tui::strip_terminal_sequences(&text)
+        tui::utils::strip_terminal_sequences(&text)
     } else {
         text
     };
@@ -153,7 +154,7 @@ pub fn run(
     let mut client = ControlClient::connect(&socket, Duration::from_secs(5))?;
     let mut clock = RlmClock::new();
     let mut poller = RlmPoller::new(WATCH_FRAME_LIMIT);
-    let keys = tui::KeybindingsManager::new(
+    let keys = tui::keybindings::KeybindingsManager::new(
         interactive::keybindings::native_app_keybindings(interactive::keybindings::Platform::current(false)),
         Vec::new(),
         Default::default(),
@@ -169,7 +170,7 @@ pub fn run(
 }
 
 fn terminal_width() -> usize {
-    match tui::size() {
+    match tui::terminal::size() {
         (0, _) => 100,
         (columns, _) => columns as usize,
     }
@@ -180,7 +181,7 @@ fn watch_theme(cwd: &str, var: &dyn Fn(&str) -> Option<String>) -> theme::Theme 
     let home = PathBuf::from(var("HOME").unwrap_or_default());
     let agent_dir = config::paths::agent_dir(var, &home);
     let settings = config::settings::SettingsManager::create(Path::new(cwd), &agent_dir, false);
-    let mode = tui::color_mode(&tui::detect_capabilities(&|k| var(k), false, false));
+    let mode = tui::image::color_mode(&tui::image::detect_capabilities(&|k| var(k), false, false));
     crate::themes::resolve(
         settings.theme_setting().as_deref(),
         var("COLORFGBG").as_deref(),
@@ -214,25 +215,25 @@ pub fn poll_snapshot(
         .ok();
     let cells: Vec<Value> = records
         .as_ref()
-        .and_then(|r| r["cells"].as_array())
+        .and_then(|r| r.at("cells").as_array())
         .into_iter()
         .flatten()
         .map(|cell| {
             let mut out = Map::new();
-            out.insert("toolCallId".into(), json!(format!("cell-{}", cell["n"])));
-            out.insert("code".into(), cell["code"].clone());
-            out.insert("status".into(), cell["status"].clone());
-            out.insert("startedAt".into(), cell["startedAt"].clone());
+            out.insert("toolCallId".into(), json!(format!("cell-{}", cell.at("n"))));
+            out.insert("code".into(), cell.at("code").clone());
+            out.insert("status".into(), cell.at("status").clone());
+            out.insert("startedAt".into(), cell.at("startedAt").clone());
             for key in ["endedAt", "output"] {
-                if !cell[key].is_null() {
-                    out.insert(key.into(), cell[key].clone());
+                if !cell.at(key).is_null() {
+                    out.insert(key.into(), cell.at(key).clone());
                 }
             }
             Value::Object(out)
         })
         .collect();
     let turn = cells.first().map(|c| RlmTurn {
-        started_at: c["startedAt"].as_f64().filter(|t| t.is_finite()),
+        started_at: c.at("startedAt").as_f64().filter(|t| t.is_finite()),
         prompt: None,
     });
     let root_cell = cells.last().and_then(parse_cell);
@@ -243,19 +244,19 @@ pub fn poll_snapshot(
     let listing = poller.status().cloned().unwrap_or_default();
     let mut snapshot = poller.snapshot(listing, clock, now, root_cell, shown, turn);
     if snapshot.error.is_none() {
-        snapshot.error = status["error"].as_str().map(str::to_string);
+        snapshot.error = status.at("error").as_str().map(str::to_string);
     }
     (snapshot, status)
 }
 
 /// `headerLine`: "Ultron" and the server's status fields.
 fn header_line(status: &Value, style: &RlmStyle) -> String {
-    let text = |key: &str| status[key].as_str().filter(|s| !s.is_empty());
+    let text = |key: &str| status.at(key).as_str().filter(|s| !s.is_empty());
     let mut parts: Vec<String> = vec![text("cwd").unwrap_or("").to_string()];
     if let Some(id) = text("claudeSessionId") {
         parts.push(format!("claude {}", id.chars().take(8).collect::<String>()));
     }
-    if status["ready"] == false {
+    if status.at("ready").as_bool() == Some(false) {
         parts.push("starting".into());
     }
     if let Some(model) = text("frameModel") {
@@ -264,10 +265,10 @@ fn header_line(status: &Value, style: &RlmStyle) -> String {
     if let Some(children) = text("children") {
         parts.push(format!("children {children}"));
     }
-    if let Some(cells) = status["cells"].as_f64() {
+    if let Some(cells) = status.at("cells").as_f64() {
         parts.push(format!("{} cells", jsrt::number::to_string(cells)));
     }
-    if let Some(pending) = status["pendingEvents"].as_f64().filter(|n| *n != 0.0) {
+    if let Some(pending) = status.at("pendingEvents").as_f64().filter(|n| *n != 0.0) {
         parts.push(format!("{} events waiting", jsrt::number::to_string(pending)));
     }
     parts.retain(|p| !p.is_empty());
@@ -286,7 +287,7 @@ fn header_line(status: &Value, style: &RlmStyle) -> String {
 )]
 pub fn render_watch_frame(
     pane: &mut RlmPane,
-    keys: &tui::KeybindingsManager,
+    keys: &tui::keybindings::KeybindingsManager,
     snapshot: &RlmSnapshot,
     status: &Value,
     width: usize,
@@ -320,7 +321,7 @@ struct LiveState {
     client: ControlClient,
     poller: RlmPoller,
     clock: RlmClock,
-    keys: tui::KeybindingsManager,
+    keys: tui::keybindings::KeybindingsManager,
     style: RlmStyle,
     snapshot: RlmSnapshot,
     status: Value,
@@ -330,10 +331,10 @@ struct LiveState {
 impl LiveState {
     fn paint_frame(
         &mut self,
-        terminal: &mut tui::Terminal<std::io::Stdout>,
-        screen: &mut tui::AltScreen,
+        terminal: &mut tui::terminal::Terminal<std::io::Stdout>,
+        screen: &mut tui::screen::AltScreen,
     ) -> Result<usize, String> {
-        let (columns, rows) = tui::size();
+        let (columns, rows) = tui::terminal::size();
         let (width, height) = (columns.max(20) as usize, rows.max(10) as usize);
         let pane_height = 6usize.max(height.saturating_sub((height as f64 * 0.4).floor() as usize + 3));
         let lines = render_watch_frame(
@@ -381,8 +382,8 @@ impl LiveState {
 }
 
 fn live_loop(
-    terminal: &mut tui::Terminal<std::io::Stdout>,
-    screen: &mut tui::AltScreen,
+    terminal: &mut tui::terminal::Terminal<std::io::Stdout>,
+    screen: &mut tui::screen::AltScreen,
     input: &std::sync::mpsc::Receiver<String>,
     state: &mut LiveState,
 ) -> Result<(), String> {
@@ -402,15 +403,15 @@ fn live(
     client: ControlClient,
     poller: RlmPoller,
     clock: RlmClock,
-    keys: tui::KeybindingsManager,
+    keys: tui::keybindings::KeybindingsManager,
     style: RlmStyle,
     snapshot: RlmSnapshot,
     status: Value,
 ) -> Result<(), String> {
-    let mut terminal = tui::Terminal::new(std::io::stdout());
+    let mut terminal = tui::terminal::Terminal::new(std::io::stdout());
     terminal.start(true).map_err(|e| e.to_string())?;
-    let input = tui::spawn_stdin_pump();
-    let mut screen = tui::AltScreen::new();
+    let input = tui::terminal::spawn_stdin_pump();
+    let mut screen = tui::screen::AltScreen::new();
     let mut state = LiveState {
         client,
         poller,

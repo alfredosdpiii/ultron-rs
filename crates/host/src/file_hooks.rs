@@ -1,32 +1,25 @@
-//! Generic file-write hooks for the RLM REPL (ultron/file-hooks.ts):
-//!
-//! 1. Before a write (blocking): the kernel's `edit()`/`write()` send each proposed write to the host before touching
-//!    the file (`files.before_write`). A guard that blocks makes `write()` raise ValueError with its diagnostic
-//!    (runtime.py `_check_write`); a guard that fails lets the write proceed with a visible note: it fails open,
-//!    never silently.
-//!    Before any guard, a write into a protected path ([`FileHooks::protect`]: the profile's settings, keys and
-//!    skills, which are the user's to change) is blocked, and so is a shell command that may write files and names
-//!    one.
-//! 2. After a cell (advisory): files a cell changed by other means (`bash('sed -i ...')`, `Path.write_text`) are found
-//!    by comparing workspace snapshots taken between cells, minus the checked writes whose content is unchanged.
-//!    Guards' `after_cell_changes` run in the background, so a cell returns as fast as before, and what they report
-//!    reaches the model with the lane's next cell result ([`FileHooks::take_pending`]).
-//! 3. Before a shell command (blocking): commands that may write a file go to the guards before they run; a guard
-//!    that blocks makes the host refuse the command ("bash command was not run: ...").
+//! Generic file-write hooks for the RLM REPL (`ultron/file-hooks.ts`):
+//! 1. Before a write (blocking): `files.before_write`.
+//! 2. After a cell (advisory): workspace snapshot diffs in the background.
+//! 3. Before a shell command (blocking): commands that may write files.
 
 use crate::Guard;
 pub use crate::file_hooks_support::{
-    Clock, DEFAULT_AFTER_CELL_TIMEOUT, DEFAULT_BEFORE_WRITE_TIMEOUT, GuardRecord, GuardStats, OUTSIDE_WAIT, OnRecord,
-    OutsideChanges, OutsideWork, Snapshot, Snapshotter, diff_snapshots, inside, may_write_files, resolve_lexical,
+    Clock, GuardRecord, GuardStats, OUTSIDE_WAIT, OnRecord, OutsideChanges, OutsideWork,
+};
+pub use crate::file_hooks_support::DEFAULT_AFTER_CELL_TIMEOUT;
+pub use crate::file_hooks_support::DEFAULT_BEFORE_WRITE_TIMEOUT;
+pub use crate::file_hooks_support::{
+    Snapshot, Snapshotter, diff_snapshots, inside, may_write_files, resolve_lexical,
 };
 use crate::file_hooks_support::{js_cut, may_mutate_protected};
 use jsrt::sync;
-use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
+use ultron_json::{JsonMap, JsonValue};
 
 /// A guard's answer: block with a reason, or allow with an optional note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,48 +31,36 @@ pub enum Verdict {
 /// Files one cell changed (absolute paths).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CellChanges {
-    /// Added or modified files no before-write check saw (or whose checked content was changed again).
     pub files: Vec<PathBuf>,
-    /// Files written through a checked `edit()`/`write()` whose content is what was checked.
     pub checked: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
-    /// False when a snapshot hit its size bound, so some changes may be missing.
     pub complete: bool,
 }
 
 /// Whether an after-cell report holds something to fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterOutcome {
-    /// Nothing, or only a note.
     Clean,
-    /// Only for-your-information lines.
     Advisory,
-    /// Something to fix.
     Findings,
 }
 
 /// What an after-cell check has to say (`AfterCellReport`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AfterCellReport {
-    /// Text for the model, delivered with the lane's next cell result.
     pub message: Option<String>,
     pub outcome: AfterOutcome,
 }
 
 /// One registered guard (Loki). `Err` means the guard could not check (the write proceeds unchecked).
 pub trait FileWriteGuard: Send + Sync {
-    /// Shown in notes and statistics ("Loki").
     fn name(&self) -> &str;
-    /// False while the guard has nothing to do (checked per call; file-hooks.ts `enabled`).
     fn enabled(&self) -> bool {
         true
     }
-    /// Whether this guard appears in [`FileHooks::stats`] while disabled with zero recorded checks or blocks.
     fn list_when_disabled(&self) -> bool {
         true
     }
-    /// Whether the guard checks proposed writes / shell commands at all (TS: whether `beforeWrite` / `beforeShell`
-    /// is defined); only those calls are counted in its statistics.
     fn checks_writes(&self) -> bool {
         true
     }
@@ -89,34 +70,30 @@ pub trait FileWriteGuard: Send + Sync {
     fn checks_command(&self, command: &str) -> bool {
         self.checks_shell() && may_write_files(command)
     }
-    /// Per-call time limit of `before_write` and `before_shell` (default 5 s); `None` waits for the answer. A guard
-    /// that does not answer in time lets the write (or command) proceed with a note.
     fn timeout(&self) -> Option<Duration> {
         Some(DEFAULT_BEFORE_WRITE_TIMEOUT)
     }
-    /// A proposed write of the cell on `lane`: the absolute, normalized path and the complete new text; `cwd` is the
-    /// lane's directory.
-    fn before_write(&self, _path: &Path, _content: &str, _cwd: &Path, _lane: &str) -> Result<Verdict, String> {
+    fn before_write(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _cwd: &Path,
+        _lane: &str,
+    ) -> Result<Verdict, String> {
         Ok(Verdict::Allow(None))
     }
-    /// Advisory checks after `read(path)` returns file text (e.g. trojan unicode, impact hints).
     fn after_read(&self, _path: &Path, _content: &str, _cwd: &Path, _lane: &str) -> Vec<String> {
         Vec::new()
     }
-    /// A shell command that may write files ([`may_write_files`]), before it runs in `cwd`.
     fn before_shell(&self, _command: &str, _cwd: &Path) -> Result<Verdict, String> {
         Ok(Verdict::Allow(None))
     }
-    /// Lane-aware variant of [`Self::before_shell`]; defaults to forwarding to [`Self::before_shell`].
     fn before_shell_on_lane(&self, command: &str, cwd: &Path, _lane: &str) -> Result<Verdict, String> {
         self.before_shell(command, cwd)
     }
-    /// Whether the guard wants the files each cell changed (snapshots are taken only while one does); checked per
-    /// cell.
     fn watches_cells(&self) -> bool {
         false
     }
-    /// The files a cell on `lane` (working in `cwd`) changed by other means than checked writes.
     fn after_cell_changes(
         &self,
         _changes: &CellChanges,
@@ -125,45 +102,35 @@ pub trait FileWriteGuard: Send + Sync {
     ) -> Result<Option<AfterCellReport>, String> {
         Ok(None)
     }
-    /// How long `after_cell_changes` may take (default 120 s).
     fn after_timeout(&self) -> Duration {
         DEFAULT_AFTER_CELL_TIMEOUT
     }
-    /// Open blocking findings already shown in earlier cells: `(relative_path, count)`.
     fn open_blocking(&self) -> Vec<(String, usize)> {
         Vec::new()
     }
 }
 
-/// Something that wants the files each cell changed without being a guard: no verdicts, no statistics, no records.
-/// Its lines are delivered verbatim with the lane's next cell result (memory pointers, `kernel_apis::memory_pointers`).
+/// Observer that sees what each cell changed without being a guard.
 pub trait CellObserver: Send + Sync {
-    /// False while the observer has nothing to do (checked per cell, like a guard's `watches_cells`).
     fn enabled(&self) -> bool {
         true
     }
-    /// The files a cell on `lane` (working in `cwd`) changed, checked writes included; lines for the model.
     fn cell_changed(&self, changes: &CellChanges, cwd: &Path, lane: &str) -> Vec<String>;
-    /// A shell command a cell on `lane` is about to run: `Some(reason)` refuses it, with the reason for the model.
     fn before_shell(&self, _command: &str, _lane: &str) -> Option<String> {
         None
     }
 }
 
-/// `Math.round(ms / 100) / 10` as JavaScript prints it ("5", "0.2").
 fn js_seconds(timeout: Duration) -> String {
     jsrt::number::to_string(jsrt::number::round(timeout.as_millis() as f64 / 100.0) / 10.0)
 }
 
-/// How one timed guard call ended.
 enum Answer<T> {
     Value(T),
     Error(String),
     TimedOut,
 }
 
-/// Run `call` on its own thread and wait at most `timeout` (file-hooks.ts `#timed`): a call that does not answer in
-/// time is left to finish on its own.
 fn timed<T: Send + 'static>(
     timeout: Option<Duration>,
     call: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -183,20 +150,17 @@ fn timed<T: Send + 'static>(
     }
 }
 
-/// A guard call's answer, once it comes (or its time is up).
 type Pending = std::sync::mpsc::Receiver<Answer<Verdict>>;
 
-/// A registered guard and its statistics.
 #[derive(Clone)]
 struct Registered {
     guard: Arc<dyn FileWriteGuard>,
     stats: Arc<Mutex<GuardStats>>,
 }
-/// Findings delivered with one cell result are capped; the rest are summarized.
+
 const MAX_PENDING_CHARS: usize = 10_000;
 
-/// The guards of one working directory (the session's, or a worktree subagent's), answering the host's
-/// `files.before_write` and shell checks, and checking what each cell changed (`FileHooks`).
+/// The guards of one working directory, answering `files.before_write` and shell checks.
 #[derive(Clone)]
 pub struct FileHooks {
     inner: Arc<Inner>,
@@ -209,49 +173,79 @@ struct Inner {
     on_record: Mutex<Option<OnRecord>>,
     now: Mutex<Clock>,
     snapshot: Option<Snapshotter>,
-    /// Checked writes since the last after-cell snapshot, per lane: lane -> (absolute path -> sha256).
     checked: Mutex<HashMap<String, HashMap<PathBuf, String>>>,
-    /// Findings not yet shown, per lane.
     pending: Mutex<HashMap<String, Vec<String>>>,
-    /// The last snapshot of the directory (taken before the first watched cell, then after each).
     latest: Mutex<Option<Snapshot>>,
-    /// Each lane's picture from the start of its running cell, which the cell's end is compared with: a lane is
-    /// told only what changed while its own cell ran, and another lane's end does not absorb its changes. Changed
-    /// only by the after-cell worker, in the order the cells started and ended.
     baselines: Mutex<HashMap<String, Snapshot>>,
-    /// Changes another lane's cell end was given while this lane's cell ran (relative path -> its picture entry then,
-    /// `None` for a deletion): a change goes to the first cell that ends after it, and another lane's running cell
-    /// gets it only if that cell changes the file again.
     claimed: Mutex<HashMap<String, HashMap<String, Option<String>>>>,
-    /// Lanes whose watched cell runs now.
     live: Mutex<HashSet<String>>,
-    /// Files changed outside the cells, left out of their changes ([`FileHooks::ignore_outside`]).
     outside: Mutex<Option<OutsideChanges>>,
-    /// Paths no cell may write ([`FileHooks::protect`]), and how a shell command names each.
     protected: Mutex<Vec<Protected>>,
-    /// Cell starts and ends queued or being handled, and the worker that handles them one at a time.
     queued: Mutex<usize>,
     idle: Condvar,
     worker: Mutex<Option<Sender<CellEvent>>>,
 }
 
-/// A watched cell's start or end, handled by the after-cell worker in order.
 enum CellEvent {
-    /// Its picture when one was taken as it started (another lane's cell was running, or there was none yet);
-    /// otherwise the latest picture is its baseline.
     Started(String, Option<Snapshot>),
     Ended(String),
 }
 
-/// A protected file or directory: its absolute path, and the text a shell command names it by (its path from the
-/// home directory when it is inside it, which `~/`, `$HOME/` and absolute forms all contain).
 struct Protected {
     path: PathBuf,
     named: String,
 }
 
-/// Who blocks a write into a protected path, in its reason and guard records.
 const PROTECTOR: &str = "Ultron";
+
+fn append_unique_notes(notes: &mut Vec<String>, incoming: Vec<String>) {
+    for note in incoming {
+        if !note.trim().is_empty() && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+}
+
+fn unchecked_write_note(name: &str, display: &str, detail: &str) -> String {
+    format!("[{name}] {name} did not check this write to {display} ({detail}); it was written unchecked.")
+}
+
+fn verdict_json(blocked: bool, reason: Option<String>, notes: Vec<String>) -> JsonValue {
+    let mut map = JsonMap::new();
+    map.insert("blocked".into(), JsonValue::from(blocked));
+    if let Some(reason) = reason {
+        map.insert("reason".into(), JsonValue::from(reason));
+    }
+    let notes_arr = notes.into_iter().map(JsonValue::from).collect();
+    map.insert("notes".into(), JsonValue::Array(notes_arr));
+    JsonValue::Object(map)
+}
+
+fn run_cell_worker(inner: std::sync::Weak<Inner>, events: std::sync::mpsc::Receiver<CellEvent>) {
+    for event in events {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        match event {
+            CellEvent::Started(lane, picture) => inner.started(lane, picture),
+            CellEvent::Ended(lane) => inner.after_cell(&lane),
+        }
+        let mut queued = sync::lock(&inner.queued);
+        *queued -= 1;
+        inner.idle.notify_all();
+    }
+}
+
+fn spawn_timed<T: Send + 'static>(
+    timeout: Option<Duration>,
+    call: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> std::sync::mpsc::Receiver<Answer<T>> {
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(timed(timeout, call));
+    });
+    receiver
+}
 
 impl FileHooks {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
@@ -281,7 +275,6 @@ impl FileHooks {
         }
     }
 
-    /// Hooks that also check what each cell changed, picturing the directory with `snapshot`.
     pub fn with_snapshots(cwd: impl Into<PathBuf>, snapshot: Snapshotter) -> Self {
         let mut hooks = FileHooks::new(cwd);
         if let Some(inner) = Arc::get_mut(&mut hooks.inner) {
@@ -301,13 +294,14 @@ impl FileHooks {
         });
     }
 
-    /// No cell writes `paths` (files, or directories with everything in them) through `write()`/`edit()` or a
-    /// shell command that names one: they are the user's to change (the profile's settings, keys and skills).
-    /// `home` is the home directory a command may name them from.
     pub fn protect(&self, paths: Vec<PathBuf>, home: &Path) {
         let mut protected = Vec::new();
         for path in paths {
-            let named = path.strip_prefix(home).unwrap_or(&path).to_string_lossy().into_owned();
+            let named = path
+                .strip_prefix(home)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
             if let Ok(real) = std::fs::canonicalize(&path).or_else(|_| {
                 let parent = std::fs::canonicalize(path.parent().unwrap_or(&path))?;
                 Ok::<_, std::io::Error>(parent.join(path.file_name().unwrap_or_default()))
@@ -323,7 +317,6 @@ impl FileHooks {
         *sync::lock(&self.inner.protected) = protected;
     }
 
-    /// The protected path `path` is in, if any (as written, and with its existing part's symlinks resolved).
     fn protected_by(&self, path: &Path) -> Option<PathBuf> {
         let real = path
             .ancestors()
@@ -334,51 +327,43 @@ impl FileHooks {
             .unwrap_or_else(|| path.to_path_buf());
         sync::lock(&self.inner.protected)
             .iter()
-            .find(|p| {
+            .find(|entry| {
                 [path, real.as_path()]
                     .iter()
-                    .any(|candidate| candidate.starts_with(&p.path))
+                    .any(|candidate| candidate.starts_with(&entry.path))
             })
-            .map(|p| p.path.clone())
+            .map(|entry| entry.path.clone())
     }
 
-    /// The protected path a shell command that may write files names, if any.
     fn protected_in_command(&self, command: &str) -> Option<PathBuf> {
         sync::lock(&self.inner.protected)
             .iter()
-            .find(|p| command.contains(&p.named))
-            .map(|p| p.path.clone())
+            .find(|entry| command.contains(&entry.named))
+            .map(|entry| entry.path.clone())
     }
 
-    /// `observer` sees what each cell changed (after the guards); its lines go with the lane's next cell result.
     pub fn observe(&self, observer: Arc<dyn CellObserver>) {
         sync::lock(&self.inner.observers).push(observer);
     }
 
-    /// Files `changes` records as changed outside the cells are not a cell's changes (unless it changed them
-    /// again), and an after-cell check waits for that work to end first.
     pub fn ignore_outside(&self, changes: OutsideChanges) {
         *sync::lock(&self.inner.outside) = Some(changes);
     }
 
-    /// Every guard outcome goes to `on_record` (ULTRON_LOKI_LOG).
     pub fn on_record(&self, on_record: OnRecord) {
         *sync::lock(&self.inner.on_record) = Some(on_record);
     }
 
-    /// The clock guard times are measured with (tests).
     pub fn set_clock(&self, now: Clock) {
         *sync::lock(&self.inner.now) = now;
     }
 
-    /// A new root turn began: per-turn times start from zero.
     pub fn begin_turn(&self) {
         for registered in sync::lock(&self.inner.guards).iter() {
             sync::lock(&registered.stats).turn_ms = 0;
         }
     }
 
-    /// Each guard's statistics, in registration order.
     pub fn stats(&self) -> Vec<GuardStats> {
         sync::lock(&self.inner.guards)
             .iter()
@@ -393,14 +378,10 @@ impl FileHooks {
             .collect()
     }
 
-    /// True when some guard wants to see changes after each cell (snapshots are taken only then).
     pub fn watches_cells(&self) -> bool {
         self.inner.watches_cells()
     }
 
-    /// A cell is starting on `lane`: the directory as it is now is what its end is compared with. While no other
-    /// lane's cell runs that is the latest picture (taken after the previous cell); otherwise a picture is taken now,
-    /// so the other lane's changes made before this start are not this lane's.
     pub fn cell_started(&self, lane: &str) {
         let inner = &self.inner;
         if !inner.watches_cells() {
@@ -417,9 +398,6 @@ impl FileHooks {
         self.send(CellEvent::Started(lane.to_string(), picture));
     }
 
-    /// A cell on `lane` ended: in the background, diff the directory against the lane's picture from the cell's
-    /// start and give the guards the files changed by other means than checked writes. Returns at once;
-    /// [`Self::settled`] waits.
     pub fn cell_ended(&self, lane: &str) {
         let inner = &self.inner;
         let watched = sync::lock(&inner.live).remove(lane);
@@ -446,21 +424,8 @@ impl FileHooks {
         let mut worker = sync::lock(&inner.worker);
         let sender = worker.get_or_insert_with(|| {
             let (sender, events) = channel::<CellEvent>();
-            let inner = Arc::downgrade(&self.inner);
-            std::thread::spawn(move || {
-                for event in events {
-                    let Some(inner) = inner.upgrade() else {
-                        return;
-                    };
-                    match event {
-                        CellEvent::Started(lane, picture) => inner.started(lane, picture),
-                        CellEvent::Ended(lane) => inner.after_cell(&lane),
-                    }
-                    let mut queued = sync::lock(&inner.queued);
-                    *queued -= 1;
-                    inner.idle.notify_all();
-                }
-            });
+            let weak = Arc::downgrade(&self.inner);
+            std::thread::spawn(move || run_cell_worker(weak, events));
             sender
         });
         if sender.send(event).is_err() {
@@ -471,33 +436,30 @@ impl FileHooks {
     pub fn after_read(&self, lane: &str, raw_path: &str, content: &str) -> Vec<String> {
         let path = resolve_lexical(&self.inner.cwd, raw_path);
         let mut notes = Vec::new();
-        for registered in self.guards() {
-            if !registered.guard.enabled() {
-                continue;
-            }
-            for note in registered.guard.after_read(&path, content, &self.inner.cwd, lane) {
-                if !note.trim().is_empty() && !notes.contains(&note) {
-                    notes.push(note);
-                }
-            }
+        for registered in self.guards().into_iter().filter(|entry| entry.guard.enabled()) {
+            let returned = registered
+                .guard
+                .after_read(&path, content, &self.inner.cwd, lane);
+            append_unique_notes(&mut notes, returned);
         }
         notes
     }
 
-    /// Wait for the after-cell checks already started.
     pub fn settled(&self) {
         let mut queued = sync::lock(&self.inner.queued);
         while *queued > 0 {
-            queued = self.inner.idle.wait(queued).unwrap_or_else(PoisonError::into_inner);
+            queued = self
+                .inner
+                .idle
+                .wait(queued)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
-    /// Whether any after-cell check is still running in the background.
     pub fn is_checking(&self) -> bool {
         *sync::lock(&self.inner.queued) > 0
     }
 
-    /// Findings from after-cell checks not yet shown to `lane`, as one block of text (and forget them).
     pub fn take_pending(&self, lane: &str) -> Option<String> {
         let pending = sync::lock(&self.inner.pending).remove(lane)?;
         if pending.is_empty() {
@@ -506,13 +468,15 @@ impl FileHooks {
         let text = pending.join("\n");
         let (head, total) = js_cut(&text, MAX_PENDING_CHARS);
         Some(if total > MAX_PENDING_CHARS {
-            format!("{head}\n… ({} more characters of findings)", total - MAX_PENDING_CHARS)
+            format!(
+                "{head}\n… ({} more characters of findings)",
+                total - MAX_PENDING_CHARS
+            )
         } else {
             text
         })
     }
 
-    /// Open blocking findings across enabled guards that were already shown in earlier cells and remain unfixed.
     pub fn open_blocking_findings(&self) -> Option<String> {
         let mut lines = Vec::new();
         for registered in self.guards() {
@@ -536,17 +500,16 @@ impl FileHooks {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// A path for notes: relative to the session directory when inside it.
     fn display(&self, path: &Path) -> String {
         self.inner.display(path)
     }
 
-    /// The refusal of a write into `protected` (recorded like a guard's block).
     fn refuse_protected(&self, lane: &str, phase: &'static str, protected: &Path) -> String {
+        let path_display = protected.display();
         let reason = format!(
-            "[{PROTECTOR}] {} is the user's to change (the profile's settings, keys and skills): a cell may not write \
-             it. Ask the user to make the change.",
-            protected.display()
+            "[{PROTECTOR}] {path_display} is the user's to change \
+             (the profile's settings, keys and skills): a cell may not write it. \
+             Ask the user to make the change."
         );
         self.inner.record(GuardRecord {
             guard: PROTECTOR.into(),
@@ -572,8 +535,12 @@ impl Inner {
 
     fn watches_cells(&self) -> bool {
         self.snapshot.is_some()
-            && (sync::lock(&self.guards).iter().any(|r| Inner::watching(&*r.guard))
-                || sync::lock(&self.observers).iter().any(|observer| observer.enabled()))
+            && (sync::lock(&self.guards)
+                .iter()
+                .any(|entry| Inner::watching(&*entry.guard))
+                || sync::lock(&self.observers)
+                    .iter()
+                    .any(|observer| observer.enabled()))
     }
 
     fn now(&self) -> u64 {
@@ -588,16 +555,16 @@ impl Inner {
         }
     }
 
-    /// A path for records: relative to the session directory when inside it.
     fn display(&self, path: &Path) -> String {
         inside(&self.cwd, path).unwrap_or_else(|| path.to_string_lossy().into_owned())
     }
 
     fn picture(&self) -> Option<Snapshot> {
-        self.snapshot.as_ref().and_then(|snapshot| snapshot(&self.cwd).ok())
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot(&self.cwd).ok())
     }
 
-    /// A lane's cell started: its baseline is the picture taken then, else the latest one.
     fn started(&self, lane: String, picture: Option<Snapshot>) {
         let mut latest = sync::lock(&self.latest);
         let Some(baseline) = picture.or_else(|| latest.clone()) else {
@@ -608,8 +575,6 @@ impl Inner {
         sync::lock(&self.baselines).insert(lane, baseline);
     }
 
-    /// `#afterCell`: diff against the lane's picture from its cell's start, then ask every watching guard (each
-    /// within its time limit).
     fn after_cell(&self, lane: &str) {
         let before = sync::lock(&self.baselines).remove(lane);
         let outside = sync::lock(&self.outside).clone();
@@ -628,13 +593,26 @@ impl Inner {
         }
         let (mut added, mut modified, mut deleted, complete) = diff_snapshots(&before, &after);
         self.filter_claimed_and_owned(lane, &after, &mut added, &mut modified, &mut deleted);
-        filter_outside_changes(outside.as_ref(), &after, &mut added, &mut modified, &mut deleted);
+        filter_outside_changes(
+            outside.as_ref(),
+            &after,
+            &mut added,
+            &mut modified,
+            &mut deleted,
+        );
         let elsewhere = self.take_checked_elsewhere(lane, &after.root);
         if added.is_empty() && modified.is_empty() && deleted.is_empty() && elsewhere.is_empty() {
             return;
         }
-        let changes =
-            Arc::new(self.build_cell_changes(lane, &after.root, &added, &modified, &deleted, elsewhere, complete));
+        let changes = Arc::new(self.build_cell_changes(
+            lane,
+            &after.root,
+            &added,
+            &modified,
+            &deleted,
+            elsewhere,
+            complete,
+        ));
         let paths: Vec<String> = changes
             .files
             .iter()
@@ -659,7 +637,10 @@ impl Inner {
         if !has_other_candidate {
             return false;
         }
-        let Some(current_hash) = std::fs::read(path).ok().map(|bytes| jsrt::hash::sha256_hex(&bytes)) else {
+        let Some(current_hash) = std::fs::read(path)
+            .ok()
+            .map(|bytes| jsrt::hash::sha256_hex(&bytes))
+        else {
             return false;
         };
         checked
@@ -677,13 +658,17 @@ impl Inner {
     ) {
         let mut claimed = sync::lock(&self.claimed);
         if let Some(theirs) = claimed.remove(lane) {
-            let unchanged = |relative: &String| theirs.get(relative) == Some(&after.entries.get(relative).cloned());
+            let unchanged =
+                |relative: &String| theirs.get(relative) == Some(&after.entries.get(relative).cloned());
             added.retain(|relative| !unchanged(relative));
             modified.retain(|relative| !unchanged(relative));
             deleted.retain(|relative| !unchanged(relative));
         }
-        added.retain(|relative| !self.owned_by_other_lane(lane, &resolve_lexical(&after.root, relative)));
-        modified.retain(|relative| !self.owned_by_other_lane(lane, &resolve_lexical(&after.root, relative)));
+        let owned = |relative: &String| {
+            self.owned_by_other_lane(lane, &resolve_lexical(&after.root, relative))
+        };
+        added.retain(|relative| !owned(relative));
+        modified.retain(|relative| !owned(relative));
         for other in sync::lock(&self.baselines).keys() {
             let theirs = claimed.entry(other.clone()).or_default();
             for relative in added.iter().chain(modified.iter()).chain(deleted.iter()) {
@@ -697,7 +682,11 @@ impl Inner {
         let Some(mine) = checked.get_mut(lane) else {
             return Vec::new();
         };
-        let outside: Vec<PathBuf> = mine.keys().filter(|p| inside(root, p).is_none()).cloned().collect();
+        let outside: Vec<PathBuf> = mine
+            .keys()
+            .filter(|path| inside(root, path).is_none())
+            .cloned()
+            .collect();
         outside
             .into_iter()
             .filter(|path| {
@@ -747,28 +736,28 @@ impl Inner {
         changes
     }
 
-    fn run_after_cell_guards(&self, lane: &str, changes: &Arc<CellChanges>, paths: &[String]) -> Vec<String> {
+    fn run_after_cell_guards(
+        &self,
+        lane: &str,
+        changes: &Arc<CellChanges>,
+        paths: &[String],
+    ) -> Vec<String> {
         let guards: Vec<Registered> = sync::lock(&self.guards)
             .iter()
-            .filter(|r| Inner::watching(&*r.guard))
+            .filter(|entry| Inner::watching(&*entry.guard))
             .cloned()
             .collect();
         let calls: Vec<_> = guards
             .into_iter()
             .map(|registered| {
                 let started = self.now();
-                let (task, cwd, lane_name, checked) = (
-                    registered.guard.clone(),
-                    self.cwd.clone(),
-                    lane.to_string(),
-                    changes.clone(),
-                );
+                let task = registered.guard.clone();
+                let cwd = self.cwd.clone();
+                let lane_name = lane.to_string();
+                let checked = changes.clone();
                 let limit = registered.guard.after_timeout();
-                let (sender, receiver) = channel();
-                std::thread::spawn(move || {
-                    let _ = sender.send(timed(Some(limit), move || {
-                        task.after_cell_changes(&checked, &cwd, &lane_name)
-                    }));
+                let receiver = spawn_timed(Some(limit), move || {
+                    task.after_cell_changes(&checked, &cwd, &lane_name)
                 });
                 (registered, started, receiver)
             })
@@ -818,26 +807,37 @@ fn filter_outside_changes(
     let Some(outside) = outside else {
         return;
     };
-    let theirs =
-        |relative: &String| outside.explains(&resolve_lexical(&after.root, relative), after.entries.get(relative));
+    let theirs = |relative: &String| {
+        outside.explains(
+            &resolve_lexical(&after.root, relative),
+            after.entries.get(relative),
+        )
+    };
     added.retain(|relative| !theirs(relative));
     modified.retain(|relative| !theirs(relative));
     deleted.retain(|relative| !theirs(relative));
 }
 
-fn interpret_after_cell_answer(name: &str, answer: Answer<Option<AfterCellReport>>) -> (Option<String>, &'static str) {
+fn interpret_after_cell_answer(
+    name: &str,
+    answer: Answer<Option<AfterCellReport>>,
+) -> (Option<String>, &'static str) {
     match answer {
         Answer::TimedOut => (
-            Some(format!("{name} did not finish checking the files this cell changed.")),
+            Some(format!(
+                "{name} did not finish checking the files this cell changed."
+            )),
             "unchecked",
         ),
         Answer::Error(error) => (
-            Some(format!("{name} could not check the files this cell changed: {error}")),
+            Some(format!(
+                "{name} could not check the files this cell changed: {error}"
+            )),
             "unchecked",
         ),
         Answer::Value(None) => (None, "clean"),
         Answer::Value(Some(report)) => (
-            report.message.filter(|m| !m.is_empty()),
+            report.message.filter(|message| !message.is_empty()),
             match report.outcome {
                 AfterOutcome::Clean => "clean",
                 AfterOutcome::Advisory => "advisory",
@@ -934,18 +934,12 @@ impl FileHooks {
         let (outcome, reason, note) = match answer {
             Answer::TimedOut => {
                 stats.unchecked += 1;
-                let limit = js_seconds(timeout.unwrap_or_default());
-                let note = format!(
-                    "[{name}] {name} did not check this write to {display} (no answer within {limit} s); it was written unchecked."
-                );
-                ("unchecked", None, Some(note))
+                let detail = format!("no answer within {} s", js_seconds(timeout.unwrap_or_default()));
+                ("unchecked", None, Some(unchecked_write_note(&name, display, &detail)))
             }
             Answer::Error(error) => {
                 stats.unchecked += 1;
-                let note = format!(
-                    "[{name}] {name} did not check this write to {display} ({error}); it was written unchecked."
-                );
-                ("unchecked", None, Some(note))
+                ("unchecked", None, Some(unchecked_write_note(&name, display, &error)))
             }
             Answer::Value(Verdict::Block(reason)) => {
                 stats.blocked += 1;
@@ -968,89 +962,109 @@ impl FileHooks {
         });
         (reason, note)
     }
+    fn launch_shell_check(
+        &self,
+        registered: Registered,
+        command: &str,
+        lane: &str,
+    ) -> (Registered, u64, Pending) {
+        let started = self.inner.now();
+        let timeout = registered.guard.timeout();
+        let guard = registered.guard.clone();
+        let cmd = command.to_string();
+        let cwd = self.inner.cwd.clone();
+        let lane_owned = lane.to_string();
+        let receiver = spawn_timed(timeout, move || {
+            guard.before_shell_on_lane(&cmd, &cwd, &lane_owned)
+        });
+        (registered, started, receiver)
+    }
+
+    fn launch_write_check(
+        &self,
+        registered: Registered,
+        path: &Path,
+        content: &str,
+        lane: &str,
+    ) -> (Registered, u64, Option<Duration>, Pending) {
+        let started = self.inner.now();
+        let timeout = registered.guard.timeout();
+        let guard = registered.guard.clone();
+        let target = path.to_path_buf();
+        let text = content.to_string();
+        let cwd = self.inner.cwd.clone();
+        let lane_owned = lane.to_string();
+        let receiver = spawn_timed(timeout, move || {
+            guard.before_write(&target, &text, &cwd, &lane_owned)
+        });
+        (registered, started, timeout, receiver)
+    }
 }
 
 impl Guard for FileHooks {
-    /// `beforeShell` of a command on `lane`: commands that may write no file, or with no shell guard, are allowed
-    /// at once. `Some(reasons)` blocks it. Notes (a guard that could not check, advise-only refusals) are not shown
-    /// for shell commands.
     fn before_shell(&self, lane: &str, command: &str) -> Option<String> {
         if let Some(reason) = self.check_shell_preflight(lane, command) {
             return Some(reason);
         }
+
         let guards: Vec<Registered> = self
             .guards()
             .into_iter()
-            .filter(|r| r.guard.enabled() && r.guard.checks_command(command))
+            .filter(|entry| entry.guard.enabled() && entry.guard.checks_command(command))
             .collect();
         if guards.is_empty() {
             return None;
         }
+
         let display = if command.encode_utf16().count() > 80 {
             format!("{}...", js_cut(command, 77).0)
         } else {
             command.to_string()
         };
-        let calls: Vec<(Registered, u64, Pending)> = guards
+
+        let calls: Vec<_> = guards
             .into_iter()
-            .map(|registered| {
-                let started = self.inner.now();
-                let timeout = registered.guard.timeout();
-                let (guard, command, cwd, lane_owned) = (
-                    registered.guard.clone(),
-                    command.to_string(),
-                    self.inner.cwd.clone(),
-                    lane.to_string(),
-                );
-                let (sender, receiver) = channel();
-                std::thread::spawn(move || {
-                    let _ = sender.send(timed(timeout, move || {
-                        guard.before_shell_on_lane(&command, &cwd, &lane_owned)
-                    }));
-                });
-                (registered, started, receiver)
-            })
+            .map(|registered| self.launch_shell_check(registered, command, lane))
             .collect();
+
         let mut reasons = Vec::new();
         for (registered, started, receiver) in calls {
-            reasons.extend(self.finish_before_shell_call(lane, &display, registered, started, receiver));
+            reasons.extend(self.finish_before_shell_call(
+                lane,
+                &display,
+                registered,
+                started,
+                receiver,
+            ));
         }
         (!reasons.is_empty()).then(|| reasons.join("\n"))
     }
 
-    /// `beforeWrite` of one proposed write on `lane`: every enabled guard, in parallel, each within its time limit.
-    fn before_write(&self, lane: &str, path: &str, content: &str) -> Value {
+    fn before_write(&self, lane: &str, path: &str, content: &str) -> JsonValue {
         let path = resolve_lexical(&self.inner.cwd, path);
         if let Some(protected) = self.protected_by(&path) {
             let reason = self.refuse_protected(lane, "before_write", &protected);
-            return json!({ "blocked": true, "reason": reason, "notes": [] });
+            return verdict_json(true, Some(reason), Vec::new());
         }
+
         let display = self.display(&path);
-        let calls: Vec<(Registered, u64, Option<Duration>, Pending)> = self
+        let calls: Vec<_> = self
             .guards()
             .into_iter()
-            .filter(|r| r.guard.checks_writes() && r.guard.enabled())
-            .map(|registered| {
-                let started = self.inner.now();
-                let timeout = registered.guard.timeout();
-                let (guard, path, content, cwd, lane) = (
-                    registered.guard.clone(),
-                    path.clone(),
-                    content.to_string(),
-                    self.inner.cwd.clone(),
-                    lane.to_string(),
-                );
-                let (sender, receiver) = channel();
-                std::thread::spawn(move || {
-                    let _ = sender.send(timed(timeout, move || guard.before_write(&path, &content, &cwd, &lane)));
-                });
-                (registered, started, timeout, receiver)
-            })
+            .filter(|entry| entry.guard.checks_writes() && entry.guard.enabled())
+            .map(|registered| self.launch_write_check(registered, &path, content, lane))
             .collect();
         let mut reasons = Vec::new();
         let mut notes = Vec::new();
         for (registered, started, timeout, receiver) in calls {
-            let (reason, note) = self.finish_before_write_call(lane, &display, registered, started, timeout, receiver);
+            let (reason, note) = self.finish_before_write_call(
+                lane,
+                &display,
+                registered,
+                started,
+                timeout,
+                receiver,
+            );
             reasons.extend(reason);
             notes.extend(note);
         }
@@ -1059,13 +1073,13 @@ impl Guard for FileHooks {
                 .entry(lane.to_string())
                 .or_default()
                 .insert(path, jsrt::hash::sha256_hex(content.as_bytes()));
-            json!({ "blocked": false, "notes": notes })
+            verdict_json(false, None, notes)
         } else {
-            json!({ "blocked": true, "reason": reasons.join("\n"), "notes": notes })
+            verdict_json(true, Some(reasons.join("\n")), notes)
         }
     }
 
-    fn guard_stats(&self) -> Vec<Value> {
+    fn guard_stats(&self) -> Vec<JsonValue> {
         self.stats().iter().map(GuardStats::to_json).collect()
     }
 
@@ -1128,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn host_file_hooks_reports_open_blocking_findings() {
+    fn reports_open_blocking_findings() {
         let mut hooks = FileHooks::new("/r");
         assert_eq!(hooks.open_blocking_findings(), None);
         hooks.add(Box::new(OpenStub));

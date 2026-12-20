@@ -1,0 +1,89 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "sys_libs",
+    linkopts = [
+        "-lsqlite3",
+        "-lssl",
+        "-lcrypto",
+    ],
+)
+
+rattle_library(
+    name = "cli",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["src/main.rs"],
+    ),
+    const_eval = True,
+    root = "src/lib.rs",
+    deps = [
+        "@rattle//library/std",
+        "//crates/agent:agent",
+        "//crates/ai:ai",
+        "//crates/assets:ultron_assets",
+        "//crates/blocking-http:blocking_http",
+        "//crates/chord-delta:chord_delta",
+        "//crates/claude-root:claude_root",
+        "//crates/config:config",
+        "//crates/daemon:daemon",
+        "//crates/delegation:delegation",
+        "//crates/herdr:herdr",
+        "//crates/hindsight:hindsight",
+        "//crates/host:host",
+        "//crates/inference:inference",
+        "//crates/interactive:interactive",
+        "//crates/jsrt:jsrt",
+        "//crates/judge:judge",
+        "//crates/kernel:kernel",
+        "//crates/kernel-apis:kernel_apis",
+        "//crates/knowledge:knowledge",
+        "//crates/mcp:mcp",
+        "//crates/memorantado:memorantado",
+        "//crates/model-scope:model_scope",
+        "//crates/protocol:protocol",
+        "//crates/resources:resources",
+        "//crates/review:review",
+        "//crates/rlm-views:rlm_views",
+        "//crates/sandbox:sandbox",
+        "//crates/server:server",
+        "//crates/session-core:session_core",
+        "//crates/session-file:session_file",
+        "//crates/session-journal:session_journal",
+        "//crates/signals:signals",
+        "//crates/telemetry:telemetry",
+        "//crates/theme:theme",
+        "//crates/tui:tui",
+        "//crates/usage:usage",
+        "//crates/verify-store:verify_store",
+        "//crates/websocket:websocket",
+        "//crates/workbench:workbench",
+        "//ffi/linux_shim:linux_shim",
+        "//ffi/proc_shim:proc_shim",
+        "//libs/ultron_async:ultron_async",
+        "//libs/ultron_encoding:ultron_encoding",
+        "//libs/ultron_hash:ultron_hash",
+        "//libs/ultron_http:ultron_http",
+        "//libs/ultron_json:ultron_json",
+        "//libs/ultron_loki:loki",
+        "//libs/ultron_sqlite:ultron_sqlite",
+    ],
+)
+
+rattle_binary(
+    name = "ultron",
+    srcs = ["src/main.rs"],
+    cc_deps = [":sys_libs"],
+    const_eval = True,
+    proved = False,
+    root = "src/main.rs",
+    deps = [
+        "@rattle//library/std",
+        ":cli",
+        "//crates/daemon:daemon",
+        "//crates/signals:signals",
+    ],
+)

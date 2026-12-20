@@ -2,19 +2,20 @@
 //! tool (standing in for its REPL), the root's `rlm.collect` waits host-side, the completion event arrives on the
 //! channel without polling, and cancelling a child stops its loop.
 
+use crate::common::JsonExt;
 use agent::{AgentOptions, AgentTool, AgentToolResult, StreamFn, ToolUpdate};
 use ai::http::BoxFuture;
 use ai::{AbortSignal, AssistantMessage, EventSink, Model, SimpleStreamOptions, TranscriptContext};
 use delegation::child::agent_runner;
 use delegation::host::{Delegation, DelegationOptions};
-use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::{JsonDecode, JsonValue as Value};
 
 fn model() -> Model {
-    serde_json::from_value(
-        json!({ "id": "m", "name": "m", "api": "faux", "provider": "faux", "baseUrl": "",
+    Model::from_json(
+        &json!({ "id": "m", "name": "m", "api": "faux", "provider": "faux", "baseUrl": "",
         "reasoning": false, "input": ["text"], "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
         "contextWindow": 1000, "maxTokens": 100 }),
     )
@@ -22,8 +23,8 @@ fn model() -> Model {
 }
 
 fn message(content: Value, stop: &str) -> AssistantMessage {
-    serde_json::from_value(
-        json!({ "content": content, "api": "faux", "provider": "faux", "model": "m",
+    AssistantMessage::from_json(
+        &json!({ "role": "assistant", "content": content, "api": "faux", "provider": "faux", "model": "m",
         "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
         "stopReason": stop, "timestamp": 0 }),
@@ -76,11 +77,13 @@ impl AgentTool for HostTool {
         _on_update: &'a ToolUpdate<'a>,
     ) -> BoxFuture<'a, Result<AgentToolResult, String>> {
         Box::pin(async move {
-            let reply = self
-                .host
-                .handle(args["kind"].as_str().unwrap(), args["payload"].clone(), &self.lane)?;
-            Ok(serde_json::from_value(
-                json!({ "content": [{ "type": "text", "text": reply.to_string() }], "details": {} }),
+            let reply = self.host.handle(
+                args.at("kind").as_str().unwrap(),
+                args.at("payload").clone(),
+                &self.lane,
+            )?;
+            Ok(AgentToolResult::from_json(
+                &json!({ "content": [{ "type": "text", "text": reply.to_string() }], "details": {} }),
             )
             .unwrap())
         })
@@ -89,12 +92,18 @@ impl AgentTool for HostTool {
 
 fn host_with(
     scripts: Vec<Vec<Option<AssistantMessage>>>,
-) -> (Delegation, std::sync::mpsc::Receiver<delegation::host::DetachedEnd>) {
+) -> (
+    Delegation,
+    std::sync::mpsc::Receiver<delegation::host::DetachedEnd>,
+) {
     let scripts = Arc::new(Mutex::new(VecDeque::from(scripts)));
     let runner = agent_runner(Arc::new(move |run| {
         let mut options = AgentOptions::new(model());
         options.tools = vec![Arc::new(HostTool {
-            tool: serde_json::from_value(json!({ "name": "rlm", "description": "host", "parameters": {} })).unwrap(),
+            tool: ai::Tool::from_json(
+                &json!({ "name": "rlm", "description": "host", "parameters": {} }),
+            )
+            .unwrap(),
             host: run.host.clone(),
             lane: run.lane_name.clone(),
         })];
@@ -128,15 +137,21 @@ fn delegation_agent_child_finishes_and_root_collects() {
             "main",
         )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap().to_string();
+    let id = spawned.at("rlm_child_id").as_str().unwrap().to_string();
     let collected = host.handle("rlm.collect", json!({}), "main").unwrap();
-    assert_eq!(collected["results"][0]["id"], id.as_str());
-    let result = &collected["results"][0]["result"];
-    assert_eq!(result["value"], "first\nsecond");
-    assert_eq!(result["verdict"]["summary"], "added it");
-    assert_eq!(result["check"]["outcome"], "unchecked");
+    assert_eq!(
+        collected.at("results").idx(0).at("id").as_str(),
+        Some(id.as_str())
+    );
+    let result = &collected.at("results").idx(0).at("result");
+    assert_eq!(result.at("value").as_str(), Some("first\nsecond"));
+    assert_eq!(
+        result.at("verdict").at("summary").as_str(),
+        Some("added it")
+    );
+    assert_eq!(result.at("check").at("outcome").as_str(), Some("unchecked"));
     let event = events.recv_timeout(Duration::from_secs(120)).unwrap();
-    assert_eq!(event.task["id"], id.as_str());
+    assert_eq!(event.task.at("id").as_str(), Some(id.as_str()));
     assert_eq!(event.kind, "child_done");
     assert_eq!(event.owner_lane, "main");
     assert_eq!(event.fetch, format!("await rlm.collect([\"{id}\"])"));
@@ -148,24 +163,38 @@ fn delegation_detached_child_end_arrives_as_event_without_a_wait() {
         json!([{ "type": "text", "text": "hi" }]),
         "stop",
     ))]]);
-    host.handle("rlm.spawn", json!({ "prompt": "p", "kwargs": { "name": "a" } }), "main")
-        .unwrap();
+    host.handle(
+        "rlm.spawn",
+        json!({ "prompt": "p", "kwargs": { "name": "a" } }),
+        "main",
+    )
+    .unwrap();
     let event = events.recv_timeout(Duration::from_secs(120)).unwrap();
     assert!(!event.awaited);
-    assert_eq!(event.task["state"], "completed");
-    assert_eq!(event.task["result"]["value"], "hi");
-    assert_eq!(event.task["result"]["unverified"], true);
+    assert_eq!(event.task.at("state").as_str(), Some("completed"));
+    assert_eq!(event.task.at("result").at("value").as_str(), Some("hi"));
+    assert_eq!(
+        event.task.at("result").at("unverified").as_bool(),
+        Some(true)
+    );
 }
 
 #[test]
 fn delegation_deleting_a_child_aborts_its_agent_loop() {
     let (host, events) = host_with(vec![vec![None]]);
     let spawned = host
-        .handle("rlm.spawn", json!({ "prompt": "p", "kwargs": { "name": "a" } }), "main")
+        .handle(
+            "rlm.spawn",
+            json!({ "prompt": "p", "kwargs": { "name": "a" } }),
+            "main",
+        )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap();
+    let id = spawned.at("rlm_child_id").as_str().unwrap();
     // A bounded host-side wait returns nothing while the child still runs.
-    assert!(host.wait(&[id.to_string()], Some(Duration::from_millis(20))).is_empty());
+    assert!(
+        host.wait(&[id.to_string()], Some(Duration::from_millis(20)))
+            .is_empty()
+    );
     assert_eq!(
         host.handle("rlm.delete_subagent", json!({ "selector": id }), "main")
             .unwrap(),
@@ -173,8 +202,8 @@ fn delegation_deleting_a_child_aborts_its_agent_loop() {
     );
     let event = events.recv_timeout(Duration::from_secs(120)).unwrap();
     assert_eq!(
-        event.task["result"],
-        json!({ "status": "cancelled", "error": "RLM child deleted", "verification": "unverified" })
+        event.task.at("result"),
+        &json!({ "status": "cancelled", "error": "RLM child deleted", "verification": "unverified" })
     );
 }
 
@@ -183,11 +212,15 @@ fn delegation_failed_child_run_reports_the_model_error() {
     let mut failed = message(json!([]), "error");
     failed.error_message = Some("rate limited".into());
     let (host, _events) = host_with(vec![vec![Some(failed)]]);
-    host.handle("rlm.spawn", json!({ "prompt": "p", "kwargs": { "name": "a" } }), "main")
-        .unwrap();
+    host.handle(
+        "rlm.spawn",
+        json!({ "prompt": "p", "kwargs": { "name": "a" } }),
+        "main",
+    )
+    .unwrap();
     let collected = host.handle("rlm.collect", json!({}), "main").unwrap();
     assert_eq!(
-        collected["results"][0]["result"],
-        json!({ "status": "failed", "error": "rate limited", "verification": "unverified" })
+        collected.at("results").idx(0).at("result"),
+        &json!({ "status": "failed", "error": "rate limited", "verification": "unverified" })
     );
 }

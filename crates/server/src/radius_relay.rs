@@ -7,19 +7,22 @@
 //! with exponential backoff (1 s doubling to 30 s), waits 30 s between checks while no Radius credential is available,
 //! and reports its status (`not_authenticated`, `connecting`, `connected`, `retrying`).
 //!
-//! The host runs on a thread of its own with a single-threaded tokio runtime; connection sends may come from any
-//! thread and are queued, in order, on the socket's writer.
+//! The host runs on a thread of its own; connection sends may come from any thread and are queued, in order, on the
+//! socket's writer.
 
 use crate::radius_ws::{self, WsConnection, WsEvent, WsWriter};
 use jsrt::sync;
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use tokio::sync::Notify;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
+use std::time::{Duration, Instant};
+use ultron_async::channel::oneshot_channel;
+use ultron_json::{JsonMap, JsonValue, parse as parse_json, stringify as stringify_json};
 use websocket::Message;
 
 pub const RADIUS_RELAY_HOST_SUBPROTOCOL: &str = "pi-session-relay.host.v1";
@@ -28,9 +31,16 @@ pub const RADIUS_RELAY_CLIENT_SUBPROTOCOL: &str = "pi-session-relay.client.v1";
 const RELAY_DATA_HEADER_BYTES: usize = 18;
 const RELAY_DATA_FRAME_VERSION: u8 = 1;
 const RELAY_DATA_FRAME_TYPE: u8 = 1;
+const UUID_STRING_LEN: usize = 36;
+const UUID_BYTE_COUNT: usize = 16;
+const UNIX_READ_BUFFER_BYTES: usize = 64 * 1024;
 pub const MAX_PENDING_BYTES: usize = protocol::DEFAULT_MAX_FRAME_LENGTH * 4;
+const CLOSE_CODE_NORMAL: u16 = 1000;
+const CLOSE_CODE_SERVICE_RESTART: u16 = 1012;
 const LOCAL_PROTOCOL_ERROR_CLOSE_CODE: u16 = 4000;
 const LOCAL_TRANSPORT_ERROR_CLOSE_CODE: u16 = 4001;
+const MIN_CLOSE_CODE: f64 = 1000.0;
+const MAX_CLOSE_CODE: f64 = 4999.0;
 
 /// The host's retry delays in milliseconds (`HOST_RETRY_INITIAL_MS`, `HOST_RETRY_MAX_MS`, `MISSING_AUTH_RETRY_MS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +63,14 @@ impl Default for RetryDelays {
 /// The connection ID pattern: a canonical lowercase UUIDv4.
 pub fn is_connection_id(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 36 {
+    if bytes.len() != UUID_STRING_LEN {
         return false;
     }
-    bytes.iter().enumerate().all(|(i, &b)| match i {
-        8 | 13 | 18 | 23 => b == b'-',
-        14 => b == b'4',
-        19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
-        _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+    bytes.iter().enumerate().all(|(index, &byte)| match index {
+        8 | 13 | 18 | 23 => byte == b'-',
+        14 => byte == b'4',
+        19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+        _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
     })
 }
 
@@ -72,7 +82,7 @@ pub fn encode_relay_data_frame(connection_id: &str, payload: &[u8]) -> Result<Ve
     let mut frame = Vec::with_capacity(RELAY_DATA_HEADER_BYTES + payload.len());
     frame.push(RELAY_DATA_FRAME_VERSION);
     frame.push(RELAY_DATA_FRAME_TYPE);
-    for index in 0..16 {
+    for index in 0..UUID_BYTE_COUNT {
         frame.push(u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap_or_default());
     }
     frame.extend_from_slice(payload);
@@ -90,7 +100,7 @@ pub fn parse_relay_data_frame(frame: &[u8]) -> Option<(String, Vec<u8>)> {
     }
     let hex: String = frame[2..RELAY_DATA_HEADER_BYTES]
         .iter()
-        .map(|b| format!("{b:02x}"))
+        .map(|byte| format!("{byte:02x}"))
         .collect();
     let id = format!(
         "{}-{}-{}-{}-{}",
@@ -115,25 +125,25 @@ pub enum HostControl {
 const INVALID_CONTROL: &str = "Invalid Radius relay control message";
 
 pub fn parse_host_control_message(text: &str) -> Result<HostControl, String> {
-    let Ok(Value::Object(message)) = serde_json::from_str::<Value>(text) else {
+    let Ok(JsonValue::Object(message)) = parse_json(text) else {
         return Err(INVALID_CONTROL.into());
     };
-    if message.get("version").and_then(Value::as_f64) != Some(1.0) {
+    if message.get("version").and_then(JsonValue::as_f64) != Some(1.0) {
         return Err("Unsupported Radius relay control version".into());
     }
-    let kind = message.get("type").and_then(Value::as_str);
+    let kind = message.get("type").and_then(JsonValue::as_str);
     match kind {
         Some("ping") => return Ok(HostControl::Ping),
         Some("pong") => return Ok(HostControl::Pong),
         _ => {}
     }
-    let id = message.get("connection_id").and_then(Value::as_str);
+    let id = message.get("connection_id").and_then(JsonValue::as_str);
     let code = match message.get("code") {
         None => Some(None),
         Some(value) => value
             .as_f64()
-            .filter(|c| c.fract() == 0.0 && (1000.0..=4999.0).contains(c))
-            .map(|c| Some(c as u16)),
+            .filter(|code| code.fract() == 0.0 && (MIN_CLOSE_CODE..=MAX_CLOSE_CODE).contains(code))
+            .map(|code| Some(code as u16)),
     };
     match (kind, id, code) {
         (Some("connection_open"), Some(id), Some(_)) if is_connection_id(id) => {
@@ -146,22 +156,49 @@ pub fn parse_host_control_message(text: &str) -> Result<HostControl, String> {
     }
 }
 
+fn pong_control() -> String {
+    let mut map = JsonMap::with_capacity(2);
+    map.insert("version".into(), JsonValue::from(1u64));
+    map.insert("type".into(), JsonValue::from("pong"));
+    stringify_json(&JsonValue::Object(map))
+}
+
 fn close_control(connection_id: &str, code: u16) -> String {
-    json!({"version": 1, "type": "connection_close", "connection_id": connection_id, "code": code}).to_string()
+    let mut map = JsonMap::with_capacity(4);
+    map.insert("version".into(), JsonValue::from(1u64));
+    map.insert("type".into(), JsonValue::from("connection_close"));
+    map.insert("connection_id".into(), JsonValue::from(connection_id));
+    map.insert("code".into(), JsonValue::from(u64::from(code)));
+    stringify_json(&JsonValue::Object(map))
+}
+
+fn is_url_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
 pub fn relay_web_socket_url(gateway: &str, server_id: &str) -> Result<String, String> {
-    let base = reqwest::Url::parse(gateway).map_err(|_| "Invalid URL".to_string())?;
-    let mut url = base
-        .join(&format!("/v1/session-relays/{server_id}/connect"))
-        .map_err(|_| "Invalid URL".to_string())?;
-    let scheme = match url.scheme() {
+    let (raw_scheme, rest) = gateway.split_once("://").ok_or_else(|| "Invalid URL".to_string())?;
+    if !is_url_scheme(raw_scheme) {
+        return Err("Invalid URL".into());
+    }
+    let scheme = raw_scheme.to_ascii_lowercase();
+    let ws_scheme = match scheme.as_str() {
         "https" => "wss",
         "http" => "ws",
         other => return Err(format!("Unsupported Radius gateway protocol: {other}:")),
     };
-    url.set_scheme(scheme).map_err(|_| "Invalid URL".to_string())?;
-    Ok(url.to_string())
+    let raw_url = format!("{scheme}://{rest}");
+    let parsed = ultron_http::Url::parse(&raw_url)
+        .map_err(|_| "Invalid URL".to_string())?;
+    Ok(format!(
+        "{ws_scheme}://{}/v1/session-relays/{server_id}/connect",
+        parsed.host_header()
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,9 +250,8 @@ impl RadiusRelayAuthResolver {
         let value = match &self.input {
             None => return Ok(None),
             Some(AuthInput::Token(token)) => token.clone(),
-            Some(AuthInput::File(path)) => {
-                std::fs::read_to_string(path).map_err(|e| jsrt::fs::error_message(&e, "open", path))?
-            }
+            Some(AuthInput::File(path)) => std::fs::read_to_string(path)
+                .map_err(|error| jsrt::fs::error_message(&error, "open", path))?,
         };
         let token = value.trim();
         if token.is_empty() {
@@ -242,11 +278,13 @@ impl RelayAuthResolver for RadiusRelayAuthResolver {
         if let Some(token) = self.explicit_token()? {
             return auth(token);
         }
-        if let Some(token) = (self.stored)()?.filter(|t| !t.is_empty()) {
+        if let Some(token) = (self.stored)()?.filter(|token| !token.is_empty()) {
             return auth(token);
         }
         if required {
-            return Err("Radius authentication is required; start Pi and run /login radius, then retry".into());
+            let message =
+                "Radius authentication is required; start Pi and run /login radius, then retry";
+            return Err(message.into());
         }
         Ok(None)
     }
@@ -340,7 +378,7 @@ impl RelayConnection {
         if let Some(chunk) = final_chunk {
             shared.send(Message::Binary(encode_relay_data_frame(&self.id, chunk)?))?;
         }
-        shared.send(Message::Text(close_control(&self.id, 1000)))
+        shared.send(Message::Text(close_control(&self.id, CLOSE_CODE_NORMAL)))
     }
 }
 
@@ -403,8 +441,8 @@ pub struct RelayConfig {
 }
 
 impl std::fmt::Debug for RelayConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RelayConfig").finish_non_exhaustive()
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RelayConfig").finish_non_exhaustive()
     }
 }
 
@@ -422,10 +460,110 @@ impl RelayConfig {
     }
 }
 
+#[derive(Default)]
+struct StopSignal {
+    stopped: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+    condvar: Condvar,
+}
+
+impl StopSignal {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn trigger(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let waker = sync::lock(&self.waker).take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        self.condvar.notify_all();
+    }
+
+    fn wait_timeout(&self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        let mut guard = sync::lock(&self.waker);
+        while !self.is_stopped() {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return !self.is_stopped();
+            };
+            let (next_guard, result) = self
+                .condvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next_guard;
+            if result.timed_out() {
+                return !self.is_stopped();
+            }
+        }
+        false
+    }
+}
+
+struct SelectOrStop<'a, F> {
+    future: Pin<Box<F>>,
+    stop: &'a StopSignal,
+}
+
+impl<F: Future> Future for SelectOrStop<'_, F> {
+    type Output = Option<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<F::Output>> {
+        if self.stop.is_stopped() {
+            return Poll::Ready(None);
+        }
+        if let Poll::Ready(output) = self.future.as_mut().poll(context) {
+            return Poll::Ready(Some(output));
+        }
+        let mut slot = sync::lock(&self.stop.waker);
+        if self.stop.is_stopped() {
+            return Poll::Ready(None);
+        }
+        *slot = Some(context.waker().clone());
+        Poll::Pending
+    }
+}
+
+fn select_or_stop<F: Future>(future: F, stop: &StopSignal) -> SelectOrStop<'_, F> {
+    SelectOrStop {
+        future: Box::pin(future),
+        stop,
+    }
+}
+
+struct ThreadWaker {
+    thread: Thread,
+}
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.thread.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.thread.unpark();
+    }
+}
+
+fn block_on_thread<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(ThreadWaker {
+        thread: std::thread::current(),
+    }));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park();
+    }
+}
+
 /// `RadiusRelayHost`: started at once; [`RadiusRelayHost::close`] stops it.
 pub struct RadiusRelayHost {
     closed: Arc<AtomicBool>,
-    stop: Arc<Notify>,
+    stop: Arc<StopSignal>,
     shared: Arc<Shared>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -433,7 +571,7 @@ pub struct RadiusRelayHost {
 impl RadiusRelayHost {
     pub fn start(options: RelayHostOptions) -> RadiusRelayHost {
         let closed = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(Notify::new());
+        let stop = Arc::new(StopSignal::default());
         let shared = Arc::new(Shared::default());
         let run = Run {
             options,
@@ -443,13 +581,7 @@ impl RadiusRelayHost {
         };
         let thread = std::thread::Builder::new()
             .name("radius-relay-host".into())
-            .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-                    return;
-                };
-                runtime.block_on(run.run());
-                runtime.shutdown_background();
-            })
+            .spawn(move || block_on_thread(run.run()))
             .ok();
         RadiusRelayHost {
             closed,
@@ -466,9 +598,9 @@ impl RadiusRelayHost {
             return;
         }
         if let Some(writer) = sync::lock(&self.shared.writer).as_ref() {
-            writer.close_socket(1000, "Pi server stopped");
+            writer.close_socket(CLOSE_CODE_NORMAL, "Pi server stopped");
         }
-        self.stop.notify_one();
+        self.stop.trigger();
         self.shared.drop_connections(None);
         if let Some(thread) = sync::lock(&self.thread).take() {
             let _ = thread.join();
@@ -485,7 +617,7 @@ impl Drop for RadiusRelayHost {
 struct Run {
     options: RelayHostOptions,
     closed: Arc<AtomicBool>,
-    stop: Arc<Notify>,
+    stop: Arc<StopSignal>,
     shared: Arc<Shared>,
 }
 
@@ -502,25 +634,25 @@ impl Run {
 
     /// Wait `ms` unless the host closes first (then `false`).
     async fn delay(&self, ms: u64) -> bool {
-        let sleep = match &self.options.sleep {
-            Some(sleep) => sleep(ms),
-            None => Box::pin(tokio::time::sleep(std::time::Duration::from_millis(ms))),
-        };
         if self.closed() {
             return false;
         }
-        tokio::select! {
-            () = sleep => !self.closed(),
-            () = self.stop.notified() => false,
+        match &self.options.sleep {
+            Some(sleep) => select_or_stop(sleep(ms), &self.stop).await.is_some() && !self.closed(),
+            None => self.stop.wait_timeout(Duration::from_millis(ms)) && !self.closed(),
         }
     }
 
     async fn run(self) {
         let mut retry_ms = self.options.delays.initial_ms;
         while !self.closed() {
-            let error = match self.attempt(&mut retry_ms).await {
+            let error = match self.attempt().await {
                 Attempt::Again => continue,
                 Attempt::Stop => break,
+                Attempt::ConnectedThenFailed(error) => {
+                    retry_ms = self.options.delays.initial_ms;
+                    error
+                }
                 Attempt::Failed(error) => error,
             };
             if self.closed() {
@@ -534,7 +666,7 @@ impl Run {
         }
     }
 
-    async fn attempt(&self, retry_ms: &mut u64) -> Attempt {
+    async fn attempt(&self) -> Attempt {
         let auth = match self.resolve_auth().await {
             Ok(auth) => auth,
             Err(attempt) => return attempt,
@@ -543,95 +675,89 @@ impl Run {
             Ok(socket) => socket,
             Err(attempt) => return attempt,
         };
-        self.serve_connected(socket, retry_ms).await
+        self.serve_connected(socket).await
     }
 
     async fn resolve_auth(&self) -> Result<RelayAuth, Attempt> {
         let auth = self.options.auth.clone();
-        let resolving = tokio::task::spawn_blocking(move || auth.resolve(false));
-        let resolved = tokio::select! {
-            resolved = resolving => resolved.unwrap_or_else(|error| Err(error.to_string())),
-            () = self.stop.notified() => return Err(Attempt::Stop),
+        let (tx, rx) = oneshot_channel();
+        let spawned = std::thread::Builder::new()
+            .name("radius-relay-auth".into())
+            .spawn(move || {
+                let _ = tx.send(auth.resolve(false));
+            });
+
+        if let Err(error) = spawned {
+            return Err(Attempt::Failed(error.to_string()));
+        }
+
+        let Some(resolved) = select_or_stop(rx, &self.stop).await else {
+            return Err(Attempt::Stop);
         };
-        match resolved {
-            Err(error) => Err(Attempt::Failed(error)),
-            Ok(None) => {
-                self.status(RelayHostStatus::NotAuthenticated);
-                if self.delay(self.options.delays.missing_auth_ms).await {
-                    Err(Attempt::Again)
-                } else {
-                    Err(Attempt::Stop)
-                }
-            }
-            Ok(Some(auth)) => Ok(auth),
+        let resolved = resolved
+            .unwrap_or_else(|| Err("Radius authentication task stopped".into()));
+        let maybe_auth = match resolved {
+            Ok(maybe_auth) => maybe_auth,
+            Err(error) => return Err(Attempt::Failed(error)),
+        };
+
+        if let Some(auth) = maybe_auth {
+            return Ok(auth);
+        }
+
+        self.status(RelayHostStatus::NotAuthenticated);
+        if self.delay(self.options.delays.missing_auth_ms).await {
+            Err(Attempt::Again)
+        } else {
+            Err(Attempt::Stop)
         }
     }
 
     async fn connect_relay(&self, auth: &RelayAuth) -> Result<WsConnection, Attempt> {
         self.status(RelayHostStatus::Connecting);
-        let url = relay_web_socket_url(&auth.gateway, &self.options.server_id).map_err(Attempt::Failed)?;
+        let url = relay_web_socket_url(&auth.gateway, &self.options.server_id)
+            .map_err(Attempt::Failed)?;
         let authorization = format!("Bearer {}", auth.token);
-        let connecting = radius_ws::connect(&url, RADIUS_RELAY_HOST_SUBPROTOCOL, &authorization, MAX_PENDING_BYTES);
-        let socket = tokio::select! {
-            socket = connecting => socket,
-            () = self.stop.notified() => return Err(Attempt::Stop),
+        let connecting = radius_ws::connect(
+            &url,
+            RADIUS_RELAY_HOST_SUBPROTOCOL,
+            &authorization,
+            MAX_PENDING_BYTES,
+        );
+        let Some(socket) = select_or_stop(connecting, &self.stop).await else {
+            return Err(Attempt::Stop);
         };
         socket.map_err(Attempt::Failed)
     }
 
-    async fn serve_connected(&self, socket: WsConnection, retry_ms: &mut u64) -> Attempt {
+    async fn serve_connected(&self, socket: WsConnection) -> Attempt {
         *sync::lock(&self.shared.writer) = Some(socket.writer.clone());
         if self.closed() {
             *sync::lock(&self.shared.writer) = None;
-            socket.writer.close_socket(1000, "Pi server stopped");
+            socket.writer.close_socket(CLOSE_CODE_NORMAL, "Pi server stopped");
             socket.finish().await;
             return Attempt::Stop;
         }
-        *retry_ms = self.options.delays.initial_ms;
+
         self.status(RelayHostStatus::Connected);
+
         match self.serve(socket).await {
-            Err(error) => Attempt::Failed(error),
+            Err(error) => Attempt::ConnectedThenFailed(error),
             Ok(()) if self.closed() => Attempt::Stop,
-            Ok(()) => Attempt::Failed("Radius relay host disconnected".into()),
+            Ok(()) => Attempt::ConnectedThenFailed("Radius relay host disconnected".into()),
         }
     }
 
-    /// `#serve`: handle the gateway's messages until the socket closes (its writer is shared already); `Ok` for a
-    /// normal (1000) closure.
     async fn serve(&self, mut socket: WsConnection) -> Result<(), String> {
         let result = loop {
-            let event = tokio::select! {
-                event = socket.reader.next() => event,
-                () = self.stop.notified() => break Ok(()),
+            let Some(event) = select_or_stop(socket.reader.next(), &self.stop).await else {
+                break Ok(());
             };
-            match event {
-                WsEvent::Text(text) => {
-                    if let Err(error) = self.handle_text(&text) {
-                        socket
-                            .writer
-                            .close_socket(LOCAL_PROTOCOL_ERROR_CLOSE_CODE, "Radius relay protocol error");
-                        break Err(error);
-                    }
-                }
-                WsEvent::Binary(bytes) => {
-                    if let Err(error) = self.handle_data(&bytes) {
-                        socket
-                            .writer
-                            .close_socket(LOCAL_PROTOCOL_ERROR_CLOSE_CODE, "Radius relay protocol error");
-                        break Err(error);
-                    }
-                }
-                WsEvent::Closed { code: 1000, .. } => break Ok(()),
-                WsEvent::Closed { code, reason } => {
-                    break Err(if reason.is_empty() {
-                        format!("Radius relay host closed ({code})")
-                    } else {
-                        format!("Radius relay host closed ({code}: {reason})")
-                    });
-                }
-                WsEvent::Error(error) => break Err(error),
+            if let Some(outcome) = self.handle_ws_event(event, &socket.writer) {
+                break outcome;
             }
         };
+
         socket.writer.close();
         *sync::lock(&self.shared.writer) = None;
         self.shared.drop_connections(result.as_ref().err().map(String::as_str));
@@ -639,11 +765,29 @@ impl Run {
         result
     }
 
+    fn handle_ws_event(&self, event: WsEvent, writer: &WsWriter) -> Option<Result<(), String>> {
+        match event {
+            WsEvent::Text(text) => self.handle_text(&text).err().map(|error| {
+                writer.close_socket(LOCAL_PROTOCOL_ERROR_CLOSE_CODE, "Radius relay protocol error");
+                Err(error)
+            }),
+            WsEvent::Binary(bytes) => self.handle_data(&bytes).err().map(|error| {
+                writer.close_socket(LOCAL_PROTOCOL_ERROR_CLOSE_CODE, "Radius relay protocol error");
+                Err(error)
+            }),
+            WsEvent::Closed {
+                code: CLOSE_CODE_NORMAL,
+                ..
+            } => Some(Ok(())),
+            WsEvent::Closed { code, reason } => Some(Err(format_close_error(code, &reason))),
+            WsEvent::Error(error) => Some(Err(error)),
+        }
+    }
+
     fn handle_text(&self, text: &str) -> Result<(), String> {
         match parse_host_control_message(text)? {
             HostControl::Ping => {
-                let pong = json!({"version": 1, "type": "pong"}).to_string();
-                if self.shared.send(Message::Text(pong)).is_err()
+                if self.shared.send(Message::Text(pong_control())).is_err()
                     && let Some(writer) = sync::lock(&self.shared.writer).as_ref()
                 {
                     writer.close_socket(LOCAL_TRANSPORT_ERROR_CLOSE_CODE, "Radius relay send failed");
@@ -665,11 +809,13 @@ impl Run {
 
     fn handle_data(&self, bytes: &[u8]) -> Result<(), String> {
         let (id, payload) = parse_relay_data_frame(bytes).ok_or("Invalid Radius relay data frame")?;
-        let handler = self.shared.connections().get(&id).map(|a| a.handler.clone());
+        let handler = self.shared.connections().get(&id).map(|active| active.handler.clone());
         match handler {
             Some(handler) => sync::lock(&handler).on_data(&payload),
             None => {
-                let _ = self.shared.send(Message::Text(close_control(&id, 1000)));
+                let _ = self
+                    .shared
+                    .send(Message::Text(close_control(&id, CLOSE_CODE_NORMAL)));
             }
         }
         Ok(())
@@ -686,7 +832,9 @@ impl Run {
         };
         let handler = (self.options.accept)(connection.clone());
         if connection.is_closed() {
-            let _ = self.shared.send(Message::Text(close_control(&id, 1012)));
+            let _ = self
+                .shared
+                .send(Message::Text(close_control(&id, CLOSE_CODE_SERVICE_RESTART)));
         } else {
             self.shared.connections().insert(
                 id,
@@ -700,9 +848,18 @@ impl Run {
     }
 }
 
+fn format_close_error(code: u16, reason: &str) -> String {
+    if reason.is_empty() {
+        format!("Radius relay host closed ({code})")
+    } else {
+        format!("Radius relay host closed ({code}: {reason})")
+    }
+}
+
 enum Attempt {
     Again,
     Stop,
+    ConnectedThenFailed(String),
     Failed(String),
 }
 
@@ -744,11 +901,14 @@ pub fn unix_accept(endpoint: PathBuf) -> RelayAccept {
     })
 }
 
-fn connect_unix_bridge(endpoint: &std::path::Path, connection: RelayConnection) -> Box<dyn RelayConnectionHandler> {
-    let streams = std::os::unix::net::UnixStream::connect(endpoint).and_then(|s| {
-        let reader = s.try_clone()?;
-        let writer = s.try_clone()?;
-        Ok((s, reader, writer))
+fn connect_unix_bridge(
+    endpoint: &std::path::Path,
+    connection: RelayConnection,
+) -> Box<dyn RelayConnectionHandler> {
+    let streams = std::os::unix::net::UnixStream::connect(endpoint).and_then(|stream| {
+        let reader = stream.try_clone()?;
+        let writer = stream.try_clone()?;
+        Ok((stream, reader, writer))
     });
     let Ok((stream, reader, writer)) = streams else {
         let _ = connection.close(None);
@@ -774,13 +934,13 @@ fn spawn_unix_writer(mut writer: std::os::unix::net::UnixStream, rx: std::sync::
 fn spawn_unix_reader(mut reader: std::os::unix::net::UnixStream, outbound: RelayConnection) {
     std::thread::spawn(move || {
         use std::io::Read;
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; UNIX_READ_BUFFER_BYTES];
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(n) if outbound.send(&buffer[..n]).is_err() => break,
+                Ok(count) if outbound.send(&buffer[..count]).is_err() => break,
                 Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }

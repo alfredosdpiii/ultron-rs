@@ -5,7 +5,7 @@ use review::checks::{Check, LIBRARY};
 use review::eval::{Planted, clean_result, planted, prove};
 use review::ledger::{Fate, FateKind};
 use review::register::{build, from_disk, loki_proposals, normalize, repo_key};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 #[test]
 fn review_checks_every_seeded_check_catches_its_planted_bug_and_is_quiet_without_it() {
@@ -108,18 +108,34 @@ fn review_register_counts_rejected_fates_drops_unchecked_lines_and_proven_check_
         fate("b", FateKind::Rejected, "thumbs down on the comment"),
         fate("c", FateKind::Accepted, "fixed in a later commit"),
     ];
+    use crate::common::JsonIndexExt;
     let mut bugged = clean_result();
-    bugged["findings"][0]["severity"] = json!("minor");
-    bugged["dropped"]["contradicted"] = json!(2);
-    bugged["notChecked"] = json!([
-        "tests not run: no sandbox available",
-        "src/a.py: generated file (12 lines)"
-    ]);
+    if let Some(finding) = bugged
+        .as_object_mut()
+        .and_then(|m| m.get_mut("findings"))
+        .and_then(Value::as_array_mut)
+        .and_then(|a| a.get_mut(0))
+    {
+        finding.set("severity", json!("minor"));
+    }
+    if let Some(dropped) = bugged.as_object_mut().and_then(|m| m.get_mut("dropped")) {
+        dropped.set("contradicted", json!(2));
+    }
+    bugged.set(
+        "notChecked",
+        json!([
+            "tests not run: no sandbox available",
+            "src/a.py: generated file (12 lines)"
+        ]),
+    );
     let mut other = clean_result();
-    other["notChecked"] = json!([
-        "tests not run: no sandbox available",
-        "lib/b.py: generated file (3 lines)"
-    ]);
+    other.set(
+        "notChecked",
+        json!([
+            "tests not run: no sandbox available",
+            "lib/b.py: generated file (3 lines)"
+        ]),
+    );
     let records = [
         json!({"pull": "github.com/o/r#1", "result": bugged}),
         json!({"pull": "github.com/o/r#2", "result": other}),
@@ -191,7 +207,7 @@ fn review_register_proposes_loki_rules_for_recurring_rules_only() {
 
 #[test]
 fn review_register_reads_the_state_records_and_knowledge_store_of_one_repository() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let root = dir.path().join("autoreview");
     std::fs::create_dir_all(root.join("reviews")).unwrap();
     let paths = review::settings::AutoreviewPaths {
@@ -203,7 +219,7 @@ fn review_register_reads_the_state_records_and_knowledge_store_of_one_repository
         knowledge: dir.path().join("graph.db").display().to_string(),
     };
     let rejected =
-        serde_json::to_value(fate("a", FateKind::Rejected, "the thread was resolved without a fix")).unwrap();
+        crate::common::to_value(fate("a", FateKind::Rejected, "the thread was resolved without a fix")).unwrap();
     std::fs::write(
         &paths.state,
         json!({"version": 1, "accounts": {}, "pulls": {}, "recent": [],

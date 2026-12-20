@@ -22,7 +22,7 @@ fn session_core_loki_log_lines_are_json_with_at_first() {
 
     assert!(loki_log(None).is_none());
     assert!(loki_log(Some("  ")).is_none());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let path = dir.path().join("logs/nested/loki.jsonl");
     let log = loki_log(Some(&format!("  {}  ", path.display()))).unwrap();
     log(&record);

@@ -2,10 +2,11 @@
 //! (session-control-provider.ts, agent-controller-provider.ts, models-provider.ts) over a recording session core, with
 //! literal expectations from the TypeScript.
 
+use crate::common::JsonExt;
 use daemon::chord::{Member, Service, State};
 use daemon::session_control::{self, ControlContext};
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::{Op, OpResult};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -16,13 +17,13 @@ struct Fixture {
     service: Service,
     ops: Arc<Mutex<Vec<Op>>>,
     state: Arc<Mutex<Value>>,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
     cwd: std::path::PathBuf,
     agent: std::path::PathBuf,
 }
 
 fn fixture_with(pool: OpResult) -> Fixture {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (cwd, agent) = (root.join("project"), root.join("agent"));
     std::fs::create_dir_all(&cwd).unwrap();
@@ -90,7 +91,7 @@ impl Fixture {
     }
 
     fn settings_file(&self) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.agent.join("settings.json")).unwrap()).unwrap()
+        ultron_json::parse(&std::fs::read_to_string(self.agent.join("settings.json")).unwrap()).unwrap()
     }
 }
 
@@ -109,8 +110,8 @@ fn daemon_session_control_get_settings_reads_the_session() {
     f.call("setAutoRetry", json!([false])).unwrap();
     assert_eq!(f.ops().last(), Some(&Op::SetAutoRetry(false)));
     let settings = f.call("getSettings", json!([])).unwrap().unwrap();
-    assert_eq!(settings["name"], Value::Null);
-    assert_eq!(settings["autoRetry"], false);
+    assert_eq!(settings.at("name"), &Value::Null);
+    assert_eq!(settings.at("autoRetry").as_bool(), Some(false));
 }
 
 #[test]
@@ -180,7 +181,7 @@ fn daemon_session_control_set_setting_persists_and_applies_live() {
     assert_eq!(f.ops(), vec![Op::State]);
     f.call("setSetting", json!(["retry.enabled", false])).unwrap();
     assert_eq!(f.ops(), vec![Op::State, Op::SetAutoRetry(false)]);
-    assert_eq!(f.call("getSettings", json!([])).unwrap().unwrap()["autoRetry"], false);
+    assert_eq!(f.call("getSettings", json!([])).unwrap().unwrap().at("autoRetry").as_bool(), Some(false));
     f.call("setSetting", json!(["steeringMode", "one-at-a-time"])).unwrap();
     assert_eq!(
         f.ops().last(),
@@ -204,11 +205,11 @@ fn daemon_session_control_set_setting_persists_and_applies_live() {
         "Unknown setting: nope"
     );
     let file = f.settings_file();
-    assert_eq!(file["transport"], "sse");
-    assert_eq!(file["httpIdleTimeoutMs"], 0);
+    assert_eq!(file.at("transport").as_str(), Some("sse"));
+    assert_eq!(file.at("httpIdleTimeoutMs").as_u64(), Some(0));
     assert_eq!(
-        file["modelThinkingLevels"],
-        json!({"anthropic/claude-sonnet-4-5": "low", "openai/gpt-5": "low"})
+        file.at("modelThinkingLevels"),
+        &json!({"anthropic/claude-sonnet-4-5": "low", "openai/gpt-5": "low"})
     );
 }
 
@@ -216,11 +217,11 @@ fn daemon_session_control_set_setting_persists_and_applies_live() {
 fn daemon_session_control_trust_round_trips_through_read_settings() {
     let f = fixture();
     let read = f.call("readSettings", json!([])).unwrap().unwrap();
-    assert_eq!(read["savedTrust"], Value::Null);
-    assert_eq!(read["projectTrusted"], false);
-    assert_eq!(read["cwd"], json!(f.cwd.display().to_string()));
-    assert_eq!(read["values"]["steeringMode"], "all");
-    assert_eq!(read["values"]["compaction.enabled"], false);
+    assert_eq!(read.at("savedTrust"), &Value::Null);
+    assert_eq!(read.at("projectTrusted").as_bool(), Some(false));
+    assert_eq!(read.at("cwd"), &json!(f.cwd.display().to_string()));
+    assert_eq!(read.at("values").at("steeringMode").as_str(), Some("all"));
+    assert_eq!(read.at("values").at("compaction.enabled").as_bool(), Some(false));
     // Trust the parent folder and drop the project's own decision (`Trust parent folder (...)`).
     let parent = f.cwd.parent().unwrap().display().to_string();
     f.call(
@@ -229,8 +230,8 @@ fn daemon_session_control_trust_round_trips_through_read_settings() {
     )
     .unwrap();
     let read = f.call("readSettings", json!([])).unwrap().unwrap();
-    assert_eq!(read["savedTrust"], json!({"path": parent, "decision": true}));
-    let trust: Value = serde_json::from_str(&std::fs::read_to_string(f.agent.join("trust.json")).unwrap()).unwrap();
+    assert_eq!(read.at("savedTrust"), &json!({"path": parent, "decision": true}));
+    let trust: Value = ultron_json::parse(&std::fs::read_to_string(f.agent.join("trust.json")).unwrap()).unwrap();
     assert_eq!(trust, json!({ parent: true }));
     // A later "Do not trust" for the project wins below the parent.
     f.call(
@@ -240,8 +241,8 @@ fn daemon_session_control_trust_round_trips_through_read_settings() {
     .unwrap();
     let read = f.call("readSettings", json!([])).unwrap().unwrap();
     assert_eq!(
-        read["savedTrust"],
-        json!({"path": f.cwd.display().to_string(), "decision": false})
+        read.at("savedTrust"),
+        &json!({"path": f.cwd.display().to_string(), "decision": false})
     );
     assert!(Path::new(&f.agent.join("trust.json")).exists());
 }
@@ -283,17 +284,17 @@ fn daemon_session_control_debug_info_has_the_typescript_fields() {
             "environment"
         ]
     );
-    assert_eq!(info["pid"], std::process::id());
-    assert_eq!(info["model"], "anthropic/claude-sonnet-4-5");
-    assert_eq!(info["thinkingLevel"], "high");
-    assert_eq!(info["kernelPool"], json!({"live": 1, "pinned": 0}));
-    assert_eq!(info["sessionFile"], "/s/session.jsonl");
-    assert!(info["rssBytes"].as_u64().unwrap() > 0);
-    assert_eq!(info["platform"], session_control::platform());
+    assert_eq!(info.at("pid").as_u64(), Some(u64::from(std::process::id())));
+    assert_eq!(info.at("model").as_str(), Some("anthropic/claude-sonnet-4-5"));
+    assert_eq!(info.at("thinkingLevel").as_str(), Some("high"));
+    assert_eq!(info.at("kernelPool"), &json!({"live": 1, "pinned": 0}));
+    assert_eq!(info.at("sessionFile").as_str(), Some("/s/session.jsonl"));
+    assert!(info.at("rssBytes").as_u64().unwrap() > 0);
+    assert_eq!(info.at("platform").as_str(), Some(session_control::platform().as_str()));
     // Only `ULTRON_*`/`PI_*`, secret-looking names redacted.
     assert_eq!(
-        info["environment"],
-        json!({(config::env::OFFLINE_ENV): "1", "ULTRON_API_KEY": "<redacted>", (config::paths::ENV_AGENT_DIR): "/a"})
+        info.at("environment"),
+        &json!({(config::env::OFFLINE_ENV): "1", "ULTRON_API_KEY": "<redacted>", (config::paths::ENV_AGENT_DIR): "/a"})
     );
     assert!(f.ops().contains(&Op::Inspect {
         request: "rlm.pool".into(),
@@ -302,7 +303,7 @@ fn daemon_session_control_debug_info_has_the_typescript_fields() {
     // The pool's error is reported in its place.
     let failing = fixture_with(Err("no kernel".into()));
     let info = failing.call("debugInfo", json!([])).unwrap().unwrap();
-    assert_eq!(info["kernelPool"], json!({"error": "no kernel"}));
+    assert_eq!(info.at("kernelPool"), &json!({"error": "no kernel"}));
 }
 
 #[test]
@@ -325,8 +326,8 @@ fn daemon_session_control_resume_maps_recovery_to_agent_responses() {
             "message": "Lane \"main\" has no active operation to resume"}})
     );
     assert_eq!(
-        session_control::resume_response(&busy, None)["accepted"],
-        false,
+        session_control::resume_response(&busy, None).at("accepted").as_bool(),
+        Some(false),
         "no run to point at"
     );
 }
@@ -345,7 +346,7 @@ fn daemon_session_control_models_refresh_publishes_like_models_provider() {
     session_control::refresh_models(
         &models,
         || {
-            *seen.lock().unwrap() = Some(models.value()["refresh"].clone());
+            *seen.lock().unwrap() = Some(models.value().at("refresh").clone());
             Ok(Vec::new())
         },
         available,
@@ -354,12 +355,12 @@ fn daemon_session_control_models_refresh_publishes_like_models_provider() {
     .unwrap();
     assert_eq!(seen.lock().unwrap().take(), Some(json!({"status": "refreshing"})));
     let state = models.value();
-    assert_eq!(state["refresh"], json!({"status": "done"}));
-    assert_eq!(state["catalog"]["revision"], 2);
+    assert_eq!(state.at("refresh"), &json!({"status": "done"}));
+    assert_eq!(state.at("catalog").at("revision").as_u64(), Some(2));
     // The selected model joins the catalogue when no provider lists it.
     assert_eq!(
-        state["catalog"]["availableModels"],
-        json!([
+        state.at("catalog").at("availableModels"),
+        &json!([
             {"provider": "anthropic", "modelId": "a", "name": "A", "reasoning": true,
                 "model": {"provider": "anthropic", "id": "a", "name": "A", "reasoning": true}},
             {"provider": "local", "modelId": "m", "name": "M", "reasoning": false,
@@ -367,8 +368,8 @@ fn daemon_session_control_models_refresh_publishes_like_models_provider() {
         ])
     );
     assert_eq!(
-        state["configuration"],
-        json!({"model": {"provider": "local", "modelId": "m"}, "thinkingLevel": "low"})
+        state.at("configuration"),
+        &json!({"model": {"provider": "local", "modelId": "m"}, "thinkingLevel": "low"})
     );
     session_control::refresh_models(
         &models,
@@ -378,12 +379,12 @@ fn daemon_session_control_models_refresh_publishes_like_models_provider() {
     )
     .unwrap();
     assert_eq!(
-        models.value()["refresh"],
-        json!({"status": "warning", "errors": {"openai": "HTTP 500"}})
+        models.value().at("refresh"),
+        &json!({"status": "warning", "errors": {"openai": "HTTP 500"}})
     );
-    assert_eq!(models.value()["catalog"]["revision"], 3);
+    assert_eq!(models.value().at("catalog").at("revision").as_u64(), Some(3));
     // A failed refresh fails the call and leaves the status refreshing (the TypeScript `await` throws).
     let failed = session_control::refresh_models(&models, || Err("offline".into()), available, &session);
     assert_eq!(failed.unwrap_err().message, "offline");
-    assert_eq!(models.value()["refresh"], json!({"status": "refreshing"}));
+    assert_eq!(models.value().at("refresh"), &json!({"status": "refreshing"}));
 }

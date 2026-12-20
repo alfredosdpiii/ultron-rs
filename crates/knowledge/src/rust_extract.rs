@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use ultron_regex::Regex;
 
 use crate::extract::{Call, Construct, Extracted, Import, MAX_CALLS, MAX_IMPORTS, Symbol};
 
@@ -15,8 +15,11 @@ static MOD_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static FN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")
-        .expect("valid fn regex")
+    let pat = concat!(
+        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?",
+        r"(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
+    );
+    Regex::new(pat).expect("valid fn regex")
 });
 
 static TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -25,17 +28,21 @@ static TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static IMPL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:]+(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)")
-        .expect("valid impl regex")
+    let pat = concat!(
+        r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+",
+        r"(?:[A-Za-z0-9_:]+(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+    );
+    Regex::new(pat).expect("valid impl regex")
 });
 
 static CALL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:([A-Za-z_][A-Za-z0-9_:.]*)\.)?([A-Za-z_][A-Za-z0-9_]*)(\s*!)?\s*\(").expect("valid call regex")
+    let pat = r"(?:([A-Za-z_][A-Za-z0-9_:.]*)\.)?([A-Za-z_][A-Za-z0-9_]*)(\s*!)?\s*\(";
+    Regex::new(pat).expect("valid call regex")
 });
 
 const IGNORED_CALLEES: &[&str] = &[
-    "if", "while", "for", "match", "return", "let", "fn", "struct", "enum", "trait", "impl", "where", "Some", "None",
-    "Ok", "Err",
+    "if", "while", "for", "match", "return", "let", "fn", "struct",
+    "enum", "trait", "impl", "where", "Some", "None", "Ok", "Err",
 ];
 
 struct OpenBlock {
@@ -187,33 +194,30 @@ fn collect_imports(trimmed: &str, line: i64, imports: &mut Vec<Import>) {
     expand_use_tree(path_match.as_str().trim(), line, imports);
 }
 
+fn expand_use_group(base: &str, group: &str, line: i64, imports: &mut Vec<Import>) {
+    let inner = group.trim_end_matches('}');
+    for item in inner.split(',') {
+        if imports.len() >= MAX_IMPORTS {
+            break;
+        }
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let name = item.split_whitespace().next().unwrap_or(item);
+        let imported_name = (name != "self").then(|| name.to_string());
+        imports.push(Import {
+            module: base.to_string(),
+            name: imported_name,
+            line,
+        });
+    }
+}
+
 fn expand_use_tree(raw: &str, line: i64, imports: &mut Vec<Import>) {
     if let Some((prefix, group)) = raw.split_once('{') {
         let base = prefix.trim().trim_end_matches("::");
-        let inner = group.trim_end_matches('}');
-        for item in inner.split(',') {
-            if imports.len() >= MAX_IMPORTS {
-                break;
-            }
-            let item = item.trim();
-            if item.is_empty() {
-                continue;
-            }
-            let name = item.split_whitespace().next().unwrap_or(item);
-            if name == "self" {
-                imports.push(Import {
-                    module: base.to_string(),
-                    name: None,
-                    line,
-                });
-            } else {
-                imports.push(Import {
-                    module: base.to_string(),
-                    name: Some(name.to_string()),
-                    line,
-                });
-            }
-        }
+        expand_use_group(base, group, line, imports);
         return;
     }
 
@@ -325,7 +329,12 @@ fn collect_calls(
     }
 }
 
-fn close_completed_blocks(open_blocks: &mut Vec<OpenBlock>, brace_depth: i32, line: i64, symbols: &mut Vec<Symbol>) {
+fn close_completed_blocks(
+    open_blocks: &mut Vec<OpenBlock>,
+    brace_depth: i32,
+    line: i64,
+    symbols: &mut Vec<Symbol>,
+) {
     while let Some(top) = open_blocks.last() {
         if brace_depth > top.entry_depth {
             break;
@@ -352,7 +361,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_rust_symbols_imports_calls_and_constructs() {
+    fn extracts_rust_graph_and_constructs() {
         let source = r"
 use crate::store::{Store, Error};
 mod helper;
@@ -384,12 +393,11 @@ fn verifies_transition() {
                 .iter()
                 .any(|s| s.name == "JobState" && s.kind == "enum")
         );
-        assert!(
-            extracted
-                .symbols
-                .iter()
-                .any(|s| s.name == "advance" && s.kind == "method" && s.parent.as_deref() == Some("JobState"))
-        );
+        assert!(extracted.symbols.iter().any(|sym| {
+            sym.name == "advance"
+                && sym.kind == "method"
+                && sym.parent.as_deref() == Some("JobState")
+        }));
         assert!(
             extracted
                 .imports

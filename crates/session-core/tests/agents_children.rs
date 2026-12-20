@@ -7,7 +7,7 @@
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool, tool_results, user_texts};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 fn first_user(request: &Value) -> String {
     user_texts(request)

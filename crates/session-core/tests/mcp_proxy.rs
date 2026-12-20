@@ -5,7 +5,7 @@
 use crate::fake_proxy;
 
 use fake_proxy::FakeProxy;
-use serde_json::json;
+
 use session_core::RunEnv;
 use std::path::Path;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[test]
 fn session_core_mcp_gateway_reaches_http_servers_through_the_session_proxy() {
     let proxy = FakeProxy::start();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let (home, cwd) = (root.join("home"), root.join("project"));
     let agent = home.join(".ultron/agent");
@@ -44,7 +44,7 @@ fn session_core_mcp_gateway_reaches_http_servers_through_the_session_proxy() {
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+        package: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
     };
     let config = session_core::compose::Config::from_env(&env);
     let gateway = config.mcp_gateway();

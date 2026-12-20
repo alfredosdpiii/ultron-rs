@@ -9,9 +9,9 @@ use cli::client::session::{
 };
 use cli::interactive::recovery_events;
 use interactive::lane::LaneEvent;
-use serde_json::json;
 
-fn sessions() -> Vec<serde_json::Value> {
+
+fn sessions() -> Vec<ultron_json::JsonValue> {
     vec![
         json!({"serverId": "s1", "sessionId": "b", "modifiedAt": 10}),
         json!({"serverId": "s1", "sessionId": "a", "modifiedAt": 10}),
@@ -80,11 +80,10 @@ fn cli_remote_session_selection_matches_prepare_client_session() {
         Ok(Selected::Create(json!({"forkFromSessionId": "c", "name": "N"})))
     );
     assert_eq!(
-        serde_json::to_string(&match select_remote_session(&fork, &[], true).unwrap() {
+        ultron_json::to_json_string(&match select_remote_session(&fork, &[], true).unwrap() {
             Selected::Create(options) => options,
             other => panic!("{other:?}"),
-        })
-        .unwrap(),
+        }),
         r#"{"forkFromSessionId":"c","name":"N"}"#
     );
 }
@@ -107,7 +106,7 @@ fn recovery(busy: bool, status: &str) -> LaneEvent {
 #[test]
 fn cli_radius_recovery_events_show_client_tui_statuses() {
     let mut lane_open = true;
-    let mut step = |event: serde_json::Value| recovery_events(&event, &mut lane_open);
+    let mut step = |event: ultron_json::JsonValue| recovery_events(&event, &mut lane_open);
     // The connection drops: busy, retrying; the lane closes.
     assert_eq!(
         step(radius_connection_event(ConnectionState::Disconnected)),
@@ -188,7 +187,7 @@ fn cli_radius_server_reports_only_the_latest_startup_status() {
 }
 
 /// Two servers' session directories: "shared" is on both, "only-a" on A, "only-b" (the newest) on B.
-fn two_servers() -> Vec<(String, Vec<serde_json::Value>)> {
+fn two_servers() -> Vec<(String, Vec<ultron_json::JsonValue>)> {
     vec![
         (
             "a".into(),

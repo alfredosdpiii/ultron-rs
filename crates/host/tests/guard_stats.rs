@@ -1,35 +1,33 @@
-//! File-hook guard statistics and records (file-hooks.ts `stats()`, `beginTurn()`, `onRecord`), ported from
-//! packages/coding-agent/test/ultron-file-hooks.test.ts with its literal expectations, plus the TS semantics of
-//! `GuardRecord` (phase, outcome, ms, display paths, lane, detail), `enabled()` and per-call time limits.
+//! File-hook guard statistics and records (`stats()`, `begin_turn()`, `on_record`).
 
+use crate::common::{TempDir, field, json_arr, json_map, json_obj, tempdir};
 use host::Guard;
 use host::file_hooks::{
-    AfterCellReport, AfterOutcome, CellChanges, FileHooks, FileWriteGuard, GuardRecord, GuardStats, Snapshot,
-    Snapshotter, Verdict,
+    AfterCellReport, AfterOutcome, CellChanges, FileHooks, FileWriteGuard, GuardRecord, GuardStats,
+    Snapshot, Snapshotter, Verdict,
 };
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::JsonValue;
 
-fn dir() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn setup_dir() -> (TempDir, PathBuf) {
+    let dir = tempdir();
     let root = dir.path().canonicalize().unwrap();
     std::fs::write(root.join("app.py"), "VALUE = 1\n").unwrap();
     std::fs::write(root.join("notes.txt"), "alpha\n").unwrap();
     (dir, root)
 }
 
-/// A clock that advances 10 ms each time it is read: guard times are deterministic.
 fn ticking(hooks: &FileHooks) {
     let now = Arc::new(AtomicU64::new(0));
     hooks.set_clock(Arc::new(move || now.fetch_add(10, Ordering::SeqCst)));
 }
 
-fn recorded(hooks: &FileHooks) -> Arc<Mutex<Vec<Value>>> {
+fn recorded(hooks: &FileHooks) -> Arc<Mutex<Vec<JsonValue>>> {
     let records = Arc::new(Mutex::new(Vec::new()));
     let sink = records.clone();
     hooks.on_record(Arc::new(move |record: &GuardRecord| {
@@ -40,7 +38,6 @@ fn recorded(hooks: &FileHooks) -> Arc<Mutex<Vec<Value>>> {
 
 type Seen = Arc<Mutex<Vec<(PathBuf, String, String)>>>;
 
-/// Blocks content with "forbidden", otherwise lets it through with "looks fine".
 struct Fake(Seen);
 
 impl FileWriteGuard for Fake {
@@ -68,15 +65,20 @@ fn stats_of(hooks: &FileHooks, index: usize) -> GuardStats {
 }
 
 #[test]
-fn host_guard_stats_count_checks_and_blocks_like_file_hooks_ts() {
-    let (_dir, root) = dir();
+fn guard_stats_count_writes() {
+    let (_dir, root) = setup_dir();
     let seen: Seen = Arc::default();
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(Fake(seen.clone())));
+
     let blocked = hooks.before_write("main", "app.py", "VALUE = \"forbidden\"\n");
     assert_eq!(
         blocked,
-        json!({"blocked": true, "reason": "[Fake] app.py:1: fake/rule: forbidden text", "notes": []})
+        json_obj([
+            ("blocked", JsonValue::from(true)),
+            ("reason", JsonValue::from("[Fake] app.py:1: fake/rule: forbidden text")),
+            ("notes", json_arr([])),
+        ])
     );
     assert_eq!(
         seen.lock().unwrap()[0],
@@ -87,13 +89,16 @@ fn host_guard_stats_count_checks_and_blocks_like_file_hooks_ts() {
         )
     );
     assert_eq!(
-        hooks.before_write("lane-2", "pkg/new.py", "forbidden = True\n")["blocked"],
-        true
+        field(&hooks.before_write("lane-2", "pkg/new.py", "forbidden = True\n"), "blocked").as_bool(),
+        Some(true)
     );
     assert_eq!(seen.lock().unwrap()[1].2, "lane-2");
     assert_eq!(
         hooks.before_write("main", "app.py", "VALUE = 2\n"),
-        json!({"blocked": false, "notes": ["[Fake] looks fine"]})
+        json_obj([
+            ("blocked", JsonValue::from(false)),
+            ("notes", json_arr([JsonValue::from("[Fake] looks fine")])),
+        ])
     );
     hooks.before_write("main", "a.txt", "one");
     hooks.before_write("main", "b.txt", "two");
@@ -104,7 +109,6 @@ fn host_guard_stats_count_checks_and_blocks_like_file_hooks_ts() {
     );
 }
 
-/// Blocks shell commands that touch app.py and records what it saw.
 struct ShellFake(Arc<Mutex<Vec<(String, PathBuf)>>>);
 
 impl FileWriteGuard for ShellFake {
@@ -115,7 +119,10 @@ impl FileWriteGuard for ShellFake {
         false
     }
     fn before_shell(&self, command: &str, cwd: &Path) -> Result<Verdict, String> {
-        self.0.lock().unwrap().push((command.to_string(), cwd.to_path_buf()));
+        self.0
+            .lock()
+            .unwrap()
+            .push((command.to_string(), cwd.to_path_buf()));
         Ok(if command.contains("app.py") {
             Verdict::Block("loki: `redirect` into app.py".into())
         } else {
@@ -125,11 +132,12 @@ impl FileWriteGuard for ShellFake {
 }
 
 #[test]
-fn host_guard_stats_count_shell_checks_and_skip_commands_that_write_nothing() {
-    let (_dir, root) = dir();
+fn guard_stats_count_shell() {
+    let (_dir, root) = setup_dir();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(ShellFake(seen.clone())));
+
     assert_eq!(
         hooks.before_shell("main", "echo VALUE = 2 > app.py").as_deref(),
         Some("[Fake] loki: `redirect` into app.py")
@@ -153,7 +161,6 @@ fn host_guard_stats_count_shell_checks_and_skip_commands_that_write_nothing() {
     assert_eq!((stats.checks, stats.blocked), (2, 1));
 }
 
-/// Never answers (until the test ends): its time limit decides.
 struct Hung(Mutex<Receiver<()>>, Duration);
 
 impl FileWriteGuard for Hung {
@@ -185,8 +192,8 @@ impl FileWriteGuard for Broken {
 }
 
 #[test]
-fn host_guard_that_does_not_answer_in_time_lets_the_command_run() {
-    let (_dir, root) = dir();
+fn timed_out_guard_allows_shell() {
+    let (_dir, root) = setup_dir();
     let (_release, wait) = channel::<()>();
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(Hung(Mutex::new(wait), Duration::from_millis(200))));
@@ -196,34 +203,47 @@ fn host_guard_that_does_not_answer_in_time_lets_the_command_run() {
 }
 
 #[test]
-fn host_guard_that_does_not_answer_in_time_lets_the_write_proceed_with_a_note() {
-    let (_dir, root) = dir();
+fn timed_out_guard_allows_write() {
+    let (_dir, root) = setup_dir();
     let (_release, wait) = channel::<()>();
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(Hung(Mutex::new(wait), Duration::from_millis(200))));
     hooks.add(Box::new(Broken));
+
+    let slow_note = concat!(
+        "[Slow] Slow did not check this write to out.txt ",
+        "(no answer within 0.2 s); it was written unchecked."
+    );
+    let broken_note = concat!(
+        "[Broken] Broken did not check this write to out.txt ",
+        "(checker crashed); it was written unchecked."
+    );
     assert_eq!(
         hooks.before_write("main", "out.txt", "hello"),
-        json!({"blocked": false, "notes": [
-            "[Slow] Slow did not check this write to out.txt (no answer within 0.2 s); it was written unchecked.",
-            "[Broken] Broken did not check this write to out.txt (checker crashed); it was written unchecked."
-        ]})
+        json_obj([
+            ("blocked", JsonValue::from(false)),
+            ("notes", json_arr([JsonValue::from(slow_note), JsonValue::from(broken_note)])),
+        ])
     );
     assert_eq!(
-        hooks.stats().iter().map(|s| s.unchecked).collect::<Vec<_>>(),
+        hooks.stats().iter().map(|stat| stat.unchecked).collect::<Vec<_>>(),
         vec![1, 1]
     );
-    // `Math.round(250 / 100) / 10`: 0.3 s.
+
     let (_release, wait) = channel::<()>();
     let mut rounded = FileHooks::new(&root);
     rounded.add(Box::new(Hung(Mutex::new(wait), Duration::from_millis(250))));
+    let verdict = rounded.before_write("main", "/elsewhere/x.txt", "hello");
+    let expected = concat!(
+        "[Slow] Slow did not check this write to /elsewhere/x.txt ",
+        "(no answer within 0.3 s); it was written unchecked."
+    );
     assert_eq!(
-        rounded.before_write("main", "/elsewhere/x.txt", "hello")["notes"][0],
-        "[Slow] Slow did not check this write to /elsewhere/x.txt (no answer within 0.3 s); it was written unchecked."
+        field(&verdict, "notes").as_array().unwrap()[0].as_str(),
+        Some(expected)
     );
 }
 
-/// Disabled, or without a before-write check: never called, never counted, still listed.
 struct Off(Arc<AtomicU64>, bool);
 
 impl FileWriteGuard for Off {
@@ -243,62 +263,133 @@ impl FileWriteGuard for Off {
 }
 
 #[test]
-fn host_disabled_guards_are_not_asked_or_counted() {
-    let (_dir, root) = dir();
+fn disabled_guards_not_counted() {
+    let (_dir, root) = setup_dir();
     let calls = Arc::new(AtomicU64::new(0));
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(Off(calls.clone(), false)));
     hooks.add(Box::new(Off(calls.clone(), true)));
     assert_eq!(
         hooks.before_write("main", "a.txt", "x"),
-        json!({"blocked": false, "notes": []})
+        json_obj([("blocked", JsonValue::from(false)), ("notes", json_arr([]))])
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let stats: Vec<(String, u64)> = hooks.stats().into_iter().map(|s| (s.name, s.checks)).collect();
+    let stats: Vec<(String, u64)> = hooks
+        .stats()
+        .into_iter()
+        .map(|stat| (stat.name, stat.checks))
+        .collect();
     assert_eq!(stats, vec![("Off".into(), 0), ("Off".into(), 0)]);
 }
 
+fn record_json(
+    guard: &str,
+    phase: &str,
+    outcome: &str,
+    ms: u64,
+    paths: JsonValue,
+    lane: &str,
+    detail: Option<&str>,
+) -> JsonValue {
+    let mut map = json_map([
+        ("guard", JsonValue::from(guard)),
+        ("phase", JsonValue::from(phase)),
+        ("outcome", JsonValue::from(outcome)),
+        ("ms", JsonValue::from(ms)),
+        ("paths", paths),
+        ("lane", JsonValue::from(lane)),
+    ]);
+    if let Some(text) = detail {
+        map.insert("detail".into(), JsonValue::from(text));
+    }
+    JsonValue::Object(map)
+}
+
 #[test]
-fn host_guard_records_and_turn_times_follow_file_hooks_ts() {
-    let (_dir, root) = dir();
+fn guard_records_and_turn_times() {
+    let (_dir, root) = setup_dir();
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(Fake(Arc::default())));
     hooks.add(Box::new(ShellFake(Arc::default())));
     ticking(&hooks);
     let records = recorded(&hooks);
+
     hooks.before_write("main", "app.py", "forbidden");
     hooks.before_write("worker", "/abs/out.txt", "fine");
     let long = format!("echo {} > app.py", "x".repeat(90));
     hooks.before_shell("main", &long);
     hooks.before_shell("main", "echo ok > notes.txt");
     let shown = format!("{}...", &long[..77]);
-    assert_eq!(
-        *records.lock().unwrap(),
-        vec![
-            json!({"guard": "Fake", "phase": "before_write", "outcome": "blocked", "ms": 10, "paths": ["app.py"],
-                "lane": "main", "detail": "[Fake] app.py:1: fake/rule: forbidden text"}),
-            json!({"guard": "Fake", "phase": "before_write", "outcome": "allowed", "ms": 10,
-                "paths": ["/abs/out.txt"], "lane": "worker"}),
-            json!({"guard": "Fake", "phase": "before_shell", "outcome": "blocked", "ms": 10, "paths": [shown],
-                "lane": "main", "detail": "[Fake] loki: `redirect` into app.py"}),
-            json!({"guard": "Fake", "phase": "before_shell", "outcome": "allowed", "ms": 10,
-                "paths": ["echo ok > notes.txt"], "lane": "main"}),
-        ]
-    );
-    let times: Vec<(u64, u64)> = hooks.stats().iter().map(|s| (s.total_ms, s.turn_ms)).collect();
+
+    let expected_records = vec![
+        record_json(
+            "Fake",
+            "before_write",
+            "blocked",
+            10,
+            json_arr([JsonValue::from("app.py")]),
+            "main",
+            Some("[Fake] app.py:1: fake/rule: forbidden text"),
+        ),
+        record_json(
+            "Fake",
+            "before_write",
+            "allowed",
+            10,
+            json_arr([JsonValue::from("/abs/out.txt")]),
+            "worker",
+            None,
+        ),
+        record_json(
+            "Fake",
+            "before_shell",
+            "blocked",
+            10,
+            json_arr([JsonValue::from(shown)]),
+            "main",
+            Some("[Fake] loki: `redirect` into app.py"),
+        ),
+        record_json(
+            "Fake",
+            "before_shell",
+            "allowed",
+            10,
+            json_arr([JsonValue::from("echo ok > notes.txt")]),
+            "main",
+            None,
+        ),
+    ];
+    assert_eq!(*records.lock().unwrap(), expected_records);
+
+    let times: Vec<(u64, u64)> = hooks
+        .stats()
+        .iter()
+        .map(|stat| (stat.total_ms, stat.turn_ms))
+        .collect();
     assert_eq!(times, vec![(20, 20), (20, 20)]);
+
     hooks.begin_turn();
     hooks.before_write("main", "a.txt", "x");
-    let times: Vec<(u64, u64)> = hooks.stats().iter().map(|s| (s.total_ms, s.turn_ms)).collect();
+    let times: Vec<(u64, u64)> = hooks
+        .stats()
+        .iter()
+        .map(|stat| (stat.total_ms, stat.turn_ms))
+        .collect();
     assert_eq!(times, vec![(30, 10), (20, 0)]);
-    assert_eq!(
-        hooks.stats()[0].to_json(),
-        json!({"name": "Fake", "checks": 3, "blocked": 1, "unchecked": 0, "afterChecks": 0, "afterFindings": 0,
-            "totalMs": 30, "turnMs": 10})
-    );
+
+    let fake_json = json_obj([
+        ("name", JsonValue::from("Fake")),
+        ("checks", JsonValue::from(3)),
+        ("blocked", JsonValue::from(1)),
+        ("unchecked", JsonValue::from(0)),
+        ("afterChecks", JsonValue::from(0)),
+        ("afterFindings", JsonValue::from(0)),
+        ("totalMs", JsonValue::from(30)),
+        ("turnMs", JsonValue::from(10)),
+    ]);
+    assert_eq!(hooks.stats()[0].to_json(), fake_json);
 }
 
-/// Every file under `dir` with its content as the signature.
 fn snapshotter() -> Snapshotter {
     Arc::new(|dir: &Path| {
         let mut entries = BTreeMap::new();
@@ -316,7 +407,6 @@ fn snapshotter() -> Snapshotter {
     })
 }
 
-/// Reports with a fixed outcome.
 struct After(&'static str, Result<Option<AfterCellReport>, String>);
 
 impl FileWriteGuard for After {
@@ -329,14 +419,19 @@ impl FileWriteGuard for After {
     fn watches_cells(&self) -> bool {
         true
     }
-    fn after_cell_changes(&self, _: &CellChanges, _: &Path, _: &str) -> Result<Option<AfterCellReport>, String> {
+    fn after_cell_changes(
+        &self,
+        _: &CellChanges,
+        _: &Path,
+        _: &str,
+    ) -> Result<Option<AfterCellReport>, String> {
         self.1.clone()
     }
 }
 
 #[test]
-fn host_after_cell_stats_count_findings_and_failures_not_advisories() {
-    let (_dir, root) = dir();
+fn after_cell_stats_count_findings() {
+    let (_dir, root) = setup_dir();
     let mut hooks = FileHooks::with_snapshots(&root, snapshotter());
     let report = |message: &str, outcome| {
         Ok(Some(AfterCellReport {
@@ -348,21 +443,26 @@ fn host_after_cell_stats_count_findings_and_failures_not_advisories() {
         "Finds",
         report("app.py:1: bad", AfterOutcome::Findings),
     )));
-    hooks.add(Box::new(After("Advises", report("fyi", AfterOutcome::Advisory))));
+    hooks.add(Box::new(After(
+        "Advises",
+        report("fyi", AfterOutcome::Advisory),
+    )));
     hooks.add(Box::new(After("Broken", Err("engine missing".into()))));
     hooks.add(Box::new(After("Quiet", Ok(None))));
     ticking(&hooks);
     let records = recorded(&hooks);
+
     hooks.cell_started("main");
     let _ = hooks.before_write("main", "app.py", "VALUE = 2\n");
     std::fs::write(root.join("app.py"), "VALUE = 2\n").unwrap();
     std::fs::write(root.join("notes.txt"), "beta\n").unwrap();
     hooks.cell_ended("main");
     hooks.settled();
+
     let after: Vec<(String, u64, u64)> = hooks
         .stats()
         .into_iter()
-        .map(|s| (s.name, s.after_checks, s.after_findings))
+        .map(|stat| (stat.name, stat.after_checks, stat.after_findings))
         .collect();
     assert_eq!(
         after,
@@ -373,30 +473,46 @@ fn host_after_cell_stats_count_findings_and_failures_not_advisories() {
             ("Quiet".into(), 1, 0),
         ]
     );
-    // Unchecked files first, then checked ones (relative to the session directory).
-    let paths = json!(["notes.txt", "app.py"]);
-    assert_eq!(
-        *records.lock().unwrap(),
-        vec![
-            json!({"guard": "Finds", "phase": "after_cell", "outcome": "findings", "ms": 40, "paths": paths,
-                "lane": "main", "detail": "app.py:1: bad"}),
-            json!({"guard": "Advises", "phase": "after_cell", "outcome": "advisory", "ms": 40, "paths": paths,
-                "lane": "main", "detail": "fyi"}),
-            json!({"guard": "Broken", "phase": "after_cell", "outcome": "unchecked", "ms": 40, "paths": paths,
-                "lane": "main", "detail": "Broken could not check the files this cell changed: engine missing"}),
-            json!({"guard": "Quiet", "phase": "after_cell", "outcome": "clean", "ms": 40, "paths": paths,
-                "lane": "main"}),
-        ]
+    let paths = json_arr([JsonValue::from("notes.txt"), JsonValue::from("app.py")]);
+    let broken_detail = "Broken could not check the files this cell changed: engine missing";
+    let expected_records = vec![
+        record_json(
+            "Finds",
+            "after_cell",
+            "findings",
+            40,
+            paths.clone(),
+            "main",
+            Some("app.py:1: bad"),
+        ),
+        record_json(
+            "Advises",
+            "after_cell",
+            "advisory",
+            40,
+            paths.clone(),
+            "main",
+            Some("fyi"),
+        ),
+        record_json(
+            "Broken",
+            "after_cell",
+            "unchecked",
+            40,
+            paths.clone(),
+            "main",
+            Some(broken_detail),
+        ),
+        record_json("Quiet", "after_cell", "clean", 40, paths, "main", None),
+    ];
+    assert_eq!(*records.lock().unwrap(), expected_records);
+    let expected_pending = concat!(
+        "[Finds] app.py:1: bad\n[Advises] fyi\n",
+        "[Broken] Broken could not check the files this cell changed: engine missing"
     );
-    assert_eq!(
-        hooks.take_pending("main").as_deref(),
-        Some(
-            "[Finds] app.py:1: bad\n[Advises] fyi\n[Broken] Broken could not check the files this cell changed: engine missing"
-        )
-    );
+    assert_eq!(hooks.take_pending("main").as_deref(), Some(expected_pending));
 }
 
-/// Allows everything and records the lane of each write it sees.
 struct Lanes(Arc<Mutex<Vec<String>>>);
 
 impl FileWriteGuard for Lanes {
@@ -412,11 +528,9 @@ impl FileWriteGuard for Lanes {
     }
 }
 
-/// A kernel request of a lane other than the root's: its writes reach the guards as that lane's, and the records
-/// of its writes and shell commands carry it (session-worker.ts passes the requesting lane to `beforeWrite`).
 #[test]
-fn host_requests_check_writes_and_commands_as_the_requesting_lane() {
-    let (dir, root) = dir();
+fn requests_use_requesting_lane() {
+    let (dir, root) = setup_dir();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut hooks = FileHooks::new(&root);
     hooks.add(Box::new(Lanes(seen.clone())));
@@ -427,21 +541,37 @@ fn host_requests_check_writes_and_commands_as_the_requesting_lane() {
         dir.path().join("spill"),
         Box::new(hooks.clone()),
     );
-    let payload = |value: Value| value.as_object().unwrap().clone();
     let signal = kernel::Signal::new();
+
     let answer = host
         .handle_lane(
             "worker-1",
             "files.before_write",
-            payload(json!({"writes": [{"path": "a.txt", "content": "x"}]})),
+            json_map([(
+                "writes",
+                json_arr([json_obj([
+                    ("path", JsonValue::from("a.txt")),
+                    ("content", JsonValue::from("x")),
+                ])]),
+            )]),
             &signal,
         )
         .unwrap();
-    assert_eq!(answer, json!({"results": [{"blocked": false, "notes": []}]}));
+    assert_eq!(
+        answer,
+        json_obj([(
+            "results",
+            json_arr([json_obj([
+                ("blocked", JsonValue::from(false)),
+                ("notes", json_arr([])),
+            ])]),
+        )])
+    );
+
     let refused = host.handle_lane(
         "worker-1",
         "bash",
-        payload(json!({"command": "echo x > a.txt"})),
+        json_map([("command", JsonValue::from("echo x > a.txt"))]),
         &signal,
     );
     assert_eq!(
@@ -449,7 +579,15 @@ fn host_requests_check_writes_and_commands_as_the_requesting_lane() {
         Err("bash command was not run: [Lanes] no: echo x > a.txt".to_string())
     );
     assert_eq!(*seen.lock().unwrap(), vec!["worker-1".to_string()]);
-    let lanes: Vec<Value> = records.lock().unwrap().iter().map(|r| r["lane"].clone()).collect();
-    assert_eq!(lanes, vec![json!("worker-1"), json!("worker-1")]);
-    assert_eq!(host.guard_stats()[0]["checks"], 2);
+    let lanes: Vec<JsonValue> = records
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|rec| field(rec, "lane").clone())
+        .collect();
+    assert_eq!(
+        lanes,
+        vec![JsonValue::from("worker-1"), JsonValue::from("worker-1")]
+    );
+    assert_eq!(field(&host.guard_stats()[0], "checks").as_u64(), Some(2));
 }

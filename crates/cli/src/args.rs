@@ -1,6 +1,6 @@
 //! `parseArgs` from packages/coding-agent/src/cli/args.ts.
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticKind {

@@ -4,6 +4,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 
+use ultron_json::JsonValue as Value;
+
 /// `splitCompleteLines`: lines that end in `\n`, and whether an unterminated tail followed them.
 pub fn split_complete_lines(content: &str) -> (Vec<&str>, bool) {
     if let Some(body) = content.strip_suffix('\n') {
@@ -20,8 +22,8 @@ pub(crate) fn complete_lines(content: &str) -> Vec<&str> {
     split_complete_lines(content).0
 }
 
-/// A file's first line without its newline (the whole file when it has none) and whether a newline ended it, read
-/// no further than that.
+/// A file's first line without its newline (the whole file when it has none) and whether a newline
+/// ended it, read no further than that.
 pub fn first_line(path: &Path) -> std::io::Result<(String, bool)> {
     let mut line = Vec::new();
     BufReader::new(fs::File::open(path)?).read_until(b'\n', &mut line)?;
@@ -53,7 +55,8 @@ pub fn publish(path: &Path, content: &str) -> Result<(), String> {
     })
 }
 
-/// Cut `path` to its first `len` bytes, in place: a torn final line dropped without rewriting the lines before it.
+/// Cut `path` to its first `len` bytes, in place: a torn final line dropped without rewriting the
+/// lines before it.
 pub fn truncate(path: &Path, len: usize) -> Result<(), String> {
     let result = (|| -> std::io::Result<()> {
         let file = fs::OpenOptions::new().write(true).open(path)?;
@@ -96,9 +99,9 @@ pub fn mtime_ms(path: &Path) -> Option<f64> {
     fs::metadata(path).ok()?.modified().ok().map(jsrt::date::mtime_ms)
 }
 
-/// The writes of the transactions appended to a session file after its first `offset` bytes, in order (a line that
-/// is not JSON is skipped; none when the file cannot be read).
-pub fn writes_after(path: &Path, offset: u64) -> Vec<serde_json::Value> {
+/// The writes of the transactions appended to a session file after its first `offset` bytes, in
+/// order (a line that is not JSON is skipped; none when the file cannot be read).
+pub fn writes_after(path: &Path, offset: u64) -> Vec<Value> {
     use std::io::{Read, Seek, SeekFrom};
     let mut text = String::new();
     let read = std::fs::File::open(path).and_then(|mut file| {
@@ -109,9 +112,9 @@ pub fn writes_after(path: &Path, offset: u64) -> Vec<serde_json::Value> {
         return Vec::new();
     }
     text.lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| ultron_json::parse(line).ok())
         .flat_map(|value| match value {
-            serde_json::Value::Array(writes) => writes,
+            Value::Array(writes) => writes,
             write => vec![write],
         })
         .collect()
@@ -121,6 +124,29 @@ pub fn writes_after(path: &Path, offset: u64) -> Vec<serde_json::Value> {
 mod tests {
     use super::*;
     use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEST_ID: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let id = NEXT_TEST_ID.fetch_add(1, Ordering::SeqCst);
+            let path = jsrt::fs::temp_dir().join(format!(
+                "session-journal-io-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     struct ShortWriteFile {
         file: fs::File,
@@ -143,9 +169,9 @@ mod tests {
     }
 
     #[test]
-    fn partial_append_error_rolls_back_before_subsequent_append() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
-        let path = dir.path().join("session.jsonl");
+    fn partial_append_rolls_back_on_error() {
+        let dir = TestDir::new();
+        let path = dir.0.join("session.jsonl");
         let header = "{\"type\":\"session\",\"storageVersion\":4}\n";
         fs::write(&path, header).unwrap();
         let before = fs::metadata(&path).unwrap().len();

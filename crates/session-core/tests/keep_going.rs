@@ -7,6 +7,7 @@
 //! survive a hand-over to the next worker, whose resumed run is continued. Faux Anthropic server on loopback,
 //! private temp homes; nothing is killed and no signal is sent.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
@@ -15,7 +16,7 @@ use protocol::custom_types::NUDGE;
 use protocol::watch::QueueKind;
 use reopen_support::Home;
 use resources::keep_going::{FINAL_TEXT, KEEP_GOING_ASKED_TEXT, KEEP_GOING_TEXT, STATE_KEY};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use session_journal::ns::MODULE;
 use std::path::Path;
@@ -27,8 +28,8 @@ const PERSONALITY: &str = "# Ultron\n\nYou were built to finish things.";
 fn nudges(messages: Vec<Value>) -> Vec<Value> {
     messages
         .into_iter()
-        .map(|e| e["message"].clone())
-        .filter(|m| m["customType"] == NUDGE)
+        .map(|e| e.at("message").clone())
+        .filter(|m| m.at("customType").as_str() == Some(NUDGE))
         .collect()
 }
 
@@ -71,7 +72,7 @@ fn session_core_keep_going_phrase_continues_every_working_run_until_a_report() {
     a.call(Op::Describe).unwrap();
     assert_eq!(a.events("run_start").len(), 8, "the report ends it: no ninth run");
     let sent = nudges(a.events("message_end"));
-    let numbers: Vec<Value> = sent.iter().map(|m| m["details"]["nudge"].clone()).collect();
+    let numbers: Vec<Value> = sent.iter().map(|m| m.at("details").at("nudge").clone()).collect();
     assert_eq!(
         numbers,
         (1..=7).map(Value::from).collect::<Vec<_>>(),
@@ -79,11 +80,11 @@ fn session_core_keep_going_phrase_continues_every_working_run_until_a_report() {
     );
     assert!(
         sent.iter()
-            .all(|m| m["details"]["keepGoing"] == true && m["details"]["max"] == 100)
+            .all(|m| m.at("details").at("keepGoing").as_bool() == Some(true) && m.at("details").at("max").as_u64() == Some(100))
     );
-    assert_eq!(sent[0]["content"], KEEP_GOING_TEXT);
-    assert_eq!(sent[1]["content"], KEEP_GOING_ASKED_TEXT, "the run that asked");
-    assert_eq!(sent[2]["content"], KEEP_GOING_TEXT);
+    assert_eq!(sent[0].at("content").as_str(), Some(KEEP_GOING_TEXT));
+    assert_eq!(sent[1].at("content").as_str(), Some(KEEP_GOING_ASKED_TEXT), "the run that asked");
+    assert_eq!(sent[2].at("content").as_str(), Some(KEEP_GOING_TEXT));
     // The model reads the nudge as the next user message.
     let requests = a.requests();
     assert_eq!(requests.len(), 15);
@@ -91,18 +92,18 @@ fn session_core_keep_going_phrase_continues_every_working_run_until_a_report() {
     assert_eq!(user_texts(&requests[4]).last().unwrap(), &json!(KEEP_GOING_ASKED_TEXT));
     // The phrase turned the persona on for the session; the mode is over and the session keeps that.
     let state = status(|op| a.call(op));
-    assert_eq!(state["persona"], "on");
-    assert_eq!(state["keepGoing"], Value::Null);
-    assert_eq!(state["text"], "Persona is on for this session; keep-going off");
+    assert_eq!(state.at("persona").as_str(), Some("on"));
+    assert_eq!(state.at("keepGoing"), &Value::Null);
+    assert_eq!(state.at("text").as_str(), Some("Persona is on for this session; keep-going off"));
     let kept: Vec<Value> = a
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == MODULE && w["key"] == STATE_KEY && w["op"] == "set")
-        .map(|w| w["value"].clone())
+        .filter(|w| w.at("namespace").as_str() == Some(MODULE) && w.at("key").as_str() == Some(STATE_KEY) && w.at("op").as_str() == Some("set"))
+        .map(|w| w.at("value").clone())
         .collect();
-    assert_eq!(kept.first().unwrap()["keepGoing"]["reason"], "i'm going to sleep");
-    assert_eq!(kept.last().unwrap()["keepGoing"], Value::Null);
-    assert!(kept.iter().any(|v| v["keepGoing"]["continues"] == 7), "{kept:?}");
+    assert_eq!(kept.first().unwrap().at("keepGoing").at("reason").as_str(), Some("i'm going to sleep"));
+    assert_eq!(*kept.last().unwrap().at("keepGoing"), Value::Null);
+    assert!(kept.iter().any(|v| v.at("keepGoing").at("continues").as_u64() == Some(7)), "{kept:?}");
 }
 
 #[test]
@@ -131,7 +132,7 @@ fn session_core_keep_going_ceiling_sends_a_final_nudge_and_stops() {
         "three continues, the final nudge's run, nothing after"
     );
     let sent = nudges(a.events("message_end"));
-    let details: Vec<Value> = sent.iter().map(|m| m["details"].clone()).collect();
+    let details: Vec<Value> = sent.iter().map(|m| m.at("details").clone()).collect();
     assert_eq!(
         details,
         [
@@ -141,8 +142,8 @@ fn session_core_keep_going_ceiling_sends_a_final_nudge_and_stops() {
             json!({"nudge": 4, "max": 3, "keepGoing": true, "final": true}),
         ]
     );
-    assert_eq!(sent[3]["content"], FINAL_TEXT);
-    assert_eq!(status(|op| a.call(op))["keepGoing"], Value::Null);
+    assert_eq!(sent[3].at("content").as_str(), Some(FINAL_TEXT));
+    assert_eq!(*status(|op| a.call(op)).at("keepGoing"), Value::Null);
 }
 
 /// A script whose request `blocked` waits for the test (`started` says it is waiting, `go` releases it).
@@ -168,8 +169,8 @@ fn session_core_keep_going_ends_on_keepgoing_off_abort_and_user_input() {
     start(&off, "don't stop until you finish");
     started.recv_timeout(HANG).unwrap();
     let reply = off.call(Op::KeepGoing { args: "off".into() }).unwrap().unwrap();
-    assert_eq!(reply["keepGoing"], Value::Null);
-    assert_eq!(reply["text"], "Persona is on for this session; keep-going off");
+    assert_eq!(reply.at("keepGoing"), &Value::Null);
+    assert_eq!(reply.at("text").as_str(), Some("Persona is on for this session; keep-going off"));
     go.send(()).unwrap();
     off.events.wait_count("run_end", 1);
     off.call(Op::Describe).unwrap();
@@ -187,7 +188,7 @@ fn session_core_keep_going_ends_on_keepgoing_off_abort_and_user_input() {
     aborted.call(Op::Describe).unwrap();
     assert_eq!(aborted.events("run_start").len(), 1);
     assert!(nudges(aborted.events("message_end")).is_empty());
-    assert_eq!(status(|op| aborted.call(op))["keepGoing"], Value::Null);
+    assert_eq!(*status(|op| aborted.call(op)).at("keepGoing"), Value::Null);
 
     // A message the user queues meanwhile (for the next run) ends it: the run ends and nothing continues.
     let (script, started, go) = blocking(1, working());
@@ -202,7 +203,7 @@ fn session_core_keep_going_ends_on_keepgoing_off_abort_and_user_input() {
             entry_id: None,
         })
         .unwrap();
-    assert_eq!(status(|op| input.call(op))["keepGoing"], Value::Null);
+    assert_eq!(*status(|op| input.call(op)).at("keepGoing"), Value::Null);
     go.send(()).unwrap();
     input.events.wait_count("run_end", 1);
     input.call(Op::Describe).unwrap();
@@ -215,7 +216,7 @@ fn session_core_keep_going_ends_on_keepgoing_off_abort_and_user_input() {
 }
 
 fn system_text(request: &Value) -> String {
-    request["system"].to_string()
+    request.at("system").to_string()
 }
 
 #[test]
@@ -250,7 +251,7 @@ fn session_core_keep_going_session_toggle_beats_the_setting_and_survives_a_reope
         &[],
         None,
     );
-    assert_eq!(status(|op| next.call(op))["persona"], "on");
+    assert_eq!(status(|op| next.call(op)).at("persona").as_str(), Some("on"));
     next.call(Op::PromptAndWait {
         message: "fix it".into(),
         images: Vec::new(),
@@ -261,9 +262,7 @@ fn session_core_keep_going_session_toggle_beats_the_setting_and_survives_a_reope
     assert!(system_text(&next.requests()[0]).contains("You were built to finish things."));
     let sent = nudges(next.events("message_end"));
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(
-        sent[0]["details"],
-        json!({"nudge": 1, "max": 5}),
+    assert_eq!(*(sent[0].at("details")), json!({"nudge": 1, "max": 5}),
         "the persona's own nudge"
     );
 
@@ -279,10 +278,8 @@ fn session_core_keep_going_session_toggle_beats_the_setting_and_survives_a_reope
     let requests = next.requests();
     assert!(!system_text(&requests[before]).contains("You were built to finish things."));
     let auto = next.call(Op::Persona { args: "auto".into() }).unwrap().unwrap();
-    assert_eq!(auto["effective"], true);
-    assert_eq!(
-        auto["text"],
-        "Persona for this session follows the settings (on); keep-going off"
+    assert_eq!(auto.at("effective").as_bool(), Some(true));
+    assert_eq!(auto.at("text").as_str(), Some("Persona for this session follows the settings (on); keep-going off")
     );
     let bad = next.call(Op::Persona { args: "jarvis".into() });
     assert_eq!(bad, Err("Usage: /persona on|off|auto (this session)".into()));
@@ -315,8 +312,8 @@ fn interrupted_stretch(home: &Home) {
         })
         .unwrap();
     assert_eq!(
-        reply.unwrap()["keepGoing"],
-        "keep-going on: \"keep going\" (/keepgoing off ends it)"
+        reply.unwrap().at("keepGoing").as_str(),
+        Some("keep-going on: \"keep going\" (/keepgoing off ends it)")
     );
     wait_file(&home.cwd.join(STARTED));
     first.hand_over();
@@ -327,8 +324,8 @@ fn interrupted_stretch(home: &Home) {
 fn kept_state(home: &Home) -> Value {
     home.writes()
         .into_iter()
-        .filter(|w| w["namespace"] == MODULE && w["key"] == STATE_KEY && w["op"] == "set")
-        .map(|w| w["value"].clone())
+        .filter(|w| w.at("namespace").as_str() == Some(MODULE) && w.at("key").as_str() == Some(STATE_KEY) && w.at("op").as_str() == Some("set"))
+        .map(|w| w.at("value").clone())
         .next_back()
         .unwrap()
 }
@@ -338,8 +335,8 @@ fn session_core_keep_going_resumes_after_a_restart_with_its_counters() {
     let home = Home::new(None);
     interrupted_stretch(&home);
     let kept = kept_state(&home);
-    assert_eq!(kept["keepGoing"]["worked"], true, "the run's rlm call is kept: {kept}");
-    assert_eq!(kept["keepGoing"]["continues"], 0);
+    assert_eq!(kept.at("keepGoing").at("worked").as_bool(), Some(true), "the run's rlm call is kept: {kept}");
+    assert_eq!(kept.at("keepGoing").at("continues").as_u64(), Some(0));
     // The next worker resumes the run; its end is continued as keep-going, then the report ends it.
     let next = home.open(
         in_order(vec![text("Step 1 is done."), text("Final report: parser ported.")]),
@@ -351,14 +348,14 @@ fn session_core_keep_going_resumes_after_a_restart_with_its_counters() {
     next.call(Op::Describe).unwrap();
     let sent = nudges(next.events("message_end"));
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["content"], KEEP_GOING_TEXT);
-    assert_eq!(sent[0]["details"]["nudge"], 1);
+    assert_eq!(sent[0].at("content").as_str(), Some(KEEP_GOING_TEXT));
+    assert_eq!(sent[0].at("details").at("nudge").as_u64(), Some(1));
     assert_eq!(
         next.events("run_start").len(),
         2,
         "the resumed run and the nudge's, nothing after the report"
     );
-    assert_eq!(kept_state(&home)["keepGoing"], Value::Null);
+    assert_eq!(kept_state(&home).at("keepGoing"), &Value::Null);
 }
 
 #[test]
@@ -368,8 +365,8 @@ fn session_core_keep_going_eight_hours_from_the_kept_start_ends_with_the_final_n
     // The stretch started more than 8 hours ago (the clock, injected through the kept start time).
     let mut state = kept_state(&home);
     let eight_hours = 8 * 60 * 60 * 1000;
-    state["keepGoing"]["startedAt"] = json!(jsrt::date::now_ms() - eight_hours - 1_000);
-    state["keepGoing"]["continues"] = json!(2);
+    state.get_mut("keepGoing").unwrap().set("startedAt", json!(jsrt::date::now_ms() - eight_hours - 1_000));
+    state.get_mut("keepGoing").unwrap().set("continues", json!(2));
     let repo = session_journal::SessionRepo::new(&home.sessions(), session_journal::SystemClock::shared());
     let metadata = repo.list(None).into_iter().next().unwrap();
     let mut session = repo.open(&metadata).unwrap();
@@ -387,10 +384,8 @@ fn session_core_keep_going_eight_hours_from_the_kept_start_ends_with_the_final_n
     next.call(Op::Describe).unwrap();
     let sent = nudges(next.events("message_end"));
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["content"], FINAL_TEXT);
-    assert_eq!(
-        sent[0]["details"],
-        json!({"nudge": 3, "max": 100, "keepGoing": true, "final": true})
+    assert_eq!(sent[0].at("content").as_str(), Some(FINAL_TEXT));
+    assert_eq!(*(sent[0].at("details")), json!({"nudge": 3, "max": 100, "keepGoing": true, "final": true})
     );
-    assert_eq!(kept_state(&home)["keepGoing"], Value::Null);
+    assert_eq!(kept_state(&home).at("keepGoing"), &Value::Null);
 }

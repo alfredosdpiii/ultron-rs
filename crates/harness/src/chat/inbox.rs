@@ -2,8 +2,10 @@
 //! `harness/inbox.ts`.
 
 use chord_delta::{Draft, Seg};
-use durable::{ConversationId, EntryDraft, EntryHead, EntryId, SubmissionId, SubmissionSettlement, Tx};
-use serde_json::{Value, json};
+use durable::{
+    ConversationId, EntryDraft, EntryHead, EntryId, SubmissionId, SubmissionSettlement, Tx,
+};
+use ultron_json::JsonValue as Value;
 
 use super::docs::INBOX;
 use super::util::{d, owner};
@@ -61,22 +63,21 @@ pub(crate) fn items(inbox: &Draft) -> Result<Vec<Value>> {
 }
 
 fn item_id(item: &Value) -> SubmissionId {
-    SubmissionId(item["id"].as_u64().unwrap_or_default())
+    SubmissionId(item.get("id").and_then(Value::as_u64).unwrap_or_default())
 }
 
 /// The `EntryDraft` a queued write stores as plain JSON.
 pub(crate) fn entry_draft(entry: &Value) -> Result<EntryDraft> {
-    let kind = entry["kind"]
-        .as_str()
+    let kind = entry
+        .get("kind")
+        .and_then(Value::as_str)
         .ok_or_else(|| HarnessError::msg("A write entry needs a kind"))?;
     let head = match entry.get("head") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) if text == "self" => Some(EntryHead::SelfId),
-        Some(value) => {
-            Some(EntryHead::Entry(EntryId(value.as_u64().ok_or_else(|| {
-                HarnessError::msg("A write entry's head is an entry ID or \"self\"")
-            })?)))
-        }
+        Some(value) => Some(EntryHead::Entry(EntryId(value.as_u64().ok_or_else(
+            || HarnessError::msg("A write entry's head is an entry ID or \"self\""),
+        )?))),
     };
     let list = |key: &str| -> Option<Vec<Value>> {
         match entry.get(key) {
@@ -100,7 +101,9 @@ pub(crate) fn prepare_boundary(
     conversation_id: ConversationId,
     modes: QueueModes,
 ) -> Result<Boundary> {
-    let head = tx.latest_head_marker(conversation_id)?.and_then(|marker| marker.head);
+    let head = tx
+        .latest_head_marker(conversation_id)?
+        .and_then(|marker| marker.head);
     let inbox = tx.doc(&INBOX, owner(conversation_id))?;
     Ok(Boundary {
         conversation_id,
@@ -117,13 +120,15 @@ pub(crate) fn is_stale(boundary: &Boundary, entry: &EntryDraft) -> bool {
 
 pub(crate) fn user_entry(content: &Value, now: u64) -> EntryDraft {
     EntryDraft {
-        model: Some(vec![json!({ "role": "user", "content": content, "timestamp": now })]),
+        model: Some(vec![
+            json!({ "role": "user", "content": content, "timestamp": now }),
+        ]),
         ..EntryDraft::new(super::entries::USER)
     }
 }
 
 fn item_mode(item: &Value) -> &str {
-    item["mode"].as_str().unwrap_or_default()
+    item.get("mode").and_then(Value::as_str).unwrap_or_default()
 }
 
 fn pick_mode_indexes(items: &[Value], wanted: &str, queue: QueueMode) -> Vec<usize> {
@@ -139,10 +144,19 @@ fn pick_mode_indexes(items: &[Value], wanted: &str, queue: QueueMode) -> Vec<usi
     }
 }
 
-fn select_boundary_items(items: &[Value], modes: QueueModes, at: At) -> (Vec<usize>, Vec<usize>, bool) {
-    let reset = items
-        .iter()
-        .any(|item| item_mode(item) == "write" && item["entry"]["head"] == "self");
+fn select_boundary_items(
+    items: &[Value],
+    modes: QueueModes,
+    at: At,
+) -> (Vec<usize>, Vec<usize>, bool) {
+    let reset = items.iter().any(|item| {
+        item_mode(item) == "write"
+            && item
+                .get("entry")
+                .and_then(|entry| entry.get("head"))
+                .and_then(Value::as_str)
+                == Some("self")
+    });
     let last = at == At::Final || reset;
     let writes = pick_mode_indexes(items, "write", QueueMode::All);
     let mut users = pick_mode_indexes(items, "steer", modes.steering);
@@ -154,7 +168,7 @@ fn select_boundary_items(items: &[Value], modes: QueueModes, at: At) -> (Vec<usi
 }
 
 fn place_boundary_write(tx: &mut Tx<'_>, boundary: &mut Boundary, item: &Value) -> Result<()> {
-    let draft = entry_draft(&item["entry"])?;
+    let draft = entry_draft(item.get("entry").unwrap_or(&Value::Null))?;
     if is_stale(boundary, &draft) {
         tx.settle_submission(
             item_id(item),
@@ -187,7 +201,10 @@ fn place_boundary_users(
     let mut placed = Vec::new();
     for &index in users {
         let item = &items[index];
-        let entry = tx.append_entry(boundary.conversation_id, user_entry(&item["content"], now))?;
+        let entry = tx.append_entry(
+            boundary.conversation_id,
+            user_entry(item.get("content").unwrap_or(&Value::Null), now),
+        )?;
         tx.place_submission(item_id(item), entry.id);
         placed.push(item_id(item));
     }
@@ -207,7 +224,12 @@ fn remove_boundary_items(inbox: &Draft, writes: Vec<usize>, users: Vec<usize>) -
 /// first or all follow-ups. A selected reset turns a `postTools` boundary into `final`. Writes are placed first and
 /// user items after them, each in ID order; a stale write settles `unanswered` with `stale`. Selected and stale items
 /// are removed positionally.
-pub(crate) fn apply_boundary(tx: &mut Tx<'_>, boundary: &mut Boundary, at: At, now: u64) -> Result<BoundaryResult> {
+pub(crate) fn apply_boundary(
+    tx: &mut Tx<'_>,
+    boundary: &mut Boundary,
+    at: At,
+    now: u64,
+) -> Result<BoundaryResult> {
     let items = items(&boundary.inbox)?;
     let (writes, users, reset) = select_boundary_items(&items, boundary.modes, at);
     for &index in &writes {
@@ -215,11 +237,18 @@ pub(crate) fn apply_boundary(tx: &mut Tx<'_>, boundary: &mut Boundary, at: At, n
     }
     let placed = place_boundary_users(tx, boundary, &items, &users, now)?;
     remove_boundary_items(&boundary.inbox, writes, users)?;
-    Ok(BoundaryResult { users: placed, reset })
+    Ok(BoundaryResult {
+        users: placed,
+        reset,
+    })
 }
 
 /// Remove a withdrawn submission's item; the caller settles the submission.
-pub(crate) fn remove_inbox_item(tx: &mut Tx<'_>, conversation_id: ConversationId, id: SubmissionId) -> Result<()> {
+pub(crate) fn remove_inbox_item(
+    tx: &mut Tx<'_>,
+    conversation_id: ConversationId,
+    id: SubmissionId,
+) -> Result<()> {
     let inbox = tx.doc(&INBOX, owner(conversation_id))?;
     if let Some(index) = items(&inbox)?.iter().position(|item| item_id(item) == id) {
         d(inbox.splice(&items_path(), index, 1, Vec::new()))?;
@@ -229,12 +258,15 @@ pub(crate) fn remove_inbox_item(tx: &mut Tx<'_>, conversation_id: ConversationId
 
 /// Withdraw every queued input of a conversation, as `Conversation::abort` and abort cascades do: each settles
 /// `unanswered` with `aborted` and leaves the inbox; queued writes stay for later placement.
-pub(crate) fn withdraw_queued_inputs(tx: &mut Tx<'_>, conversation_id: ConversationId) -> Result<()> {
+pub(crate) fn withdraw_queued_inputs(
+    tx: &mut Tx<'_>,
+    conversation_id: ConversationId,
+) -> Result<()> {
     let inbox = tx.doc(&INBOX, owner(conversation_id))?;
     let items = items(&inbox)?;
     for index in (0..items.len()).rev() {
         let item = &items[index];
-        if item["mode"] == "write" {
+        if item_mode(item) == "write" {
             continue;
         }
         tx.settle_submission(

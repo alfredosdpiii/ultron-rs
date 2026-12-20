@@ -1,5 +1,5 @@
-//! Skills: discovery (with the `.gitignore`/`.ignore`/`.fdignore` rules of the directories walked), frontmatter
-//! validation, always-on skills and their system prompt listing (core/skills.ts).
+//! Skills: discovery (with `.gitignore`/`.ignore`/`.fdignore` rules), frontmatter validation,
+//! always-on skills and their system prompt listing (`core/skills.ts`).
 
 use crate::Diagnostic;
 use crate::frontmatter;
@@ -8,7 +8,7 @@ use crate::paths::{canonicalize, resolve_path};
 use jsrt::path::{basename, dirname, relative, resolve};
 use std::collections::HashSet;
 use std::fs;
-use yaml_rust2::Yaml;
+use ultron_json::JsonValue;
 
 const MAX_NAME_LENGTH: usize = 64;
 const MAX_DESCRIPTION_LENGTH: usize = 1024;
@@ -42,12 +42,15 @@ fn validate_name(name: &str) -> Vec<String> {
             jsrt::utf16::len(name)
         ));
     }
-    if name.is_empty()
-        || !name
+    let valid_chars = !name.is_empty()
+        && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        errors.push("name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)".to_string());
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !valid_chars {
+        errors.push(
+            "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)"
+                .to_string(),
+        );
     }
     if name.starts_with('-') || name.ends_with('-') {
         errors.push("name must not start or end with a hyphen".to_string());
@@ -94,7 +97,7 @@ fn load_skill_from_file(file_path: &str, source: &str) -> (Option<Skill>, Vec<Di
         }
     };
     let description = frontmatter::string_field(&fm, "description");
-    let has_description = description.is_some_and(|d| !d.trim().is_empty());
+    let has_description = description.is_some_and(|desc| !desc.trim().is_empty());
     if !declared && !has_description {
         return (None, diagnostics);
     }
@@ -112,13 +115,14 @@ fn load_skill_from_file(file_path: &str, source: &str) -> (Option<Skill>, Vec<Di
     let Some(description) = description.filter(|_| has_description) else {
         return (None, diagnostics);
     };
+    let disable = fm.get("disable-model-invocation") == Some(&JsonValue::Bool(true));
     let skill = Skill {
         name,
         description: description.to_string(),
         file_path: file_path.to_string(),
         base_dir: skill_dir,
         source: source.to_string(),
-        disable_model_invocation: fm["disable-model-invocation"] == Yaml::Boolean(true),
+        disable_model_invocation: disable,
         always_on_content: None,
     };
     (Some(skill), diagnostics)
@@ -126,12 +130,14 @@ fn load_skill_from_file(file_path: &str, source: &str) -> (Option<Skill>, Vec<Di
 
 /// Directory entries sorted by name, as Node's `readdirSync` (libuv scandir) returns them.
 fn sorted_entries(dir: &str) -> Vec<(String, fs::FileType)> {
-    let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut entries: Vec<(String, fs::FileType)> = read
         .filter_map(Result::ok)
-        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?)))
+        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.file_type().ok()?)))
         .collect();
-    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    entries.sort_by(|lhs, rhs| lhs.0.as_bytes().cmp(rhs.0.as_bytes()));
     entries
 }
 
@@ -144,8 +150,8 @@ fn kind(path: &str, file_type: &fs::FileType) -> Option<(bool, bool)> {
     Some((file_type.is_dir(), file_type.is_file()))
 }
 
-/// Load skills from a directory: a dir with SKILL.md is a skill root (no recursion); otherwise direct `.md`
-/// children of the top directory are skills, and subdirectories are searched for SKILL.md.
+/// Load skills from a directory: a dir with SKILL.md is a skill root (no recursion); otherwise
+/// direct `.md` children of the top directory are skills, and subdirectories are searched.
 pub fn load_skills_from_dir(dir: &str, source: &str) -> LoadSkillsResult {
     load_dir(dir, source, true)
 }
@@ -158,12 +164,14 @@ fn load_declared_skill(
     dir: &str,
     entries: &[(String, fs::FileType)],
     source: &str,
-    ig: &Ignore,
+    ignore: &Ignore,
     root: &str,
 ) -> Option<LoadSkillsResult> {
     let (name, file_type) = entries.iter().find(|(name, _)| name == "SKILL.md")?;
     let full = jsrt::path::join(&[dir, name]);
-    if !kind(&full, file_type).is_some_and(|(_, is_file)| is_file) || ig.ignores(&relative(root, &full)) {
+    if !kind(&full, file_type).is_some_and(|(_, is_file)| is_file)
+        || ignore.ignores(&relative(root, &full))
+    {
         return None;
     }
     let (skill, diagnostics) = load_skill_from_file(&full, source);
@@ -173,9 +181,9 @@ fn load_declared_skill(
     })
 }
 
-fn is_ignored_entry(ig: &Ignore, root: &str, full: &str, is_dir: bool) -> bool {
+fn is_ignored_entry(ignore: &Ignore, root: &str, full: &str, is_dir: bool) -> bool {
     let rel = relative(root, full);
-    ig.ignores(&if is_dir { format!("{rel}/") } else { rel })
+    ignore.ignores(&if is_dir { format!("{rel}/") } else { rel })
 }
 
 fn is_root_skill_file(name: &str, is_file: bool, include_root_files: bool) -> bool {
@@ -184,7 +192,7 @@ fn is_root_skill_file(name: &str, is_file: bool, include_root_files: bool) -> bo
 
 struct SkillWalk<'a> {
     source: &'a str,
-    ig: &'a mut Ignore,
+    ignore: &'a mut Ignore,
     root: &'a str,
 }
 
@@ -194,9 +202,11 @@ impl SkillWalk<'_> {
         if !std::path::Path::new(dir).exists() {
             return result;
         }
-        add_ignore_rules(self.ig, dir, self.root);
+        add_ignore_rules(self.ignore, dir, self.root);
         let entries = sorted_entries(dir);
-        if let Some(declared) = load_declared_skill(dir, &entries, self.source, self.ig, self.root) {
+        if let Some(declared) =
+            load_declared_skill(dir, &entries, self.source, self.ignore, self.root)
+        {
             return declared;
         }
         for (name, file_type) in &entries {
@@ -220,7 +230,7 @@ impl SkillWalk<'_> {
         let Some((is_dir, is_file)) = kind(&full, file_type) else {
             return;
         };
-        if is_ignored_entry(self.ig, self.root, &full, is_dir) {
+        if is_ignored_entry(self.ignore, self.root, &full, is_dir) {
             return;
         }
         if is_dir {
@@ -237,10 +247,19 @@ impl SkillWalk<'_> {
     }
 }
 
-/// `loadSkillsFromDirInternal`: the `.gitignore`, `.ignore` and `.fdignore` rules of each directory apply to it and
-/// below, relative to the walk's `root`.
-fn load_dir_with(dir: &str, source: &str, include_root_files: bool, ig: &mut Ignore, root: &str) -> LoadSkillsResult {
-    SkillWalk { source, ig, root }.load_dir(dir, include_root_files)
+fn load_dir_with(
+    dir: &str,
+    source: &str,
+    include_root_files: bool,
+    ignore: &mut Ignore,
+    root: &str,
+) -> LoadSkillsResult {
+    SkillWalk {
+        source,
+        ignore,
+        root,
+    }
+    .load_dir(dir, include_root_files)
 }
 
 /// Options of `loadSkills`.
@@ -265,22 +284,27 @@ impl SkillCollector {
     fn add(&mut self, result: LoadSkillsResult) {
         self.diagnostics.extend(result.diagnostics);
         for skill in result.skills {
-            let real = canonicalize(&skill.file_path);
-            if self.real_paths.contains(&real) {
-                continue;
-            }
-            if let Some(existing) = self.skills.iter().find(|s| s.name == skill.name) {
-                self.collisions.push(Diagnostic {
-                    kind: "collision",
-                    message: format!("name \"{}\" collision", skill.name),
-                    path: Some(skill.file_path.clone()),
-                    collision: Some((existing.file_path.clone(), skill.file_path.clone())),
-                });
-            } else {
-                self.real_paths.insert(real);
-                self.skills.push(skill);
-            }
+            self.add_one(skill);
         }
+    }
+
+    fn add_one(&mut self, skill: Skill) {
+        let real = canonicalize(&skill.file_path);
+        if self.real_paths.contains(&real) {
+            return;
+        }
+        if let Some(existing) = self.skills.iter().find(|item| item.name == skill.name) {
+            let pair = (existing.file_path.clone(), skill.file_path.clone());
+            self.collisions.push(Diagnostic {
+                kind: "collision",
+                message: format!("name \"{}\" collision", skill.name),
+                path: Some(skill.file_path),
+                collision: Some(pair),
+            });
+            return;
+        }
+        self.real_paths.insert(real);
+        self.skills.push(skill);
     }
 
     fn load_explicit(&mut self, path: &str, source: &str) {
@@ -298,8 +322,10 @@ impl SkillCollector {
                 diagnostics: found,
             });
         } else {
-            self.diagnostics
-                .push(Diagnostic::warning("skill path is not a markdown file", Some(path)));
+            self.diagnostics.push(Diagnostic::warning(
+                "skill path is not a markdown file",
+                Some(path),
+            ));
         }
     }
 
@@ -316,7 +342,12 @@ fn is_under(target: &str, root: &str) -> bool {
     target == root || target.starts_with(&format!("{root}/"))
 }
 
-fn explicit_skill_source(path: &str, user_dir: &str, project_dir: &str, include_defaults: bool) -> &'static str {
+fn explicit_skill_source(
+    path: &str,
+    user_dir: &str,
+    project_dir: &str,
+    include_defaults: bool,
+) -> &'static str {
     if include_defaults {
         return "path";
     }
@@ -329,7 +360,7 @@ fn explicit_skill_source(path: &str, user_dir: &str, project_dir: &str, include_
     }
 }
 
-/// Load skills from the agent dir, the project's `.pi/skills` and explicit paths; first name wins.
+/// Load skills from the agent dir, the project's `.pi/skills` and explicit paths; first wins.
 pub fn load_skills(options: &LoadSkillsOptions) -> LoadSkillsResult {
     let cwd = resolve_path(options.cwd, "/", options.home, false);
     let agent_dir = resolve_path(options.agent_dir, &cwd, options.home, false);
@@ -343,7 +374,8 @@ pub fn load_skills(options: &LoadSkillsOptions) -> LoadSkillsResult {
     }
     for raw in options.skill_paths {
         let path = resolve_path(raw, &cwd, options.home, true);
-        let source = explicit_skill_source(&path, &user_dir, &project_dir, options.include_defaults);
+        let source =
+            explicit_skill_source(&path, &user_dir, &project_dir, options.include_defaults);
         collector.load_explicit(&path, source);
     }
     collector.finish()
@@ -358,7 +390,7 @@ pub fn apply_always_skills(skills: &mut [Skill], names: &[String]) -> Vec<Diagno
         if !seen.insert(name) {
             continue;
         }
-        let Some(skill) = skills.iter_mut().find(|s| &s.name == name) else {
+        let Some(skill) = skills.iter_mut().find(|item| &item.name == name) else {
             diagnostics.push(Diagnostic::warning(
                 format!("alwaysSkills: no skill named \"{name}\" is loaded"),
                 None,
@@ -366,7 +398,7 @@ pub fn apply_always_skills(skills: &mut [Skill], names: &[String]) -> Vec<Diagno
             continue;
         };
         let body = fs::read_to_string(&skill.file_path)
-            .map_err(|e| e.to_string())
+            .map_err(|err| err.to_string())
             .and_then(|raw| frontmatter::strip(&raw));
         let body = match body {
             Ok(body) => body.trim().to_string(),
@@ -380,12 +412,16 @@ pub fn apply_always_skills(skills: &mut [Skill], names: &[String]) -> Vec<Diagno
         };
         let len = jsrt::utf16::len(&body);
         if used + len > ALWAYS_SKILLS_MAX_CHARS {
-            diagnostics.push(Diagnostic::warning(
-                format!(
-                    "alwaysSkills: {name} ({len} chars) would pass the {ALWAYS_SKILLS_MAX_CHARS}-char limit for always-on skills; it stays a listed skill"
+            let msg = format!(
+                concat!(
+                    "alwaysSkills: {name} ({len} chars) would pass the ",
+                    "{limit}-char limit for always-on skills; it stays a listed skill"
                 ),
-                Some(&skill.file_path),
-            ));
+                name = name,
+                len = len,
+                limit = ALWAYS_SKILLS_MAX_CHARS,
+            );
+            diagnostics.push(Diagnostic::warning(msg, Some(&skill.file_path)));
             continue;
         }
         used += len;
@@ -409,7 +445,8 @@ pub fn format_always_skills_for_prompt(skills: &[Skill]) -> String {
         .filter_map(|skill| {
             let content = skill.always_on_content.as_ref()?;
             Some(format!(
-                "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{content}\n</skill>",
+                "<skill name=\"{}\" location=\"{}\">\n\
+                 References are relative to {}.\n\n{content}\n</skill>",
                 escape_xml(&skill.name),
                 escape_xml(&skill.file_path),
                 escape_xml(&skill.base_dir)
@@ -419,9 +456,11 @@ pub fn format_always_skills_for_prompt(skills: &[Skill]) -> String {
     if always.is_empty() {
         return String::new();
     }
-    let mut parts = vec![
-        "Always-on skills: the user set these to apply to every task. Follow them without being asked; their text is below, so do not read their files.".to_string(),
-    ];
+    let intro = concat!(
+        "Always-on skills: the user set these to apply to every task. ",
+        "Follow them without being asked; their text is below, so do not read their files."
+    );
+    let mut parts = vec![intro.to_string()];
     parts.extend(always);
     parts.join("\n\n")
 }
@@ -430,22 +469,29 @@ pub fn format_always_skills_for_prompt(skills: &[Skill]) -> String {
 pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> String {
     let visible: Vec<&Skill> = skills
         .iter()
-        .filter(|s| !s.disable_model_invocation && s.always_on_content.is_none())
+        .filter(|item| !item.disable_model_invocation && item.always_on_content.is_none())
         .collect();
     if visible.is_empty() {
         return String::new();
     }
     let how = match file_read_tool {
-        "read" => "Use the read tool to load a skill's file when the task matches its description.",
-        "rlm" => {
-            "Load a skill's file in the rlm tool (`print(Path(location).read_text())`) when the task matches its description."
+        "read" => {
+            "Use the read tool to load a skill's file when the task matches its description."
         }
+        "rlm" => concat!(
+            "Load a skill's file in the rlm tool (`print(Path(location).read_text())`) ",
+            "when the task matches its description."
+        ),
         _ => "Use bash to load a skill's file when the task matches its description.",
     };
+    let resolve_note = concat!(
+        "When a skill file references a relative path, resolve it against the skill directory ",
+        "(parent of SKILL.md / dirname of the path) and use that absolute path in tool commands."
+    );
     let mut lines = vec![
         "\n\nThe following skills provide specialized instructions for specific tasks.".to_string(),
         how.to_string(),
-        "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.".to_string(),
+        resolve_note.to_string(),
         String::new(),
         "<available_skills>".to_string(),
     ];
@@ -458,7 +504,10 @@ pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> Strin
             skill.description.clone()
         };
         lines.push(format!("    <description>{}</description>", escape_xml(&desc)));
-        lines.push(format!("    <location>{}</location>", escape_xml(&skill.file_path)));
+        lines.push(format!(
+            "    <location>{}</location>",
+            escape_xml(&skill.file_path)
+        ));
         lines.push("  </skill>".to_string());
     }
     lines.push("</available_skills>".to_string());
@@ -469,60 +518,76 @@ pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> Strin
 fn short_purpose(description: &str, max: usize) -> String {
     let flat = jsrt::string::flatten(description);
     let sentence = match flat.find(". ") {
-        Some(i) => &flat[..=i],
+        Some(idx) => &flat[..=idx],
         None => flat.as_str(),
     };
     if sentence.chars().count() > max {
-        format!("{}…", sentence.chars().take(max - 1).collect::<String>().trim_end())
+        format!(
+            "{}…",
+            sentence.chars().take(max - 1).collect::<String>().trim_end()
+        )
     } else {
         sentence.to_string()
     }
 }
 
 fn is_hidden_bundled(skill: &Skill, prefix: &str) -> bool {
-    skill.disable_model_invocation && skill.always_on_content.is_none() && skill.file_path.starts_with(prefix)
+    skill.disable_model_invocation
+        && skill.always_on_content.is_none()
+        && skill.file_path.starts_with(prefix)
 }
 
 fn bundled_header(bundled: &str, proactive: bool) -> String {
-    if proactive {
-        format!(
-            "Bundled skills in {bundled} (<source>/<name>/SKILL.md). Use them on your own: when a task fits one, read it and follow it without being asked, and say which in one line. The principles pstack's skills cite are pstack/principle-<name>/SKILL.md."
+    let guidance = if proactive {
+        concat!(
+            "Use them on your own: when a task fits one, read it and follow it without ",
+            "being asked, and say which in one line."
         )
     } else {
-        format!(
-            "Bundled skills in {bundled} (<source>/<name>/SKILL.md). Read one only when the user asks for it or the task plainly calls for that workflow; ordinary coding needs none. The principles pstack's skills cite are pstack/principle-<name>/SKILL.md."
+        concat!(
+            "Read one only when the user asks for it or the task plainly calls for that ",
+            "workflow; ordinary coding needs none."
         )
-    }
+    };
+    format!(
+        concat!(
+            "Bundled skills in {bundled} (<source>/<name>/SKILL.md). {guidance} ",
+            "The principles pstack's skills cite are pstack/principle-<name>/SKILL.md."
+        ),
+        bundled = bundled,
+        guidance = guidance,
+    )
 }
 
 fn bundled_principles_line(skills: &[Skill], prefix: &str) -> Option<String> {
     if skills
         .iter()
-        .any(|s| s.name == "situational-principles" && s.always_on_content.is_some())
+        .any(|item| item.name == "situational-principles" && item.always_on_content.is_some())
     {
         return None;
     }
     let principles: Vec<&str> = skills
         .iter()
-        .filter(|s| is_hidden_bundled(s, prefix))
-        .filter_map(|s| s.name.strip_prefix("principle-"))
+        .filter(|item| is_hidden_bundled(item, prefix))
+        .filter_map(|item| item.name.strip_prefix("principle-"))
         .collect();
     (!principles.is_empty()).then(|| format!("pstack principles: {}", principles.join(", ")))
 }
 
-/// Index of the bundled skills that are loaded but hidden from the listing; "" when none (or no bundled dir).
-/// `proactive` (engineering mode with the Rust guide): the model uses them on its own instead of only when asked.
+/// Index of bundled skills that are loaded but hidden from the listing; "" when none.
 pub fn bundled_skills_note(skills: &[Skill], bundled: Option<&str>, proactive: bool) -> String {
-    let Some(bundled) = bundled else { return String::new() };
+    let Some(bundled) = bundled else {
+        return String::new();
+    };
     let prefix = format!("{bundled}/");
     let listed: Vec<String> = skills
         .iter()
-        .filter(|s| is_hidden_bundled(s, &prefix) && !s.name.starts_with("principle-"))
-        .map(|s| {
+        .filter(|item| is_hidden_bundled(item, &prefix) && !item.name.starts_with("principle-"))
+        .map(|item| {
             format!(
                 "- {}: {}",
-                relative(bundled, &dirname(&s.file_path)),
-                short_purpose(&s.description, 80)
+                relative(bundled, &dirname(&item.file_path)),
+                short_purpose(&item.description, 80)
             )
         })
         .collect();
@@ -554,13 +619,16 @@ mod tests {
     }
 
     #[test]
-    fn format_skills_trims_only_long_descriptions() {
+    fn skills_trim_only_long_descriptions() {
         let short = "Short skill. Two sentences.";
         let long = format!(
             "First sentence explains the purpose. {}",
             "Extra detail that bloats the prompt. ".repeat(10)
         );
-        let out = format_skills_for_prompt(&[skill("short", short), skill("long", &long)], "read");
+        let out = format_skills_for_prompt(
+            &[skill("short", short), skill("long", &long)],
+            "read",
+        );
         assert!(out.contains(&format!("<description>{short}</description>")));
         assert!(out.contains("<description>First sentence explains the purpose.</description>"));
     }

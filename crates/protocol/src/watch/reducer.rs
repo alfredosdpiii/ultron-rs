@@ -1,16 +1,27 @@
-//! Port of `packages/agent/src/harness/runtime/reducer.ts`: folds one harness event into a lane snapshot, so a
-//! watcher keeps a replica of the lane (its open operation, running tools, transcript, queues and stats) from the
-//! event stream alone. Navigation completion cannot be folded: it asks for a fresh snapshot.
-//!
-//! Snapshots and events are the JSON shapes the TypeScript runtime publishes (`LaneSnapshot`, `HarnessEvent`);
-//! fields the TypeScript leaves `undefined` are absent here.
+//! Folds one harness event into a lane snapshot, so a watcher keeps a replica of the lane (its
+//! open operation, running tools, transcript, queues and stats) from the event stream alone.
+//! Navigation completion cannot be folded: it asks for a fresh snapshot.
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// The snapshot cannot be advanced from the event; the watcher must take a fresh one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reduction {
     Rebase,
+}
+
+fn set_field(target: &mut Value, key: &str, value: Value) {
+    if let Some(map) = target.as_object_mut() {
+        map.insert(key.to_string(), value);
+    }
+}
+
+fn get_or_null(value: &Value, key: &str) -> Value {
+    value.get(key).cloned().unwrap_or(Value::Null)
+}
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
 }
 
 /// `{ ...fields }` where an `undefined` field is left out.
@@ -25,23 +36,26 @@ fn object(fields: &[(&str, Option<&Value>)]) -> Value {
 }
 
 fn open_operation(kind: &str, event: &Value, from_tip: &Value) -> Value {
+    let kind_val = Value::from(kind);
+    let status_val = Value::from("open");
+    let empty_tools = Value::Array(Vec::new());
     object(&[
         ("id", event.get("runId")),
-        ("kind", Some(&kind.into())),
+        ("kind", Some(&kind_val)),
         ("startedAt", event.get("startedAt")),
         ("fromTipId", Some(from_tip)),
-        ("status", Some(&"open".into())),
-        ("runningTools", Some(&json!([]))),
+        ("status", Some(&status_val)),
+        ("runningTools", Some(&empty_tools)),
     ])
 }
 
 /// The open operation when its ID is `id` (`matchingOperation`).
-fn matching<'a>(snapshot: &'a mut Value, id: Option<&Value>) -> Option<&'a mut Map<String, Value>> {
+fn matching<'a>(snapshot: &'a mut Value, id: Option<&Value>) -> Option<&'a mut Map> {
     let operation = snapshot.get_mut("operation")?.as_object_mut()?;
     (id.is_some() && operation.get("id") == id).then_some(operation)
 }
 
-fn tools(operation: &mut Map<String, Value>) -> Option<&mut Vec<Value>> {
+fn tools(operation: &mut Map) -> Option<&mut Vec<Value>> {
     operation.get_mut("runningTools")?.as_array_mut()
 }
 
@@ -51,15 +65,15 @@ fn position(tools: &[Value], call: Option<&Value>) -> Option<usize> {
 
 /// `result.status === "failed" ? { error } : {}`: the error is kept only for failed operations.
 fn failure(event: &Value) -> Option<&Value> {
-    (event.get("status").and_then(Value::as_str) == Some("failed"))
+    (str_field(event, "status") == Some("failed"))
         .then(|| event.get("error"))
         .flatten()
 }
 
 fn increment(value: &mut Value) {
     *value = match (value.as_u64(), value.as_f64()) {
-        (Some(n), _) => json!(n + 1),
-        (None, Some(n)) => json!(n + 1.0),
+        (Some(number), _) => Value::from(number + 1),
+        (None, Some(number)) => Value::from(number + 1.0),
         (None, None) => return,
     };
 }
@@ -71,7 +85,8 @@ fn should_ignore_event(snapshot: &Value, event: &Value, kind: &str) -> bool {
 }
 
 fn reduce_operation_start(snapshot: &mut Value, event: &Value, kind: &str) {
-    if kind == "compaction_start" && !snapshot["operation"].is_null() {
+    let has_open_op = snapshot.get("operation").is_some_and(|op| !op.is_null());
+    if kind == "compaction_start" && has_open_op {
         return;
     }
     let op_kind = match kind {
@@ -79,13 +94,13 @@ fn reduce_operation_start(snapshot: &mut Value, event: &Value, kind: &str) {
         "navigation_start" => "navigation",
         _ => "compaction",
     };
-    let tip = snapshot["tipId"].clone();
-    snapshot["operation"] = open_operation(op_kind, event, &tip);
+    let tip = get_or_null(snapshot, "tipId");
+    set_field(snapshot, "operation", open_operation(op_kind, event, &tip));
 }
 
 fn reduce_run_suspend(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
     if let Some(operation) = matching(snapshot, run_id) {
-        operation.shift_remove("streamingMessage");
+        operation.remove("streamingMessage");
         let deferred = object(&[("handle", event.get("deferred")), ("poll", event.get("poll"))]);
         operation.insert("deferred".into(), deferred);
     }
@@ -102,9 +117,16 @@ fn reduce_retry_scheduled(snapshot: &mut Value, event: &Value, run_id: Option<&V
     }
 }
 
-fn try_reduce_operation(snapshot: &mut Value, event: &Value, kind: &str, run_id: Option<&Value>) -> bool {
+fn try_reduce_operation(
+    snapshot: &mut Value,
+    event: &Value,
+    kind: &str,
+    run_id: Option<&Value>,
+) -> bool {
     match kind {
-        "run_start" | "navigation_start" | "compaction_start" => reduce_operation_start(snapshot, event, kind),
+        "run_start" | "navigation_start" | "compaction_start" => {
+            reduce_operation_start(snapshot, event, kind)
+        }
         "operation_abort" => {
             if let Some(operation) = matching(snapshot, event.get("operationId")) {
                 operation.insert("status".into(), "aborting".into());
@@ -112,14 +134,14 @@ fn try_reduce_operation(snapshot: &mut Value, event: &Value, kind: &str, run_id:
         }
         "run_resume" => {
             if let Some(operation) = matching(snapshot, run_id) {
-                operation.shift_remove("deferred");
+                operation.remove("deferred");
             }
         }
         "run_suspend" => reduce_run_suspend(snapshot, event, run_id),
         "retry_scheduled" => reduce_retry_scheduled(snapshot, event, run_id),
         "retry_start" | "retry_end" => {
             if let Some(operation) = matching(snapshot, run_id) {
-                operation.shift_remove("retry");
+                operation.remove("retry");
             }
         }
         _ => return false,
@@ -128,8 +150,13 @@ fn try_reduce_operation(snapshot: &mut Value, event: &Value, kind: &str, run_id:
 }
 
 fn reduce_message_start(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
-    let message = &event["message"];
-    if message["role"] != "assistant" || run_id.is_none() || message["stopReason"] != "pending" {
+    let Some(message) = event.get("message") else {
+        return;
+    };
+    let is_pending_assistant = str_field(message, "role") == Some("assistant")
+        && run_id.is_some()
+        && str_field(message, "stopReason") == Some("pending");
+    if !is_pending_assistant {
         return;
     }
     if let Some(operation) = matching(snapshot, run_id) {
@@ -139,7 +166,7 @@ fn reduce_message_start(snapshot: &mut Value, event: &Value, run_id: Option<&Val
 
 fn reduce_message_update(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
     if let Some(message) = super::stream_fold::message_of(event) {
-        if message["role"] != "assistant" {
+        if str_field(message, "role") != Some("assistant") {
             return;
         }
         if let Some(operation) = matching(snapshot, run_id) {
@@ -153,43 +180,45 @@ fn reduce_message_update(snapshot: &mut Value, event: &Value, run_id: Option<&Va
 }
 
 fn reduce_tool_start(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
-    let Some(tools) = matching(snapshot, run_id).and_then(tools) else {
+    let Some(running) = matching(snapshot, run_id).and_then(tools) else {
         return;
     };
+    let status_val = Value::from("running");
     let tool = object(&[
-        ("status", Some(&"running".into())),
+        ("status", Some(&status_val)),
         ("toolCallId", event.get("toolCallId")),
         ("toolName", event.get("toolName")),
         ("args", event.get("args")),
     ]);
-    match position(tools, event.get("toolCallId")) {
-        Some(index) => tools[index] = tool,
-        None => tools.push(tool),
+    match position(running, event.get("toolCallId")) {
+        Some(index) => running[index] = tool,
+        None => running.push(tool),
     }
 }
 
 fn reduce_tool_update(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
-    let Some(tools) = matching(snapshot, run_id).and_then(tools) else {
+    let Some(running) = matching(snapshot, run_id).and_then(tools) else {
         return;
     };
-    if let Some(index) = position(tools, event.get("toolCallId"))
-        && tools[index]["status"] == "running"
+    if let Some(index) = position(running, event.get("toolCallId"))
+        && str_field(&running[index], "status") == Some("running")
         && let Some(partial) = event.get("partialResult")
     {
-        tools[index]["result"] = partial.clone();
+        set_field(&mut running[index], "result", partial.clone());
     }
 }
 
 fn reduce_tool_end(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
-    let Some(tools) = matching(snapshot, run_id).and_then(tools) else {
+    let Some(running) = matching(snapshot, run_id).and_then(tools) else {
         return;
     };
-    let Some(index) = position(tools, event.get("toolCallId")) else {
+    let Some(index) = position(running, event.get("toolCallId")) else {
         return;
     };
-    let args = tools[index].get("args").cloned();
-    tools[index] = object(&[
-        ("status", Some(&"settled".into())),
+    let args = running[index].get("args").cloned();
+    let status_val = Value::from("settled");
+    running[index] = object(&[
+        ("status", Some(&status_val)),
         ("toolCallId", event.get("toolCallId")),
         ("toolName", event.get("toolName")),
         ("args", args.as_ref()),
@@ -198,13 +227,18 @@ fn reduce_tool_end(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) 
     ]);
 }
 
-fn try_reduce_message_or_tool(snapshot: &mut Value, event: &Value, kind: &str, run_id: Option<&Value>) -> bool {
+fn try_reduce_message_or_tool(
+    snapshot: &mut Value,
+    event: &Value,
+    kind: &str,
+    run_id: Option<&Value>,
+) -> bool {
     match kind {
         "message_start" => reduce_message_start(snapshot, event, run_id),
         "message_update" => reduce_message_update(snapshot, event, run_id),
         "message_end" => {
             if let Some(operation) = matching(snapshot, run_id) {
-                operation.shift_remove("streamingMessage");
+                operation.remove("streamingMessage");
             }
         }
         "tool_start" => reduce_tool_start(snapshot, event, run_id),
@@ -216,32 +250,44 @@ fn try_reduce_message_or_tool(snapshot: &mut Value, event: &Value, kind: &str, r
 }
 
 fn remove_completed_tool(snapshot: &mut Value, entry: &Value) {
-    if entry["type"] != "message" || entry["message"]["role"] != "toolResult" {
+    let is_tool_result = str_field(entry, "type") == Some("message")
+        && entry
+            .get("message")
+            .and_then(|msg| str_field(msg, "role"))
+            == Some("toolResult");
+    if !is_tool_result {
         return;
     }
-    if let Some(tools) = snapshot
+    let call_id = entry.get("message").and_then(|msg| msg.get("toolCallId"));
+    if let Some(running) = snapshot
         .get_mut("operation")
         .and_then(Value::as_object_mut)
         .and_then(tools)
-        && let Some(index) = position(tools, entry["message"].get("toolCallId"))
+        && let Some(index) = position(running, call_id)
     {
-        tools.remove(index);
+        running.remove(index);
     }
 }
 
 fn reduce_entry_added(snapshot: &mut Value, event: &Value) {
-    let entry = &event["entry"];
-    let is_message = entry["type"] == "message";
+    let Some(entry) = event.get("entry") else {
+        return;
+    };
+    let is_message = str_field(entry, "type") == Some("message");
     remove_completed_tool(snapshot, entry);
     if let Some(transcript) = snapshot.get_mut("transcript").and_then(Value::as_array_mut) {
-        if entry["type"] == "compaction" {
+        if str_field(entry, "type") == Some("compaction") {
             transcript.clear();
         }
         transcript.push(entry.clone());
     }
-    snapshot["tipId"] = entry["id"].clone();
-    if is_message {
-        increment(&mut snapshot["stats"]["messageCount"]);
+    set_field(snapshot, "tipId", get_or_null(entry, "id"));
+    if is_message
+        && let Some(count) = snapshot
+            .get_mut("stats")
+            .and_then(|stats| stats.get_mut("messageCount"))
+    {
+        increment(count);
     }
 }
 
@@ -249,23 +295,27 @@ fn reduce_config_update(snapshot: &mut Value, event: &Value) {
     if event.get("lane").is_none() {
         return;
     }
-    let field = match event["property"].as_str() {
+    let field = match str_field(event, "property") {
         Some("model") => "model",
         Some("thinkingLevel") => "thinkingLevel",
         Some("activeTools") => "activeToolNames",
         _ => return,
     };
-    snapshot["configuration"][field] = event["value"].clone();
+    if let Some(config) = snapshot.get_mut("configuration") {
+        set_field(config, field, get_or_null(event, "value"));
+    }
 }
 
 fn reduce_run_end(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
     let tip = event.get("tipId");
-    let Some(operation) = matching(snapshot, run_id).filter(|op| op.get("kind") == Some(&"run".into())) else {
+    let run_kind = Value::from("run");
+    let Some(operation) = matching(snapshot, run_id).filter(|op| op.get("kind") == Some(&run_kind))
+    else {
         return;
     };
     let record = object(&[
         ("operationId", run_id),
-        ("kind", Some(&"run".into())),
+        ("kind", Some(&run_kind)),
         ("status", event.get("status")),
         ("error", failure(event)),
         ("fromTipId", event.get("fromTipId")),
@@ -273,19 +323,22 @@ fn reduce_run_end(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
         ("startedAt", operation.get("startedAt")),
         ("endedAt", event.get("endedAt")),
     ]);
-    snapshot["lastResult"] = record;
-    snapshot["operation"] = Value::Null;
-    snapshot["tipId"] = tip.cloned().unwrap_or(Value::Null);
+    set_field(snapshot, "lastResult", record);
+    set_field(snapshot, "operation", Value::Null);
+    set_field(snapshot, "tipId", tip.cloned().unwrap_or(Value::Null));
 }
 
 fn reduce_compaction_end(snapshot: &mut Value, event: &Value, run_id: Option<&Value>) {
-    let tip = snapshot["tipId"].clone();
-    let Some(operation) = matching(snapshot, run_id).filter(|op| op.get("kind") == Some(&"compaction".into())) else {
+    let tip = get_or_null(snapshot, "tipId");
+    let compaction_kind = Value::from("compaction");
+    let Some(operation) =
+        matching(snapshot, run_id).filter(|op| op.get("kind") == Some(&compaction_kind))
+    else {
         return;
     };
     let record = object(&[
         ("operationId", run_id),
-        ("kind", Some(&"compaction".into())),
+        ("kind", Some(&compaction_kind)),
         ("status", event.get("status")),
         ("error", failure(event)),
         ("fromTipId", operation.get("fromTipId")),
@@ -293,20 +346,29 @@ fn reduce_compaction_end(snapshot: &mut Value, event: &Value, run_id: Option<&Va
         ("startedAt", operation.get("startedAt")),
         ("endedAt", event.get("endedAt")),
     ]);
-    snapshot["lastResult"] = record;
-    snapshot["operation"] = Value::Null;
+    set_field(snapshot, "lastResult", record);
+    set_field(snapshot, "operation", Value::Null);
 }
 
-fn reduce_state_or_end(snapshot: &mut Value, event: &Value, kind: &str, run_id: Option<&Value>) -> Option<Reduction> {
+fn reduce_state_or_end(
+    snapshot: &mut Value,
+    event: &Value,
+    kind: &str,
+    run_id: Option<&Value>,
+) -> Option<Reduction> {
     match kind {
         "entry_added" => reduce_entry_added(snapshot, event),
-        "queue_update" => snapshot["queues"] = event["queues"].clone(),
-        "usage" => snapshot["stats"]["usage"] = event["totals"].clone(),
+        "queue_update" => set_field(snapshot, "queues", get_or_null(event, "queues")),
+        "usage" => {
+            if let Some(stats) = snapshot.get_mut("stats") {
+                set_field(stats, "usage", get_or_null(event, "totals"));
+            }
+        }
         "config_update" => reduce_config_update(snapshot, event),
         "run_end" => reduce_run_end(snapshot, event, run_id),
         "compaction_end" => reduce_compaction_end(snapshot, event, run_id),
         "navigation_end" => return Some(Reduction::Rebase),
-        "fault" => snapshot["faulted"] = true.into(),
+        "fault" => set_field(snapshot, "faulted", Value::Bool(true)),
         _ => {}
     }
     None
@@ -314,12 +376,13 @@ fn reduce_state_or_end(snapshot: &mut Value, event: &Value, kind: &str, run_id: 
 
 /// Apply one harness event to a lane snapshot (`reduceLaneSnapshot`).
 pub fn reduce_lane_snapshot(snapshot: &mut Value, event: &Value) -> Option<Reduction> {
-    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let kind = str_field(event, "type").unwrap_or("");
     if should_ignore_event(snapshot, event, kind) {
         return None;
     }
     let run_id = event.get("runId");
-    if try_reduce_operation(snapshot, event, kind, run_id) || try_reduce_message_or_tool(snapshot, event, kind, run_id)
+    if try_reduce_operation(snapshot, event, kind, run_id)
+        || try_reduce_message_or_tool(snapshot, event, kind, run_id)
     {
         return None;
     }

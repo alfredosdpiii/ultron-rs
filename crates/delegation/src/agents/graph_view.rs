@@ -1,5 +1,6 @@
 use super::*;
 use crate::estimate::Unit;
+use crate::json_ext::JsonExt;
 
 pub(super) const GRAPH_TASK_LIMIT: usize = 300;
 pub(super) const GRAPH_PREVIEW_CHARS: usize = 240;
@@ -38,7 +39,15 @@ pub(super) fn public_task(record: &Value) -> Value {
 /// `publicRecord`: id, key, fingerprint, definition, state, result?, parentId?.
 pub(super) fn public_record(record: &Value) -> Value {
     let mut out = Map::new();
-    for key in ["id", "key", "fingerprint", "definition", "state", "result", "parentId"] {
+    for key in [
+        "id",
+        "key",
+        "fingerprint",
+        "definition",
+        "state",
+        "result",
+        "parentId",
+    ] {
         if let Some(value) = record.get(key) {
             out.insert(key.into(), value.clone());
         }
@@ -49,12 +58,14 @@ pub(super) fn public_record(record: &Value) -> Value {
 impl Agents {
     /// `budget.estimate`: a plan's cost (`{plan}`), or a workflow's (`{workflow: {nodes, key?}}`, validated as
     /// `workflows.run` validates it), beside the cost cap and call ceilings of the caller's root.
-    pub(super) fn estimate(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<Value, String> {
+    pub(super) fn estimate(&self, payload: &Map, parent: Option<&str>) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["plan", "workflow"])?;
         let units = match (payload.get("plan"), payload.get("workflow")) {
             (Some(plan), None) => crate::estimate::parse_plan(plan)?,
             (None, Some(Value::Object(workflow))) => self.workflow_units(&self.workflow(workflow)?),
-            _ => return Err("budget.estimate takes a plan or a workflow ({nodes}), not both".into()),
+            _ => {
+                return Err("budget.estimate takes a plan or a workflow ({nodes}), not both".into());
+            }
         };
         let status = match &self.inner.usage {
             Some(usage) => {
@@ -114,7 +125,7 @@ impl Agents {
 
     pub(super) fn status(
         &self,
-        payload: &Map<String, Value>,
+        payload: &Map,
         lane: &str,
         parent: Option<&str>,
         records: &[Value],
@@ -123,11 +134,18 @@ impl Agents {
         let graph = payload.get("graph") == Some(&Value::Bool(true));
         let mut out = self.build_status_body(parent, records, graph, usage);
         if let Some(extras) = &self.inner.status_extras {
-            out.extend(extras(lane));
+            for (k, v) in extras(lane) {
+                out.insert(k, v);
+            }
         }
         out.insert(
             "controls".into(),
-            Value::Object(CONTROLS.iter().map(|k| (k.to_string(), json!(false))).collect()),
+            Value::Object(
+                CONTROLS
+                    .iter()
+                    .map(|k| (k.to_string(), json!(false)))
+                    .collect(),
+            ),
         );
         Ok(Value::Object(out))
     }
@@ -149,11 +167,11 @@ impl Agents {
         records: &[Value],
         graph: bool,
         usage: Option<Value>,
-    ) -> Map<String, Value> {
+    ) -> Map {
         let state = self.state();
         let shown: Vec<&Value> = records
             .iter()
-            .filter(|r| Self::visible(records, r["id"].as_str().unwrap_or_default(), parent))
+            .filter(|r| Self::visible(records, r.at("id").as_str().unwrap_or_default(), parent))
             .collect();
         let listed = slice_status_tasks(&shown, graph);
         let tasks = self.render_status_tasks(&state, listed, graph);
@@ -172,7 +190,9 @@ impl Agents {
         out.insert("usage".into(), usage.clone().unwrap_or(Value::Null));
         out.insert(
             "limits".into(),
-            usage.as_ref().map_or(Value::Null, |u| u["limits"].clone()),
+            usage
+                .as_ref()
+                .map_or(Value::Null, |u| u.at("limits").clone()),
         );
         out.insert("spend".into(), status_spend(usage.as_ref()));
         out
@@ -183,7 +203,7 @@ impl Agents {
             .iter()
             .map(|record| {
                 if graph {
-                    let id = record["id"].as_str().unwrap_or_default();
+                    let id = record.at("id").as_str().unwrap_or_default();
                     self.graph_task(state.task(id), record)
                 } else {
                     public_task(record)
@@ -196,14 +216,14 @@ impl Agents {
     fn graph_task(&self, task: Option<&Task>, record: &Value) -> Value {
         let mut out = public_task(record);
         if let Some(map) = out.as_object_mut() {
-            map.shift_remove("result");
+            map.remove("result");
         }
-        let id = record["id"].as_str().unwrap_or_default();
-        let definition = record["definition"].as_str().unwrap_or_default();
+        let id = record.at("id").as_str().unwrap_or_default();
+        let definition = record.at("definition").as_str().unwrap_or_default();
         if let Some(task) = task {
             let mut put = |key: &str, value: Option<Value>| {
                 if let Some(value) = value {
-                    out[key] = value;
+                    out.set(key, value);
                 }
             };
             put("lane", task.lane.clone().map(Value::from));
@@ -219,16 +239,16 @@ impl Agents {
             put("lastText", task.last_text.clone().map(Value::from));
         }
         if let Some(result) = record.get("result") {
-            let mut view = json!({ "status": result["status"] });
+            let mut view = json!({ "status": result.at("status") });
             if let Some(error) = result.get("error") {
-                view["error"] = json!(json::preview(error, GRAPH_PREVIEW_CHARS));
+                view.set("error", json!(json::preview(error, GRAPH_PREVIEW_CHARS)));
             }
             if let Some(value) = result.get("value") {
-                view["preview"] = json!(json::preview(value, GRAPH_PREVIEW_CHARS));
+                view.set("preview", json!(json::preview(value, GRAPH_PREVIEW_CHARS)));
             }
-            out["result"] = view;
+            out.set("result", view);
         }
-        out["fetch"] = json!(fetch_hint(definition, id));
+        out.set("fetch", json!(fetch_hint(definition, id)));
         out
     }
 }
@@ -245,7 +265,7 @@ fn visible_workflows(state: &State, records: &[Value], parent: Option<&str>) -> 
     state
         .workflow_runs
         .iter()
-        .filter(|run| match run["parentId"].as_str() {
+        .filter(|run| match run.at("parentId").as_str() {
             None => parent.is_none(),
             Some(owner) => Agents::visible(records, owner, parent),
         })
@@ -257,9 +277,9 @@ fn status_spend(usage: Option<&Value>) -> Value {
     match usage {
         None => Value::Null,
         Some(u) => json!({
-            "root": u["rootId"], "turns": u["turns"]["turns"], "tokens": u["turns"]["tokens"],
-            "costUsd": u["cost"]["spentUsd"], "maxTotalTurns": u["limits"]["maxTotalTurns"],
-            "maxTotalTokens": u["limits"]["maxTotalTokens"], "maxCostUsd": u["limits"]["maxCostUsd"],
+            "root": u.at("rootId"), "turns": u.at("turns").at("turns"), "tokens": u.at("turns").at("tokens"),
+            "costUsd": u.at("cost").at("spentUsd"), "maxTotalTurns": u.at("limits").at("maxTotalTurns"),
+            "maxTotalTokens": u.at("limits").at("maxTotalTokens"), "maxCostUsd": u.at("limits").at("maxCostUsd"),
         }),
     }
 }

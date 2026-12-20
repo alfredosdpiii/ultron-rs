@@ -2,6 +2,7 @@
 //! (`renderWatchFrame`), replayed from fixtures/watch.json (`node crates/cli/fixtures/generate-watch.mjs`), and `--once
 //! --plain` end to end over a fake control socket.
 
+use crate::json_ext::JsonExt;
 use std::sync::Arc;
 
 use claude_root::control::{ControlHandler, listen};
@@ -9,10 +10,10 @@ use cli::watch::{parse_watch_args, render_watch_frame, run};
 use rlm_views::pane::RlmPane;
 use rlm_views::visualizer::RlmSnapshot;
 use rlm_views::visualizer::RlmStyle;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
-fn keys() -> tui::KeybindingsManager {
-    tui::KeybindingsManager::new(
+fn keys() -> tui::keybindings::KeybindingsManager {
+    tui::keybindings::KeybindingsManager::new(
         interactive::keybindings::native_app_keybindings(interactive::keybindings::Platform::new("linux", false)),
         Vec::new(),
         Default::default(),
@@ -21,16 +22,19 @@ fn keys() -> tui::KeybindingsManager {
 
 #[test]
 fn cli_watch_frames_match_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/watch.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/watch.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert!(cases.len() >= 18);
     for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let snapshot = RlmSnapshot::from_wire(&fixture["wires"][name]);
-        let status = &fixture["statuses"][case["status"].as_u64().unwrap() as usize];
+        let name = case.at("name").as_str().unwrap();
+        let snapshot = RlmSnapshot::from_wire(fixture.at("wires").at(name).as_value());
+        let status = fixture
+            .at("statuses")
+            .idx(case.at("status").as_u64().unwrap() as usize)
+            .as_value();
         let (width, height) = (
-            case["width"].as_u64().unwrap() as usize,
-            case["height"].as_u64().unwrap() as usize,
+            case.at("width").as_u64().unwrap() as usize,
+            case.at("height").as_u64().unwrap() as usize,
         );
         let mut pane = RlmPane::new();
         let lines = render_watch_frame(
@@ -44,26 +48,26 @@ fn cli_watch_frames_match_typescript() {
             false,
             30,
         );
-        let want: Vec<String> = case["lines"]
+        let want: Vec<String> = case.at("lines")
             .as_array()
             .unwrap()
             .iter()
             .map(|l| l.as_str().unwrap().to_string())
             .collect();
-        assert_eq!(lines, want, "{name} status {} {width}x{height}", case["status"]);
+        assert_eq!(lines, want, "{name} status {} {width}x{height}", case.at("status"));
     }
 }
 
 #[test]
 fn cli_watch_once_plain_draws_the_session_over_its_socket() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("watch.sock");
-    let handler: ControlHandler = Arc::new(|request| match request["op"].as_str().unwrap_or("") {
+    let handler: ControlHandler = Arc::new(|request| match request.at("op").as_str().unwrap_or("") {
         "status" => Ok(json!({"cwd": "/work/app", "cells": 1, "frameModel": "m/one"})),
         "cells" => {
             Ok(json!({"cells": [{"n": 1, "code": "print(1)", "status": "ok", "startedAt": 1.0, "endedAt": 2.0}]}))
         }
-        "inspect" => match request["request"].as_str().unwrap_or("") {
+        "inspect" => match request.at("request").as_str().unwrap_or("") {
             "agents.status" => Ok(json!({"tasks": []})),
             "rlm.frames" => Ok(json!({"frames": []})),
             other => Err(format!("unknown request {other}")),

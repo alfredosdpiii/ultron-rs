@@ -1,18 +1,22 @@
 use super::{STATUSES, STORED_KINDS};
-use serde_json::{Map, Value};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub(super) fn invalid(what: &str) -> String {
     format!("Invalid usage ledger {what}")
 }
 
-pub(super) fn object(value: &Value) -> Result<&Map<String, Value>, String> {
+pub(super) fn object(value: &Value) -> Result<&Map, String> {
     value
         .as_object()
         .ok_or_else(|| "Invalid usage ledger document".to_string())
 }
 
 pub(super) fn finite(value: &Value, name: &str) -> Result<f64, String> {
-    value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| invalid(name))
+    value
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| invalid(name))
 }
 
 pub(super) fn finite_integer(value: &Value, name: &str, minimum: f64) -> Result<f64, String> {
@@ -30,7 +34,7 @@ fn optional_finite(value: &Value, name: &str) -> Result<(), String> {
     }
 }
 
-fn optional_nonempty(item: &Map<String, Value>, key: &str, error: &str) -> Result<(), String> {
+fn optional_nonempty(item: &Map, key: &str, error: &str) -> Result<(), String> {
     match item.get(key) {
         None => Ok(()),
         Some(Value::String(text)) if !text.is_empty() => Ok(()),
@@ -40,25 +44,33 @@ fn optional_nonempty(item: &Map<String, Value>, key: &str, error: &str) -> Resul
 
 fn validate_measurement(value: &Value) -> Result<(), String> {
     let item = object(value)?;
-    for key in ["inputTokens", "outputTokens", "totalTokens", "cost", "wallMs"] {
+    for key in [
+        "inputTokens",
+        "outputTokens",
+        "totalTokens",
+        "cost",
+        "wallMs",
+    ] {
         if !item.contains_key(key) {
             return Err(invalid("measurement"));
         }
     }
     for key in ["inputTokens", "outputTokens", "totalTokens", "cost"] {
-        optional_finite(&item[key], key)?;
+        optional_finite(item.at(key), key)?;
     }
-    if finite(&item["wallMs"], "wallMs")? < 0.0 {
+    if finite(item.at("wallMs"), "wallMs")? < 0.0 {
         return Err(invalid("wallMs"));
     }
     Ok(())
 }
 
-fn has_nonempty(item: &Map<String, Value>, key: &str) -> bool {
-    item.get(key).and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+fn has_nonempty(item: &Map, key: &str) -> bool {
+    item.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
 }
 
-fn validate_optional_fields(item: &Map<String, Value>, specs: &[(&str, &str)]) -> Result<(), String> {
+fn validate_optional_fields(item: &Map, specs: &[(&str, &str)]) -> Result<(), String> {
     for (key, err) in specs {
         optional_nonempty(item, key, err)?;
     }
@@ -89,7 +101,10 @@ fn validate_reservation(value: &Value) -> Result<(), String> {
     if finite(item.get("admittedAt").unwrap_or(&Value::Null), "admittedAt")? < 0.0 {
         return Err(invalid("admittedAt"));
     }
-    optional_finite(item.get("deadlineAt").unwrap_or(&Value::Bool(false)), "deadlineAt")
+    optional_finite(
+        item.get("deadlineAt").unwrap_or(&Value::Bool(false)),
+        "deadlineAt",
+    )
 }
 
 fn validate_call(value: &Value) -> Result<(), String> {
@@ -131,7 +146,11 @@ fn validate_call(value: &Value) -> Result<(), String> {
 fn validate_totals(value: &Value) -> Result<(), String> {
     let item = object(value)?;
     for name in ["calls", "taskCalls", "modelCalls", "unknownCalls"] {
-        finite_integer(item.get(name).unwrap_or(&Value::Null), &format!("history {name}"), 0.0)?;
+        finite_integer(
+            item.get(name).unwrap_or(&Value::Null),
+            &format!("history {name}"),
+            0.0,
+        )?;
     }
     if finite(item.get("wallMs").unwrap_or(&Value::Null), "history wallMs")? < 0.0 {
         return Err(invalid("history wallMs"));
@@ -145,7 +164,7 @@ fn validate_totals(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_history_admissions(admissions: &Map<String, Value>) -> Result<(), String> {
+fn validate_history_admissions(admissions: &Map) -> Result<(), String> {
     for status in STATUSES {
         finite_integer(
             admissions.get(status).unwrap_or(&Value::Null),
@@ -156,14 +175,14 @@ fn validate_history_admissions(admissions: &Map<String, Value>) -> Result<(), St
     Ok(())
 }
 
-fn validate_history_by_kind(by_kind: &Map<String, Value>) -> Result<(), String> {
+fn validate_history_by_kind(by_kind: &Map) -> Result<(), String> {
     for kind in ["task", "model"] {
         validate_totals(by_kind.get(kind).unwrap_or(&Value::Null))?;
     }
     Ok(())
 }
 
-fn validate_history_counts(item: &Map<String, Value>) -> Result<(), String> {
+fn validate_history_counts(item: &Map) -> Result<(), String> {
     let field = |name: &str| item.get(name).unwrap_or(&Value::Null);
     finite_integer(field("roots"), "history roots", 0.0)?;
     finite_integer(field("importedRoots"), "history importedRoots", 0.0)?;
@@ -184,11 +203,15 @@ fn validate_history(value: &Value) -> Result<(), String> {
     validate_totals(field("usage"))?;
     validate_history_by_kind(object(field("byKind"))?)?;
     finite(field("spentUsd"), "history spentUsd")?;
-    finite_integer(field("unknownPricedCalls"), "history unknownPricedCalls", 0.0)?;
+    finite_integer(
+        field("unknownPricedCalls"),
+        "history unknownPricedCalls",
+        0.0,
+    )?;
     validate_history_admissions(object(field("taskAdmissions"))?)
 }
 
-fn validate_turn_cost_fields(turns: &Map<String, Value>) -> Result<(), String> {
+fn validate_turn_cost_fields(turns: &Map) -> Result<(), String> {
     if let Some(cost) = turns.get("cost")
         && finite(cost, "turn cost")? < 0.0
     {
@@ -213,10 +236,18 @@ fn validate_root_turns(turns: &Value) -> Result<(), String> {
 
 fn validate_root_imported(imported: &Value) -> Result<(), String> {
     let imported = object(imported)?;
-    if imported.get("source").and_then(Value::as_str).is_none_or(str::is_empty) {
+    if imported
+        .get("source")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
         return Err(invalid("import"));
     }
-    finite_integer(imported.get("entries").unwrap_or(&Value::Null), "import entries", 0.0)?;
+    finite_integer(
+        imported.get("entries").unwrap_or(&Value::Null),
+        "import entries",
+        0.0,
+    )?;
     Ok(())
 }
 
@@ -228,7 +259,7 @@ fn validate_unique_records(
     let mut ids: Vec<&str> = Vec::new();
     for item in items {
         check(item)?;
-        let id = item["id"].as_str().unwrap_or_default();
+        let id = item.at("id").as_str().unwrap_or_default();
         if ids.contains(&id) {
             return Err(duplicate_err.into());
         }
@@ -237,12 +268,18 @@ fn validate_unique_records(
     Ok(())
 }
 
-fn validate_root_metadata(root_id: &str, root: &Map<String, Value>) -> Result<(), String> {
+fn validate_root_metadata(root_id: &str, root: &Map) -> Result<(), String> {
     if root.get("rootId").and_then(Value::as_str) != Some(root_id) || root_id.is_empty() {
         return Err(invalid("root"));
     }
-    optional_finite(root.get("startedAt").unwrap_or(&Value::Bool(false)), "startedAt")?;
-    optional_finite(root.get("deadlineAt").unwrap_or(&Value::Bool(false)), "deadlineAt")?;
+    optional_finite(
+        root.get("startedAt").unwrap_or(&Value::Bool(false)),
+        "startedAt",
+    )?;
+    optional_finite(
+        root.get("deadlineAt").unwrap_or(&Value::Bool(false)),
+        "deadlineAt",
+    )?;
     if let Some(turns) = root.get("turns") {
         validate_root_turns(turns)?;
     }
@@ -261,7 +298,11 @@ fn validate_root_entry(root_id: &str, root: &Value) -> Result<(), String> {
     ) else {
         return Err(invalid("root records"));
     };
-    validate_unique_records(reservations, validate_reservation, "Duplicate usage ledger reservation")?;
+    validate_unique_records(
+        reservations,
+        validate_reservation,
+        "Duplicate usage ledger reservation",
+    )?;
     validate_unique_records(calls, validate_call, "Duplicate usage ledger call")
 }
 

@@ -2,14 +2,15 @@
 //! recorded by fixtures/generate-omp-copy.mjs), the ported omp copy-targets.test.ts cases with their literal
 //! expectations, and Ultron's `rlm` cells as commands.
 
+use crate::support::JsonExt;
 use interactive::copy_targets::{
     BlockKind, CommandKind, LastCommand, LinkTarget, MessageBlock, TranscriptEntry, collect_blocks,
     command_from_tool_call, extract_blocks, extract_links, target_copy, tool_call_label,
 };
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/omp-copy-parity.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/omp-copy-parity.json")).unwrap()
 }
 
 fn command_json(c: &Option<LastCommand>) -> Value {
@@ -30,8 +31,8 @@ fn links_json(links: &[LinkTarget]) -> Value {
 #[test]
 fn interactive_copy_blocks_and_links_match_omp() {
     let f = fixture();
-    for case in f["blocks"].as_array().unwrap() {
-        let text = case["text"].as_str().unwrap();
+    for case in f.at("blocks").as_array().unwrap() {
+        let text = case.at("text").as_str().unwrap();
         let blocks: Vec<Value> = extract_blocks(text)
             .into_iter()
             .map(|b| match b {
@@ -39,29 +40,29 @@ fn interactive_copy_blocks_and_links_match_omp() {
                 MessageBlock::Quote { text } => json!({"kind": "quote", "text": text}),
             })
             .collect();
-        assert_eq!(Value::Array(blocks), case["blocks"], "{text:?}");
-        assert_eq!(links_json(&extract_links(text)), case["links"], "{text:?}");
+        assert_eq!(&Value::Array(blocks), case.at("blocks"), "{text:?}");
+        assert_eq!(&links_json(&extract_links(text)), case.at("links"), "{text:?}");
     }
 }
 
 #[test]
 fn interactive_copy_commands_and_last_targets_match_omp() {
     let f = fixture();
-    for case in f["calls"].as_array().unwrap() {
-        let got = command_from_tool_call(case["name"].as_str().unwrap(), &case["args"]);
-        assert_eq!(command_json(&got), case["command"], "{case}");
+    for case in f.at("calls").as_array().unwrap() {
+        let got = command_from_tool_call(case.at("name").as_str().unwrap(), case.at("args"));
+        assert_eq!(&command_json(&got), case.at("command"), "{case}");
     }
 }
 
 #[test]
 fn interactive_copy_turn_blocks_payload_and_summary_match_omp() {
     let f = fixture();
-    for case in f["turns"].as_array().unwrap() {
-        let entries: Vec<TranscriptEntry> = case["entries"]
+    for case in f.at("turns").as_array().unwrap() {
+        let entries: Vec<TranscriptEntry> = case.at("entries")
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| TranscriptEntry::new(e["id"].as_str().unwrap(), "2026-10-11T10:00:00Z", e["message"].clone()))
+            .map(|e| TranscriptEntry::new(e.at("id").as_str().unwrap(), "2026-10-11T10:00:00Z", e.at("message").clone()))
             .collect();
         let indices: Vec<usize> = (0..entries.len()).collect();
         let blocks = collect_blocks(&entries, &indices);
@@ -70,29 +71,29 @@ fn interactive_copy_turn_blocks_payload_and_summary_match_omp() {
             .map(|b| {
                 let mut v = json!({"label": b.label, "content": b.content, "entry": b.entry});
                 if let Some(kind) = b.kind {
-                    v["kind"] = json!(match kind {
+                    v.set("kind", json!(match kind {
                         BlockKind::Code => "code",
                         BlockKind::Quote => "quote",
                         BlockKind::Command => "command",
-                    });
+                    }));
                 }
                 if let Some(language) = &b.language {
-                    v["language"] = json!(language);
+                    v.set("language", json!(language));
                 }
                 if let Some(href) = &b.href {
-                    v["href"] = json!(href);
+                    v.set("href", json!(href));
                 }
                 v
             })
             .collect();
-        assert_eq!(Value::Array(got), case["blocks"], "{case}");
+        assert_eq!(&Value::Array(got), case.at("blocks"), "{case}");
         let (content, label) = target_copy(&entries, 0, &blocks);
-        assert_eq!(json!({"content": content, "label": label}), case["copy"], "{case}");
+        assert_eq!(&json!({"content": content, "label": label}), case.at("copy"), "{case}");
     }
-    for case in f["labels"].as_array().unwrap() {
+    for case in f.at("labels").as_array().unwrap() {
         assert_eq!(
-            tool_call_label(case[0].as_str().unwrap(), &case[1]),
-            case[2].as_str().unwrap()
+            tool_call_label(case.idx(0).as_str().unwrap(), case.idx(1)),
+            case.idx(2).as_str().unwrap()
         );
     }
 }

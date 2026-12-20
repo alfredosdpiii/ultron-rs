@@ -1,8 +1,9 @@
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::{HashMap, HashSet};
 
 use theme::{Fg, Theme};
-use tui::strip_terminal_sequences;
+use tui::utils::strip_terminal_sequences;
 
 use super::{AgentKind, AgentStatus, AgentView, MAIN_AGENT_ID};
 
@@ -10,22 +11,22 @@ use super::{AgentKind, AgentStatus, AgentView, MAIN_AGENT_ID};
 /// task state (`NativeTaskState`): admitted and running children run, completed ones are idle, failed or cancelled
 /// ones aborted, and one left by a worker that died while it ran (`interrupted`) is parked, which the hub can revive.
 pub fn agent_views(listed: &Value) -> Vec<AgentView> {
-    listed["subagents"]
+    listed.at("subagents")
         .as_array()
         .into_iter()
         .flatten()
         .map(|a| AgentView {
-            id: a["id"].as_str().unwrap_or_default().to_string(),
+            id: a.at("id").as_str().unwrap_or_default().to_string(),
             kind: AgentKind::Sub,
-            parent_id: a["parentId"].as_str().map(str::to_string),
-            status: match a["state"].as_str() {
+            parent_id: a.at("parentId").as_str().map(str::to_string),
+            status: match a.at("state").as_str() {
                 Some("admitted" | "running") => AgentStatus::Running,
                 Some("completed") => AgentStatus::Idle,
                 Some("failed" | "cancelled") => AgentStatus::Aborted,
                 _ => AgentStatus::Parked,
             },
             unread: 0,
-            task: a["result"]["summary"].as_str().map(str::to_string),
+            task: a.at("result").at("summary").as_str().map(str::to_string),
             last_activity: 0,
             model: None,
             thinking: None,
@@ -42,12 +43,12 @@ pub fn agent_notice(id: &str, action: crate::lane::AgentAction, answer: Result<O
             "Error: {}",
             error.strip_prefix("session_operation_failed: ").unwrap_or(&error)
         ),
-        (AgentAction::Steer, Ok(answer)) if answer.as_ref().is_some_and(|a| a["steered"] == true) => {
+        (AgentAction::Steer, Ok(answer)) if answer.as_ref().is_some_and(|a| a.at("steered").as_bool() == Some(true)) => {
             format!("Steered \"{id}\".")
         }
         (AgentAction::Steer, Ok(_)) => format!("\"{id}\" has no live run: the message waits in its inbox."),
         (AgentAction::Revive, Ok(answer)) => {
-            let new = answer.as_ref().and_then(|a| a["id"].as_str()).unwrap_or_default();
+            let new = answer.as_ref().and_then(|a| a.at("id").as_str()).unwrap_or_default();
             format!("Revived \"{id}\" as \"{new}\".")
         }
     }

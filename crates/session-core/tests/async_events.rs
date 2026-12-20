@@ -4,7 +4,8 @@
 //! ended, `cancel_queued` reports which, and an abort drops queued steers. `drain` delivers at once where the
 //! TypeScript test waits out the coalescing window.
 
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonValue as Value};
 use session_core::async_events::{
     Accepted, Cancelled, Chains, Delivery, Dispatcher, DispatcherOptions, EventLanes, Execution,
     RUNTIME_EVENT_MESSAGE_TYPE, RuntimeEvent, async_events_enabled, default_mask, max_event_runs_from_env,
@@ -162,7 +163,7 @@ impl EventLanes for Fake {
 }
 
 fn text(message: &Value) -> String {
-    message["content"].as_str().unwrap_or_default().to_string()
+    message.at("content").as_str().unwrap_or_default().to_string()
 }
 
 struct Setup {
@@ -252,9 +253,9 @@ fn session_core_async_events_an_idle_root_is_reinvoked_once_per_coalesced_batch_
     let runs = s.fake.runs("main");
     assert_eq!(runs.len(), 1);
     let message = s.fake.with("main", |state| state.runs[0].1.clone());
-    assert_eq!(message["role"], "custom");
-    assert_eq!(message["customType"], RUNTIME_EVENT_MESSAGE_TYPE);
-    assert_eq!(message["display"], true);
+    assert_eq!(message.at("role").as_str(), Some("custom"));
+    assert_eq!(message.at("customType").as_str(), Some(RUNTIME_EVENT_MESSAGE_TYPE));
+    assert_eq!(message.at("display").as_bool(), Some(true));
     assert_eq!(runs[0].1.split('\n').count(), 3);
     assert!(
         runs[0]

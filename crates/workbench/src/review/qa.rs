@@ -3,8 +3,8 @@ use std::path::Path;
 use crate::model::Provenance;
 use crate::review::git::file_commit_history;
 use crate::review::types::{
-    AelRevisionStatus, ReviewCitation, ReviewCommit, ReviewFileDiff, ReviewQuestionAnswer, ReviewStory,
-    ReviewStoryDetail,
+    AelRevisionStatus, ReviewCitation, ReviewCommit, ReviewFileDiff, ReviewQuestionAnswer,
+    ReviewStory, ReviewStoryDetail,
 };
 
 const INTENT_TERMS: &[&str] = &["why", "intent", "history", "commit", "purpose"];
@@ -31,8 +31,9 @@ pub fn answer_review_question(
     if trimmed.is_empty() {
         return ReviewQuestionAnswer {
             question: String::new(),
-            answer: "Enter a question about intent, callers, failures, tests, AEL specs, or a changed symbol."
-                .to_string(),
+            answer:
+                "Enter a question about intent, callers, failures, tests, AEL specs, or a changed symbol."
+                    .to_string(),
             citations: Vec::new(),
             gaps: Vec::new(),
         };
@@ -64,11 +65,17 @@ pub fn answer_review_question(
 fn finalize_answer(trimmed: &str, mut acc: QaAcc) -> ReviewQuestionAnswer {
     if acc.citations.is_empty() {
         acc.gaps.push(format!(
-            "No local diff hunk, commit message, caller, test, or AEL binding matched `{trimmed}` in this story."
+            concat!(
+                "No local diff hunk, commit message, caller, test, or AEL binding ",
+                "matched `{trimmed}` in this story."
+            ),
+            trimmed = trimmed,
         ));
         return ReviewQuestionAnswer {
             question: trimmed.to_string(),
-            answer: "No grounded local evidence in the active story directly answers that question.".to_string(),
+            answer:
+                "No grounded local evidence in the active story directly answers that question."
+                    .to_string(),
             citations: acc.citations,
             gaps: acc.gaps,
         };
@@ -104,9 +111,16 @@ fn commit_citation(commit: &ReviewCommit) -> ReviewCitation {
     }
 }
 
-fn collect_intent(repo_root: &Path, head_sha: &str, story: &ReviewStory, file_path: Option<&str>, acc: &mut QaAcc) {
+fn collect_intent(
+    repo_root: &Path,
+    head_sha: &str,
+    story: &ReviewStory,
+    file_path: Option<&str>,
+    acc: &mut QaAcc,
+) {
     if story.commits.is_empty() {
-        acc.summary.push(format!("Local working-tree change: {}", story.intent));
+        acc.summary
+            .push(format!("Local working-tree change: {}", story.intent));
     } else {
         acc.summary.push(format!(
             "Intent from {} ({} commit(s)): {}",
@@ -114,7 +128,8 @@ fn collect_intent(repo_root: &Path, head_sha: &str, story: &ReviewStory, file_pa
             story.commits.len(),
             story.title
         ));
-        acc.citations.extend(story.commits.iter().take(4).map(commit_citation));
+        acc.citations
+            .extend(story.commits.iter().take(4).map(commit_citation));
     }
     if let Some(rel) = file_path {
         for (sha, subj) in file_commit_history(repo_root, head_sha, rel, 4) {
@@ -133,8 +148,9 @@ fn collect_intent(repo_root: &Path, head_sha: &str, story: &ReviewStory, file_pa
 
 fn collect_callers(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
     if detail.trace_edges.is_empty() {
-        acc.gaps
-            .push("No static callers or callees resolved for this story's changed symbols.".to_string());
+        acc.gaps.push(
+            "No static callers or callees resolved for this story's changed symbols.".to_string(),
+        );
         return;
     }
     acc.summary.push(format!(
@@ -156,8 +172,9 @@ fn collect_callers(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
 
 fn collect_failures(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
     if detail.effect_deltas.is_empty() {
-        acc.gaps
-            .push("No side-effect or failure-path deltas detected in the loaded diff hunks.".to_string());
+        acc.gaps.push(
+            "No side-effect or failure-path deltas detected in the loaded diff hunks.".to_string(),
+        );
         return;
     }
     acc.summary.push(format!(
@@ -172,7 +189,10 @@ fn collect_failures(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
             .unwrap_or(&delta.target);
         acc.citations.push(ReviewCitation {
             kind: delta.category.clone(),
-            label: format!("{:?} {} ({})", delta.change_kind, delta.category, delta.target),
+            label: format!(
+                "{:?} {} ({})",
+                delta.change_kind, delta.category, delta.target
+            ),
             file: Some(delta.file.clone()),
             line: Some(delta.line),
             commit_sha: None,
@@ -189,7 +209,8 @@ fn collect_tests_and_ael(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
 
 fn collect_linked_test_citations(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
     if detail.linked_tests.is_empty() {
-        acc.gaps.push("No linked test files matched this story.".to_string());
+        acc.gaps
+            .push("No linked test files matched this story.".to_string());
         return;
     }
     acc.summary.push(format!(
@@ -236,7 +257,12 @@ fn collect_ael_citations(detail: &ReviewStoryDetail, acc: &mut QaAcc) {
     }
 }
 
-fn collect_keyword_matches(story: &ReviewStory, detail: &ReviewStoryDetail, lower_query: &str, acc: &mut QaAcc) {
+fn collect_keyword_matches(
+    story: &ReviewStory,
+    detail: &ReviewStoryDetail,
+    lower_query: &str,
+    acc: &mut QaAcc,
+) {
     let tokens: Vec<&str> = lower_query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|tok| tok.len() >= 3)

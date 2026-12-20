@@ -4,14 +4,15 @@
 //! order, the collision and the file that does not load, and what `/settings` offers (`getAvailableThemesWithPaths`);
 //! then the TUI's theme controller applies one of them by name.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 use std::sync::Arc;
 use theme::ColorMode;
 use theme::registry::ThemeRegistry;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/local_themes.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/local_themes.json")).unwrap()
 }
 
 fn write(path: &Path, text: &str) {
@@ -21,15 +22,15 @@ fn write(path: &Path, text: &str) {
 
 /// The generator's profile under `root`.
 fn profile(root: &Path) -> cli::Env {
-    let dark: Value = serde_json::from_str(
+    let dark: Value = ultron_json::from_json_str(
         &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/theme/src/dark.json"))
             .unwrap(),
     )
     .unwrap();
     let theme = |name: &str| {
         let mut json = dark.clone();
-        json["name"] = json!(name);
-        serde_json::to_string_pretty(&json).unwrap()
+        json.set("name", json!(name));
+        ultron_json::to_json_string_pretty(&json)
     };
     let agent = root.join("agent");
     write(&root.join("extra/ocean/ocean.json"), &theme("ocean"));
@@ -74,7 +75,7 @@ fn clean(path: &str, root: &Path) -> String {
 
 #[test]
 fn cli_local_themes_register_like_typescript() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let env = profile(&root);
     let loaded = cli::themes::load(&env, ColorMode::Truecolor);
@@ -83,21 +84,21 @@ fn cli_local_themes_register_like_typescript() {
         .iter()
         .map(|t| json!({"name": t.name, "sourcePath": t.source_path.as_deref().map(|p| clean(p, &root))}))
         .collect();
-    assert_eq!(json!(registered), fixture()["registered"]);
+    assert_eq!(json!(registered), fixture().at("registered"));
     // The problems as the loader reports them (the parse error's wording is the JSON parser's own).
     let diagnostics: Vec<(String, String)> = loaded
         .diagnostics
         .iter()
         .map(|(kind, path)| (kind.clone(), clean(path, &root)))
         .collect();
-    let expected: Vec<(String, String)> = fixture()["diagnostics"]
+    let expected: Vec<(String, String)> = fixture().at("diagnostics")
         .as_array()
         .unwrap()
         .iter()
         .map(|d| {
             (
-                d["type"].as_str().unwrap().to_string(),
-                d["path"].as_str().unwrap().to_string(),
+                d.at("type").as_str().unwrap().to_string(),
+                d.at("path").as_str().unwrap().to_string(),
             )
         })
         .collect();
@@ -106,7 +107,7 @@ fn cli_local_themes_register_like_typescript() {
 
 #[test]
 fn cli_local_themes_are_offered_and_applied_by_the_settings() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let env = profile(&root);
     let mut registry = ThemeRegistry::new(env.agent_dir().join("themes"), ColorMode::Truecolor);
@@ -126,7 +127,7 @@ fn cli_local_themes_are_offered_and_applied_by_the_settings() {
             json!({"name": t.name, "path": path})
         })
         .collect();
-    assert_eq!(json!(available), fixture()["available"]);
+    assert_eq!(json!(available), fixture().at("available"));
     // `/settings` theme: choosing a settings theme applies it.
     let mut controller = interactive::theme_setup::ThemeController::new(registry, Some("dark".into()), None);
     assert!(controller.available().iter().any(|i| i == "zest"));
@@ -153,8 +154,8 @@ fn cli_interactive_theme_setting_names_a_local_theme() {
         let recolored = fancy_hex(&text);
         std::fs::write(&zest, recolored).unwrap();
         let settings = tmp.0.join("agent/settings.json");
-        let mut json: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
-        json["theme"] = json!(setting);
+        let mut json: Value = ultron_json::from_json_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        json.set("theme", json!(setting));
         std::fs::write(&settings, json.to_string()).unwrap();
         let tui = tui_harness::Tui::start_at(
             &tmp.0,

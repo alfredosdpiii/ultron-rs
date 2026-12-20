@@ -18,9 +18,10 @@
 //! - `overlays`: bool (default on): the omp-inspired overlays (F5 retry, Alt+L display reset, Alt+A agent hub, the
 //!   `/copy` picker, the Esc-Esc rewind selector and the model hub for `/model` and Ctrl+L).
 //! - `terminal.linkHover`: bool or `"auto"` (default `"auto"`; `PI_LINK_HOVER=1|0|auto` under it): the fullscreen
-//!   link under the pointer is underlined ([`tui::LinkHover`]). Links are not underlined otherwise (`plain_links`,
+//!   link under the pointer is underlined ([`tui::fullscreen::LinkHover`]). Links are not underlined otherwise (`plain_links`,
 //!   not a setting).
 
+use crate::json_ext::JsonExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -31,10 +32,10 @@ use crate::autocomplete_sources::{
 use crate::notify::{Message, NotificationService, Notifier, ProcessSink};
 use crate::status_git::{GhPrLookup, GitSnapshot, GitWatcher, PrLookup};
 use crate::status_line::{Preset, SegmentId, SeparatorStyle, StatusLineSettings, Symbols};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
-use tui::{AutocompleteProvider, CombinedAutocompleteProvider, SlashCommand};
-use tui::{HighlightColors, highlight_lines, supports_language};
+use tui::autocomplete::{Autocomplete as AutocompleteProvider, CombinedAutocomplete as CombinedAutocompleteProvider, SlashCommand};
+use tui::highlight::{HighlightColors, highlight_lines, supports_language};
 
 use crate::app::App;
 use crate::lane::ModelInfo;
@@ -76,7 +77,7 @@ pub struct QolSettings {
     pub notifications: bool,
     /// Frames go through the terminal writer thread (used by [`crate::run::run_stdout`]).
     pub tty_writer: bool,
-    /// Frame pacing with output backpressure ([`tui::RenderGate`]).
+    /// Frame pacing with output backpressure ([`tui::viewport::RenderGate`]).
     pub render_gate: bool,
     /// Finished transcript goes to the terminal's scrollback once; only the live area and the dock are repainted
     /// (main screen). Off (the default): the alternate-screen layout.
@@ -105,7 +106,7 @@ pub struct QolSettings {
     /// every row they wrap onto; see [`crate::render_settings`].
     pub plain_links: bool,
     /// Underline the fullscreen link under the pointer, and the mouse tracking that takes.
-    pub link_hover: tui::LinkHover,
+    pub link_hover: tui::fullscreen::LinkHover,
 }
 
 impl Default for QolSettings {
@@ -127,7 +128,7 @@ impl Default for QolSettings {
             autocomplete_github: false,
             overlays: true,
             plain_links: true,
-            link_hover: tui::LinkHover::Auto,
+            link_hover: tui::fullscreen::LinkHover::Auto,
         }
     }
 }
@@ -145,11 +146,11 @@ fn flag(v: &Value) -> Option<bool> {
 }
 
 /// `terminal.linkHover`, else [`LINK_HOVER_ENV`], else `Auto`.
-fn link_hover(setting: &Value, env: Option<String>) -> tui::LinkHover {
+fn link_hover(setting: &Value, env: Option<String>) -> tui::fullscreen::LinkHover {
     match (setting.as_bool(), env.as_deref()) {
-        (Some(true), _) | (None, Some("1")) => tui::LinkHover::On,
-        (Some(false), _) | (None, Some("0")) => tui::LinkHover::Off,
-        _ => tui::LinkHover::Auto,
+        (Some(true), _) | (None, Some("1")) => tui::fullscreen::LinkHover::On,
+        (Some(false), _) | (None, Some("0")) => tui::fullscreen::LinkHover::Off,
+        _ => tui::fullscreen::LinkHover::Auto,
     }
 }
 
@@ -182,7 +183,7 @@ impl QolSettings {
             autocomplete_github: false,
             overlays: false,
             plain_links: false,
-            link_hover: tui::LinkHover::Off,
+            link_hover: tui::fullscreen::LinkHover::Off,
         }
     }
 
@@ -203,37 +204,37 @@ impl QolSettings {
                 *field = b;
             }
         };
-        set(&mut q.notifications, &settings["notifications"]);
-        q.viewport_split = settings["tuiMode"].as_str() == Some(SPLIT_TUI_MODE);
-        set(&mut q.tty_writer, &settings["terminal"]["writerThread"]);
-        set(&mut q.render_gate, &settings["terminal"]["frameGate"]);
-        let status = &settings["statusLine"];
+        set(&mut q.notifications, settings.at("notifications"));
+        q.viewport_split = settings.at("tuiMode").as_str() == Some(SPLIT_TUI_MODE);
+        set(&mut q.tty_writer, settings.at("terminal").at("writerThread"));
+        set(&mut q.render_gate, settings.at("terminal").at("frameGate"));
+        let status = &settings.at("statusLine");
         set(&mut q.status_line, status);
         if status.is_object() {
-            set(&mut q.status_line, &status["enabled"]);
-            set(&mut q.status_pr, &status["pr"]);
+            set(&mut q.status_line, status.at("enabled"));
+            set(&mut q.status_pr, status.at("pr"));
             let layout = &mut q.status_layout;
-            layout.preset = status["preset"].as_str().and_then(Preset::parse);
-            layout.left = segments(&status["left"]);
-            layout.right = segments(&status["right"]);
-            layout.separator = status["separator"].as_str().map(SeparatorStyle::parse);
-            q.status_symbols = match status["symbols"].as_str() {
+            layout.preset = status.at("preset").as_str().and_then(Preset::parse);
+            layout.left = segments(status.at("left"));
+            layout.right = segments(status.at("right"));
+            layout.separator = status.at("separator").as_str().map(SeparatorStyle::parse);
+            q.status_symbols = match status.at("symbols").as_str() {
                 Some("nerd") => StatusSymbols::Nerd,
                 Some("ascii") => StatusSymbols::Ascii,
                 _ => StatusSymbols::Unicode,
             };
         }
-        set(&mut q.vim, &settings["vimMode"]);
-        set(&mut q.attachments, &settings["attachments"]);
-        if settings["images"]["blockImages"] == true {
+        set(&mut q.vim, settings.at("vimMode"));
+        set(&mut q.attachments, settings.at("attachments"));
+        if settings.at("images").at("blockImages").as_bool() == Some(true) {
             q.attachments = false;
         }
-        set(&mut q.highlight, &settings["markdown"]["syntaxHighlight"]);
-        set(&mut q.autocomplete_emoji, &settings["autocomplete"]["emoji"]);
-        set(&mut q.autocomplete_models, &settings["autocomplete"]["modelMentions"]);
-        set(&mut q.autocomplete_github, &settings["autocomplete"]["githubRefs"]);
-        set(&mut q.overlays, &settings["overlays"]);
-        q.link_hover = link_hover(&settings["terminal"]["linkHover"], var(LINK_HOVER_ENV));
+        set(&mut q.highlight, settings.at("markdown").at("syntaxHighlight"));
+        set(&mut q.autocomplete_emoji, settings.at("autocomplete").at("emoji"));
+        set(&mut q.autocomplete_models, settings.at("autocomplete").at("modelMentions"));
+        set(&mut q.autocomplete_github, settings.at("autocomplete").at("githubRefs"));
+        set(&mut q.overlays, settings.at("overlays"));
+        q.link_hover = link_hover(settings.at("terminal").at("linkHover"), var(LINK_HOVER_ENV));
         q
     }
 }
@@ -350,8 +351,8 @@ fn install_notifications(app: &mut App, path_var: Option<String>) -> std::io::Re
 /// grammar warm-up (highlighting). Call once at startup, before the paint loop; fails when a thread cannot start.
 pub fn install_services(app: &mut App, path_var: Option<String>) -> std::io::Result<()> {
     let qol = app.qol().clone();
-    app.set_clipboard(tui::ClipboardService::spawn(
-        tui::SystemClipboard::with_env(path_var.clone(), std::env::vars().collect()).with_native_images(),
+    app.set_clipboard(tui::clipboard::ClipboardService::spawn(
+        tui::clipboard::SystemClipboard::with_env(path_var.clone(), std::env::vars().collect()).with_native_images(),
     )?);
     app.set_url_opener(config::browser::browser_opener(
         path_var.clone(),
@@ -372,7 +373,7 @@ pub fn install_services(app: &mut App, path_var: Option<String>) -> std::io::Res
     if qol.highlight {
         std::thread::Builder::new()
             .name("highlight-warm".into())
-            .spawn(tui::warm)?;
+            .spawn(tui::highlight::warm)?;
     }
     Ok(())
 }

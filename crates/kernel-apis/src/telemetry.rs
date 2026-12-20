@@ -4,11 +4,10 @@
 
 use crate::util::Clock;
 use crate::{ApiModule, Request};
-use rusqlite::Connection;
-use serde::Serialize;
-use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use telemetry::query::{self, CostGroupBy, QueryFilter};
+use ultron_json::{JsonEncode, JsonMap, JsonValue};
+use ultron_sqlite::Connection;
 
 const DEFAULT_LIMIT: usize = 50;
 const DEFAULT_TIMELINE_LIMIT: usize = 200;
@@ -43,20 +42,22 @@ impl TelemetryModule {
     }
 
     /// `cwd`: absent for this session's cwd, "all" for every cwd, else an absolute path.
-    fn cwd(&self, payload: &Map<String, Value>) -> Result<Option<String>, String> {
+    fn cwd(&self, payload: &JsonMap) -> Result<Option<String>, String> {
         match payload.get("cwd") {
-            None | Some(Value::Null) => Ok(Some(self.cwd.clone())),
-            Some(Value::String(cwd)) if cwd == ALL => Ok(None),
-            Some(Value::String(cwd)) if cwd.starts_with('/') => Ok(Some(cwd.clone())),
+            None | Some(JsonValue::Null) => Ok(Some(self.cwd.clone())),
+            Some(JsonValue::String(cwd)) if cwd == ALL => Ok(None),
+            Some(JsonValue::String(cwd)) if cwd.starts_with('/') => Ok(Some(cwd.clone())),
             _ => Err("telemetry cwd must be an absolute path or \"all\"".into()),
         }
     }
 
-    fn since(&self, payload: &Map<String, Value>) -> Result<Option<i64>, String> {
+    fn since(&self, payload: &JsonMap) -> Result<Option<i64>, String> {
         match payload.get("days") {
-            None | Some(Value::Null) => Ok(None),
+            None | Some(JsonValue::Null) => Ok(None),
             Some(days) => match days.as_f64() {
-                Some(days) if days > 0.0 => Ok(Some((self.now)() - (days * 86_400_000.0) as i64)),
+                Some(days) if days > 0.0 => {
+                    Ok(Some((self.now)() - (days * 86_400_000.0) as i64))
+                }
                 _ => Err("telemetry days must be a positive number".into()),
             },
         }
@@ -76,15 +77,23 @@ impl TelemetryModule {
     }
 
     /// The store, synced first (for `cwd` and `days` of the payload) unless `sync=False`.
-    fn store(&self, payload: &Map<String, Value>) -> Result<Connection, String> {
+    fn store(&self, payload: &JsonMap) -> Result<Connection, String> {
         let mut conn = self.open()?;
         if flag(payload, "sync", true)? {
-            self.sync_into(&mut conn, self.cwd(payload)?.as_deref(), self.since(payload)?)?;
+            self.sync_into(
+                &mut conn,
+                self.cwd(payload)?.as_deref(),
+                self.since(payload)?,
+            )?;
         }
         Ok(conn)
     }
 
-    fn filter(&self, payload: &Map<String, Value>, limit: Option<usize>) -> Result<QueryFilter, String> {
+    fn filter(
+        &self,
+        payload: &JsonMap,
+        limit: Option<usize>,
+    ) -> Result<QueryFilter, String> {
         Ok(QueryFilter {
             search: text(payload, "search")?,
             tool: text(payload, "tool")?,
@@ -99,59 +108,67 @@ impl TelemetryModule {
         })
     }
 
-    fn sync(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn sync(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let mut conn = self.open()?;
-        to_value(&self.sync_into(&mut conn, self.cwd(payload)?.as_deref(), self.since(payload)?)?)
+        to_value(&self.sync_into(
+            &mut conn,
+            self.cwd(payload)?.as_deref(),
+            self.since(payload)?,
+        )?)
     }
 
-    fn summary(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn summary(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let conn = self.store(payload)?;
         to_value(&query::summary(&conn, &self.filter(payload, None)?)?)
     }
 
-    fn sessions(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn sessions(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let conn = self.store(payload)?;
         let filter = self.filter(payload, Some(count(payload, "limit", DEFAULT_LIMIT)?))?;
         Ok(json!({"sessions": to_value(&query::sessions(&conn, &filter)?)?}))
     }
 
-    fn actions(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn actions(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let conn = self.store(payload)?;
         let filter = self.filter(payload, Some(count(payload, "limit", DEFAULT_LIMIT)?))?;
         Ok(json!({"actions": to_value(&query::actions(&conn, &filter)?)?}))
     }
 
-    fn action(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn action(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let id = required(payload, "id")?;
         let conn = self.store(payload)?;
         Ok(json!({"action": to_value(&query::action(&conn, &id)?)?}))
     }
 
-    fn timeline(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn timeline(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let session_id = required(payload, "session_id")?;
         let limit = count(payload, "limit", DEFAULT_TIMELINE_LIMIT)?;
         let conn = self.store(payload)?;
-        Ok(json!({"actions": to_value(&query::timeline(&conn, &session_id, Some(limit))?)?}))
+        Ok(
+            json!({"actions": to_value(&query::timeline(&conn, &session_id, Some(limit))?)?}),
+        )
     }
 
-    fn patterns(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn patterns(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let min_count = count(payload, "min_count", DEFAULT_MIN_COUNT as usize)? as i64;
         let conn = self.store(payload)?;
         let filter = self.filter(payload, Some(count(payload, "limit", DEFAULT_LIMIT)?))?;
         Ok(json!({"patterns": to_value(&query::patterns(&conn, &filter, min_count)?)?}))
     }
 
-    fn cost(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn cost(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let by = match text(payload, "by")?.as_deref() {
             None | Some("model") => CostGroupBy::Model,
             Some("session") => CostGroupBy::Session,
-            Some(_) => return Err("telemetry.cost by must be \"model\" or \"session\"".into()),
+            Some(_) => {
+                return Err("telemetry.cost by must be \"model\" or \"session\"".into());
+            }
         };
         let conn = self.store(payload)?;
         to_value(&query::cost(&conn, &self.filter(payload, None)?, by)?)
     }
 
-    fn scope_freeze(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn scope_freeze(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let name = required(payload, "name")?;
         let conn = self.store(payload)?;
         to_value(&query::scope_freeze(
@@ -162,49 +179,55 @@ impl TelemetryModule {
         )?)
     }
 
-    fn scope_list(&self) -> Result<Value, String> {
-        Ok(json!({"scopes": to_value(&query::scope_list(&self.open()?)?)?}))
+    fn scope_list(&self) -> Result<JsonValue, String> {
+        let conn = self.open()?;
+        let scopes = query::scope_list(&conn)?;
+        Ok(json!({"scopes": to_value(&scopes)?}))
     }
 
-    fn scope_show(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn scope_show(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let name = required(payload, "name")?;
-        Ok(json!({"scope": to_value(&query::scope_show(&self.open()?, &name)?)?}))
+        let conn = self.open()?;
+        let scope = query::scope_show(&conn, &name)?;
+        Ok(json!({"scope": to_value(&scope)?}))
     }
 
-    fn scope_delete(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn scope_delete(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let name = required(payload, "name")?;
-        Ok(json!({"deleted": query::scope_delete(&self.open()?, &name)?}))
+        let conn = self.open()?;
+        let deleted = query::scope_delete(&conn, &name)?;
+        Ok(json!({"deleted": deleted}))
     }
 }
 
-fn to_value(value: &impl Serialize) -> Result<Value, String> {
-    serde_json::to_value(value).map_err(|e| e.to_string())
+fn to_value(value: &impl JsonEncode) -> Result<JsonValue, String> {
+    Ok(value.to_json())
 }
 
-fn text(payload: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+fn text(payload: &JsonMap, key: &str) -> Result<Option<String>, String> {
     match payload.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
         _ => Err(format!("telemetry {key} must be a nonempty string")),
     }
 }
 
-fn required(payload: &Map<String, Value>, key: &str) -> Result<String, String> {
+fn required(payload: &JsonMap, key: &str) -> Result<String, String> {
     text(payload, key)?.ok_or_else(|| format!("telemetry {key} is required"))
 }
 
-fn flag(payload: &Map<String, Value>, key: &str, default: bool) -> Result<bool, String> {
+fn flag(payload: &JsonMap, key: &str, default: bool) -> Result<bool, String> {
     match payload.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(yes)) => Ok(*yes),
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::Bool(yes)) => Ok(*yes),
         _ => Err(format!("telemetry {key} must be True or False")),
     }
 }
 
 /// A positive integer field, else `default`.
-fn count(payload: &Map<String, Value>, key: &str, default: usize) -> Result<usize, String> {
+fn count(payload: &JsonMap, key: &str, default: usize) -> Result<usize, String> {
     match payload.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None | Some(JsonValue::Null) => Ok(default),
         Some(value) => match value.as_u64() {
             Some(n) if n >= 1 => Ok(n as usize),
             _ => Err(format!("telemetry {key} must be an integer of at least 1")),
@@ -217,7 +240,7 @@ impl ApiModule for TelemetryModule {
         &["telemetry."]
     }
 
-    fn handle(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         let payload = request.payload;
         if kernel::ops::find(request.kind).is_none() {
             return Err(kernel::ops::not_wired(request.kind));

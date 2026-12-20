@@ -1,76 +1,107 @@
-//! Signal handling without `unsafe`: SIGINT, SIGTERM and SIGHUP are caught by `signal-hook` handlers and read on a
-//! thread of their own. They are never blocked: a blocked mask is inherited through spawn and exec, so kernels, shells
-//! and git ignored SIGTERM (a `timeout` in `bash()` never fired); caught handlers reset to the default on exec.
+//! Process signal handling without `unsafe`: SIGINT, SIGTERM and SIGHUP are caught via
+//! `proc_shim::SignalPipe` and read on a dedicated thread without blocking the signal mask.
 //!
-//! A role or mode installs its handler ([`set_handler`]); it runs on a fresh thread so it may wait (abort a turn,
-//! release workers). A second signal while a handler runs exits at once with the signal's exit code. Without a
-//! handler the process dies of the signal as it would have unblocked.
-//!
-//! [`child`] runs child processes with a timeout, cancel and stop.
+//! Children inherit default signal handling so timeouts and SIGTERM still reach them.
+//! [`child`] runs child processes with timeout, cancel and group-stop bounds.
 
 pub mod child;
 
-use nix::sys::signal::Signal;
-use signal_hook::iterator::Signals;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::fmt;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use nix::sys::signal::Signal as Sig;
+/// Signals handled or sent by Ultron.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum Sig {
+    SIGHUP = proc_shim::sys::SIGHUP,
+    SIGINT = proc_shim::sys::SIGINT,
+    SIGKILL = proc_shim::sys::SIGKILL,
+    SIGTERM = proc_shim::sys::SIGTERM,
+}
 
-/// The signals handled here.
-pub const HANDLED: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
+impl TryFrom<i32> for Sig {
+    type Error = ();
 
-pub type Handler = Arc<dyn Fn(Signal) + Send + Sync>;
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        match value {
+            proc_shim::sys::SIGHUP => Ok(Self::SIGHUP),
+            proc_shim::sys::SIGINT => Ok(Self::SIGINT),
+            proc_shim::sys::SIGKILL => Ok(Self::SIGKILL),
+            proc_shim::sys::SIGTERM => Ok(Self::SIGTERM),
+            _ => Err(()),
+        }
+    }
+}
+
+impl fmt::Display for Sig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::SIGHUP => "SIGHUP",
+            Self::SIGINT => "SIGINT",
+            Self::SIGKILL => "SIGKILL",
+            Self::SIGTERM => "SIGTERM",
+        };
+        f.write_str(name)
+    }
+}
+
+/// The signals caught by [`install`].
+pub const HANDLED: [Sig; 3] = [Sig::SIGINT, Sig::SIGTERM, Sig::SIGHUP];
+
+pub type Handler = Arc<dyn Fn(Sig) + Send + Sync>;
 
 static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 static STARTED: OnceLock<()> = OnceLock::new();
 static HANDLING: AtomicBool = AtomicBool::new(false);
-/// The last handled signal received (its number, set in the signal handler itself), 0 before any.
-static RECEIVED: AtomicUsize = AtomicUsize::new(0);
 
-/// `process.kill(pid, 0)` succeeds or fails with EPERM: a process with this pid exists (EPERM: one this user may not
-/// signal). Pid 0 and pids beyond `i32` name no single process.
+/// Returns whether a process with `pid` exists (`kill(pid, 0)` succeeds or fails with `EPERM`).
 pub fn pid_alive(pid: u32) -> bool {
-    match i32::try_from(pid) {
-        Ok(raw) if raw > 0 => match nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None) {
-            Ok(()) => true,
-            Err(error) => error == nix::errno::Errno::EPERM,
-        },
-        _ => false,
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    if raw <= 0 {
+        return false;
+    }
+    match proc_shim::kill(raw, 0) {
+        Ok(()) => true,
+        Err(error) => error.raw_os_error() == Some(proc_shim::sys::EPERM),
     }
 }
 
+/// Sends `signal` to the current process.
+pub fn raise(signal: Sig) -> io::Result<()> {
+    proc_shim::raise(signal as i32)
+}
+
 /// The exit code a signal ends a process with (`128 + n`: SIGINT 130, SIGTERM 143, SIGHUP 129).
-pub fn exit_code(signal: Signal) -> i32 {
+pub fn exit_code(signal: Sig) -> i32 {
     128 + signal as i32
 }
 
-/// Catch the handled signals and start reading them. Call once, first thing in `main`.
+/// Catches [`HANDLED`] signals and starts the dispatch thread. Safe to call more than once.
 pub fn install() -> Result<(), String> {
     if STARTED.get().is_some() {
         return Ok(());
     }
-    for signal in HANDLED {
-        signal_hook::flag::register_usize(signal as i32, &RECEIVED, signal as usize).map_err(|e| e.to_string())?;
-    }
-    let mut signals = Signals::new(HANDLED.map(|s| s as i32)).map_err(|e| e.to_string())?;
-    let handled: nix::sys::signal::SigSet = HANDLED.into_iter().collect();
-    handled.thread_unblock().map_err(|e| e.to_string())?;
+    let raw_signals = HANDLED.map(|signal| signal as i32);
+    let pipe = proc_shim::SignalPipe::install(&raw_signals).map_err(|err| err.to_string())?;
     let _ = STARTED.set(());
     std::thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
-            for number in signals.forever() {
-                if let Ok(signal) = Signal::try_from(number) {
+            while let Some(number) = pipe.next_signal() {
+                if let Ok(signal) = Sig::try_from(number) {
                     dispatch(signal);
                 }
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|err| err.to_string())?;
     Ok(())
 }
 
-fn dispatch(signal: Signal) {
+fn dispatch(signal: Sig) {
     let handler = HANDLER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -84,24 +115,27 @@ fn dispatch(signal: Signal) {
     std::thread::spawn(move || handler(signal));
 }
 
-/// Die of `signal` with its default action, as an uncaught signal would have.
-fn die(signal: Signal) -> ! {
-    let _ = signal_hook::low_level::emulate_default_handler(signal as i32);
+/// Ends the process with `signal`'s default action, as an uncaught signal would.
+fn die(signal: Sig) -> ! {
+    let _ = proc_shim::emulate_default(signal as i32);
     std::process::exit(exit_code(signal));
 }
 
-/// A handled signal this process received (recorded by the signal handler, before any reader runs). Lets a mode
-/// tell input that ended because of a signal (the terminal went away) from input that ended on its own.
-pub fn received() -> Option<Signal> {
-    Signal::try_from(RECEIVED.load(Ordering::SeqCst) as i32).ok()
+/// Last handled signal received by this process (recorded inside the signal handler).
+pub fn received() -> Option<Sig> {
+    Sig::try_from(proc_shim::last_received()).ok()
 }
 
-/// Handle the signals with `handler` from now on (replacing any previous one).
+/// Installs `handler` for caught signals, replacing any previous handler.
 pub fn set_handler(handler: Handler) {
-    *HANDLER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handler);
+    *HANDLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handler);
 }
 
-/// Back to the default action.
+/// Restores the default action for caught signals.
 pub fn clear_handler() {
-    *HANDLER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *HANDLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }

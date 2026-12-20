@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use ai::OrderedMap;
+use ultron_json::JsonValue as Value;
 
 use super::diffs::{PreparedDiffs, changed_lines, prepare_diffs};
 use super::publish::{finalize_posted_threads, persist_review_state, publish_review, write_posted_review_record};
@@ -24,7 +25,7 @@ pub const MAX_REPLY_CHARS: usize = 2000;
 pub const MAX_REVIEW_RECORDS: usize = 200;
 
 pub(super) fn thread_states(
-    threads: indexmap::IndexMap<i64, crate::github::ReviewThread>,
+    threads: OrderedMap<i64, crate::github::ReviewThread>,
     review_comments: &[Comment],
     me: &str,
 ) -> HashMap<i64, ThreadState> {

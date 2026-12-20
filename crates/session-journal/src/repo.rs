@@ -1,8 +1,8 @@
 //! `jsonl/repo.ts`: the file-backed session repository over the layout of [`crate::catalog`].
 
 use crate::catalog::{
-    absolute, directory_files, metadata_from_header, read_metadata, session_directories, session_directory_name,
-    session_file_name,
+    absolute, directory_files, metadata_from_header, read_metadata, session_directories,
+    session_directory_name, session_file_name,
 };
 use crate::codec::{self, JSONL_FORMAT_VERSION, JSONL_STORAGE_VERSION, ParsedHeader};
 use crate::fork::{ForkInput, ForkOptions, run_fork};
@@ -10,8 +10,8 @@ use crate::legacy_v3::LegacyV3Source;
 use crate::session::Session;
 use crate::storage::JsonlStorage;
 use crate::{SharedClock, io, lock_clock};
-use serde_json::Map;
 use std::path::{Path, PathBuf};
+use ultron_json::JsonMap as Map;
 
 /// `JsonlSessionMetadata`.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,21 +54,27 @@ impl SessionRepo {
         let directory = self.directory(cwd);
         let suffix = format!("_{}.jsonl", jsrt::uri::encode_component(id));
         if let Ok(entries) = std::fs::read_dir(&directory) {
-            for entry in entries.flatten() {
-                if !entry.file_type().is_ok_and(|t| t.is_dir())
+            let exists = entries.flatten().any(|entry| {
+                !entry.file_type().is_ok_and(|t| t.is_dir())
                     && entry.file_name().to_string_lossy().ends_with(&suffix)
-                {
-                    return Err(format!("Session already exists: {id}"));
-                }
+            });
+            if exists {
+                return Err(format!("Session already exists: {id}"));
             }
         }
-        std::fs::create_dir_all(&directory)
-            .map_err(|e| format!("Failed to create sessions directory {}: {e}", directory.display()))?;
+        std::fs::create_dir_all(&directory).map_err(|e| {
+            format!("Failed to create sessions directory {}: {e}", directory.display())
+        })?;
         Ok(directory.join(session_file_name(created_at, id)))
     }
 
     /// `create`: an empty session (header only) for `cwd`.
-    pub fn create(&self, cwd: &str, id: Option<&str>, parent_session_id: Option<&str>) -> Result<Session, String> {
+    pub fn create(
+        &self,
+        cwd: &str,
+        id: Option<&str>,
+        parent_session_id: Option<&str>,
+    ) -> Result<Session, String> {
         let (created_at, id) = {
             let mut clock = lock_clock(&self.clock);
             let created_at = clock.now();
@@ -87,7 +93,8 @@ impl SessionRepo {
         if let Some(parent) = parent_session_id {
             header.insert("parentSessionId".into(), parent.into());
         }
-        let storage = JsonlStorage::create(&path, header.clone(), &[], &mut *lock_clock(&self.clock))?;
+        let storage =
+            JsonlStorage::create(&path, header.clone(), &[], &mut *lock_clock(&self.clock))?;
         let metadata = metadata_from_header(&header, &path, io::mtime_ms(&path).unwrap_or(0.0));
         Ok(Session::new(metadata, storage, self.clock.clone()))
     }
@@ -137,11 +144,19 @@ impl SessionRepo {
     }
 
     /// `fork` of a closed session (an open one is forked through [`Session::fork_into`]).
-    pub fn fork(&self, source: &Metadata, options: &ForkOptions, id: Option<&str>) -> Result<Session, String> {
+    pub fn fork(
+        &self,
+        source: &Metadata,
+        options: &ForkOptions,
+        id: Option<&str>,
+    ) -> Result<Session, String> {
         let first = io::first_line(&source.path)
             .ok()
             .and_then(|(line, terminated)| terminated.then_some(line));
-        let legacy = matches!(first.as_deref().map(codec::parse_header), Some(Ok(ParsedHeader::V3(_))));
+        let legacy = matches!(
+            first.as_deref().map(codec::parse_header),
+            Some(Ok(ParsedHeader::V3(_)))
+        );
         let legacy_source = if legacy {
             let source_v3 = LegacyV3Source::read(&source.path, &mut *lock_clock(&self.clock))?;
             if codec::header_str(&source_v3.header, "id") != Some(source.id.as_str())

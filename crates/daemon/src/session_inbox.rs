@@ -4,7 +4,7 @@
 
 use crate::chord::{Service, ServiceError};
 use crate::routed::Hub;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::sync::Weak;
 
 pub fn prompt_call(message: &str) -> Value {

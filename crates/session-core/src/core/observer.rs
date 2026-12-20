@@ -1,3 +1,4 @@
+use crate::json_ext::JsonExt;
 use super::*;
 use delegation::usage::{Measurement, ReserveRequest};
 use std::collections::VecDeque;
@@ -75,7 +76,7 @@ impl Observer {
 
 fn parse(response: &AssistantMessage, mask: &dyn Fn(&str) -> String) -> Option<Suggestion> {
     let text = single_text_response(response)?;
-    let value: Value = serde_json::from_str(strip_json_fence(text)).ok()?;
+    let value: Value = ultron_json::from_json_str(strip_json_fence(text)).ok()?;
     let (raw_topic, raw_explanation) = extract_suggestion_fields(&value)?;
     let topic = mask(raw_topic.trim());
     let explanation = mask(raw_explanation.trim());
@@ -259,7 +260,7 @@ impl Core {
                 .durable
                 .chat
                 .live(durable::ROOT_CONVERSATION_ID)
-                .is_ok_and(|live| !live["run"].is_null())
+                .is_ok_and(|live| !live.at("run").is_null())
     }
 
     fn deliver_observer_suggestion(&mut self, suggestion: Suggestion) {
@@ -343,7 +344,7 @@ fn build_observer_context(messages: &[Message], mask: &dyn Fn(&str) -> String) -
             .rev()
             .collect();
         remaining = remaining.saturating_sub(tail.chars().count());
-        parts.push(format!("{}: {}", value["role"].as_str().unwrap_or("message"), tail));
+        parts.push(format!("{}: {}", value.at("role").as_str().unwrap_or("message"), tail));
         if remaining == 0 {
             break;
         }
@@ -405,35 +406,29 @@ fn stream_observer_response(
     signal: &AbortSignal,
 ) -> (Option<AssistantMessage>, Option<ai::Usage>) {
     let mut partial_usage = None;
-    let response = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let response = ultron_async::block_on(async {
+        let mut sink = |event: &ai::AssistantMessageEvent| {
+            partial_usage = Some(event_partial_usage(event));
+        };
+        let work = provider.stream(model, context, options, &mut sink);
+        let mut work = pin!(work);
+        let mut cancelled = pin!(signal.cancelled());
+        ultron_async::time::timeout(
+            Duration::from_secs(30),
+            std::future::poll_fn(|cx| {
+                if let Poll::Ready(response) = work.as_mut().poll(cx) {
+                    return Poll::Ready(Some(response));
+                }
+                if cancelled.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                Poll::Pending
+            }),
+        )
+        .await
         .ok()
-        .and_then(|runtime| {
-            runtime.block_on(async {
-                let mut sink = |event: &ai::AssistantMessageEvent| {
-                    partial_usage = Some(event_partial_usage(event));
-                };
-                let work = provider.stream(model, context, options, &mut sink);
-                let mut work = pin!(work);
-                let mut cancelled = pin!(signal.cancelled());
-                tokio::time::timeout(
-                    Duration::from_secs(30),
-                    std::future::poll_fn(|cx| {
-                        if let Poll::Ready(response) = work.as_mut().poll(cx) {
-                            return Poll::Ready(Some(response));
-                        }
-                        if cancelled.as_mut().poll(cx).is_ready() {
-                            return Poll::Ready(None);
-                        }
-                        Poll::Pending
-                    }),
-                )
-                .await
-                .ok()
-                .flatten()
-            })
-        });
+        .flatten()
+    });
     (response, partial_usage)
 }
 

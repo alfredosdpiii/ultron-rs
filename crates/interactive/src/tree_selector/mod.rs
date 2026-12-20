@@ -6,14 +6,15 @@
 mod format;
 mod render;
 
+use crate::json_ext::JsonExt;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use jsrt::date;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
-use tui::Input;
-use tui::KeybindingsManager;
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
 use tui::truncate_to_width;
 use tui::{Component, Text};
 
@@ -190,14 +191,14 @@ impl TreeList {
     }
 
     fn record_tool_calls(&mut self, entry: &Value) {
-        if entry["type"] != "message" || entry["message"]["role"] != "assistant" {
+        if entry.at("type").as_str() != Some("message") || entry.at("message").at("role").as_str() != Some("assistant") {
             return;
         }
-        for block in entry["message"]["content"].as_array().into_iter().flatten() {
-            if block["type"] == "toolCall" {
+        for block in entry.at("message").at("content").as_array().into_iter().flatten() {
+            if block.at("type").as_str() == Some("toolCall") {
                 self.tool_calls.insert(
                     s(block, "id").unwrap_or("").to_string(),
-                    (s(block, "name").unwrap_or("").to_string(), block["arguments"].clone()),
+                    (s(block, "name").unwrap_or("").to_string(), block.at("arguments").clone()),
                 );
             }
         }
@@ -288,9 +289,9 @@ impl TreeList {
         if self.leaf.as_deref() == Some(id_of(entry)) {
             return false;
         }
-        let stop = s(&entry["message"], "stopReason");
+        let stop = s(entry.at("message"), "stopReason");
         let error_or_aborted = stop.is_some_and(|r| !r.is_empty() && r != "stop" && r != "toolUse");
-        !has_text(&entry["message"]["content"]) && !error_or_aborted
+        !has_text(entry.at("message").at("content")) && !error_or_aborted
     }
 
     fn matches_filter_mode(&self, node: &Node, kind: &str, role: &str) -> bool {
@@ -313,7 +314,7 @@ impl TreeList {
         if kind == "usage" {
             return false;
         }
-        let role = entry["message"]["role"].as_str().unwrap_or("");
+        let role = entry.at("message").at("role").as_str().unwrap_or("");
         if self.is_empty_non_leaf_assistant(entry, kind, role) {
             return false;
         }
@@ -712,13 +713,13 @@ impl TreeSelector {
         fn add(nodes: &mut Vec<Node>, value: &Value) -> usize {
             let index = nodes.len();
             nodes.push(Node {
-                entry: value["entry"].clone(),
-                checkpoint: value["checkpoint"] == true,
+                entry: value.at("entry").clone(),
+                checkpoint: value.at("checkpoint").as_bool() == Some(true),
                 children: Vec::new(),
-                label: value["label"].as_str().map(str::to_string),
-                label_timestamp: value["labelTimestamp"].as_str().map(str::to_string),
+                label: value.at("label").as_str().map(str::to_string),
+                label_timestamp: value.at("labelTimestamp").as_str().map(str::to_string),
             });
-            let children: Vec<usize> = value["children"]
+            let children: Vec<usize> = value.at("children")
                 .as_array()
                 .into_iter()
                 .flatten()

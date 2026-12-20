@@ -4,11 +4,12 @@
 //! clock per wake-up), a failed delivery waits [`RETRY_MS`], a gone session is dropped, workers' reports replace
 //! what it holds, and a journal cancel without a server takes the session's locks.
 
+use crate::common::JsonExt;
 use daemon::catalog::Meta;
 use daemon::prompt_schedules::{Deliver, Delivery, Scheduler, cancel_in_journal, fire_call, scan_sessions};
 use kernel_apis::ManualTickClock;
 use kernel_apis::prompt_schedule::{Kind, NAMESPACE, RETRY_MS, Schedule, State, scan_journal};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_journal::{SessionRepo, SystemClock, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -119,7 +120,7 @@ fn poke(s: &Scheduler) {
 
 #[test]
 fn daemon_prompt_schedules_scan_reads_only_the_sessions_own_last_values() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let probe = session_with(dir.path(), &[]);
     let own = |id: &str, due: i64, state: State| schedule(id, &probe.id, Some(due), state).to_json();
     // Another session's journal: its own id differs, so a value written with `probe`'s id is foreign to it.
@@ -181,7 +182,7 @@ fn daemon_prompt_schedules_scan_reads_only_the_sessions_own_last_values() {
 
 #[test]
 fn daemon_prompt_schedules_missed_slots_fire_once_on_start_then_wait_for_the_next() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let probe = session_with(dir.path(), &[]);
     let repo = SessionRepo::new(dir.path(), SystemClock::shared());
     let mut session = repo
@@ -224,7 +225,7 @@ fn daemon_prompt_schedules_missed_slots_fire_once_on_start_then_wait_for_the_nex
 
 #[test]
 fn daemon_prompt_schedules_retry_waits_and_a_gone_session_is_dropped() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let probe = session_with(dir.path(), &[]);
     let clock = ManualTickClock::new(T0);
     let (s, deliveries, recorder) = scheduler(&clock);
@@ -269,7 +270,7 @@ fn daemon_prompt_schedules_retry_waits_and_a_gone_session_is_dropped() {
 
 #[test]
 fn daemon_prompt_schedules_cancel_in_journal_takes_the_locks_and_writes_the_cancel() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let probe = session_with(dir.path(), &[]);
     let repo = SessionRepo::new(dir.path(), SystemClock::shared());
     let mut session = repo
@@ -299,7 +300,7 @@ fn daemon_prompt_schedules_cancel_in_journal_takes_the_locks_and_writes_the_canc
 
 #[test]
 fn daemon_prompt_schedules_hold_the_server_while_any_is_pending_and_keep_the_last_failure() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let probe = session_with(dir.path(), &[]);
     let mut session = SessionRepo::new(dir.path(), SystemClock::shared())
         .open(&session_journal::catalog::read_metadata(&probe.path).unwrap())
@@ -360,7 +361,7 @@ fn daemon_prompt_schedules_hold_the_server_while_any_is_pending_and_keep_the_las
 fn daemon_prompt_schedules_recover_pr_watch_identity_baseline_and_cancel_from_journal() {
     use daemon::prompt_schedules::in_journal;
     use kernel_apis::prompt_schedule::{Observation, Operation, Watch, WatchMode};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let meta = session_with(dir.path(), &[]);
     let clock = ManualTickClock::new(T0);
     let mut watch = schedule("sch-watch", &meta.id, Some(T0), State::Active);
@@ -385,5 +386,8 @@ fn daemon_prompt_schedules_recover_pr_watch_identity_baseline_and_cancel_from_jo
     let cancelled = scan_journal(&meta.path);
     assert_eq!(cancelled[0].state, State::Cancelled);
     assert!(cancelled[0].next_due.is_none());
-    assert_eq!(cancelled[0].view()["operation"]["repo"], "acme/widget");
+    assert_eq!(
+        cancelled[0].view().at("operation").at("repo").as_str(),
+        Some("acme/widget")
+    );
 }

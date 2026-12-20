@@ -3,6 +3,7 @@
 //! crates/interactive/tests/startup_notices.rs), and `maybeWarnAboutAnthropicSubscriptionAuth`'s credential lookup
 //! (the decision is replayed there too).
 
+use crate::json_ext::JsonExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,8 +20,8 @@ fn env_in(root: &Path) -> Env {
     }
 }
 
-fn profile(settings: &str) -> (tempfile::TempDir, Env) {
-    let dir = tempfile::tempdir().unwrap();
+fn profile(settings: &str) -> (crate::test_temp::TempDir, Env) {
+    let dir = crate::test_temp::tempdir().unwrap();
     for sub in ["agent", "cwd", "home", "pkg/docs"] {
         std::fs::create_dir_all(dir.path().join(sub)).unwrap();
     }
@@ -29,8 +30,8 @@ fn profile(settings: &str) -> (tempfile::TempDir, Env) {
     (dir, env)
 }
 
-fn saved(dir: &Path) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(dir.join("agent/settings.json")).unwrap()).unwrap()
+fn saved(dir: &Path) -> ultron_json::JsonValue {
+    ultron_json::from_json_str(&std::fs::read_to_string(dir.join("agent/settings.json")).unwrap()).unwrap()
 }
 
 #[test]
@@ -54,7 +55,7 @@ fn cli_startup_changelog_shows_new_entries_and_records_the_version() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(saved(dir.path())["lastChangelogVersion"], version);
+    assert_eq!(saved(dir.path()).at("lastChangelogVersion"), version);
     // Seen now: nothing more to show.
     assert_eq!(cli::startup_checks::startup_changelog(&env), None);
 }
@@ -65,7 +66,7 @@ fn cli_startup_changelog_first_run_shows_and_records_nothing_and_collapses_on_re
     std::fs::write(dir.path().join("pkg/CHANGELOG.md"), "## [99.0.0]\n\n- Future\n").unwrap();
     assert_eq!(cli::startup_checks::startup_changelog(&env), None);
     // client-tui.ts never writes the setting: a first run leaves settings.json as it was.
-    assert_eq!(saved(dir.path()), serde_json::json!({}));
+    assert_eq!(saved(dir.path()), json!({}));
 
     let (dir, env) = profile(r#"{"lastChangelogVersion":"0.0.1","collapseChangelog":true}"#);
     std::fs::write(dir.path().join("pkg/CHANGELOG.md"), "## [99.0.0]\n\n- Future\n").unwrap();

@@ -3,13 +3,14 @@
 //! note on that write; the write itself is never refused. Servers start on first use, from the session's PATH or,
 //! when missing there, through `mise exec` (which installs them), and are shared by every lane of the session.
 
+use crate::json_ext::JsonExt;
 pub mod client;
 pub mod servers;
 
 use client::{Client, Diagnostic, Unready};
 use host::file_hooks::{FileWriteGuard, Verdict, inside};
 use jsrt::sync;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use servers::Spec;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -395,7 +396,7 @@ fn describe(server: &str, file: &str, errors: &[Diagnostic]) -> Option<String> {
             Some((cut, _)) => format!("{}…", &message[..cut]),
             None => message,
         };
-        let code = error.code.as_ref().map_or_default(|code| format!("{code} "));
+        let code = error.code.as_ref().map_or_else(String::new, |code| format!("{code} "));
         lines.push(format!("  {}:{} {code}{message}", error.line + 1, error.column + 1));
     }
     if errors.len() > MAX_SHOWN {

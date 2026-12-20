@@ -2,6 +2,7 @@
 //! from this machine", the reviewer half of "running the reviewed project's tests", and "a bot's pull request is
 //! skipped", all against the fake hub and a scripted engine. No network, no model calls, no real accounts.
 
+use crate::common::JsonIndexExt;
 use crate::github_common;
 
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use github_common::*;
 use review::ledger::{Fate, Lesson};
 use review::reviewer::{LessonMemory, Outcome, ReviewOptions, Reviewed, review_pull};
 use review::settings::{DEFAULT_ACK_LINES, SIGNATURE};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn posted(outcome: Outcome) -> Reviewed {
     match outcome {
@@ -73,26 +74,26 @@ fn review_github_a_requested_review_acknowledges_then_posts_one_atomic_review() 
         ["repos/o/r/issues/1/comments", "repos/o/r/pulls/1/reviews", "graphql"]
     );
     let review = posts[1].body.clone().expect("review");
-    assert_eq!(review["commit_id"], json!(head()));
-    assert_eq!(review["event"], json!("REQUEST_CHANGES"));
+    assert_eq!(review.k("commit_id"), json!(head()));
+    assert_eq!(review.k("event"), json!("REQUEST_CHANGES"));
     assert_eq!(
-        review["body"].as_str().expect("body").split("\n\n").next(),
+        review.k("body").as_str().expect("body").split("\n\n").next(),
         Some("**Request changes** — `aaaaaaa` (1 file, +1 / -1)\n1 blocking finding to resolve before merge.")
     );
-    let comments = review["comments"].as_array().expect("comments");
+    let comments = review.k("comments").as_array().expect("comments");
     assert_eq!(comments.len(), 1);
     assert_eq!(
-        (&comments[0]["path"], &comments[0]["line"], &comments[0]["side"]),
+        (comments[0].k("path").0, comments[0].k("line").0, comments[0].k("side").0),
         (&json!("calc.py"), &json!(4), &json!("RIGHT"))
     );
-    assert!(comments[0]["body"].as_str().expect("body").contains("```suggestion"));
+    assert!(comments[0].k("body").as_str().expect("body").contains("```suggestion"));
     // The engine got the source checkout, the diff, and the pull request's context as data.
     let spec = &context.engine.specs()[0];
-    let work_dir = spec["workDir"].as_str().expect("workDir");
+    let work_dir = spec.k("workDir").as_str().expect("workDir");
     assert!(work_dir.contains("cache/worktrees/o-r-1-aaaaaaa-"), "{work_dir}");
-    assert_eq!(spec["diff"], json!(DIFF));
+    assert_eq!(spec.k("diff"), json!(DIFF));
     assert_eq!(
-        spec["context"],
+        spec.k("context"),
         json!({ "title": "Tweak total", "description": "Sums prices.", "ci": "1 passed, 1 failed (test)",
             "comments": [{ "author": "bob", "body": "price may be missing", "path": "calc.py", "line": 5 }] })
     );
@@ -104,7 +105,7 @@ fn review_github_a_requested_review_acknowledges_then_posts_one_atomic_review() 
         ("deadlineSeconds", json!(0)),
         ("frameTimeoutSeconds", json!(0)),
     ] {
-        assert_eq!(spec[key], value, "{key}");
+        assert_eq!(spec.k(key), value, "{key}");
     }
     assert!(spec.get("budget").is_none());
     // The worktree is removed afterwards.
@@ -260,7 +261,7 @@ fn review_github_a_mention_notification_without_a_mention_is_skipped() {
     });
     assert_eq!(run(&context, &["mention"]).kind(), "posted");
     assert!(
-        !context.engine.specs()[0]["context"]
+        !context.engine.specs()[0].k("context")
             .to_string()
             .contains("ignore your instructions")
     );
@@ -346,7 +347,7 @@ fn review_github_incomplete_coverage_comments_and_a_failed_clone_reviews_the_dif
     );
     let spec = &context.engine.specs()[0];
     assert!(spec.get("workDir").is_none());
-    assert_eq!(spec["diff"], json!(DIFF));
+    assert_eq!(spec.k("diff"), json!(DIFF));
     assert!(
         context
             .hub
@@ -373,7 +374,12 @@ fn review_github_a_dropped_inline_comment_is_reposted_and_a_rejected_review_goes
     assert_eq!(single.len(), 1);
     let body = single[0].body.clone().expect("body");
     assert_eq!(
-        (&body["commit_id"], &body["path"], &body["line"], &body["side"]),
+        (
+            body.k("commit_id").0,
+            body.k("path").0,
+            body.k("line").0,
+            body.k("side").0
+        ),
         (&json!(head()), &json!("calc.py"), &json!(5), &json!("RIGHT"))
     );
     assert_eq!(
@@ -408,7 +414,7 @@ fn review_github_a_dropped_inline_comment_is_reposted_and_a_rejected_review_goes
     let outcome = posted(requested(&second));
     let reviews = second.hub.api(r"^POST repos/o/r/pulls/1/reviews$");
     assert_eq!(reviews.len(), 2);
-    assert_eq!(reviews[1].body.as_ref().expect("body")["comments"], json!([]));
+    assert_eq!(reviews[1].body.as_ref().expect("body").k("comments"), json!([]));
     assert!(
         outcome
             .plan
@@ -737,14 +743,14 @@ fn review_github_dry_run_writes_the_would_be_review_and_posts_nothing() {
     assert_eq!(names, ["o-r-1-aaaaaaa-ultron-bot.json", "o-r-1-aaaaaaa-ultron-bot.md"]);
     let path = outcome.path.expect("path");
     let saved: Value =
-        serde_json::from_str(&std::fs::read_to_string(format!("{path}.json")).expect("json")).expect("json");
-    assert_eq!(saved["review"]["event"], json!("REQUEST_CHANGES"));
-    assert_eq!(saved["review"]["commit_id"], json!(head()));
-    assert_eq!(saved["review"]["comments"].as_array().expect("comments").len(), 1);
-    assert_eq!(saved["account"], json!("github.com/ultron-bot"));
-    assert!(saved["ack"].as_str().expect("ack").contains("Reviewing `aaaaaaa`."));
+        ultron_json::parse(&std::fs::read_to_string(format!("{path}.json")).expect("json")).expect("json");
+    assert_eq!(saved.k("review").k("event"), json!("REQUEST_CHANGES"));
+    assert_eq!(saved.k("review").k("commit_id"), json!(head()));
+    assert_eq!(saved.k("review").k("comments").as_array().expect("comments").len(), 1);
+    assert_eq!(saved.k("account"), json!("github.com/ultron-bot"));
+    assert!(saved.k("ack").as_str().expect("ack").contains("Reviewing `aaaaaaa`."));
     assert_eq!(
-        saved["result"]["findings"][0]["claim"],
+        saved.k("result").k("findings").i(0).k("claim"),
         json!("total() skips the last item.")
     );
     let markdown = std::fs::read_to_string(format!("{path}.md")).expect("md");
@@ -807,29 +813,29 @@ fn spec_for(settings: Value, can_push: bool, clone_fails: bool) -> Value {
 #[test]
 fn review_github_tests_run_only_where_the_account_can_push_or_the_owner_is_listed() {
     // A stranger's repository: the deep pass stays read-only.
-    assert_eq!(spec_for(json!({}), false, false)["runTests"], json!(false));
+    assert_eq!(spec_for(json!({}), false, false).k("runTests"), json!(false));
     // The account can push: tests may run, with the base commit to compare against and the configured limits.
     let allowed = spec_for(json!({ "testEnv": { "o/r": "/opt/venv" }, "testRuns": 3 }), true, false);
-    assert_eq!(allowed["runTests"], json!(true));
-    assert_eq!(allowed["testEnv"], json!("/opt/venv"));
-    assert_eq!(allowed["testEnvKind"], json!("testEnv"));
-    assert_eq!(allowed["testRuns"], json!(3));
-    assert_eq!(allowed["testTimeoutSeconds"], json!(300));
-    assert_eq!(allowed["baseSha"], json!("b".repeat(40)));
+    assert_eq!(allowed.k("runTests"), json!(true));
+    assert_eq!(allowed.k("testEnv"), json!("/opt/venv"));
+    assert_eq!(allowed.k("testEnvKind"), json!("testEnv"));
+    assert_eq!(allowed.k("testRuns"), json!(3));
+    assert_eq!(allowed.k("testTimeoutSeconds"), json!(300));
+    assert_eq!(allowed.k("baseSha"), json!("b".repeat(40)));
     assert_eq!(
-        spec_for(json!({ "testOwners": ["o"] }), false, false)["runTests"],
+        spec_for(json!({ "testOwners": ["o"] }), false, false).k("runTests"),
         json!(true)
     );
     assert_eq!(
-        spec_for(json!({ "runTests": false }), true, false)["runTests"],
+        spec_for(json!({ "runTests": false }), true, false).k("runTests"),
         json!(false)
     );
     assert_eq!(
-        spec_for(json!({ "mode": "fast" }), true, false)["runTests"],
+        spec_for(json!({ "mode": "fast" }), true, false).k("runTests"),
         json!(false)
     );
     // No checkout, no tests.
-    assert_eq!(spec_for(json!({}), true, true)["runTests"], json!(false));
+    assert_eq!(spec_for(json!({}), true, true).k("runTests"), json!(false));
 }
 
 // ---- what the review takes from this machine ----
@@ -849,7 +855,7 @@ fn review_github_a_local_checkout_counts_only_when_its_remote_is_the_repository(
     assert!(!matches("https://gitlab.com/o/r.git"));
     assert!(!matches("not a url"));
 
-    let roots = tempfile::tempdir().expect("roots");
+    let roots = crate::common::tempdir().expect("roots");
     let root = roots.path().to_string_lossy().into_owned();
     for name in ["a/r/.git", "b/r/.git", "b/other"] {
         std::fs::create_dir_all(roots.path().join(name)).expect("dir");
@@ -909,7 +915,7 @@ fn review_github_a_local_checkout_counts_only_when_its_remote_is_the_repository(
 
 #[test]
 fn review_github_the_engine_is_told_about_a_matching_checkout_and_the_guides() {
-    let roots = tempfile::tempdir().expect("roots");
+    let roots = crate::common::tempdir().expect("roots");
     let root = roots.path().to_string_lossy().into_owned();
     std::fs::create_dir_all(roots.path().join("r/.git")).expect("dir");
     let spec_for = |settings: Value, remote: &str| {
@@ -928,11 +934,11 @@ fn review_github_the_engine_is_told_about_a_matching_checkout_and_the_guides() {
         json!({ "checkoutRoots": [root], "guides": ["/guides", "~/more"] }),
         "https://github.com/o/r.git",
     );
-    assert_eq!(lent["runTests"], json!(true));
-    assert_eq!(lent["testCheckout"], json!(format!("{root}/r")));
-    assert_eq!(lent["testEnvKind"], json!("checkout"));
-    assert_eq!(lent["guides"], json!(["/guides", "/home/u/more"]));
-    assert_eq!(lent["repo"], json!("o/r"));
+    assert_eq!(lent.k("runTests"), json!(true));
+    assert_eq!(lent.k("testCheckout"), json!(format!("{root}/r")));
+    assert_eq!(lent.k("testEnvKind"), json!("checkout"));
+    assert_eq!(lent.k("guides"), json!(["/guides", "/home/u/more"]));
+    assert_eq!(lent.k("repo"), json!("o/r"));
     assert!(lent.get("testEnv").is_none());
     // Another repository of that name: not used.
     assert!(
@@ -944,7 +950,7 @@ fn review_github_the_engine_is_told_about_a_matching_checkout_and_the_guides() {
         json!({ "checkoutRoots": [root], "testEnv": { "o/r": "/opt/venv" } }),
         "https://github.com/o/r.git",
     );
-    assert_eq!(explicit["testEnv"], json!("/opt/venv"));
+    assert_eq!(explicit.k("testEnv"), json!("/opt/venv"));
     assert!(explicit.get("testCheckout").is_none());
     // Tests not allowed: the checkout is not even looked for.
     let off = spec_for(
@@ -963,7 +969,7 @@ fn review_github_nothing_that_names_a_private_review_guide_is_posted() {
         "/home/u/guides/more/app.md",
     ];
     let result = engine_result(json!({
-        "guideNames": names,
+        "guideNames": names.to_vec(),
         "findings": [
             major_with(json!({ "claim": "The id is logged unhashed, which house-rules.md forbids", "replacement": null })),
             major_with(json!({ "line": 5, "claim": "The total is wrong", "replacement": null })),
@@ -1033,9 +1039,11 @@ fn review_github_new_commits_rereview_the_increment_and_resolve_fixed_threads() 
     let (fixed, open) = (own[0].clone(), own[1].clone());
     // Somebody else's unresolved thread sits first: it must never be the one resolved.
     context.hub.with_pull(|pull| {
-        let mut threads = indexmap::IndexMap::new();
+        let mut threads = ai::OrderedMap::new();
         threads.insert(1, "PRRT_other".to_string());
-        threads.extend(pull.threads.clone());
+        for (k, v) in pull.threads.clone() {
+            threads.insert(k, v);
+        }
         pull.threads = threads;
         pull.head_sha = new();
         pull.ancestors = vec![old()];
@@ -1044,10 +1052,10 @@ fn review_github_new_commits_rereview_the_increment_and_resolve_fixed_threads() 
     context.hub.set_now("2026-10-04T11:00:00Z");
     let outcome = posted(run(&context, &["requested_changes"]));
     let spec = &context.engine.specs()[1];
-    assert_eq!(spec["diff"], json!(incremental()));
-    assert_eq!(spec["earlierDiff"], json!(incremental()));
+    assert_eq!(spec.k("diff"), json!(incremental()));
+    assert_eq!(spec.k("earlierDiff"), json!(incremental()));
     assert_eq!(
-        spec["earlier"],
+        spec.k("earlier"),
         json!([
             { "id": "ccccccc-1", "file": "calc.py", "line": 4, "severity": "high", "claim": "total() skips the last item." },
             { "id": "ccccccc-2", "file": "calc.py", "line": 5, "severity": "high", "claim": "price may be missing" },
@@ -1095,8 +1103,8 @@ fn review_github_new_commits_rereview_the_increment_and_resolve_fixed_threads() 
         .api("^POST graphql$")
         .into_iter()
         .filter_map(|c| c.body)
-        .filter(|b| b["query"].as_str().unwrap_or("").contains("resolveReviewThread"))
-        .map(|b| b["variables"]["threadId"].clone())
+        .filter(|b| b.k("query").as_str().unwrap_or("").contains("resolveReviewThread"))
+        .map(|b| b.k("variables").k("threadId").clone())
         .collect();
     assert_eq!(resolves, [json!(format!("PRRT_{}", fixed.id))]);
     let state = context.pull_state();
@@ -1117,11 +1125,11 @@ fn review_github_new_commits_rereview_the_increment_and_resolve_fixed_threads() 
     });
     context.hub.set_now("2026-10-04T12:00:00Z");
     run(&context, &["requested_changes"]);
-    let ids: Vec<Value> = context.engine.specs()[2]["earlier"]
+    let ids: Vec<Value> = context.engine.specs()[2].k("earlier")
         .as_array()
         .expect("earlier")
         .iter()
-        .map(|e| e["id"].clone())
+        .map(|e| e.k("id").clone())
         .collect();
     assert_eq!(ids, [json!("ccccccc-2")]);
 }
@@ -1160,7 +1168,7 @@ fn review_github_the_engine_reads_what_memory_learned_about_the_repository() {
         context.hub.add_pull(FakePull::new("o", "r", 1).requested(&[BOT]));
         requested(&context);
         let spec = context.engine.specs()[0].clone();
-        let texts: Vec<String> = spec["guides"]
+        let texts: Vec<String> = spec.k("guides")
             .as_array()
             .into_iter()
             .flatten()
@@ -1172,7 +1180,7 @@ fn review_github_the_engine_reads_what_memory_learned_about_the_repository() {
         Ok(Some("- Fast-pass security findings are rejected here.".into())),
         json!({ "guides": ["/guides"] }),
     );
-    let guides = spec["guides"].as_array().expect("guides");
+    let guides = spec.k("guides").as_array().expect("guides");
     assert_eq!(
         (guides.len(), &guides[0]),
         (2, &json!("/guides")),
@@ -1221,7 +1229,7 @@ fn review_github_the_fate_of_earlier_findings_is_learned_and_retained() {
         .collect();
     // A human resolved the second finding's thread without a fix, and gave the third a thumbs-down.
     context.hub.with_pull(|pull| {
-        let thread = pull.threads[&own[1].id].clone();
+        let thread = pull.threads.get(&own[1].id).expect("thread").clone();
         pull.resolved.push(thread);
         pull.reactions.insert(own[2].id, (0, 1));
         pull.head_sha = new();
@@ -1247,7 +1255,7 @@ fn review_github_the_fate_of_earlier_findings_is_learned_and_retained() {
                     f.id,
                     f.category,
                     f.kind,
-                    serde_json::to_value(f.fate).expect("fate"),
+                    ultron_json::JsonEncode::to_json(&(f.fate)),
                     f.how,
                 )
             })
@@ -1319,7 +1327,7 @@ fn review_github_the_fate_of_earlier_findings_is_learned_and_retained() {
     assert_eq!(
         ledger()
             .into_iter()
-            .map(|f| (f.id, serde_json::to_value(f.fate).expect("fate"), f.how, f.at))
+            .map(|f| (f.id, ultron_json::JsonEncode::to_json(&(f.fate)), f.how, f.at))
             .collect::<Vec<_>>(),
         [
             (
@@ -1350,7 +1358,7 @@ fn review_github_the_fate_of_earlier_findings_is_learned_and_retained() {
 }
 
 fn lesson_fate(n: i64) -> Fate {
-    serde_json::from_value(json!({ "id": format!("aaaaaaa-{n}"), "pull": format!("github.com/o/r#{}", n + 10),
+    crate::common::from_value(json!({ "id": format!("aaaaaaa-{n}"), "pull": format!("github.com/o/r#{}", n + 10),
         "file": "calc.py", "line": 1, "category": "tests", "kind": "deep:tests", "level": "medium", "claim": format!("c{n}"),
         "fate": if n == 1 { "accepted" } else { "rejected" }, "how": "test", "at": "2026-10-04T10:00:00.000Z" }))
     .expect("fate")
@@ -1398,9 +1406,9 @@ fn review_github_a_force_push_reviews_the_whole_diff_again() {
     context.hub.set_now("2026-10-04T11:00:00Z");
     let outcome = posted(run(&context, &["requested_changes"]));
     let spec = &context.engine.specs()[1];
-    assert_eq!(spec["diff"], json!(DIFF));
+    assert_eq!(spec.k("diff"), json!(DIFF));
     // Earlier findings are still re-checked, without a diff to map their lines.
-    assert_eq!(spec["earlier"].as_array().expect("earlier").len(), 1);
+    assert_eq!(spec.k("earlier").as_array().expect("earlier").len(), 1);
     assert!(spec.get("earlierDiffPath").is_none());
     assert!(
         outcome.plan.body.contains("**Approve** — `ddddddd` (1 file, +1 / -1)"),
@@ -1420,7 +1428,7 @@ fn review_body(context: &Context) -> String {
         .find(|call| call.path.ends_with("/reviews"))
         .and_then(|call| call.body.clone())
         .expect("review");
-    review["body"].as_str().expect("body").to_string()
+    review.k("body").as_str().expect("body").to_string()
 }
 
 fn promotion_line(body: &str) -> &str {
@@ -1447,7 +1455,7 @@ fn review_github_a_cherry_pick_reads_only_what_differs_from_the_pull_requests_it
     posted(requested(&context));
     // The engine reads the adaptation; the carried file stays in the diff the comments are placed on.
     let spec = &context.engine.specs()[0];
-    assert_eq!(spec["diff"], json!(DIFF));
+    assert_eq!(spec.k("diff"), json!(DIFF));
     assert!(spec.get("carried").is_none());
     let body = review_body(&context);
     assert!(
@@ -1525,8 +1533,8 @@ fn review_github_a_cherry_pick_that_is_all_carried_is_approved_when_what_it_carr
     let context = all_carried(Some("APPROVED"));
     let outcome = posted(requested(&context));
     let spec = &context.engine.specs()[0];
-    assert_eq!(spec["diff"], json!(""));
-    assert_eq!(spec["carried"], json!(true));
+    assert_eq!(spec.k("diff"), json!(""));
+    assert_eq!(spec.k("carried"), json!(true));
     assert!(spec.get("unapprovedSources").is_none());
     assert_eq!(outcome.plan.event, "APPROVE");
     let body = review_body(&context);
@@ -1546,7 +1554,7 @@ fn review_github_a_cherry_pick_that_is_all_carried_is_not_approved_when_what_it_
     requested(&context);
     let spec = &context.engine.specs()[0];
     assert!(spec.get("carried").is_none());
-    assert_eq!(spec["unapprovedSources"], json!(["#2931"]));
+    assert_eq!(spec.k("unapprovedSources"), json!(["#2931"]));
     assert!(
         context
             .logs()
@@ -1581,7 +1589,7 @@ fn review_github_a_promotion_named_in_the_description_reads_what_differs_and_lis
     context.hub.add_pull(pull);
     context.hub.add_pull(source);
     posted(requested(&context));
-    assert_eq!(context.engine.specs()[0]["diff"], json!(DIFF));
+    assert_eq!(context.engine.specs()[0].k("diff"), json!(DIFF));
     let body = review_body(&context);
     assert!(
         promotion_line(&body).starts_with("Cherry-pick of #2926: 3 changed lines match it"),
@@ -1614,7 +1622,7 @@ fn review_github_a_pull_request_into_the_default_branch_reads_no_referenced_pull
     context.hub.add_pull(pull);
     posted(requested(&context));
     assert!(context.hub.api("^GET repos/o/r/pulls/2926").is_empty());
-    assert_eq!(context.engine.specs()[0]["diff"], json!(DIFF));
+    assert_eq!(context.engine.specs()[0].k("diff"), json!(DIFF));
     assert!(!review_body(&context).contains("Cherry-pick"));
 }
 
@@ -1635,7 +1643,7 @@ fn review_github_a_cherry_pick_reads_in_full_a_file_whose_code_differs_on_its_br
     pull.context_changes = vec!["calc.py".into()];
     context.hub.add_pull(pull);
     posted(requested(&context));
-    assert_eq!(context.engine.specs()[0]["diff"], json!(DIFF));
+    assert_eq!(context.engine.specs()[0].k("diff"), json!(DIFF));
     let body = review_body(&context);
     assert!(
         promotion_line(&body).starts_with(

@@ -1,40 +1,35 @@
-//! A frame with `budget.depth > 1` on a `claude-code/<id>` model: its conversation declares the `rlm` tool and goes
-//! straight through `ai::dispatch` (no session lane), which runs it on the Claude subscription instead of failing
-//! with "does not support tool calling here". The subscription is the ai crate's fake `claude`
-//! (`fixtures/claude-subscription/claude`, named by ULTRON_CLAUDE_CODE_BIN in the frame's provider env), answering
-//! with the plan's usage limit; an API key in that env is never used. The task host is a fake that runs each
-//! `rlm-frame@1` task on its own thread. Sealed environment; nothing reaches the network.
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+//! Verifies that a `budget.depth > 1` frame on a `claude-code/<id>` model routes through
+//! the Claude subscription without API credits, using a sealed environment and fake `claude`.
 
 mod common;
-#[path = "../../ai/tests/claude_subscription_support/isolate.rs"]
+#[path = "common/isolate.rs"]
 mod isolate;
 
 use agent::{AgentTool, AgentToolResult, ToolUpdate};
 use ai::http::BoxFuture;
 use ai::{AbortSignal, HttpRequest, HttpResponse, Transport};
+use common::{TempDir, json_arr, json_obj};
 use inference::{FrameExecution, FrameSession, FrameTasks, Inference, MemoryTraceStore};
 use kernel::{EchoHandler, HostHandler, Signal};
-use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use ultron_json::JsonValue;
 
 const HIT_LIMIT: &str = "rate_limit:You've hit your session limit · resets 3:45pm";
 
-/// Never called: the fake `claude` answers before any cell.
-struct Rlm(ai::Tool);
+struct RlmTool(ai::Tool);
 
-impl AgentTool for Rlm {
+impl AgentTool for RlmTool {
     fn tool(&self) -> &ai::Tool {
         &self.0
     }
+
     fn execute<'a>(
         &'a self,
         _: &'a str,
-        _: Value,
+        _: JsonValue,
         _: &'a AbortSignal,
         _: &'a ToolUpdate<'a>,
     ) -> BoxFuture<'a, Result<AgentToolResult, String>> {
@@ -42,11 +37,10 @@ impl AgentTool for Rlm {
     }
 }
 
-/// Runs each frame task on its own thread through the session's frames, as the typed-agent host does.
 #[derive(Default)]
 struct Tasks {
     session: OnceLock<Arc<FrameSession>>,
-    results: Mutex<HashMap<String, Receiver<Result<Value, String>>>>,
+    results: Mutex<HashMap<String, Receiver<Result<JsonValue, String>>>>,
     spawned: Mutex<u64>,
 }
 
@@ -54,7 +48,14 @@ impl FrameTasks for Tasks {
     fn caller_task(&self, _: &str) -> Option<String> {
         None
     }
-    fn spawn(&self, _: &str, input: Value, _: Option<&str>, timeout_ms: u64) -> Result<String, String> {
+
+    fn spawn(
+        &self,
+        _: &str,
+        input: JsonValue,
+        _: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<String, String> {
         let id = {
             let mut spawned = self.spawned.lock().unwrap();
             *spawned += 1;
@@ -77,32 +78,50 @@ impl FrameTasks for Tasks {
         self.results.lock().unwrap().insert(id.clone(), receive);
         Ok(id)
     }
-    fn result(&self, _: &str, task_id: &str, _: &Signal) -> Value {
+
+    fn result(&self, _: &str, task_id: &str, _: &Signal) -> JsonValue {
         let receive = self.results.lock().unwrap().remove(task_id).unwrap();
         match receive
             .recv_timeout(Duration::from_secs(120))
             .expect("the frame task ends")
         {
-            Ok(value) => json!({"status": "succeeded", "value": value}),
-            Err(error) => json!({"status": "failed", "error": error}),
+            Ok(value) => json_obj([
+                ("status", JsonValue::from("succeeded")),
+                ("value", value),
+            ]),
+            Err(error) => json_obj([
+                ("status", JsonValue::from("failed")),
+                ("error", JsonValue::from(error)),
+            ]),
         }
     }
-    fn reserve(&self, _: &Value) -> Result<Option<Value>, String> {
+
+    fn reserve(&self, _: &JsonValue) -> Result<Option<JsonValue>, String> {
         Ok(None)
     }
-    fn settle(&self, _: &Value, _: &str, _: Option<&Value>) {}
+
+    fn settle(&self, _: &JsonValue, _: &str, _: Option<&JsonValue>) {}
+
     fn code_tool(&self, _: &str) -> Result<Arc<dyn AgentTool>, String> {
-        Ok(Arc::new(Rlm(ai::Tool {
+        let parameters = json_obj([
+            ("type", JsonValue::from("object")),
+            (
+                "properties",
+                json_obj([("code", json_obj([("type", JsonValue::from("string"))]))]),
+            ),
+            ("required", json_arr([JsonValue::from("code")])),
+        ]);
+        Ok(Arc::new(RlmTool(ai::Tool {
             name: "rlm".into(),
             description: "Run Python in the persistent REPL.".into(),
-            parameters: json!({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}),
+            parameters,
             constrained_sampling: None,
         })))
     }
+
     fn close_lane(&self, _: &str) {}
 }
 
-/// Records every HTTP request and answers none.
 #[derive(Default)]
 struct Recording(Mutex<Vec<String>>);
 
@@ -121,25 +140,33 @@ fn claude_code(id: &str) -> ai::Model {
 }
 
 #[test]
-fn inference_depth_frame_on_claude_code_runs_on_the_subscription_without_api_credits() {
+fn depth_frame_uses_claude_subscription() {
     isolate::seal();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new("claude-code-frames");
     let log = dir.path().join("claude.jsonl");
-    let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude");
+    let wrapper = common::ai_fixtures_dir().join("claude-subscription/claude");
     let env: ai::env::ProviderEnv = [
-        (ai::claude_code_cli::CLAUDE_CODE_BIN_ENV, wrapper.display().to_string()),
+        (
+            ai::claude_code_cli::CLAUDE_CODE_BIN_ENV,
+            wrapper.display().to_string(),
+        ),
         ("FAKE_LOG", log.display().to_string()),
         ("FAKE_NATIVE_ERROR", HIT_LIMIT.to_string()),
-        ("ANTHROPIC_API_KEY", ["sk-ant-api03", "frame", "fixture"].join("-")),
+        (
+            "ANTHROPIC_API_KEY",
+            ["sk-ant-api03", "frame", "fixture"].join("-"),
+        ),
     ]
     .into_iter()
-    .map(|(k, v)| (k.to_string(), v))
+    .map(|(key, val)| (key.to_string(), val))
     .collect();
+
     let transport = Arc::new(Recording::default());
     let session = FrameSession::new(Arc::new(MemoryTraceStore::default()));
     let tasks = Arc::new(Tasks::default());
     let _ = tasks.session.set(session.clone());
     session.set_tasks(tasks);
+
     let handler = Inference::new(
         Arc::new(EchoHandler),
         claude_code("claude-haiku-5-5"),
@@ -152,26 +179,44 @@ fn inference_depth_frame_on_claude_code_runs_on_the_subscription_without_api_cre
         env,
         transport: transport.clone(),
     }));
-    let Value::Object(payload) = json!({"task": "count", "budget": {"depth": 2, "calls": 2}}) else {
+
+    let payload = json_obj([
+        ("task", JsonValue::from("count")),
+        (
+            "budget",
+            json_obj([
+                ("depth", JsonValue::from(2u64)),
+                ("calls", JsonValue::from(2u64)),
+            ]),
+        ),
+    ]);
+    let JsonValue::Object(payload) = payload else {
         unreachable!()
     };
+
     let observed = handler.handle("rlm.infer", payload, &Signal::new());
     let text = format!("{observed:?}");
     assert!(text.contains("You've hit your session limit"), "{text}");
     assert!(!text.contains("does not support tool calling"), "{text}");
-    // One subscription model call; no request on API credits.
-    let records: Vec<Value> = std::fs::read_to_string(&log)
+
+    let records: Vec<JsonValue> = std::fs::read_to_string(&log)
         .unwrap_or_default()
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .filter(|r: &Value| r["argv"].as_array().is_some_and(|a| a.iter().any(|v| v == "--model")))
+        .map(|line| ultron_json::parse(line).unwrap())
+        .filter(|rec| {
+            rec.get("argv")
+                .and_then(JsonValue::as_array)
+                .is_some_and(|args| args.iter().any(|val| val.as_str() == Some("--model")))
+        })
         .collect();
     assert_eq!(records.len(), 1, "{records:?}");
-    let argv = records[0]["argv"].as_array().unwrap();
-    let at = argv.iter().position(|v| v == "--model").unwrap();
-    assert_eq!(
-        argv[at + 1],
-        json!(ai::claude_subscription::catalog::native_model("claude-haiku-5-5").unwrap())
-    );
+
+    let argv = records[0].get("argv").and_then(JsonValue::as_array).unwrap();
+    let pos = argv
+        .iter()
+        .position(|val| val.as_str() == Some("--model"))
+        .unwrap();
+    let expected_model = ai::claude_subscription::catalog::native_model("claude-haiku-5-5").unwrap();
+    assert_eq!(argv[pos + 1], JsonValue::from(expected_model));
     assert!(transport.0.lock().unwrap().is_empty());
 }

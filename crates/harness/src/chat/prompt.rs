@@ -2,10 +2,11 @@
 //! context equal the desired ones. Port of upstream `harness/prompt.ts`. In Ultron the tool list is exactly the REPL
 //! tool the cell executor declares.
 
-use ai::{Message, Tool, ToolReference};
+use ai_types::OrderedMap as IndexMap;
+use ai_types::{Message, Tool, ToolReference};
+use compaction::OrderedSet as IndexSet;
 use durable::EntryDraft;
-use indexmap::{IndexMap, IndexSet};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 use super::context::ContextView;
 use super::entries;
@@ -14,7 +15,9 @@ use super::entries;
 pub(crate) fn replay_sections(messages: &[Message]) -> IndexMap<String, String> {
     let mut shown = IndexMap::new();
     for message in messages {
-        let Message::System(system) = message else { continue };
+        let Message::System(system) = message else {
+            continue;
+        };
         for (key, value) in system.sections.iter().flatten() {
             match value {
                 None => {
@@ -56,11 +59,17 @@ pub(crate) fn plan_system_entries(
             .filter(|entry| entry.kind == entries::SYSTEM)
             .map(|entry| json!({ "target": entry.id.0, "action": "omit" }))
             .collect();
-        let sections: Map<String, Value> = desired.iter().map(|(key, value)| (key.clone(), json!(value))).collect();
+
+        let sections: Map = desired
+            .iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect();
+
         let changes = ToolChanges {
             removed: Vec::new(),
             added: tools.to_vec(),
         };
+
         let mut baseline = system_entry(Some(sections), Some(&changes), timestamp);
         if !edits.is_empty() {
             baseline.edits = Some(edits);
@@ -68,7 +77,7 @@ pub(crate) fn plan_system_entries(
         return vec![baseline];
     }
     let sections = plan_sections(&replay_sections(&view.messages), desired);
-    let changes = plan_tools(&ai::transcript::current_tools(&view.messages), tools);
+    let changes = plan_tools(&ai_types::transcript::current_tools(&view.messages), tools);
     if changes.removed.is_empty() && changes.added.is_empty() {
         return sections
             .into_iter()
@@ -82,24 +91,37 @@ pub(crate) fn plan_system_entries(
     sections
         .into_iter()
         .enumerate()
-        .map(|(index, patch)| system_entry(Some(patch), (index == last).then_some(&changes), timestamp))
+        .map(|(index, patch)| {
+            system_entry(Some(patch), (index == last).then_some(&changes), timestamp)
+        })
         .collect()
 }
 
 /// Tool changes from `offered` to `desired`; a changed declaration is removed and re-added. When replay would not
 /// yield the desired order, every offered tool is removed and every desired tool re-added in order.
 fn plan_tools(offered: &[Tool], desired: &[Tool]) -> ToolChanges {
-    let wanted: IndexMap<&str, &Tool> = desired.iter().map(|tool| (tool.name.as_str(), tool)).collect();
+    let wanted: IndexMap<&str, &Tool> = desired
+        .iter()
+        .map(|tool| (tool.name.as_str(), tool))
+        .collect();
     let kept: Vec<&Tool> = offered
         .iter()
-        .filter(|tool| wanted.get(tool.name.as_str()).is_some_and(|next| *next == *tool))
+        .filter(|tool| {
+            wanted
+                .get(&tool.name.as_str())
+                .is_some_and(|next| *next == *tool)
+        })
         .collect();
     let kept_names: IndexSet<&str> = kept.iter().map(|tool| tool.name.as_str()).collect();
     let added: Vec<&Tool> = desired
         .iter()
-        .filter(|tool| !kept_names.contains(tool.name.as_str()))
+        .filter(|tool| !kept_names.contains(&tool.name.as_str()))
         .collect();
-    let replayed: Vec<&str> = kept.iter().chain(added.iter()).map(|tool| tool.name.as_str()).collect();
+    let replayed: Vec<&str> = kept
+        .iter()
+        .chain(added.iter())
+        .map(|tool| tool.name.as_str())
+        .collect();
     if replayed
         .iter()
         .zip(desired)
@@ -118,7 +140,7 @@ fn plan_tools(offered: &[Tool], desired: &[Tool]) -> ToolChanges {
     ToolChanges {
         removed: offered
             .iter()
-            .filter(|tool| !kept_names.contains(tool.name.as_str()))
+            .filter(|tool| !kept_names.contains(&tool.name.as_str()))
             .map(|tool| ToolReference {
                 name: tool.name.clone(),
             })
@@ -128,7 +150,7 @@ fn plan_tools(offered: &[Tool], desired: &[Tool]) -> ToolChanges {
 }
 
 /// Section patches: none, the minimal patch, or a remove-all/re-add-all pair when the order would differ.
-fn plan_sections(shown: &IndexMap<String, String>, desired: &IndexMap<String, String>) -> Vec<Map<String, Value>> {
+fn plan_sections(shown: &IndexMap<String, String>, desired: &IndexMap<String, String>) -> Vec<Map> {
     let patched: Vec<&String> = shown
         .keys()
         .filter(|key| desired.contains_key(*key))
@@ -136,7 +158,10 @@ fn plan_sections(shown: &IndexMap<String, String>, desired: &IndexMap<String, St
         .collect();
     if patched.iter().zip(desired.keys()).any(|(a, b)| *a != b) {
         let removal = shown.keys().map(|key| (key.clone(), Value::Null)).collect();
-        let readd = desired.iter().map(|(key, value)| (key.clone(), json!(value))).collect();
+        let readd = desired
+            .iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect();
         return vec![removal, readd];
     }
     let mut patch = Map::new();
@@ -156,10 +181,14 @@ fn plan_sections(shown: &IndexMap<String, String>, desired: &IndexMap<String, St
             patch.insert(key.clone(), json!(value));
         }
     }
-    if patch.is_empty() { Vec::new() } else { vec![patch] }
+    if patch.is_empty() {
+        Vec::new()
+    } else {
+        vec![patch]
+    }
 }
 
-fn system_entry(sections: Option<Map<String, Value>>, tools: Option<&ToolChanges>, timestamp: u64) -> EntryDraft {
+fn system_entry(sections: Option<Map>, tools: Option<&ToolChanges>, timestamp: u64) -> EntryDraft {
     let mut message = Map::new();
     message.insert("role".into(), json!("system"));
     message.insert("content".into(), json!(""));

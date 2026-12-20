@@ -1,5 +1,7 @@
 //! Clock, randomness, home, cwd and agent directory: the process inputs the session manager reads.
 
+use std::path::Path;
+
 /// Inputs the TypeScript implementation takes from the process (`Date`, `crypto`, the agent dir).
 pub trait Env {
     /// Milliseconds since the Unix epoch (`Date.now()`).
@@ -16,8 +18,8 @@ pub trait Env {
     fn cwd(&self) -> String;
 }
 
-/// The real process environment: system clock, OS randomness, `HOME` (else `/`), the process cwd (else `/`), and
-/// `ULTRON_CODING_AGENT_DIR` or `~/.ultron/agent`.
+/// The real process environment: system clock, OS randomness, `HOME` (else `/`), the process cwd
+/// (else `/`), and `ULTRON_CODING_AGENT_DIR` or `~/.ultron/agent`.
 #[derive(Debug, Default)]
 pub struct SystemEnv;
 
@@ -35,7 +37,8 @@ impl Env for SystemEnv {
     }
 
     fn agent_dir(&self) -> String {
-        config::paths::agent_dir(|name| std::env::var(name).ok(), std::path::Path::new(&self.home()))
+        let home = self.home();
+        config::paths::agent_dir(|name| std::env::var(name).ok(), Path::new(&home))
             .display()
             .to_string()
     }
@@ -45,6 +48,7 @@ impl Env for SystemEnv {
     }
 
     fn cwd(&self) -> String {
-        std::env::current_dir().map_or_else(|_| "/".to_string(), |p| p.to_string_lossy().into_owned())
+        std::env::current_dir()
+            .map_or_else(|_| "/".to_string(), |path| path.to_string_lossy().into_owned())
     }
 }

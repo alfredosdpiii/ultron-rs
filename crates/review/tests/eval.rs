@@ -1,10 +1,10 @@
 //! `ultron autoreview eval`'s cases and scores (review::eval): reverted commits, fix-inducing commits found as SZZ
 //! finds them, controls, over a real git history.
 
+use crate::common::JsonIndexExt;
 use review::eval::{BugLine, Case, CaseKind, EvalOptions, build_cases, score, summary, summary_lines};
 use review::plan::EngineResult;
 use review::runner::ProcessRunner;
-use serde_json::json;
 use std::path::Path;
 use std::process::Command;
 
@@ -43,13 +43,13 @@ const APP: &str = "def total(rows):\n    result = 0\n    for row in rows:\n     
 /// init, add parse, speed up totals (the bug), fix: totals (the fix), add logging, risky change, its revert, drop
 /// the logger (deletes only), docs, fix: a typo in the docs.
 struct History {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     repo: std::path::PathBuf,
     shas: Vec<String>,
 }
 
 fn history() -> History {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path().to_path_buf();
     git(&repo, &["init", "-q", "-b", "main"]);
     let mut shas = vec![commit(&repo, "app.py", APP, "init")];
@@ -155,8 +155,8 @@ fn review_eval_cases_are_reverted_fix_inducing_and_controls() {
     );
 }
 
-fn result(findings: serde_json::Value) -> EngineResult {
-    serde_json::from_value(json!({
+fn result(findings: ultron_json::JsonValue) -> EngineResult {
+    crate::common::from_value(json!({
         "complete": true, "files": 1, "added": 1, "removed": 1, "findings": findings,
         "timing": {"totalMs": 1000}, "usage": {"costUsd": 0.25, "frames": 2, "tokens": 10},
     }))
@@ -183,7 +183,7 @@ fn review_eval_scores_blocks_and_located_bugs() {
         (true, Some(true), 1)
     );
     assert_eq!(
-        serde_json::to_value(&caught.findings).unwrap(),
+        ultron_json::JsonEncode::to_json(&(&caught.findings)),
         json!([{"file": "app.py", "line": 5, "level": "high", "claim": "skips the last row"}]),
         "the confirmed findings are kept, to be read"
     );
@@ -202,14 +202,14 @@ fn review_eval_scores_blocks_and_located_bugs() {
     assert_eq!((quiet.blocked, quiet.located), (false, None));
     let totals = summary(&[(case.clone(), caught), (case, noted), (control, quiet)]);
     assert_eq!(
-        totals["fixInducing"],
+        totals.k("fixInducing"),
         json!({"cases": 2, "blocked": 1, "blockedShare": 0.5, "located": 1, "locatedShare": 0.5})
     );
     assert_eq!(
-        totals["controls"],
+        totals.k("controls"),
         json!({"cases": 1, "blocked": 0, "blockedShare": 0.0})
     );
-    assert_eq!(totals["costUsd"], 0.75);
+    assert_eq!(totals.k("costUsd"), 0.75);
     assert_eq!(
         summary_lines(&totals, "medium"),
         [

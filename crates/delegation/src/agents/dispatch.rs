@@ -1,11 +1,12 @@
 use super::*;
+use crate::json_ext::JsonExt;
 use kernel::HostHandler;
 
 impl Agents {
     /// The kernel host handler of `lane`: this host's requests, everything else to `inner`.
     pub fn handler(&self, lane: &str, inner: Arc<dyn HostHandler>) -> impl HostHandler + use<> {
         let (host, lane) = (self.clone(), lane.to_string());
-        move |kind: &str, payload: Map<String, Value>, signal: &Signal| {
+        move |kind: &str, payload: Map, signal: &Signal| {
             if Agents::serves(kind) || (kind == "rlm.finish" && host.owns_lane(&lane)) {
                 host.handle(kind, Value::Object(payload), &lane, Some(signal))
             } else {
@@ -20,7 +21,13 @@ impl Agents {
     }
 
     /// Serve one host request from `lane`; `cell` is the requesting cell's signal.
-    pub fn handle(&self, kind: &str, payload: Value, lane: &str, cell: Option<&Signal>) -> Result<Value, String> {
+    pub fn handle(
+        &self,
+        kind: &str,
+        payload: Value,
+        lane: &str,
+        cell: Option<&Signal>,
+    ) -> Result<Value, String> {
         if self.state().closed {
             return Err("Ultron task host is closed".into());
         }
@@ -88,13 +95,28 @@ impl Agents {
 
     fn dispatch_tasks(&self, request: Request, ctx: DispatchCtx<'_>) -> Result<Value, String> {
         match request {
-            Request::BackgroundStart => self.handle_background_start(&ctx.payload, ctx.cell, ctx.parent),
-            Request::BackgroundList => self.handle_background_list(&ctx.payload, ctx.records, ctx.parent),
-            Request::BackgroundJob => {
-                self.handle_background_job(ctx.kind, &ctx.payload, ctx.records, ctx.cell, ctx.parent)
+            Request::BackgroundStart => {
+                self.handle_background_start(&ctx.payload, ctx.cell, ctx.parent)
             }
+            Request::BackgroundList => {
+                self.handle_background_list(&ctx.payload, ctx.records, ctx.parent)
+            }
+            Request::BackgroundJob => self.handle_background_job(
+                ctx.kind,
+                &ctx.payload,
+                ctx.records,
+                ctx.cell,
+                ctx.parent,
+            ),
             Request::Start => self.handle_start(ctx.kind, &ctx.payload, ctx.cell, ctx.parent),
-            Request::Task => self.handle_task(ctx.kind, &ctx.payload, ctx.records, ctx.lane, ctx.cell, ctx.parent),
+            Request::Task => self.handle_task(
+                ctx.kind,
+                &ctx.payload,
+                ctx.records,
+                ctx.lane,
+                ctx.cell,
+                ctx.parent,
+            ),
             _ => unreachable!("routed by dispatch_request"),
         }
     }
@@ -116,7 +138,7 @@ impl Agents {
         }
     }
 
-    fn workflow_for_lane(&self, payload: &Map<String, Value>, lane: &str) -> Result<Vec<Node>, String> {
+    fn workflow_for_lane(&self, payload: &Map, lane: &str) -> Result<Vec<Node>, String> {
         let mut nodes = self.workflow(payload)?;
         for node in &mut nodes {
             node.lane = lane.to_string();
@@ -126,7 +148,7 @@ impl Agents {
 
     fn handle_background_start(
         &self,
-        payload: &Map<String, Value>,
+        payload: &Map,
         cell: Option<&Signal>,
         parent: Option<&str>,
     ) -> Result<Value, String> {
@@ -145,7 +167,10 @@ impl Agents {
         let request = TaskRequest {
             definition: "background-job@1".into(),
             input: json!({ "prompt": prompt }),
-            model: payload.get("model").and_then(Value::as_str).map(String::from),
+            model: payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(String::from),
             key,
             timeout_ms: payload
                 .get("timeout_ms")
@@ -153,13 +178,14 @@ impl Agents {
                 .map_or(DEFAULT_TIMEOUT_MS, |t| t as u64),
             ..TaskRequest::default()
         };
-        let (_, admitted) = self.spawn_task_with_record(request, cell, parent, Some("task_done"))?;
+        let (_, admitted) =
+            self.spawn_task_with_record(request, cell, parent, Some("task_done"))?;
         Ok(public_task(&admitted))
     }
 
     fn handle_background_list(
         &self,
-        payload: &Map<String, Value>,
+        payload: &Map,
         records: &[Value],
         parent: Option<&str>,
     ) -> Result<Value, String> {
@@ -167,8 +193,8 @@ impl Agents {
         Ok(Value::from(
             records
                 .iter()
-                .filter(|r| r["definition"] == "background-job@1")
-                .filter(|r| Self::visible(records, r["id"].as_str().unwrap_or_default(), parent))
+                .filter(|r| r.at("definition").as_str() == Some("background-job@1"))
+                .filter(|r| Self::visible(records, r.at("id").as_str().unwrap_or_default(), parent))
                 .map(public_task)
                 .collect::<Vec<_>>(),
         ))
@@ -177,16 +203,17 @@ impl Agents {
     fn handle_background_job(
         &self,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         records: &[Value],
         cell: Option<&Signal>,
         parent: Option<&str>,
     ) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["id"])?;
         let id = nonempty_string(payload.get("id"), "id")?;
-        let stored = records
-            .iter()
-            .find(|r| r["id"] == id.as_str() && r["definition"] == "background-job@1");
+        let stored = records.iter().find(|r| {
+            r.at("id").as_str() == Some(id.as_str())
+                && r.at("definition").as_str() == Some("background-job@1")
+        });
         let Some(stored) = stored.filter(|_| Self::visible(records, &id, parent)) else {
             return Err("Unknown background job".into());
         };
@@ -194,7 +221,7 @@ impl Agents {
             "background.inspect" => Ok(public_task(&self.record(&id))),
             "background.stop" => {
                 let result = self.cancel(&id, "Background job stopped")?;
-                Ok(json!({ "cancelled": result["status"] == "cancelled" }))
+                Ok(json!({ "cancelled": result.at("status").as_str() == Some("cancelled") }))
             }
             _ => match self.is_live(&id) {
                 true => self.wait_outcome(&id, cell.map(|c| (c, false))),
@@ -206,15 +233,16 @@ impl Agents {
     fn handle_start(
         &self,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         cell: Option<&Signal>,
         parent: Option<&str>,
     ) -> Result<Value, String> {
         let spawn = kind == "agents.spawn";
         let request = self.request(payload, parent)?;
-        let (id, admitted) = self.spawn_task_with_record(request, cell, parent, spawn.then_some("task_done"))?;
+        let (id, admitted) =
+            self.spawn_task_with_record(request, cell, parent, spawn.then_some("task_done"))?;
         if spawn {
-            return Ok(json!({ "id": id, "state": admitted["state"] }));
+            return Ok(json!({ "id": id, "state": admitted.at("state") }));
         }
         self.result_of(&id, cell.map(|c| (c, true)))
     }
@@ -222,7 +250,7 @@ impl Agents {
     fn handle_task(
         &self,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         records: &[Value],
         lane: &str,
         cell: Option<&Signal>,
@@ -230,7 +258,9 @@ impl Agents {
     ) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["id"])?;
         let id = nonempty_string(payload.get("id"), "id")?;
-        let stored = records.iter().find(|r| r["id"] == id.as_str());
+        let stored = records
+            .iter()
+            .find(|r| r.at("id").as_str() == Some(id.as_str()));
         let Some(stored) = stored.filter(|_| Self::visible(records, &id, parent)) else {
             if let Some(children) = self.inner.worktree_children.get()
                 && let Some(answer) = children.agents_request(kind, &id, lane, cell)
@@ -243,7 +273,7 @@ impl Agents {
             "agents.inspect" => Ok(public_task(stored)),
             "agents.cancel" => {
                 let result = self.cancel(&id, "Ultron task cancelled")?;
-                Ok(json!({ "cancelled": result["status"] == "cancelled" }))
+                Ok(json!({ "cancelled": result.at("status").as_str() == Some("cancelled") }))
             }
             _ => match self.is_live(&id) {
                 true => self.wait_outcome(&id, cell.map(|c| (c, false))),
@@ -255,14 +285,14 @@ impl Agents {
 
 struct DispatchCtx<'a> {
     kind: &'a str,
-    payload: Map<String, Value>,
+    payload: Map,
     lane: &'a str,
     cell: Option<&'a Signal>,
     parent: Option<&'a str>,
     records: &'a [Value],
 }
 
-fn validate_header_fields(kind: &str, payload: &Map<String, Value>) -> Result<(), String> {
+fn validate_header_fields(kind: &str, payload: &Map) -> Result<(), String> {
     if ["ping", "agents.list", "agents.tasks"].contains(&kind) {
         jsrt::payload::fields(payload, &[])?;
     }
@@ -308,13 +338,19 @@ impl kernel_apis::TaskHost for Agents {
         let task = TaskRequest {
             definition,
             input,
-            model: request.get("model").and_then(Value::as_str).map(String::from),
+            model: request
+                .get("model")
+                .and_then(Value::as_str)
+                .map(String::from),
             key: request.get("key").and_then(Value::as_str).map(String::from),
             timeout_ms: request
                 .get("timeoutMs")
                 .and_then(Value::as_u64)
                 .unwrap_or(DEFAULT_TIMEOUT_MS),
-            lane: request.get("lane").and_then(Value::as_str).map(String::from),
+            lane: request
+                .get("lane")
+                .and_then(Value::as_str)
+                .map(String::from),
             ..TaskRequest::default()
         };
         let id = self.spawn_task(task, None, parent, None)?;
@@ -365,7 +401,10 @@ impl kernel_apis::TaskHost for Agents {
     }
 
     fn pin_lane(&self, lane: &str, holder: &str) -> bool {
-        self.inner.pin_lane.as_ref().is_some_and(|pin| pin(lane, holder))
+        self.inner
+            .pin_lane
+            .as_ref()
+            .is_some_and(|pin| pin(lane, holder))
     }
 
     fn unpin_lane(&self, lane: &str, holder: &str) {

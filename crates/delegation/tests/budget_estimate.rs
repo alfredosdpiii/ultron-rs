@@ -3,13 +3,14 @@
 //! nodes as units, and the stop-line refusing a workflow node whose estimate would cross the cap. New in Rust: no
 //! TypeScript counterpart; literal expectations.
 
+use crate::common::JsonExt;
 use delegation::agents::{AdapterRequest, Agents, AgentsOptions, LaneReply, LaneRun};
 use delegation::estimate::{Priced, Rates, Unit, call_cost, parse_plan};
 use delegation::usage::{UsageLedger, UsageLimits};
 use kernel::store::MemoryDocumentStore;
-use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use ultron_json::JsonValue as Value;
 
 /// `test/cheap` costs $1 / $2 per million input / output tokens, `test/dear` $100 / $200; any other model is
 /// unpriced. A child defaults to `test/cheap`, a judge has no default.
@@ -46,7 +47,9 @@ fn host(limits: UsageLimits) -> Host {
     options.definition_store = Some(Box::new(MemoryDocumentStore::default()));
     options.usage = Some(usage.clone());
     options.pricing = Some(pricing());
-    options.deterministic = Some(Arc::new(|request: AdapterRequest<'_>| Ok(request.input.clone())));
+    options.deterministic = Some(Arc::new(|request: AdapterRequest<'_>| {
+        Ok(request.input.clone())
+    }));
     let runs = lane_runs.clone();
     options.lanes = Some(Arc::new(move |_: LaneRun| {
         runs.fetch_add(1, Ordering::SeqCst);
@@ -77,7 +80,9 @@ fn delegation_estimate_plans_are_validated() {
     assert!(parse_plan(&json!({"kind": "child", "calls": 0})).is_err());
     assert!(parse_plan(&json!({"kind": "child", "model": "no-slash"})).is_err());
     assert!(parse_plan(&json!({"kind": "chat", "price": 1})).is_err());
-    let units = parse_plan(&json!([{"kind": "frame", "calls": 3}, {"kind": "chat", "input_tokens": 10}])).unwrap();
+    let units =
+        parse_plan(&json!([{"kind": "frame", "calls": 3}, {"kind": "chat", "input_tokens": 10}]))
+            .unwrap();
     assert_eq!(units[0], Unit::new("frame", 3, None));
     assert_eq!(units[1].input_tokens, Some(10.0));
 }
@@ -114,28 +119,38 @@ fn delegation_estimate_totals_priced_units_and_flags_unpriced_ones() {
     ]);
     let estimate = host.estimate(json!({"plan": plan})).unwrap();
     assert_eq!(
-        estimate["units"][0],
-        json!({"kind": "child", "model": "test/cheap", "calls": 3, "requests": 60, "input_tokens": 1_800_000,
+        estimate.at("units").idx(0),
+        &json!({"kind": "child", "model": "test/cheap", "calls": 3, "requests": 60, "input_tokens": 1_800_000,
                "output_tokens": 90_000, "cost_usd": 1.98, "assumed": ["requests", "input_tokens", "output_tokens"]})
     );
     // 10 frames of 1 request: 10 * (1000 * 100 + 100 * 200) / 1e6.
-    assert_eq!(estimate["units"][1]["cost_usd"], json!(1.2));
-    assert_eq!(estimate["units"][1]["assumed"], json!(["requests"]));
-    assert_eq!(estimate["units"][2]["cost_usd"], Value::Null);
-    assert_eq!(estimate["cost_usd"], json!(3.18));
-    assert_eq!(estimate["complete"], json!(false));
-    assert_eq!(estimate["unpriced"], json!([{"kind": "judge", "model": null}]));
+    assert_eq!(estimate.at("units").idx(1).at("cost_usd"), &json!(1.2));
+    assert_eq!(
+        estimate.at("units").idx(1).at("assumed"),
+        &json!(["requests"])
+    );
+    assert_eq!(estimate.at("units").idx(2).at("cost_usd"), &Value::Null);
+    assert_eq!(estimate.at("cost_usd"), &json!(3.18));
+    assert_eq!(estimate.at("complete"), &json!(false));
+    assert_eq!(
+        estimate.at("unpriced"),
+        &json!([{"kind": "judge", "model": null}])
+    );
     // A unit without a price leaves the fit unknown, not guessed.
     assert_eq!(
-        estimate["budget"],
-        json!({"max_cost_usd": 5, "spent_usd": 0, "remaining_usd": 5, "unknown_priced_calls": 0, "fits": null})
+        estimate.at("budget"),
+        &json!({"max_cost_usd": 5, "spent_usd": 0, "remaining_usd": 5, "unknown_priced_calls": 0, "fits": null})
     );
-    let priced = host.estimate(json!({"plan": {"kind": "child", "calls": 3}})).unwrap();
-    assert_eq!(priced["budget"]["fits"], json!(true));
+    let priced = host
+        .estimate(json!({"plan": {"kind": "child", "calls": 3}}))
+        .unwrap();
+    assert_eq!(priced.at("budget").at("fits"), &json!(true));
     host.usage.record_turn(None, Some(1.0), Some(4.0)).unwrap();
-    let after = host.estimate(json!({"plan": {"kind": "child", "calls": 3}})).unwrap();
-    assert_eq!(after["budget"]["fits"], json!(false));
-    assert_eq!(after["budget"]["remaining_usd"], json!(1));
+    let after = host
+        .estimate(json!({"plan": {"kind": "child", "calls": 3}}))
+        .unwrap();
+    assert_eq!(after.at("budget").at("fits"), &json!(false));
+    assert_eq!(after.at("budget").at("remaining_usd"), &json!(1));
     assert!(host.estimate(json!({})).is_err());
     assert!(
         host.estimate(json!({"plan": {"kind": "chat"}, "workflow": {"nodes": []}}))
@@ -152,12 +167,21 @@ fn delegation_estimate_of_a_workflow_counts_model_nodes_and_revision_rounds() {
          "revise": {"from": "review", "until": {"equals": "done"}, "max_rounds": 3}},
         {"id": "review", "definition": "rlm-child@1", "dependsOn": ["fix"], "inputFrom": "fix"},
     ]);
-    let estimate = host.estimate(json!({"workflow": {"nodes": nodes}})).unwrap();
-    let units: Vec<(Value, Value, Value)> = estimate["units"]
+    let estimate = host
+        .estimate(json!({"workflow": {"nodes": nodes}}))
+        .unwrap();
+    let units: Vec<(Value, Value, Value)> = estimate
+        .at("units")
         .as_array()
         .unwrap()
         .iter()
-        .map(|u| (u["node"].clone(), u["model"].clone(), u["calls"].clone()))
+        .map(|u| {
+            (
+                u.at("node").clone(),
+                u.at("model").clone(),
+                u.at("calls").clone(),
+            )
+        })
         .collect();
     assert_eq!(
         units,
@@ -167,7 +191,7 @@ fn delegation_estimate_of_a_workflow_counts_model_nodes_and_revision_rounds() {
         ],
         "a deterministic node calls no model; a loop's node and reviewer run once per round at most"
     );
-    assert_eq!(estimate["complete"], json!(true));
+    assert_eq!(estimate.at("complete"), &json!(true));
     // The graph is validated as workflows.run validates it.
     let error = host
         .estimate(
@@ -192,14 +216,21 @@ fn delegation_estimate_stop_line_refuses_a_workflow_node_that_would_cross_the_co
         .agents
         .handle("workflows.run", json!({"nodes": nodes}), "main", None)
         .unwrap();
-    assert_eq!(result["dear"]["status"], json!("failed"));
-    let error = result["dear"]["error"].as_str().unwrap();
+    assert_eq!(result.at("dear").at("status"), &json!("failed"));
+    let error = result.at("dear").at("error").as_str().unwrap();
     assert!(
         error.starts_with("Admission refused: Usage cost stop-line for root ")
-            && error.contains("this task is estimated at $66, and $0 of the $10 cap is spent ($10 left)"),
+            && error.contains(
+                "this task is estimated at $66, and $0 of the $10 cap is spent ($10 left)"
+            ),
         "{error}"
     );
-    assert_eq!(result["cheap"]["status"], json!("succeeded"), "{}", result["cheap"]);
+    assert_eq!(
+        result.at("cheap").at("status"),
+        &json!("succeeded"),
+        "{}",
+        result.at("cheap")
+    );
     assert_eq!(
         host.lane_runs.load(Ordering::SeqCst),
         1,

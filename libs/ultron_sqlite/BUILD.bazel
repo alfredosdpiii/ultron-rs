@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ultron_sqlite",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//ffi/sqlite_shim",
+    ],
+)

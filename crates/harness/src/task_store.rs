@@ -7,7 +7,7 @@
 use std::fmt;
 
 use kernel::store::DocumentStore;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Finished tasks kept in the persisted document: the newest ones. Memory keeps every task.
 pub(crate) const MAX_PERSISTED_FINISHED_TASKS: usize = 100;
@@ -22,7 +22,15 @@ const RESULT_KEYS: [&str; 8] = [
     "unverified",
     "worktree",
 ];
-const TASK_KEYS: [&str; 7] = ["id", "key", "fingerprint", "definition", "state", "result", "parentId"];
+const TASK_KEYS: [&str; 7] = [
+    "id",
+    "key",
+    "fingerprint",
+    "definition",
+    "state",
+    "result",
+    "parentId",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskState {
@@ -34,28 +42,27 @@ pub enum TaskState {
     Interrupted,
 }
 
+const TASK_STATE_NAMES: [(TaskState, &str); 6] = [
+    (TaskState::Admitted, "admitted"),
+    (TaskState::Running, "running"),
+    (TaskState::Completed, "completed"),
+    (TaskState::Failed, "failed"),
+    (TaskState::Cancelled, "cancelled"),
+    (TaskState::Interrupted, "interrupted"),
+];
+
 impl TaskState {
     pub fn parse(text: &str) -> Option<TaskState> {
-        Some(match text {
-            "admitted" => TaskState::Admitted,
-            "running" => TaskState::Running,
-            "completed" => TaskState::Completed,
-            "failed" => TaskState::Failed,
-            "cancelled" => TaskState::Cancelled,
-            "interrupted" => TaskState::Interrupted,
-            _ => return None,
-        })
+        TASK_STATE_NAMES
+            .iter()
+            .find_map(|&(state, name)| (name == text).then_some(state))
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            TaskState::Admitted => "admitted",
-            TaskState::Running => "running",
-            TaskState::Completed => "completed",
-            TaskState::Failed => "failed",
-            TaskState::Cancelled => "cancelled",
-            TaskState::Interrupted => "interrupted",
-        }
+        TASK_STATE_NAMES
+            .iter()
+            .find_map(|&(state, name)| (state == self).then_some(name))
+            .unwrap_or("interrupted")
     }
 
     pub fn is_terminal(self) -> bool {
@@ -122,12 +129,16 @@ pub enum TaskStoreError {
 impl TaskStoreError {
     fn storage_message(&self) -> Option<&'static str> {
         match self {
-            TaskStoreError::Durability => Some("Task store durability is uncertain; reopen the owner"),
+            TaskStoreError::Durability => {
+                Some("Task store durability is uncertain; reopen the owner")
+            }
             TaskStoreError::ReadFailed => Some("Task store could not be read"),
             TaskStoreError::InvalidDocument => Some("Invalid task document"),
             TaskStoreError::InvalidResult => Some("Invalid task result"),
             TaskStoreError::InvalidDefinition => Some("definition must be id@version"),
-            TaskStoreError::InvalidFingerprint => Some("fingerprint must be a lowercase SHA-256 hex string"),
+            TaskStoreError::InvalidFingerprint => {
+                Some("fingerprint must be a lowercase SHA-256 hex string")
+            }
             _ => None,
         }
     }
@@ -145,14 +156,20 @@ impl TaskStoreError {
     }
 }
 
+const UNSUPPORTED_VERSION_PREFIX: &str =
+    "Cannot resume: session value ultron.tasks/root has format version ";
+const UNSUPPORTED_VERSION_SUFFIX: &str = concat!(
+    ", but this Ultron reads only format version 1. ",
+    "It was left unchanged; open the session with the Ultron version that wrote it, or upgrade.",
+);
+
 impl fmt::Display for TaskStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let TaskStoreError::UnsupportedVersion(version) = self {
+            let formatted = jsrt::json::stringify(version);
             return write!(
                 f,
-                "Cannot resume: session value ultron.tasks/root has format version {}, but this Ultron reads only \
-                 format version 1. It was left unchanged; open the session with the Ultron version that wrote it, or upgrade.",
-                jsrt::json::stringify(version)
+                "{UNSUPPORTED_VERSION_PREFIX}{formatted}{UNSUPPORTED_VERSION_SUFFIX}"
             );
         }
         let message = self
@@ -165,39 +182,46 @@ impl fmt::Display for TaskStoreError {
 
 impl std::error::Error for TaskStoreError {}
 
-/// SHA-256 of the canonical JSON (object keys sorted by UTF-16 code units, as JavaScript's sort does).
-pub fn task_fingerprint(request: &Value) -> String {
-    fn canonical(item: &Value, out: &mut String) {
-        match item {
-            Value::Array(items) => {
-                out.push('[');
-                for (n, item) in items.iter().enumerate() {
-                    if n > 0 {
-                        out.push(',');
-                    }
-                    canonical(item, out);
-                }
-                out.push(']');
-            }
-            Value::Object(map) => {
-                let mut keys: Vec<&String> = map.keys().collect();
-                jsrt::utf16::sort(&mut keys);
-                out.push('{');
-                for (n, key) in keys.into_iter().enumerate() {
-                    if n > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&jsrt::json::stringify(&Value::String(key.clone())));
-                    out.push(':');
-                    canonical(&map[key], out);
-                }
-                out.push('}');
-            }
-            other => out.push_str(&jsrt::json::stringify(other)),
+fn write_canonical_array(items: &[Value], out: &mut String) {
+    out.push('[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        write_canonical(item, out);
+    }
+    out.push(']');
+}
+
+fn write_canonical_object(map: &Map, out: &mut String) {
+    let mut keys: Vec<&String> = map.keys().collect();
+    jsrt::utf16::sort(&mut keys);
+    out.push('{');
+    for (index, key) in keys.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&jsrt::json::stringify(&Value::String(key.clone())));
+        out.push(':');
+        if let Some(entry_val) = map.get(key) {
+            write_canonical(entry_val, out);
         }
     }
+    out.push('}');
+}
+
+fn write_canonical(item: &Value, out: &mut String) {
+    match item {
+        Value::Array(items) => write_canonical_array(items, out),
+        Value::Object(map) => write_canonical_object(map, out),
+        other => out.push_str(&jsrt::json::stringify(other)),
+    }
+}
+
+/// SHA-256 of the canonical JSON (object keys sorted by UTF-16 code units, as JavaScript's sort does).
+pub fn task_fingerprint(request: &Value) -> String {
     let mut text = String::new();
-    canonical(request, &mut text);
+    write_canonical(request, &mut text);
     jsrt::hash::sha256_hex(text)
 }
 
@@ -214,11 +238,16 @@ pub fn is_definition(text: &str) -> bool {
 }
 
 fn is_fingerprint(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn is_result(result: &Value) -> bool {
-    let Some(map) = result.as_object() else { return false };
+    let Some(map) = result.as_object() else {
+        return false;
+    };
     let status_ok = map
         .get("status")
         .and_then(Value::as_str)
@@ -227,7 +256,9 @@ fn is_result(result: &Value) -> bool {
         && status_ok
         && map.get("verification").and_then(Value::as_str) == Some("unverified")
         && map.get("error").is_none_or(Value::is_string)
-        && map.get("unverified").is_none_or(|v| v == &Value::Bool(true))
+        && map
+            .get("unverified")
+            .is_none_or(|v| v == &Value::Bool(true))
 }
 
 fn nonempty(value: Option<&Value>) -> Option<String> {
@@ -237,7 +268,7 @@ fn nonempty(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn parse_task_result(map: &Map<String, Value>, state: TaskState) -> Option<Option<Value>> {
+fn parse_task_result(map: &Map, state: TaskState) -> Option<Option<Value>> {
     let result = match map.get("result") {
         None => None,
         Some(result) if is_result(result) => Some(result.clone()),
@@ -245,23 +276,32 @@ fn parse_task_result(map: &Map<String, Value>, state: TaskState) -> Option<Optio
     };
     let valid_result = match &result {
         None => !state.is_terminal(),
-        Some(result) => state.is_terminal() && result["status"] == state.result_status(),
+        Some(result) => {
+            state.is_terminal()
+                && result.get("status").and_then(Value::as_str) == Some(state.result_status())
+        }
     };
     valid_result.then_some(result)
 }
 
-fn parse_task_parent(map: &Map<String, Value>) -> Option<Option<String>> {
+fn parse_task_parent(map: &Map) -> Option<Option<String>> {
     match map.get("parentId") {
         None => Some(None),
         some => Some(Some(nonempty(some)?)),
     }
 }
 
-fn parse_task_identity(map: &Map<String, Value>) -> Option<(String, String, String, String)> {
+fn parse_task_identity(map: &Map) -> Option<(String, String, String, String)> {
     let id = nonempty(map.get("id"))?;
     let key = nonempty(map.get("key"))?;
-    let fingerprint = map.get("fingerprint")?.as_str().filter(|s| is_fingerprint(s))?;
-    let definition = map.get("definition")?.as_str().filter(|s| is_definition(s))?;
+    let fingerprint = map
+        .get("fingerprint")?
+        .as_str()
+        .filter(|s| is_fingerprint(s))?;
+    let definition = map
+        .get("definition")?
+        .as_str()
+        .filter(|s| is_definition(s))?;
     Some((id, key, fingerprint.into(), definition.into()))
 }
 
@@ -270,7 +310,10 @@ fn parse_task(value: &Value) -> Option<Task> {
     if !map.keys().all(|k| TASK_KEYS.contains(&k.as_str())) {
         return None;
     }
-    let state = map.get("state").and_then(Value::as_str).and_then(TaskState::parse)?;
+    let state = map
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(TaskState::parse)?;
     let result = parse_task_result(map, state)?;
     let parent_id = parse_task_parent(map)?;
     let (id, key, fingerprint, definition) = parse_task_identity(map)?;
@@ -306,7 +349,10 @@ pub(crate) fn parse_document(saved: &Value) -> Result<Vec<Task>, TaskStoreError>
     let mut tasks: Vec<Task> = Vec::with_capacity(items.len());
     for item in items {
         let task = parse_task(item).ok_or(TaskStoreError::InvalidDocument)?;
-        if tasks.iter().any(|seen| seen.id == task.id || seen.key == task.key) {
+        if tasks
+            .iter()
+            .any(|seen| seen.id == task.id || seen.key == task.key)
+        {
             return Err(TaskStoreError::InvalidDocument);
         }
         tasks.push(task);
@@ -321,11 +367,13 @@ fn ordered(json: Value, order: Option<&Vec<String>>) -> Value {
     };
     let mut out = Map::new();
     for key in order {
-        if let Some(value) = map.shift_remove(key) {
+        if let Some(value) = map.remove(key) {
             out.insert(key.clone(), value);
         }
     }
-    out.extend(map);
+    for (key, value) in map {
+        out.insert(key, value);
+    }
     Value::Object(out)
 }
 
@@ -422,30 +470,27 @@ impl<S: DocumentStore> TaskJournal<S> {
             return Ok(());
         };
         let parsed = parse_document(&saved)?;
-        for task in saved["tasks"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(map)) = (task["id"].as_str(), task.as_object()) {
-                self.orders.insert(id.to_owned(), map.keys().cloned().collect());
+        for task in saved
+            .get("tasks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(map)) =
+                (task.get("id").and_then(Value::as_str), task.as_object())
+            {
+                self.orders
+                    .insert(id.to_owned(), map.keys().cloned().collect());
             }
         }
         let unfinished = parsed.iter().any(|t| !t.state.is_terminal());
         let mut recovered = Vec::new();
         let records: Vec<Task> = parsed
             .into_iter()
-            .map(|task| {
-                if task.state.is_terminal() {
-                    return task;
-                }
-                if keep(&task) {
-                    return Task {
-                        state: TaskState::Running,
-                        ..task
-                    };
-                }
-                recovered.push(task.id.clone());
-                interrupted(task)
-            })
+            .map(|task| recover_loaded_task(task, keep, &mut recovered))
             .collect();
         self.recovered = recovered;
+
         if unfinished {
             self.write(records)
         } else {
@@ -457,7 +502,10 @@ impl<S: DocumentStore> TaskJournal<S> {
     /// Opens the journal for a new owner: as the first use does, except that the unfinished tasks `keep` accepts
     /// stay `running` instead of `interrupted`, in the same write. On a journal this owner already opened, the tasks
     /// it recovered `interrupted` (and nothing has changed since) that `keep` accepts go back to `running`.
-    pub fn reopen(&mut self, keep: &mut dyn FnMut(&Task) -> bool) -> Result<Vec<Task>, TaskStoreError> {
+    pub fn reopen(
+        &mut self,
+        keep: &mut dyn FnMut(&Task) -> bool,
+    ) -> Result<Vec<Task>, TaskStoreError> {
         self.assert_healthy()?;
         if self.loaded.is_none() {
             let outcome = self.load(keep);
@@ -469,25 +517,19 @@ impl<S: DocumentStore> TaskJournal<S> {
         self.reopen_loaded(keep)
     }
 
-    fn reopen_loaded(&mut self, keep: &mut dyn FnMut(&Task) -> bool) -> Result<Vec<Task>, TaskStoreError> {
+    fn reopen_loaded(
+        &mut self,
+        keep: &mut dyn FnMut(&Task) -> bool,
+    ) -> Result<Vec<Task>, TaskStoreError> {
         self.begin()?;
         let recovered = std::mem::take(&mut self.recovered);
         let mut changed = false;
         let next: Vec<Task> = self
             .records
             .iter()
-            .map(|task| {
-                if task.state == TaskState::Interrupted && recovered.contains(&task.id) && keep(task) {
-                    changed = true;
-                    return Task {
-                        state: TaskState::Running,
-                        result: None,
-                        ..task.clone()
-                    };
-                }
-                task.clone()
-            })
+            .map(|task| restore_recovered_task(task, &recovered, keep, &mut changed))
             .collect();
+
         if changed {
             self.write(next)?;
         }
@@ -508,7 +550,11 @@ impl<S: DocumentStore> TaskJournal<S> {
             .iter()
             .map(|task| ordered(task.to_json(), self.orders.get(&task.id)))
             .collect();
-        if self.store.write(&json!({ "version": 1, "tasks": tasks })).is_err() {
+        if self
+            .store
+            .write(&json!({ "version": 1, "tasks": tasks }))
+            .is_err()
+        {
             self.broken = true;
             return Err(TaskStoreError::Durability);
         }
@@ -574,7 +620,12 @@ impl<S: DocumentStore> TaskJournal<S> {
 
     /// Moves a task forward. A task already terminal is returned unchanged, so a completion that
     /// races a committed cancellation observes the cancellation.
-    pub fn transition(&mut self, id: &str, state: TaskState, result: Option<Value>) -> Result<Task, TaskStoreError> {
+    pub fn transition(
+        &mut self,
+        id: &str,
+        state: TaskState,
+        result: Option<Value>,
+    ) -> Result<Task, TaskStoreError> {
         self.begin()?;
         if id.is_empty() {
             return Err(TaskStoreError::InvalidId);
@@ -601,7 +652,48 @@ impl<S: DocumentStore> TaskJournal<S> {
     }
 }
 
-fn validate_transition(current: TaskState, state: TaskState, result: Option<&Value>) -> Result<(), TaskStoreError> {
+fn recover_loaded_task(
+    task: Task,
+    keep: &mut dyn FnMut(&Task) -> bool,
+    recovered: &mut Vec<String>,
+) -> Task {
+    if task.state.is_terminal() {
+        return task;
+    }
+    if keep(&task) {
+        return Task {
+            state: TaskState::Running,
+            ..task
+        };
+    }
+    recovered.push(task.id.clone());
+    interrupted(task)
+}
+
+fn restore_recovered_task(
+    task: &Task,
+    recovered: &[String],
+    keep: &mut dyn FnMut(&Task) -> bool,
+    changed: &mut bool,
+) -> Task {
+    let should_restore =
+        task.state == TaskState::Interrupted && recovered.contains(&task.id) && keep(task);
+    if !should_restore {
+        return task.clone();
+    }
+    *changed = true;
+    Task {
+        state: TaskState::Running,
+        result: None,
+        ..task.clone()
+    }
+}
+
+fn validate_transition(
+    current: TaskState,
+    state: TaskState,
+    result: Option<&Value>,
+) -> Result<(), TaskStoreError> {
     if state == TaskState::Running {
         if current != TaskState::Admitted || result.is_some() {
             return Err(TaskStoreError::InvalidTransition);
@@ -616,14 +708,15 @@ fn validate_terminal_transition(
     state: TaskState,
     result: Option<&Value>,
 ) -> Result<(), TaskStoreError> {
-    let can_finish = current == TaskState::Running || (current == TaskState::Admitted && state == TaskState::Cancelled);
+    let can_finish = current == TaskState::Running
+        || (current == TaskState::Admitted && state == TaskState::Cancelled);
     let Some(result) = result.filter(|_| can_finish && state.is_terminal()) else {
         return Err(TaskStoreError::InvalidTransition);
     };
     if !is_result(result) {
         return Err(TaskStoreError::InvalidResult);
     }
-    if result["status"] != state.result_status() {
+    if result.get("status").and_then(Value::as_str) != Some(state.result_status()) {
         return Err(TaskStoreError::StateResultMismatch);
     }
     Ok(())

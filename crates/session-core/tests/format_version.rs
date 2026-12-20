@@ -7,7 +7,7 @@ use crate::reopen_support;
 
 use p_session_support::text;
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::{SessionRepo, SystemClock, Write};
 
 /// The session with `values` set (`namespace|key` addresses, as the TypeScript fake session names them).

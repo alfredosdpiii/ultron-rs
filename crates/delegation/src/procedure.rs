@@ -28,11 +28,12 @@
 //! output as state; it passes when every `pass` answer matches) or an `agent` (a subagent on `model`, the step's
 //! model tier, whose `checks` the host runs when it ends, as a spawn contract's).
 
+use crate::json_ext::JsonExt;
 use crate::spawn_contract::HostCheck;
 use kernel_apis::memory_records::Glob;
-use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub const MAX_SEGMENTS: usize = 16;
 pub const DEFAULT_MAX_ITERS: u32 = 3;
@@ -47,8 +48,8 @@ pub enum Step {
     Check(HostCheck),
     Judge {
         kind: String,
-        questions: Map<String, Value>,
-        pass: Map<String, Value>,
+        questions: Map,
+        pass: Map,
     },
     Agent {
         brief: String,
@@ -77,7 +78,7 @@ pub struct Procedure {
     pub segments: Vec<Segment>,
 }
 
-fn only(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), String> {
+fn only(map: &Map, allowed: &[&str], what: &str) -> Result<(), String> {
     match map.keys().find(|key| !allowed.contains(&key.as_str())) {
         Some(key) => Err(format!("{what}: unknown field {key}")),
         None => Ok(()),
@@ -86,7 +87,9 @@ fn only(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), St
 
 fn text(value: Option<&Value>, what: &str, limit: usize) -> Result<String, String> {
     match value.and_then(Value::as_str) {
-        Some(text) if !text.trim().is_empty() && text.chars().count() <= limit => Ok(text.to_string()),
+        Some(text) if !text.trim().is_empty() && text.chars().count() <= limit => {
+            Ok(text.to_string())
+        }
         _ => Err(format!(
             "{what} must be a nonempty string of at most {limit} characters"
         )),
@@ -127,13 +130,17 @@ fn placeholders(text: &str) -> Vec<&str> {
     out
 }
 
-fn fill_placeholders(text: &str, input: &Map<String, Value>) -> Result<String, String> {
+fn fill_placeholders(text: &str, input: &Map) -> Result<String, String> {
     let mut out = text.to_string();
     for name in placeholders(text) {
         let value = match input.get(name) {
             Some(Value::String(text)) => text.clone(),
             Some(value @ (Value::Number(_) | Value::Bool(_))) => value.to_string(),
-            Some(_) => return Err(format!("input {name} must be a string here (it fills {text:?})")),
+            Some(_) => {
+                return Err(format!(
+                    "input {name} must be a string here (it fills {text:?})"
+                ));
+            }
             None => return Err(format!("missing input {name}")),
         };
         out = out.replace(&format!("{{{{{name}}}}}"), &value);
@@ -141,7 +148,7 @@ fn fill_placeholders(text: &str, input: &Map<String, Value>) -> Result<String, S
     Ok(out)
 }
 
-fn whole_array_placeholder<'a>(item: &Value, input: &'a Map<String, Value>) -> Option<&'a Vec<Value>> {
+fn whole_array_placeholder<'a>(item: &Value, input: &'a Map) -> Option<&'a Vec<Value>> {
     let text = item.as_str()?.trim();
     if !(text.starts_with("{{") && text.ends_with("}}")) {
         return None;
@@ -153,7 +160,7 @@ fn whole_array_placeholder<'a>(item: &Value, input: &'a Map<String, Value>) -> O
     input.get(names[0]).and_then(Value::as_array)
 }
 
-fn bind_array(items: &[Value], input: &Map<String, Value>) -> Result<Value, String> {
+fn bind_array(items: &[Value], input: &Map) -> Result<Value, String> {
     let mut out = Vec::new();
     for item in items {
         match whole_array_placeholder(item, input) {
@@ -166,7 +173,7 @@ fn bind_array(items: &[Value], input: &Map<String, Value>) -> Result<Value, Stri
 
 /// `raw` with every `{{name}}` replaced by `input[name]`: a list item that is only a placeholder of a list input
 /// becomes its items; elsewhere strings, numbers and booleans are inserted as text.
-fn bind(raw: &Value, input: &Map<String, Value>) -> Result<Value, String> {
+fn bind(raw: &Value, input: &Map) -> Result<Value, String> {
     match raw {
         Value::String(text) => Ok(Value::String(fill_placeholders(text, input)?)),
         Value::Array(items) => bind_array(items, input),
@@ -183,19 +190,30 @@ fn parse_check(value: &Value, at: &str) -> Result<HostCheck, String> {
     let written = match value {
         Value::String(command) => json!({ "run": command }),
         Value::Object(map) if map.contains_key("run") => value.clone(),
-        _ => return Err(format!("{at}.check must be a command or {{run, expect, timeout_ms}}")),
+        _ => {
+            return Err(format!(
+                "{at}.check must be a command or {{run, expect, timeout_ms}}"
+            ));
+        }
     };
     HostCheck::parse(&written, 0).map_err(|error| format!("{at}.check: {error}"))
 }
 
-fn parse_segment_requires(value: Option<&Value>, at: &str) -> Result<(Vec<String>, Option<f64>), String> {
+fn parse_segment_requires(
+    value: Option<&Value>,
+    at: &str,
+) -> Result<(Vec<String>, Option<f64>), String> {
     let Some(requires) = value else {
         return Ok((Vec::new(), None));
     };
     let requires = requires
         .as_object()
         .ok_or_else(|| format!("{at}.requires must be {{files, budget_usd}}"))?;
-    only(requires, &["files", "budget_usd"], &format!("{at}.requires"))?;
+    only(
+        requires,
+        &["files", "budget_usd"],
+        &format!("{at}.requires"),
+    )?;
     let files = match requires.get("files") {
         Some(raw) => list(Some(raw), &format!("{at}.requires.files"))?,
         None => Vec::new(),
@@ -224,7 +242,7 @@ fn parse_segment_writes(value: Option<&Value>, at: &str) -> Result<Option<Vec<St
     }
 }
 
-fn nonempty_object(map: &Map<String, Value>, key: &str, err: &str) -> Result<Map<String, Value>, String> {
+fn nonempty_object(map: &Map, key: &str, err: &str) -> Result<Map, String> {
     map.get(key)
         .and_then(Value::as_object)
         .filter(|obj| !obj.is_empty())
@@ -236,7 +254,11 @@ fn parse_judge_step(value: &Value, at: &str) -> Result<Step, String> {
     let judge = value
         .as_object()
         .ok_or_else(|| format!("{at}.judge must be {{kind, questions, pass}}"))?;
-    only(judge, &["kind", "questions", "pass"], &format!("{at}.judge"))?;
+    only(
+        judge,
+        &["kind", "questions", "pass"],
+        &format!("{at}.judge"),
+    )?;
     let kind = match judge.get("kind") {
         None => "skill".to_string(),
         value => text(value, &format!("{at}.judge.kind"), 64)?,
@@ -251,10 +273,16 @@ fn parse_judge_step(value: &Value, at: &str) -> Result<Step, String> {
         "pass",
         &format!("{at}.judge.pass must name the answers that pass ({{question: answer}})"),
     )?;
-    if let Some(unknown) = pass.keys().find(|key| !questions.contains_key(*key)) {
-        return Err(format!("{at}.judge.pass names {unknown}, which is not a question"));
+    if let Some(unknown) = pass.keys().find(|key| !questions.contains_key(key)) {
+        return Err(format!(
+            "{at}.judge.pass names {unknown}, which is not a question"
+        ));
     }
-    Ok(Step::Judge { kind, questions, pass })
+    Ok(Step::Judge {
+        kind,
+        questions,
+        pass,
+    })
 }
 
 fn parse_agent_step(value: &Value, at: &str) -> Result<Step, String> {
@@ -269,24 +297,32 @@ fn parse_agent_step(value: &Value, at: &str) -> Result<Step, String> {
             .enumerate()
             .map(|(i, check)| HostCheck::parse(check, i).map_err(|e| format!("{at}.agent: {e}")))
             .collect::<Result<_, _>>()?,
-        Some(_) => return Err(format!("{at}.agent.checks must be a list of contract checks")),
+        Some(_) => {
+            return Err(format!(
+                "{at}.agent.checks must be a list of contract checks"
+            ));
+        }
     };
     Ok(Step::Agent {
         brief: text(agent.get("brief"), &format!("{at}.agent.brief"), MAX_GOAL)?,
-        model: text(agent.get("model"), &format!("{at}.agent.model (its model tier)"), 200)?,
+        model: text(
+            agent.get("model"),
+            &format!("{at}.agent.model (its model tier)"),
+            200,
+        )?,
         checks,
     })
 }
 
-fn parse_segment_step(map: &Map<String, Value>, at: &str) -> Result<Step, String> {
+fn parse_segment_step(map: &Map, at: &str) -> Result<Step, String> {
     let steps: Vec<&str> = ["check", "judge", "agent"]
         .into_iter()
-        .filter(|key| map.contains_key(*key))
+        .filter(|key| map.contains_key(key))
         .collect();
     match steps.as_slice() {
-        ["check"] => Ok(Step::Check(parse_check(&map["check"], at)?)),
-        ["judge"] => parse_judge_step(&map["judge"], at),
-        ["agent"] => parse_agent_step(&map["agent"], at),
+        ["check"] => Ok(Step::Check(parse_check(map.at("check"), at)?)),
+        ["judge"] => parse_judge_step(map.at("judge"), at),
+        ["agent"] => parse_agent_step(map.at("agent"), at),
         _ => Err(format!("{at} needs exactly one of check, judge or agent")),
     }
 }
@@ -303,7 +339,7 @@ fn parse_max_iters(value: Option<&Value>, at: &str) -> Result<u32, String> {
 }
 
 struct SegmentHeader<'a> {
-    map: &'a Map<String, Value>,
+    map: &'a Map,
     name: String,
     goal: String,
     setup: Option<String>,
@@ -311,7 +347,9 @@ struct SegmentHeader<'a> {
 
 fn parse_segment_header(value: &Value, index: usize) -> Result<SegmentHeader<'_>, String> {
     let at = format!("procedure.segments[{index}]");
-    let map = value.as_object().ok_or_else(|| format!("{at} must be an object"))?;
+    let map = value
+        .as_object()
+        .ok_or_else(|| format!("{at} must be an object"))?;
     only(
         map,
         &[
@@ -329,7 +367,9 @@ fn parse_segment_header(value: &Value, index: usize) -> Result<SegmentHeader<'_>
     )?;
     let name = text(map.get("name"), &format!("{at}.name"), 40)?;
     if !valid_name(&name) {
-        return Err(format!("{at}.name must match [a-z][a-z0-9-]* (at most 40 characters)"));
+        return Err(format!(
+            "{at}.name must match [a-z][a-z0-9-]* (at most 40 characters)"
+        ));
     }
     let at = format!("procedure segment {name}");
     let goal = text(map.get("goal"), &format!("{at}.goal"), MAX_GOAL)?;
@@ -337,7 +377,12 @@ fn parse_segment_header(value: &Value, index: usize) -> Result<SegmentHeader<'_>
         None | Some(Value::Null) => None,
         value => Some(text(value, &format!("{at}.setup"), MAX_SETUP)?),
     };
-    Ok(SegmentHeader { map, name, goal, setup })
+    Ok(SegmentHeader {
+        map,
+        name,
+        goal,
+        setup,
+    })
 }
 
 fn parse_segment(value: &Value, index: usize) -> Result<Segment, String> {
@@ -359,20 +404,23 @@ fn parse_segment(value: &Value, index: usize) -> Result<Segment, String> {
     })
 }
 
-fn parse_declared_inputs(map: &Map<String, Value>) -> Result<BTreeMap<String, String>, String> {
+fn parse_declared_inputs(map: &Map) -> Result<BTreeMap<String, String>, String> {
     let mut inputs = BTreeMap::new();
     if let Some(declared) = map.get("inputs") {
         for (name, description) in declared
             .as_object()
             .ok_or("procedure.inputs must be {name: description}")?
         {
-            inputs.insert(name.clone(), description.as_str().unwrap_or_default().to_string());
+            inputs.insert(
+                name.clone(),
+                description.as_str().unwrap_or_default().to_string(),
+            );
         }
     }
     Ok(inputs)
 }
 
-fn validate_given_inputs(inputs: &BTreeMap<String, String>, input: &Value) -> Result<Map<String, Value>, String> {
+fn validate_given_inputs(inputs: &BTreeMap<String, String>, input: &Value) -> Result<Map, String> {
     let given = match input {
         Value::Null => Map::new(),
         Value::Object(map) => map.clone(),
@@ -384,7 +432,10 @@ fn validate_given_inputs(inputs: &BTreeMap<String, String>, input: &Value) -> Re
             names(inputs)
         ));
     }
-    let missing: Vec<&String> = inputs.keys().filter(|name| !given.contains_key(*name)).collect();
+    let missing: Vec<&String> = inputs
+        .keys()
+        .filter(|name| !given.contains_key(name))
+        .collect();
     if !missing.is_empty() {
         let wanted: Vec<String> = missing
             .iter()
@@ -396,15 +447,17 @@ fn validate_given_inputs(inputs: &BTreeMap<String, String>, input: &Value) -> Re
 }
 
 fn parse_bound_segments(
-    map: &Map<String, Value>,
+    map: &Map,
     inputs: &BTreeMap<String, String>,
-    given: &Map<String, Value>,
+    given: &Map,
 ) -> Result<Vec<Segment>, String> {
     let raw_segments = map
         .get("segments")
         .and_then(Value::as_array)
         .filter(|items| !items.is_empty() && items.len() <= MAX_SEGMENTS)
-        .ok_or_else(|| format!("procedure.segments must be a list of 1 to {MAX_SEGMENTS} segments"))?;
+        .ok_or_else(|| {
+            format!("procedure.segments must be a list of 1 to {MAX_SEGMENTS} segments")
+        })?;
     let undeclared = placeholders_in(&Value::Array(raw_segments.clone()))
         .into_iter()
         .find(|name| !inputs.contains_key(name));
@@ -422,7 +475,10 @@ fn parse_bound_segments(
         .map(|(index, segment)| parse_segment(segment, index))
         .collect::<Result<_, _>>()?;
     let mut seen = std::collections::HashSet::new();
-    if let Some(twice) = segments.iter().find(|segment| !seen.insert(segment.name.as_str())) {
+    if let Some(twice) = segments
+        .iter()
+        .find(|segment| !seen.insert(segment.name.as_str()))
+    {
         return Err(format!("procedure has two segments named {}", twice.name));
     }
     Ok(segments)
@@ -430,7 +486,9 @@ fn parse_bound_segments(
 
 /// The `procedure` frontmatter value (as JSON), its placeholders filled from `input`.
 pub fn parse(raw: &Value, input: &Value) -> Result<Procedure, String> {
-    let map = raw.as_object().ok_or("procedure must be {inputs, segments}")?;
+    let map = raw
+        .as_object()
+        .ok_or("procedure must be {inputs, segments}")?;
     only(map, &["inputs", "segments"], "procedure")?;
     let inputs = parse_declared_inputs(map)?;
     let given = validate_given_inputs(&inputs, input)?;
@@ -458,13 +516,17 @@ fn placeholders_in(value: &Value) -> Vec<String> {
 pub fn raw_of(content: &str) -> Result<Option<Value>, String> {
     let parsed = resources::frontmatter::parse(content)?;
     let raw = resources::frontmatter::to_json(&parsed.frontmatter);
-    Ok(raw.get("procedure").filter(|value| !value.is_null()).cloned())
+    Ok(raw
+        .get("procedure")
+        .filter(|value| !value.is_null())
+        .cloned())
 }
 
 /// Check a procedure's shape without input: every declared input stands in as its own name (a list input as a
 /// one-item list).
 pub fn validate(raw: &Value) -> Result<Procedure, String> {
-    let stand_in: Map<String, Value> = raw["inputs"]
+    let stand_in: Map = raw
+        .at("inputs")
         .as_object()
         .into_iter()
         .flatten()
@@ -495,18 +557,26 @@ impl Segment {
             "setup": self.setup,
         });
         match &self.step {
-            Step::Check(check) => out["check"] = check.describe(),
-            Step::Judge { questions, pass, .. } => {
-                out["questions"] = Value::Object(questions.clone());
-                out["pass"] = Value::Object(pass.clone());
+            Step::Check(check) => out.set("check", check.describe()),
+            Step::Judge {
+                questions, pass, ..
+            } => {
+                out.set("questions", Value::Object(questions.clone()));
+                out.set("pass", Value::Object(pass.clone()));
             }
             Step::Agent { model, checks, .. } => {
-                out["model"] = json!(model);
-                out["checks"] = checks.iter().map(HostCheck::describe).collect();
+                out.set("model", json!(model));
+                out.set(
+                    "checks",
+                    Value::Array(checks.iter().map(HostCheck::describe).collect()),
+                );
             }
         }
         if !self.requires_files.is_empty() || self.budget_usd.is_some() {
-            out["requires"] = json!({"files": self.requires_files, "budget_usd": self.budget_usd});
+            out.set(
+                "requires",
+                json!({"files": self.requires_files, "budget_usd": self.budget_usd}),
+            );
         }
         out
     }
@@ -541,34 +611,39 @@ impl Procedure {
 /// (the catalog's procedure) how often runs reached, passed and failed it and with how many tries. Runs of other
 /// versions are counted, not mixed in.
 pub fn coverage(name: &str, version: &str, current: Option<&Procedure>, runs: &[Value]) -> Value {
-    let mine: Vec<&Value> = runs.iter().filter(|run| run["name"] == name).collect();
-    let (same, other): (Vec<&Value>, Vec<&Value>) = mine.iter().partition(|run| run["version"] == version);
+    let mine: Vec<&Value> = runs
+        .iter()
+        .filter(|run| run.at("name").as_str() == Some(name))
+        .collect();
+    let (same, other): (Vec<&Value>, Vec<&Value>) = mine
+        .iter()
+        .partition(|run| run.at("version").as_str() == Some(version));
     let mut outcomes = Map::new();
     for run in &same {
-        let outcome = run["outcome"].as_str().unwrap_or("running").to_string();
+        let outcome = run.at("outcome").as_str().unwrap_or("running").to_string();
         let count = outcomes.get(&outcome).and_then(Value::as_u64).unwrap_or(0) + 1;
         outcomes.insert(outcome, count.into());
     }
     let segments: Vec<Value> = current
-        .map_or_default(|procedure| {
+        .map_or_else(Default::default, |procedure| {
             procedure
                 .segments
                 .iter()
                 .map(|segment| {
                     let results: Vec<&Value> = same
                         .iter()
-                        .filter_map(|run| run["segments"].as_array())
+                        .filter_map(|run| run.at("segments").as_array())
                         .flatten()
-                        .filter(|result| result["name"] == segment.name.as_str())
+                        .filter(|result| result.at("name").as_str() == Some(segment.name.as_str()))
                         .collect();
-                    let passed = results.iter().filter(|r| r["outcome"] == "passed").count();
-                    let tries: u64 = results.iter().filter_map(|r| r["tries"].as_u64()).sum();
+                    let passed = results.iter().filter(|r| r.at("outcome").as_str() == Some("passed")).count();
+                    let tries: u64 = results.iter().filter_map(|r| r.at("tries").as_u64()).sum();
                     json!({
                         "name": segment.name,
                         "kind": segment.kind(),
                         "reached": results.len(),
                         "passed": passed,
-                        "failed": results.iter().filter(|r| r["outcome"] == "failed").count(),
+                        "failed": results.iter().filter(|r| r.at("outcome").as_str() == Some("failed")).count(),
                         "mean_tries": if results.is_empty() { Value::Null } else { json!(tries as f64 / results.len() as f64) },
                     })
                 })
@@ -576,8 +651,8 @@ pub fn coverage(name: &str, version: &str, current: Option<&Procedure>, runs: &[
         });
     let never_passed: Vec<Value> = segments
         .iter()
-        .filter(|segment| segment["passed"] == 0)
-        .map(|segment| segment["name"].clone())
+        .filter(|segment| segment.at("passed").as_u64() == Some(0))
+        .map(|segment| segment.at("name").clone())
         .collect();
     json!({
         "name": name,
@@ -622,11 +697,13 @@ pub mod proposals {
         if resources::frontmatter::string_field(&parsed.frontmatter, "name") != Some(name) {
             return Err(format!("the frontmatter's name must be {name}"));
         }
-        if resources::frontmatter::string_field(&parsed.frontmatter, "description").is_none_or(|d| d.trim().is_empty())
+        if resources::frontmatter::string_field(&parsed.frontmatter, "description")
+            .is_none_or(|d| d.trim().is_empty())
         {
             return Err("the frontmatter needs a description".into());
         }
-        let raw = raw_of(content)?.ok_or("a proposed skill needs a procedure: in its frontmatter")?;
+        let raw =
+            raw_of(content)?.ok_or("a proposed skill needs a procedure: in its frontmatter")?;
         validate(&raw)
     }
 
@@ -640,7 +717,7 @@ pub mod proposals {
         items
             .iter()
             .map(|item| {
-                let reference = item["ref"].as_str().unwrap_or_default();
+                let reference = item.at("ref").as_str().unwrap_or_default();
                 if !(reference.starts_with("session://") || reference.starts_with("skill-run:")) {
                     return Err(format!(
                         "evidence ref must be a session span (session://<id>#<from>..<to>) or skill-run:<id>, got {reference:?}"
@@ -660,14 +737,16 @@ pub mod proposals {
             return Err(format!("Unknown skill proposal: {id}"));
         }
         let path = dir.join(id);
-        let text = std::fs::read_to_string(path.join(RECORD)).map_err(|_| format!("Unknown skill proposal: {id}"))?;
-        let record = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path.join(RECORD))
+            .map_err(|_| format!("Unknown skill proposal: {id}"))?;
+        let record = ultron_json::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok((path, record))
     }
 
     fn write(path: &Path, record: &Value) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-        std::fs::write(path.join(RECORD), text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+        let text = ultron_json::stringify_pretty(record);
+        std::fs::write(path.join(RECORD), text + "\n")
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Keep a proposal. `session` is the proposing session (provenance with the evidence). A proposal with the same
@@ -683,19 +762,20 @@ pub mod proposals {
         let procedure = check_content(name, content)?;
         let evidence = check_evidence(evidence)?;
         let digest = jsrt::hash::sha256_hex(content.as_bytes());
-        if let Some(same) = list(dir)?
-            .into_iter()
-            .find(|record| record["state"] == "proposed" && record["sha256"] == digest.as_str())
-        {
+        if let Some(same) = list(dir)?.into_iter().find(|record| {
+            record.at("state").as_str() == Some("proposed")
+                && record.at("sha256").as_str() == Some(digest.as_str())
+        }) {
             return Err(format!(
                 "Duplicate skill proposal: {} is already waiting",
-                same["id"].as_str().unwrap_or("")
+                same.at("id").as_str().unwrap_or("")
             ));
         }
         let id = jsrt::random::uuid_v4();
         let path = dir.join(&id);
         std::fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        std::fs::write(path.join(SKILL), content).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(path.join(SKILL), content)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let record = json!({
             "id": id,
             "name": name,
@@ -720,30 +800,38 @@ pub mod proposals {
             .filter_map(|entry| read(dir, &entry.file_name().to_string_lossy()).ok())
             .map(|(_, record)| record)
             .collect();
-        out.sort_by_key(|record| record["at"].as_i64().unwrap_or(0));
+        out.sort_by_key(|record| record.at("at").as_i64().unwrap_or(0));
         Ok(out)
     }
 
     /// A proposal's record and SKILL.md text.
     pub fn show(dir: &Path, id: &str) -> Result<(Value, String), String> {
         let (path, record) = read(dir, id)?;
-        let content = std::fs::read_to_string(path.join(SKILL)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let content = std::fs::read_to_string(path.join(SKILL))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok((record, content))
     }
 
     /// The user's approval of the SKILL.md whose sha256 they were shown (`shown`): check it again and publish it as
     /// `<skills_dir>/<name>/SKILL.md`, never over an existing skill. Content that changed since it was shown is
     /// refused.
-    pub fn approve(dir: &Path, id: &str, skills_dir: &Path, at: i64, shown: &str) -> Result<Value, String> {
+    pub fn approve(
+        dir: &Path,
+        id: &str,
+        skills_dir: &Path,
+        at: i64,
+        shown: &str,
+    ) -> Result<Value, String> {
         let (path, mut record) = read(dir, id)?;
-        if record["state"] != "proposed" {
+        if record.at("state").as_str() != Some("proposed") {
             return Err(format!(
                 "Skill proposal {id} is {}",
-                record["state"].as_str().unwrap_or("?")
+                record.at("state").as_str().unwrap_or("?")
             ));
         }
-        let name = record["name"].as_str().unwrap_or_default().to_string();
-        let content = std::fs::read_to_string(path.join(SKILL)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = record.at("name").as_str().unwrap_or_default().to_string();
+        let content = std::fs::read_to_string(path.join(SKILL))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let digest = jsrt::hash::sha256_hex(content.as_bytes());
         if digest != shown {
             return Err(format!(
@@ -760,26 +848,27 @@ pub mod proposals {
             ));
         }
         std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-        std::fs::write(target.join(SKILL), &content).map_err(|e| format!("{}: {e}", target.display()))?;
-        record["state"] = json!("published");
-        record["published_at"] = json!(at);
-        record["path"] = json!(target.join(SKILL).display().to_string());
-        record["sha256"] = json!(digest);
+        std::fs::write(target.join(SKILL), &content)
+            .map_err(|e| format!("{}: {e}", target.display()))?;
+        record.set("state", json!("published"));
+        record.set("published_at", json!(at));
+        record.set("path", json!(target.join(SKILL).display().to_string()));
+        record.set("sha256", json!(digest));
         write(&path, &record)?;
         Ok(record)
     }
 
     pub fn reject(dir: &Path, id: &str, reason: Option<&str>, at: i64) -> Result<Value, String> {
         let (path, mut record) = read(dir, id)?;
-        if record["state"] != "proposed" {
+        if record.at("state").as_str() != Some("proposed") {
             return Err(format!(
                 "Skill proposal {id} is {}",
-                record["state"].as_str().unwrap_or("?")
+                record.at("state").as_str().unwrap_or("?")
             ));
         }
-        record["state"] = json!("rejected");
-        record["rejected_at"] = json!(at);
-        record["reason"] = json!(reason);
+        record.set("state", json!("rejected"));
+        record.set("rejected_at", json!(at));
+        record.set("reason", json!(reason));
         write(&path, &record)?;
         Ok(record)
     }

@@ -5,10 +5,11 @@
 //! brief, a review hop spawns the reviewer, all-pass is `verified` with evidence; `changed_files_within` and
 //! `no_new_dependencies` catch out-of-scope and dependency edits. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool, tool_results, user_texts};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::path::Path;
 
 /// Where a root cell writes what it saw, relative to the session's working directory (the kernel may be sandboxed).
@@ -49,7 +50,7 @@ fn root_cell(brief: &str, options: &str, out: &Path, reviewer: bool) -> String {
 fn child_cell(body: &str, changed: &[&str]) -> String {
     format!(
         "from pathlib import Path\n{body}\nprint(await rlm.finish('passed', 'did the work', evidence=['work.txt:1 written'], changed_files={}))",
-        json!(changed)
+        json!(changed.to_vec())
     )
 }
 
@@ -140,13 +141,13 @@ fn run_in(
         );
     }
     let ended = a.prompt("ROOT: delegate with a contract");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let written = std::fs::read_to_string(a.cwd.join(out)).unwrap_or_else(|_| {
         let results: Vec<Value> = a.requests().iter().flat_map(tool_results).collect();
         panic!("the root cell wrote no result: {results:?}")
     });
-    let out: Value = serde_json::from_str(&written).unwrap();
-    if out["child"].is_null() {
+    let out: Value = ultron_json::from_json_str(&written).unwrap();
+    if out.at("child").is_null() {
         let seen: Vec<(String, Vec<Value>)> = a.requests().iter().map(|r| (first_user(r), tool_results(r))).collect();
         panic!("the child never ended: {seen:#?}");
     }
@@ -157,11 +158,11 @@ fn run_in(
 }
 
 fn checks_of(result: &Value) -> Vec<(Value, Value)> {
-    result["check"]["contract"]["checks"]
+    result.at("check").at("contract").at("checks")
         .as_array()
         .unwrap_or_else(|| panic!("no contract checks in {result}"))
         .iter()
-        .map(|c| (c["ok"].clone(), c["evidence"].clone()))
+        .map(|c| (c.at("ok").clone(), c.at("evidence").clone()))
         .collect()
 }
 
@@ -183,12 +184,12 @@ fn session_core_spawn_contract_all_checks_pass_is_verified_with_evidence() {
             true => text("child done"),
         },
     );
-    let child = &r.out["child"];
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(child["check"]["contract"]["failed"], json!([]), "{child}");
-    assert_eq!(child["check"]["contract"]["attempts"], 1, "{child}");
-    assert_eq!(child["check"]["contract"]["hop"], "report", "{child}");
+    let child = r.out.at("child");
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!([]), "{child}");
+    assert_eq!(child.at("check").at("contract").at("attempts").as_u64(), Some(1), "{child}");
+    assert_eq!(child.at("check").at("contract").at("hop").as_str(), Some("report"), "{child}");
     assert_eq!(
         checks_of(child),
         vec![
@@ -202,11 +203,10 @@ fn session_core_spawn_contract_all_checks_pass_is_verified_with_evidence() {
         "{child}"
     );
     // The command's output is the evidence: it ran in the child's working directory, on the child's file.
-    assert_eq!(
-        child["check"]["contract"]["checks"][1]["stdout"], "alpha\nFOUND\n",
+    assert_eq!(child.at("check").at("contract").at("checks").idx(1).at("stdout").as_str(), Some("alpha\nFOUND\n"),
         "{child}"
     );
-    assert_eq!(child["check"]["contract"]["checks"][1]["exit_code"], 0, "{child}");
+    assert_eq!(child.at("check").at("contract").at("checks").idx(1).at("exit_code").as_u64(), Some(0), "{child}");
     // The child's brief led with its role and the checks the host runs.
     let brief = r
         .requests
@@ -234,24 +234,22 @@ fn session_core_spawn_contract_a_broken_check_is_contract_failed() {
             true => text("child done"),
         },
     );
-    let child = &r.out["child"];
-    assert_eq!(child["status"], "failed", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!([
+    let child = r.out.at("child");
+    assert_eq!(child.at("status").as_str(), Some("failed"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!([
             "run \"grep -q fixed status.txt\": exit 1",
             "files_exist [\"status.txt\",\"missing.md\"]: missing: missing.md"
         ]),
         "{child}"
     );
     assert_eq!(
-        child["error"],
-        "Contract failed: run \"grep -q fixed status.txt\": exit 1; files_exist [\"status.txt\",\"missing.md\"]: missing: missing.md",
+        child.at("error").as_str(),
+        Some("Contract failed: run \"grep -q fixed status.txt\": exit 1; files_exist [\"status.txt\",\"missing.md\"]: missing: missing.md"),
         "{child}"
     );
     // The child's own claim stays visible beside the host's verdict.
-    assert_eq!(child["verdict"]["status"], "passed", "{child}");
+    assert_eq!(child.at("verdict").at("status").as_str(), Some("passed"), "{child}");
 }
 
 #[test]
@@ -267,16 +265,14 @@ fn session_core_spawn_contract_retry_hop_reruns_once_with_the_failure_in_the_bri
             true => text("child done"),
         }
     });
-    let child = &r.out["child"];
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(child["check"]["contract"]["attempts"], 2, "{child}");
-    assert_eq!(
-        child["check"]["contract"]["previous"],
-        json!([["run \"grep fixed status.txt\": exit 1; stdout does not contain \"fixed\""]]),
+    let child = r.out.at("child");
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("attempts").as_u64(), Some(2), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("previous")), json!([["run \"grep fixed status.txt\": exit 1; stdout does not contain \"fixed\""]]),
         "{child}"
     );
-    assert_eq!(child["check"]["contract"]["hop"], json!({"retry": 1}), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("hop")), json!({"retry": 1}), "{child}");
     // Exactly two child runs: the second one's brief is the first plus the failed checks.
     let briefs: Vec<String> = r
         .requests
@@ -314,12 +310,10 @@ fn session_core_spawn_contract_retry_hop_runs_only_as_often_as_asked() {
             true => text("child done"),
         },
     );
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    assert_eq!(child["check"]["contract"]["attempts"], 2, "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!(["run \"exit 3\": exit 3"]),
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("attempts").as_u64(), Some(2), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!(["run \"exit 3\": exit 3"]),
         "{child}"
     );
     let runs = r
@@ -345,22 +339,21 @@ fn session_core_spawn_contract_review_hop_spawns_the_reviewer() {
             true => text("child done"),
         }
     });
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    let reviewer_id = child["check"]["contract"]["hop"]["review"]["rlm_child_id"]
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    let reviewer_id = child.at("check").at("contract").at("hop").at("review").at("rlm_child_id")
         .as_str()
         .unwrap_or_else(|| panic!("{child}"));
-    assert_eq!(
-        child["check"]["contract"]["hop"]["review"]["name"], "c-review",
+    assert_eq!(child.at("check").at("contract").at("hop").at("review").at("name").as_str(), Some("c-review"),
         "{child}"
     );
     assert_eq!(
-        child["error"],
-        format!("Contract failed: run \"grep -q fixed status.txt\": exit 1 (reviewer {reviewer_id} spawned)")
+        child.at("error").as_str(),
+        Some(format!("Contract failed: run \"grep -q fixed status.txt\": exit 1 (reviewer {reviewer_id} spawned)").as_str())
     );
-    let reviewer = &r.out["reviewer"];
-    assert_eq!(reviewer["status"], "succeeded", "{reviewer}");
-    assert_eq!(reviewer["value"], "review: status.txt still says wrong", "{reviewer}");
+    let reviewer = r.out.at("reviewer");
+    assert_eq!(reviewer.at("status").as_str(), Some("succeeded"), "{reviewer}");
+    assert_eq!(reviewer.at("value").as_str(), Some("review: status.txt still says wrong"), "{reviewer}");
     let brief = r
         .requests
         .iter()
@@ -395,16 +388,12 @@ fn session_core_spawn_contract_changed_files_within_catches_an_out_of_scope_edit
         ),
         true => text("child done"),
     });
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!(["changed_files_within [\"src/**\"]: changed outside [\"src/**\"]: other/out.txt"]),
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!(["changed_files_within [\"src/**\"]: changed outside [\"src/**\"]: other/out.txt"]),
         "{child}"
     );
-    assert_eq!(
-        child["check"]["contract"]["checks"][0]["outside"],
-        json!(["other/out.txt"]),
+    assert_eq!(*(child.at("check").at("contract").at("checks").idx(0).at("outside")), json!(["other/out.txt"]),
         "{child}"
     );
 }
@@ -422,11 +411,9 @@ fn session_core_spawn_contract_no_new_dependencies_catches_manifest_changes() {
         ),
         true => text("child done"),
     });
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!(["no_new_dependencies: dependency files changed: Cargo.toml, web/package.json"]),
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!(["no_new_dependencies: dependency files changed: Cargo.toml, web/package.json"]),
         "{child}"
     );
 }
@@ -446,9 +433,9 @@ fn session_core_spawn_contract_returns_shape_rejects_a_finish_that_misses_it() {
             true => text("child done"),
         },
     );
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(child["verdict"]["outputs"], json!({"count": 3}), "{child}");
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(*(child.at("verdict").at("outputs")), json!({"count": 3}), "{child}");
     let results: String = r
         .requests
         .iter()
@@ -464,7 +451,7 @@ fn session_core_spawn_contract_returns_shape_rejects_a_finish_that_misses_it() {
 #[test]
 fn session_core_spawn_contract_is_refused_when_malformed() {
     // A bad contract is refused at the spawn, before any child runs.
-    let out_dir = tempfile::tempdir().unwrap();
+    let out_dir = crate::common::tempdir().unwrap();
     let out = out_dir.path().join("error.txt");
     let cell = format!(
         "try:\n    await rlm.spawn('CHILD: x', name='c', contract={{'checks': [{{'run': 'true', 'expect': 'zero'}}]}})\nexcept Exception as e:\n    open({}, 'w').write(str(e))",
@@ -493,16 +480,16 @@ fn session_core_spawn_contract_checks_of_a_worktree_child_run_in_its_worktree() 
         ),
         true => text("child done"),
     });
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    let stdout = child["check"]["contract"]["checks"][0]["stdout"].as_str().unwrap();
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    let stdout = child.at("check").at("contract").at("checks").idx(0).at("stdout").as_str().unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
-    let worktree = child["worktree"]["path"].as_str().unwrap_or_else(|| panic!("{child}"));
+    let worktree = child.at("worktree").at("path").as_str().unwrap_or_else(|| panic!("{child}"));
     // The command ran in the child's worktree with its environment, not in the session's checkout.
     assert_eq!(lines, vec![worktree, worktree], "{child}");
-    assert_eq!(child["worktree"]["changed_files"], json!(["made.txt"]), "{child}");
+    assert_eq!(*(child.at("worktree").at("changed_files")), json!(["made.txt"]), "{child}");
     assert!(
-        !r.out["root_files"].as_array().unwrap().contains(&json!("made.txt")),
+        !r.out.at("root_files").as_array().unwrap().contains(&json!("made.txt")),
         "{}",
         r.out
     );
@@ -533,10 +520,10 @@ fn session_core_spawn_contract_workflow_nodes_take_role_contract_and_hop() {
             true => text("child done"),
         }
     });
-    let child = &r.out["child"];
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(child["check"]["contract"]["attempts"], 2, "{child}");
+    let child = r.out.at("child");
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("attempts").as_u64(), Some(2), "{child}");
     let briefs: Vec<String> = r
         .requests
         .iter()
@@ -560,7 +547,7 @@ fn session_core_spawn_contract_help_documents_the_options_and_keep_takes_them() 
         json!(out.display().to_string())
     );
     let r = run_cell(cell, &out, false, |_, _| text("unexpected child"));
-    let doc = r.out["child"]["doc"].as_str().unwrap();
+    let doc = r.out.at("child").at("doc").as_str().unwrap();
     for needle in [
         "Host-checked contracts (Rust host)",
         "{\"run\": \"cargo test -q\", \"expect\": \"exit 0\"",
@@ -576,7 +563,7 @@ fn session_core_spawn_contract_help_documents_the_options_and_keep_takes_them() 
         assert!(doc.contains(needle), "{needle}: {doc}");
     }
     // A persistent child takes a contract too (crate::kept_contracts).
-    assert_eq!(r.out["child"]["keep"], "spawned");
+    assert_eq!(r.out.at("child").at("keep").as_str(), Some("spawned"));
 }
 
 #[test]
@@ -592,8 +579,7 @@ fn session_core_spawn_contract_run_checks_run_under_the_session_sandbox() {
         true => text("child done"),
     };
     let off = run_with(json!({"sandbox": {"mode": "off"}}), "CHILD: sandboxed", options, child);
-    assert_eq!(
-        off.out["child"]["check"]["contract"]["verdict"], "verified",
+    assert_eq!(off.out.at("child").at("check").at("contract").at("verdict").as_str(), Some("verified"),
         "{}",
         off.out
     );
@@ -603,9 +589,9 @@ fn session_core_spawn_contract_run_checks_run_under_the_session_sandbox() {
         options,
         child,
     );
-    let child = &required.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    let evidence = child["check"]["contract"]["checks"][0]["evidence"].as_str().unwrap();
+    let child = required.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    let evidence = child.at("check").at("contract").at("checks").idx(0).at("evidence").as_str().unwrap();
     assert!(
         evidence.contains("Read-only file system") || evidence.contains("sandbox.mode is required"),
         "{evidence}"
@@ -629,11 +615,11 @@ fn session_core_spawn_contract_a_retried_child_needs_a_verdict_of_its_own() {
             (_, true) => text("child done"),
         }
     });
-    let child = &r.out["child"];
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(child["check"]["contract"]["attempts"], 2, "{child}");
+    let child = r.out.at("child");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("attempts").as_u64(), Some(2), "{child}");
     assert_eq!(
-        (&child["verdict"], &child["unverified"]),
+        (child.at("verdict"), child.at("unverified")),
         (&Value::Null, &json!(true)),
         "{child}"
     );
@@ -652,18 +638,18 @@ fn session_core_workflows_run_returns_the_estimate_and_budget_estimate_prices_a_
         false => text("child done"),
         true => text("child done"),
     });
-    let got = &r.out["child"];
-    assert_eq!(got["nodes"]["a"]["status"], "succeeded", "{got}");
-    assert_eq!(got["error"], Value::Null, "{got}");
-    let units = got["workflow"]["units"].as_array().unwrap();
+    let got = r.out.at("child");
+    assert_eq!(got.at("nodes").at("a").at("status").as_str(), Some("succeeded"), "{got}");
+    assert_eq!(got.at("error"), &Value::Null, "{got}");
+    let units = got.at("workflow").at("units").as_array().unwrap();
     assert_eq!(units.len(), 1, "only the child node calls a model: {got}");
-    assert_eq!(units[0]["node"], "c");
-    assert_eq!(units[0]["kind"], "child");
-    assert!(units[0]["model"].is_string(), "{got}");
-    let plan = &got["plan"];
-    assert_eq!(plan["units"][0]["requests"], 2, "{plan}");
-    assert_eq!(plan["units"][0]["input_tokens"], 2000, "{plan}");
-    assert_eq!(plan["units"][0]["assumed"], json!(["requests"]), "{plan}");
-    assert!(plan["budget"].is_object(), "{plan}");
-    assert!(got["doc"].as_str().unwrap().contains("never guessed"), "{got}");
+    assert_eq!(units[0].at("node").as_str(), Some("c"));
+    assert_eq!(units[0].at("kind").as_str(), Some("child"));
+    assert!(units[0].at("model").is_string(), "{got}");
+    let plan = got.at("plan");
+    assert_eq!(plan.at("units").idx(0).at("requests").as_u64(), Some(2), "{plan}");
+    assert_eq!(plan.at("units").idx(0).at("input_tokens").as_u64(), Some(2000), "{plan}");
+    assert_eq!(*(plan.at("units").idx(0).at("assumed")), json!(["requests"]), "{plan}");
+    assert!(plan.at("budget").is_object(), "{plan}");
+    assert!(got.at("doc").as_str().unwrap().contains("never guessed"), "{got}");
 }

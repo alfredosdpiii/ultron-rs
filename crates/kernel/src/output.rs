@@ -1,21 +1,22 @@
-//! Bounded output: per-cell stream limits, raw fd 1/fd 2 capture, output from outside a cell, and the stderr tail.
-//! Lengths are JavaScript string lengths (UTF-16 code units), as in kernel.ts; a cut never splits a character.
+//! Bounded output: per-cell stream limits, raw fd 1/fd 2 capture, orphan output, and stderr tail.
+//! Lengths are JavaScript string lengths (UTF-16 code units); cuts never split a character.
 
-use jsrt::utf16;
 use std::collections::VecDeque;
 
-/// Protocol frames are bounded per frame (wire bytes, including JSON overhead).
+use jsrt::utf16;
+
+/// Maximum wire bytes per protocol frame (including JSON overhead).
 pub(crate) const MAX_FRAME_BYTES: usize = 1024 * 1024;
-/// stdout or stderr kept for one request (cell), in UTF-16 code units.
+/// Maximum stdout or stderr kept for one cell, in UTF-16 code units.
 pub(crate) const MAX_REQUEST_STREAM_CHARS: usize = 4 * MAX_FRAME_BYTES;
 const REQUEST_STREAM_MARKER: &str =
     "\n[... further output dropped: over the RLM kernel's 4 MiB per-cell output limit ...]\n";
-/// Raw stderr of the kernel process kept as a tail for diagnostics only.
+/// Maximum raw stderr tail kept for diagnostics.
 pub(crate) const STDERR_TAIL_CHARS: usize = 8000;
-/// Raw output from outside any cell, kept for the next cell.
+/// Maximum raw output kept from outside any cell.
 pub(crate) const MAX_ORPHAN_CHARS: usize = 64 * 1024;
 
-/// `current` + `text` within the per-cell stream limit; the marker is added once, the first time it cuts.
+/// Appends `text` to `current` within the per-cell limit, adding the truncation marker once.
 pub(crate) fn append_bounded(current: &mut String, text: &str) {
     let used = utf16::len(current);
     if used > MAX_REQUEST_STREAM_CHARS {
@@ -30,7 +31,7 @@ pub(crate) fn append_bounded(current: &mut String, text: &str) {
     current.push_str(REQUEST_STREAM_MARKER);
 }
 
-/// Appends the last STDERR_TAIL_CHARS of `text` to `tail` and keeps the result within that bound.
+/// Appends the tail of `text` to `tail`, keeping at most `STDERR_TAIL_CHARS` code units.
 pub(crate) fn keep_tail(tail: &mut String, text: &str) {
     if text.is_empty() {
         return;
@@ -40,7 +41,7 @@ pub(crate) fn keep_tail(tail: &mut String, text: &str) {
     tail.drain(..tail.len() - kept);
 }
 
-/// Streaming UTF-8 decoding that replaces invalid sequences with U+FFFD (as `TextDecoder` with `stream: true`).
+/// Streaming UTF-8 decoder replacing invalid sequences with U+FFFD.
 #[derive(Debug, Default)]
 pub(crate) struct Utf8Stream {
     pending: Vec<u8>,
@@ -52,33 +53,27 @@ impl Utf8Stream {
         data.extend_from_slice(bytes);
         let mut text = String::new();
         let mut rest = &data[..];
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(valid) => {
-                    text.push_str(valid);
-                    break;
-                }
-                Err(error) => {
-                    let (valid, after) = rest.split_at(error.valid_up_to());
-                    text.push_str(std::str::from_utf8(valid).unwrap_or_default());
-                    match error.error_len() {
-                        Some(length) => {
-                            text.push('\u{fffd}');
-                            rest = &after[length..];
-                        }
-                        None => {
-                            self.pending = after.to_vec();
-                            break;
-                        }
-                    }
-                }
-            }
+
+        while !rest.is_empty() {
+            let Err(error) = std::str::from_utf8(rest) else {
+                text.push_str(std::str::from_utf8(rest).unwrap_or_default());
+                break;
+            };
+            let (valid, after) = rest.split_at(error.valid_up_to());
+            text.push_str(std::str::from_utf8(valid).unwrap_or_default());
+            let Some(length) = error.error_len() else {
+                self.pending = after.to_vec();
+                break;
+            };
+            text.push('\u{fffd}');
+            rest = &after[length..];
         }
+
         text
     }
 }
 
-/// Raw fd 1 or fd 2 output of one cell: head and tail within the per-cell limit, with the middle counted.
+/// Raw fd 1 or fd 2 output for one cell: head and tail within the per-cell limit.
 #[derive(Debug, Default)]
 pub(crate) struct RawCapture {
     head: String,
@@ -90,7 +85,6 @@ pub(crate) struct RawCapture {
 }
 
 impl RawCapture {
-    /// Keep the head and tail of a cell's raw output, each half the per-cell stream limit.
     pub(crate) fn push(&mut self, mut text: &str) {
         let half = MAX_REQUEST_STREAM_CHARS / 2;
         if self.head_len < half {
@@ -126,14 +120,15 @@ impl RawCapture {
         if dropped == 0 {
             return format!("{}{tail}", self.head);
         }
+        let head = &self.head;
         format!(
-            "{}\n[... {dropped} characters of raw fd {fd} output cut from the middle: over the RLM kernel's 4 MiB per-cell output limit ...]\n{tail}",
-            self.head
+            "{head}\n[... {dropped} characters of raw fd {fd} output cut from the middle: \
+             over the RLM kernel's 4 MiB per-cell output limit ...]\n{tail}"
         )
     }
 }
 
-/// Output that arrived while no cell owned a stream, as reported at the start of the next cell.
+/// Formats output that arrived while no cell owned a stream.
 pub(crate) fn orphan_text(text: &str, dropped: bool) -> String {
     if text.is_empty() {
         return String::new();
@@ -152,11 +147,12 @@ pub(crate) fn orphan_text(text: &str, dropped: bool) -> String {
         ""
     };
     format!(
-        "[kernel output written outside a cell, before this one (a background thread or process):]\n{text}{cut}{end}[end of output from outside a cell]\n"
+        "[kernel output written outside a cell, before this one (a background thread or \
+         process):]\n{text}{cut}{end}[end of output from outside a cell]\n"
     )
 }
 
-/// The marker runtime.py writes to fd 1 and fd 2 after a cell's output.
+/// Flush marker written by `runtime.py` to fd 1 and fd 2 after a cell's output.
 pub(crate) fn flush_marker(request_id: &str) -> Vec<u8> {
     format!("\x1eultron-rlm-flush:{request_id}\x1e").into_bytes()
 }
@@ -178,7 +174,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kernel_utf8_stream_holds_split_characters_and_replaces_invalid_bytes() {
+    fn utf8_stream_handles_splits_and_bad() {
         let mut stream = Utf8Stream::default();
         let euro = "€".as_bytes();
         assert_eq!(stream.decode(&euro[..1]), "");
@@ -188,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn kernel_marker_prefix_finds_the_longest_partial_marker_at_the_end() {
+    fn marker_prefix_finds_longest_tail() {
         let marker = b"\x1eab\x1e";
         assert_eq!(marker_prefix_len(b"xx\x1ea", marker), 2);
         assert_eq!(marker_prefix_len(b"xx\x1eab", marker), 3);
@@ -199,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn kernel_stderr_tail_keeps_the_last_8000_code_units() {
+    fn stderr_tail_keeps_last_8000_units() {
         let mut tail = String::new();
         keep_tail(&mut tail, &"a".repeat(7990));
         keep_tail(&mut tail, &"b".repeat(20));
@@ -209,15 +205,17 @@ mod tests {
     }
 
     #[test]
-    fn kernel_orphan_text_wraps_and_marks_dropped_output() {
+    fn orphan_text_wraps_and_marks_drops() {
         assert_eq!(orphan_text("", true), "");
-        assert_eq!(
-            orphan_text("late\n", false),
-            "[kernel output written outside a cell, before this one (a background thread or process):]\nlate\n[end of output from outside a cell]\n"
-        );
+        let header = "[kernel output written outside a cell, before this one \
+                      (a background thread or process):]\n";
+        let footer = "[end of output from outside a cell]\n";
+        assert_eq!(orphan_text("late\n", false), format!("{header}late\n{footer}"));
         assert_eq!(
             orphan_text("late", true),
-            "[kernel output written outside a cell, before this one (a background thread or process):]\nlate\n[... further output dropped: over the 64 KiB limit ...]\n[end of output from outside a cell]\n"
+            format!(
+                "{header}late\n[... further output dropped: over the 64 KiB limit ...]\n{footer}"
+            )
         );
     }
 }

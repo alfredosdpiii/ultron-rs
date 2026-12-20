@@ -4,11 +4,12 @@
 //! set `OPENAI_ORG_ID`/`OPENAI_PROJECT_ID` (the OpenAI SDK reads the process environment) replay through the binary
 //! in `crates/cli/tests/provider_wire_auth.rs`. Requests go to an in-memory transport; private temp profiles.
 
+use crate::common::JsonExt;
 use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::types::{Message, TranscriptContext, UserMessage, UserMessageContent};
 use ai::{Body, HttpRequest, HttpResponse, SimpleStreamOptions, Transport};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::lane::{self, Provider};
 use session_core::{ModelFlags, RunEnv};
 use std::collections::HashMap;
@@ -43,7 +44,7 @@ impl Transport for Recorder {
     }
 }
 
-fn run_env(dir: &std::path::Path, vars: &Map<String, Value>) -> RunEnv {
+fn run_env(dir: &std::path::Path, vars: &Map) -> RunEnv {
     let agent = dir.join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     let mut map: HashMap<String, String> = vars
@@ -64,18 +65,18 @@ fn run_env(dir: &std::path::Path, vars: &Map<String, Value>) -> RunEnv {
 
 #[test]
 fn session_core_opencode_session_header_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../../ai/fixtures/provider-headers.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/ai/provider-headers.json")).unwrap();
     let mut replayed = 0;
-    for spec in fixture["cases"].as_array().unwrap() {
-        let name = spec["name"].as_str().unwrap();
-        let vars = spec["env"].as_object().unwrap();
+    for spec in fixture.at("cases").as_array().unwrap() {
+        let name = spec.at("name").as_str().unwrap();
+        let vars = spec.at("env").as_object().unwrap();
         if vars.contains_key("OPENAI_ORG_ID") || vars.contains_key("OPENAI_PROJECT_ID") {
             continue;
         }
         replayed += 1;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::common::tempdir().unwrap();
         let env = run_env(dir.path(), vars);
-        let (provider, id) = spec["model"].as_str().unwrap().split_once('/').unwrap();
+        let (provider, id) = spec.at("model").as_str().unwrap().split_once('/').unwrap();
         let model = lane::catalog_model(provider, id, &env).unwrap();
         let transport = Recorder::default();
         let lane_provider = Provider::new().with_transport(Arc::new(transport.clone()));
@@ -87,28 +88,24 @@ fn session_core_opencode_session_header_matches_typescript() {
         };
         let mut options = SimpleStreamOptions::default();
         options.base.api_key = lane::api_key(&ModelFlags::default(), &env, provider);
-        options.base.session_id = spec["options"]["sessionId"].as_str().map(str::to_string);
-        options.base.headers = spec["options"]["headers"].as_object().map(|h| {
+        options.base.session_id = spec.at("options").at("sessionId").as_str().map(str::to_string);
+        options.base.headers = spec.at("options").at("headers").as_object().map(|h| {
             h.iter()
                 .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string)))
                 .collect()
         });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         let mut sink = |_: &ai::AssistantMessageEvent| {};
-        runtime.block_on(lane_provider.stream(&model, &context, &options, &mut sink));
+        ultron_async::block_on(lane_provider.stream(&model, &context, &options, &mut sink));
         let request = transport.requests.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(json!(request.url), spec["request"]["url"], "{name}");
-        let seen: Map<String, Value> = ["x-opencode-session", "openai-organization", "openai-project"]
+        assert_eq!(&json!(request.url), spec.at("request").at("url"), "{name}");
+        let seen: Map = ["x-opencode-session", "openai-organization", "openai-project"]
             .into_iter()
             .filter_map(|n| {
                 let value = request.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n))?.1;
                 Some((n.to_string(), json!(value)))
             })
             .collect();
-        assert_eq!(Value::Object(seen), spec["request"]["headers"], "{name}");
+        assert_eq!(&Value::Object(seen), spec.at("request").at("headers"), "{name}");
     }
     assert_eq!(replayed, 10);
 }

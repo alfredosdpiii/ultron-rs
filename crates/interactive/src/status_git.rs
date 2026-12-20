@@ -5,12 +5,13 @@
 //! [`PrLookup`] (network, `gh` by default) only when the branch or repository changed. The status line reads the
 //! latest [`GitSnapshot`] without blocking.
 
+use crate::json_ext::JsonExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use crate::status_line::GitCounts;
-use tui::{Jobs, ServiceThread};
+use tui::service::{Jobs, ServiceThread};
 
 /// Where a cached PR answer applies.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,8 +79,9 @@ impl PrLookup for GhPrLookup {
             .output()
             .ok()
             .filter(|o| o.status.success())?;
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-        Some((v["number"].as_u64()?, v["url"].as_str()?.to_string()))
+        let text = std::str::from_utf8(&out.stdout).ok()?;
+        let v = ultron_json::parse(text).ok()?;
+        Some((v.at("number").as_u64()?, v.at("url").as_str()?.to_string()))
     }
 }
 

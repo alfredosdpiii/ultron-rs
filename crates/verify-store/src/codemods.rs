@@ -2,8 +2,8 @@
 
 use crate::repo_id::StorePaths;
 use crate::tools::{AST_GREP, resolve_tool};
-use serde_json::Value;
 use std::path::Path;
+use ultron_json::JsonValue;
 
 #[derive(Debug, Clone, Default)]
 pub struct CodemodOutcome {
@@ -12,21 +12,33 @@ pub struct CodemodOutcome {
     pub not_checked: Vec<String>,
 }
 
+fn format_ast_grep_item(item: &JsonValue) -> (bool, String) {
+    let file = item.get("file").and_then(JsonValue::as_str).unwrap_or("<unknown>");
+    let line = item
+        .get("range")
+        .and_then(|range| range.get("start"))
+        .and_then(|start| start.get("line"))
+        .and_then(JsonValue::as_u64)
+        .map_or(1, |num| num + 1);
+
+    let rule = item.get("ruleId").and_then(JsonValue::as_str).unwrap_or("ast-grep");
+    let msg = item.get("message").and_then(JsonValue::as_str).unwrap_or("codemod rule matched");
+    let sev = item.get("severity").and_then(JsonValue::as_str).unwrap_or("warning");
+
+    let formatted = format!("verify/codemod ({rule}): {file}:{line}: {msg}");
+    (sev.eq_ignore_ascii_case("error"), formatted)
+}
+
 /// Parse `ast-grep scan --json=compact` stdout into concise blocking/warning lines.
 pub fn parse_ast_grep_json(stdout: &str) -> (Vec<String>, Vec<String>) {
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(stdout) else {
+    let Ok(JsonValue::Array(items)) = ultron_json::parse(stdout) else {
         return (Vec::new(), Vec::new());
     };
     let mut blocking = Vec::new();
     let mut warnings = Vec::new();
-    for item in items {
-        let file = item["file"].as_str().unwrap_or("<unknown>");
-        let line = item["range"]["start"]["line"].as_u64().map_or(1, |n| n + 1);
-        let rule = item["ruleId"].as_str().unwrap_or("ast-grep");
-        let msg = item["message"].as_str().unwrap_or("codemod rule matched");
-        let sev = item["severity"].as_str().unwrap_or("warning");
-        let formatted = format!("verify/codemod ({rule}): {file}:{line}: {msg}");
-        if sev.eq_ignore_ascii_case("error") {
+    for item in &items {
+        let (is_error, formatted) = format_ast_grep_item(item);
+        if is_error {
             blocking.push(formatted);
         } else {
             warnings.push(formatted);

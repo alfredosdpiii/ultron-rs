@@ -2,19 +2,28 @@
 //! curation, file-snapshot evidence, errors and the outage pause.
 
 use crate::fake::FakeMemorantado;
+use crate::tempdir::{arr, at, obj, parse_json};
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
 use kernel_apis::memory::OUTAGE_PAUSE_AFTER as PAUSE_AFTER;
 use memorantado::{MemorantadoBackend, MemorantadoOptions};
-use serde_json::{Value, json};
 use std::sync::Arc;
+use ultron_json::{JsonMap, JsonValue};
 
-fn scopes() -> Value {
-    json!({"session": ["ultron:session:s1"], "project": ["ultron:project:p1"], "global": ["ultron:global:g1"]})
+fn scopes() -> JsonValue {
+    obj([
+        ("session", arr(["ultron:session:s1".into()])),
+        ("project", arr(["ultron:project:p1".into()])),
+        ("global", arr(["ultron:global:g1".into()])),
+    ])
 }
 
 fn backend(fake: &FakeMemorantado) -> MemorantadoBackend {
-    let mut options = MemorantadoOptions::new("http://memo.test", "ultron", scopes().as_object().unwrap().clone());
+    let mut options = MemorantadoOptions::new(
+        "http://memo.test",
+        "ultron",
+        scopes().as_object().unwrap().clone(),
+    );
     options.transport = Some(Arc::new(fake.clone()));
     MemorantadoBackend::new(options).unwrap()
 }
@@ -23,126 +32,156 @@ fn sig() -> Signal {
     Signal::new()
 }
 
-fn keep(backend: &MemorantadoBackend, key: &str, text: &str, scope: &str, metadata: Value) -> Value {
+fn keep(
+    backend: &MemorantadoBackend,
+    key: &str,
+    text: &str,
+    scope: &str,
+    metadata: JsonValue,
+) -> JsonValue {
+    let scope_tags = at(&scopes(), scope).clone();
+    let item = obj([
+        ("content", text.into()),
+        ("document_id", key.into()),
+        ("tags", scope_tags),
+        ("update_mode", "replace".into()),
+        ("metadata", metadata),
+    ]);
     backend
-        .retain(
-            &json!({"items": [{"content": text, "document_id": key, "tags": scopes()[scope], "update_mode": "replace",
-                "metadata": metadata}], "async": true}),
-            &sig(),
-        )
+        .retain(&obj([("items", arr([item])), ("async", true.into())]), &sig())
         .unwrap()
 }
 
 #[test]
-fn memorantado_retain_keeps_a_keyed_claim_synchronously_and_maps_a_typed_record() {
+fn retain_keyed_claim_sync() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
+    let client = backend(&fake);
+    let metadata = obj([
+        ("ultron_operation", "op-1".into()),
+        ("ultron_type", "procedure".into()),
+        ("ultron_situation", "before a commit".into()),
+    ]);
     let answer = keep(
-        &backend,
+        &client,
         "doc-1",
         "Run cargo fmt before committing",
         "project",
-        json!({"ultron_operation": "op-1", "ultron_type": "procedure", "ultron_situation": "before a commit"}),
+        metadata,
     );
-    assert_eq!(answer, json!({"success": true, "async": false}));
+    assert_eq!(answer, parse_json(r#"{"success": true, "async": false}"#));
     let sent = fake.captured().pop().unwrap();
     assert_eq!(
         (sent.method.as_str(), sent.path.as_str()),
         ("POST", "/semantic-memories")
     );
-    assert_eq!(sent.query["project"], "ultron");
+    assert_eq!(sent.query.get("project").and_then(JsonValue::as_str), Some("ultron"));
     let body = sent.body.unwrap();
-    assert_eq!(body["project"], "ultron");
-    assert_eq!(body["key"], "doc-1");
-    assert_eq!(body["kind"], "procedure");
-    assert_eq!(body["subject"], "before a commit");
-    assert_eq!(body["predicate"], "procedure");
-    assert_eq!(body["scope"], "project");
+    assert_eq!(at(&body, "project"), &JsonValue::from("ultron"));
+    assert_eq!(at(&body, "key"), &JsonValue::from("doc-1"));
+    assert_eq!(at(&body, "kind"), &JsonValue::from("procedure"));
+    assert_eq!(at(&body, "subject"), &JsonValue::from("before a commit"));
+    assert_eq!(at(&body, "predicate"), &JsonValue::from("procedure"));
+    assert_eq!(at(&body, "scope"), &JsonValue::from("project"));
     assert!(
-        body["object"].is_null(),
+        at(&body, "object").is_null(),
         "no object: claims never conflict by themselves"
     );
-    assert_eq!(body["tags"], json!(["ultron:project:p1"]));
+    assert_eq!(at(&body, "tags"), &parse_json(r#"["ultron:project:p1"]"#));
 
-    // The key replaces its claim; the same text reinforces it.
     keep(
-        &backend,
+        &client,
         "doc-1",
         "Run cargo fmt --all before committing",
         "project",
-        json!({}),
+        parse_json("{}"),
     );
     let current = fake.active("doc-1").unwrap();
-    assert_eq!(current["content"], "Run cargo fmt --all before committing");
+    assert_eq!(
+        at(&current, "content"),
+        &JsonValue::from("Run cargo fmt --all before committing")
+    );
     assert_eq!(fake.lock().memories.len(), 2);
     keep(
-        &backend,
+        &client,
         "doc-1",
         "Run cargo fmt --all before committing",
         "project",
-        json!({}),
+        parse_json("{}"),
     );
     assert_eq!(fake.lock().memories.len(), 2);
 }
 
 #[test]
-fn memorantado_append_retain_is_an_episode() {
+fn append_retain_creates_episode() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
-    backend
-        .retain(
-            &json!({"items": [{"content": "summary", "document_id": "ultron:session:s1:summaries",
-                "tags": scopes()["project"], "update_mode": "append", "metadata": {"ultron_source": "auto"}}]}),
-            &sig(),
-        )
-        .unwrap();
+    let client = backend(&fake);
+    let item = obj([
+        ("content", "summary".into()),
+        ("document_id", "ultron:session:s1:summaries".into()),
+        ("tags", at(&scopes(), "project").clone()),
+        ("update_mode", "append".into()),
+        ("metadata", parse_json(r#"{"ultron_source": "auto"}"#)),
+    ]);
+    client.retain(&obj([("items", arr([item]))]), &sig()).unwrap();
     let body = fake.captured().pop().unwrap().body.unwrap();
-    assert_eq!(body["session"], "ultron:session:s1:summaries");
-    assert_eq!(body["extract"], false);
-    assert_eq!(body["source"], "ultron:auto");
+    assert_eq!(at(&body, "session"), &JsonValue::from("ultron:session:s1:summaries"));
+    assert_eq!(at(&body, "extract"), &JsonValue::from(false));
+    assert_eq!(at(&body, "source"), &JsonValue::from("ultron:auto"));
     assert_eq!(fake.lock().episodes.len(), 1);
 }
 
 #[test]
-fn memorantado_recall_maps_memories_and_episodes_with_exact_tags() {
+fn recall_maps_memories_and_episodes() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
+    let client = backend(&fake);
     keep(
-        &backend,
+        &client,
         "doc-p",
         "The build uses nextest",
         "project",
-        json!({"ultron_operation": "op-p"}),
+        parse_json(r#"{"ultron_operation": "op-p"}"#),
     );
     keep(
-        &backend,
+        &client,
         "doc-g",
         "The user wants nextest output short",
         "global",
-        json!({}),
+        parse_json("{}"),
     );
-    keep(&backend, "doc-s", "nextest in this session", "session", json!({}));
-    backend
-        .retain(
-            &json!({"items": [{"content": "nextest flaked once", "document_id": "s", "tags": scopes()["project"],
-                "update_mode": "append"}]}),
-            &sig(),
-        )
+    keep(&client, "doc-s", "nextest in this session", "session", parse_json("{}"));
+    let episode_item = obj([
+        ("content", "nextest flaked once".into()),
+        ("document_id", "s".into()),
+        ("tags", at(&scopes(), "project").clone()),
+        ("update_mode", "append".into()),
+    ]);
+    client
+        .retain(&obj([("items", arr([episode_item]))]), &sig())
         .unwrap();
-    let tags = json!(["ultron:project:p1", "ultron:global:g1"]);
-    let answer = backend
+
+    let tags = parse_json(r#"["ultron:project:p1", "ultron:global:g1"]"#);
+    let answer = client
         .recall(
-            &json!({"query": "nextest", "tags": tags, "tags_match": "any_strict", "max_tokens": 1024,
-                "types": ["observation", "world", "experience"], "min_scores": {"final": 0.005}}),
+            &obj([
+                ("query", "nextest".into()),
+                ("tags", tags.clone()),
+                ("tags_match", "any_strict".into()),
+                ("max_tokens", 1024_u64.into()),
+                ("types", parse_json(r#"["observation", "world", "experience"]"#)),
+                ("min_scores", parse_json(r#"{"final": 0.005}"#)),
+            ]),
             &sig(),
         )
         .unwrap();
     let body = fake.captured().pop().unwrap().body.unwrap();
-    assert_eq!(body["tagsMatch"], "any");
-    assert_eq!(body["tokenBudget"], 1024);
+    assert_eq!(at(&body, "tagsMatch"), &JsonValue::from("any"));
+    assert_eq!(at(&body, "tokenBudget"), &JsonValue::from(1024_u64));
     assert!(body.get("min_scores").is_none());
-    let results = answer["results"].as_array().unwrap();
-    let texts: Vec<&str> = results.iter().map(|r| r["text"].as_str().unwrap()).collect();
+    let results = at(&answer, "results").as_array().unwrap();
+    let texts: Vec<&str> = results
+        .iter()
+        .map(|entry| at(entry, "text").as_str().unwrap())
+        .collect();
     assert_eq!(
         texts,
         [
@@ -151,55 +190,70 @@ fn memorantado_recall_maps_memories_and_episodes_with_exact_tags() {
             "nextest flaked once"
         ]
     );
-    assert_eq!(results[0]["document_id"], "doc-p");
-    assert_eq!(results[0]["type"], "world");
-    assert_eq!(results[0]["metadata"]["ultron_operation"], "op-p");
-    assert!(results[0]["id"].as_str().unwrap().parse::<u64>().is_ok());
-    assert_eq!(results[2]["type"], "experience");
-    assert!(results[2]["document_id"].is_null());
+    assert_eq!(at(&results[0], "document_id"), &JsonValue::from("doc-p"));
+    assert_eq!(at(&results[0], "type"), &JsonValue::from("world"));
+    assert_eq!(
+        at(at(&results[0], "metadata"), "ultron_operation"),
+        &JsonValue::from("op-p")
+    );
+    assert!(at(&results[0], "id").as_str().unwrap().parse::<u64>().is_ok());
+    assert_eq!(at(&results[2], "type"), &JsonValue::from("experience"));
+    assert!(at(&results[2], "document_id").is_null());
     assert!(
-        results[0]["confirmedAt"].is_string(),
+        at(&results[0], "confirmedAt").is_string(),
         "a memory's confirmation time comes back for the decay check"
     );
 
-    let worlds = backend
+    let worlds = client
         .recall(
-            &json!({"query": "nextest", "tags": tags, "tags_match": "exact", "types": ["world"]}),
+            &obj([
+                ("query", "nextest".into()),
+                ("tags", tags),
+                ("tags_match", "exact".into()),
+                ("types", parse_json(r#"["world"]"#)),
+            ]),
             &sig(),
         )
         .unwrap();
-    assert_eq!(fake.captured().pop().unwrap().body.unwrap()["tagsMatch"], "exact");
+    assert_eq!(
+        at(&fake.captured().pop().unwrap().body.unwrap(), "tagsMatch"),
+        &JsonValue::from("exact")
+    );
     assert!(
-        worlds["results"]
+        at(&worlds, "results")
             .as_array()
             .unwrap()
             .iter()
-            .all(|r| r["type"] == "world")
+            .all(|entry| at(entry, "type").as_str() == Some("world"))
     );
 }
 
 #[test]
-fn memorantado_file_evidence_is_snapshotted_and_cited() {
+fn file_evidence_snapshotted_and_cited() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
-    let evidence = json!([
-        {"source": "repo://src/a.rs", "content": "fn a() {}\n", "quote": "fn a()"},
-        {"source": "repo://src/b.rs", "content": "fn b() {}\n", "quote": "fn b()"},
+    let client = backend(&fake);
+    let evidence = parse_json(
+        r#"[
+            {"source": "repo://src/a.rs", "content": "fn a() {}\n", "quote": "fn a()"},
+            {"source": "repo://src/b.rs", "content": "fn b() {}\n", "quote": "fn b()"}
+        ]"#,
+    );
+    let item = obj([
+        ("content", "a and b exist".into()),
+        ("document_id", "doc-e".into()),
+        ("tags", at(&scopes(), "project").clone()),
+        ("update_mode", "replace".into()),
+        ("metadata", parse_json("{}")),
+        ("evidence", evidence),
     ]);
-    backend
-        .retain(
-            &json!({"items": [{"content": "a and b exist", "document_id": "doc-e", "tags": scopes()["project"],
-                "update_mode": "replace", "metadata": {}, "evidence": evidence}]}),
-            &sig(),
-        )
-        .unwrap();
+    client.retain(&obj([("items", arr([item]))]), &sig()).unwrap();
     let paths: Vec<String> = fake
         .captured()
         .iter()
-        .map(|c| format!("{} {}", c.method, c.path))
+        .map(|call| format!("{} {}", call.method, call.path))
         .collect();
     let memory = fake.active("doc-e").unwrap();
-    let id = memory["id"].as_u64().unwrap();
+    let id = at(&memory, "id").as_u64().unwrap();
     assert_eq!(
         paths,
         [
@@ -209,183 +263,207 @@ fn memorantado_file_evidence_is_snapshotted_and_cited() {
             format!("POST /semantic-memories/{id}/confirm"),
         ]
     );
-    let quotes: Vec<&Value> = memory["evidence"]
+    let quotes: Vec<&JsonValue> = at(&memory, "evidence")
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| &e["quote"])
+        .map(|entry| at(entry, "quote"))
         .collect();
-    assert_eq!(quotes, [&json!("fn a()"), &json!("fn b()")]);
+    assert_eq!(quotes, [&JsonValue::from("fn a()"), &JsonValue::from("fn b()")]);
     assert_eq!(fake.lock().snapshots.len(), 2);
     assert!(memory.get("body").is_none());
-    // The same file content is one snapshot.
-    keep(&backend, "doc-f", "other", "project", json!({}));
-    backend
-        .confirm(
-            &id.to_string(),
-            &json!({"evidence": [{"source": "repo://src/a.rs", "content": "fn a() {}\n", "quote": "fn a()"}]}),
-            &sig(),
-        )
-        .unwrap();
+
+    keep(&client, "doc-f", "other", "project", parse_json("{}"));
+    let confirm_evidence = obj([(
+        "evidence",
+        arr([obj([
+            ("source", "repo://src/a.rs".into()),
+            ("content", "fn a() {}\n".into()),
+            ("quote", "fn a()".into()),
+        ])]),
+    )]);
+    client.confirm(&id.to_string(), &confirm_evidence, &sig()).unwrap();
     assert_eq!(fake.lock().snapshots.len(), 2);
 }
 
 #[test]
-fn memorantado_get_delete_and_mental_models_go_by_key() {
+fn get_delete_and_mental_models() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
+    let client = backend(&fake);
     keep(
-        &backend,
+        &client,
         "doc-1",
         "first",
         "project",
-        json!({"ultron_through": "entry-9"}),
+        parse_json(r#"{"ultron_through": "entry-9"}"#),
     );
     keep(
-        &backend,
+        &client,
         "doc-1",
         "second",
         "project",
-        json!({"ultron_through": "entry-9"}),
+        parse_json(r#"{"ultron_through": "entry-9"}"#),
     );
-    let got = backend.get("doc-1", &sig()).unwrap();
+    let got = client.get("doc-1", &sig()).unwrap();
+    let expected = obj([
+        ("id", "doc-1".into()),
+        ("original_text", "second".into()),
+        ("tags", arr(["ultron:project:p1".into()])),
+        ("document_metadata", obj([("ultron_through", "entry-9".into())])),
+    ]);
+    assert_eq!(got, expected);
+    assert_eq!(client.get("missing", &sig()).unwrap_err(), "HTTP_ERROR");
     assert_eq!(
-        got,
-        json!({"id": "doc-1", "original_text": "second", "tags": ["ultron:project:p1"],
-            "document_metadata": {"ultron_through": "entry-9"}})
-    );
-    assert_eq!(backend.get("missing", &sig()).unwrap_err(), "HTTP_ERROR");
-    assert_eq!(
-        backend.delete("doc-1", &sig()).unwrap(),
-        json!({"success": true, "document_id": "doc-1", "memory_units_deleted": 1})
+        client.delete("doc-1", &sig()).unwrap(),
+        parse_json(r#"{"success": true, "document_id": "doc-1", "memory_units_deleted": 1}"#)
     );
     assert!(fake.lock().memories.is_empty(), "the superseded version goes too");
-    assert_eq!(backend.delete("doc-1", &sig()).unwrap()["memory_units_deleted"], 0);
-
-    assert!(backend.mental_model("ultron-project-p1", &sig()).unwrap().is_null());
     assert_eq!(
-        backend.create_mental_model(&json!({"id": "x"}), &sig()).unwrap(),
-        json!({})
+        at(&client.delete("doc-1", &sig()).unwrap(), "memory_units_deleted").as_u64(),
+        Some(0)
+    );
+
+    assert!(client.mental_model("ultron-project-p1", &sig()).unwrap().is_null());
+    assert_eq!(
+        client
+            .create_mental_model(&parse_json(r#"{"id": "x"}"#), &sig())
+            .unwrap(),
+        parse_json("{}")
     );
     keep(
-        &backend,
+        &client,
         "ultron-project-p1",
         "Brief text",
         "project",
-        json!({"ultron_page": "brief"}),
+        parse_json(r#"{"ultron_page": "brief"}"#),
     );
-    let model = backend.mental_model("ultron-project-p1", &sig()).unwrap();
-    assert_eq!(model["content"], "Brief text");
-    assert_eq!(model["writer"], "dreaming");
-    assert!(model["last_refreshed_at"].is_string());
-    assert_eq!(fake.active("ultron-project-p1").unwrap()["kind"], "brief");
-    assert!(!backend.supports("operation"));
-    assert!(backend.supports("claims") && backend.supports("fileEvidence"));
-    assert_eq!(backend.reflect(&json!({}), &sig()).unwrap_err(), "UNSUPPORTED_API");
+    let model = client.mental_model("ultron-project-p1", &sig()).unwrap();
+    assert_eq!(at(&model, "content"), &JsonValue::from("Brief text"));
+    assert_eq!(at(&model, "writer"), &JsonValue::from("dreaming"));
+    assert!(at(&model, "last_refreshed_at").is_string());
+    assert_eq!(
+        at(&fake.active("ultron-project-p1").unwrap(), "kind"),
+        &JsonValue::from("brief")
+    );
+    assert!(!client.supports("operation"));
+    assert!(client.supports("claims") && client.supports("fileEvidence"));
+    assert_eq!(client.reflect(&parse_json("{}"), &sig()).unwrap_err(), "UNSUPPORTED_API");
 }
 
 #[test]
-fn memorantado_curation_lists_confirms_supersedes_invalidates_and_flags_conflicts() {
+fn curation_lifecycle_and_conflicts() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
-    let old = fake.seed(json!({"content": "old claim", "tags": ["ultron:project:p1"], "key": "k-old"}));
+    let client = backend(&fake);
+    let old = fake.seed(parse_json(
+        r#"{"content": "old claim", "tags": ["ultron:project:p1"], "key": "k-old"}"#,
+    ));
     fake.lock().now += 86_400_000;
-    let new = fake.seed(json!({"content": "new claim", "tags": ["ultron:project:p1"], "key": "k-new"}));
-    fake.seed(json!({"content": "global claim", "tags": ["ultron:global:g1"]}));
+    let new = fake.seed(parse_json(
+        r#"{"content": "new claim", "tags": ["ultron:project:p1"], "key": "k-new"}"#,
+    ));
+    fake.seed(parse_json(r#"{"content": "global claim", "tags": ["ultron:global:g1"]}"#));
 
-    let listed = backend
-        .list(
-            &json!({"tags": ["ultron:project:p1"], "status": "active", "sort": "confirmed", "limit": 10}),
-            &sig(),
-        )
-        .unwrap();
+    let list_req = obj([
+        ("tags", arr(["ultron:project:p1".into()])),
+        ("status", "active".into()),
+        ("sort", "confirmed".into()),
+        ("limit", 10_u64.into()),
+    ]);
+    let listed = client.list(&list_req, &sig()).unwrap();
     let query = &fake.captured().pop().unwrap().query;
-    assert_eq!(query["tags"], "ultron:project:p1");
-    assert_eq!(query["tagsMatch"], "any");
-    assert_eq!(query["sort"], "confirmed");
-    let claims = listed["claims"].as_array().unwrap();
+    assert_eq!(query.get("tags").and_then(JsonValue::as_str), Some("ultron:project:p1"));
+    assert_eq!(query.get("tagsMatch").and_then(JsonValue::as_str), Some("any"));
+    assert_eq!(query.get("sort").and_then(JsonValue::as_str), Some("confirmed"));
+    let claims = at(&listed, "claims").as_array().unwrap();
     assert_eq!(claims.len(), 2);
-    assert_eq!(claims[0]["id"], old.to_string());
-    assert_eq!(claims[0]["text"], "old claim");
-    assert_eq!(claims[0]["key"], "k-old");
-    assert_eq!(claims[0]["metadata"], json!({}));
+    assert_eq!(at(&claims[0], "id"), &JsonValue::from(old.to_string()));
+    assert_eq!(at(&claims[0], "text"), &JsonValue::from("old claim"));
+    assert_eq!(at(&claims[0], "key"), &JsonValue::from("k-old"));
+    assert_eq!(at(&claims[0], "metadata"), &parse_json("{}"));
 
-    let confirmed = backend.confirm(&old.to_string(), &json!({}), &sig()).unwrap();
-    assert!(confirmed["lastConfirmedAt"].is_string());
-    let revised = backend
+    let confirmed = client.confirm(&old.to_string(), &parse_json("{}"), &sig()).unwrap();
+    assert!(at(&confirmed, "lastConfirmedAt").is_string());
+    let revised = client
         .supersede(
             &new.to_string(),
-            &json!({"text": "newer claim", "metadata": {"a": "b"}}),
+            &parse_json(r#"{"text": "newer claim", "metadata": {"a": "b"}}"#),
             &sig(),
         )
         .unwrap();
-    assert_eq!(revised["text"], "newer claim");
-    assert_eq!(revised["key"], "k-new");
-    assert_eq!(revised["tags"], json!(["ultron:project:p1"]));
-    let conflict = backend
+    assert_eq!(at(&revised, "text"), &JsonValue::from("newer claim"));
+    assert_eq!(at(&revised, "key"), &JsonValue::from("k-new"));
+    assert_eq!(at(&revised, "tags"), &parse_json(r#"["ultron:project:p1"]"#));
+    let conflict = client
         .conflict(
-            &json!({"id": old.to_string(), "conflictingId": revised["id"], "reason": "they disagree"}),
+            &obj([
+                ("id", old.to_string().into()),
+                ("conflictingId", at(&revised, "id").clone()),
+                ("reason", "they disagree".into()),
+            ]),
             &sig(),
         )
         .unwrap();
-    assert_eq!(conflict["resolutionStatus"], "open");
-    let retired = backend
+    assert_eq!(at(&conflict, "resolutionStatus"), &JsonValue::from("open"));
+    let retired = client
         .curate(
             &old.to_string(),
-            &json!({"state": "invalidated", "reason": "wrong"}),
+            &parse_json(r#"{"state": "invalidated", "reason": "wrong"}"#),
             &sig(),
         )
         .unwrap();
-    assert_eq!(retired["status"], "invalidated");
-    let unit = backend.unit(&old.to_string(), &sig()).unwrap();
-    assert_eq!(unit["text"], "old claim");
-    assert_eq!(unit["type"], "world");
-    assert_eq!(backend.unit("unit-abc", &sig()).unwrap_err(), "UNKNOWN_MEMORY");
+    assert_eq!(at(&retired, "status"), &JsonValue::from("invalidated"));
+    let unit = client.unit(&old.to_string(), &sig()).unwrap();
+    assert_eq!(at(&unit, "text"), &JsonValue::from("old claim"));
+    assert_eq!(at(&unit, "type"), &JsonValue::from("world"));
+    assert_eq!(client.unit("unit-abc", &sig()).unwrap_err(), "UNKNOWN_MEMORY");
     assert_eq!(
-        backend.list(&json!({"tags": []}), &sig()).unwrap_err(),
+        client.list(&parse_json(r#"{"tags": []}"#), &sig()).unwrap_err(),
         "UNSUPPORTED_SCOPE"
     );
 }
 
 #[test]
-fn memorantado_errors_are_codes_and_an_outage_pauses_the_client() {
+fn errors_and_outage_pause() {
     let fake = FakeMemorantado::new();
-    let backend = backend(&fake);
+    let client = backend(&fake);
     fake.lock().fail_next.push("POST /semantic-memories".into());
-    let error = backend
-        .retain(
-            &json!({"items": [{"content": "x", "document_id": "d", "tags": scopes()["project"], "update_mode": "replace"}]}),
-            &sig(),
-        )
+    let item = obj([
+        ("content", "x".into()),
+        ("document_id", "d".into()),
+        ("tags", at(&scopes(), "project").clone()),
+        ("update_mode", "replace".into()),
+    ]);
+    let error = client
+        .retain(&obj([("items", arr([item]))]), &sig())
         .unwrap_err();
     assert_eq!(error, "HTTP_ERROR");
 
     fake.lock().down = true;
     for _ in 0..PAUSE_AFTER {
-        assert_eq!(backend.get("d", &sig()).unwrap_err(), "HTTP_ERROR");
+        assert_eq!(client.get("d", &sig()).unwrap_err(), "HTTP_ERROR");
     }
     fake.lock().down = false;
     let before = fake.captured().len();
-    assert_eq!(backend.get("d", &sig()).unwrap_err(), "HTTP_ERROR");
+    assert_eq!(client.get("d", &sig()).unwrap_err(), "HTTP_ERROR");
     assert_eq!(fake.captured().len(), before, "a paused client sends nothing");
 
     let aborted = Signal::new();
     aborted.abort("stop");
-    assert_eq!(backend.get("d", &aborted).unwrap_err(), "ABORTED");
+    assert_eq!(client.get("d", &aborted).unwrap_err(), "ABORTED");
 
     let bad = |url: &str, project: &str| {
-        MemorantadoBackend::new(MemorantadoOptions::new(url, project, Default::default()))
+        MemorantadoBackend::new(MemorantadoOptions::new(url, project, JsonMap::new()))
             .err()
-            .map(|e| e.code.as_str())
+            .map(|error| error.code.as_str())
     };
     assert_eq!(bad("ftp://x", "ultron"), Some("INVALID_CONFIG"));
     assert_eq!(bad("http://x", " "), Some("INVALID_CONFIG"));
-    let mut tags = serde_json::Map::new();
-    tags.insert("project".into(), json!(["has space"]));
+    let mut tags = JsonMap::new();
+    tags.insert("project".into(), parse_json(r#"["has space"]"#));
     assert_eq!(
         MemorantadoBackend::new(MemorantadoOptions::new("http://x", "ultron", tags))
             .err()
-            .map(|e| e.code.as_str()),
+            .map(|error| error.code.as_str()),
         Some("UNSUPPORTED_SCOPE")
     );
 }

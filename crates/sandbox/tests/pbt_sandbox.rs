@@ -1,11 +1,10 @@
 //! Seeded property tests for sandbox Policy write boundaries and refusal path classification.
 
-use std::path::PathBuf;
-
+use crate::common::TempDir;
 use sandbox::launcher::{Mechanism, Policy};
 use sandbox::refusal::{RealHostPaths, detect};
 use sandbox::settings::Settings;
-use tempfile::tempdir;
+use std::path::{Path, PathBuf};
 
 struct Rng(u64);
 
@@ -16,10 +15,10 @@ impl Rng {
 
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^ (mixed >> 31)
     }
 
     fn below(&mut self, bound: usize) -> usize {
@@ -29,7 +28,7 @@ impl Rng {
 
 #[test]
 fn pbt_sandbox_policy_and_refusal() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("pbt");
     let cwd = dir.path().join("workspace");
     let home = dir.path().join("home");
     let sb_tmp = dir.path().join("sb-tmp");
@@ -42,7 +41,7 @@ fn pbt_sandbox_policy_and_refusal() {
 
     assert!(policy.may_write(&cwd));
     assert!(policy.may_write(&sb_tmp));
-    assert!(!policy.may_write(std::path::Path::new("/etc/passwd")));
+    assert!(!policy.may_write(Path::new("/etc/passwd")));
     assert!(!policy.may_write(&home.join(".ssh/id_rsa")));
 
     const MECHS: &[&str] = &["bwrap", "unshare", "docker", "unknown", "", "BWRAP"];
@@ -56,11 +55,14 @@ fn pbt_sandbox_policy_and_refusal() {
         );
 
         let outside = PathBuf::from(format!("/var/lib/outside-{seed}/f"));
-        assert!(!policy.may_write(&outside), "seed {seed}: outside path wrongly allowed");
+        assert!(
+            !policy.may_write(&outside),
+            "seed {seed}: outside path wrongly allowed"
+        );
 
-        let m_name = MECHS[rng.below(MECHS.len())];
-        if let Some(m) = Mechanism::parse(m_name) {
-            assert_eq!(Mechanism::parse(m.name()), Some(m));
+        let mech_name = MECHS[rng.below(MECHS.len())];
+        if let Some(mech) = Mechanism::parse(mech_name) {
+            assert_eq!(Mechanism::parse(mech.name()), Some(mech));
         }
 
         let err_sample = match rng.below(4) {

@@ -15,8 +15,8 @@ use interactive::lane::{LaneEvent, ModelInfo, Queued, SessionOpened};
 use interactive::qol::QolSettings;
 use interactive::run::{UiEvent, paint_loop};
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
-use tui::KeybindingsManager;
+use ultron_json::JsonValue as Value;
+use tui::keybindings::KeybindingsManager;
 
 fn model(id: &str) -> ModelInfo {
     ModelInfo {
@@ -173,9 +173,16 @@ fn interactive_qol_parity_off_paints_the_recorded_bytes() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/qol-parity-frames.json");
     let writes = paint(&mut parity_app(QolSettings::parity()));
     if std::env::var("QOL_PARITY_RECORD").as_deref() == Ok("1") {
-        std::fs::write(path, serde_json::to_string_pretty(&writes).unwrap() + "\n").unwrap();
+        let value = ultron_json::JsonValue::Array(writes.iter().map(|s| ultron_json::JsonValue::from(s.as_str())).collect());
+        std::fs::write(path, ultron_json::stringify_pretty(&value) + "\n").unwrap();
     }
-    let recorded: Vec<String> = serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).unwrap();
+    let parsed = ultron_json::parse(&std::fs::read_to_string(path).expect("fixture")).unwrap();
+    let recorded: Vec<String> = parsed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
     assert_eq!(writes.len(), recorded.len());
     for (i, (got, want)) in writes.iter().zip(&recorded).enumerate() {
         assert_eq!(got, want, "write {i} differs");

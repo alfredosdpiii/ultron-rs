@@ -4,7 +4,7 @@
 //! committed, or why not) opens the first root turn that follows it, as a displayed `loki` custom message; a commit
 //! still running is waited for briefly, otherwise the note opens a later turn.
 
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 

@@ -10,7 +10,8 @@ use kernel::store::MemoryDocumentStore;
 use kernel_apis::memory::MemoryGate;
 use kernel_apis::{MemoryBackend, MemoryService};
 use memorantado::{MemorantadoBackend, MemorantadoOptions};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 
 fn scopes() -> Value {
@@ -48,7 +49,7 @@ fn acceptance_memorantado_a16_skip_sends_nothing_secrets_never_leave_and_scopes_
     let skipped = skipping
         .prepare(&p(json!({"query": "anything", "taskId": "t"})), &sig())
         .unwrap();
-    assert_eq!(skipped["operation"]["state"], "skipped");
+    assert_eq!(skipped.at("operation").at("state"), "skipped");
     assert!(recalls(&fake).is_empty(), "a skipped recall sends nothing");
 
     let memory = open(&fake, &store, kernel_apis::worker_gate());
@@ -59,7 +60,7 @@ fn acceptance_memorantado_a16_skip_sends_nothing_secrets_never_leave_and_scopes_
             &sig(),
         )
         .unwrap();
-    assert_eq!(refused["state"], "sensitive");
+    assert_eq!(refused.at("state"), "sensitive");
     assert_eq!(writes(&fake), 0, "a secret is refused before any request");
 
     for scope in ["session", "project", "global"] {
@@ -77,21 +78,21 @@ fn acceptance_memorantado_a16_skip_sends_nothing_secrets_never_leave_and_scopes_
                 &sig(),
             )
             .unwrap();
-        let texts: Vec<&str> = found["results"]
+        let texts: Vec<&str> = found.at("results")
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| r["text"].as_str().unwrap())
+            .map(|r| r.at("text").as_str().unwrap())
             .collect();
         assert_eq!(texts, [format!("{scope} runner is nextest")], "{scope}");
         let sent = recalls(&fake).pop().unwrap();
-        assert_eq!((&sent["tags"], &sent["tagsMatch"]), (&scopes()[scope], &json!("exact")));
+        assert_eq!((sent.at("tags").as_value(), sent.at("tagsMatch").as_value()), (scopes().at(scope).as_value(), &json!("exact")));
     }
     assert!(
         fake.lock()
             .memories
             .iter()
-            .all(|m| m["tags"].as_array().unwrap().len() == 1)
+            .all(|m| m.at("tags").as_array().unwrap().len() == 1)
     );
 }
 
@@ -106,14 +107,14 @@ fn acceptance_memorantado_a17_correction_supersedes_and_evidence_classes_stay_di
             &sig(),
         )
         .unwrap();
-    let memory_id = kept["memoryId"].clone();
+    let memory_id = kept.at("memoryId").clone();
     let corrected = open(&fake, &store, keep_gate())
         .correct(
             &p(json!({"id": memory_id, "text": "deploys run on mondays", "evidence": [{"ref": "e:2"}]})),
             &sig(),
         )
         .unwrap();
-    assert_eq!(corrected["supersedes"], kept["id"]);
+    assert_eq!(corrected.at("supersedes"), kept.at("id"));
     // memorantado keeps the history: the old claim is superseded, the key's current claim is the correction.
     let statuses: Vec<(String, String)> = fake
         .lock()
@@ -121,8 +122,8 @@ fn acceptance_memorantado_a17_correction_supersedes_and_evidence_classes_stay_di
         .iter()
         .map(|m| {
             (
-                m["content"].as_str().unwrap().into(),
-                m["status"].as_str().unwrap().into(),
+                m.at("content").as_str().unwrap().into(),
+                m.at("status").as_str().unwrap().into(),
             )
         })
         .collect();
@@ -139,11 +140,11 @@ fn acceptance_memorantado_a17_correction_supersedes_and_evidence_classes_stay_di
             &sig(),
         )
         .unwrap();
-    let texts: Vec<&Value> = fresh["results"]
+    let texts: Vec<&Value> = fresh.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| &r["text"])
+        .map(|r| r.at("text").as_value())
         .collect();
     assert_eq!(texts, [&json!("deploys run on mondays")]);
 
@@ -157,7 +158,7 @@ fn acceptance_memorantado_a17_correction_supersedes_and_evidence_classes_stay_di
     }
     let labels = open(&fake, &store, keep_gate())
         .prepare(&p(json!({"query": "claim", "taskId": "c"})), &sig())
-        .unwrap()["context"]
+        .unwrap().at("context")
         .as_str()
         .unwrap()
         .to_string();
@@ -170,7 +171,7 @@ fn acceptance_memorantado_a17_correction_supersedes_and_evidence_classes_stay_di
     }
     // The REPL's module refuses a claim the model calls verified (only the host's checks mark one).
     let refuse: Arc<dyn kernel::HostHandler> =
-        Arc::new(|kind: &str, _: serde_json::Map<String, Value>, _: &kernel::Signal| Err(format!("Unknown: {kind}")));
+        Arc::new(|kind: &str, _: ultron_json::JsonMap, _: &kernel::Signal| Err(format!("Unknown: {kind}")));
     let repl = kernel_apis::KernelApis::new(refuse).with(Arc::new(kernel_apis::MemoryApi { service: Some(first) }));
     let verified = kernel::HostHandler::handle(
         &repl,
@@ -191,7 +192,7 @@ fn acceptance_memorantado_a18_writes_are_stored_at_once_a_lost_write_is_unknown_
         .unwrap();
     assert_match(&stored, &json!({"state": "stored", "operationIds": []}));
     let got = open(&fake, &store, keep_gate())
-        .get(&p(json!({"id": stored["memoryId"]})), &sig())
+        .get(&p(json!({"id": stored.at("memoryId")})), &sig())
         .unwrap();
     assert_match(&got, &json!({"state": "stored", "content": "fact A"}));
 
@@ -209,12 +210,12 @@ fn acceptance_memorantado_a18_writes_are_stored_at_once_a_lost_write_is_unknown_
         .as_array()
         .unwrap()
         .iter()
-        .find(|op| op["kind"] == "propose" && op["state"] == "unknown")
+        .find(|op| op.at("kind") == "propose" && op.at("state") == "unknown")
         .cloned()
         .unwrap();
     let busy = reopened
         .correct(
-            &p(json!({"id": lost["memoryId"], "text": "fact C'", "evidence": [{"ref": "task:4"}]})),
+            &p(json!({"id": lost.at("memoryId"), "text": "fact C'", "evidence": [{"ref": "task:4"}]})),
             &sig(),
         )
         .unwrap_err();
@@ -222,17 +223,17 @@ fn acceptance_memorantado_a18_writes_are_stored_at_once_a_lost_write_is_unknown_
     assert_eq!(writes(&fake), before);
 
     // Forgetting persists across a restart and outranks a server still returning the text.
-    let forgotten = reopened.forget(&p(json!({"id": stored["memoryId"]})), &sig()).unwrap();
-    assert_eq!(forgotten["state"], "forgotten");
-    assert!(fake.active(stored["memoryId"].as_str().unwrap()).is_none());
+    let forgotten = reopened.forget(&p(json!({"id": stored.at("memoryId")})), &sig()).unwrap();
+    assert_eq!(forgotten.at("state"), "forgotten");
+    assert!(fake.active(stored.at("memoryId").as_str().unwrap()).is_none());
     fake.seed(
-        json!({"content": "fact A", "tags": scopes()["session"], "key": stored["memoryId"],
-        "metadata": {"ultron_operation": stored["id"]}}),
+        json!({"content": "fact A", "tags": scopes().at("session"), "key": stored.at("memoryId"),
+        "metadata": {"ultron_operation": stored.at("id")}}),
     );
     let found = open(&fake, &store, keep_gate())
         .prepare(&p(json!({"query": "fact", "taskId": "after"})), &sig())
         .unwrap();
-    assert!(found["results"].as_array().unwrap().is_empty(), "{found}");
+    assert!(found.at("results").as_array().unwrap().is_empty(), "{found}");
 }
 
 #[test]
@@ -250,18 +251,18 @@ fn acceptance_memorantado_a28_recorded_decision_equals_the_executed_search() {
         )
         .unwrap();
     let sent = recalls(&fake).pop().unwrap();
-    let decision = memory.why(&json!("task-1")).unwrap()[0].clone();
+    let decision = memory.why(&json!("task-1")).unwrap().idx(0).clone();
     assert_match(
         &decision,
         &json!({"kind": "prepare", "state": "recalled", "scope": "project"}),
     );
-    assert_eq!(decision["queryHash"], sha256(sent["query"].as_str().unwrap()));
-    assert_eq!(decision["tags"], sent["tags"]);
-    let references = decision["references"].as_array().unwrap();
-    let results = prepared["results"].as_array().unwrap();
+    assert_eq!(decision.at("queryHash"), sha256(sent.at("query").as_str().unwrap()));
+    assert_eq!(decision.at("tags"), sent.at("tags"));
+    let references = decision.at("references").as_array().unwrap();
+    let results = prepared.at("results").as_array().unwrap();
     assert_eq!(references.len(), 1);
-    assert_eq!(references[0]["id"], results[0]["id"]);
-    assert_eq!(references[0]["textHash"], sha256("project uses vitest"));
+    assert_eq!(references[0].at("id"), results[0].at("id"));
+    assert_eq!(references[0].at("textHash"), sha256("project uses vitest"));
 
     // A scope the service has no tags for is refused before the gate or the server.
     let mut narrow = scopes();
@@ -303,7 +304,7 @@ fn acceptance_memorantado_a29_why_shows_the_injected_evidence_without_a_new_sear
     let searches = recalls(&fake).len();
     let why = memory.why(&json!("t1")).unwrap();
     assert_eq!(why.as_array().unwrap().len(), 1);
-    assert_eq!(why[0]["references"][0]["textHash"], sha256("use pnpm here"));
+    assert_eq!(why.idx(0).at("references").idx(0).at("textHash"), sha256("use pnpm here"));
     assert_eq!(recalls(&fake).len(), searches, "no new search");
     assert!(memory.why(&json!("other")).unwrap().as_array().unwrap().is_empty());
 }
@@ -325,10 +326,10 @@ fn acceptance_memorantado_a30_forgotten_and_corrected_memories_leave_every_view(
             &sig(),
         )
         .unwrap();
-    memory.forget(&p(json!({"id": wrong["memoryId"]})), &sig()).unwrap();
+    memory.forget(&p(json!({"id": wrong.at("memoryId")})), &sig()).unwrap();
     memory
         .correct(
-            &p(json!({"id": fixed["memoryId"], "text": "the cache lives in var", "evidence": [{"ref": "user:said"}]})),
+            &p(json!({"id": fixed.at("memoryId"), "text": "the cache lives in var", "evidence": [{"ref": "user:said"}]})),
             &sig(),
         )
         .unwrap();
@@ -338,21 +339,21 @@ fn acceptance_memorantado_a30_forgotten_and_corrected_memories_leave_every_view(
             &p(json!({"query": "where does the api cache live", "taskId": "v", "scope": "project"})),
             &sig(),
         )
-        .unwrap()["results"]
+        .unwrap().at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["text"].as_str().unwrap().to_string())
+        .map(|r| r.at("text").as_str().unwrap().to_string())
         .collect();
     assert_eq!(texts, ["the cache lives in var"]);
-    let error = fresh.get(&p(json!({"id": wrong["memoryId"]})), &sig()).unwrap_err();
+    let error = fresh.get(&p(json!({"id": wrong.at("memoryId")})), &sig()).unwrap_err();
     assert_eq!(error.code, "FORGOTTEN");
     let active: Vec<String> = fake
         .lock()
         .memories
         .iter()
-        .filter(|m| m["status"] == "active")
-        .map(|m| m["content"].as_str().unwrap().to_string())
+        .filter(|m| m.at("status") == "active")
+        .map(|m| m.at("content").as_str().unwrap().to_string())
         .collect();
     assert_eq!(active, ["the cache lives in var"]);
 }

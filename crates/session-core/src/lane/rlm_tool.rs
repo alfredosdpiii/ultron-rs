@@ -1,3 +1,4 @@
+use crate::json_ext::JsonExt;
 use super::{ABORT_REQUESTED, rlm_tool, text_block};
 use crate::compose::{Config, Runtime, RuntimeEvents, Stack};
 use agent::{AgentTool, AgentToolResult, ToolUpdate};
@@ -8,7 +9,7 @@ use host::cell::{CellFormat, cell_output};
 use host::secrets::OutputMasker;
 use kernel::Kernel;
 use lanes::{CellOutcome, Lanes};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::run::MAIN_LANE;
 use std::future::Future;
 use std::path::PathBuf;
@@ -45,7 +46,7 @@ const DEFAULT_CELL_YIELD_AFTER: Duration = Duration::from_secs(10);
 /// ends and its end arrives as a `cell_done` event. `0`, `off`, a negative or a non-finite number keep the cell in its
 /// tool call until it ends; an unreadable value is the default.
 pub fn cell_yield_after(raw: Option<&str>) -> Option<Duration> {
-    let raw = raw.map_or_default(|raw| raw.trim().to_lowercase());
+    let raw = raw.map_or_else(String::new, |raw| raw.trim().to_lowercase());
     if raw.is_empty() {
         return Some(DEFAULT_CELL_YIELD_AFTER);
     }
@@ -227,7 +228,7 @@ impl Rlm {
         signal: &AbortSignal,
         note: &Mutex<Option<String>>,
     ) -> Result<AgentToolResult, String> {
-        let code = args["code"].as_str().ok_or("rlm needs a `code` string")?.to_string();
+        let code = args.at("code").as_str().ok_or("rlm needs a `code` string")?.to_string();
         self.begin_routed_cell(&code)?;
         let outcome = self.execute_routed_cell(&code, signal, note).await?;
         let has_result = self.count_non_result_outcome(&code, &outcome);
@@ -295,9 +296,9 @@ impl Rlm {
         note: &Mutex<Option<String>>,
     ) -> Result<Result<Result<CellOutcome, String>, String>, String> {
         let (lanes, lane, source) = (self.lanes.clone(), self.lane.clone(), code.to_string());
-        let started = tokio::task::spawn_blocking(move || lanes.start_routed(&lane, &source))
+        let started = spawn_thread_future(move || lanes.start_routed(&lane, &source))
             .await
-            .map_err(|e| e.to_string())
+            .ok_or_else(|| "blocking task panicked".to_string())
             .and_then(|started| started);
         let id = match started {
             Ok(started) => {
@@ -307,9 +308,9 @@ impl Rlm {
             Err(error) => return Ok(Ok(Err(error))),
         };
         let (lanes, wait_id, budget) = (self.lanes.clone(), id.clone(), self.cell_budget());
-        let mut cell = tokio::task::spawn_blocking(move || lanes.wait(&wait_id, budget));
+        let mut cell = spawn_thread_future(move || lanes.wait(&wait_id, budget));
         match until_aborted(&mut cell, signal).await {
-            Some(done) => Ok(done.map_err(|e| e.to_string())),
+            Some(done) => Ok(done.ok_or_else(|| "blocking task panicked".to_string())),
             None => {
                 let _ = self.lanes.cancel(&id, ABORT_REQUESTED);
                 let _ = cell.await;
@@ -521,6 +522,44 @@ pub(crate) fn rlm_over(
         wake: crate::wake::RootWake::default(),
         yield_after: cell_yield_after(config.cell_yield_after.as_deref()),
     }
+}
+
+type ThreadFutureState<T> = Arc<Mutex<(Option<Option<T>>, Option<std::task::Waker>)>>;
+
+/// Runs `work` on a dedicated OS thread and wakes the awaiting future when it finishes,
+/// avoiding fixed blocking-pool starvation when nested subagents run cells concurrently.
+struct ThreadFuture<T> {
+    state: ThreadFutureState<T>,
+}
+
+impl<T> std::future::Future for ThreadFuture<T> {
+    type Output = Option<T>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        let mut guard = jsrt::sync::lock(&self.state);
+        if let Some(done) = guard.0.take() {
+            return Poll::Ready(done);
+        }
+        guard.1 = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+fn spawn_thread_future<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> ThreadFuture<T> {
+    let state = Arc::new(Mutex::new((None, None::<std::task::Waker>)));
+    let shared = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
+        let waker = {
+            let mut guard = jsrt::sync::lock(&shared);
+            guard.0 = Some(out);
+            guard.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    });
+    ThreadFuture { state }
 }
 
 #[cfg(test)]

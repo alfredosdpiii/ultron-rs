@@ -65,8 +65,8 @@ fn env(root: &Path, vars: &[(&str, String)]) -> cli::Env {
     }
 }
 
-fn layout() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
+fn layout() -> crate::test_temp::TempDir {
+    let tmp = crate::test_temp::tempdir().unwrap();
     for dir in ["work", "agent", "server"] {
         std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
     }
@@ -141,11 +141,7 @@ fn cli_proxy_oauth_requests_tunnel_through_https_proxy() {
         session_core::stored_auth::OAuthOptions::for_env(&run_env),
         cli::tui_login::options(&run_env),
     ] {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let sent = runtime.block_on(options.transport.send(ai::HttpRequest {
+        let sent = ultron_async::block_on(options.transport.send(ai::HttpRequest {
             method: "POST".into(),
             url: "https://auth.invalid/oauth/token".into(),
             headers: Default::default(),

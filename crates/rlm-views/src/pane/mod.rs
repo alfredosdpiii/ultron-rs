@@ -7,15 +7,16 @@ mod render;
 
 use std::collections::{HashMap, HashSet};
 
-use tui::{KeybindingsManager, SgrMouse, parse_sgr_mouse};
+use tui::keybindings::KeybindingsManager;
+use tui::mouse::{SgrMouse, parse_sgr_mouse};
 
 use super::graph::{GraphKind, GraphProgress, GraphStatus, is_finished};
 use super::visualizer::{RlmSnapshot, RlmStyle};
 
 pub use build::{build_dag_runs, compute_waves, default_run, prompt_of};
 pub use render::{
-    Body, DagRenderOptions, PaneRender, pack_hints, render_dag_body, render_rlm_pane, render_wave_summary, status_word,
-    wave_geometry,
+    Body, DagRenderOptions, PaneRender, pack_hints, render_dag_body, render_rlm_pane,
+    render_wave_summary, status_word, wave_geometry,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,7 +85,11 @@ pub struct RunCounts {
 }
 
 pub fn run_counts(run: &DagRun) -> RunCounts {
-    let statuses: HashMap<&str, GraphStatus> = run.nodes.iter().map(|n| (n.key.as_str(), n.status())).collect();
+    let statuses: HashMap<&str, GraphStatus> = run
+        .nodes
+        .iter()
+        .map(|n| (n.key.as_str(), n.status()))
+        .collect();
     let mut c = RunCounts {
         total: run.nodes.len(),
         done: 0,
@@ -104,8 +109,14 @@ pub fn run_counts(run: &DagRun) -> RunCounts {
         }
     }
     let open = run.waves.iter().position(|w| {
-        w.iter()
-            .any(|k| !is_finished(statuses.get(k.as_str()).copied().unwrap_or(GraphStatus::Done)))
+        w.iter().any(|k| {
+            !is_finished(
+                statuses
+                    .get(k.as_str())
+                    .copied()
+                    .unwrap_or(GraphStatus::Done),
+            )
+        })
     });
     c.wave = open.map_or(run.waves.len(), |i| i + 1);
     c
@@ -186,7 +197,13 @@ pub fn selected_node(run: &DagRun, state: &RlmPaneState) -> Option<String> {
         .cloned()
 }
 
-fn step_node(state: &RlmPaneState, run: &DagRun, order: &[String], index: Option<usize>, step: isize) -> RlmPaneState {
+fn step_node(
+    state: &RlmPaneState,
+    run: &DagRun,
+    order: &[String],
+    index: Option<usize>,
+    step: isize,
+) -> RlmPaneState {
     if order.is_empty() {
         return state.clone();
     }
@@ -200,7 +217,9 @@ fn step_node(state: &RlmPaneState, run: &DagRun, order: &[String], index: Option
 }
 
 fn fold_selected(state: &RlmPaneState, run: &DagRun, selected: Option<String>) -> RlmPaneState {
-    let Some(sel) = selected else { return state.clone() };
+    let Some(sel) = selected else {
+        return state.clone();
+    };
     let mut next = state.clone();
     if !next.folded.remove(&sel) {
         next.folded.insert(sel.clone());
@@ -226,13 +245,20 @@ fn switch_run(state: &RlmPaneState, runs: &[DagRun], run: &DagRun, step: isize) 
     next
 }
 
-pub fn apply_dag_action(state: &RlmPaneState, runs: &[DagRun], action: DagAction, page: usize) -> RlmPaneState {
+pub fn apply_dag_action(
+    state: &RlmPaneState,
+    runs: &[DagRun],
+    action: DagAction,
+    page: usize,
+) -> RlmPaneState {
     let Some(run) = current_run(runs, state) else {
         return state.clone();
     };
     let order = node_order(run);
     let selected = selected_node(run, state);
-    let index = selected.as_ref().and_then(|s| order.iter().position(|k| k == s));
+    let index = selected
+        .as_ref()
+        .and_then(|s| order.iter().position(|k| k == s));
     let page = page.max(1);
     match action {
         DagAction::Next => step_node(state, run, &order, index, 1),
@@ -263,7 +289,11 @@ pub fn apply_dag_action(state: &RlmPaneState, runs: &[DagRun], action: DagAction
 pub(crate) fn summarized(kind: GraphKind) -> bool {
     matches!(
         kind,
-        GraphKind::Task | GraphKind::Child | GraphKind::Background | GraphKind::Workflow | GraphKind::Fanout
+        GraphKind::Task
+            | GraphKind::Child
+            | GraphKind::Background
+            | GraphKind::Workflow
+            | GraphKind::Fanout
     )
 }
 
@@ -336,8 +366,14 @@ pub fn rlm_pane_hints(keys: &KeybindingsManager) -> Vec<String> {
         }
     };
     let pair = |first: &str, second: &str| {
-        let a = keys_of(keys, first).into_iter().next().unwrap_or_else(|| "?".into());
-        let b = keys_of(keys, second).into_iter().next().unwrap_or_else(|| "?".into());
+        let a = keys_of(keys, first)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "?".into());
+        let b = keys_of(keys, second)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "?".into());
         if a.encode_utf16().count() == 1 && b.encode_utf16().count() == 1 {
             format!("{a}{b}")
         } else {
@@ -349,8 +385,14 @@ pub fn rlm_pane_hints(keys: &KeybindingsManager) -> Vec<String> {
         format!("{} prev", label("app.rlm.pane.prev")),
         format!("{} fold", label("app.rlm.pane.fold")),
         format!("{} Details", label("app.rlm.pane.details")),
-        format!("{} Scroll", pair("app.rlm.pane.scrollUp", "app.rlm.pane.scrollDown")),
-        format!("{} Runs", pair("app.rlm.pane.prevRun", "app.rlm.pane.nextRun")),
+        format!(
+            "{} Scroll",
+            pair("app.rlm.pane.scrollUp", "app.rlm.pane.scrollDown")
+        ),
+        format!(
+            "{} Runs",
+            pair("app.rlm.pane.prevRun", "app.rlm.pane.nextRun")
+        ),
         format!("{} Close", label("app.rlm.pane.close")),
     ]
 }
@@ -379,7 +421,12 @@ impl RlmPane {
 
     /// Handle an SGR mouse event inside the RLM pane: wheel scrolls, left-click selects a node (or toggles fold if
     /// already selected).
-    pub fn handle_mouse(&mut self, mouse: &SgrMouse, snapshot: &RlmSnapshot, height: usize) -> PaneEvent {
+    pub fn handle_mouse(
+        &mut self,
+        mouse: &SgrMouse,
+        snapshot: &RlmSnapshot,
+        height: usize,
+    ) -> PaneEvent {
         if let Some(wheel) = mouse.wheel {
             let step = 3usize;
             self.state.scroll = if wheel < 0 {
@@ -403,14 +450,16 @@ impl RlmPane {
             .iter()
             .find(|(_, (top, bottom))| *top <= body_line && body_line <= *bottom)
             .map(|(key, _)| key.clone());
-        if let Some(key) = hit {
-            let runs = build_dag_runs(snapshot);
-            if self.state.selected_key.as_deref() == Some(key.as_str()) {
-                self.state = apply_dag_action(&self.state, &runs, DagAction::Fold, height.saturating_sub(12).max(1));
-            } else {
-                self.state.selected_key = Some(key);
-                self.state.reveal = true;
-            }
+        let Some(key) = hit else {
+            return PaneEvent::Render;
+        };
+        let runs = build_dag_runs(snapshot);
+        if self.state.selected_key.as_deref() == Some(key.as_str()) {
+            let page = height.saturating_sub(12).max(1);
+            self.state = apply_dag_action(&self.state, &runs, DagAction::Fold, page);
+        } else {
+            self.state.selected_key = Some(key);
+            self.state.reveal = true;
         }
         PaneEvent::Render
     }
@@ -468,7 +517,8 @@ impl RlmPane {
                 now: snapshot.now,
                 hints: rlm_pane_hints(keys),
                 focused: Some(focused),
-                focus_hint: toggle_key.map(|k| format!("{k} {}", if focused { "chat" } else { "focus" })),
+                focus_hint: toggle_key
+                    .map(|k| format!("{k} {}", if focused { "chat" } else { "focus" })),
                 error: snapshot.error.clone(),
                 task_count: snapshot.tasks.len(),
             },
@@ -477,6 +527,10 @@ impl RlmPane {
         self.last_body_start_row = rendered.body_start_row;
         self.last_body_rows = rendered.body_rows;
         self.last_spans = rendered.spans;
-        rendered.lines.into_iter().map(|l| format!(" {l}")).collect()
+        rendered
+            .lines
+            .into_iter()
+            .map(|l| format!(" {l}"))
+            .collect()
     }
 }

@@ -28,7 +28,7 @@ fn run(args: &[&str], cwd: &Path) -> (i32, String, String) {
 
 #[test]
 fn cli_trace_check_reports_each_reset_with_its_reason() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let file = dir.path().join("calls.jsonl");
     std::fs::write(
         &file,
@@ -58,7 +58,7 @@ fn cli_trace_check_reports_each_reset_with_its_reason() {
 
 #[test]
 fn cli_trace_check_passes_an_append_only_trace_and_rejects_bad_input() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let file = dir.path().join("calls.jsonl");
     std::fs::write(
         &file,

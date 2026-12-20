@@ -4,15 +4,18 @@
 use crate::detect::{Language, RepoProfile};
 use crate::repo_id::StorePaths;
 use crate::tools::{CARGO_MUTANTS, GREMLINS, MUTMUT, STRYKER, on_path, resolve_tool};
-use serde_json::Value;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::JsonValue;
 
 /// Comma-separated SSH hostnames/IPs for offloading high-CPU mutation testing.
 pub const OFFLOAD_HOSTS_ENV: &str = "ULTRON_VERIFY_OFFLOAD_HOSTS";
 
 /// Non-interactive macOS SSH shells omit Homebrew, Cargo, and mise shims from `PATH`.
-pub const REMOTE_PATH_EXPORT: &str = "export PATH=\"$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH\"";
+pub const REMOTE_PATH_EXPORT: &str = concat!(
+    "export PATH=\"$HOME/.local/share/mise/shims:/opt/homebrew/bin:",
+    "/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH\""
+);
 
 #[derive(Debug, Clone, Default)]
 pub struct MutationOutcome {
@@ -22,32 +25,37 @@ pub struct MutationOutcome {
     pub executed_on: Option<String>,
 }
 
+fn extract_macos_peer(peer: &JsonValue) -> Option<String> {
+    let online = peer.get("Online").and_then(JsonValue::as_bool).unwrap_or(false);
+    let os = peer.get("OS").and_then(JsonValue::as_str).unwrap_or("");
+    if !online || !os.eq_ignore_ascii_case("macos") {
+        return None;
+    }
+
+    let dns = peer
+        .get("DNSName")
+        .and_then(JsonValue::as_str)
+        .map(|name| name.trim_end_matches('.'))
+        .filter(|name| !name.is_empty());
+
+    let ip = peer
+        .get("TailscaleIPs")
+        .and_then(JsonValue::as_array)
+        .and_then(|ips| ips.iter().filter_map(JsonValue::as_str).find(|addr| !addr.contains(':')));
+
+    dns.or(ip).map(str::to_string)
+}
+
 /// Parse `tailscale status --json` and return sorted online macOS peer addresses.
 pub fn parse_tailscale_macos_peers(json_text: &str) -> Vec<String> {
-    let Ok(doc) = serde_json::from_str::<Value>(json_text) else {
+    let Ok(doc) = ultron_json::parse(json_text) else {
         return Vec::new();
     };
-    let Some(peers) = doc["Peer"].as_object() else {
+    let Some(peers) = doc.get("Peer").and_then(JsonValue::as_object) else {
         return Vec::new();
     };
-    let mut hosts = Vec::new();
-    for peer in peers.values() {
-        let online = peer["Online"].as_bool().unwrap_or(false);
-        let os = peer["OS"].as_str().unwrap_or("");
-        if !online || !os.eq_ignore_ascii_case("macos") {
-            continue;
-        }
-        let dns = peer["DNSName"]
-            .as_str()
-            .map(|name| name.trim_end_matches('.'))
-            .filter(|name| !name.is_empty());
-        let ip = peer["TailscaleIPs"]
-            .as_array()
-            .and_then(|ips| ips.iter().filter_map(Value::as_str).find(|addr| !addr.contains(':')));
-        if let Some(addr) = dns.or(ip) {
-            hosts.push(addr.to_string());
-        }
-    }
+
+    let mut hosts: Vec<String> = peers.values().filter_map(extract_macos_peer).collect();
     hosts.sort();
     hosts.dedup();
     hosts
@@ -58,18 +66,20 @@ pub fn read_offload_config(path: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+    let Ok(doc) = ultron_json::parse(&text) else {
         return Vec::new();
     };
-    doc["hosts"].as_array().map_or_else(Vec::new, |items| {
-        items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|host| !host.is_empty())
-            .map(str::to_string)
-            .collect()
-    })
+    doc.get("hosts")
+        .and_then(JsonValue::as_array)
+        .map_or_else(Vec::new, |items| {
+            items
+                .iter()
+                .filter_map(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
 }
 
 /// Discover candidate Mac Mini offload hosts from explicit args, env, `<store_root>/offload.json`, or Tailscale.
@@ -92,10 +102,10 @@ pub fn discover_offload_hosts(explicit: &[String]) -> Vec<String> {
     if !configured.is_empty() {
         return configured;
     }
-    let Some(ts) = on_path("tailscale") else {
+    let Some(tailscale) = on_path("tailscale") else {
         return Vec::new();
     };
-    let Ok(out) = Command::new(ts)
+    let Ok(out) = Command::new(tailscale)
         .args(["status", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -127,7 +137,7 @@ pub fn select_reachable_host(hosts: &[String], repo_id: &str) -> Option<String> 
     if hosts.is_empty() {
         return None;
     }
-    let hash_byte = loki::compat::sha256_hex(repo_id.as_bytes())
+    let hash_byte = ultron_hash::sha256_hex(repo_id.as_bytes())
         .as_bytes()
         .first()
         .copied()
@@ -158,7 +168,11 @@ fn changed_elixir_files(changed_files: &[String]) -> Vec<&str> {
         .collect()
 }
 
-pub fn remote_mutation_shell(lang: Language, base: &str, changed_files: &[String]) -> Option<String> {
+pub fn remote_mutation_shell(
+    lang: Language,
+    base: &str,
+    changed_files: &[String],
+) -> Option<String> {
     match lang {
         Language::Rust => Some(remote_cmd_with_mise(
             "cargo-mutants",
@@ -179,7 +193,10 @@ pub fn remote_mutation_shell(lang: Language, base: &str, changed_files: &[String
             if py_files.is_empty() {
                 return None;
             }
-            Some(format!("{REMOTE_PATH_EXPORT} && uvx mutmut run {}", py_files.join(" ")))
+            Some(format!(
+                "{REMOTE_PATH_EXPORT} && uvx mutmut run {}",
+                py_files.join(" ")
+            ))
         }
         Language::TypeScript => {
             let ts_files: Vec<&str> = changed_files
@@ -204,7 +221,10 @@ pub fn remote_mutation_shell(lang: Language, base: &str, changed_files: &[String
             if ex_files.is_empty() {
                 return None;
             }
-            let only_flags: Vec<String> = ex_files.iter().map(|path| format!("--only {path}")).collect();
+            let only_flags: Vec<String> = ex_files
+                .iter()
+                .map(|path| format!("--only {path}"))
+                .collect();
             Some(format!(
                 "{REMOTE_PATH_EXPORT} && mix muzak {} --mutations 30",
                 only_flags.join(" ")
@@ -266,7 +286,12 @@ fn run_remote_mutation(
     let _ = std::fs::remove_file(&diff_local);
 
     let output = Command::new(ssh)
-        .args(["-o", "BatchMode=yes", host, &format!("cd {remote_dir} && {remote_cmd}")])
+        .args([
+            "-o",
+            "BatchMode=yes",
+            host,
+            &format!("cd {remote_dir} && {remote_cmd}"),
+        ])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| format!("ssh mutation run on {host}: {err}"))?;
@@ -287,12 +312,19 @@ fn run_remote_mutation(
     }
 }
 
-fn run_local_rust_mutants(repo_root: &Path, paths: &StorePaths, diff_text: &str) -> Result<(), String> {
+fn run_local_rust_mutants(
+    repo_root: &Path,
+    paths: &StorePaths,
+    diff_text: &str,
+) -> Result<(), String> {
     let Some(cmd_spec) = resolve_tool(&CARGO_MUTANTS) else {
         return Err("cargo-mutants not installed and mise unavailable".to_string());
     };
+
     let diff_file = paths.cache.join("pr.diff");
-    std::fs::write(&diff_file, diff_text).map_err(|err| format!("write {}: {err}", diff_file.display()))?;
+    std::fs::write(&diff_file, diff_text)
+        .map_err(|err| format!("write {}: {err}", diff_file.display()))?;
+
     let args = vec![
         "--in-diff".to_string(),
         diff_file.to_string_lossy().to_string(),
@@ -301,6 +333,7 @@ fn run_local_rust_mutants(repo_root: &Path, paths: &StorePaths, diff_text: &str)
         "--baseline=run".to_string(),
         "--timeout=60".to_string(),
     ];
+
     let output = cmd_spec
         .command(&args, repo_root)
         .output()
@@ -347,6 +380,136 @@ fn ensure_detached_worktree(repo_root: &Path, worktree: &Path) -> Result<(), Str
     }
 }
 
+fn run_local_go_mutants(repo_root: &Path, paths: &StorePaths, base: &str) -> Result<(), String> {
+    ensure_detached_worktree(repo_root, &paths.worktree)?;
+    let Some(cmd_spec) = resolve_tool(&GREMLINS) else {
+        return Err("gremlins not installed and mise unavailable".to_string());
+    };
+
+    let args = vec!["unleash".to_string(), "--diff".to_string(), base.to_string()];
+    let out = cmd_spec
+        .command(&args, &paths.worktree)
+        .output()
+        .map_err(|err| format!("spawn gremlins: {err}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("gremlins exited {}", out.status.code().unwrap_or(1)))
+    }
+}
+
+fn run_local_python_mutants(
+    repo_root: &Path,
+    paths: &StorePaths,
+    changed_files: &[String],
+) -> Result<(), String> {
+    let py_files: Vec<String> = changed_files
+        .iter()
+        .filter(|path| path.ends_with(".py") && !path.contains("test"))
+        .cloned()
+        .collect();
+    if py_files.is_empty() {
+        return Ok(());
+    }
+
+    ensure_detached_worktree(repo_root, &paths.worktree)?;
+    let Some(cmd_spec) = resolve_tool(&MUTMUT) else {
+        return Err("mutmut not installed and uvx unavailable".to_string());
+    };
+
+    let mut args = vec!["run".to_string()];
+    args.extend(py_files);
+    let out = cmd_spec
+        .command(&args, &paths.worktree)
+        .output()
+        .map_err(|err| format!("spawn mutmut: {err}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("mutmut exited {}", out.status.code().unwrap_or(1)))
+    }
+}
+
+fn run_local_ts_mutants(
+    repo_root: &Path,
+    paths: &StorePaths,
+    changed_files: &[String],
+) -> Result<(), String> {
+    let ts_files: Vec<&str> = changed_files
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            (path.ends_with(".ts") || path.ends_with(".tsx") || path.ends_with(".js"))
+                && !path.contains(".test.")
+                && !path.contains(".spec.")
+        })
+        .collect();
+    if ts_files.is_empty() {
+        return Ok(());
+    }
+
+    ensure_detached_worktree(repo_root, &paths.worktree)?;
+    let Some(cmd_spec) = resolve_tool(&STRYKER) else {
+        return Err("stryker not installed and npx unavailable".to_string());
+    };
+
+    let inc = paths.mutants.join("ts-incremental.json");
+    let args = vec![
+        "run".to_string(),
+        "--incremental".to_string(),
+        "--incrementalFile".to_string(),
+        inc.to_string_lossy().to_string(),
+        "--mutate".to_string(),
+        ts_files.join(","),
+    ];
+
+    let out = cmd_spec
+        .command(&args, &paths.worktree)
+        .output()
+        .map_err(|err| format!("spawn stryker: {err}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("stryker exited {}", out.status.code().unwrap_or(1)))
+    }
+}
+
+fn run_local_elixir_mutants(
+    repo_root: &Path,
+    paths: &StorePaths,
+    changed_files: &[String],
+) -> Result<(), String> {
+    let ex_files = changed_elixir_files(changed_files);
+    if ex_files.is_empty() {
+        return Ok(());
+    }
+
+    ensure_detached_worktree(repo_root, &paths.worktree)?;
+    let Some(mix) = on_path("mix") else {
+        return Err("mix not installed on PATH".to_string());
+    };
+
+    let mut args = vec!["muzak".to_string()];
+    for file in ex_files {
+        args.push("--only".to_string());
+        args.push(file.to_string());
+    }
+    args.extend(["--mutations".to_string(), "30".to_string()]);
+
+    let out = Command::new(mix)
+        .args(&args)
+        .current_dir(&paths.worktree)
+        .env("MIX_BUILD_PATH", paths.cache.join("_build"))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("spawn mix muzak: {err}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("mix muzak exited {}", out.status.code().unwrap_or(1)))
+    }
+}
+
 fn run_local_mutation(
     lang: Language,
     repo_root: &Path,
@@ -357,111 +520,26 @@ fn run_local_mutation(
 ) -> Result<(), String> {
     match lang {
         Language::Rust => run_local_rust_mutants(repo_root, paths, diff_text),
-        Language::Go => {
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
-            let Some(cmd_spec) = resolve_tool(&GREMLINS) else {
-                return Err("gremlins not installed and mise unavailable".to_string());
-            };
-            let args = vec!["unleash".to_string(), "--diff".to_string(), base.to_string()];
-            let out = cmd_spec
-                .command(&args, &paths.worktree)
-                .output()
-                .map_err(|err| format!("spawn gremlins: {err}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(format!("gremlins exited {}", out.status.code().unwrap_or(1)))
-            }
-        }
-        Language::Python => {
-            let py_files: Vec<String> = changed_files
-                .iter()
-                .filter(|path| path.ends_with(".py") && !path.contains("test"))
-                .cloned()
-                .collect();
-            if py_files.is_empty() {
-                return Ok(());
-            }
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
-            let Some(cmd_spec) = resolve_tool(&MUTMUT) else {
-                return Err("mutmut not installed and uvx unavailable".to_string());
-            };
-            let mut args = vec!["run".to_string()];
-            args.extend(py_files);
-            let out = cmd_spec
-                .command(&args, &paths.worktree)
-                .output()
-                .map_err(|err| format!("spawn mutmut: {err}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(format!("mutmut exited {}", out.status.code().unwrap_or(1)))
-            }
-        }
-        Language::TypeScript => {
-            let ts_files: Vec<&str> = changed_files
-                .iter()
-                .map(String::as_str)
-                .filter(|path| {
-                    (path.ends_with(".ts") || path.ends_with(".tsx") || path.ends_with(".js"))
-                        && !path.contains(".test.")
-                        && !path.contains(".spec.")
-                })
-                .collect();
-            if ts_files.is_empty() {
-                return Ok(());
-            }
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
-            let Some(cmd_spec) = resolve_tool(&STRYKER) else {
-                return Err("stryker not installed and npx unavailable".to_string());
-            };
-            let inc = paths.mutants.join("ts-incremental.json");
-            let args = vec![
-                "run".to_string(),
-                "--incremental".to_string(),
-                "--incrementalFile".to_string(),
-                inc.to_string_lossy().to_string(),
-                "--mutate".to_string(),
-                ts_files.join(","),
-            ];
-            let out = cmd_spec
-                .command(&args, &paths.worktree)
-                .output()
-                .map_err(|err| format!("spawn stryker: {err}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(format!("stryker exited {}", out.status.code().unwrap_or(1)))
-            }
-        }
-        Language::Elixir => {
-            let ex_files = changed_elixir_files(changed_files);
-            if ex_files.is_empty() {
-                return Ok(());
-            }
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
-            let Some(mix) = on_path("mix") else {
-                return Err("mix not installed on PATH".to_string());
-            };
-            let mut args = vec!["muzak".to_string()];
-            for file in ex_files {
-                args.push("--only".to_string());
-                args.push(file.to_string());
-            }
-            args.extend(["--mutations".to_string(), "30".to_string()]);
-            let out = Command::new(mix)
-                .args(&args)
-                .current_dir(&paths.worktree)
-                .env("MIX_BUILD_PATH", paths.cache.join("_build"))
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|err| format!("spawn mix muzak: {err}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(format!("mix muzak exited {}", out.status.code().unwrap_or(1)))
-            }
-        }
+        Language::Go => run_local_go_mutants(repo_root, paths, base),
+        Language::Python => run_local_python_mutants(repo_root, paths, changed_files),
+        Language::TypeScript => run_local_ts_mutants(repo_root, paths, changed_files),
+        Language::Elixir => run_local_elixir_mutants(repo_root, paths, changed_files),
+    }
+}
+
+fn record_local_mutation_result(
+    lang: Language,
+    result: Result<(), String>,
+    outcome: &mut MutationOutcome,
+) {
+    let Err(err) = result else {
+        return;
+    };
+    let entry = format!("verify/mutate ({lang:?}): {err}");
+    if err.contains("not installed") {
+        outcome.not_checked.push(entry);
+    } else {
+        outcome.blocking.push(entry);
     }
 }
 
@@ -482,28 +560,24 @@ pub fn run_mutation_gate(
 
     let candidates = discover_offload_hosts(explicit_hosts);
     let remote_host = select_reachable_host(&candidates, &profile.repo_id);
-    if let Some(host) = &remote_host {
-        outcome.executed_on = Some(format!("tailscale:{host}"));
-    } else {
-        outcome.executed_on = Some("local".to_string());
-    }
+    outcome.executed_on = Some(match &remote_host {
+        Some(host) => format!("tailscale:{host}"),
+        None => "local".to_string(),
+    });
 
     for &lang in &profile.languages {
         if let Some(host) = &remote_host
             && let Some(remote_cmd) = remote_mutation_shell(lang, base, changed_files)
         {
-            if let Err(err) = run_remote_mutation(host, repo_root, &profile.repo_id, diff_text, &remote_cmd) {
+            if let Err(err) =
+                run_remote_mutation(host, repo_root, &profile.repo_id, diff_text, &remote_cmd)
+            {
                 outcome.blocking.push(format!("verify/mutate ({lang:?}): {err}"));
             }
             continue;
         }
-        if let Err(err) = run_local_mutation(lang, repo_root, paths, base, diff_text, changed_files) {
-            if err.contains("not installed") {
-                outcome.not_checked.push(format!("verify/mutate ({lang:?}): {err}"));
-            } else {
-                outcome.blocking.push(format!("verify/mutate ({lang:?}): {err}"));
-            }
-        }
+        let res = run_local_mutation(lang, repo_root, paths, base, diff_text, changed_files);
+        record_local_mutation_result(lang, res, &mut outcome);
     }
     outcome
 }

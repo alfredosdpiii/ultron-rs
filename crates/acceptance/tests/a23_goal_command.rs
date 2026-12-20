@@ -7,14 +7,14 @@ use crate::common;
 
 use cli::rpc::client::RpcClient;
 use common::{HANG, Install, Provider, Reply};
-use serde_json::json;
+use crate::common::JsonExt;
 
 #[test]
 fn acceptance_a23_goal_command_over_rpc_answers_the_goals_text_without_a_turn() {
     let provider = Provider::start(|_| Reply::Text("unexpected".into()));
     let install = Install::new(&provider);
     let mut client = install.rpc(&["--no-session"], &[]);
-    let text = |response: serde_json::Value| RpcClient::data(&response).unwrap()["text"].clone();
+    let text = |response: ultron_json::JsonValue| RpcClient::data(&response).unwrap().at("text").clone();
     let status = client.send(json!({"type": "prompt", "message": "/goal"})).unwrap();
     assert_eq!(text(status), json!("No goal. Set one with /goal <objective>."));
     let clear = client

@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "tls_crypto_shim",
+    cc_deps = [],
+    const_eval = True,
+    crate_features = ["rattle"],
+    unproved = ["rsa", "sys", "tls"],
+    deps = ["@rattle//library/std"],
+)

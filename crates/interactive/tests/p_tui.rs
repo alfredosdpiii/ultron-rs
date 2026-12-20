@@ -5,6 +5,7 @@
 //! crates/interactive/fixtures/generate-api-key-login.mjs`), client-tui-pi-commands.ts (`/share`'s loader),
 //! client-tui-sessions.ts with session-selector.ts (Tab's scope) and the theme controller.
 
+use crate::support::JsonExt;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -18,9 +19,9 @@ use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneCommand, LaneEvent, LoginEvent, LoginPrompt, SessionListing, SessionOpened};
 use interactive::qol::QolSettings;
 use interactive::run::{UiEvent, paint_loop};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use theme::{ColorMode, Fg, Theme, builtin_theme_json, create_theme};
-use tui::{Clipboard, ClipboardService};
+use tui::clipboard::{Clipboard, ClipboardService};
 
 fn record(command: &LaneCommand) -> Option<String> {
     Some(match command {
@@ -152,15 +153,15 @@ fn event_json(event: &LoginEvent) -> Value {
 
 #[test]
 fn interactive_p_tui_api_key_login_flows_match_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/api-key-login.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::parse(include_str!("../fixtures/api-key-login.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 14);
     for case in cases {
-        let provider = case["provider"].as_str().unwrap();
+        let provider = case.at("provider").as_str().unwrap();
         let (mut login, mut steps) = ApiKeyLogin::start(provider).unwrap();
         let mut seen = Vec::new();
         let mut outcome = None;
-        let mut answers = case["answers"].as_array().unwrap().iter();
+        let mut answers = case.at("answers").as_array().unwrap().iter();
         loop {
             let mut prompted = false;
             for step in steps.drain(..) {
@@ -186,12 +187,12 @@ fn interactive_p_tui_api_key_login_flows_match_typescript() {
                 }
             }
         }
-        assert_eq!(Value::Array(seen), case["steps"], "{provider} {}", case["answers"]);
+        assert_eq!(&Value::Array(seen), case.at("steps"), "{provider} {}", case.at("answers"));
         let want = match case.get("credential") {
             Some(credential) => json!({"credential": credential}),
-            None => json!({"error": case["error"]}),
+            None => json!({"error": case.at("error")}),
         };
-        assert_eq!(outcome.unwrap(), want, "{provider} {}", case["answers"]);
+        assert_eq!(outcome.unwrap(), want, "{provider} {}", case.at("answers"));
     }
     assert!(ApiKeyLogin::start("openai").is_none());
 }
@@ -368,7 +369,7 @@ impl Clipboard for CopyClipboard {
     fn set_text(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
+    fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
         Err("none".into())
     }
     fn copy_checked(&mut self, _: &str) -> Result<Option<String>, String> {
@@ -379,7 +380,7 @@ impl Clipboard for CopyClipboard {
 fn screen_at(app: &mut App, width: usize, height: usize) -> String {
     app.render(width, height)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -507,7 +508,7 @@ fn interactive_p_tui_rlm_pane_opens_beside_the_chat_and_moves_the_focus() {
     assert!(h.calls().iter().any(|i| i == "rlm_status"), "{:?}", h.calls());
     let frame = h.app.render(160, 40);
     // Chat 95 columns, the border, the pane 64 columns (rlmPaneWidth(160)).
-    let border = tui::strip_terminal_sequences(&frame[0]);
+    let border = tui::utils::strip_terminal_sequences(&frame[0]);
     assert_eq!(border.chars().nth(95), Some('│'), "{border:?}");
     // Focused, keys go to the pane: typing does not reach the editor; Alt+W gives the focus back.
     h.typed("x");
@@ -519,7 +520,7 @@ fn interactive_p_tui_rlm_pane_opens_beside_the_chat_and_moves_the_focus() {
     h.app.handle_input("\x1bw");
     h.app.handle_input("q");
     let frame = h.app.render(160, 40);
-    assert_ne!(tui::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
+    assert_ne!(tui::utils::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
 }
 
 #[test]
@@ -541,7 +542,7 @@ fn interactive_p_tui_rlm_pane_auto_opens_once_per_turn_without_focus() {
     h.app.apply(LaneEvent::OperationStarted("op1".into()));
     h.app.apply(LaneEvent::RlmStatus(running_child()));
     let frame = h.app.render(160, 40);
-    assert_eq!(tui::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
+    assert_eq!(tui::utils::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
     // Unfocused: typing stays in the editor.
     h.typed("y");
     assert_eq!(h.app.editor_text(), "y");
@@ -551,7 +552,7 @@ fn interactive_p_tui_rlm_pane_auto_opens_once_per_turn_without_focus() {
     h.app.handle_input("q");
     h.app.apply(LaneEvent::RlmStatus(running_child()));
     let frame = h.app.render(160, 40);
-    assert_ne!(tui::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
+    assert_ne!(tui::utils::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
     // rlmPaneAutoOpen off (or ULTRON_RLM_PANE_AUTO=off): never by itself.
     let mut h = harness();
     h.app.apply_startup_settings(&json!({}), &|k| {
@@ -560,7 +561,7 @@ fn interactive_p_tui_rlm_pane_auto_opens_once_per_turn_without_focus() {
     h.screen_at(160, 40);
     h.app.apply(LaneEvent::RlmStatus(running_child()));
     let frame = h.app.render(160, 40);
-    assert_ne!(tui::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
+    assert_ne!(tui::utils::strip_terminal_sequences(&frame[0]).chars().nth(95), Some('│'));
     // Too narrow: no auto-open (never the full-screen graph).
     let mut h = harness();
     h.screen_at(100, 40);

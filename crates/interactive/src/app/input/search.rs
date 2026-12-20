@@ -1,13 +1,13 @@
 //! `/search` TUI picker and mode handlers.
 
 use super::super::{App, Purpose};
-use tui::SelectItem;
+use tui::select::SelectItem;
 
 impl App {
     /// `/search`: pick native web search routing mode or inspect supported providers.
     pub(super) fn open_search_picker(&mut self) {
         let current = crate::search_config::config_path(self.home.as_deref())
-            .map_or_default(|path| crate::search_config::load(&path));
+            .map_or_else(Default::default, |path| crate::search_config::load(&path));
         let selected = if !current.enabled {
             "off".to_string()
         } else {

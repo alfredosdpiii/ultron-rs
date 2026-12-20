@@ -12,8 +12,9 @@
 //!   compaction, the run opens with one `ultron.refinements` custom message listing them.
 //! - Both run only while the `refine.auto` setting is on (default on) and `ULTRON_AUTO_REFINE` is not `off`.
 
+use crate::json_ext::JsonExt;
 use crate::services::{Branch, BranchSource, LocalServices};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -144,15 +145,14 @@ impl ScopedStore {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Vec::new();
         };
-        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        let Ok(doc) = ultron_json::from_json_str::<Value>(&raw) else {
             return Vec::new();
         };
-        doc["records"].as_array().cloned().unwrap_or_default()
+        doc.at("records").as_array().cloned().unwrap_or_default()
     }
 
     fn write_records(path: &Path, records: &[Value]) -> Result<(), String> {
-        let body = serde_json::to_string_pretty(&json!({"version": 1, "records": records}))
-            .map_err(|e| format!("serialize refinements: {e}"))?;
+        let body = ultron_json::to_json_string_pretty(&json!({"version": 1, "records": records.to_vec()}));
         jsrt::fs::atomic_write(path, body).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
@@ -168,7 +168,7 @@ impl ScopedStore {
     pub fn active(&self) -> Vec<Value> {
         self.all()
             .into_iter()
-            .filter(|record| record["state"] == "active")
+            .filter(|record| record.at("state").as_str() == Some("active"))
             .map(scoped_view)
             .collect()
     }
@@ -195,7 +195,7 @@ impl ScopedStore {
             for proposal in plan.proposals.iter().filter(|p| p.scope == scope) {
                 let duplicate = records
                     .iter()
-                    .any(|r| r["state"] == "active" && r["text"] == proposal.text.as_str());
+                    .any(|r| r.at("state").as_str() == Some("active") && r.at("text").as_str() == Some(proposal.text.as_str()));
                 if duplicate {
                     continue;
                 }
@@ -272,18 +272,18 @@ impl ScopedRefinements {
             .store
             .all()
             .into_iter()
-            .find(|record| record["id"] == id && record["state"] == "active");
+            .find(|record| record.at("id").as_str() == Some(id) && record.at("state").as_str() == Some("active"));
         let Some(record) = scoped else {
             return self.inner.handle(request);
         };
-        let scope = Scope::parse(record["scope"].as_str());
+        let scope = Scope::parse(record.at("scope").as_str());
         if !self.store.rollback(scope, id, now_ms()) {
             return Err(format!("Failed to roll back refinement: {id}"));
         }
         self.store
             .all()
             .into_iter()
-            .find(|record| record["id"] == id)
+            .find(|record| record.at("id").as_str() == Some(id))
             .ok_or_else(|| format!("Unknown refinement: {id}"))
     }
 }
@@ -331,14 +331,14 @@ fn transition_record(
     text_key: &str,
     now_ms: u64,
 ) -> bool {
-    let Some(record) = records.iter_mut().find(|r| r["id"] == id && r["state"] == from_state) else {
+    let Some(record) = records.iter_mut().find(|r| r.at("id").as_str() == Some(id) && r.at("state").as_str() == Some(from_state)) else {
         return false;
     };
-    let text = record["text"].as_str().unwrap_or_default().to_string();
-    let version = record["version"].as_u64().unwrap_or(1) + 1;
-    record["state"] = json!(to_state);
-    record["version"] = json!(version);
-    if let Some(history) = record["history"].as_array_mut() {
+    let text = record.at("text").as_str().unwrap_or_default().to_string();
+    let version = record.at("version").as_u64().unwrap_or(1) + 1;
+    record.set("state", json!(to_state));
+    record.set("version", json!(version));
+    if let Some(history) = record.get_mut("history").and_then(Value::as_array_mut) {
         history.push(json!({
             "action": action,
             "at": now_ms,
@@ -351,17 +351,17 @@ fn transition_record(
 
 fn scoped_view(record: Value) -> Value {
     let mut view = json!({
-        "id": record["id"],
-        "version": record["version"],
-        "text": record["text"],
-        "scope": record["scope"],
-        "kind": record["kind"],
+        "id": record.at("id"),
+        "version": record.at("version"),
+        "text": record.at("text"),
+        "scope": record.at("scope"),
+        "kind": record.at("kind"),
     });
-    if let Some(title) = record["title"].as_str().filter(|s| !s.is_empty()) {
-        view["title"] = json!(title);
+    if let Some(title) = record.at("title").as_str().filter(|s| !s.is_empty()) {
+        view.set("title", json!(title));
     }
-    if let Some(tags) = record["tags"].as_array().filter(|t| !t.is_empty()) {
-        view["tags"] = Value::Array(tags.clone());
+    if let Some(tags) = record.at("tags").as_array().filter(|t| !t.is_empty()) {
+        view.set("tags", Value::Array(tags.clone()));
     }
     view
 }
@@ -388,8 +388,8 @@ impl Ledger {
             .unwrap_or_default();
         records
             .into_iter()
-            .filter(|record| record["kind"] == "instruction")
-            .filter(|record| record["target"].as_str().is_some_and(|t| t.starts_with(TARGET_PREFIX)))
+            .filter(|record| record.at("kind").as_str() == Some("instruction"))
+            .filter(|record| record.at("target").as_str().is_some_and(|t| t.starts_with(TARGET_PREFIX)))
             .collect()
     }
 
@@ -412,7 +412,7 @@ impl Ledger {
 fn active(records: &[Value]) -> Vec<Value> {
     records
         .iter()
-        .filter(|record| record["state"] == "active")
+        .filter(|record| record.at("state").as_str() == Some("active"))
         .map(crate::services::refinement_view)
         .collect()
 }
@@ -449,16 +449,16 @@ fn build_query_weights(goal: &str, recent_turns: &[String]) -> HashMap<String, f
 
 fn extract_doc_fields(candidate: &Value) -> DocFields {
     DocFields {
-        ids: tokenize(candidate["id"].as_str().unwrap_or_default())
+        ids: tokenize(candidate.at("id").as_str().unwrap_or_default())
             .into_iter()
             .collect(),
-        titles: tokenize(candidate["title"].as_str().unwrap_or_default())
+        titles: tokenize(candidate.at("title").as_str().unwrap_or_default())
             .into_iter()
             .collect(),
-        texts: tokenize(candidate["text"].as_str().unwrap_or_default())
+        texts: tokenize(candidate.at("text").as_str().unwrap_or_default())
             .into_iter()
             .collect(),
-        tags: candidate["tags"]
+        tags: candidate.at("tags")
             .as_array()
             .into_iter()
             .flatten()
@@ -494,7 +494,7 @@ fn score_refinement(
     df: &HashMap<String, usize>,
     n: f64,
 ) -> f64 {
-    let mut score = match candidate["scope"].as_str() {
+    let mut score = match candidate.at("scope").as_str() {
         Some("project") => 0.03,
         Some("global") => 0.01,
         _ => 0.05,
@@ -555,7 +555,7 @@ impl AutoRefine {
     pub fn new(settings: &Value, env: Option<&str>) -> AutoRefine {
         let env_off = crate::flag_off(env);
         AutoRefine {
-            on: !env_off && settings["refine"]["auto"].as_bool().unwrap_or(true),
+            on: !env_off && settings.at("refine").at("auto").as_bool().unwrap_or(true),
             last_pass: Mutex::new(None),
         }
     }
@@ -574,7 +574,7 @@ impl AutoRefine {
 /// The refinement ids the context shows since its last compaction (`None`: no refinements message since).
 pub fn shown(entries: &[Value]) -> Option<Vec<String>> {
     let details = *session_journal::context::custom_details_since_compaction(entries, REFINEMENTS).last()?;
-    let ids = details["ids"].as_array().into_iter().flatten();
+    let ids = details.at("ids").as_array().into_iter().flatten();
     Some(ids.filter_map(|id| id.as_str().map(str::to_string)).collect())
 }
 
@@ -583,7 +583,7 @@ pub fn message(active: &[Value], shown: Option<&[String]>, timestamp: u64) -> Op
     let active = &active[..active.len().min(MESSAGE_LIMIT)];
     let ids: Vec<String> = active
         .iter()
-        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .filter_map(|r| r.at("id").as_str().map(str::to_string))
         .collect();
     if ids.as_slice() == shown.unwrap_or_default() {
         return None;
@@ -596,25 +596,25 @@ pub fn message(active: &[Value], shown: Option<&[String]>, timestamp: u64) -> Op
             .to_string()
     };
     for refinement in active {
-        let text = refinement["text"].as_str().unwrap_or_default();
+        let text = refinement.at("text").as_str().unwrap_or_default();
         let cut = text.char_indices().take_while(|(at, _)| *at < MAX_TEXT).map(|(_, c)| c);
-        let scope_tag = match refinement["scope"].as_str() {
+        let scope_tag = match refinement.at("scope").as_str() {
             Some("project") => " project",
             Some("global") => " global",
             _ => "",
         };
-        let kind_tag = match refinement["kind"].as_str() {
+        let kind_tag = match refinement.at("kind").as_str() {
             Some(kind) if kind != "instruction" => format!(" {kind}"),
             _ => String::new(),
         };
-        let title_prefix = refinement["title"]
+        let title_prefix = refinement.at("title")
             .as_str()
             .filter(|t| !t.is_empty())
-            .map_or_default(|t| format!("{t}: "));
+            .map_or_else(String::new, |t| format!("{t}: "));
         content.push_str(&format!(
             "\n- [{} v{}{}{}] {}{}",
-            refinement["id"].as_str().unwrap_or_default(),
-            refinement["version"],
+            refinement.at("id").as_str().unwrap_or_default(),
+            refinement.at("version"),
             scope_tag,
             kind_tag,
             title_prefix,
@@ -659,22 +659,22 @@ pub fn plan(reply: &str, summary: &str) -> Plan {
         (Some(start), Some(end)) if start < end => &reply[start..=end],
         _ => return Plan::default(),
     };
-    let Ok(value) = serde_json::from_str::<Value>(json) else {
+    let Ok(value) = ultron_json::from_json_str::<Value>(json) else {
         return Plan::default();
     };
     let field = |item: &Value, key: &str| {
-        item[key]
+        item.at(key)
             .as_str()
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    let proposals = value["proposals"].as_array().into_iter().flatten().take(MAX_PROPOSALS);
+    let proposals = value.at("proposals").as_array().into_iter().flatten().take(MAX_PROPOSALS);
     Plan {
         proposals: proposals
             .filter_map(|item| {
                 let mut seen_tags = HashSet::new();
-                let tags: Vec<String> = item["tags"]
+                let tags: Vec<String> = item.at("tags")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -685,11 +685,11 @@ pub fn plan(reply: &str, summary: &str) -> Plan {
                     .collect();
                 let proposal = Proposal {
                     text: field(item, "text")?,
-                    quote: item["quote"].as_str()?.to_string(),
+                    quote: item.at("quote").as_str()?.to_string(),
                     rationale: field(item, "rationale")?,
                     expected_outcome: field(item, "expectedOutcome")?,
-                    scope: Scope::parse(item["scope"].as_str()),
-                    kind: Kind::parse(item["kind"].as_str()),
+                    scope: Scope::parse(item.at("scope").as_str()),
+                    kind: Kind::parse(item.at("kind").as_str()),
                     title: field(item, "title"),
                     tags,
                 };
@@ -699,7 +699,7 @@ pub fn plan(reply: &str, summary: &str) -> Plan {
                 .then_some(proposal)
             })
             .collect(),
-        rollback: value["rollback"]
+        rollback: value.at("rollback")
             .as_array()
             .into_iter()
             .flatten()
@@ -713,27 +713,27 @@ fn prompt(summary: &str, records: &[Value], scoped_records: &[Value]) -> String 
     all_active.extend(
         scoped_records
             .iter()
-            .filter(|r| r["state"] == "active")
+            .filter(|r| r.at("state").as_str() == Some("active"))
             .cloned()
             .map(scoped_view),
     );
-    let active_json = serde_json::to_string_pretty(&all_active).unwrap_or_default();
+    let active_json = ultron_json::to_json_string_pretty(&all_active);
     let mut history: Vec<Value> = records[records.len().saturating_sub(HISTORY_LIMIT)..]
         .iter()
         .map(|r| {
             let view = crate::services::refinement_view(r);
-            json!({"id": view["id"], "state": r["state"], "scope": "session", "text": view["text"]})
+            json!({"id": view.at("id"), "state": r.at("state"), "scope": "session", "text": view.at("text")})
         })
         .collect();
     for r in &scoped_records[scoped_records.len().saturating_sub(HISTORY_LIMIT)..] {
         history.push(json!({
-            "id": r["id"],
-            "state": r["state"],
-            "scope": r["scope"],
-            "text": r["text"],
+            "id": r.at("id"),
+            "state": r.at("state"),
+            "scope": r.at("scope"),
+            "text": r.at("text"),
         }));
     }
-    let history_json = serde_json::to_string_pretty(&history).unwrap_or_default();
+    let history_json = ultron_json::to_json_string_pretty(&history);
     format!(
         "<summary>\n{summary}\n</summary>\n\n<active-refinements>\n{active_json}\n</active-refinements>\n\n\
          <refinement-history>\n{history_json}\n</refinement-history>\n\n\
@@ -779,7 +779,7 @@ fn apply(ledger: &Ledger, plan: &Plan, compaction_id: &str) {
     let records = ledger.records(branch.as_ref());
     let current = active(&records);
     for id in &plan.rollback {
-        if current.iter().any(|r| r["id"] == id.as_str()) {
+        if current.iter().any(|r| r.at("id").as_str() == Some(id.as_str())) {
             let _ = ledger
                 .services
                 .handle("refinements.rollback", &json!({"id": id}), branch.as_ref());
@@ -787,7 +787,7 @@ fn apply(ledger: &Ledger, plan: &Plan, compaction_id: &str) {
     }
     let mut next = records.len();
     for proposal in plan.proposals.iter().filter(|p| p.scope == Scope::Session) {
-        if current.iter().any(|r| r["text"] == proposal.text.as_str()) {
+        if current.iter().any(|r| r.at("text").as_str() == Some(proposal.text.as_str())) {
             continue;
         }
         next += 1;
@@ -807,7 +807,7 @@ fn apply(ledger: &Ledger, plan: &Plan, compaction_id: &str) {
         if let Ok(record) = ledger.services.handle("refinements.propose", &request, branch.as_ref()) {
             let _ = ledger
                 .services
-                .handle("refinements.activate", &json!({"id": record["id"]}), branch.as_ref());
+                .handle("refinements.activate", &json!({"id": record.at("id")}), branch.as_ref());
         }
     }
     if let Some(store) = &ledger.store {
@@ -927,14 +927,14 @@ mod tests {
     fn auto_refine_message_follows_what_the_context_shows() {
         let active = [json!({"id": "r1", "version": 1, "text": "Use nextest."})];
         let message = message(&active, None, 7).unwrap();
-        assert!(message["content"].as_str().unwrap().contains("[r1 v1] Use nextest."));
+        assert!(message.at("content").as_str().unwrap().contains("[r1 v1] Use nextest."));
         let entries = [json!({"type": "message", "message": message})];
         let shown = shown(&entries);
         assert_eq!(shown.as_deref(), Some(&["r1".to_string()][..]));
         assert!(super::message(&active, shown.as_deref(), 8).is_none(), "already shown");
         let none = super::message(&[], shown.as_deref(), 9).unwrap();
         assert!(
-            none["content"]
+            none.at("content")
                 .as_str()
                 .unwrap()
                 .contains("No instruction refinements are active")
@@ -956,7 +956,7 @@ mod tests {
 
     #[test]
     fn auto_refine_scoped_store_persists_across_sessions_and_supports_inverse_rollback() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir().unwrap();
         let agent_dir = dir.path().join("agent");
         let project_a = dir.path().join("repo-a");
         let project_b = dir.path().join("repo-b");
@@ -992,20 +992,20 @@ mod tests {
         let reloaded_a = ScopedStore::new(agent_dir.clone(), project_a);
         let active_a = reloaded_a.active();
         assert_eq!(active_a.len(), 2);
-        assert_eq!(active_a[0]["id"], "proj-r1");
-        assert_eq!(active_a[1]["id"], "glob-r1");
+        assert_eq!(active_a[0].at("id").as_str(), Some("proj-r1"));
+        assert_eq!(active_a[1].at("id").as_str(), Some("glob-r1"));
 
         let store_b = ScopedStore::new(agent_dir, project_b);
         let active_b = store_b.active();
         assert_eq!(active_b.len(), 1, "project-b must see global but not project-a");
-        assert_eq!(active_b[0]["id"], "glob-r1");
+        assert_eq!(active_b[0].at("id").as_str(), Some("glob-r1"));
 
         assert!(reloaded_a.rollback(Scope::Project, "proj-r1", 2000));
         assert_eq!(reloaded_a.active().len(), 1);
         assert!(reloaded_a.restore_rollback(Scope::Project, "proj-r1", 3000));
         let restored = reloaded_a.active();
         assert_eq!(restored.len(), 2);
-        assert_eq!(restored[0]["version"], 3);
+        assert_eq!(restored[0].at("version").as_u64(), Some(3));
     }
 
     #[test]
@@ -1022,7 +1022,7 @@ mod tests {
             2,
         );
         assert_eq!(ranked.len(), 2);
-        assert_eq!(ranked[0]["id"], "r2", "goal (3x) + rare IDF terms should rank r2 first");
-        assert_eq!(ranked[1]["id"], "r1", "recent turn match should rank r1 second");
+        assert_eq!(ranked[0].at("id").as_str(), Some("r2"), "goal (3x) + rare IDF terms should rank r2 first");
+        assert_eq!(ranked[1].at("id").as_str(), Some("r1"), "recent turn match should rank r1 second");
     }
 }

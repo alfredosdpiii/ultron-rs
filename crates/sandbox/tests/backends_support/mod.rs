@@ -1,16 +1,17 @@
-//! Which sandbox backends the process tests can run on this machine, shared by the sandbox and host test binaries.
+//! Which sandbox backends the process tests can run on this machine.
 //!
-//! A backend that is not installed, not permitted, or (Docker) has no local image is skipped with a `SKIPPED` line
-//! naming it and the reason (visible with `--nocapture`). A gate that must exercise a backend names it in
-//! `ULTRON_SANDBOX_TEST_REQUIRE` (comma-separated, e.g. `bwrap,unshare,docker`): its absence then fails the test
-//! instead of skipping.
+//! A backend that is not installed, not permitted, or (Docker) has no local image is skipped
+//! with a `SKIPPED` line naming it and the reason. A gate that must exercise a backend names it
+//! in `ULTRON_SANDBOX_TEST_REQUIRE` (comma-separated, e.g. `bwrap,unshare,docker`): its absence
+//! then fails the test instead of skipping.
 //!
-//! Docker is opt-in (`ULTRON_SANDBOX_TEST_DOCKER=1`, or `docker` in `ULTRON_SANDBOX_TEST_REQUIRE`): it is the user's
-//! own daemon, so no default run touches it (2026-10-18: a stuck daemon hung the gates). It runs on an image that is
-//! already on this machine, never pulled: `ULTRON_SANDBOX_TEST_IMAGE`, else the first
-//! of [`DOCKER_CANDIDATES`] present locally (each has bash, coreutils and util-linux).
+//! Docker is opt-in (`ULTRON_SANDBOX_TEST_DOCKER=1`, or `docker` in `ULTRON_SANDBOX_TEST_REQUIRE`)
+//! and runs only on an image already present locally (never pulled).
 
-#![allow(dead_code, reason = "shared test helper used across integration test binaries")]
+#![allow(
+    dead_code,
+    reason = "shared test helper used across integration test binaries"
+)]
 
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -26,8 +27,7 @@ pub const DOCKER_CANDIDATES: &[&str] = &[
     "python:3.13-slim",
 ];
 
-/// Whether the machine itself can run `mechanism` (bwrap, unshare or docker with `image`), probed with the bare tool
-/// rather than through the launcher: a launcher bug must fail the tests, not turn into a skip.
+/// Probes `mechanism` with the bare tool so a launcher bug fails tests rather than skipping.
 pub fn machine_runs(mechanism: &str, image: Option<&str>) -> Result<(), String> {
     let argv: Vec<&str> = match (mechanism, image) {
         ("bwrap", _) => vec![
@@ -61,6 +61,7 @@ pub fn machine_runs(mechanism: &str, image: Option<&str>) -> Result<(), String> 
         ],
         _ => return Err(format!("{mechanism}: nothing to probe")),
     };
+
     let ran = Command::new(argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
@@ -75,13 +76,10 @@ pub fn machine_runs(mechanism: &str, image: Option<&str>) -> Result<(), String> 
     }
 }
 
-/// The mechanisms (by name) this machine runs, strongest first; the others are skipped with their reason. Docker
-/// runs on [`docker_image`].
+/// The mechanisms (by name) this machine runs, strongest first; others are skipped.
 pub fn machine_backends() -> Vec<&'static str> {
     let mut out = Vec::new();
     for name in ["bwrap", "unshare", "docker"] {
-        // Docker is the user's own daemon (its containers, its load): tests use it only when asked
-        // (`ULTRON_SANDBOX_TEST_DOCKER=1`, or `docker` in `ULTRON_SANDBOX_TEST_REQUIRE`), never by default.
         if name == "docker" && !docker_opted_in() {
             skip_quietly(name, "not opted in (set ULTRON_SANDBOX_TEST_DOCKER=1)");
             continue;
@@ -105,11 +103,13 @@ pub fn machine_backends() -> Vec<&'static str> {
     out
 }
 
-/// Print that `mechanism` is skipped and why; fail instead when `ULTRON_SANDBOX_TEST_REQUIRE` names it.
+/// Prints that `mechanism` is skipped; panics when `ULTRON_SANDBOX_TEST_REQUIRE` names it.
 pub fn skip(mechanism: &str, reason: &str) {
     let required = std::env::var("ULTRON_SANDBOX_TEST_REQUIRE").unwrap_or_default();
     if required.split(',').any(|name| name.trim() == mechanism) {
-        panic!("{mechanism} is required by ULTRON_SANDBOX_TEST_REQUIRE but unavailable: {reason}");
+        panic!(
+            "{mechanism} is required by ULTRON_SANDBOX_TEST_REQUIRE but unavailable: {reason}"
+        );
     }
     println!("SKIPPED {mechanism}: {reason}");
 }
@@ -124,7 +124,7 @@ fn image_present(image: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The first of `candidates` that is a local image (never pulled).
+/// Returns the first of `candidates` that is a local image (never pulled).
 pub fn local_image(candidates: &[&str]) -> Result<String, String> {
     candidates
         .iter()
@@ -138,63 +138,51 @@ pub fn local_image(candidates: &[&str]) -> Result<String, String> {
         })
 }
 
-/// The local Docker image the tests use, or why there is none.
-pub fn docker_image() -> Result<String, String> {
-    static IMAGE: OnceLock<Result<String, String>> = OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
-            // Not even `docker images` runs unless the run asked for Docker.
-            if !docker_opted_in() {
-                return Err("Docker not opted in (set ULTRON_SANDBOX_TEST_DOCKER=1)".into());
-            }
-            if let Ok(image) = std::env::var("ULTRON_SANDBOX_TEST_IMAGE")
-                && !image.is_empty()
-            {
-                return if image_present(&image) {
-                    Ok(image)
-                } else {
-                    Err(format!(
-                        "ULTRON_SANDBOX_TEST_IMAGE={image} is not a local image (images are never pulled)"
-                    ))
-                };
-            }
-            local_image(DOCKER_CANDIDATES).map_err(|reason| format!("{reason}; ULTRON_SANDBOX_TEST_IMAGE is not set"))
-        })
-        .clone()
+fn resolve_docker_image() -> Result<String, String> {
+    if !docker_opted_in() {
+        return Err("Docker not opted in (set ULTRON_SANDBOX_TEST_DOCKER=1)".into());
+    }
+    if let Ok(image) = std::env::var("ULTRON_SANDBOX_TEST_IMAGE")
+        && !image.is_empty()
+    {
+        if image_present(&image) {
+            return Ok(image);
+        }
+        return Err(format!(
+            "ULTRON_SANDBOX_TEST_IMAGE={image} is not a local image (never pulled)"
+        ));
+    }
+    local_image(DOCKER_CANDIDATES)
+        .map_err(|reason| format!("{reason}; ULTRON_SANDBOX_TEST_IMAGE is not set"))
 }
 
-/// Whether the run asked for the Docker backend: `ULTRON_SANDBOX_TEST_DOCKER=1` or `docker` in
-/// `ULTRON_SANDBOX_TEST_REQUIRE`.
+/// Returns the local Docker image the tests use, or why none is available.
+pub fn docker_image() -> Result<String, String> {
+    static IMAGE: OnceLock<Result<String, String>> = OnceLock::new();
+    IMAGE.get_or_init(resolve_docker_image).clone()
+}
+
+/// Whether the run asked for Docker via env var or `ULTRON_SANDBOX_TEST_REQUIRE`.
 pub fn docker_opted_in() -> bool {
-    std::env::var("ULTRON_SANDBOX_TEST_DOCKER").is_ok_and(|v| v == "1")
+    std::env::var("ULTRON_SANDBOX_TEST_DOCKER").is_ok_and(|value| value == "1")
         || std::env::var("ULTRON_SANDBOX_TEST_REQUIRE")
             .unwrap_or_default()
             .split(',')
-            .any(|m| m.trim() == "docker")
+            .any(|name| name.trim() == "docker")
 }
 
-/// Print that `mechanism` is skipped (never a failure: it was not asked for).
 fn skip_quietly(mechanism: &str, reason: &str) {
     println!("SKIPPED {mechanism}: {reason}");
 }
 
-/// Live (not zombie) processes other than this one whose command line mentions `marker`; a sandbox's inner processes
-/// (its own pid namespace, a container's) are visible here too.
+/// Live (non-zombie) processes other than this one whose cmdline mentions `marker`.
 pub fn processes_with(marker: &str) -> Vec<i32> {
     let own = std::process::id().cast_signed();
     std::fs::read_dir("/proc")
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
         .filter(|pid| *pid != own)
-        .filter(|pid| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            let state = stat
-                .rsplit_once(')')
-                .map_or("", |(_, rest)| rest)
-                .split_whitespace()
-                .next();
-            state.is_some_and(|state| state != "Z")
-        })
+        .filter(|pid| is_live_process(*pid))
         .filter(|pid| {
             std::fs::read(format!("/proc/{pid}/cmdline"))
                 .is_ok_and(|cmdline| String::from_utf8_lossy(&cmdline).contains(marker))
@@ -202,7 +190,17 @@ pub fn processes_with(marker: &str) -> Vec<i32> {
         .collect()
 }
 
-/// Waits until no process mentions `marker` (hang guard 120 s): everything a stopped command started is gone.
+fn is_live_process(pid: i32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let state = stat
+        .rsplit_once(')')
+        .map_or("", |(_, rest)| rest)
+        .split_whitespace()
+        .next();
+    state.is_some_and(|state| state != "Z")
+}
+
+/// Waits until no process mentions `marker` (120 s hang guard).
 pub fn wait_until_gone(what: &str, marker: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
@@ -218,7 +216,7 @@ pub fn wait_until_gone(what: &str, marker: &str) {
     }
 }
 
-/// A loop that rewrites `tick` every 50 ms for as long as it lives, named by `marker` in its command line.
+/// A loop that rewrites `tick` every 50 ms for as long as it lives, tagged with `marker`.
 pub fn tick_loop(marker: &str) -> String {
     format!("while :; do date +%s%N > tick; sleep 0.05; done # {marker}")
 }

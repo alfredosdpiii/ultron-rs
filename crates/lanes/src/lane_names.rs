@@ -1,5 +1,5 @@
-//! The kernel lane names of delegated work: a subagent acts as `ultron.rlm-child.<task id>` and a typed agent's
-//! `rlm` frame as `ultron.rlm-frame.<task id>`; usage reports and session counters read the work back from them.
+//! Kernel lane names for delegated work: a subagent acts as `ultron.rlm-child.<task id>` and a
+//! typed agent's `rlm` frame as `ultron.rlm-frame.<task id>`.
 
 const CHILD_LANE_PREFIX: &str = "ultron.rlm-child.";
 const FRAME_LANE_PREFIX: &str = "ultron.rlm-frame.";

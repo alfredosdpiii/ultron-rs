@@ -11,7 +11,7 @@ use interactive::keybindings::{Platform, native_app_keybindings};
 use interactive::lane::{LaneCommand, ModelInfo};
 use interactive::qol::QolSettings;
 use theme::{ColorMode, Theme, builtin_theme_json, create_theme};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 
 pub struct Sent {
     commands: mpsc::Receiver<LaneCommand>,
@@ -107,4 +107,70 @@ pub fn poll_services_until(app: &mut App, mut done: impl FnMut(&mut App) -> bool
         app.poll_services();
         std::thread::yield_now();
     }
+}
+
+static NULL: ultron_json::JsonValue = ultron_json::JsonValue::Null;
+
+#[allow(dead_code)]
+pub trait JsonExt {
+    fn at(&self, key: &str) -> &ultron_json::JsonValue;
+    fn idx(&self, index: usize) -> &ultron_json::JsonValue;
+    fn set(&mut self, key: &str, value: ultron_json::JsonValue);
+}
+
+impl JsonExt for ultron_json::JsonValue {
+    fn at(&self, key: &str) -> &ultron_json::JsonValue {
+        self.get(key).unwrap_or(&NULL)
+    }
+
+    fn idx(&self, index: usize) -> &ultron_json::JsonValue {
+        self.get_index(index).unwrap_or(&NULL)
+    }
+
+    fn set(&mut self, key: &str, value: ultron_json::JsonValue) {
+        if let Some(map) = self.as_object_mut() {
+            map.insert(key.to_string(), value);
+        }
+    }
+}
+
+impl JsonExt for ultron_json::JsonMap {
+    fn at(&self, key: &str) -> &ultron_json::JsonValue {
+        self.get(key).unwrap_or(&NULL)
+    }
+
+    fn idx(&self, _index: usize) -> &ultron_json::JsonValue {
+        &NULL
+    }
+
+    fn set(&mut self, key: &str, value: ultron_json::JsonValue) {
+        self.insert(key.to_string(), value);
+    }
+}
+
+static NEXT_TEMP_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[allow(dead_code)]
+pub struct TempDir(std::path::PathBuf);
+
+#[allow(dead_code)]
+impl TempDir {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[allow(dead_code)]
+pub fn tempdir(prefix: &str) -> TempDir {
+    let id = NEXT_TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).expect("create temp dir");
+    TempDir(path)
 }

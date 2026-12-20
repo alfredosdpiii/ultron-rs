@@ -1,35 +1,29 @@
-//! The session sweeps idle kernels on a timer (session-worker.ts: `setInterval(() => kernels.sweep(), 60_000)`
-//! with a 30 minute idle TTL): an idle unpinned kernel past its TTL is evicted at the next sweep, without any lane
-//! being leased. The pool's clock is injected and the sweeps are driven by ticks the test sends; each sweep reports
-//! what it evicted, which the test waits for (a 120 s hang guard only).
+//! Sweeping idle kernels on a timer: an idle unpinned kernel past its TTL is evicted at the next
+//! sweep without any lane being leased.
 
-use kernel::{HostHandler, Kernel, KernelOptions, Status};
-use lanes::{CellOutcome, Lanes, LanesOptions, PoolLimits};
-use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kernel::{Kernel, Status};
+use lanes::{CellOutcome, Lanes, LanesOptions, PoolLimits};
+use ultron_json::JsonValue;
+
+use crate::common::{TempDir, null_handler, test_options};
+
 const HANG_GUARD: Duration = Duration::from_secs(120);
 const TTL_MS: f64 = 30.0 * 60.0 * 1000.0;
 
-fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
-}
-
-fn lanes(dir: &Path, now: Arc<Mutex<f64>>) -> Lanes {
+fn create_lanes(dir: &Path, now: Arc<Mutex<f64>>) -> Lanes {
     let cwd = dir.to_path_buf();
-    let null: Arc<dyn HostHandler> =
-        Arc::new(|_: &str, _: serde_json::Map<String, Value>, _: &kernel::Signal| Ok(Value::Null));
+    let null = null_handler();
     let (lanes, _ends) = Lanes::new(LanesOptions {
         create: Arc::new(move |_| {
-            Kernel::new(KernelOptions::new(cwd.clone(), runtime()), null.clone()).map_err(|e| e.message().to_string())
+            Kernel::new(test_options(cwd.clone()), null.clone())
+                .map_err(|error| error.message().to_string())
         }),
-        handlers: Arc::new(|_, _, _| {
-            Arc::new(|_: &str, _: serde_json::Map<String, Value>, _: &kernel::Signal| Ok(Value::Null))
-                as Arc<dyn HostHandler>
-        }),
+        handlers: Arc::new(|_, _, _| null_handler()),
         max_lanes: 4,
         cancel_grace: Duration::from_secs(120),
         pool: Some(PoolLimits {
@@ -41,20 +35,23 @@ fn lanes(dir: &Path, now: Arc<Mutex<f64>>) -> Lanes {
     lanes
 }
 
-fn live(lanes: &Lanes) -> Vec<String> {
-    lanes.pool_stats()["lanes"]
-        .as_array()
+fn live_lanes(lanes: &Lanes) -> Vec<String> {
+    lanes
+        .pool_stats()
+        .get("lanes")
+        .and_then(JsonValue::as_array)
         .unwrap()
         .iter()
-        .map(|l| l["lane"].as_str().unwrap().to_string())
+        .map(|item| item.get("lane").and_then(JsonValue::as_str).unwrap().to_string())
         .collect()
 }
 
 #[test]
-fn delegation_idle_sweep_evicts_kernels_past_their_ttl_on_the_timer() {
-    let dir = tempfile::tempdir().unwrap();
+fn idle_sweep_evicts_kernels_past_ttl() {
+    let dir = TempDir::new("lanes-idle-sweep");
     let now = Arc::new(Mutex::new(1_000.0));
-    let lanes = lanes(dir.path(), now.clone());
+    let lanes = create_lanes(dir.path(), now.clone());
+
     for lane in ["a", "b"] {
         lanes.open(lane).unwrap();
         match lanes.run(lane, "x = 1", HANG_GUARD).unwrap() {
@@ -62,23 +59,24 @@ fn delegation_idle_sweep_evicts_kernels_past_their_ttl_on_the_timer() {
             other => panic!("{other:?}"),
         }
     }
-    // "b" is used again later, so only "a" is idle for the whole TTL.
+
     *now.lock().unwrap() = 1_000.0 + TTL_MS / 2.0;
     lanes.run("b", "x = 2", HANG_GUARD).unwrap();
+
     let (tick, ticks) = channel();
     let (swept, sweeps) = channel();
     let sweeper = lanes.sweep_on(ticks, Some(swept));
-    // Not idle long enough: nothing goes.
+
     *now.lock().unwrap() = 1_000.0 + TTL_MS - 1.0;
     tick.send(()).unwrap();
     assert_eq!(sweeps.recv_timeout(HANG_GUARD).unwrap(), Vec::<String>::new());
-    assert_eq!(live(&lanes), ["a", "b"]);
-    // At the TTL the idle kernel is evicted by the sweep alone; the other stays.
+    assert_eq!(live_lanes(&lanes), ["a", "b"]);
+
     *now.lock().unwrap() = 1_000.0 + TTL_MS;
     tick.send(()).unwrap();
     assert_eq!(sweeps.recv_timeout(HANG_GUARD).unwrap(), ["a"]);
-    assert_eq!(live(&lanes), ["b"]);
-    // Its next cell gets a kernel again.
+    assert_eq!(live_lanes(&lanes), ["b"]);
+
     lanes.run("a", "x = 3", HANG_GUARD).unwrap();
     drop(tick);
     sweeper.join().unwrap();

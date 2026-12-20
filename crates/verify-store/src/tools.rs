@@ -1,7 +1,7 @@
 //! External tool resolver with automatic installation via `mise`, `uvx`, and `npx`.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolSpec {
@@ -186,7 +186,11 @@ where
     {
         return Some(ResolvedCommand {
             program: uvx,
-            prefix_args: vec!["--from".to_string(), uvx_pkg.to_string(), spec.binary.to_string()],
+            prefix_args: vec![
+                "--from".to_string(),
+                uvx_pkg.to_string(),
+                spec.binary.to_string(),
+            ],
         });
     }
     if let Some(npx_pkg) = spec.npx_package

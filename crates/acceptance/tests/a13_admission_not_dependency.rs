@@ -6,7 +6,8 @@
 use crate::agents_support;
 
 use agents_support::{Fixture, Memory, Options, adapter, fixture, lock, wait_for};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -51,14 +52,14 @@ fn slow() -> Slow {
         deterministic: Some(adapter(move |_, input, _, _| {
             // What the durable journal says about the dependency at the moment the dependent starts.
             let stored = journal.document().and_then(|d| {
-                d["tasks"]
+                d.at("tasks")
                     .as_array()
-                    .and_then(|tasks| tasks.iter().find(|t| t["definition"] == "rlm-child@1").cloned())
+                    .and_then(|tasks| tasks.iter().find(|t| t.at("definition") == "rlm-child@1").cloned())
             });
             lock(&seen).push(Event {
                 event: "dependent:start".into(),
                 at: Instant::now(),
-                slow_stored: stored.and_then(|t| t["state"].as_str().map(String::from)),
+                slow_stored: stored.and_then(|t| t.at("state").as_str().map(String::from)),
             });
             Ok(input.clone())
         })),
@@ -103,7 +104,7 @@ fn acceptance_a13_a_dependent_is_not_admitted_or_started_until_the_slow_dependen
     let during = run.fixture.journal();
     assert_eq!(during.len(), 1);
     assert_eq!(
-        (during[0]["definition"].clone(), during[0]["state"].clone()),
+        (during[0].at("definition").clone(), during[0].at("state").clone()),
         (json!("rlm-child@1"), json!("running"))
     );
     assert!(during[0].get("result").is_none());
@@ -113,12 +114,12 @@ fn acceptance_a13_a_dependent_is_not_admitted_or_started_until_the_slow_dependen
     let output = workflow.join().unwrap().unwrap();
     // A subagent that ended without rlm.finish returns its reply unverified.
     assert_eq!(
-        output["slow"],
+        output.at("slow"),
         json!({ "status": "succeeded", "value": "delayed valid result", "verification": "unverified", "verdict": null,
                 "unverified": true })
     );
     assert_eq!(
-        output["dependent"],
+        output.at("dependent"),
         json!({ "status": "succeeded", "value": "delayed valid result", "verification": "unverified" })
     );
     assert_eq!(names(&run.events), ["slow:start", "slow:reply", "dependent:start"]);
@@ -139,15 +140,15 @@ fn acceptance_a13_agents_spawn_confirms_admission_only_the_result_is_not_availab
             json!({ "definition": "rlm-child@1", "input": { "prompt": "slow" } }),
         )
         .unwrap();
-    assert_eq!(handle["state"], "admitted");
+    assert_eq!(handle.at("state"), "admitted");
     let agents = run.fixture.agents.clone();
-    let id = handle["id"].clone();
+    let id = handle.at("id").clone();
     let result = std::thread::spawn(move || agents.handle("agents.result", json!({ "id": id }), "main", None));
     settle();
     assert!(!result.is_finished());
     let inspected = run
         .fixture
-        .call("agents.inspect", json!({ "id": handle["id"] }))
+        .call("agents.inspect", json!({ "id": handle.at("id") }))
         .unwrap();
     assert!(inspected.get("result").is_none(), "{inspected}");
     *lock(&run.release) = Some("late but valid".into());
@@ -173,11 +174,11 @@ fn acceptance_a13_a_dependency_that_ends_unsuccessfully_skips_its_dependent_and_
         )
         .unwrap();
     assert_eq!(
-        (output["slow"]["status"].clone(), output["slow"]["verification"].clone()),
+        (output.at("slow").at("status").clone(), output.at("slow").at("verification").clone()),
         (json!("cancelled"), json!("unverified"))
     );
     assert_eq!(
-        output["dependent"],
+        output.at("dependent"),
         json!({ "status": "skipped", "reason": "Dependency slow did not succeed (cancelled)" })
     );
     *lock(&run.release) = Some("too late".into());
@@ -186,7 +187,7 @@ fn acceptance_a13_a_dependency_that_ends_unsuccessfully_skips_its_dependent_and_
     let tasks: Vec<Value> = run.fixture.journal();
     assert_eq!(tasks.len(), 1);
     assert_eq!(
-        (tasks[0]["state"].clone(), tasks[0]["result"]["status"].clone()),
+        (tasks[0].at("state").clone(), tasks[0].at("result").at("status").clone()),
         (json!("cancelled"), json!("cancelled"))
     );
     run.fixture.agents.close();

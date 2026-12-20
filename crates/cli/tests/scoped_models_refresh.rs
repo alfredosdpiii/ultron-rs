@@ -7,7 +7,7 @@
 
 use crate::tui_harness;
 
-use serde_json::json;
+
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};

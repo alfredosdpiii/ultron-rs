@@ -14,7 +14,8 @@ use crate::agents_support;
 use crate::common;
 
 use common::{Install, Provider, Reply, Request, rpc_tool_results};
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 
 const SECRET: &str = "ROOT_ONLY_SECRET_9c41";
 const SPECULATION: &str = "IMPLEMENTER_SPECULATION_b77e";
@@ -40,11 +41,11 @@ fn is_reviewer(request: &Request) -> bool {
 
 /// Every message of a request except the system prompt, serialized.
 fn conversation(request: &Request) -> Vec<String> {
-    request.body["messages"]
+    request.body.at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .filter(|m| m["role"] != "system" && m["role"] != "developer")
+        .filter(|m| m.at("role") != "system" && m.at("role") != "developer")
         .filter(|m| !m.to_string().contains("[clock] "))
         .map(Value::to_string)
         .collect()
@@ -65,8 +66,8 @@ fn acceptance_a38_reviewer_and_rlm_child_lanes_receive_only_their_own_prompt_and
         }
         let last = prompts(request).last().cloned().unwrap_or_default();
         if last == "Spawn the helper" {
-            let last_role = request.body["messages"].as_array().unwrap().last().unwrap()["role"].clone();
-            if last_role == "tool" {
+            let last_role = request.body.at("messages").as_array().unwrap().last().unwrap().at("role").clone();
+            if last_role.as_str() == Some("tool") {
                 return Reply::Text("DELEGATED".into());
             }
             return Reply::Rlm(format!(
@@ -89,9 +90,9 @@ fn acceptance_a38_reviewer_and_rlm_child_lanes_receive_only_their_own_prompt_and
     // The child's end re-invokes the root as a run of its own (child_done); wait for it to be answered.
     common::wait_until("the child_done run", || {
         client.get_messages().is_ok_and(|m| {
-            m.iter().any(|m| m["customType"] == "ultron-runtime-event")
-                && m.last().is_some_and(|m| m["role"] == "assistant")
-        }) && client.get_state().is_ok_and(|s| s["isStreaming"] == false)
+            m.iter().any(|m| m.at("customType") == "ultron-runtime-event")
+                && m.last().is_some_and(|m| m.at("role") == "assistant")
+        }) && client.get_state().is_ok_and(|s| s.at("isStreaming") == false)
     });
     let tools = rpc_tool_results(&client.get_messages().unwrap());
     let root_pid: String = tools
@@ -102,12 +103,12 @@ fn acceptance_a38_reviewer_and_rlm_child_lanes_receive_only_their_own_prompt_and
     let review: Value = tools
         .iter()
         .find_map(|t| t.lines().find_map(|l| l.strip_prefix("REVIEW ")).map(str::to_string))
-        .map(|json| serde_json::from_str(&json).unwrap())
+        .map(|json| ultron_json::parse(&json).unwrap())
         .expect("review result");
-    assert_eq!(review["status"], "succeeded");
+    assert_eq!(review.at("status"), "succeeded");
     assert_eq!(
-        review["value"],
-        serde_json::json!({"outcome": "no_findings", "findings": []})
+        review.at("value"),
+        json!({"outcome": "no_findings", "findings": []})
     );
 
     client.prompt_and_wait("Second root turn", timeout).unwrap();
@@ -162,18 +163,18 @@ fn acceptance_a38_reviewer_and_rlm_child_lanes_receive_only_their_own_prompt_and
 
 #[test]
 fn acceptance_a38_a_child_lane_sees_its_own_subtree_only_siblings_are_indistinguishable_from_missing() {
-    use serde_json::json;
+    use crate::common::JsonExt;
     use std::sync::Arc;
     let fixture = agents_support::fixture(agents_support::Options {
         script: Some(Arc::new(|_, _, signal, _| agents_support::aborted(signal))),
         ..Default::default()
     });
     let call = |kind: &str, payload: Value, lane: &str| fixture.agents.handle(kind, payload, lane, None);
-    let a = call("background.start", json!({"prompt": "implementer"}), "main").unwrap()["id"]
+    let a = call("background.start", json!({"prompt": "implementer"}), "main").unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
-    let b = call("background.start", json!({"prompt": "reviewer"}), "main").unwrap()["id"]
+    let b = call("background.start", json!({"prompt": "reviewer"}), "main").unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
@@ -191,17 +192,17 @@ fn acceptance_a38_a_child_lane_sees_its_own_subtree_only_siblings_are_indistingu
         json!({"definition": "identity@1", "input": {"from": "a"}}),
         &as_a,
     )
-    .unwrap()["id"]
+    .unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
 
     let seen_by_a = call("agents.status", json!({}), &as_a).unwrap();
-    let mut ids: Vec<String> = seen_by_a["tasks"]
+    let mut ids: Vec<String> = seen_by_a.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["id"].as_str().unwrap().to_string())
+        .map(|t| t.at("id").as_str().unwrap().to_string())
         .collect();
     ids.sort();
     let mut expected = vec![a.clone(), grandchild.clone()];
@@ -218,19 +219,19 @@ fn acceptance_a38_a_child_lane_sees_its_own_subtree_only_siblings_are_indistingu
     let listed = call("background.list", json!({}), &as_a).unwrap();
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["id"], a.as_str());
+    assert_eq!(listed[0].at("id"), a.as_str());
     // The sibling keeps running: A could not cancel it.
     assert_eq!(
-        call("agents.inspect", json!({"id": b}), "main").unwrap()["state"],
+        call("agents.inspect", json!({"id": b}), "main").unwrap().at("state"),
         "running"
     );
     // Its own descendant stays fully usable.
     assert_eq!(
-        call("agents.result", json!({"id": grandchild}), &as_a).unwrap()["status"],
+        call("agents.result", json!({"id": grandchild}), &as_a).unwrap().at("status"),
         "succeeded"
     );
     // The root sees everything.
     let seen_by_root = call("agents.status", json!({}), "main").unwrap();
-    assert_eq!(seen_by_root["tasks"].as_array().unwrap().len(), 3);
+    assert_eq!(seen_by_root.at("tasks").as_array().unwrap().len(), 3);
     fixture.agents.close();
 }

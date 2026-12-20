@@ -2,13 +2,14 @@
 //! `setAutoreview`): the settings it saves, the user service it writes, starts, stops and removes, and its status
 //! texts. A private home and agent dir; commands go to a recording runner, so no real gh or systemctl runs.
 
+use crate::json_ext::JsonExt;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cli::autoreview_toggle::{Ran, autoreview};
 use interactive::lane::{AutoreviewRequest, LaneEvent};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn env_for(dir: &Path) -> cli::Env {
     let (agent, home) = (dir.join("agent"), dir.join("home"));
@@ -24,7 +25,7 @@ fn env_for(dir: &Path) -> cli::Env {
             "HOME" => Some(home.display().to_string()),
             _ => None,
         }),
-        package: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+        package: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
     }
 }
 
@@ -37,12 +38,12 @@ fn status(event: LaneEvent) -> String {
 
 fn saved(dir: &Path) -> Value {
     let text = std::fs::read_to_string(dir.join("agent/settings.json")).unwrap_or_else(|_| "{}".into());
-    serde_json::from_str::<Value>(&text).unwrap()["autoreview"].clone()
+    ultron_json::parse(&text).unwrap().at("autoreview").clone()
 }
 
 #[test]
 fn cli_autoreview_toggle_on_and_off_write_the_settings_and_the_user_service() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let env = env_for(dir.path());
     let unit = dir.path().join("home/.config/systemd/user/ultron-autoreview.service");
     let calls = RefCell::new(Vec::<String>::new());
@@ -139,7 +140,7 @@ fn cli_autoreview_toggle_on_and_off_write_the_settings_and_the_user_service() {
 
 #[test]
 fn cli_autoreview_toggle_reports_a_missing_gh_a_failed_start_and_no_service() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let env = env_for(dir.path());
     let missing = |_: &str, _: &[&str]| Err("No such file or directory".to_string());
     assert_eq!(
@@ -175,7 +176,7 @@ fn cli_autoreview_toggle_reports_a_missing_gh_a_failed_start_and_no_service() {
 /// status names the bans.
 #[test]
 fn cli_autoreview_toggle_ban_and_unban_write_the_ban_list() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let env = env_for(dir.path());
     let never = |command: &str, _: &[&str]| -> Result<Ran, String> { panic!("{command} was run") };
     let request = |request: AutoreviewRequest| status(autoreview(request, &env, "linux", &never));

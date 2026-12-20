@@ -12,16 +12,17 @@
 //! Offline the backend is [`Reference`], an in-process store with plain word-overlap ranking: it pins the scorer and
 //! the failure surface, not a real backend's quality. Live runs use a throwaway bank of the configured server.
 
+use crate::json_ext::JsonExt;
 use crate::optimize::point::{Outcome, Point};
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use std::time::Instant;
 
 /// The frozen set.
-pub const SET: &str = include_str!("../../sets/memory-ultron.json");
+pub const SET: &str = include_str!("memory-ultron.json");
 
 /// Results read per query (memorantado's TOP_K).
 pub const DEFAULT_LIMIT: usize = 5;
@@ -75,7 +76,7 @@ fn strings(value: &Value, what: &str) -> Result<BTreeMap<String, String>, String
 }
 
 fn text(value: &Value, key: &str, what: &str) -> Result<String, String> {
-    value[key]
+    value.at(key)
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| format!("{what} needs {key}"))
@@ -124,7 +125,7 @@ fn parse_query(
     }
     Ok(Query {
         query: text(q, "query", "a query")?,
-        expected: q["expected"]
+        expected: q.at("expected")
             .as_array()
             .ok_or("a query needs expected")?
             .iter()
@@ -135,7 +136,7 @@ fn parse_query(
 }
 
 fn list_field<'a>(file: &'a Value, key: &str) -> Result<&'a [Value], String> {
-    file[key]
+    file.at(key)
         .as_array()
         .map(Vec::as_slice)
         .ok_or_else(|| format!("memory set: {key} must be a list"))
@@ -192,9 +193,9 @@ fn parse_mutations(file: &Value, memories: &[Memory]) -> Result<Mutations, Strin
 
 impl MemorySet {
     pub fn load(source: &str) -> Result<MemorySet, String> {
-        let file: Value = serde_json::from_str(source).map_err(|e| format!("memory set: not JSON: {e}"))?;
-        let scopes = strings(&file["scopes"], "scopes")?;
-        let session_project = strings(&file["sessionProject"], "sessionProject")?;
+        let file: Value = ultron_json::from_json_str(source).map_err(|e| format!("memory set: not JSON: {e}"))?;
+        let scopes = strings(file.at("scopes"), "scopes")?;
+        let session_project = strings(file.at("sessionProject"), "sessionProject")?;
         let memories = parse_memories(&file, &scopes)?;
         let Mutations {
             replacements,
@@ -292,11 +293,11 @@ fn dedup_ranked(items: &[Value], limit: usize) -> Vec<(Option<String>, String)> 
     let mut seen = HashSet::new();
     let mut ranked = Vec::new();
     for item in items {
-        let key = item["document_id"].as_str().map(str::to_string);
+        let key = item.at("document_id").as_str().map(str::to_string);
         if key.as_ref().is_some_and(|k| !seen.insert(k.clone())) {
             continue;
         }
-        ranked.push((key, item["text"].as_str().unwrap_or_default().to_string()));
+        ranked.push((key, item.at("text").as_str().unwrap_or_default().to_string()));
         if ranked.len() == limit {
             break;
         }
@@ -393,12 +394,12 @@ impl MeasureState {
             "types": ["observation", "world", "experience"], "budget": "low", "max_tokens": 1024,
         });
         if let Some(min) = ctx.min_score {
-            request["min_scores"] = json!({"final": min});
+            request.set("min_scores", json!({"final": min}));
         }
         let started = Instant::now();
         let response = ctx.backend.recall(&request, ctx.signal);
         self.ms.push(started.elapsed().as_secs_f64() * 1000.0);
-        let items = match response.as_ref().map(|r| r["results"].as_array()) {
+        let items = match response.as_ref().map(|r| r.at("results").as_array()) {
             Ok(Some(items)) => items.clone(),
             other => {
                 self.errors += 1;
@@ -417,8 +418,8 @@ impl MeasureState {
 
 /// Recall every query of `set` from `backend` (already [`load`]ed) under `config`, and score it.
 pub fn measure(backend: &dyn MemoryBackend, set: &MemorySet, config: &Value, signal: &Signal) -> Point {
-    let limit = config["limit"].as_u64().map_or(DEFAULT_LIMIT, |l| l as usize);
-    let min_score = config["minScore"].as_f64();
+    let limit = config.at("limit").as_u64().map_or(DEFAULT_LIMIT, |l| l as usize);
+    let min_score = config.at("minScore").as_f64();
     let old_texts: HashSet<&str> = set
         .replacements
         .iter()
@@ -500,7 +501,7 @@ impl MemoryBackend for Reference {
         "reference".into()
     }
 
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         Map::new()
     }
 
@@ -509,14 +510,14 @@ impl MemoryBackend for Reference {
     }
 
     fn recall(&self, request: &Value, _: &Signal) -> Result<Value, String> {
-        let query = words(request["query"].as_str().unwrap_or_default());
-        let tags: Vec<&str> = request["tags"]
+        let query = words(request.at("query").as_str().unwrap_or_default());
+        let tags: Vec<&str> = request.at("tags")
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let min = request["min_scores"]["final"].as_f64().unwrap_or(0.0);
+        let min = request.at("min_scores").at("final").as_f64().unwrap_or(0.0);
         let documents = jsrt::sync::lock(&self.documents);
         let mut hits: Vec<(f64, &String, &Document)> = documents
             .iter()
@@ -537,14 +538,14 @@ impl MemoryBackend for Reference {
 
     fn retain(&self, request: &Value, _: &Signal) -> Result<Value, String> {
         let mut documents = jsrt::sync::lock(&self.documents);
-        for item in request["items"].as_array().ok_or("INVALID_INPUT")? {
-            let id = item["document_id"].as_str().ok_or("INVALID_INPUT")?;
+        for item in request.at("items").as_array().ok_or("INVALID_INPUT")? {
+            let id = item.at("document_id").as_str().ok_or("INVALID_INPUT")?;
             documents.insert(
                 id.to_string(),
                 Document {
-                    content: item["content"].as_str().unwrap_or_default().to_string(),
-                    context: item["context"].as_str().unwrap_or_default().to_string(),
-                    tags: item["tags"]
+                    content: item.at("content").as_str().unwrap_or_default().to_string(),
+                    context: item.at("context").as_str().unwrap_or_default().to_string(),
+                    tags: item.at("tags")
                         .as_array()
                         .into_iter()
                         .flatten()

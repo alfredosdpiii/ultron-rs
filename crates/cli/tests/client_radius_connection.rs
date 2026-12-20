@@ -3,6 +3,7 @@
 //! disconnect closes the relay (`1000 Pi client closed`) while the connection is still held, and the gateway
 //! closing the relay ends the connection.
 
+use crate::json_ext::JsonExt;
 use crate::client_server_support as support;
 
 use cli::client::runtime::Connection;
@@ -56,17 +57,17 @@ fn client_radius_connection_disconnects_its_relay_while_held() {
     let (connection, socket) = connect(&gateway);
     // The handshake can end before the gateway's reader has recorded the client's hello: wait for it.
     let snapshot = socket.wait_sent(1);
-    assert_eq!(snapshot["protocol"], "pi-session-relay.client.v1");
-    assert_eq!(snapshot["authorization"], "Bearer secret");
-    assert_eq!(snapshot["path"], format!("/v1/session-relays/{SERVER_ID}/connect"));
+    assert_eq!(snapshot.at("protocol"), "pi-session-relay.client.v1");
+    assert_eq!(snapshot.at("authorization"), "Bearer secret");
+    assert_eq!(snapshot.at("path"), format!("/v1/session-relays/{SERVER_ID}/connect"));
     // The client's hello went out as one binary message.
-    assert_eq!(snapshot["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot.at("sent").as_array().unwrap().len(), 1);
     assert!(!connection.is_closed());
     connection.disconnect();
     socket.wait_done();
     assert_eq!(
-        socket.snapshot()["closed"],
-        serde_json::json!({"code": 1000, "reason": "Pi client closed"})
+        socket.snapshot().at("closed"),
+        json!({"code": 1000, "reason": "Pi client closed"})
     );
     wait_closed(&connection);
 }
@@ -79,7 +80,7 @@ fn client_radius_connection_ends_when_the_gateway_closes() {
     wait_closed(&connection);
     assert!(
         connection
-            .call(connection.server_target(), "x", "y", serde_json::json!([]))
+            .call(connection.server_target(), "x", "y", json!([]))
             .is_err()
     );
 }
@@ -106,15 +107,15 @@ fn recorded_sleep(
     })
 }
 
-fn sent_call(socket: &support::gateway::GatewaySocket, index: usize) -> serde_json::Value {
-    let sent = socket.wait_sent(index + 1)["sent"][index]["binary"]
+fn sent_call(socket: &support::gateway::GatewaySocket, index: usize) -> ultron_json::JsonValue {
+    let sent = socket.wait_sent(index + 1).at("sent").idx(index).at("binary")
         .as_str()
         .unwrap()
         .to_string();
     let mut decoder = protocol::ClientMessageDecoder::default();
     match decoder.push(&support::gateway::unhex(&sent)).unwrap().remove(0) {
         protocol::ClientMessage::Request { id, call, .. } => {
-            serde_json::json!({"id": id, "call": protocol::json::to_json(&call)})
+            json!({"id": id, "call": protocol::json::to_json(&call)})
         }
         other => panic!("not a request: {other:?}"),
     }
@@ -158,7 +159,7 @@ fn client_radius_reopen_retries_with_backoff_and_reattaches_the_session() {
     assert_eq!(connection.attachment().map(|a| a.session_id), Some("sess-1".into()));
     assert_eq!(
         sent_call(&socket, 1),
-        serde_json::json!({"id": "request-1", "call": {"serviceId": protocol::names::SESSION_MANAGEMENT, "member": "attach", "args": ["sess-1"]}})
+        json!({"id": "request-1", "call": {"serviceId": protocol::names::SESSION_MANAGEMENT, "member": "attach", "args": ["sess-1"]}})
     );
     assert!(!connection.is_closed());
     connection.disconnect();

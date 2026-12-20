@@ -13,12 +13,13 @@
 //! timer holds its server open ([`Scheduler::on_hold`]): an automatically activated server never retires on idle with
 //! a schedule pending.
 
+use crate::json_ext::JsonExt;
 use crate::catalog::{self, Meta};
 use crate::chord::{Service, ServiceError};
 use crate::routed::Hub;
 use kernel_apis::TickClock;
 use kernel_apis::prompt_schedule::{MAX_SLEEP, NAMESPACE, RETRY_MS, Schedule, scan_journal};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -68,7 +69,7 @@ type Log = Box<dyn Fn(&str) + Send + Sync>;
 type Hold = Box<dyn Fn(bool) + Send + Sync>;
 
 pub struct Scheduler {
-    me: Weak<Scheduler>,
+    me: std::sync::OnceLock<Weak<Scheduler>>,
     clock: Arc<dyn TickClock>,
     deliver: Arc<dyn Deliver>,
     state: Mutex<State>,
@@ -85,8 +86,8 @@ fn entries(value: &Value) -> Vec<Entry> {
         .flatten()
         .filter_map(|e| {
             Some(Entry {
-                id: e["id"].as_str()?.to_string(),
-                next_due: e["nextDue"].as_i64()?,
+                id: e.at("id").as_str()?.to_string(),
+                next_due: e.at("nextDue").as_i64()?,
             })
         })
         .collect()
@@ -94,8 +95,8 @@ fn entries(value: &Value) -> Vec<Entry> {
 
 impl Scheduler {
     pub fn new(clock: Arc<dyn TickClock>, deliver: Arc<dyn Deliver>, log: Option<Log>) -> Arc<Scheduler> {
-        Arc::new_cyclic(|me| Scheduler {
-            me: me.clone(),
+        let scheduler = Arc::new(Scheduler {
+            me: std::sync::OnceLock::new(),
             clock,
             deliver,
             state: Mutex::new(State {
@@ -106,7 +107,13 @@ impl Scheduler {
             log,
             hold: std::sync::OnceLock::new(),
             errors: std::sync::OnceLock::new(),
-        })
+        });
+        let _ = scheduler.me.set(Arc::downgrade(&scheduler));
+        scheduler
+    }
+
+    fn me(&self) -> Weak<Scheduler> {
+        self.me.get().cloned().unwrap_or_default()
     }
 
     /// Told whether the timer holds a pending schedule (or has not read the journals yet), at once and on every
@@ -152,7 +159,7 @@ impl Scheduler {
 
     /// Read the schedules of every session in `session_dir`, then run the timer on its own thread.
     pub fn start(&self, session_dir: PathBuf) {
-        let me = self.me.clone();
+        let me = self.me();
         std::thread::spawn(move || {
             let loaded = scan_sessions(&session_dir);
             let Some(me) = me.upgrade() else { return };
@@ -250,7 +257,7 @@ impl Scheduler {
             }
             for (meta, entry) in due {
                 state.in_flight.insert((meta.path.clone(), entry.id.clone()));
-                let me = self.me.clone();
+                let me = self.me();
                 std::thread::spawn(move || {
                     if let Some(me) = me.upgrade() {
                         me.delivered(&meta, &entry);
@@ -317,13 +324,13 @@ impl Scheduler {
 pub fn read_errors(path: &Path) -> HashMap<(String, String), (String, i64, i64)> {
     let value: Value = std::fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| ultron_json::parse(&text).ok())
         .unwrap_or(Value::Null);
     let mut out = HashMap::new();
     for (session, schedules) in value.as_object().into_iter().flatten() {
         for (id, entry) in schedules.as_object().into_iter().flatten() {
             if let (Some(error), Some(at), Some(due)) =
-                (entry["error"].as_str(), entry["at"].as_i64(), entry["due"].as_i64())
+                (entry.at("error").as_str(), entry.at("at").as_i64(), entry.at("due").as_i64())
             {
                 out.insert((session.clone(), id.clone()), (error.to_string(), at, due));
             }
@@ -337,17 +344,18 @@ pub fn read_errors(path: &Path) -> HashMap<(String, String), (String, i64, i64)>
 fn write_error(path: &Path, session: &str, id: &str, failure: Option<(&str, i64, i64)>) {
     let mut value: Value = std::fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| ultron_json::parse(&text).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     let Some(sessions) = value.as_object_mut() else { return };
     match failure {
         Some((error, at, due)) => {
-            let schedules = sessions.entry(session.to_string()).or_insert_with(|| json!({}));
-            if !schedules.is_object() {
-                *schedules = json!({});
+            if !sessions.get(session).is_some_and(Value::is_object) {
+                sessions.insert(session.to_string(), json!({}));
             }
-            schedules[id] = json!({"error": error, "at": at, "due": due});
+            if let Some(schedules) = sessions.get_mut(session) {
+                schedules.set(id, json!({"error": error, "at": at, "due": due}));
+            }
         }
         None => {
             let Some(schedules) = sessions.get_mut(session).and_then(Value::as_object_mut) else {
@@ -398,7 +406,7 @@ impl Deliver for HubDeliver {
             return Delivery::Gone;
         }
         match hub.session_call(&meta.id, fire_call(id, due)) {
-            Ok(answer) => Delivery::Done(answer.map_or(Value::Null, |a| a["schedules"].clone())),
+            Ok(answer) => Delivery::Done(answer.map_or(Value::Null, |a| a.at("schedules").clone())),
             Err(ServiceError { code: Some(code), .. }) if code == protocol::names::SESSION_NOT_FOUND_CODE => {
                 Delivery::Gone
             }
@@ -478,7 +486,7 @@ pub fn in_journal<T>(
 ) -> Result<T, String> {
     let _owner = crate::owner::OwnerLock::acquire(path, Duration::from_millis(500)).map_err(|error| match error {
         crate::owner::OwnerError::InUse { pid } => crate::worker::session_in_use(
-            &session_journal::catalog::read_metadata(path).map_or_default(|m| m.id),
+            &session_journal::catalog::read_metadata(path).map_or_else(String::new, |m| m.id),
             pid,
         ),
         crate::owner::OwnerError::Io(error) => error.to_string(),

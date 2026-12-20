@@ -1,19 +1,30 @@
-//! Services' credentials (config::auth `service_key`): names no model provider uses, the environment before
-//! auth.json, a stored credential bound to the server it was saved for, https unless the server is this machine;
-//! and the URL and backend-name helpers the memory services share. New in Rust: literal expectations.
+//! Services' credentials (`service_key`): names no model provider uses, env
+//! before `auth.json`, origin binding, https unless local, and URL helpers.
 
 use config::auth::{
-    D1_KEY, KeyOrigin, NEO4J_PASSWORD, SUBQ_KEY, TYPESAFE_KEY, display_url, key_origin, save_service_key, secure_url,
-    service_key, url_origin,
+    D1_KEY, KeyOrigin, NEO4J_PASSWORD, SUBQ_KEY, TYPESAFE_KEY, display_url, key_origin,
+    save_service_key, secure_url, service_key, url_origin,
 };
-use serde_json::json;
+use ultron_json::{JsonMap, JsonValue};
+
+use crate::common::TempDir;
 
 fn fake(label: &str) -> String {
     ["fake-", label, "-key"].concat()
 }
 
+fn api_key_entry(key: &str, origin: Option<&str>) -> JsonValue {
+    let mut entry = JsonMap::new();
+    entry.insert("type".into(), JsonValue::from("api_key"));
+    entry.insert("key".into(), JsonValue::from(key));
+    if let Some(origin) = origin {
+        entry.insert("origin".into(), JsonValue::from(origin));
+    }
+    JsonValue::Object(entry)
+}
+
 #[test]
-fn config_service_keys_never_share_a_model_providers_name() {
+fn service_keys_use_namespaced_entries() {
     for key in [SUBQ_KEY, TYPESAFE_KEY, D1_KEY, NEO4J_PASSWORD] {
         assert!(key.entry.contains(':'), "{key:?}");
     }
@@ -33,8 +44,8 @@ fn config_service_keys_never_share_a_model_providers_name() {
 }
 
 #[test]
-fn config_subq_key_supports_env_aliases_precedence_origin_binding_and_https() {
-    let dir = tempfile::tempdir().unwrap();
+fn subq_key_env_aliases_and_origin() {
+    let dir = TempDir::new("subq-key");
     let auth = dir.path().join("auth.json");
     let none = |_: &str| None;
     let api = "https://api.subq.ai/v1/systemone";
@@ -64,7 +75,7 @@ fn config_subq_key_supports_env_aliases_precedence_origin_binding_and_https() {
         "SUBQ_API_KEY" => Some(alias_val.clone()),
         _ => None,
     };
-    assert_eq!(service_key(&SUBQ_KEY, &both, &auth, api), Ok(Some(primary_val.clone())));
+    assert_eq!(service_key(&SUBQ_KEY, &both, &auth, api), Ok(Some(primary_val)));
 
     let blank_primary = |name: &str| match name {
         "SUBQUADRATIC_API_KEY" => Some("   ".into()),
@@ -76,55 +87,55 @@ fn config_subq_key_supports_env_aliases_precedence_origin_binding_and_https() {
         Ok(Some(alias_val.clone()))
     );
 
-    // HTTPS enforcement for remote URLs; loopback HTTP is allowed.
     assert!(service_key(&SUBQ_KEY, &alias_only, &auth, "http://api.subq.ai/v1/systemone").is_err());
     assert_eq!(
         service_key(&SUBQ_KEY, &alias_only, &auth, "http://127.0.0.1:8080/v1/systemone"),
         Ok(Some(alias_val.clone()))
     );
 
-    // Stored in auth.json under judge:subq, bound to origin.
-    save_service_key(&auth, &SUBQ_KEY, &format!(" {} ", fake("subq-stored")), api).unwrap();
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&auth).unwrap()).unwrap();
-    assert_eq!(
-        stored,
-        json!({"judge:subq": {"type": "api_key", "key": fake("subq-stored"), "origin": "https://api.subq.ai"}})
+    let stored_val = fake("subq-stored");
+    save_service_key(&auth, &SUBQ_KEY, &format!(" {stored_val} "), api).unwrap();
+    let stored = ultron_json::parse(&std::fs::read_to_string(&auth).unwrap()).unwrap();
+    let mut expected = JsonMap::new();
+    expected.insert(
+        "judge:subq".into(),
+        api_key_entry(&stored_val, Some("https://api.subq.ai")),
     );
+    assert_eq!(stored, JsonValue::Object(expected));
     assert_eq!(
         key_origin(&SUBQ_KEY, &none, &auth),
         KeyOrigin::Stored("https://api.subq.ai".into())
     );
-    assert_eq!(service_key(&SUBQ_KEY, &none, &auth, api), Ok(Some(fake("subq-stored"))));
+    assert_eq!(service_key(&SUBQ_KEY, &none, &auth, api), Ok(Some(stored_val)));
     assert!(service_key(&SUBQ_KEY, &none, &auth, "https://other.example/v1/systemone").is_err());
-    // Env overrides stored auth.json.
     assert_eq!(service_key(&SUBQ_KEY, &alias_only, &auth, api), Ok(Some(alias_val)));
 }
 
 #[test]
-fn config_a_stored_service_key_goes_only_to_the_server_it_was_saved_for() {
-    let dir = tempfile::tempdir().unwrap();
+fn stored_service_key_bound_to_origin() {
+    let dir = TempDir::new("d1-key");
     let auth = dir.path().join("auth.json");
     let none = |_: &str| None;
     let server = "https://mini.tail.example:18091";
     assert_eq!(service_key(&D1_KEY, &none, &auth, server), Ok(None));
     assert_eq!(key_origin(&D1_KEY, &none, &auth), KeyOrigin::Unset);
-    save_service_key(&auth, &D1_KEY, &format!(" {} ", fake("d1")), &format!("{server}/")).unwrap();
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&auth).unwrap()).unwrap();
-    assert_eq!(
-        stored,
-        json!({"judge:d1": {"type": "api_key", "key": fake("d1"), "origin": server}})
-    );
-    assert_eq!(service_key(&D1_KEY, &none, &auth, server), Ok(Some(fake("d1"))));
+    let d1_val = fake("d1");
+    save_service_key(&auth, &D1_KEY, &format!(" {d1_val} "), &format!("{server}/")).unwrap();
+    let stored = ultron_json::parse(&std::fs::read_to_string(&auth).unwrap()).unwrap();
+    let mut expected = JsonMap::new();
+    expected.insert("judge:d1".into(), api_key_entry(&d1_val, Some(server)));
+    assert_eq!(stored, JsonValue::Object(expected));
+    assert_eq!(service_key(&D1_KEY, &none, &auth, server), Ok(Some(d1_val)));
     assert_eq!(key_origin(&D1_KEY, &none, &auth), KeyOrigin::Stored(server.to_string()));
-    // Pointed at another server (a cell that rewrote judge.d1.url), the stored key is not sent.
     assert_eq!(
         service_key(&D1_KEY, &none, &auth, "https://elsewhere.example"),
         Err(format!(
-            "the judge:d1 credential in auth.json was saved for {server}, not https://elsewhere.example (save it again \
-             for this server with `ultron setup`, or set ULTRON_D1_KEY)"
+            "the judge:d1 credential in auth.json was saved for {server}, \
+             not https://elsewhere.example (save it again for this server \
+             with `ultron setup`, or set ULTRON_D1_KEY)"
         ))
     );
-    // Nor over plain http to another machine, even the environment's.
+
     let env_key = fake("env");
     let env = |name: &str| (name == "ULTRON_D1_KEY").then(|| env_key.clone());
     assert_eq!(
@@ -134,21 +145,23 @@ fn config_a_stored_service_key_goes_only_to_the_server_it_was_saved_for() {
     assert_eq!(key_origin(&D1_KEY, &env, &auth), KeyOrigin::Env);
     assert_eq!(
         service_key(&D1_KEY, &env, &auth, "http://any.example"),
-        Err("http://any.example is not https: a credential goes over plain http only to this machine".into())
+        Err("http://any.example is not https: a credential goes over plain http only to this machine"
+            .into())
     );
-    // An entry without an origin, or not an api key, is no usable key; another service's entry is not this one's.
-    std::fs::write(
-        &auth,
-        json!({"judge:d1": {"type": "api_key", "key": fake("old")}, "judge:typesafe": {"type": "oauth"}}).to_string(),
-    )
-    .unwrap();
+
+    let mut raw = JsonMap::new();
+    raw.insert("judge:d1".into(), api_key_entry(&fake("old"), None));
+    let mut oauth = JsonMap::new();
+    oauth.insert("type".into(), JsonValue::from("oauth"));
+    raw.insert("judge:typesafe".into(), JsonValue::Object(oauth));
+    std::fs::write(&auth, JsonValue::Object(raw).to_string()).unwrap();
     assert!(service_key(&D1_KEY, &none, &auth, server).is_err());
     assert_eq!(service_key(&TYPESAFE_KEY, &none, &auth, server), Ok(None));
     assert_eq!(service_key(&NEO4J_PASSWORD, &none, &auth, server), Ok(None));
 }
 
 #[test]
-fn config_service_urls_are_https_unless_local_and_shown_without_userinfo() {
+fn service_urls_require_https_or_local() {
     for local in [
         "http://127.0.0.1:7474",
         "http://localhost:18091/x",
@@ -178,7 +191,7 @@ fn config_service_urls_are_https_unless_local_and_shown_without_userinfo() {
 }
 
 #[test]
-fn config_service_url_and_memory_backend_names_are_resolved_once() {
+fn service_url_and_memory_backend_names() {
     use config::settings::service_url;
     assert_eq!(service_url(None, None, "http://d"), Some("http://d".into()));
     assert_eq!(
@@ -194,7 +207,7 @@ fn config_service_url_and_memory_backend_names_are_resolved_once() {
     }
     assert_eq!(config::keys::memory_backend_name(" Memorantado "), Some("memorantado"));
     assert_eq!(config::keys::memory_backend_name("detect"), None);
-    let global = json!({"memory": {"backend": "HINDSIGHT"}});
+    let global = ultron_json::parse(r#"{"memory":{"backend":"HINDSIGHT"}}"#).unwrap();
     assert_eq!(
         config::keys::memory_backend(global.as_object().unwrap()),
         Some("hindsight")

@@ -12,7 +12,8 @@
 use crate::common;
 
 use common::{HANG, Install, Provider, Reply, Request, wait_until};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 
 const SECRET: &str = "SECRET_ONE";
 const SUMMARY: &str = "[Summary of 2 earlier items (ctx.summarize)]\nThey asked one thing.";
@@ -107,7 +108,7 @@ fn script(request: &Request) -> Reply {
         };
     }
     let prompts = prompts(request);
-    let tool_last = request.body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
+    let tool_last = request.body.at("messages").as_array().unwrap().last().unwrap().at("role") == "tool";
     if prompts.iter().any(|p| p == "Root check") {
         return if tool_last {
             Reply::Text("ROOT_DONE".into())
@@ -125,26 +126,26 @@ fn script(request: &Request) -> Reply {
 
 /// The request's messages as `(role, text)`, tool calls as `call:<id>`.
 fn roles(request: &Request) -> Vec<(String, String)> {
-    request.body["messages"]
+    request.body.at("messages")
         .as_array()
         .unwrap()
         .iter()
         .map(|m| {
-            let role = m["role"].as_str().unwrap_or_default().to_string();
-            let text = match &m["content"] {
+            let role = m.at("role").as_str().unwrap_or_default().to_string();
+            let text = match m.at("content").as_value() {
                 Value::String(text) => text.clone(),
                 Value::Array(parts) => parts
                     .iter()
-                    .filter_map(|p| p["text"].as_str())
+                    .filter_map(|p| p.at("text").as_str())
                     .collect::<Vec<_>>()
                     .join("\n"),
                 _ => String::new(),
             };
-            let calls: Vec<String> = m["tool_calls"]
+            let calls: Vec<String> = m.at("tool_calls")
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|c| format!("call:{}", c["id"].as_str().unwrap_or_default()))
+                .map(|c| format!("call:{}", c.at("id").as_str().unwrap_or_default()))
                 .collect();
             (role, if calls.is_empty() { text } else { calls.join(",") })
         })
@@ -170,9 +171,9 @@ fn acceptance_a52_ctx_on_a_subagent_lane_edits_only_that_lane() {
     // The child's end re-invokes the root (child_done); wait until that run settled.
     wait_until("the child_done run", || {
         client.get_messages().is_ok_and(|m| {
-            m.iter().any(|m| m["customType"] == "ultron-runtime-event")
-                && m.last().is_some_and(|m| m["role"] == "assistant")
-        }) && client.get_state().is_ok_and(|s| s["isStreaming"] == false)
+            m.iter().any(|m| m.at("customType") == "ultron-runtime-event")
+                && m.last().is_some_and(|m| m.at("role") == "assistant")
+        }) && client.get_state().is_ok_and(|s| s.at("isStreaming") == false)
     });
     client.prompt_and_wait("Root check", HANG).unwrap();
     assert_eq!(client.get_last_assistant_text().unwrap().as_deref(), Some("ROOT_DONE"));
@@ -297,7 +298,7 @@ fn acceptance_a52_a_subagent_lane_trims_then_compacts_and_keeps_its_notes() {
             };
         }
         let prompts = prompts(request);
-        let tool_last = request.body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
+        let tool_last = request.body.at("messages").as_array().unwrap().last().unwrap().at("role") == "tool";
         if prompts.last().is_some_and(|p| p == "Spawn the helper") && !tool_last {
             return Reply::Rlm("h = await rlm.spawn('Child task: big outputs', name='big')\nprint('SPAWNED')".into());
         }

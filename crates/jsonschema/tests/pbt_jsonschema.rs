@@ -1,7 +1,8 @@
-//! Seeded property tests for jsonschema axioms, boolean/type/bounds/required invariants, and json_equal equivalence.
+//! Seeded property tests for jsonschema axioms, boolean/type/bounds/required invariants, and
+//! `json_equal` equivalence.
 
 use jsonschema::{check, errors, grapheme_count, json_equal, validate_json_schema};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap, JsonValue as Value, json_object, parse};
 
 struct Rng(u64);
 
@@ -28,19 +29,20 @@ fn gen_value(rng: &mut Rng, depth: usize) -> Value {
         return match rng.below(5) {
             0 => Value::Null,
             1 => Value::Bool(rng.below(2) == 0),
-            2 => json!((rng.below(40) as i64) - 20),
-            3 => json!(format!("s{}", rng.below(6))),
-            _ => json!(["a", "b"][rng.below(2)]),
+            2 => Value::from((rng.below(40) as i64) - 20),
+            3 => Value::from(format!("s{}", rng.below(6))),
+            _ => Value::from(["a", "b"][rng.below(2)]),
         };
     }
+
     match rng.below(6) {
         0 => Value::Null,
         1 => Value::Bool(rng.below(2) == 0),
-        2 => json!((rng.below(100) as i64) - 50),
-        3 => json!(format!("str-{} café 🔥", rng.below(8))),
+        2 => Value::from((rng.below(100) as i64) - 50),
+        3 => Value::from(format!("str-{} café 🔥", rng.below(8))),
         4 => Value::Array((0..rng.below(4)).map(|_| gen_value(rng, depth - 1)).collect()),
         _ => {
-            let mut map = Map::new();
+            let mut map = JsonMap::new();
             for _ in 0..rng.below(4) {
                 map.insert(format!("k{}", rng.below(5)), gen_value(rng, depth - 1));
             }
@@ -51,12 +53,21 @@ fn gen_value(rng: &mut Rng, depth: usize) -> Value {
 
 fn gen_schema(rng: &mut Rng) -> Value {
     match rng.below(6) {
-        0 => json!({"type": "integer", "minimum": -10, "maximum": 10}),
-        1 => json!({"type": "string", "minLength": 1, "maxLength": 12}),
-        2 => json!({"type": "object", "required": ["k0"], "additionalProperties": rng.below(2) == 0}),
-        3 => json!({"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": rng.below(2) == 0}),
-        4 => json!({"enum": ["s0", "s1", 0, true, null]}),
-        _ => json!({"anyOf": [{"type": "boolean"}, {"type": "null"}]}),
+        0 => json_object!("type" => "integer", "minimum" => -10, "maximum" => 10),
+        1 => json_object!("type" => "string", "minLength" => 1, "maxLength" => 12),
+        2 => json_object!(
+            "type" => "object",
+            "required" => Value::Array(vec![Value::from("k0")]),
+            "additionalProperties" => rng.below(2) == 0
+        ),
+        3 => json_object!(
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => 3,
+            "uniqueItems" => rng.below(2) == 0
+        ),
+        4 => parse(r#"{"enum": ["s0", "s1", 0, true, null]}"#).unwrap(),
+        _ => parse(r#"{"anyOf": [{"type": "boolean"}, {"type": "null"}]}"#).unwrap(),
     }
 }
 
@@ -67,9 +78,9 @@ fn pbt_jsonschema_axioms_and_fuzz() {
         let val = gen_value(&mut rng, 2);
         let val2 = gen_value(&mut rng, 2);
 
-        assert!(check(&json!(true), &val), "seed {seed}: true schema rejected value");
-        assert!(check(&json!({}), &val), "seed {seed}: empty schema rejected value");
-        assert!(!check(&json!(false), &val), "seed {seed}: false schema accepted value");
+        assert!(check(&Value::Bool(true), &val), "seed {seed}: true schema rejected");
+        assert!(check(&json_object!(), &val), "seed {seed}: empty schema rejected");
+        assert!(!check(&Value::Bool(false), &val), "seed {seed}: false schema accepted");
 
         assert!(json_equal(&val, &val), "seed {seed}: json_equal not reflexive");
         assert_eq!(
@@ -82,14 +93,10 @@ fn pbt_jsonschema_axioms_and_fuzz() {
         let _ = validate_json_schema(&schema, "$");
         let ok = check(&schema, &val);
         let errs = errors(&schema, &val);
-        assert_eq!(
-            ok,
-            errs.is_empty(),
-            "seed {seed}: check() disagreed with errors().is_empty()"
-        );
+        assert_eq!(ok, errs.is_empty(), "seed {seed}: check() vs errors()");
 
-        if let Some(s) = val.as_str() {
-            assert!(grapheme_count(s) <= s.chars().count());
+        if let Some(text) = val.as_str() {
+            assert!(grapheme_count(text) <= text.chars().count());
         }
     }
 }

@@ -5,12 +5,13 @@
 //! session from before kept contracts) is reattached and ends unchecked, as before. Two in-process actors over one
 //! private session file; nothing is killed and no signal is sent. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{HANG, Script, text, tool, tool_results, user_texts};
 use reopen_support::{Home, Worker};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -66,11 +67,11 @@ fn blocked_cell() -> String {
 
 /// Whether the request's last message carries a tool result (the model answers it).
 fn answering(request: &Value) -> bool {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .and_then(|m| m.last())
-        .and_then(|m| m["content"].as_array())
-        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"))
+        .and_then(|m| m.at("content").as_array())
+        .is_some_and(|blocks| blocks.iter().any(|b| b.at("type").as_str() == Some("tool_result")))
 }
 
 fn is_child(request: &Value) -> bool {
@@ -200,7 +201,7 @@ fn across_restart_home(
     }
     let worker = home.open(first_script(options), &GIT_VARS, None);
     let ended = prompt(&worker, "ROOT1: delegate with a contract");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     wait_file(&home.cwd.join(STARTED));
     worker.hand_over();
     // Lets the first worker's cell end if its kernel outlived the hand-over.
@@ -208,13 +209,13 @@ fn across_restart_home(
 
     let next = home.open(next_script(first, retry), &GIT_VARS, None);
     let ended = prompt(&next, "ROOT2: collect the child");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let written = std::fs::read_to_string(home.cwd.join(RESULT)).unwrap_or_else(|_| {
         let seen: Vec<(Vec<String>, Vec<Value>)> =
             next.requests().iter().map(|r| (texts(r), tool_results(r))).collect();
         panic!("the root cell wrote no result: {seen:#?}")
     });
-    let result: Value = serde_json::from_str(&written).unwrap();
+    let result: Value = ultron_json::from_json_str(&written).unwrap();
     assert!(!result.is_null(), "the reattached child never ended");
     let child_briefs = next
         .requests()
@@ -238,20 +239,18 @@ fn session_core_w17e_a_violating_child_reattached_after_a_restart_is_still_contr
         "never",
     );
     let child = &r.result;
-    assert_eq!(child["status"], "failed", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "contract_failed", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!(["run \"grep -q fixed status.txt\": exit 1"]),
+    assert_eq!(child.at("status").as_str(), Some("failed"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!(["run \"grep -q fixed status.txt\": exit 1"]),
         "{child}"
     );
     assert_eq!(
-        child["error"], "Contract failed: run \"grep -q fixed status.txt\": exit 1",
+        child.at("error").as_str(), Some("Contract failed: run \"grep -q fixed status.txt\": exit 1"),
         "{child}"
     );
-    assert_eq!(child["check"]["contract"]["hop"], "report", "{child}");
+    assert_eq!(child.at("check").at("contract").at("hop").as_str(), Some("report"), "{child}");
     // The child's own claim stays beside the host's verdict.
-    assert_eq!(child["verdict"]["status"], "passed", "{child}");
+    assert_eq!(child.at("verdict").at("status").as_str(), Some("passed"), "{child}");
     // The session kept the contract as the spawn described it, once.
     assert_eq!(
         r.kept,
@@ -272,13 +271,11 @@ fn session_core_w17e_a_retry_hop_still_reruns_a_reattached_child_and_its_passing
         "fixed",
     );
     let child = &r.result;
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(child["check"]["contract"]["attempts"], 2, "{child}");
-    assert_eq!(child["check"]["contract"]["hop"], json!({"retry": 1}), "{child}");
-    assert_eq!(
-        child["check"]["contract"]["previous"],
-        json!([["run \"grep fixed status.txt\": exit 1; stdout does not contain \"fixed\""]]),
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("attempts").as_u64(), Some(2), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("hop")), json!({"retry": 1}), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("previous")), json!([["run \"grep fixed status.txt\": exit 1; stdout does not contain \"fixed\""]]),
         "{child}"
     );
     // The retry's brief is the reattached child's with the failure appended.
@@ -297,8 +294,8 @@ fn session_core_w17e_a_retry_hop_still_reruns_a_reattached_child_and_its_passing
 fn session_core_w17e_a_child_without_a_kept_contract_is_reattached_and_ends_unchecked() {
     let r = across_restart("timeout_ms=600000", "wrong", "never");
     let child = &r.result;
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"], Value::Null, "{child}");
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract"), &Value::Null, "{child}");
     assert_eq!(r.kept, Vec::<Value>::new());
 }
 
@@ -310,9 +307,9 @@ fn hex(v: &Value) -> bool {
 /// The kept contract's Git baseline: `{"commit": <40 hex>, "tree": <40 hex>}`.
 fn assert_clean_baseline(kept: &[Value]) {
     assert_eq!(kept.len(), 1, "{kept:?}");
-    let baseline = &kept[0]["baseline"];
-    assert!(hex(&baseline["commit"]) && hex(&baseline["tree"]), "{baseline}");
-    assert_eq!(baseline.as_object().map(serde_json::Map::len), Some(2), "{baseline}");
+    let baseline = &kept[0].at("baseline");
+    assert!(hex(baseline.at("commit")) && hex(baseline.at("tree")), "{baseline}");
+    assert_eq!(baseline.as_object().map(ultron_json::JsonMap::len), Some(2), "{baseline}");
 }
 
 #[test]
@@ -324,22 +321,19 @@ fn session_core_w18s_changed_files_within_after_a_restart_compares_with_the_kept
         true,
     );
     let child = &r.result;
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    let checks = child["check"]["contract"]["checks"].as_array().unwrap();
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    let checks = child.at("check").at("contract").at("checks").as_array().unwrap();
     assert_eq!(
-        checks[0]["evidence"], "1 changed file(s), all within [\"status.txt\"]",
+        checks[0].at("evidence").as_str(), Some("1 changed file(s), all within [\"status.txt\"]"),
         "{child}"
     );
-    assert_eq!(checks[0]["changed"], json!(["status.txt"]), "{child}");
-    assert_eq!(
-        checks[1]["evidence"], "no dependency manifest or lockfile changed",
+    assert_eq!(*(checks[0].at("changed")), json!(["status.txt"]), "{child}");
+    assert_eq!(checks[1].at("evidence").as_str(), Some("no dependency manifest or lockfile changed"),
         "{child}"
     );
     assert_clean_baseline(&r.kept);
-    assert_eq!(
-        r.kept[0]["checks"],
-        json!([{"changed_files_within": ["status.txt"]}, {"no_new_dependencies": true}])
+    assert_eq!(*(r.kept[0].at("checks")), json!([{"changed_files_within": ["status.txt"]}, {"no_new_dependencies": true}])
     );
 }
 
@@ -352,10 +346,8 @@ fn session_core_w18s_an_out_of_scope_edit_after_a_restart_is_still_contract_fail
         true,
     );
     let child = &r.result;
-    assert_eq!(child["status"], "failed", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!(["changed_files_within [\"docs/**\"]: changed outside [\"docs/**\"]: status.txt"]),
+    assert_eq!(child.at("status").as_str(), Some("failed"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!(["changed_files_within [\"docs/**\"]: changed outside [\"docs/**\"]: status.txt"]),
         "{child}"
     );
     assert_clean_baseline(&r.kept);
@@ -369,10 +361,8 @@ fn session_core_w18s_workspace_checks_after_a_restart_outside_git_still_fail_clo
         "never",
     );
     let child = &r.result;
-    assert_eq!(child["status"], "failed", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["failed"],
-        json!([
+    assert_eq!(child.at("status").as_str(), Some("failed"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("failed")), json!([
             "changed_files_within [\"status.txt\"]: no working directory was snapshotted when the child started, so its changes are unknown"
         ]),
         "{child}"
@@ -410,7 +400,7 @@ fn session_core_w18s_a_kept_childs_workspace_checks_after_a_restart_use_the_kept
     };
     let worker = home.open(script(spawn), &GIT_VARS, None);
     let ended = prompt(&worker, "ROOT1: keep a child");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     // The kept child's cell ended (its verdict is recorded) before the worker hands the session over.
     worker.requests.wait("the kept child's cell result", |requests| {
         requests
@@ -426,21 +416,21 @@ fn session_core_w18s_a_kept_childs_workspace_checks_after_a_restart_use_the_kept
     );
     let next = home.open(script(collect), &GIT_VARS, None);
     let ended = prompt(&next, "ROOT2: collect the kept child");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let written = std::fs::read_to_string(home.cwd.join(RESULT)).unwrap_or_else(|_| {
         let seen: Vec<Vec<Value>> = next.requests().iter().map(tool_results).collect();
         panic!("the root cell wrote no result: {seen:#?}")
     });
-    let result: Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(result["check"]["contract"]["verdict"], "verified", "{result}");
+    let result: Value = ultron_json::from_json_str(&written).unwrap();
+    assert_eq!(result.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{result}");
     assert_eq!(
-        result["check"]["contract"]["checks"][0]["evidence"], "1 changed file(s), all within [\"status.txt\"]",
+        result.at("check").at("contract").at("checks").idx(0).at("evidence").as_str(), Some("1 changed file(s), all within [\"status.txt\"]"),
         "{result}"
     );
     drop(next);
     let kept: Vec<Value> = home.values("ultron.kept-contracts");
-    let baseline = &kept[0]["baseline"];
-    assert!(hex(&baseline["commit"]) && hex(&baseline["tree"]), "{kept:?}");
+    let baseline = &kept[0].at("baseline");
+    assert!(hex(baseline.at("commit")) && hex(baseline.at("tree")), "{kept:?}");
 }
 
 /// A working directory with a thousand dirty paths when the child starts: the next worker still compares with the
@@ -459,11 +449,9 @@ fn session_core_w21c_workspace_checks_after_a_restart_cover_a_thousand_dirty_pat
         },
     );
     let child = &r.result;
-    assert_eq!(child["status"], "succeeded", "{child}");
-    assert_eq!(child["check"]["contract"]["verdict"], "verified", "{child}");
-    assert_eq!(
-        child["check"]["contract"]["checks"][0]["changed"],
-        json!(["status.txt"]),
+    assert_eq!(child.at("status").as_str(), Some("succeeded"), "{child}");
+    assert_eq!(child.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{child}");
+    assert_eq!(*(child.at("check").at("contract").at("checks").idx(0).at("changed")), json!(["status.txt"]),
         "{child}"
     );
     assert_clean_baseline(&r.kept);
@@ -515,31 +503,29 @@ fn session_core_w21c_a_kept_childs_used_attempts_survive_a_restart() {
     };
     let worker = home.open(script(spawn), &[], None);
     let ended = prompt(&worker, "ROOT1: keep a child");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
-    let first: Value = serde_json::from_str(&std::fs::read_to_string(home.cwd.join("first.json")).unwrap()).unwrap();
-    assert_eq!(first["check"]["contract"]["verdict"], "verified", "{first}");
-    assert_eq!(first["check"]["contract"]["attempts"], 2, "{first}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
+    let first: Value = ultron_json::from_json_str(&std::fs::read_to_string(home.cwd.join("first.json")).unwrap()).unwrap();
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("attempts").as_u64(), Some(2), "{first}");
     worker.hand_over();
 
     let next = home.open(script(ask), &[], None);
     let ended = prompt(&next, "ROOT2: ask the kept child");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let written = std::fs::read_to_string(home.cwd.join(RESULT)).unwrap_or_else(|_| {
         let seen: Vec<Vec<Value>> = next.requests().iter().map(tool_results).collect();
         panic!("the root cell wrote no result: {seen:#?}")
     });
-    let out: Value = serde_json::from_str(&written).unwrap();
-    let bad = &out[0];
-    assert_eq!(bad["status"], "failed", "{bad}");
-    assert_eq!(bad["check"]["contract"]["attempts"], 3, "{bad}");
-    assert_eq!(
-        bad["check"]["contract"]["previous"],
-        json!([["run \"grep -q fixed status.txt\": exit 1"]]),
+    let out: Value = ultron_json::from_json_str(&written).unwrap();
+    let bad = out.idx(0);
+    assert_eq!(bad.at("status").as_str(), Some("failed"), "{bad}");
+    assert_eq!(bad.at("check").at("contract").at("attempts").as_u64(), Some(3), "{bad}");
+    assert_eq!(*(bad.at("check").at("contract").at("previous")), json!([["run \"grep -q fixed status.txt\": exit 1"]]),
         "{bad}"
     );
-    let fixed = &out[1];
-    assert_eq!(fixed["status"], "failed", "{fixed}");
-    assert_eq!(fixed["check"]["contract"], bad["check"]["contract"], "{fixed}");
+    let fixed = out.idx(1);
+    assert_eq!(fixed.at("status").as_str(), Some("failed"), "{fixed}");
+    assert_eq!(fixed.at("check").at("contract"), bad.at("check").at("contract"), "{fixed}");
     let notes: std::collections::BTreeSet<String> = next
         .requests()
         .iter()
@@ -563,6 +549,6 @@ fn session_core_w21c_a_kept_childs_used_attempts_survive_a_restart() {
     drop(next);
     // The session value's latest write.
     let kept = home.values("ultron.kept-contracts").pop().unwrap();
-    assert_eq!(kept["failed_attempts"], 3, "{kept}");
-    assert_eq!(kept["final"]["contract"], bad["check"]["contract"], "{kept}");
+    assert_eq!(kept.at("failed_attempts").as_u64(), Some(3), "{kept}");
+    assert_eq!(kept.at("final").at("contract"), bad.at("check").at("contract"), "{kept}");
 }

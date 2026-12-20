@@ -1,16 +1,21 @@
-//! Discovery and the authorization flow (`oauth/discovery.ts`, `oauth/flow.ts`, `oauth/provider.ts`): protected
-//! resource and authorization server metadata (with issuer validation), dynamic client registration, PKCE S256,
-//! code exchange and refresh, and the stateful provider over a per-server state store.
+//! Discovery and the authorization flow (`oauth/discovery.ts`, `oauth/flow.ts`,
+//! `oauth/provider.ts`): protected resource and authorization server metadata (with issuer
+//! validation), dynamic client registration, PKCE S256, code exchange and refresh, and the
+//! stateful provider over a per-server state store.
 
 use super::store::ServerStore;
-use super::{
-    OAuthError, parse_authorization_server_metadata, parse_client_information, parse_protected_resource_metadata,
-    parse_tokens,
-};
+use super::OAuthError;
+use super::parse_auth_metadata;
+use super::parse_client_information;
+use super::parse_resource_metadata;
+use super::parse_tokens;
 use crate::client::LATEST_PROTOCOL_VERSION;
-use serde_json::{Map, Value, json};
+use crate::net::HttpClient;
+use ai_types::net::ProxyEnv;
 use std::time::Duration;
-use url::Url;
+use ultron_encoding::Url;
+use ultron_http::Method;
+use ultron_json::{JsonMap, JsonValue};
 
 /// A blocking HTTP response: status and body text.
 pub struct Fetched {
@@ -22,43 +27,41 @@ pub struct Fetched {
 #[derive(Clone, Default)]
 pub struct Fetcher {
     pub timeout: Option<Duration>,
-    /// The run's proxies (`None`: reqwest's own lookup).
-    pub proxy: Option<ai::net::ProxyEnv>,
+    /// The run's proxies (`None`: this process's environment).
+    pub proxy: Option<ProxyEnv>,
 }
 
 impl Fetcher {
-    fn client(&self) -> Result<reqwest::blocking::Client, OAuthError> {
-        crate::net::client(self.proxy.as_ref(), self.timeout)
-            .map_err(|e| OAuthError::Network(format!("fetch failed: {e}")))
+    fn client(&self) -> Result<HttpClient, OAuthError> {
+        HttpClient::new(self.proxy.as_ref(), self.timeout)
+            .map_err(|error| OAuthError::Network(format!("fetch failed: {error}")))
     }
 
     pub fn send(
         &self,
-        method: reqwest::Method,
+        method: Method,
         url: &str,
         headers: &[(&str, String)],
         body: Option<String>,
     ) -> Result<Fetched, OAuthError> {
-        let mut request = self.client()?.request(method, url);
-        for (name, value) in headers {
-            request = request.header(*name, value);
-        }
-        if let Some(body) = body {
-            request = request.body(body);
-        }
-        let response = request
-            .send()
-            .map_err(|e| OAuthError::Network(format!("fetch failed: {e}")))?;
-        let status = response.status().as_u16();
-        let body = response
+        let header_pairs: Vec<(String, String)> = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone()))
+            .collect();
+        let response = self
+            .client()?
+            .send(method, url, &header_pairs, body.map(String::into_bytes), None)
+            .map_err(|error| OAuthError::Network(format!("fetch failed: {error}")))?;
+        let status = response.status();
+        let text = response
             .text()
-            .map_err(|e| OAuthError::Network(format!("fetch failed: {e}")))?;
-        Ok(Fetched { status, body })
+            .map_err(|error| OAuthError::Network(format!("fetch failed: {error}")))?;
+        Ok(Fetched { status, body: text })
     }
 
     fn metadata(&self, url: &str, version: &str) -> Result<Fetched, OAuthError> {
         self.send(
-            reqwest::Method::GET,
+            Method::Get,
             url,
             &[
                 ("Accept", "application/json".into()),
@@ -69,7 +72,7 @@ impl Fetcher {
     }
 }
 
-fn ok(status: u16) -> bool {
+fn is_ok(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
@@ -84,7 +87,7 @@ fn path_suffix(path: &str) -> &str {
 }
 
 fn origin(url: &Url) -> String {
-    url.origin().ascii_serialization()
+    url.origin()
 }
 
 fn parse_url(text: &str) -> Result<Url, OAuthError> {
@@ -92,15 +95,15 @@ fn parse_url(text: &str) -> Result<Url, OAuthError> {
 }
 
 /// `response.json()`: a body that is not JSON fails.
-fn json_body(fetched: &Fetched) -> Result<Value, OAuthError> {
-    serde_json::from_str(&fetched.body).map_err(|e| OAuthError::Other(e.to_string()))
+fn json_body(fetched: &Fetched) -> Result<JsonValue, OAuthError> {
+    ultron_json::parse(&fetched.body).map_err(|error| OAuthError::Other(error.to_string()))
 }
 
-pub fn discover_protected_resource_metadata(
+pub fn discover_resource_metadata(
     server_url: &str,
     resource_metadata_url: Option<&str>,
     fetch: &Fetcher,
-) -> Result<Value, OAuthError> {
+) -> Result<JsonValue, OAuthError> {
     let server = parse_url(server_url)?;
     let url = match resource_metadata_url {
         Some(url) => url.to_string(),
@@ -117,54 +120,58 @@ pub fn discover_protected_resource_metadata(
             LATEST_PROTOCOL_VERSION,
         )?;
     }
-    if !ok(response.status) {
+    if !is_ok(response.status) {
         return Err(OAuthError::Other(format!(
             "HTTP {} loading OAuth protected resource metadata",
             response.status
         )));
     }
-    parse_protected_resource_metadata(&json_body(&response)?).map_err(OAuthError::Other)
+    parse_resource_metadata(&json_body(&response)?).map_err(OAuthError::Other)
 }
 
 /// `buildAuthorizationServerDiscoveryUrls`.
-pub fn authorization_server_discovery_urls(authorization_server_url: &str) -> Result<Vec<String>, OAuthError> {
-    let issuer = parse_url(authorization_server_url)?;
+pub fn auth_discovery_urls(issuer_url: &str) -> Result<Vec<String>, OAuthError> {
+    let issuer = parse_url(issuer_url)?;
     let path = path_suffix(issuer.path());
-    let origin = origin(&issuer);
+    let server_origin = origin(&issuer);
     let mut urls = vec![
-        format!("{origin}/.well-known/oauth-authorization-server{path}"),
-        format!("{origin}/.well-known/openid-configuration{path}"),
+        format!("{server_origin}/.well-known/oauth-authorization-server{path}"),
+        format!("{server_origin}/.well-known/openid-configuration{path}"),
     ];
     if !path.is_empty() {
-        urls.push(format!("{origin}{path}/.well-known/openid-configuration"));
+        urls.push(format!("{server_origin}{path}/.well-known/openid-configuration"));
     }
     Ok(urls)
 }
 
-/// `discoverAuthorizationServerMetadata`: the first candidate that answers; its issuer must be the server's.
-pub fn discover_authorization_server_metadata(
-    authorization_server_url: &str,
+/// `discoverAuthorizationServerMetadata`: the first candidate that answers; its issuer must be
+/// the server's.
+pub fn discover_auth_metadata(
+    issuer_url: &str,
     fetch: &Fetcher,
     skip_issuer_validation: bool,
-) -> Result<Option<Value>, OAuthError> {
-    for url in authorization_server_discovery_urls(authorization_server_url)? {
+) -> Result<Option<JsonValue>, OAuthError> {
+    for url in auth_discovery_urls(issuer_url)? {
         let response = fetch.metadata(&url, LATEST_PROTOCOL_VERSION)?;
-        if !ok(response.status) {
+        if !is_ok(response.status) {
             if discovery_miss(response.status) {
                 continue;
             }
-            let shown = Url::parse(&url).map_or(url.clone(), |u| u.to_string());
+            let shown = Url::parse(&url).map_or(url.clone(), |parsed| parsed.to_string());
             return Err(OAuthError::Other(format!(
                 "HTTP {} loading authorization server metadata from {shown}",
                 response.status
             )));
         }
-        let metadata = parse_authorization_server_metadata(&json_body(&response)?).map_err(OAuthError::Other)?;
+        let metadata = parse_auth_metadata(&json_body(&response)?).map_err(OAuthError::Other)?;
         if !skip_issuer_validation {
-            let trim = |s: &str| s.strip_suffix('/').unwrap_or(s).to_string();
-            let issuer = metadata["issuer"].as_str().unwrap_or_default();
-            if trim(issuer) != trim(authorization_server_url) {
-                return Err(issuer_mismatch(authorization_server_url, Some(issuer)));
+            let trim = |text: &str| text.strip_suffix('/').unwrap_or(text).to_string();
+            let issuer = metadata
+                .get("issuer")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            if trim(issuer) != trim(issuer_url) {
+                return Err(issuer_mismatch(issuer_url, Some(issuer)));
             }
         }
         return Ok(Some(metadata));
@@ -174,10 +181,13 @@ pub fn discover_authorization_server_metadata(
 
 /// `OAuthIssuerMismatchError`.
 pub fn issuer_mismatch(expected: &str, received: Option<&str>) -> OAuthError {
-    let received = received.map_or_else(|| "none".to_string(), |r| Value::String(r.into()).to_string());
+    let received = received.map_or_else(
+        || "none".to_string(),
+        |text| JsonValue::String(text.into()).to_string(),
+    );
     OAuthError::Refused(format!(
         "OAuth issuer mismatch: expected {}, received {received}",
-        Value::String(expected.into())
+        JsonValue::String(expected.into())
     ))
 }
 
@@ -185,17 +195,18 @@ pub fn issuer_mismatch(expected: &str, received: Option<&str>) -> OAuthError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServerInfo {
     pub authorization_server_url: String,
-    pub metadata: Option<Value>,
-    pub resource_metadata: Option<Value>,
+    pub metadata: Option<JsonValue>,
+    pub resource_metadata: Option<JsonValue>,
 }
 
 impl ServerInfo {
-    /// The discovery state as stored: `{authorizationServerUrl, authorizationServerMetadata?, resourceMetadata?}`.
-    fn state(&self, resource_metadata_url: Option<&str>) -> Value {
-        let mut state = Map::new();
+    /// The discovery state as stored: `{authorizationServerUrl, authorizationServerMetadata?,
+    /// resourceMetadata?}`.
+    fn state(&self, resource_metadata_url: Option<&str>) -> JsonValue {
+        let mut state = JsonMap::new();
         state.insert(
             "authorizationServerUrl".into(),
-            Value::String(self.authorization_server_url.clone()),
+            JsonValue::String(self.authorization_server_url.clone()),
         );
         if let Some(metadata) = &self.metadata {
             state.insert("authorizationServerMetadata".into(), metadata.clone());
@@ -204,27 +215,32 @@ impl ServerInfo {
             state.insert("resourceMetadata".into(), resource.clone());
         }
         if let Some(url) = resource_metadata_url {
-            state.insert("resourceMetadataUrl".into(), Value::String(url.into()));
+            state.insert("resourceMetadataUrl".into(), JsonValue::String(url.into()));
         }
-        Value::Object(state)
+        JsonValue::Object(state)
     }
 }
 
 fn fetch_explicit_auth_server_info(
     url: &str,
     fetch: &Fetcher,
-    resource_metadata: Option<Value>,
+    resource_metadata: Option<JsonValue>,
 ) -> Result<ServerInfo, OAuthError> {
     let response = fetch.metadata(url, LATEST_PROTOCOL_VERSION)?;
-    if !ok(response.status) {
+    if !is_ok(response.status) {
         return Err(OAuthError::Other(format!(
             "HTTP {} loading authorization server metadata from {url}",
             response.status
         )));
     }
-    let metadata = parse_authorization_server_metadata(&json_body(&response)?).map_err(OAuthError::Other)?;
+    let metadata = parse_auth_metadata(&json_body(&response)?).map_err(OAuthError::Other)?;
+    let issuer = metadata
+        .get("issuer")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .into();
     Ok(ServerInfo {
-        authorization_server_url: metadata["issuer"].as_str().unwrap_or_default().into(),
+        authorization_server_url: issuer,
         metadata: Some(metadata),
         resource_metadata,
     })
@@ -237,32 +253,44 @@ pub fn discover_oauth_server_info(
     fetch: &Fetcher,
     skip_issuer_validation: bool,
 ) -> Result<ServerInfo, OAuthError> {
-    let resource_metadata = match discover_protected_resource_metadata(server_url, resource_metadata_url, fetch) {
-        Ok(metadata) => Some(metadata),
-        Err(OAuthError::Network(message)) => return Err(OAuthError::Network(message)),
-        Err(_) => None,
-    };
+    let resource_metadata =
+        match discover_resource_metadata(server_url, resource_metadata_url, fetch) {
+            Ok(metadata) => Some(metadata),
+            Err(OAuthError::Network(message)) => return Err(OAuthError::Network(message)),
+            Err(_) => None,
+        };
     if let Some(url) = authorization_server_metadata_url {
         return fetch_explicit_auth_server_info(url, fetch, resource_metadata);
     }
-    let authorization_server_url = match resource_metadata
+
+    let auth_url = match resource_metadata
         .as_ref()
-        .and_then(|m| m["authorization_servers"][0].as_str())
+        .and_then(|meta| meta.get("authorization_servers"))
+        .and_then(|list| list.get_index(0))
+        .and_then(JsonValue::as_str)
     {
         Some(url) => url.to_string(),
         None => format!("{}/", origin(&parse_url(server_url)?)),
     };
     Ok(ServerInfo {
-        metadata: discover_authorization_server_metadata(&authorization_server_url, fetch, skip_issuer_validation)?,
-        authorization_server_url,
+        metadata: discover_auth_metadata(&auth_url, fetch, skip_issuer_validation)?,
+        authorization_server_url: auth_url,
         resource_metadata,
     })
 }
 
 /// `selectResource`: the protected resource for the server URL, which must be at or above it.
-pub fn select_resource(server_url: &str, metadata: Option<&Value>) -> Result<Option<String>, OAuthError> {
-    let Some(metadata) = metadata else { return Ok(None) };
-    let resource = metadata["resource"].as_str().unwrap_or_default();
+pub fn select_resource(
+    server_url: &str,
+    metadata: Option<&JsonValue>,
+) -> Result<Option<String>, OAuthError> {
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    let resource = metadata
+        .get("resource")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
     let mut requested = parse_url(server_url)?;
     requested.set_fragment(None);
     let configured = parse_url(resource)?;
@@ -274,11 +302,11 @@ pub fn select_resource(server_url: &str, metadata: Option<&Value>) -> Result<Opt
     if origin(&requested) != origin(&configured) {
         return Err(mismatch());
     }
-    let with_slash = |p: &str| {
-        if p.ends_with('/') {
-            p.to_string()
+    let with_slash = |path: &str| {
+        if path.ends_with('/') {
+            path.to_string()
         } else {
-            format!("{p}/")
+            format!("{path}/")
         }
     };
     if !with_slash(requested.path()).starts_with(&with_slash(configured.path())) {
@@ -287,14 +315,14 @@ pub fn select_resource(server_url: &str, metadata: Option<&Value>) -> Result<Opt
     Ok(Some(resource.to_string()))
 }
 
-fn loopback(host: &str) -> bool {
+fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
 }
 
 /// Credentials go to https endpoints only, except on loopback.
 pub fn secure_endpoint(value: &str) -> Result<Url, OAuthError> {
     let url = parse_url(value)?;
-    if url.scheme() != "https" && !loopback(url.host_str().unwrap_or_default()) {
+    if url.scheme() != "https" && !is_loopback_host(url.host_str().unwrap_or_default()) {
         return Err(OAuthError::Refused(format!(
             "Refusing to send OAuth credentials to non-HTTPS endpoint {url}"
         )));
@@ -305,9 +333,9 @@ pub fn secure_endpoint(value: &str) -> Result<Url, OAuthError> {
 /// The default stateful provider for one exact MCP server URL.
 pub struct Provider<'a> {
     pub redirect_url: String,
-    pub client_metadata: Map<String, Value>,
+    pub client_metadata: JsonMap,
     server_url: String,
-    configured_client: Option<Value>,
+    configured_client: Option<JsonValue>,
     store: &'a ServerStore,
     on_redirect: Box<dyn Fn(&str) + 'a>,
     now: fn() -> i64,
@@ -315,7 +343,7 @@ pub struct Provider<'a> {
 
 /// `String(new URL(value))`.
 pub fn normalized_url(value: &str) -> String {
-    Url::parse(value).map_or_else(|_| value.to_string(), |u| u.to_string())
+    Url::parse(value).map_or_else(|_| value.to_string(), |url| url.to_string())
 }
 
 impl<'a> Provider<'a> {
@@ -328,26 +356,42 @@ impl<'a> Provider<'a> {
         store: &'a ServerStore,
         on_redirect: Box<dyn Fn(&str) + 'a>,
     ) -> Self {
-        let mut client_metadata = Map::new();
-        client_metadata.insert("client_name".into(), json!(client_name));
-        client_metadata.insert("redirect_uris".into(), json!([redirect_url]));
-        client_metadata.insert("grant_types".into(), json!(["authorization_code", "refresh_token"]));
-        client_metadata.insert("response_types".into(), json!(["code"]));
+        let mut client_metadata = JsonMap::new();
+        client_metadata.insert("client_name".into(), JsonValue::from(client_name));
+        client_metadata.insert(
+            "redirect_uris".into(),
+            JsonValue::Array(vec![JsonValue::from(redirect_url)]),
+        );
+        client_metadata.insert(
+            "grant_types".into(),
+            JsonValue::Array(vec![
+                JsonValue::from("authorization_code"),
+                JsonValue::from("refresh_token"),
+            ]),
+        );
+        client_metadata.insert(
+            "response_types".into(),
+            JsonValue::Array(vec![JsonValue::from("code")]),
+        );
+        let auth_method = if client_secret.is_some() {
+            "client_secret_post"
+        } else {
+            "none"
+        };
         client_metadata.insert(
             "token_endpoint_auth_method".into(),
-            json!(if client_secret.is_some() {
-                "client_secret_post"
-            } else {
-                "none"
-            }),
+            JsonValue::from(auth_method),
         );
+
         let configured_client = client_id.map(|id| {
-            let mut client = json!({ "client_id": id });
+            let mut client = JsonMap::new();
+            client.insert("client_id".into(), JsonValue::from(id));
             if let Some(secret) = client_secret {
-                client["client_secret"] = json!(secret);
+                client.insert("client_secret".into(), JsonValue::from(secret));
             }
-            client
+            JsonValue::Object(client)
         });
+
         Self {
             redirect_url: redirect_url.to_string(),
             client_metadata,
@@ -360,27 +404,31 @@ impl<'a> Provider<'a> {
     }
 
     /// Stored state for another server URL is ignored, so credentials never leak across servers.
-    fn of_this_server(&self, state: Option<Value>) -> Map<String, Value> {
+    fn of_this_server(&self, state: Option<JsonValue>) -> JsonMap {
         match state {
-            Some(Value::Object(map)) if map.get("serverUrl").and_then(Value::as_str) == Some(&self.server_url) => map,
+            Some(JsonValue::Object(map))
+                if map.get("serverUrl").and_then(JsonValue::as_str) == Some(&self.server_url) =>
+            {
+                map
+            }
             _ => {
-                let mut fresh = Map::new();
-                fresh.insert("serverUrl".into(), Value::String(self.server_url.clone()));
+                let mut fresh = JsonMap::new();
+                fresh.insert("serverUrl".into(), JsonValue::String(self.server_url.clone()));
                 fresh
             }
         }
     }
 
-    fn load(&self) -> Result<Map<String, Value>, OAuthError> {
+    fn load(&self) -> Result<JsonMap, OAuthError> {
         Ok(self.of_this_server(self.store.load()?))
     }
 
     /// One read-modify-write under the file lock: another process's write in between is kept.
-    fn update(&self, change: impl FnOnce(&mut Map<String, Value>)) -> Result<(), OAuthError> {
+    fn update(&self, change: impl FnOnce(&mut JsonMap)) -> Result<(), OAuthError> {
         self.store.update(|state| {
             let mut state = self.of_this_server(state);
             change(&mut state);
-            Some(Value::Object(state))
+            Some(JsonValue::Object(state))
         })
     }
 
@@ -388,101 +436,102 @@ impl<'a> Provider<'a> {
         if let Some(existing) = self
             .load()?
             .get("oauthState")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .and_then(JsonValue::as_str)
+            .filter(|text| !text.is_empty())
         {
             return Ok(existing.to_string());
         }
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| OAuthError::Other(e.to_string()))?;
-        let state: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        self.update(|s| {
-            s.insert("oauthState".into(), json!(state));
+        ultron_hash::fill_random(&mut bytes);
+        let state = ultron_hash::hex(&bytes);
+        self.update(|map| {
+            map.insert("oauthState".into(), JsonValue::from(state.as_str()));
         })?;
         Ok(state)
     }
 
-    pub fn client_information(&self) -> Result<Option<Value>, OAuthError> {
+    pub fn client_information(&self) -> Result<Option<JsonValue>, OAuthError> {
         if let Some(client) = &self.configured_client {
             return Ok(Some(client.clone()));
         }
         Ok(self.load()?.get("clientInformation").cloned())
     }
 
-    fn save_client_information(&self, information: &Value) -> Result<(), OAuthError> {
+    fn save_client_information(&self, information: &JsonValue) -> Result<(), OAuthError> {
         if self.configured_client.is_some() {
             return Ok(());
         }
-        self.update(|s| {
-            s.insert("clientInformation".into(), information.clone());
+        self.update(|map| {
+            map.insert("clientInformation".into(), information.clone());
         })
     }
 
-    pub fn tokens(&self) -> Result<Option<Value>, OAuthError> {
+    pub fn tokens(&self) -> Result<Option<JsonValue>, OAuthError> {
         Ok(self.load()?.get("tokens").cloned())
     }
 
-    fn save_tokens(&self, tokens: &Value) -> Result<(), OAuthError> {
-        let expires_at = tokens["expires_in"]
-            .as_f64()
+    fn save_tokens(&self, tokens: &JsonValue) -> Result<(), OAuthError> {
+        let expires_at = tokens
+            .get("expires_in")
+            .and_then(JsonValue::as_f64)
             .map(|seconds| (self.now)() + (seconds * 1000.0) as i64);
-        self.update(|s| {
-            s.insert("tokens".into(), tokens.clone());
+        self.update(|map| {
+            map.insert("tokens".into(), tokens.clone());
             match expires_at {
-                Some(at) => {
-                    s.insert("tokensExpireAt".into(), json!(at));
+                Some(timestamp) => {
+                    map.insert("tokensExpireAt".into(), JsonValue::from(timestamp));
                 }
                 None => {
-                    s.shift_remove("tokensExpireAt");
+                    map.remove("tokensExpireAt");
                 }
             }
         })
     }
 
     fn save_code_verifier(&self, verifier: &str) -> Result<(), OAuthError> {
-        self.update(|s| {
-            s.insert("codeVerifier".into(), json!(verifier));
+        self.update(|map| {
+            map.insert("codeVerifier".into(), JsonValue::from(verifier));
         })
     }
 
     fn code_verifier(&self) -> Result<String, OAuthError> {
         self.load()?
             .get("codeVerifier")
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
+            .and_then(JsonValue::as_str)
+            .filter(|text| !text.is_empty())
             .map(String::from)
             .ok_or_else(|| OAuthError::Other("No OAuth PKCE code verifier is stored".into()))
     }
 
     /// `invalidateCredentials`.
     pub fn invalidate(&self, kind: &str) -> Result<(), OAuthError> {
-        self.update(|s| {
+        self.update(|map| {
             if matches!(kind, "all" | "client") {
-                s.shift_remove("clientInformation");
+                map.remove("clientInformation");
             }
             if matches!(kind, "all" | "tokens") {
-                s.shift_remove("tokens");
-                s.shift_remove("tokensExpireAt");
+                map.remove("tokens");
+                map.remove("tokensExpireAt");
             }
             if matches!(kind, "all" | "verifier") {
-                s.shift_remove("codeVerifier");
+                map.remove("codeVerifier");
             }
             if matches!(kind, "all" | "discovery") {
-                s.shift_remove("discovery");
+                map.remove("discovery");
             }
             if kind == "all" {
-                s.shift_remove("oauthState");
+                map.remove("oauthState");
             }
         })
     }
 
-    fn discovery_state(&self) -> Result<Option<Value>, OAuthError> {
+    fn discovery_state(&self) -> Result<Option<JsonValue>, OAuthError> {
         Ok(self.load()?.get("discovery").cloned())
     }
 
-    fn save_discovery_state(&self, discovery: Value) -> Result<(), OAuthError> {
-        self.update(|s| {
-            s.insert("discovery".into(), discovery);
+    fn save_discovery_state(&self, discovery: JsonValue) -> Result<(), OAuthError> {
+        self.update(|map| {
+            map.insert("discovery".into(), discovery);
         })
     }
 }
@@ -495,7 +544,7 @@ pub struct FlowOptions {
     pub iss: Option<String>,
     pub scope: Option<String>,
     pub resource_metadata_url: Option<String>,
-    pub authorization_server_metadata_url: Option<String>,
+    pub auth_metadata_url: Option<String>,
     pub skip_issuer_validation: bool,
     pub skip_refresh: bool,
     pub fetch: Fetcher,
@@ -507,20 +556,25 @@ pub enum FlowResult {
     Redirect,
 }
 
-fn hinted_client_auth_method(information: &Value, supported: &[String]) -> Option<&'static str> {
-    let hinted = information["token_endpoint_auth_method"].as_str()?;
+fn hinted_client_auth_method(information: &JsonValue, supported: &[String]) -> Option<&'static str> {
+    let hinted = information
+        .get("token_endpoint_auth_method")
+        .and_then(JsonValue::as_str)?;
     let method = ["client_secret_basic", "client_secret_post", "none"]
         .into_iter()
-        .find(|m| *m == hinted)?;
-    (supported.is_empty() || supported.iter().any(|s| s == method)).then_some(method)
+        .find(|candidate| *candidate == hinted)?;
+    (supported.is_empty() || supported.iter().any(|item| item == method)).then_some(method)
 }
 
-fn select_client_auth_method(information: &Value, supported: &[String]) -> &'static str {
+fn select_client_auth_method(information: &JsonValue, supported: &[String]) -> &'static str {
     if let Some(method) = hinted_client_auth_method(information, supported) {
         return method;
     }
-    let secret = information["client_secret"].as_str().is_some_and(|s| !s.is_empty());
-    let has = |m: &str| supported.iter().any(|s| s == m);
+    let secret = information
+        .get("client_secret")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|text| !text.is_empty());
+    let has = |method: &str| supported.iter().any(|item| item == method);
     if supported.is_empty() {
         return if secret { "client_secret_basic" } else { "none" };
     }
@@ -536,31 +590,44 @@ fn select_client_auth_method(information: &Value, supported: &[String]) -> &'sta
     if secret { "client_secret_post" } else { "none" }
 }
 
-fn string_list(value: &Value) -> Vec<String> {
+fn string_list(value: Option<&JsonValue>) -> Vec<String> {
     value
-        .as_array()
-        .map_or_default(|items| items.iter().filter_map(Value::as_str).map(String::from).collect())
+        .and_then(JsonValue::as_array)
+        .map_or_else(Default::default, |items| {
+            items
+                .iter()
+                .filter_map(JsonValue::as_str)
+                .map(String::from)
+                .collect()
+        })
 }
 
 fn set_param(params: &mut Vec<(String, String)>, key: &str, value: &str) {
-    match params.iter_mut().find(|(k, _)| k == key) {
+    match params.iter_mut().find(|(name, _)| name == key) {
         Some(entry) => entry.1 = value.to_string(),
         None => params.push((key.into(), value.into())),
     }
 }
 
 fn apply_client_auth(
-    client: &Value,
+    client: &JsonValue,
     supported: &[String],
     headers: &mut Vec<(&'static str, String)>,
     params: &mut Vec<(String, String)>,
 ) -> Result<(), OAuthError> {
-    let client_id = client["client_id"].as_str().unwrap_or_default();
+    let client_id = client
+        .get("client_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
     match select_client_auth_method(client, supported) {
         "client_secret_basic" => {
-            let secret = client["client_secret"].as_str().unwrap_or_default();
+            let secret = client
+                .get("client_secret")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
             if secret.is_empty() {
-                return Err(OAuthError::Other("client_secret_basic requires a client secret".into()));
+                let msg = "client_secret_basic requires a client secret";
+                return Err(OAuthError::Other(msg.into()));
             }
             let encoded = jsrt::base64::encode(format!("{client_id}:{secret}"));
             headers.push(("Authorization", format!("Basic {encoded}")));
@@ -568,7 +635,10 @@ fn apply_client_auth(
         method => {
             set_param(params, "client_id", client_id);
             if method == "client_secret_post"
-                && let Some(secret) = client["client_secret"].as_str().filter(|s| !s.is_empty())
+                && let Some(secret) = client
+                    .get("client_secret")
+                    .and_then(JsonValue::as_str)
+                    .filter(|text| !text.is_empty())
             {
                 set_param(params, "client_secret", secret);
             }
@@ -577,69 +647,90 @@ fn apply_client_auth(
     Ok(())
 }
 
-fn parse_token_endpoint_response(response: &Fetched) -> Result<Value, OAuthError> {
-    let value: Option<Value> = serde_json::from_str(&response.body).ok();
-    if let Some(error) = value.as_ref().and_then(|v| v["error"].as_str()) {
+fn parse_token_endpoint_response(response: &Fetched) -> Result<JsonValue, OAuthError> {
+    let value = ultron_json::parse(&response.body).ok();
+    if let Some(error) = value
+        .as_ref()
+        .and_then(|obj| obj.get("error"))
+        .and_then(JsonValue::as_str)
+    {
         let message = value
             .as_ref()
-            .and_then(|v| v["error_description"].as_str())
-            .filter(|m| !m.is_empty())
+            .and_then(|obj| obj.get("error_description"))
+            .and_then(JsonValue::as_str)
+            .filter(|desc| !desc.is_empty())
             .unwrap_or(error);
         return Err(OAuthError::OAuth {
             code: error.into(),
             message: message.into(),
         });
     }
-    if !ok(response.status) {
+    if !is_ok(response.status) {
         return Err(OAuthError::OAuth {
             code: "server_error".into(),
             message: format!("HTTP {}: {}", response.status, response.body),
         });
     }
-    parse_tokens(&value.unwrap_or(Value::Null)).map_err(OAuthError::Other)
+    parse_tokens(&value.unwrap_or(JsonValue::Null)).map_err(OAuthError::Other)
 }
 
-/// A token endpoint request (`tokenRequest`): OAuth errors are read from the body before the status.
+/// A token endpoint request (`tokenRequest`): OAuth errors are read from the body before the
+/// status.
 fn token_request(
     authorization_server_url: &str,
-    metadata: Option<&Value>,
-    client: &Value,
+    metadata: Option<&JsonValue>,
+    client: &JsonValue,
     resource: Option<&str>,
     mut params: Vec<(String, String)>,
     fetch: &Fetcher,
-) -> Result<Value, OAuthError> {
-    let endpoint = match metadata.and_then(|m| m["token_endpoint"].as_str()) {
+) -> Result<JsonValue, OAuthError> {
+    let endpoint = match metadata
+        .and_then(|meta| meta.get("token_endpoint"))
+        .and_then(JsonValue::as_str)
+    {
         Some(endpoint) => endpoint.to_string(),
         None => parse_url(authorization_server_url)?
             .join("/token")
-            .map_err(|e| OAuthError::Other(e.to_string()))?
+            .map_err(|error| OAuthError::Other(error.to_string()))?
             .to_string(),
     };
     let url = secure_endpoint(&endpoint)?;
     if let Some(resource) = resource {
         set_param(&mut params, "resource", resource);
     }
+
     let mut headers = vec![
         ("Accept", "application/json".to_string()),
-        ("content-type", "application/x-www-form-urlencoded".to_string()),
+        (
+            "content-type",
+            "application/x-www-form-urlencoded".to_string(),
+        ),
     ];
-    let supported = metadata.map_or_default(|m| string_list(&m["token_endpoint_auth_methods_supported"]));
+    let supported = metadata
+        .map_or_else(Default::default, |meta| string_list(meta.get("token_endpoint_auth_methods_supported")));
     apply_client_auth(client, &supported, &mut headers, &mut params)?;
-    let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let body = ai::oauth_flow::form_urlencode(&pairs);
-    let response = fetch.send(reqwest::Method::POST, url.as_str(), &headers, Some(body))?;
+
+    let pairs: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(key, val)| (key.as_str(), val.as_str()))
+        .collect();
+    let body = ai_auth::oauth_flow::form_urlencode(&pairs);
+    let url_string = url.to_string();
+    let response = fetch.send(Method::Post, &url_string, &headers, Some(body))?;
     parse_token_endpoint_response(&response)
 }
 
 /// `registerClient`: dynamic client registration.
 fn register_client(
     authorization_server_url: &str,
-    metadata: Option<&Value>,
-    client_metadata: &Map<String, Value>,
+    metadata: Option<&JsonValue>,
+    client_metadata: &JsonMap,
     scope: Option<&str>,
     fetch: &Fetcher,
-) -> Result<Value, OAuthError> {
-    let endpoint = metadata.and_then(|m| m["registration_endpoint"].as_str());
+) -> Result<JsonValue, OAuthError> {
+    let endpoint = metadata
+        .and_then(|meta| meta.get("registration_endpoint"))
+        .and_then(JsonValue::as_str);
     if metadata.is_some() && endpoint.is_none() {
         return Err(OAuthError::Other(
             "Authorization server does not support dynamic client registration".into(),
@@ -649,23 +740,24 @@ fn register_client(
         Some(endpoint) => endpoint.to_string(),
         None => parse_url(authorization_server_url)?
             .join("/register")
-            .map_err(|e| OAuthError::Other(e.to_string()))?
+            .map_err(|error| OAuthError::Other(error.to_string()))?
             .to_string(),
     };
+
     let mut body = client_metadata.clone();
-    if let Some(scope) = scope.filter(|s| !s.is_empty()) {
-        body.insert("scope".into(), json!(scope));
+    if let Some(scope) = scope.filter(|text| !text.is_empty()) {
+        body.insert("scope".into(), JsonValue::from(scope));
     }
     let response = fetch.send(
-        reqwest::Method::POST,
+        Method::Post,
         &url,
         &[
             ("Accept", "application/json".into()),
             ("content-type", "application/json".into()),
         ],
-        Some(Value::Object(body).to_string()),
+        Some(JsonValue::Object(body).to_string()),
     )?;
-    if !ok(response.status) {
+    if !is_ok(response.status) {
         return Err(OAuthError::Refused(format!(
             "OAuth dynamic client registration failed with status {}: {}",
             response.status, response.body
@@ -674,19 +766,21 @@ fn register_client(
     parse_client_information(&json_body(&response)?).map_err(OAuthError::Other)
 }
 
-fn validate_authorization_metadata(metadata: &Value) -> Result<(), OAuthError> {
-    if !string_list(&metadata["response_types_supported"])
+fn validate_authorization_metadata(metadata: &JsonValue) -> Result<(), OAuthError> {
+    if !string_list(metadata.get("response_types_supported"))
         .iter()
-        .any(|t| t == "code")
+        .any(|kind| kind == "code")
     {
         return Err(OAuthError::Other(
             "Authorization server does not support authorization codes".into(),
         ));
     }
-    if metadata["code_challenge_methods_supported"].is_array()
-        && !string_list(&metadata["code_challenge_methods_supported"])
+    if metadata
+        .get("code_challenge_methods_supported")
+        .is_some_and(JsonValue::is_array)
+        && !string_list(metadata.get("code_challenge_methods_supported"))
             .iter()
-            .any(|m| m == "S256")
+            .any(|method| method == "S256")
     {
         return Err(OAuthError::Other(
             "Authorization server does not support PKCE S256".into(),
@@ -695,12 +789,15 @@ fn validate_authorization_metadata(metadata: &Value) -> Result<(), OAuthError> {
     Ok(())
 }
 
-fn authorization_endpoint_url(authorization_server_url: &str, metadata: Option<&Value>) -> Result<Url, OAuthError> {
-    match metadata.and_then(|m| m["authorization_endpoint"].as_str()) {
+fn auth_endpoint_url(issuer_url: &str, metadata: Option<&JsonValue>) -> Result<Url, OAuthError> {
+    match metadata
+        .and_then(|meta| meta.get("authorization_endpoint"))
+        .and_then(JsonValue::as_str)
+    {
         Some(endpoint) => parse_url(endpoint),
-        None => parse_url(authorization_server_url)?
+        None => parse_url(issuer_url)?
             .join("/authorize")
-            .map_err(|e| OAuthError::Other(e.to_string())),
+            .map_err(|error| OAuthError::Other(error.to_string())),
     }
 }
 
@@ -710,12 +807,12 @@ fn apply_optional_auth_params(
     scope: Option<&str>,
     resource: Option<&str>,
 ) {
-    if let Some(state) = state.filter(|s| !s.is_empty()) {
+    if let Some(state) = state.filter(|text| !text.is_empty()) {
         set_param(pairs, "state", state);
     }
-    if let Some(scope) = scope.filter(|s| !s.is_empty()) {
+    if let Some(scope) = scope.filter(|text| !text.is_empty()) {
         set_param(pairs, "scope", scope);
-        if scope.split_whitespace().any(|s| s == "offline_access") {
+        if scope.split_whitespace().any(|word| word == "offline_access") {
             set_param(pairs, "prompt", "consent");
         }
     }
@@ -727,8 +824,8 @@ fn apply_optional_auth_params(
 /// `startAuthorization`: the authorization URL (PKCE S256) and the code verifier.
 fn start_authorization(
     authorization_server_url: &str,
-    metadata: Option<&Value>,
-    client: &Value,
+    metadata: Option<&JsonValue>,
+    client: &JsonValue,
     redirect_url: &str,
     scope: Option<&str>,
     state: Option<&str>,
@@ -737,38 +834,49 @@ fn start_authorization(
     if let Some(metadata) = metadata {
         validate_authorization_metadata(metadata)?;
     }
-    let mut url = authorization_endpoint_url(authorization_server_url, metadata)?;
-    let (verifier, challenge) = ai::oauth_flow::generate_pkce();
-    let mut pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    let mut url = auth_endpoint_url(authorization_server_url, metadata)?;
+    let (verifier, challenge) = ai_auth::oauth_flow::generate_pkce();
+    let mut pairs: Vec<(String, String)> = url.query_pairs();
+
     set_param(&mut pairs, "response_type", "code");
     set_param(
         &mut pairs,
         "client_id",
-        client["client_id"].as_str().unwrap_or_default(),
+        client
+            .get("client_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default(),
     );
     set_param(&mut pairs, "code_challenge", &challenge);
     set_param(&mut pairs, "code_challenge_method", "S256");
     set_param(&mut pairs, "redirect_uri", redirect_url);
     apply_optional_auth_params(&mut pairs, state, scope, resource);
-    url.query_pairs_mut().clear().extend_pairs(pairs.iter());
+
+    let encoded_query = ultron_encoding::encode_query_pairs(&pairs);
+    url.set_query(Some(&encoded_query));
     Ok((url.to_string(), verifier))
 }
 
 /// `withScope`: a response without `scope` grants the requested one.
-fn with_scope(mut tokens: Value, scope: Option<&str>) -> Value {
+fn with_scope(mut tokens: JsonValue, scope: Option<&str>) -> JsonValue {
     if tokens.get("scope").is_none()
-        && let Some(scope) = scope.filter(|s| !s.is_empty())
+        && let Some(scope) = scope.filter(|text| !text.is_empty())
+        && let Some(map) = tokens.as_object_mut()
     {
-        tokens["scope"] = json!(scope);
+        map.insert("scope".into(), JsonValue::from(scope));
     }
     tokens
 }
 
 /// `stepUpScope`: the challenged scopes plus the ones granted so far.
 pub fn step_up_scope(granted: Option<&str>, challenged: Option<&str>) -> Option<String> {
-    let challenged = challenged.filter(|s| !s.is_empty())?;
+    let challenged = challenged.filter(|text| !text.is_empty())?;
     let mut scopes: Vec<&str> = Vec::new();
-    for scope in granted.into_iter().chain([challenged]).flat_map(str::split_whitespace) {
+    for scope in granted
+        .into_iter()
+        .chain([challenged])
+        .flat_map(str::split_whitespace)
+    {
         if !scopes.contains(&scope) {
             scopes.push(scope);
         }
@@ -776,29 +884,36 @@ pub fn step_up_scope(granted: Option<&str>, challenged: Option<&str>) -> Option<
     Some(scopes.join(" "))
 }
 
-fn discover_or_cached_server(provider: &Provider<'_>, options: &FlowOptions) -> Result<ServerInfo, OAuthError> {
+fn discover_or_cached_server(
+    provider: &Provider<'_>,
+    options: &FlowOptions,
+) -> Result<ServerInfo, OAuthError> {
     let metadata_url = options
-        .authorization_server_metadata_url
+        .auth_metadata_url
         .as_deref()
         .map(secure_endpoint)
         .transpose()?
-        .map(|u| u.to_string());
+        .map(|url| url.to_string());
     let cached = if metadata_url.is_some() {
         None
     } else {
         provider.discovery_state()?
     };
-    let discovered = match cached.as_ref().and_then(|c| c["authorizationServerUrl"].as_str()) {
+
+    let discovered = match cached
+        .as_ref()
+        .and_then(|obj| obj.get("authorizationServerUrl"))
+        .and_then(JsonValue::as_str)
+    {
         Some(url) => {
-            let cached = cached.as_ref().unwrap_or(&Value::Null);
+            let cached = cached.as_ref().unwrap_or(&JsonValue::Null);
+            let metadata = match cached.get("authorizationServerMetadata") {
+                Some(meta) => Some(meta.clone()),
+                None => discover_auth_metadata(url, &options.fetch, options.skip_issuer_validation)?,
+            };
             ServerInfo {
                 authorization_server_url: url.to_string(),
-                metadata: match cached.get("authorizationServerMetadata") {
-                    Some(metadata) => Some(metadata.clone()),
-                    None => {
-                        discover_authorization_server_metadata(url, &options.fetch, options.skip_issuer_validation)?
-                    }
-                },
+                metadata,
                 resource_metadata: cached.get("resourceMetadata").cloned(),
             }
         }
@@ -821,7 +936,7 @@ fn resolve_or_register_client(
     options: &FlowOptions,
     discovered: &ServerInfo,
     scope: Option<&str>,
-) -> Result<Value, OAuthError> {
+) -> Result<JsonValue, OAuthError> {
     if let Some(client) = provider.client_information()? {
         return Ok(client);
     }
@@ -845,20 +960,28 @@ fn exchange_authorization_code(
     provider: &Provider<'_>,
     options: &FlowOptions,
     discovered: &ServerInfo,
-    client: &Value,
+    client: &JsonValue,
     resource: Option<&str>,
     scope: Option<&str>,
     code: &str,
 ) -> Result<FlowResult, OAuthError> {
     let metadata = discovered.metadata.as_ref();
     if let Some(metadata) = metadata
-        && (options.iss.is_some() || metadata["authorization_response_iss_parameter_supported"] == true)
+        && (options.iss.is_some()
+            || metadata
+                .get("authorization_response_iss_parameter_supported")
+                .and_then(JsonValue::as_bool)
+                == Some(true))
     {
-        let issuer = metadata["issuer"].as_str().unwrap_or_default();
+        let issuer = metadata
+            .get("issuer")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
         if options.iss.as_deref() != Some(issuer) {
             return Err(issuer_mismatch(issuer, options.iss.as_deref()));
         }
     }
+
     let verifier = provider.code_verifier()?;
     let tokens = token_request(
         &discovered.authorization_server_url,
@@ -877,17 +1000,37 @@ fn exchange_authorization_code(
     Ok(FlowResult::Authorized)
 }
 
+fn merge_refreshed_tokens(refresh_token: &str, tokens: JsonValue) -> JsonValue {
+    let mut merged = JsonMap::new();
+    merged.insert("refresh_token".into(), JsonValue::from(refresh_token));
+    if let JsonValue::Object(tokens) = tokens {
+        for (key, val) in tokens {
+            merged.insert(key, val);
+        }
+    }
+    JsonValue::Object(merged)
+}
+
 fn try_refresh_tokens(
     provider: &Provider<'_>,
     options: &FlowOptions,
     discovered: &ServerInfo,
-    client: &Value,
+    client: &JsonValue,
     resource: Option<&str>,
 ) -> Result<bool, OAuthError> {
-    let existing = if options.skip_refresh { None } else { provider.tokens()? };
-    let Some(refresh_token) = existing.as_ref().and_then(|t| t["refresh_token"].as_str()) else {
+    let existing = if options.skip_refresh {
+        None
+    } else {
+        provider.tokens()?
+    };
+    let Some(refresh_token) = existing
+        .as_ref()
+        .and_then(|obj| obj.get("refresh_token"))
+        .and_then(JsonValue::as_str)
+    else {
         return Ok(false);
     };
+
     let refreshed = token_request(
         &discovered.authorization_server_url,
         discovered.metadata.as_ref(),
@@ -901,17 +1044,18 @@ fn try_refresh_tokens(
     );
     match refreshed {
         Ok(tokens) => {
-            let mut merged = Map::new();
-            merged.insert("refresh_token".into(), json!(refresh_token));
-            if let Value::Object(tokens) = tokens {
-                merged.extend(tokens);
-            }
-            let granted = existing.as_ref().and_then(|t| t["scope"].as_str());
-            provider.save_tokens(&with_scope(Value::Object(merged), granted))?;
+            let merged = merge_refreshed_tokens(refresh_token, tokens);
+            let granted = existing
+                .as_ref()
+                .and_then(|obj| obj.get("scope"))
+                .and_then(JsonValue::as_str);
+            provider.save_tokens(&with_scope(merged, granted))?;
             Ok(true)
         }
         Err(error @ OAuthError::Refused(_)) => Err(error),
-        Err(OAuthError::OAuth { code, message }) if code != "server_error" => Err(OAuthError::OAuth { code, message }),
+        Err(OAuthError::OAuth { code, message }) if code != "server_error" => {
+            Err(OAuthError::OAuth { code, message })
+        }
         Err(_) => Ok(false),
     }
 }
@@ -923,19 +1067,20 @@ fn run_flow(provider: &Provider<'_>, options: &FlowOptions) -> Result<FlowResult
     let resource_scopes = discovered
         .resource_metadata
         .as_ref()
-        .map(|m| string_list(&m["scopes_supported"]).join(" "));
+        .map(|meta| string_list(meta.get("scopes_supported")).join(" "));
     let scope = [
         options.scope.clone(),
         resource_scopes,
         provider
             .client_metadata
             .get("scope")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .map(String::from),
     ]
     .into_iter()
     .flatten()
-    .find(|s| !s.is_empty());
+    .find(|text| !text.is_empty());
+
     let client = resolve_or_register_client(provider, options, &discovered, scope.as_deref())?;
     if let Some(code) = &options.authorization_code {
         return exchange_authorization_code(
@@ -951,6 +1096,7 @@ fn run_flow(provider: &Provider<'_>, options: &FlowOptions) -> Result<FlowResult
     if try_refresh_tokens(provider, options, &discovered, &client, resource.as_deref())? {
         return Ok(FlowResult::Authorized);
     }
+
     let state = provider.state()?;
     let (url, verifier) = start_authorization(
         &discovered.authorization_server_url,
@@ -966,10 +1112,13 @@ fn run_flow(provider: &Provider<'_>, options: &FlowOptions) -> Result<FlowResult
     Ok(FlowResult::Redirect)
 }
 
-/// `authorizeMcp`: the flow, retried once without the client (`invalid_client`) or the tokens (`invalid_grant`).
+/// `authorizeMcp`: the flow, retried once without the client (`invalid_client`) or the tokens
+/// (`invalid_grant`).
 pub fn authorize(provider: &Provider<'_>, options: &FlowOptions) -> Result<FlowResult, OAuthError> {
     match run_flow(provider, options) {
-        Err(OAuthError::OAuth { code, .. }) if code == "invalid_client" || code == "unauthorized_client" => {
+        Err(OAuthError::OAuth { code, .. })
+            if code == "invalid_client" || code == "unauthorized_client" =>
+        {
             provider.invalidate("all")?;
             run_flow(provider, options)
         }

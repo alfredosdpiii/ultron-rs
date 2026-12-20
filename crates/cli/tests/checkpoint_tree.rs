@@ -1,7 +1,7 @@
 //! The interactive client marks the tree entries that have a working-tree checkpoint (with a commit) for `/tree`'s
 //! restore key; skipped checkpoints and other entries stay unmarked, and without checkpoints the tree is unchanged.
 
-use serde_json::json;
+
 
 #[test]
 fn cli_checkpoint_tree_marks_entries_with_a_commit() {
@@ -27,7 +27,7 @@ fn cli_checkpoint_tree_marks_entries_with_a_commit() {
         tree
     );
     assert_eq!(
-        cli::interactive::mark_checkpoints(tree.clone(), &serde_json::Value::Null),
+        cli::interactive::mark_checkpoints(tree.clone(), &ultron_json::JsonValue::Null),
         tree
     );
 }

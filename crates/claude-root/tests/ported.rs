@@ -2,6 +2,11 @@
 //! expectations of the TypeScript tests.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+mod common;
+
 use ai::AbortSignal;
 use claude_root::child::{StreamStats, child_claude_args, child_claude_model, child_result, fold_stream_line};
 use claude_root::claude_cli::{parse_flags, skip_permissions_args};
@@ -18,7 +23,8 @@ use claude_root::mcp_server::parse_mcp_args;
 use claude_root::self_cmd::SelfCommand;
 use claude_root::worker_root::subscription_root;
 use jsrt::string::shell_quote;
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::core::claude_root_requested;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
@@ -144,18 +150,18 @@ fn claude_root_launcher_runs_claude_with_the_repl_as_the_only_tool() {
             ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".to_string(), "0".to_string()),
         ]
     );
-    let mcp: Value = serde_json::from_str(&built.files[0].1).unwrap();
+    let mcp: Value = ultron_json::parse(&built.files[0].1).unwrap();
     assert_eq!(
         mcp,
         // Rust adds `--root-model` (the root runs `sonnet`, not the default): Ultron children that name no model
         // run on it (claude_root_launcher_tells_the_server_the_roots_model_unless_it_is_the_default).
         json!({"mcpServers": {"ultron": {"type": "stdio", "command": "node", "args": ["cli.js", "mcp", "--no-instructions", "--socket", "/run/s.sock", "--root-model", "sonnet"]}}})
     );
-    let settings: Value = serde_json::from_str(&built.files[1].1).unwrap();
-    assert_eq!(settings["permissions"], json!({"allow": ["mcp__ultron__rlm"]}));
+    let settings: Value = ultron_json::parse(&built.files[1].1).unwrap();
+    assert_eq!(settings.at("permissions"), &json!({"allow": ["mcp__ultron__rlm"]}));
     assert_eq!(
-        settings["hooks"]["UserPromptSubmit"][0]["hooks"][0],
-        json!({"type": "command", "command": "node cli.js hook user-prompt --socket /run/s.sock", "timeout": 60})
+        settings.at("hooks").at("UserPromptSubmit").idx(0).at("hooks").idx(0),
+        &json!({"type": "command", "command": "node cli.js hook user-prompt --socket /run/s.sock", "timeout": 60})
     );
     assert_eq!(built.watch_command, "node cli.js watch --socket /run/s.sock");
     // --keep-mcp, --keep-settings and --no-hooks.
@@ -166,7 +172,7 @@ fn claude_root_launcher_runs_claude_with_the_repl_as_the_only_tool() {
     let built = build(&["mcp-config"], &kept, &no_env, Vec::new());
     assert!(!built.args.iter().any(|i| i == "--strict-mcp-config"));
     assert!(!built.args.iter().any(|i| i == "--setting-sources"));
-    let settings: Value = serde_json::from_str(&built.files[1].1).unwrap();
+    let settings: Value = ultron_json::parse(&built.files[1].1).unwrap();
     assert_eq!(settings, json!({"permissions": {"allow": ["mcp__ultron__rlm"]}}));
 }
 
@@ -251,7 +257,7 @@ fn claude_root_claude_root_environment_for_the_worker() {
         .find(|(k, _)| k == claude_root::worker_root::SELF_COMMAND_ENV)
         .unwrap()
         .1;
-    let parts: Vec<String> = serde_json::from_str(command).unwrap();
+    let parts: Vec<String> = ultron_json::from_json_str(command).unwrap();
     assert_eq!(parts[0], std::env::current_exe().unwrap().display().to_string());
 }
 
@@ -278,9 +284,9 @@ impl McpHandlers for Fake {
     fn call_tool(
         &self,
         _: &str,
-        args: Map<String, Value>,
+        args: Map,
         signal: &AbortSignal,
-        _: Map<String, Value>,
+        _: Map,
     ) -> Result<Value, String> {
         if args.get("code") == Some(&json!("wait")) {
             *WAITING.lock().unwrap() = true;
@@ -342,13 +348,13 @@ impl Session {
     fn next(&mut self) -> Value {
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
+        ultron_json::parse(&line).unwrap()
     }
 
     fn request(&mut self, id: i64, method: &str, params: Value) -> Value {
         self.line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string());
         loop {
-            if let Some(found) = self.seen.iter().find(|m| m["id"] == id) {
+            if let Some(found) = self.seen.iter().find(|m| m.at("id").as_i64() == Some(id)) {
                 return found.clone();
             }
             let message = self.next();
@@ -370,35 +376,35 @@ fn claude_root_mcp_initialize_tools_prompts_and_resources() {
         "initialize",
         json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}),
     );
-    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(init["result"]["serverInfo"]["name"], "ultron");
-    assert_eq!(init["result"]["instructions"], "GUIDE");
+    assert_eq!(init.at("result").at("protocolVersion").as_str(), Some("2025-06-18"));
+    assert_eq!(init.at("result").at("serverInfo").at("name").as_str(), Some("ultron"));
+    assert_eq!(init.at("result").at("instructions").as_str(), Some("GUIDE"));
     for capability in ["tools", "prompts", "resources"] {
-        assert!(init["result"]["capabilities"][capability].is_object());
+        assert!(init.at("result").at("capabilities").at(capability).is_object());
     }
     // An unknown version gets the newest one the server speaks.
     let newest = session.request(2, "initialize", json!({"protocolVersion": "1999-01-01"}));
-    assert_eq!(newest["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(newest.at("result").at("protocolVersion").as_str(), Some("2025-11-25"));
     assert_eq!(
-        session.request(3, "tools/list", json!({}))["result"]["tools"][0]["name"],
-        "rlm"
+        session.request(3, "tools/list", json!({})).at("result").at("tools").idx(0).at("name").as_str(),
+        Some("rlm")
     );
     assert_eq!(
-        session.request(4, "tools/call", json!({"name": "rlm", "arguments": {"code": "1"}}))["result"],
-        json!({"content": [{"type": "text", "text": "ran 1"}]})
+        session.request(4, "tools/call", json!({"name": "rlm", "arguments": {"code": "1"}})).at("result"),
+        &json!({"content": [{"type": "text", "text": "ran 1"}]})
     );
     assert_eq!(
-        session.request(5, "tools/call", json!({"name": "bash", "arguments": {}}))["error"]["code"],
-        -32602
+        session.request(5, "tools/call", json!({"name": "bash", "arguments": {}})).at("error").at("code").as_i64(),
+        Some(-32602)
     );
     assert_eq!(
-        session.request(6, "prompts/get", json!({"name": "ultron-guide"}))["result"]["messages"],
-        json!([{"role": "user", "content": {"type": "text", "text": "GUIDE"}}])
+        session.request(6, "prompts/get", json!({"name": "ultron-guide"})).at("result").at("messages"),
+        &json!([{"role": "user", "content": {"type": "text", "text": "GUIDE"}}])
     );
     let read = session.request(7, "resources/read", json!({"uri": "ultron://guide"}));
-    assert_eq!(read["result"]["contents"][0]["uri"], "ultron://guide");
-    assert_eq!(read["result"]["contents"][0]["text"], "GUIDE");
-    assert_eq!(session.request(8, "no/such", json!({}))["error"]["code"], -32601);
+    assert_eq!(read.at("result").at("contents").idx(0).at("uri").as_str(), Some("ultron://guide"));
+    assert_eq!(read.at("result").at("contents").idx(0).at("text").as_str(), Some("GUIDE"));
+    assert_eq!(session.request(8, "no/such", json!({})).at("error").at("code").as_i64(), Some(-32601));
     session.end();
 }
 
@@ -414,12 +420,12 @@ fn claude_root_mcp_cancelled_notification_aborts_the_call() {
     session
         .line(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}).to_string());
     let cancelled = session.next();
-    assert_eq!(cancelled["id"], 1);
-    assert_eq!(cancelled["error"]["message"], "cancelled");
+    assert_eq!(cancelled.at("id").as_i64(), Some(1));
+    assert_eq!(cancelled.at("error").at("message").as_str(), Some("cancelled"));
     session.line("not json");
     let parse = session.next();
-    assert_eq!(parse["id"], Value::Null);
-    assert_eq!(parse["error"]["code"], -32700);
+    assert_eq!(parse.at("id"), &Value::Null);
+    assert_eq!(parse.at("error").at("code").as_i64(), Some(-32700));
     session.end();
 }
 
@@ -458,7 +464,7 @@ fn claude_root_mcp_server_flags_are_checked() {
 #[test]
 fn claude_root_control_socket_owner_only_registry_requests_and_hooks() {
     use std::os::unix::fs::PermissionsExt;
-    let runtime = tempfile::Builder::new().prefix("ucr-").tempdir_in("/tmp").unwrap();
+    let runtime = crate::common::tempdir_in("/tmp", "ucr-").unwrap();
     let runtime_dir = runtime.path().display().to_string();
     let var = move |k: &str| (k == "XDG_RUNTIME_DIR").then(|| runtime_dir.clone());
     let dir = control_dir(&var).unwrap();
@@ -476,11 +482,11 @@ fn claude_root_control_socket_owner_only_registry_requests_and_hooks() {
     };
     let server = start_control_server(
         &record,
-        Arc::new(|request: Map<String, Value>| {
-            if request["op"] == "fail" {
+        Arc::new(|request: Map| {
+            if request.at("op").as_str() == Some("fail") {
                 return Err("nope".into());
             }
-            Ok(json!({"echo": request["op"]}))
+            Ok(json!({"echo": request.at("op")}))
         }),
         &dir,
     )
@@ -516,7 +522,7 @@ fn claude_root_control_socket_owner_only_registry_requests_and_hooks() {
     );
     // A hook finds the server by the session id in its input and prints the server's answer.
     let output = claude_root::hooks::run_hook("stop", None, r#"{"session_id":"sess-a"}"#, &var);
-    assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), json!({"echo": "hook"}));
+    assert_eq!(ultron_json::parse(&output).unwrap(), json!({"echo": "hook"}));
     server.close();
     assert!(list_servers(&dir).is_empty());
     // Without a server, hooks are quiet.
@@ -527,14 +533,14 @@ fn claude_root_control_socket_owner_only_registry_requests_and_hooks() {
 
 #[test]
 fn claude_root_registry_drops_dead_servers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let dead = json!({"name": "gone", "pid": 999_999_999u64, "socket": dir.path().join("gone.sock").display().to_string(), "cwd": "/w", "startedAt": 5});
     std::fs::write(dir.path().join("gone.json"), dead.to_string()).unwrap();
     std::fs::write(dir.path().join("gone.sock"), "").unwrap();
     let alive = |name: &str, started: i64, parent: Option<&str>| {
         let mut record = json!({"name": name, "pid": std::process::id(), "socket": format!("/s/{name}"), "cwd": "/w", "startedAt": started});
         if let Some(parent) = parent {
-            record["parent"] = json!(parent);
+            record.set("parent", json!(parent));
         }
         std::fs::write(dir.path().join(format!("{name}.json")), record.to_string()).unwrap();
     };
@@ -594,7 +600,7 @@ fn claude_root_external_root_waiting_events_lead_the_next_result() {
     );
     let failed = root.run_cell("raise", &signal);
     assert!(failed.is_error);
-    assert!(failed.content[0]["text"].as_str().unwrap().contains("ZeroDivision"));
+    assert!(failed.content[0].at("text").as_str().unwrap().contains("ZeroDivision"));
     assert_eq!(*calls.lock().unwrap(), strings(&["x = 1", "x", "raise"]));
     assert_eq!(root.cells(), 3);
 }
@@ -691,7 +697,7 @@ fn claude_root_stream_json_turns_count_responses_not_blocks() {
     assert_eq!((stats.turns, stats.tool_calls, stats.text.as_str()), (2, 1, "Done."));
     assert_eq!(stats.model.as_deref(), Some("claude-code/claude-sonnet-5"));
     let result = result.unwrap();
-    assert_eq!(result["result"], "Done.");
+    assert_eq!(result.at("result").as_str(), Some("Done."));
     // The task result: usage summed over the cache fields, cost and wall time kept.
     let mut final_message = result;
     final_message.insert(
@@ -709,8 +715,9 @@ fn claude_root_stream_json_turns_count_responses_not_blocks() {
         child_result(None, &stats, Some(3), " boom \n").unwrap_err(),
         "claude exited with code 3 without a result: boom"
     );
-    let failed: Map<String, Value> =
-        serde_json::from_value(json!({"type": "result", "is_error": true, "subtype": "error_max_turns"})).unwrap();
+    let Value::Object(failed) = json!({"type": "result", "is_error": true, "subtype": "error_max_turns"}) else {
+        unreachable!()
+    };
     let empty = StreamStats::default();
     assert_eq!(
         child_result(Some(&failed), &empty, Some(1), "").unwrap_err(),

@@ -1,14 +1,14 @@
-//! Where sessions live and how they are found (`jsonl/repo.ts`): under a sessions root, one directory per cwd
-//! (`--<cwd with separators as dashes>--`), one file per session (`<createdAt ISO with ':' and '.' as '-'>_<id>.jsonl`)
-//! whose first line is its header. Every reader of a sessions root lists, finds and reads headers through here.
+//! Where sessions live and how they are found (`jsonl/repo.ts`): under a sessions root, one
+//! directory per cwd (`--<cwd with separators as dashes>--`), one file per session
+//! (`<createdAt ISO with ':' and '.' as '-'>_<id>.jsonl`) whose first line is its header.
 
 use crate::codec::{self, ParsedHeader};
 use crate::io;
 use crate::legacy_v3::normalize_header;
 use crate::repo::Metadata;
-use serde_json::{Map, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub fn session_directory_name(cwd: &str) -> String {
     let trimmed = cwd.strip_prefix(['/', '\\']).unwrap_or(cwd);
@@ -26,11 +26,10 @@ pub fn absolute(path: &str) -> String {
     jsrt::path::resolve(&base.to_string_lossy(), path)
 }
 
-/// What a file's first line says it is, as the selectors and readers that take any file check it (loosely: a
-/// native header is any object with `kind: "header"`, a Pi header any object with `type: "session"`).
+/// What a file's first line says it is, as selectors and readers check it loosely.
 pub enum HeaderLine {
-    Native(Map<String, Value>),
-    Pi(Map<String, Value>),
+    Native(Map),
+    Pi(Map),
     /// JSON, but neither.
     Other,
     NotJson,
@@ -38,12 +37,14 @@ pub enum HeaderLine {
 
 impl HeaderLine {
     pub fn parse(line: &str) -> HeaderLine {
-        match serde_json::from_str::<Value>(line) {
+        match ultron_json::parse(line) {
             Err(_) => HeaderLine::NotJson,
             Ok(Value::Object(map)) if map.get("kind").and_then(Value::as_str) == Some("header") => {
                 HeaderLine::Native(map)
             }
-            Ok(Value::Object(map)) if map.get("type").and_then(Value::as_str) == Some("session") => HeaderLine::Pi(map),
+            Ok(Value::Object(map)) if map.get("type").and_then(Value::as_str) == Some("session") => {
+                HeaderLine::Pi(map)
+            }
             Ok(_) => HeaderLine::Other,
         }
     }
@@ -54,7 +55,7 @@ impl HeaderLine {
     }
 
     /// The header of a native session file.
-    pub fn native(self) -> Option<Map<String, Value>> {
+    pub fn native(self) -> Option<Map> {
         match self {
             HeaderLine::Native(header) => Some(header),
             _ => None,
@@ -63,11 +64,11 @@ impl HeaderLine {
 }
 
 #[doc(hidden)]
-pub fn metadata_from_header_for_test(header: &Map<String, Value>, path: &Path, modified_at: f64) -> Metadata {
+pub fn metadata_from_header_for_test(header: &Map, path: &Path, modified_at: f64) -> Metadata {
     metadata_from_header(header, path, modified_at)
 }
 
-pub(crate) fn metadata_from_header(header: &Map<String, Value>, path: &Path, modified_at: f64) -> Metadata {
+pub(crate) fn metadata_from_header(header: &Map, path: &Path, modified_at: f64) -> Metadata {
     Metadata {
         id: codec::header_str(header, "id").unwrap_or("").into(),
         created_at: codec::header_i64(header, "createdAt").unwrap_or(0),
@@ -76,24 +77,27 @@ pub(crate) fn metadata_from_header(header: &Map<String, Value>, path: &Path, mod
         path: path.to_path_buf(),
         modified_at,
         parent_session_id: codec::header_str(header, "parentSessionId").map(str::to_string),
-        legacy_parent_session_path: codec::header_str(header, "legacyParentSessionPath").map(str::to_string),
+        legacy_parent_session_path: codec::header_str(header, "legacyParentSessionPath")
+            .map(str::to_string),
     }
 }
 
-/// The metadata of one session file from its header line (format 4, or a legacy Pi v3 header as format 4 reads it),
+/// The metadata of one session file from its header line (format 4, or legacy Pi v3 normalized),
 /// or `None` when it is not a session.
 pub fn read_metadata(path: &Path) -> Option<Metadata> {
     let (line, _) = io::first_line(path).ok()?;
     let modified = io::mtime_ms(path).unwrap_or(0.0);
     match codec::parse_header(&line).ok()? {
         ParsedHeader::V4(header) => Some(metadata_from_header(&header, path, modified)),
-        ParsedHeader::V3(header) => Some(metadata_from_header(&normalize_header(&header), path, modified)),
+        ParsedHeader::V3(header) => {
+            Some(metadata_from_header(&normalize_header(&header), path, modified))
+        }
     }
 }
 
 /// The per-cwd directories under `root`.
 pub(crate) fn session_directories(root: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(root).map_or_default(|entries| {
+    std::fs::read_dir(root).map_or_else(|_| Vec::new(), |entries| {
         entries
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -104,16 +108,20 @@ pub(crate) fn session_directories(root: &Path) -> Vec<PathBuf> {
 
 /// The `.jsonl` files of one session directory.
 pub(crate) fn directory_files(directory: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(directory).map_or_default(|entries| {
+    std::fs::read_dir(directory).map_or_else(|_| Vec::new(), |entries| {
         entries
             .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(".jsonl"))
+            .filter(|e| {
+                e.file_type().is_ok_and(|t| t.is_file())
+                    && e.file_name().to_string_lossy().ends_with(".jsonl")
+            })
             .map(|e| e.path())
             .collect()
     })
 }
 
-/// Every session file under `root` (`<root>/<dir>/<file>.jsonl`), in no particular order; headers are not read.
+/// Every session file under `root` (`<root>/<dir>/<file>.jsonl`), in no particular order; headers
+/// are not read.
 pub fn session_files(root: &Path) -> Vec<PathBuf> {
     session_directories(root)
         .iter()
@@ -131,21 +139,22 @@ pub fn sort_newest(sessions: &mut [Metadata]) {
     });
 }
 
-/// The sessions under `root` started in `cwd` (every cwd when `None`), most recently modified first. Every directory
-/// is accounted for: the directory name is lossy (`/a/b` and `/a-b` share one), so the header's cwd decides.
+/// The sessions under `root` started in `cwd` (every cwd when `None`), most recently modified
+/// first. Every directory is accounted for: the directory name is lossy, so the header's cwd
+/// decides.
 pub fn list(root: &Path, cwd: Option<&str>) -> Vec<Metadata> {
     crate::index::list_metadata(root, cwd)
 }
 
-/// The session `id` under `root` (`resolveSession` of the server): none, or an error when more than one file has it.
+/// The session `id` under `root` (`resolveSession` of the server): none, or an error when more
+/// than one file has it.
 pub fn find(root: &Path, id: &str) -> Result<Option<Metadata>, String> {
     crate::index::find_metadata(root, id)
 }
 
-/// Read a session file's transactions without opening the session (its worker may be writing it): every line after
-/// the header (as `readline` reads them, so a last line still being written does not parse), unless `skip(line)` (a
-/// cheap filter on the raw text), decoded as its writes with legacy names renamed. `each` gets `None` for a line that
-/// is not JSON.
+/// Read a session file's transactions without opening the session: every line after the header,
+/// unless `skip(line)`, decoded as its writes with legacy names renamed. `each` gets `None` for a
+/// line that is not JSON.
 pub fn scan_writes(
     path: &Path,
     skip: impl Fn(&str) -> bool,
@@ -167,7 +176,7 @@ pub fn scan_writes(
         if line.is_empty() || skip(line) {
             continue;
         }
-        let Ok(parsed) = serde_json::from_str::<Value>(line) else {
+        let Ok(parsed) = ultron_json::parse(line) else {
             each(None);
             continue;
         };

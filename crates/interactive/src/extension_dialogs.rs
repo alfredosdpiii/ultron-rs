@@ -6,10 +6,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use theme::{Fg, Theme};
-use tui::Editor;
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::Loader;
+use tui::editor::Editor;
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::select::Loader;
 use tui::{Component, Text};
 
 use crate::components::{key_hint, key_text};
@@ -94,7 +94,7 @@ impl ExtensionInputDialog {
     }
 
     /// `ExtensionInputComponent.handleMouse` (a `Container`): a press on the input's row moves its cursor.
-    pub fn handle_mouse(&mut self, event: &tui::MouseEvent, now: Instant) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, event: &tui::mouse::MouseEvent, now: Instant) -> Option<tui::mouse::MouseResult> {
         let title = match self.remaining(now) {
             Some(seconds) => format!("{} ({seconds}s)", self.title),
             None => self.title.clone(),
@@ -109,7 +109,7 @@ impl ExtensionInputDialog {
         if event.y < top || event.y >= top + rows {
             return None;
         }
-        let local = tui::MouseEvent {
+        let local = tui::mouse::MouseEvent {
             y: event.y - top,
             ..*event
         };
@@ -204,7 +204,7 @@ impl ExtensionEditorDialog {
 
     /// `ExtensionEditorComponent.handleMouse` (a `Container`): the editor's rows go to the `Editor` (a click moves
     /// its cursor, its autocomplete rows pick).
-    pub fn handle_mouse(&mut self, event: &tui::MouseEvent, rows: usize) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, event: &tui::mouse::MouseEvent, rows: usize) -> Option<tui::mouse::MouseResult> {
         let t = Rc::clone(&self.theme);
         let width = event.width;
         let mut top = 2 + Text::new(&t.fg(Fg::Accent, &self.title), 1, 0, None)
@@ -219,7 +219,7 @@ impl ExtensionEditorDialog {
         if event.y < top || event.y >= top + height as i64 {
             return None;
         }
-        let local = tui::MouseEvent {
+        let local = tui::mouse::MouseEvent {
             y: event.y - top,
             height,
             ..*event

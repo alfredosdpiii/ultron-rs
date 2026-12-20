@@ -3,22 +3,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use regex::Regex;
+use ultron_regex::Regex;
 
 use crate::discover::DiscoveredFile;
 use crate::model::{EntityFlow, OverlayEntry, Provenance, RouteAuthBoundary, SideEffect};
 
 static EX_ROUTE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*(get|post|put|patch|delete)\s+"([^"]+)"\s*,\s*([A-Za-z0-9_.]+)\s*,\s*:([a-zA-Z0-9_]+)"#)
-        .expect("valid ex route regex")
+    Regex::new(
+        r#"^\s*(get|post|put|patch|delete)\s+"([^"]+)"\s*,\s*([A-Za-z0-9_.]+)\s*,\s*:([a-zA-Z0-9_]+)"#,
+    )
+    .expect("valid ex route regex")
 });
 static PIPE_THROUGH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"pipe_through\s*\[([^\]]+)\]").expect("valid pipe_through regex"));
 static SCHEMA_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"schema\s+"([a-zA-Z0-9_]+)""#).expect("valid schema regex"));
 static SQL_TABLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+([a-zA-Z0-9_]+)")
-        .expect("valid sql table regex")
+    let pattern = concat!(
+        r"(?i)(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|",
+        r"CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+([a-zA-Z0-9_]+)",
+    );
+    Regex::new(pattern).expect("valid sql table regex")
 });
 
 /// Extracted effects, auth guard chains, and domain entity flows across the repository.
@@ -42,9 +47,11 @@ pub fn extract_effects_and_flows(files: &[DiscoveredFile], overlays: &[OverlayEn
     }
 
     for (entity_name, acc) in &mut entities {
-        for ov in overlays {
-            if ov.title.to_ascii_lowercase().contains(entity_name) && !acc.screens.contains(&ov.title) {
-                acc.screens.push(ov.title.clone());
+        for overlay in overlays {
+            if overlay.title.to_ascii_lowercase().contains(entity_name)
+                && !acc.screens.contains(&overlay.title)
+            {
+                acc.screens.push(overlay.title.clone());
             }
         }
     }
@@ -52,7 +59,8 @@ pub fn extract_effects_and_flows(files: &[DiscoveredFile], overlays: &[OverlayEn
     let entity_flows = entities
         .into_iter()
         .filter(|(_, acc)| {
-            !acc.schema_files.is_empty() && (!acc.backend_files.is_empty() || !acc.frontend_files.is_empty())
+            !acc.schema_files.is_empty()
+                && (!acc.backend_files.is_empty() || !acc.frontend_files.is_empty())
         })
         .map(|(name, acc)| EntityFlow {
             name: capitalize(&name),
@@ -89,55 +97,48 @@ fn scan_file_effects(file: &DiscoveredFile, out: &mut Vec<SideEffect>) {
         if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.contains("Repo.insert") || trimmed.contains("Repo.update") || trimmed.contains("Repo.delete") {
-            out.push(SideEffect {
-                kind: "db_write".to_string(),
-                target: extract_repo_target(trimmed),
-                component_id: file.component_id.clone(),
-                file: file.rel_path.clone(),
-                line: line_no,
-                provenance: Provenance::Resolved,
-            });
-        } else if let Some(caps) = SQL_TABLE_RE.captures(trimmed)
-            && let Some(table) = caps.get(1)
-        {
-            out.push(SideEffect {
-                kind: "db_write".to_string(),
-                target: table.as_str().to_string(),
-                component_id: file.component_id.clone(),
-                file: file.rel_path.clone(),
-                line: line_no,
-                provenance: Provenance::Resolved,
-            });
-        } else if trimmed.contains("Req.post")
-            || trimmed.contains("Req.get")
-            || trimmed.contains("reqwest::")
-            || trimmed.contains("fetch(")
-        {
-            out.push(SideEffect {
-                kind: "http_out".to_string(),
-                target: basename(&file.rel_path).to_string(),
-                component_id: file.component_id.clone(),
-                file: file.rel_path.clone(),
-                line: line_no,
-                provenance: Provenance::Resolved,
-            });
-        } else if trimmed.contains("Oban.insert") || trimmed.contains("Mailer.deliver") {
-            let kind = if trimmed.contains("Mailer") {
-                "email_send"
-            } else {
-                "queue_publish"
-            };
-            out.push(SideEffect {
-                kind: kind.to_string(),
-                target: basename(&file.rel_path).to_string(),
-                component_id: file.component_id.clone(),
-                file: file.rel_path.clone(),
-                line: line_no,
-                provenance: Provenance::Resolved,
-            });
-        }
+        let Some((kind, target)) = classify_effect_line(trimmed, &file.rel_path) else {
+            continue;
+        };
+        out.push(SideEffect {
+            kind: kind.to_string(),
+            target,
+            component_id: file.component_id.clone(),
+            file: file.rel_path.clone(),
+            line: line_no,
+            provenance: Provenance::Resolved,
+        });
     }
+}
+
+fn classify_effect_line(trimmed: &str, rel_path: &str) -> Option<(&'static str, String)> {
+    if trimmed.contains("Repo.insert")
+        || trimmed.contains("Repo.update")
+        || trimmed.contains("Repo.delete")
+    {
+        return Some(("db_write", extract_repo_target(trimmed)));
+    }
+    if let Some(caps) = SQL_TABLE_RE.captures(trimmed)
+        && let Some(table) = caps.get(1)
+    {
+        return Some(("db_write", table.as_str().to_string()));
+    }
+    if trimmed.contains("Req.post")
+        || trimmed.contains("Req.get")
+        || trimmed.contains("reqwest::")
+        || trimmed.contains("fetch(")
+    {
+        return Some(("http_out", basename(rel_path).to_string()));
+    }
+    if trimmed.contains("Oban.insert") || trimmed.contains("Mailer.deliver") {
+        let kind = if trimmed.contains("Mailer") {
+            "email_send"
+        } else {
+            "queue_publish"
+        };
+        return Some((kind, basename(rel_path).to_string()));
+    }
+    None
 }
 
 fn scan_route_auth_boundaries(file: &DiscoveredFile, out: &mut Vec<RouteAuthBoundary>) {
@@ -169,7 +170,10 @@ fn scan_route_auth_boundaries(file: &DiscoveredFile, out: &mut Vec<RouteAuthBoun
         {
             let protected = current_guards.iter().any(|guard| {
                 let lower = guard.to_ascii_lowercase();
-                lower.contains("auth") || lower.contains("admin") || lower.contains("tenant") || lower.contains("csrf")
+                lower.contains("auth")
+                    || lower.contains("admin")
+                    || lower.contains("tenant")
+                    || lower.contains("csrf")
             });
             out.push(RouteAuthBoundary {
                 route: route.as_str().to_string(),
@@ -201,8 +205,9 @@ fn scan_entity_references(file: &DiscoveredFile, entities: &mut BTreeMap<String,
 
     let lower_path = file.rel_path.to_ascii_lowercase();
     let is_frontend = lower_path.ends_with(".tsx") || lower_path.ends_with(".ts");
-    let is_backend = lower_path.ends_with(".ex") || lower_path.ends_with(".rs") || lower_path.ends_with(".py");
-    for stem_token in lower_path.split(|c: char| !c.is_ascii_alphanumeric()) {
+    let is_backend =
+        lower_path.ends_with(".ex") || lower_path.ends_with(".rs") || lower_path.ends_with(".py");
+    for stem_token in lower_path.split(|ch: char| !ch.is_ascii_alphanumeric()) {
         if stem_token.len() < 4 {
             continue;
         }

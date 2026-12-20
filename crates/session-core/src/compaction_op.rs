@@ -5,8 +5,9 @@
 //! the tip and records the result. A navigation without a summary is admitted at `navigation.ready_to_commit` and
 //! committed by its own terminal transaction (`commitNavigation`).
 
+use crate::json_ext::JsonExt;
 use ai::retry::RetryPolicy;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::ns::{
     BRANCH_TIP, ENTRY_LABEL, LANE_CONFIG, LANE_STATE, OP_META, OP_PREPARATION, OP_RESULT, OP_STATE,
 };
@@ -33,7 +34,7 @@ pub fn prepared_value(
         "kind": "compaction",
         "messagesToSummarize": preparation.messages_to_summarize,
         "turnPrefixMessages": preparation.turn_prefix_messages,
-        "retainedTail": retained_tail,
+        "retainedTail": retained_tail.to_vec(),
         "isSplitTurn": preparation.is_split_turn,
         "tokensBefore": preparation.tokens_before,
         "fileOps": {"read": file_ops.read, "written": file_ops.written, "edited": file_ops.edited},
@@ -78,7 +79,7 @@ impl CompactionOp {
     fn scope(&self, session: &Session) -> Scope {
         let control = session
             .value(OP_STATE, &self.operation_id)
-            .map(|state| state["control"].clone())
+            .map(|state| state.at("control").clone())
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({"status": "running"}));
         let mut base = Map::new();
@@ -118,10 +119,10 @@ impl CompactionOp {
         let mut task = json!({"taskId": task_id, "reason": "manual"});
         let mut intent = json!({"kind": "compaction"});
         if let Some(instructions) = custom_instructions {
-            task["customInstructions"] = json!(instructions);
-            intent["customInstructions"] = json!(instructions);
+            task.set("customInstructions", json!(instructions));
+            intent.set("customInstructions", json!(instructions));
         }
-        task["boundary"] = json!({"kind": "finish"});
+        task.set("boundary", json!({"kind": "finish"}));
         let op = CompactionOp {
             kind: "compaction",
             target: None,
@@ -129,7 +130,7 @@ impl CompactionOp {
             label_entry: None,
             source_tip: session.branch_tip(MAIN_LANE).flatten(),
             started_at: now(session),
-            last_operation_id: lane["lastOperationId"].clone(),
+            last_operation_id: lane.at("lastOperationId").clone(),
             inbox: lane.get("inbox").cloned().unwrap_or_else(|| json!([])),
             task,
             result_entry_id: String::new(),
@@ -138,7 +139,7 @@ impl CompactionOp {
             operation_id,
             task_id,
         };
-        let prepared = prepared_value(preparation, retained_tail, &default_settings()["compaction"]);
+        let prepared = prepared_value(preparation, retained_tail, default_settings().at("compaction"));
         let meta = json!({
             "operationId": op.operation_id, "lane": MAIN_LANE, "sourceTipId": op.source_tip, "startedAt": op.started_at,
             "intent": intent,
@@ -165,7 +166,7 @@ impl CompactionOp {
             label_entry: target.map(str::to_string),
             source_tip: session.branch_tip(MAIN_LANE).flatten(),
             started_at: now(session),
-            last_operation_id: lane["lastOperationId"].clone(),
+            last_operation_id: lane.at("lastOperationId").clone(),
             inbox: lane.get("inbox").cloned().unwrap_or_else(|| json!([])),
             task,
             result_entry_id: String::new(),
@@ -179,10 +180,10 @@ impl CompactionOp {
     fn navigation_meta(&self, summarize: bool, custom_instructions: Option<&str>) -> Value {
         let mut intent = json!({"kind": "navigation", "targetId": self.target, "summarize": summarize});
         if let Some(label) = &self.label {
-            intent["label"] = json!(label);
+            intent.set("label", json!(label));
         }
         if let Some(instructions) = custom_instructions {
-            intent["customInstructions"] = json!(instructions);
+            intent.set("customInstructions", json!(instructions));
         }
         json!({
             "operationId": self.operation_id, "lane": MAIN_LANE, "sourceTipId": self.source_tip,
@@ -194,13 +195,13 @@ impl CompactionOp {
     fn navigation_task(&self, custom_instructions: Option<&str>) -> Value {
         let mut task = json!({"taskId": self.task_id});
         if let Some(instructions) = custom_instructions {
-            task["customInstructions"] = json!(instructions);
+            task.set("customInstructions", json!(instructions));
         }
         let mut boundary = json!({"kind": "commit_navigation", "targetId": self.target});
         if let Some(label) = &self.label {
-            boundary["label"] = json!(label);
+            boundary.set("label", json!(label));
         }
-        task["boundary"] = boundary;
+        task.set("boundary", boundary);
         task
     }
 
@@ -288,7 +289,7 @@ impl CompactionOp {
     pub fn complete_navigation(
         mut self,
         session: &mut Session,
-        mut entry: Map<String, Value>,
+        entry: Map,
         hook_usage: Option<Value>,
     ) -> Result<String, String> {
         if self.result_entry_id.is_empty() {
@@ -306,7 +307,9 @@ impl CompactionOp {
             "fromId".into(),
             self.source_tip.clone().map_or(Value::Null, Value::from),
         );
-        fields.append(&mut entry);
+        for (k, v) in entry {
+            fields.insert(k, v);
+        }
         writes.extend([
             Write::set(BRANCH_TIP, MAIN_LANE, target),
             Write::entry(&id, self.target.as_deref(), fields),
@@ -399,7 +402,7 @@ impl CompactionOp {
             } else {
                 "summarization_failed"
             };
-            result["error"] = json!({"code": code, "message": message});
+            result.set("error", json!({"code": code, "message": message}));
         }
         let mut writes = vec![
             Write::delete(OP_META, &self.operation_id),
@@ -416,7 +419,7 @@ impl CompactionOp {
     }
 
     /// Commit the compaction entry (`entry` without id and parent) as the new tip and end the operation.
-    pub fn complete(self, session: &mut Session, entry: Map<String, Value>) -> Result<String, String> {
+    pub fn complete(self, session: &mut Session, entry: Map) -> Result<String, String> {
         let id = self.result_entry_id.clone();
         let mut writes = vec![
             Write::entry(&id, self.source_tip.as_deref(), entry),
@@ -445,22 +448,22 @@ impl CompactionOp {
 pub fn request_cancel(session: &mut Session, requested_at: i64) -> Result<(), String> {
     let Some(operation) = session
         .value(LANE_STATE, MAIN_LANE)
-        .and_then(|lane| lane["currentOperationId"].as_str().map(str::to_string))
+        .and_then(|lane| lane.at("currentOperationId").as_str().map(str::to_string))
     else {
         return Ok(());
     };
     if session
         .value(OP_META, &operation)
-        .is_none_or(|meta| !matches!(meta["intent"]["kind"].as_str(), Some("compaction" | "navigation")))
+        .is_none_or(|meta| !matches!(meta.at("intent").at("kind").as_str(), Some("compaction" | "navigation")))
     {
         return Ok(());
     }
     let Some(mut state) = session.value(OP_STATE, &operation).cloned() else {
         return Ok(());
     };
-    if state["control"]["status"] == "cancel_requested" {
+    if state.at("control").at("status").as_str() == Some("cancel_requested") {
         return Ok(());
     }
-    state["control"] = json!({"status": "cancel_requested", "requestedAt": requested_at});
+    state.set("control", json!({"status": "cancel_requested", "requestedAt": requested_at}));
     session.commit(&[Write::set(OP_STATE, &operation, state)]).map(drop)
 }

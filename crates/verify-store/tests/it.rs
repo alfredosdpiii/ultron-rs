@@ -1,4 +1,6 @@
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+mod common;
+
+use common::TempDir;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -8,24 +10,41 @@ use verify_store::contracts::is_openapi_spec;
 use verify_store::deadcode::{parse_elixir_unused, ratchet_symbols};
 use verify_store::detect::{Archetype, Language, detect_repo_profile};
 use verify_store::formal::{FormalSpecEntry, parse_alloy_receipt, spec_matches_diff};
-use verify_store::hermetic::build_bwrap_args;
+use verify_store::hermetic::{build_bwrap_args, discover_workflow_steps};
 use verify_store::offload::{
-    REMOTE_PATH_EXPORT, parse_tailscale_macos_peers, read_offload_config, remote_mutation_shell,
+    REMOTE_PATH_EXPORT,
+    parse_tailscale_macos_peers,
+    read_offload_config,
+    remote_mutation_shell,
 };
 use verify_store::pbt::{
-    TearExitClass, discover_tear_targets, extract_replay_token, parse_tear_output, run_pbt_gate_with_resolver,
+    TearExitClass,
+    discover_tear_targets,
+    extract_replay_token,
+    parse_tear_output,
+    run_pbt_gate_with_resolver,
     run_tear_replay_with,
 };
 use verify_store::replay::{normalize_replay_output, run_replay_gate};
 use verify_store::repo_id::{canonicalize_remote_url, repo_id_for};
 use verify_store::rule_evals::{evaluate_ab_regression, is_rule_or_skill_file, run_rule_eval_gate};
 use verify_store::tools::{
-    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, ResolvedCommand, SKYLOS, TEAR, resolve_with,
+    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, ResolvedCommand, SKYLOS, TEAR,
+    resolve_with,
 };
 use verify_store::ui_fuzz::{
-    BombadilExitClass, UiFuzzDriver, UiFuzzRunRecord, UiFuzzTarget, build_shrink_args, build_test_args,
-    classify_bombadil_exit as classify_bombadil_status, run_ui_fuzz_gate_with_resolver, run_ui_fuzz_reproduce_with,
-    run_ui_fuzz_shrink_with, shrunk_trace_path_for, trace_path_for,
+    BombadilExitClass,
+    UiFuzzDriver,
+    UiFuzzRunRecord,
+    UiFuzzTarget,
+    build_shrink_args,
+    build_test_args,
+    classify_bombadil_exit as classify_bombadil_status,
+    run_ui_fuzz_gate_with_resolver,
+    run_ui_fuzz_reproduce_with,
+    run_ui_fuzz_shrink_with,
+    shrunk_trace_path_for,
+    trace_path_for,
 };
 
 fn git(cwd: &Path, args: &[&str]) {
@@ -46,13 +65,16 @@ fn git(cwd: &Path, args: &[&str]) {
 }
 
 #[test]
-fn canonicalize_remote_url_normalizes_https_ssh_scp_and_port() {
+fn canonicalize_remote_url_variants() {
     let expected = "github.com/org/ultron-rs";
     assert_eq!(
         canonicalize_remote_url("https://github.com/Org/ultron-rs.git"),
         expected
     );
-    assert_eq!(canonicalize_remote_url("git@github.com:org/ultron-rs.git"), expected);
+    assert_eq!(
+        canonicalize_remote_url("git@github.com:org/ultron-rs.git"),
+        expected
+    );
     assert_eq!(
         canonicalize_remote_url("ssh://git@github.com:22/org/ultron-rs/"),
         expected
@@ -64,11 +86,11 @@ fn canonicalize_remote_url_normalizes_https_ssh_scp_and_port() {
 }
 
 #[test]
-fn worktrees_share_same_repo_id_and_store_layout() {
-    let main_repo = tempfile::tempdir().unwrap();
-    let wt_parent = tempfile::tempdir().unwrap();
+fn worktrees_share_repo_id_and_layout() {
+    let main_repo = TempDir::new("main-repo");
+    let wt_parent = TempDir::new("wt-parent");
     let wt_dir = wt_parent.path().join("linked-wt");
-    let store_base = tempfile::tempdir().unwrap();
+    let store_base = TempDir::new("store-base");
 
     git(main_repo.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(
@@ -84,12 +106,22 @@ fn worktrees_share_same_repo_id_and_store_layout() {
     );
     git(
         main_repo.path(),
-        &["worktree", "add", "-q", "--detach", &wt_dir.to_string_lossy(), "HEAD"],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &wt_dir.to_string_lossy(),
+            "HEAD",
+        ],
     );
 
     let id_main = repo_id_for(main_repo.path());
     let id_wt = repo_id_for(&wt_dir);
-    assert!(id_main.ends_with(&id_wt[id_wt.len() - 12..]), "{id_main} vs {id_wt}");
+    assert!(
+        id_main.ends_with(&id_wt[id_wt.len() - 12..]),
+        "{id_main} vs {id_wt}"
+    );
 
     let store = VerifyStore::open_in(store_base.path(), main_repo.path()).unwrap();
     assert!(store.paths.formal_tla.is_dir());
@@ -106,8 +138,8 @@ fn worktrees_share_same_repo_id_and_store_layout() {
 }
 
 #[test]
-fn detect_repo_profile_identifies_frontend_and_backend() {
-    let dir = tempfile::tempdir().unwrap();
+fn detect_repo_profile_web_stack() {
+    let dir = TempDir::new("profile");
     std::fs::write(
         dir.path().join("package.json"),
         r#"{"dependencies":{"react":"19.0.0","express":"5.0.0"}}"#,
@@ -126,27 +158,42 @@ fn detect_repo_profile_identifies_frontend_and_backend() {
 }
 
 #[test]
-fn tool_resolver_prefers_path_then_mise_uvx_npx() {
-    let direct = resolve_with(&AST_GREP, |bin| (bin == "ast-grep").then(|| "/usr/bin/ast-grep".into())).unwrap();
+fn tool_resolver_fallback_order() {
+    let direct = resolve_with(&AST_GREP, |bin| {
+        (bin == "ast-grep").then(|| "/usr/bin/ast-grep".into())
+    })
+    .unwrap();
     assert_eq!(direct.program, "/usr/bin/ast-grep");
     assert!(direct.prefix_args.is_empty());
 
-    let via_mise = resolve_with(&AST_GREP, |bin| (bin == "mise").then(|| "/usr/bin/mise".into())).unwrap();
+    let via_mise = resolve_with(&AST_GREP, |bin| {
+        (bin == "mise").then(|| "/usr/bin/mise".into())
+    })
+    .unwrap();
     assert_eq!(via_mise.program, "/usr/bin/mise");
     assert_eq!(
         via_mise.prefix_args,
         vec!["exec", "aqua:ast-grep/ast-grep", "--", "ast-grep"]
     );
 
-    let via_uvx = resolve_with(&SKYLOS, |bin| (bin == "uvx").then(|| "/usr/bin/uvx".into())).unwrap();
+    let via_uvx = resolve_with(&SKYLOS, |bin| {
+        (bin == "uvx").then(|| "/usr/bin/uvx".into())
+    })
+    .unwrap();
     assert_eq!(via_uvx.program, "/usr/bin/uvx");
     assert_eq!(via_uvx.prefix_args, vec!["--from", "skylos", "skylos"]);
 
-    let via_npx = resolve_with(&EVERYSTATE, |bin| (bin == "npx").then(|| "/usr/bin/npx".into())).unwrap();
+    let via_npx = resolve_with(&EVERYSTATE, |bin| {
+        (bin == "npx").then(|| "/usr/bin/npx".into())
+    })
+    .unwrap();
     assert_eq!(via_npx.program, "/usr/bin/npx");
     assert_eq!(via_npx.prefix_args, vec!["--yes", "everystate@0.3.1"]);
 
-    let anneal_mise = resolve_with(&CARGO_ANNEAL, |bin| (bin == "mise").then(|| "/usr/bin/mise".into())).unwrap();
+    let anneal_mise = resolve_with(&CARGO_ANNEAL, |bin| {
+        (bin == "mise").then(|| "/usr/bin/mise".into())
+    })
+    .unwrap();
     assert_eq!(anneal_mise.program, "/usr/bin/mise");
     assert_eq!(
         anneal_mise.prefix_args,
@@ -155,7 +202,7 @@ fn tool_resolver_prefers_path_then_mise_uvx_npx() {
 }
 
 #[test]
-fn deadcode_ratchet_blocks_net_new_and_prunes_resolved() {
+fn deadcode_ratchet_blocks_and_prunes() {
     let baseline: BTreeSet<String> = ["a", "b"].into_iter().map(String::from).collect();
     let current: BTreeSet<String> = ["b", "c"].into_iter().map(String::from).collect();
     let (net_new, updated, resolved) = ratchet_symbols(&baseline, &current);
@@ -165,10 +212,22 @@ fn deadcode_ratchet_blocks_net_new_and_prunes_resolved() {
 }
 
 #[test]
-fn ast_grep_json_splits_errors_and_warnings() {
+fn ast_grep_json_splits_severities() {
     let sample = r#"[
-        {"file":"src/a.ts","range":{"start":{"line":4}},"ruleId":"no-any","message":"avoid any","severity":"error"},
-        {"file":"src/b.ts","range":{"start":{"line":1}},"ruleId":"prefer-const","message":"use const","severity":"warning"}
+        {
+            "file": "src/a.ts",
+            "range": {"start": {"line": 4}},
+            "ruleId": "no-any",
+            "message": "avoid any",
+            "severity": "error"
+        },
+        {
+            "file": "src/b.ts",
+            "range": {"start": {"line": 1}},
+            "ruleId": "prefer-const",
+            "message": "use const",
+            "severity": "warning"
+        }
     ]"#;
     let (blocking, warnings) = parse_ast_grep_json(sample);
     assert_eq!(blocking.len(), 1);
@@ -177,7 +236,7 @@ fn ast_grep_json_splits_errors_and_warnings() {
 }
 
 #[test]
-fn formal_spec_diff_matching_and_rule_eval_frontmatter() {
+fn formal_diff_and_rule_frontmatter() {
     let entry = FormalSpecEntry {
         name: "leases".into(),
         tool: "tla".into(),
@@ -194,8 +253,8 @@ fn formal_spec_diff_matching_and_rule_eval_frontmatter() {
     assert!(is_rule_or_skill_file(".agents/skills/foo/SKILL.md"));
     assert!(!is_rule_or_skill_file("src/main.rs"));
 
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
+    let repo = TempDir::new("rule-repo");
+    let store_base = TempDir::new("rule-store");
     std::fs::create_dir_all(repo.path().join(".agents/skills/demo")).unwrap();
     std::fs::write(
         repo.path().join(".agents/skills/demo/SKILL.md"),
@@ -214,26 +273,42 @@ fn formal_spec_diff_matching_and_rule_eval_frontmatter() {
 }
 
 #[test]
-fn tailscale_status_extracts_online_macos_peers_only() {
+fn tailscale_extracts_online_macos_peers() {
     let status = r#"{
         "Peer": {
-            "k1": {"Online": true, "OS": "macOS", "DNSName": "mac-mini-1.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]},
-            "k2": {"Online": false, "OS": "macOS", "DNSName": "mac-mini-offline.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.2"]},
-            "k3": {"Online": true, "OS": "linux", "DNSName": "devbox.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.3"]},
-            "k4": {"Online": true, "OS": "macOS", "DNSName": "", "TailscaleIPs": ["fd7a::1", "100.64.0.4"]}
+            "k1": {
+                "Online": true, "OS": "macOS",
+                "DNSName": "mac-mini-1.tailnet.ts.net.",
+                "TailscaleIPs": ["100.64.0.1"]
+            },
+            "k2": {
+                "Online": false, "OS": "macOS",
+                "DNSName": "mac-mini-offline.tailnet.ts.net.",
+                "TailscaleIPs": ["100.64.0.2"]
+            },
+            "k3": {
+                "Online": true, "OS": "linux",
+                "DNSName": "devbox.tailnet.ts.net.",
+                "TailscaleIPs": ["100.64.0.3"]
+            },
+            "k4": {
+                "Online": true, "OS": "macOS",
+                "DNSName": "",
+                "TailscaleIPs": ["fd7a::1", "100.64.0.4"]
+            }
         }
     }"#;
     let peers = parse_tailscale_macos_peers(status);
     assert_eq!(peers, vec!["100.64.0.4", "mac-mini-1.tailnet.ts.net"]);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new("offload");
     let cfg = dir.path().join("offload.json");
     std::fs::write(&cfg, r#"{"hosts": ["mac-mini", "mac-mini-2"]}"#).unwrap();
     assert_eq!(read_offload_config(&cfg), vec!["mac-mini", "mac-mini-2"]);
 }
 
 #[test]
-fn remote_mutation_bootstraps_path_and_supports_elixir() {
+fn remote_mutation_shell_rust_and_elixir() {
     let rust_cmd = remote_mutation_shell(Language::Rust, "HEAD~1", &["src/lib.rs".into()]).unwrap();
     assert!(rust_cmd.contains(REMOTE_PATH_EXPORT));
     assert!(rust_cmd.contains("mise exec cargo:cargo-mutants"));
@@ -249,7 +324,7 @@ fn remote_mutation_bootstraps_path_and_supports_elixir() {
 }
 
 #[test]
-fn alloy_receipt_and_elixir_deadcode_parsers() {
+fn alloy_receipt_and_elixir_parsers() {
     let clean = r#"{"commands":{"check_safe":{"check":true,"solution":[]}}}"#;
     assert!(parse_alloy_receipt(clean).is_ok());
 
@@ -262,12 +337,15 @@ fn alloy_receipt_and_elixir_deadcode_parsers() {
 }
 
 #[test]
-fn contracts_replay_hermetic_and_ab_evals() {
+fn contracts_replay_and_hermetic_helpers() {
     assert!(is_openapi_spec("api/openapi.yaml"));
     assert!(is_openapi_spec("docs/swagger.json"));
     assert!(!is_openapi_spec("src/openapi.rs"));
 
-    let oasdiff_mise = resolve_with(&OASDIFF, |bin| (bin == "mise").then(|| "/usr/bin/mise".into())).unwrap();
+    let oasdiff_mise = resolve_with(&OASDIFF, |bin| {
+        (bin == "mise").then(|| "/usr/bin/mise".into())
+    })
+    .unwrap();
     assert_eq!(
         oasdiff_mise.prefix_args,
         vec!["exec", "go:github.com/tufin/oasdiff", "--", "oasdiff"]
@@ -286,18 +364,54 @@ fn contracts_replay_hermetic_and_ab_evals() {
     assert!(evaluate_ab_regression("t1", true, false).is_some());
     assert_eq!(normalize_replay_output("ok\r\n\n"), "ok");
 
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
+    let repo = TempDir::new("replay-repo");
+    let store_base = TempDir::new("replay-store");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
     std::fs::write(store.paths.replay.join("ok.out"), "hello\n").unwrap();
-    std::fs::write(
-        store.paths.replay.join("manifest.toml"),
-        "[[case]]\nname = \"echo\"\ncommand = \"printf 'hello\\\\n'\"\nexpected_stdout_file = \"ok.out\"\n",
-    )
-    .unwrap();
+    let manifest = concat!(
+        "[[case]]\n",
+        "name = \"echo\"\n",
+        "command = \"printf 'hello\\\\n'\"\n",
+        "expected_stdout_file = \"ok.out\"\n",
+    );
+    std::fs::write(store.paths.replay.join("manifest.toml"), manifest).unwrap();
     let replay = run_replay_gate(repo.path(), &store.paths);
     assert!(replay.blocking.is_empty(), "{:?}", replay.blocking);
     assert_eq!(replay.passed, vec!["echo"]);
+}
+
+#[test]
+fn workflow_steps_single_and_multiline() {
+    let repo = TempDir::new("workflows");
+    let wf_dir = repo.path().join(".github").join("workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        wf_dir.join("ci.yml"),
+        r#"
+name: CI
+jobs:
+  test:
+    steps:
+      - name: Test
+        run: cargo test
+      - name: Lint
+        run: |
+          cargo fmt --check
+          cargo clippy
+      - name: Publish
+        run: cargo publish --token ${{ secrets.CRATES_IO }}
+"#,
+    )
+    .unwrap();
+
+    let steps = discover_workflow_steps(repo.path());
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0].workflow, "ci.yml");
+    assert_eq!(steps[0].command, "cargo test");
+    assert!(steps[0].local_safe);
+    assert_eq!(steps[1].command, "cargo fmt --check\ncargo clippy");
+    assert!(steps[1].local_safe);
+    assert!(!steps[2].local_safe);
 }
 
 #[cfg(unix)]
@@ -313,7 +427,10 @@ fn write_fake_tear_script(dir: &Path, name: &str, body: &str) -> std::path::Path
 
 #[test]
 fn tear_tool_spec_and_store_layout() {
-    let direct = resolve_with(&TEAR, |bin| (bin == "tear").then(|| "/usr/local/bin/tear".into())).unwrap();
+    let direct = resolve_with(&TEAR, |bin| {
+        (bin == "tear").then(|| "/usr/local/bin/tear".into())
+    })
+    .unwrap();
     assert_eq!(direct.program, "/usr/local/bin/tear");
     assert!(direct.prefix_args.is_empty());
 
@@ -323,8 +440,8 @@ fn tear_tool_spec_and_store_layout() {
 
     assert!(resolve_with(&TEAR, |_| None).is_none());
 
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
+    let repo = TempDir::new("tear-repo");
+    let store_base = TempDir::new("tear-store");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
     assert_eq!(store.paths.pbt_tear, store.paths.pbt.join("tear"));
     assert!(
@@ -346,20 +463,36 @@ fn tear_replay_token_and_output_parsing() {
     assert_eq!(extract_replay_token("tpbt1_ empty suffix"), None);
     assert_eq!(extract_replay_token("no token here"), None);
 
-    assert_eq!(parse_tear_output(0, r#"{"passed":1}"#, ""), TearExitClass::Pass);
+    assert_eq!(
+        parse_tear_output(0, r#"{"passed":1}"#, ""),
+        TearExitClass::Pass
+    );
 
-    let json_fail = r#"{"status":"fail","failure":"assert:claimed-once: t0 claimed twice","replay":"tpbt1_Tok123"}"#;
+    let json_fail = concat!(
+        r#"{"status":"fail","failure":"assert:claimed-once: t0 claimed twice","#,
+        r#""replay":"tpbt1_Tok123"}"#,
+    );
     match parse_tear_output(1, json_fail, "") {
-        TearExitClass::Counterexample { replay_token, summary } => {
+        TearExitClass::Counterexample {
+            replay_token,
+            summary,
+        } => {
             assert_eq!(replay_token.as_deref(), Some("tpbt1_Tok123"));
-            assert!(summary.contains("claimed-once"), "unexpected summary: {summary}");
+            assert!(
+                summary.contains("claimed-once"),
+                "unexpected summary: {summary}"
+            );
         }
         other => panic!("expected Counterexample, got {other:?}"),
     }
 
-    let text_fail = "FAIL test queue\nfailure: assert:count\nreplay: tear test q.tear.ts --replay tpbt1_TextTok\n";
+    let text_fail =
+        "FAIL test queue\nfailure: assert:count\nreplay: tear test q.tear.ts --replay tpbt1_TextTok\n";
     match parse_tear_output(1, text_fail, "") {
-        TearExitClass::Counterexample { replay_token, summary } => {
+        TearExitClass::Counterexample {
+            replay_token,
+            summary,
+        } => {
             assert_eq!(replay_token.as_deref(), Some("tpbt1_TextTok"));
             assert!(
                 summary.contains("FAIL") || summary.contains("assert:count"),
@@ -381,16 +514,19 @@ fn tear_replay_token_and_output_parsing() {
 
     match parse_tear_output(3, "", "invalid flag --nope") {
         TearExitClass::InfraError { summary } => {
-            assert!(summary.contains("invalid flag"), "unexpected summary: {summary}");
+            assert!(
+                summary.contains("invalid flag"),
+                "unexpected summary: {summary}"
+            );
         }
         other => panic!("expected InfraError, got {other:?}"),
     }
 }
 
 #[test]
-fn tear_target_discovery_finds_ts_and_rust_hosts() {
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
+fn tear_discovery_ts_and_rust_hosts() {
+    let repo = TempDir::new("tear-disc-repo");
+    let store_base = TempDir::new("tear-disc-store");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
 
     let queue = store.paths.pbt_tear.join("queue.tear.ts");
@@ -424,9 +560,18 @@ fn tear_target_discovery_finds_ts_and_rust_hosts() {
     let targets = discover_tear_targets(&store.paths);
     assert!(targets.contains(&queue), "missing queue.tear.ts: {targets:?}");
     assert!(targets.contains(&mesh), "missing mesh.system.ts: {targets:?}");
-    assert!(targets.contains(&cache_tear), "missing ts/cache.tear.ts: {targets:?}");
-    assert!(targets.contains(&host_dir), "missing rust tear-host dir: {targets:?}");
-    assert!(!targets.contains(&helper_ts), "helper.ts should not be discovered");
+    assert!(
+        targets.contains(&cache_tear),
+        "missing ts/cache.tear.ts: {targets:?}"
+    );
+    assert!(
+        targets.contains(&host_dir),
+        "missing rust tear-host dir: {targets:?}"
+    );
+    assert!(
+        !targets.contains(&helper_ts),
+        "helper.ts should not be discovered"
+    );
     assert!(
         !targets.contains(&pbt_only_dir),
         "tear-pbt-only crate is not a tear-host target"
@@ -436,9 +581,9 @@ fn tear_target_discovery_finds_ts_and_rust_hosts() {
 #[cfg(unix)]
 #[test]
 fn tear_pbt_gate_outcomes_and_replay() {
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
+    let repo = TempDir::new("tear-gate-repo");
+    let store_base = TempDir::new("tear-gate-store");
+    let bin_dir = TempDir::new("tear-gate-bin");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
 
     let target = store.paths.pbt_tear.join("queue.tear.ts");
@@ -451,7 +596,7 @@ fn tear_pbt_gate_outcomes_and_replay() {
         missing.blocking
     );
     assert!(
-        missing.not_checked.iter().any(|m| m.contains("tear")),
+        missing.not_checked.iter().any(|msg| msg.contains("tear")),
         "expected tear in not_checked: {:?}",
         missing.not_checked
     );
@@ -468,7 +613,7 @@ fn tear_pbt_gate_outcomes_and_replay() {
     let passed = run_pbt_gate_with_resolver(repo.path(), &store.paths, || Some(pass_cmd.clone()));
     assert!(passed.blocking.is_empty(), "{:?}", passed.blocking);
     assert!(
-        passed.passed.iter().any(|p| p.contains("queue.tear.ts")),
+        passed.passed.iter().any(|entry| entry.contains("queue.tear.ts")),
         "expected passed tear target: {:?}",
         passed.passed
     );
@@ -487,7 +632,10 @@ fn tear_pbt_gate_outcomes_and_replay() {
     let msg = &failed.blocking[0];
     assert!(msg.contains("tpbt1_FailTok_42"), "missing token in {msg}");
     assert!(
-        msg.contains(&format!("tear test {} --replay tpbt1_FailTok_42", target.display())),
+        msg.contains(&format!(
+            "tear test {} --replay tpbt1_FailTok_42",
+            target.display()
+        )),
         "missing replay command in {msg}"
     );
 
@@ -504,14 +652,22 @@ fn tear_pbt_gate_outcomes_and_replay() {
     assert_eq!(inc.blocking.len(), 1);
     assert!(inc.blocking[0].contains("inconclusive"), "{:?}", inc.blocking);
 
-    let err_bin = write_fake_tear_script(bin_dir.path(), "tear-err", r#"echo "bun runtime missing" >&2; exit 3"#);
+    let err_bin = write_fake_tear_script(
+        bin_dir.path(),
+        "tear-err",
+        r#"echo "bun runtime missing" >&2; exit 3"#,
+    );
     let err_cmd = ResolvedCommand {
         program: err_bin.to_string_lossy().into_owned(),
         prefix_args: Vec::new(),
     };
     let err = run_pbt_gate_with_resolver(repo.path(), &store.paths, || Some(err_cmd));
     assert_eq!(err.blocking.len(), 1);
-    assert!(err.blocking[0].contains("bun runtime missing"), "{:?}", err.blocking);
+    assert!(
+        err.blocking[0].contains("bun runtime missing"),
+        "{:?}",
+        err.blocking
+    );
 
     let replay_bin = write_fake_tear_script(
         bin_dir.path(),
@@ -529,15 +685,24 @@ fn tear_pbt_gate_outcomes_and_replay() {
 }
 
 #[test]
-fn bombadil_layout_tool_resolution_and_exit_classification() {
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
+fn bombadil_layout_and_exit_status() {
+    let repo = TempDir::new("bombadil-repo");
+    let store_base = TempDir::new("bombadil-store");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
 
     assert!(store.paths.ui_fuzz.is_dir(), "ui_fuzz dir should exist");
-    assert!(store.paths.ui_fuzz_specs.is_dir(), "ui_fuzz_specs dir should exist");
-    assert!(store.paths.ui_fuzz_traces.is_dir(), "ui_fuzz_traces dir should exist");
-    assert_eq!(store.paths.ui_fuzz_manifest, store.paths.ui_fuzz.join("manifest.toml"));
+    assert!(
+        store.paths.ui_fuzz_specs.is_dir(),
+        "ui_fuzz_specs dir should exist"
+    );
+    assert!(
+        store.paths.ui_fuzz_traces.is_dir(),
+        "ui_fuzz_traces dir should exist"
+    );
+    assert_eq!(
+        store.paths.ui_fuzz_manifest,
+        store.paths.ui_fuzz.join("manifest.toml")
+    );
 
     let direct = resolve_with(&BOMBADIL, |bin| {
         (bin == "bombadil").then(|| "/usr/local/bin/bombadil".to_string())
@@ -546,11 +711,17 @@ fn bombadil_layout_tool_resolution_and_exit_classification() {
     assert_eq!(direct.program, "/usr/local/bin/bombadil");
     assert!(direct.prefix_args.is_empty());
 
-    let npx = resolve_with(&BOMBADIL, |bin| (bin == "npx").then(|| "/usr/bin/npx".to_string())).unwrap();
+    let npx = resolve_with(&BOMBADIL, |bin| {
+        (bin == "npx").then(|| "/usr/bin/npx".to_string())
+    })
+    .unwrap();
     assert_eq!(npx.program, "/usr/bin/npx");
     assert_eq!(npx.prefix_args, vec!["--yes", "@antithesishq/bombadil"]);
 
-    assert_eq!(classify_bombadil_status(Some(0), "", ""), BombadilExitClass::Pass);
+    assert_eq!(
+        classify_bombadil_status(Some(0), "", ""),
+        BombadilExitClass::Pass
+    );
     assert_eq!(
         classify_bombadil_status(Some(2), "step 4\nproperty failed: no-errors", ""),
         BombadilExitClass::Violation {
@@ -574,9 +745,9 @@ fn bombadil_layout_tool_resolution_and_exit_classification() {
 }
 
 #[test]
-fn bombadil_arg_construction_for_browser_and_terminal() {
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
+fn bombadil_browser_and_terminal_args() {
+    let repo = TempDir::new("bombadil-args-repo");
+    let store_base = TempDir::new("bombadil-args-store");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
 
     let web_spec = store.paths.ui_fuzz_specs.join("web.ts");
@@ -725,13 +896,17 @@ fn bombadil_arg_construction_for_browser_and_terminal() {
 
 #[cfg(unix)]
 #[test]
-fn bombadil_gate_watch_prefixes_latest_json_reproduce_and_shrink() {
-    let repo = tempfile::tempdir().unwrap();
-    let store_base = tempfile::tempdir().unwrap();
-    let bin_dir = tempfile::tempdir().unwrap();
+fn bombadil_gate_reproduce_and_shrink() {
+    let repo = TempDir::new("bombadil-gate-repo");
+    let store_base = TempDir::new("bombadil-gate-store");
+    let bin_dir = TempDir::new("bombadil-gate-bin");
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
 
-    std::fs::write(store.paths.ui_fuzz_specs.join("web.ts"), "export const ok = true;").unwrap();
+    std::fs::write(
+        store.paths.ui_fuzz_specs.join("web.ts"),
+        "export const ok = true;",
+    )
+    .unwrap();
     std::fs::write(
         &store.paths.ui_fuzz_manifest,
         r#"
@@ -764,7 +939,7 @@ watch_prefixes = ["crates/tui/"]
     let missing = run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &web_diff, || None);
     assert!(missing.blocking.is_empty());
     assert!(
-        missing.not_checked.iter().any(|m| m.contains("bombadil")),
+        missing.not_checked.iter().any(|msg| msg.contains("bombadil")),
         "expected bombadil in not_checked: {:?}",
         missing.not_checked
     );
@@ -778,7 +953,9 @@ watch_prefixes = ["crates/tui/"]
         program: pass_bin.to_string_lossy().into_owned(),
         prefix_args: Vec::new(),
     };
-    let passed = run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &web_diff, || Some(pass_cmd));
+
+    let passed =
+        run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &web_diff, || Some(pass_cmd));
     assert!(passed.blocking.is_empty(), "{:?}", passed.blocking);
     assert_eq!(passed.passed, vec!["web-ui"]);
     assert_eq!(passed.records.len(), 1);
@@ -789,7 +966,7 @@ watch_prefixes = ["crates/tui/"]
     assert!(passed.records[0].inspect_cmd.contains("bombadil browser inspect"));
 
     let latest_raw = std::fs::read_to_string(store.paths.ui_fuzz_traces.join("latest.json")).unwrap();
-    let latest: Vec<UiFuzzRunRecord> = serde_json::from_str(&latest_raw).unwrap();
+    let latest: Vec<UiFuzzRunRecord> = ultron_json::from_json_str(&latest_raw).unwrap();
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].name, "web-ui");
 
@@ -813,7 +990,8 @@ exit 2
         prefix_args: Vec::new(),
     };
     let tui_diff = vec!["crates/tui/src/main.rs".to_string()];
-    let violated = run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &tui_diff, || Some(viol_cmd));
+    let violated =
+        run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &tui_diff, || Some(viol_cmd));
     assert_eq!(violated.blocking.len(), 1, "{:?}", violated.blocking);
     assert!(violated.blocking[0].contains("violation"));
     assert!(violated.blocking[0].contains("--reproduce"));
@@ -824,12 +1002,17 @@ exit 2
     let tui_trace = trace_path_for(&store.paths, "tui-app");
     assert!(tui_trace.is_file(), "fake bombadil should have written trace file");
 
-    let err_bin = write_fake_tear_script(bin_dir.path(), "bombadil-err", r#"echo "driver crash" >&2; exit 1"#);
+    let err_bin = write_fake_tear_script(
+        bin_dir.path(),
+        "bombadil-err",
+        r#"echo "driver crash" >&2; exit 1"#,
+    );
     let err_cmd = ResolvedCommand {
         program: err_bin.to_string_lossy().into_owned(),
         prefix_args: Vec::new(),
     };
-    let errored = run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &tui_diff, || Some(err_cmd));
+    let errored =
+        run_ui_fuzz_gate_with_resolver(repo.path(), &store.paths, &tui_diff, || Some(err_cmd));
     assert_eq!(errored.blocking.len(), 1);
     assert!(errored.blocking[0].contains("error exit 1"));
     assert_eq!(errored.records[0].status, "error");
@@ -843,7 +1026,8 @@ exit 2
         program: repro_bin.to_string_lossy().into_owned(),
         prefix_args: Vec::new(),
     };
-    let repro_out = run_ui_fuzz_reproduce_with(&repro_cmd, repo.path(), &store.paths, "tui-app", None).unwrap();
+    let repro_out =
+        run_ui_fuzz_reproduce_with(&repro_cmd, repo.path(), &store.paths, "tui-app", None).unwrap();
     assert!(repro_out.contains("terminal test"), "{repro_out}");
     assert!(repro_out.contains("--reproduce"), "{repro_out}");
     assert!(repro_out.contains(&repo.path().display().to_string()), "{repro_out}");
@@ -866,7 +1050,11 @@ exit 0
         program: shrink_bin.to_string_lossy().into_owned(),
         prefix_args: Vec::new(),
     };
-    let shrunk_path = run_ui_fuzz_shrink_with(&shrink_cmd, repo.path(), &store.paths, "tui-app", None).unwrap();
+    let shrunk_path =
+        run_ui_fuzz_shrink_with(&shrink_cmd, repo.path(), &store.paths, "tui-app", None).unwrap();
     assert_eq!(shrunk_path, shrunk_trace_path_for(&store.paths, "tui-app"));
-    assert_eq!(std::fs::read_to_string(&shrunk_path).unwrap(), "SHRUNK_TRACE");
+    assert_eq!(
+        std::fs::read_to_string(&shrunk_path).unwrap(),
+        "SHRUNK_TRACE"
+    );
 }

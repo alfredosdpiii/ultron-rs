@@ -1,4 +1,5 @@
-//! Cancellation signals ([`Signal`]) and listener guards ([`Link`]) for kernel calls and host requests.
+//! Cancellation signals ([`Signal`]) and listener guards ([`Link`]) for kernel calls and host
+//! requests.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -12,8 +13,7 @@ struct SignalState {
     next: u64,
 }
 
-/// Cancellation, like an `AbortSignal`: aborted once, with a reason. A call's signal cancels it; the signal a
-/// [`HostHandler`] receives is aborted when its cell completes or fails.
+/// Cancellation token, aborted once with a reason.
 #[derive(Clone, Default)]
 pub struct Signal {
     inner: Arc<(Mutex<SignalState>, Condvar)>,
@@ -49,7 +49,7 @@ impl Signal {
         jsrt::sync::lock(&self.inner.0).reason.is_some()
     }
 
-    /// Blocks until aborted or `timeout` passes; whether it is aborted.
+    /// Blocks until aborted or `timeout` elapses; returns whether it is aborted.
     pub fn wait(&self, timeout: Duration) -> bool {
         let state = jsrt::sync::lock(&self.inner.0);
         let (state, _) = self
@@ -60,8 +60,7 @@ impl Signal {
         state.reason.is_some()
     }
 
-    /// Runs `listener` once, on abort (on the aborting thread); None (and `listener` is dropped) when already
-    /// aborted. [`Signal::forget`] removes it.
+    /// Registers `listener` to run once on abort; returns `None` if already aborted.
     pub fn on_abort(&self, listener: impl FnOnce(String) + Send + 'static) -> Option<u64> {
         self.listen(Box::new(listener)).ok()
     }
@@ -72,8 +71,7 @@ impl Signal {
             .retain(|(listener, _)| *listener != id);
     }
 
-    /// Runs `listener` once on abort, or at once (on this thread) with the reason when already aborted, until the
-    /// returned guard drops.
+    /// Runs `listener` on abort (or immediately if already aborted) until the returned guard drops.
     pub fn link(&self, listener: impl FnOnce(String) + Send + 'static) -> Link {
         let id = match self.listen(Box::new(listener)) {
             Ok(id) => Some(id),
@@ -88,7 +86,6 @@ impl Signal {
         }
     }
 
-    /// Adds `listener`; it comes back with the reason when already aborted.
     fn listen(&self, listener: Listener) -> Result<u64, (Listener, String)> {
         let mut state = jsrt::sync::lock(&self.inner.0);
         if let Some(reason) = state.reason.clone() {
@@ -100,10 +97,10 @@ impl Signal {
         Ok(id)
     }
 
-    /// [`signals::child::run`], cancelled when this signal aborts (at once when it already has).
+    /// Runs `command` via [`signals::child`], cancelling it when this signal aborts.
     pub fn run_child(
         &self,
-        command: &mut std::process::Command,
+        command: &mut proc_shim::command::Command,
         input: Option<&[u8]>,
         bound: signals::child::Bound,
     ) -> std::io::Result<signals::child::Output> {
@@ -114,7 +111,7 @@ impl Signal {
     }
 }
 
-/// A [`Signal::link`] listener, removed when this drops.
+/// Removes a [`Signal::link`] listener when dropped.
 pub struct Link {
     signal: Signal,
     id: Option<u64>,

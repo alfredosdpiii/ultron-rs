@@ -6,14 +6,14 @@ use crate::session_support;
 
 use chord_delta::path;
 use durable::{
-    ConversationOwnership, DocDefinition, DocSemantics, DocumentAddress, DocumentFork, DocumentHistory, DocumentPoint,
-    DocumentScope, EntryDraft, EntryQuery, Owner, SessionEnd, SessionError, Storage, StorageError, TaskDefinition,
-    TaskOptions,
+    ConversationOwnership, DocDefinition, DocSemantics, DocumentAddress, DocumentFork,
+    DocumentHistory, DocumentPoint, DocumentScope, EntryDraft, EntryQuery, Owner, SessionEnd,
+    SessionError, Storage, StorageError, TaskDefinition, TaskOptions,
 };
-use serde_json::{Value, json};
 use session_support::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use ultron_json::{JsonValue as Value, json_object};
 
 fn semantics(history: DocumentHistory, fork: DocumentFork) -> DocSemantics {
     DocSemantics::Conversation { history, fork }
@@ -29,26 +29,45 @@ const CURRENT: DocSemantics = DocSemantics::Conversation {
 };
 
 fn value_doc(kind: &str, semantics: DocSemantics, initial: &'static str) -> durable::Doc {
-    DocDefinition::new(kind, 1, semantics, move |_| json!({ "value": initial }))
-        .define()
-        .unwrap()
+    DocDefinition::new(
+        kind,
+        1,
+        semantics,
+        move |_| json_object!("value" => initial),
+    )
+    .define()
+    .unwrap()
 }
 
 fn set_value(draft: chord_delta::Draft, value: Value) -> Result<(), SessionError> {
     Ok(draft.set(&path!["value"], value)?)
 }
 
-fn fork(t: &TestSession, parent: durable::ConversationId, at: durable::EntryId) -> durable::ConversationRecord {
+fn fork(
+    t: &TestSession,
+    parent: durable::ConversationId,
+    at: durable::EntryId,
+) -> durable::ConversationRecord {
     t.session
         .commit(|tx| tx.fork_conversation(parent, at, ConversationOwnership::Ownerless))
         .unwrap()
 }
 
-fn point(tx: &mut durable::Tx<'_>, conversation: durable::ConversationId, kind: &str) -> durable::EntryId {
-    tx.append_entry(conversation, EntryDraft::new(kind)).unwrap().id
+fn point(
+    tx: &mut durable::Tx<'_>,
+    conversation: durable::ConversationId,
+    kind: &str,
+) -> durable::EntryId {
+    tx.append_entry(conversation, EntryDraft::new(kind))
+        .unwrap()
+        .id
 }
 
-fn read(t: &TestSession, doc: &durable::Doc, conversation: durable::ConversationId) -> Option<Value> {
+fn read(
+    t: &TestSession,
+    doc: &durable::Doc,
+    conversation: durable::ConversationId,
+) -> Option<Value> {
     t.session
         .snapshot(doc, Owner::Conversation(conversation))
         .unwrap()
@@ -64,7 +83,7 @@ fn address(kind: &str, conversation_id: durable::ConversationId) -> DocumentAddr
 }
 
 #[test]
-fn durable_session_forks_copy_as_of_and_current_bases_while_leaving_initial_documents_absent() {
+fn copy_bases_leave_initial_docs_absent() {
     each_backend(|backend| {
         let as_of = value_doc("fork.policies.as-of", AS_OF, "as-initial");
         let current = value_doc("fork.policies.current", CURRENT, "current-initial");
@@ -80,56 +99,62 @@ fn durable_session_forks_copy_as_of_and_current_bases_while_leaving_initial_docu
             .session
             .commit(|tx| {
                 let at = point(tx, parent, "fork-point");
-                set_value(tx.doc(&as_of, p)?, json!("as-at-fork"))?;
-                set_value(tx.doc(&current, p)?, json!("current-at-fork"))?;
-                set_value(tx.doc(&initial, p)?, json!("parent-only"))?;
+                set_value(tx.doc(&as_of, p)?, Value::from("as-at-fork"))?;
+                set_value(tx.doc(&current, p)?, Value::from("current-at-fork"))?;
+                set_value(tx.doc(&initial, p)?, Value::from("parent-only"))?;
                 Ok(at)
             })
             .unwrap();
         t.session
             .commit(|tx| {
-                set_value(tx.doc(&as_of, p)?, json!("as-after-fork"))?;
-                set_value(tx.doc(&current, p)?, json!("current-when-copied"))
+                set_value(tx.doc(&as_of, p)?, Value::from("as-after-fork"))?;
+                set_value(tx.doc(&current, p)?, Value::from("current-when-copied"))
             })
             .unwrap();
         let reads = t.storage.document_reads();
         let child = fork(&t, parent, fork_at);
         assert_eq!(t.storage.document_reads(), reads);
 
-        assert_eq!(read(&t, &as_of, child.id), Some(json!({ "value": "as-at-fork" })));
+        assert_eq!(
+            read(&t, &as_of, child.id),
+            Some(jv(r#"{"value":"as-at-fork"}"#))
+        );
         assert_eq!(
             read(&t, &current, child.id),
-            Some(json!({ "value": "current-when-copied" }))
+            Some(jv(r#"{"value":"current-when-copied"}"#))
         );
         assert_eq!(read(&t, &initial, child.id), None);
 
         let admitted: Vec<Value> = t.storage.last_commit().iter().map(json).collect();
-        let copies: Vec<&Value> = admitted.iter().filter(|w| w["type"] == "document.copy").collect();
+        let copies: Vec<&Value> = admitted
+            .iter()
+            .filter(|w| field(w, "type").as_str() == Some("document.copy"))
+            .collect();
         assert_eq!(copies.len(), 2);
-        assert!(
-            copies
-                .iter()
-                .all(|w| w["record"]["scope"] == json!({ "kind": "conversation", "conversationId": child.id.0 }))
-        );
+        assert!(copies.iter().all(|w| field(field(w, "record"), "scope")
+            == &json_object!("kind" => "conversation", "conversationId" => child.id.0)));
         let publication = t.last_publication();
         let copied = document_copy_changes(&publication);
         assert_eq!(copied.len(), 2);
+
         for (record, conversation_id, source) in &copied {
             assert_eq!(record.created_at, publication.seq);
             assert_eq!(*conversation_id, child.id);
             let write = copies
                 .iter()
-                .find(|w| w["record"]["id"] == record.identity.id.0)
+                .find(|w| field(field(w, "record"), "id") == &Value::from(record.identity.id.0))
                 .unwrap();
-            assert_eq!(*source, write["source"]);
+            assert_eq!(source, field(write, "source"));
         }
 
-        let parent_record = t
-            .storage
-            .find_document(&address("fork.policies.as-of", parent), DocumentPoint::Current);
-        let child_record = t
-            .storage
-            .find_document(&address("fork.policies.as-of", child.id), DocumentPoint::Current);
+        let parent_record = t.storage.find_document(
+            &address("fork.policies.as-of", parent),
+            DocumentPoint::Current,
+        );
+        let child_record = t.storage.find_document(
+            &address("fork.policies.as-of", child.id),
+            DocumentPoint::Current,
+        );
         assert_ne!(
             parent_record.unwrap().unwrap().identity.id,
             child_record.unwrap().unwrap().identity.id
@@ -139,24 +164,35 @@ fn durable_session_forks_copy_as_of_and_current_bases_while_leaving_initial_docu
             .commit(|tx| {
                 set_value(
                     tx.doc(&as_of, Owner::Conversation(child.id))?,
-                    json!("child-independent"),
+                    Value::from("child-independent"),
                 )
             })
             .unwrap();
-        assert_eq!(read(&t, &as_of, parent), Some(json!({ "value": "as-after-fork" })));
+        assert_eq!(
+            read(&t, &as_of, parent),
+            Some(jv(r#"{"value":"as-after-fork"}"#))
+        );
         assert_eq!(
             read(&t, &as_of, child.id),
-            Some(json!({ "value": "child-independent" }))
+            Some(jv(r#"{"value":"child-independent"}"#))
         );
         t.session
-            .commit(|tx| set_value(tx.doc(&initial, Owner::Conversation(child.id))?, json!("child-created")))
+            .commit(|tx| {
+                set_value(
+                    tx.doc(&initial, Owner::Conversation(child.id))?,
+                    Value::from("child-created"),
+                )
+            })
             .unwrap();
-        assert_eq!(read(&t, &initial, child.id), Some(json!({ "value": "child-created" })));
+        assert_eq!(
+            read(&t, &initial, child.id),
+            Some(jv(r#"{"value":"child-created"}"#))
+        );
     });
 }
 
 #[test]
-fn durable_session_forks_use_final_state_of_the_fork_entry_commit_and_exclude_later_same_commit_entries() {
+fn use_final_commit_state_exclude_later() {
     each_backend(|backend| {
         let doc = value_doc("fork.same-commit", AS_OF, "initial");
         let t = TestSession::open(backend);
@@ -167,7 +203,7 @@ fn durable_session_forks_use_final_state_of_the_fork_entry_commit_and_exclude_la
                 let fork_at = point(tx, parent, "included");
                 set_value(
                     tx.doc(&doc, Owner::Conversation(parent))?,
-                    json!("final-state-of-commit"),
+                    Value::from("final-state-of-commit"),
                 )?;
                 Ok((fork_at, point(tx, parent, "excluded")))
             })
@@ -175,7 +211,7 @@ fn durable_session_forks_use_final_state_of_the_fork_entry_commit_and_exclude_la
         let child = fork(&t, parent, fork_at);
         assert_eq!(
             read(&t, &doc, child.id),
-            Some(json!({ "value": "final-state-of-commit" }))
+            Some(jv(r#"{"value":"final-state-of-commit"}"#))
         );
         let query = EntryQuery {
             conversation_id: child.id,
@@ -183,7 +219,10 @@ fn durable_session_forks_use_final_state_of_the_fork_entry_commit_and_exclude_la
             max_entry_id: None,
             order: None,
         };
-        let visible = t.session.commit(|tx| tx.scan_entries(&query, 10, None)).unwrap();
+        let visible = t
+            .session
+            .commit(|tx| tx.scan_entries(&query, 10, None))
+            .unwrap();
         let ids: Vec<_> = visible.items.iter().map(|entry| entry.id).collect();
         assert!(ids.contains(&fork_at));
         assert!(!ids.contains(&excluded));
@@ -191,7 +230,7 @@ fn durable_session_forks_use_final_state_of_the_fork_entry_commit_and_exclude_la
 }
 
 #[test]
-fn durable_session_forks_select_the_entry_owning_ancestor_for_as_of_and_the_parent_for_current() {
+fn select_owning_ancestor_and_parent() {
     each_backend(|backend| {
         let as_of = value_doc("fork.ancestry.as-of", AS_OF, "initial");
         let current = value_doc("fork.ancestry.current", CURRENT, "initial");
@@ -201,8 +240,12 @@ fn durable_session_forks_select_the_entry_owning_ancestor_for_as_of_and_the_pare
             .session
             .commit(|tx| {
                 let at = point(tx, root, "root");
-                set_value(tx.doc(&as_of, Owner::Conversation(root))?, json!("root-at-entry"))?;
-                set_value(tx.doc(&current, Owner::Conversation(root))?, json!("root-current"))?;
+
+                set_value(tx.doc(&as_of, Owner::Conversation(root))?, Value::from("root-at-entry"))?;
+                set_value(
+                    tx.doc(&current, Owner::Conversation(root))?,
+                    Value::from("root-current"),
+                )?;
                 Ok(at)
             })
             .unwrap();
@@ -213,11 +256,11 @@ fn durable_session_forks_select_the_entry_owning_ancestor_for_as_of_and_the_pare
                 let at = point(tx, parent.id, "parent");
                 set_value(
                     tx.doc(&as_of, Owner::Conversation(parent.id))?,
-                    json!("parent-at-own-entry"),
+                    Value::from("parent-at-own-entry"),
                 )?;
                 set_value(
                     tx.doc(&current, Owner::Conversation(parent.id))?,
-                    json!("parent-current"),
+                    Value::from("parent-current"),
                 )?;
                 Ok(at)
             })
@@ -225,42 +268,42 @@ fn durable_session_forks_select_the_entry_owning_ancestor_for_as_of_and_the_pare
         let inherited_fork = fork(&t, parent.id, inherited);
         assert_eq!(
             read(&t, &as_of, inherited_fork.id),
-            Some(json!({ "value": "root-at-entry" }))
+            Some(jv(r#"{"value":"root-at-entry"}"#))
         );
         assert_eq!(
             read(&t, &current, inherited_fork.id),
-            Some(json!({ "value": "parent-current" }))
+            Some(jv(r#"{"value":"parent-current"}"#))
         );
         let own_fork = fork(&t, parent.id, parent_entry);
         assert_eq!(
             read(&t, &as_of, own_fork.id),
-            Some(json!({ "value": "parent-at-own-entry" }))
+            Some(jv(r#"{"value":"parent-at-own-entry"}"#))
         );
         assert_eq!(
             read(&t, &current, own_fork.id),
-            Some(json!({ "value": "parent-current" }))
+            Some(jv(r#"{"value":"parent-current"}"#))
         );
     });
 }
 
 #[test]
-fn durable_session_forks_copy_the_stored_value_and_version_without_migrating() {
+fn copy_stored_value_and_version() {
     each_backend(|backend| {
-        let v1 = DocDefinition::new("fork.stored-version", 1, AS_OF, |_| json!({ "count": 1 }))
+        let v1 = DocDefinition::new("fork.stored-version", 1, AS_OF, |_| jv(r#"{"count":1}"#))
             .define()
             .unwrap();
         let migrations = Arc::new(AtomicUsize::new(0));
         let counted = migrations.clone();
-        let v3 = DocDefinition::new(
-            "fork.stored-version",
-            3,
-            AS_OF,
-            |_| json!({ "count": 0, "migrated": false }),
-        )
+        let v3 = DocDefinition::new("fork.stored-version", 3, AS_OF, |_| {
+            jv(r#"{"count":0,"migrated":false}"#)
+        })
         .migrate(move |value, from| {
             assert_eq!(from, 1);
             counted.fetch_add(1, Ordering::SeqCst);
-            Ok(json!({ "count": value["count"], "migrated": true }))
+            Ok(json_object!(
+                "count" => value.get("count").cloned().unwrap_or(Value::Null),
+                "migrated" => true,
+            ))
         })
         .define()
         .unwrap();
@@ -275,13 +318,19 @@ fn durable_session_forks_copy_the_stored_value_and_version_without_migrating() {
             })
             .unwrap();
         t.reopen();
-        assert_eq!(read(&t, &v3, parent), Some(json!({ "count": 1, "migrated": true })));
+        assert_eq!(
+            read(&t, &v3, parent),
+            Some(jv(r#"{"count":1,"migrated":true}"#))
+        );
         assert_eq!(migrations.load(Ordering::SeqCst), 1);
         let child = fork(&t, parent, fork_at);
         assert_eq!(migrations.load(Ordering::SeqCst), 1);
         let record = t
             .storage
-            .find_document(&address("fork.stored-version", child.id), DocumentPoint::Current)
+            .find_document(
+                &address("fork.stored-version", child.id),
+                DocumentPoint::Current,
+            )
             .unwrap()
             .unwrap();
         let stored = t
@@ -291,29 +340,39 @@ fn durable_session_forks_copy_the_stored_value_and_version_without_migrating() {
             .unwrap();
         assert_eq!(
             (stored.version, Value::Object(stored.value)),
-            (1, json!({ "count": 1 }))
+            (1, jv(r#"{"count":1}"#))
         );
-        assert_eq!(read(&t, &v3, child.id), Some(json!({ "count": 1, "migrated": true })));
+        assert_eq!(
+            read(&t, &v3, child.id),
+            Some(jv(r#"{"count":1,"migrated":true}"#))
+        );
         assert_eq!(migrations.load(Ordering::SeqCst), 2);
     });
 }
 
 #[test]
-fn durable_session_forks_coalesce_a_typed_migration_and_override_into_the_copied_creation_base() {
+fn coalesce_migration_and_override() {
     each_backend(|backend| {
-        let v1 = DocDefinition::new("fork.override", 1, AS_OF, |_| json!({ "count": 2 }))
+        let v1 = DocDefinition::new("fork.override", 1, AS_OF, |_| jv(r#"{"count":2}"#))
             .define()
             .unwrap();
         let checkpoints = Arc::new(AtomicUsize::new(0));
         let counted = checkpoints.clone();
-        let v2 = DocDefinition::new("fork.override", 2, AS_OF, |_| json!({ "count": 0, "migrated": false }))
-            .migrate(|value, _| Ok(json!({ "count": value["count"], "migrated": true })))
-            .checkpoint_when(move |_, _, _, _| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Ok(false)
-            })
-            .define()
-            .unwrap();
+        let v2 = DocDefinition::new("fork.override", 2, AS_OF, |_| {
+            jv(r#"{"count":0,"migrated":false}"#)
+        })
+        .migrate(|value, _| {
+            Ok(json_object!(
+                "count" => value.get("count").cloned().unwrap_or(Value::Null),
+                "migrated" => true,
+            ))
+        })
+        .checkpoint_when(move |_, _, _, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(false)
+        })
+        .define()
+        .unwrap();
         let t = TestSession::open(backend);
         let parent = t.create_conversation();
         let fork_at = t
@@ -328,9 +387,10 @@ fn durable_session_forks_coalesce_a_typed_migration_and_override_into_the_copied
         let child = t
             .session
             .commit(|tx| {
-                let created = tx.fork_conversation(parent, fork_at, ConversationOwnership::Ownerless)?;
+                let created =
+                    tx.fork_conversation(parent, fork_at, ConversationOwnership::Ownerless)?;
                 tx.doc(&v2, Owner::Conversation(created.id))?
-                    .set(&path!["count"], json!(9))?;
+                    .set(&path!["count"], Value::from(9))?;
                 Ok(created)
             })
             .unwrap();
@@ -340,17 +400,23 @@ fn durable_session_forks_coalesce_a_typed_migration_and_override_into_the_copied
             .last_commit()
             .iter()
             .map(json)
-            .filter(|w| w["type"] == "document.create")
+            .filter(|w| field(w, "type").as_str() == Some("document.create"))
             .collect();
         assert_eq!(creates.len(), 1);
         assert_eq!(
-            creates[0]["content"],
-            json!({ "kind": "base", "version": 2, "value": { "count": 9, "migrated": true } })
+            field(&creates[0], "content"),
+            &jv(r#"{"kind":"base","version":2,"value":{"count":9,"migrated":true}}"#)
         );
         assert_eq!(checkpoints.load(Ordering::SeqCst), 0);
         let documents = document_changes(&t.last_publication());
-        assert_eq!(documents.iter().map(|d| d.version).collect::<Vec<_>>(), [Some(2)]);
-        assert_eq!(read(&t, &v2, child.id), Some(json!({ "count": 9, "migrated": true })));
+        assert_eq!(
+            documents.iter().map(|d| d.version).collect::<Vec<_>>(),
+            [Some(2)]
+        );
+        assert_eq!(
+            read(&t, &v2, child.id),
+            Some(jv(r#"{"count":9,"migrated":true}"#))
+        );
         let parent_record = t
             .storage
             .find_document(&address("fork.override", parent), DocumentPoint::Current)
@@ -365,7 +431,7 @@ fn durable_session_forks_coalesce_a_typed_migration_and_override_into_the_copied
 }
 
 #[test]
-fn durable_session_forks_reject_invisible_fork_points_before_admission_and_remain_usable() {
+fn reject_invisible_fork_points() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let root = t.create_conversation();
@@ -381,7 +447,10 @@ fn durable_session_forks_reject_invisible_fork_points_before_admission_and_remai
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!("Entry {} is not visible from conversation {}", hidden.0, parent.id.0)
+            format!(
+                "Entry {} is not visible from conversation {}",
+                hidden.0, parent.id.0
+            )
         );
         assert_eq!(t.storage.commit_count(), commits);
         assert_eq!(t.publication_count(), published);
@@ -389,12 +458,15 @@ fn durable_session_forks_reject_invisible_fork_points_before_admission_and_remai
             .session
             .commit(|tx| tx.create_conversation(ConversationOwnership::Ownerless))
             .unwrap();
-        assert_eq!(t.storage.conversation(independent.id).unwrap(), Some(independent));
+        assert_eq!(
+            t.storage.conversation(independent.id).unwrap(),
+            Some(independent)
+        );
     });
 }
 
 #[test]
-fn durable_session_forks_reject_current_and_as_of_source_writes_in_the_fork_transaction() {
+fn reject_source_writes_in_fork_tx() {
     each_backend(|backend| {
         let current = value_doc("fork.same-transaction-current", CURRENT, "committed");
         let as_of = value_doc("fork.same-transaction-as-of", AS_OF, "committed");
@@ -413,16 +485,16 @@ fn durable_session_forks_reject_current_and_as_of_source_writes_in_the_fork_tran
         let commits = t.storage.commit_count();
         let attempts: [&dyn Fn(&mut durable::Tx<'_>) -> Result<(), SessionError>; 3] = [
             &|tx| {
-                set_value(tx.doc(&current, p)?, json!("before-fork"))?;
+                set_value(tx.doc(&current, p)?, Value::from("before-fork"))?;
                 tx.fork_conversation(parent, fork_at, ConversationOwnership::Ownerless)
                     .map(drop)
             },
             &|tx| {
                 tx.fork_conversation(parent, fork_at, ConversationOwnership::Ownerless)?;
-                set_value(tx.doc(&current, p)?, json!("after-fork"))
+                set_value(tx.doc(&current, p)?, Value::from("after-fork"))
             },
             &|tx| {
-                set_value(tx.doc(&as_of, p)?, json!("as-of-write"))?;
+                set_value(tx.doc(&as_of, p)?, Value::from("as-of-write"))?;
                 tx.fork_conversation(parent, fork_at, ConversationOwnership::Ownerless)
                     .map(drop)
             },
@@ -430,29 +502,34 @@ fn durable_session_forks_reject_current_and_as_of_source_writes_in_the_fork_tran
         for attempt in attempts {
             let error = t.session.commit(attempt).unwrap_err();
             assert!(
-                error.to_string().starts_with("Cannot change fork source document"),
+                error
+                    .to_string()
+                    .starts_with("Cannot change fork source document"),
                 "{error}"
             );
         }
         assert_eq!(t.storage.commit_count(), commits);
-        assert_eq!(read(&t, &current, parent), Some(json!({ "value": "committed" })));
+        assert_eq!(
+            read(&t, &current, parent),
+            Some(jv(r#"{"value":"committed"}"#))
+        );
         let child = fork(&t, parent, fork_at);
-        assert_eq!(read(&t, &current, child.id), Some(json!({ "value": "committed" })));
+        assert_eq!(
+            read(&t, &current, child.id),
+            Some(jv(r#"{"value":"committed"}"#))
+        );
     });
 }
 
 #[test]
-fn durable_session_forks_roll_every_copied_base_back_when_later_assembly_fails() {
+fn roll_back_copied_bases_on_failure() {
     each_backend(|backend| {
         let copied = value_doc("fork.rollback.copied", AS_OF, "copied");
         let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let failing = fail.clone();
-        let failure = DocDefinition::new(
-            "fork.rollback.failure",
-            1,
-            DocSemantics::Session,
-            |_| json!({ "count": 0 }),
-        )
+        let failure = DocDefinition::new("fork.rollback.failure", 1, DocSemantics::Session, |_| {
+            jv(r#"{"count":0}"#)
+        })
         .checkpoint_when(move |_, _, _, _| {
             if failing.load(Ordering::SeqCst) {
                 Err("checkpoint failed".into())
@@ -482,7 +559,9 @@ fn durable_session_forks_roll_every_copied_base_back_when_later_assembly_fails()
                     tx.fork_conversation(parent, fork_at, ConversationOwnership::Ownerless)?
                         .id,
                 );
-                Ok(tx.doc(&failure, Owner::Session)?.set(&path!["count"], json!(1))?)
+                Ok(tx
+                    .doc(&failure, Owner::Session)?
+                    .set(&path!["count"], Value::from(1))?)
             })
             .unwrap_err();
         assert_eq!(error.to_string(), "checkpoint failed");
@@ -491,18 +570,25 @@ fn durable_session_forks_roll_every_copied_base_back_when_later_assembly_fails()
         assert_eq!(t.storage.conversation(child.unwrap()).unwrap(), None);
         fail.store(false, Ordering::SeqCst);
         t.session
-            .commit(|tx| Ok(tx.doc(&failure, Owner::Session)?.set(&path!["count"], json!(2))?))
+            .commit(|tx| {
+                Ok(tx
+                    .doc(&failure, Owner::Session)?
+                    .set(&path!["count"], Value::from(2))?)
+            })
             .unwrap();
         assert_eq!(
-            *t.session.snapshot(&failure, Owner::Session).unwrap().unwrap(),
-            json!({ "count": 2 })
+            *t.session
+                .snapshot(&failure, Owner::Session)
+                .unwrap()
+                .unwrap(),
+            jv(r#"{"count":2}"#)
         );
-        assert_eq!(read(&t, &copied, parent), Some(json!({ "value": "copied" })));
+        assert_eq!(read(&t, &copied, parent), Some(jv(r#"{"value":"copied"}"#)));
     });
 }
 
 #[test]
-fn durable_session_forks_fail_the_session_on_a_rejected_fork_commit_which_leaves_no_effect() {
+fn fail_session_on_rejected_fork_commit() {
     each_backend(|backend| {
         let doc = value_doc("fork.storage-rejected", AS_OF, "source");
         let t = TestSession::open(backend);
@@ -544,27 +630,32 @@ fn durable_session_forks_fail_the_session_on_a_rejected_fork_commit_which_leaves
             SessionEnd::Failed(SessionError::Storage(rejection))
         );
         t.storage.reopen();
-        assert_eq!(t.storage.conversation(rejected_child.unwrap()).unwrap(), None);
+        assert_eq!(
+            t.storage.conversation(rejected_child.unwrap()).unwrap(),
+            None
+        );
     });
 }
 
 #[test]
-fn durable_session_forks_copy_only_conversation_documents() {
+fn copy_only_conversation_documents() {
     each_backend(|backend| {
         let copied = value_doc("fork.scope.conversation", CURRENT, "conversation");
         let session_only = value_doc("fork.scope.session", DocSemantics::Session, "session");
         let task_only = value_doc("fork.scope.task", DocSemantics::Task, "task");
-        let work = TaskDefinition::new("fork.scope.work", 1, |_| json!({ "phase": "start" }));
+        let work = TaskDefinition::new("fork.scope.work", 1, |_| json_object!());
         let t = TestSession::open(backend);
         let parent = t.create_conversation();
         let (fork_at, task_id) = t
             .session
             .commit(|tx| {
                 let at = point(tx, parent, "point");
+
                 let options = TaskOptions {
                     conversation_id: Some(parent),
                     ..TaskOptions::default()
                 };
+
                 let task_id = tx.create_task(&work, Value::Null, options)?;
                 tx.doc(&copied, Owner::Conversation(parent))?;
                 tx.doc(&session_only, Owner::Session)?;
@@ -578,35 +669,38 @@ fn durable_session_forks_copy_only_conversation_documents() {
             .last_commit()
             .iter()
             .map(json)
-            .filter(|w| w["type"] == "document.copy")
-            .map(|w| w["record"]["kind"].clone())
+            .filter(|w| field(w, "type").as_str() == Some("document.copy"))
+            .map(|w| field(field(&w, "record"), "kind").clone())
             .collect();
-        assert_eq!(copies, [json!("fork.scope.conversation")]);
+        assert_eq!(copies, [Value::from("fork.scope.conversation")]);
         let published: Vec<String> = document_copy_changes(&t.last_publication())
             .into_iter()
             .map(|(record, ..)| record.identity.kind)
             .collect();
         assert_eq!(published, ["fork.scope.conversation"]);
-        assert_eq!(read(&t, &copied, child.id), Some(json!({ "value": "conversation" })));
+        assert_eq!(
+            read(&t, &copied, child.id),
+            Some(jv(r#"{"value":"conversation"}"#))
+        );
         assert_eq!(
             t.session
                 .snapshot(&session_only, Owner::Session)
                 .unwrap()
                 .map(|v| (*v).clone()),
-            Some(json!({ "value": "session" }))
+            Some(jv(r#"{"value":"session"}"#))
         );
         assert_eq!(
             t.session
                 .snapshot(&task_only, Owner::Task(task_id))
                 .unwrap()
                 .map(|v| (*v).clone()),
-            Some(json!({ "value": "task" }))
+            Some(jv(r#"{"value":"task"}"#))
         );
     });
 }
 
 #[test]
-fn durable_session_forks_copy_every_document_across_storage_scan_pages() {
+fn copy_documents_across_scan_pages() {
     each_backend(|backend| {
         let docs: Vec<durable::Doc> = (0..260)
             .map(|index| {
@@ -614,7 +708,7 @@ fn durable_session_forks_copy_every_document_across_storage_scan_pages() {
                     &format!("fork.pagination.{index}"),
                     1,
                     CURRENT,
-                    move |_| json!({ "value": index }),
+                    move |_| json_object!("value" => index),
                 )
                 .define()
                 .unwrap()
@@ -622,7 +716,10 @@ fn durable_session_forks_copy_every_document_across_storage_scan_pages() {
             .collect();
         let t = TestSession::open(backend);
         let parent = t.create_conversation();
-        let fork_at = t.session.commit(|tx| Ok(point(tx, parent, "point"))).unwrap();
+        let fork_at = t
+            .session
+            .commit(|tx| Ok(point(tx, parent, "point")))
+            .unwrap();
         t.session
             .commit(|tx| {
                 for doc in &docs {
@@ -639,7 +736,13 @@ fn durable_session_forks_copy_every_document_across_storage_scan_pages() {
                 .count(),
             260
         );
-        assert_eq!(read(&t, &docs[0], child.id), Some(json!({ "value": 0 })));
-        assert_eq!(read(&t, &docs[259], child.id), Some(json!({ "value": 259 })));
+        assert_eq!(
+            read(&t, &docs[0], child.id),
+            Some(json_object!("value" => 0))
+        );
+        assert_eq!(
+            read(&t, &docs[259], child.id),
+            Some(json_object!("value" => 259))
+        );
     });
 }

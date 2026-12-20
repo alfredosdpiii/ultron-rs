@@ -1,17 +1,15 @@
-//! Theme document validation (port of packages/coding-agent/src/modes/interactive/theme/theme-json.ts). The TypeScript
-//! version validates with a compiled typebox schema; this reproduces that schema's error list (schema property order,
-//! `required` before properties, an 8-error cap) and the message `validateThemeJson` builds from it.
+//! Theme document validation reproducing TypeBox's schema error ordering and 8-error cap.
 
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
-/// A color in a theme document: a hex string `#rrggbb`, a variable name, `""` (terminal default) or a 256-color index.
+/// A color in a theme document: `#rrggbb`, a variable name, `""`, or a 256-color index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColorValue {
     Str(String),
     Index(u8),
 }
 
-/// A validated theme document. `colors` keeps document order and any extra keys the schema lets through.
+/// A validated theme document. `colors` keeps document order and any extra keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeJson {
     pub name: String,
@@ -82,7 +80,7 @@ const REQUIRED_COLORS: [&str; 51] = [
     "bashMode",
 ];
 
-/// All schema color properties in schema order: required ones plus the optional ones at their schema positions.
+/// All schema color properties in schema order.
 const SCHEMA_COLORS: [&str; 56] = [
     "accent",
     "border",
@@ -142,13 +140,11 @@ const SCHEMA_COLORS: [&str; 56] = [
     "bashMode",
 ];
 
-/// typebox stops yielding errors after this many.
 const MAX_ERRORS: usize = 8;
 
 struct SchemaError {
     path: String,
     message: String,
-    /// Missing properties of a `required` check at `/colors`, reported separately.
     missing_colors: Vec<String>,
 }
 
@@ -164,20 +160,37 @@ impl Errors {
         });
     }
 
-    fn required(&mut self, path: &str, obj: &Map<String, Value>, keys: &[&str]) {
+    fn required(&mut self, path: &str, obj: &Map, keys: &[&str]) {
         let missing: Vec<String> = keys
             .iter()
-            .filter(|k| !obj.contains_key(**k))
-            .map(std::string::ToString::to_string)
+            .filter(|key| !obj.contains_key(**key))
+            .map(|key| (*key).to_string())
             .collect();
-        if !missing.is_empty() {
-            let message = format!("must have required properties {}", missing.join(", "));
-            let missing_colors = if path == "/colors" { missing } else { Vec::new() };
-            self.0.push(SchemaError {
-                path: path.to_string(),
-                message,
-                missing_colors,
-            });
+        if missing.is_empty() {
+            return;
+        }
+        let message = format!("must have required properties {}", missing.join(", "));
+        let missing_colors = if path == "/colors" { missing } else { Vec::new() };
+        self.0.push(SchemaError {
+            path: path.to_string(),
+            message,
+            missing_colors,
+        });
+    }
+
+    fn push_index_errors(&mut self, path: &str, value: &Value) {
+        let Some(number) = value.as_f64() else {
+            self.push(path, "must be integer".into());
+            return;
+        };
+        if number.fract() != 0.0 {
+            self.push(path, "must be integer".into());
+        }
+        if number > 255.0 {
+            self.push(path, "must be <= 255".into());
+        }
+        if number < 0.0 {
+            self.push(path, "must be >= 0".into());
         }
     }
 
@@ -187,20 +200,7 @@ impl Errors {
         }
         let start = self.0.len();
         self.push(path, "must be string".into());
-        match value.as_f64() {
-            Some(n) => {
-                if n.fract() != 0.0 {
-                    self.push(path, "must be integer".into());
-                }
-                if n > 255.0 {
-                    self.push(path, "must be <= 255".into());
-                }
-                if n < 0.0 {
-                    self.push(path, "must be >= 0".into());
-                }
-            }
-            None => self.push(path, "must be integer".into()),
-        }
+        self.push_index_errors(path, value);
         if self.0.len() - start > 1 {
             self.push(path, "must match a schema in anyOf".into());
         } else {
@@ -215,7 +215,7 @@ impl Errors {
     }
 }
 
-fn object<'a>(errors: &mut Errors, path: &str, value: &'a Value) -> Option<&'a Map<String, Value>> {
+fn expect_object<'a>(errors: &mut Errors, path: &str, value: &'a Value) -> Option<&'a Map> {
     let obj = value.as_object();
     if obj.is_none() {
         errors.push(path, "must be object".into());
@@ -223,7 +223,7 @@ fn object<'a>(errors: &mut Errors, path: &str, value: &'a Value) -> Option<&'a M
     obj
 }
 
-fn check_color_fields(errors: &mut Errors, obj: &Map<String, Value>, prefix: &str, keys: &[&str]) {
+fn check_color_fields(errors: &mut Errors, obj: &Map, prefix: &str, keys: &[&str]) {
     for key in keys {
         if let Some(value) = obj.get(*key) {
             errors.color(&format!("{prefix}/{key}"), value);
@@ -233,91 +233,113 @@ fn check_color_fields(errors: &mut Errors, obj: &Map<String, Value>, prefix: &st
 
 fn schema_errors(json: &Value) -> Errors {
     let mut errors = Errors::default();
-    let Some(root) = object(&mut errors, "/", json) else {
+    let Some(root) = expect_object(&mut errors, "/", json) else {
         return errors;
     };
     errors.required("/", root, &["name", "colors"]);
     for (field, path) in [("$schema", "/$schema"), ("name", "/name")] {
-        if let Some(v) = root.get(field) {
-            errors.string(path, v);
+        if let Some(val) = root.get(field) {
+            errors.string(path, val);
         }
     }
-    if let Some(vars) = root.get("vars").and_then(|v| object(&mut errors, "/vars", v)) {
+    if let Some(vars) = root
+        .get("vars")
+        .and_then(|val| expect_object(&mut errors, "/vars", val))
+    {
         for (key, value) in vars {
             errors.color(&format!("/vars/{key}"), value);
         }
     }
-    if let Some(colors) = root.get("colors").and_then(|v| object(&mut errors, "/colors", v)) {
+    if let Some(colors) = root
+        .get("colors")
+        .and_then(|val| expect_object(&mut errors, "/colors", val))
+    {
         errors.required("/colors", colors, &REQUIRED_COLORS);
         check_color_fields(&mut errors, colors, "/colors", &SCHEMA_COLORS);
     }
-    if let Some(export) = root.get("export").and_then(|v| object(&mut errors, "/export", v)) {
+    if let Some(export) = root
+        .get("export")
+        .and_then(|val| expect_object(&mut errors, "/export", val))
+    {
         check_color_fields(&mut errors, export, "/export", &["pageBg", "cardBg", "infoBg"]);
     }
     errors.0.truncate(MAX_ERRORS);
     errors
 }
 
-/// `assertThemeNameIsValid`: "/" is reserved for `light/dark` automatic theme settings.
+/// `"/"` is reserved for `light/dark` automatic theme settings.
 pub fn assert_theme_name_is_valid(name: &str) -> Result<(), String> {
     if name.contains('/') {
-        return Err(format!(
-            "Invalid theme name \"{name}\": theme names cannot contain \"/\" because it is reserved for automatic light/dark theme settings."
-        ));
+        let detail = concat!(
+            "theme names cannot contain \"/\" because it is reserved ",
+            "for automatic light/dark theme settings.",
+        );
+        return Err(format!("Invalid theme name \"{name}\": {detail}"));
     }
     Ok(())
 }
 
 fn color_value(value: &Value) -> ColorValue {
     match value {
-        Value::String(s) => ColorValue::Str(s.clone()),
-        other => ColorValue::Index(other.as_f64().map_or(0, |n| n as u8)),
+        Value::String(text) => ColorValue::Str(text.clone()),
+        other => ColorValue::Index(other.as_f64().map_or(0, |num| num as u8)),
     }
 }
 
-/// `validateThemeJson`: validate one theme document, with an error message that names the offending tokens.
+fn format_validation_errors(label: &str, errors: &Errors) -> String {
+    let mut missing: Vec<&str> = Vec::new();
+    let mut other: Vec<String> = Vec::new();
+    for err in &errors.0 {
+        if err.path == "/colors" && !err.missing_colors.is_empty() {
+            missing.extend(err.missing_colors.iter().map(String::as_str));
+            continue;
+        }
+        other.push(format!("  - {}: {}", err.path, err.message));
+    }
+
+    let mut message = format!("Invalid theme \"{label}\":\n");
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        let bullets: Vec<String> = missing.iter().map(|token| format!("  - {token}")).collect();
+        message.push_str("\nMissing required color tokens:\n");
+        message.push_str(&bullets.join("\n"));
+        message.push_str("\n\nPlease add these colors to your theme's \"colors\" object.");
+        message.push_str("\nSee the built-in themes (dark.json, light.json) for reference values.");
+    }
+    if !other.is_empty() {
+        message.push_str(&format!("\n\nOther errors:\n{}", other.join("\n")));
+    }
+    message
+}
+
+/// Validate one theme document, returning an error message naming the offending tokens.
 pub fn validate_theme_json(label: &str, json: &Value) -> Result<ThemeJson, String> {
     let errors = schema_errors(json);
     if !errors.0.is_empty() {
-        let mut missing: Vec<&str> = Vec::new();
-        let mut other: Vec<String> = Vec::new();
-        for e in &errors.0 {
-            if e.path == "/colors" && !e.missing_colors.is_empty() {
-                missing.extend(e.missing_colors.iter().map(String::as_str));
-                continue;
-            }
-            other.push(format!("  - {}: {}", e.path, e.message));
-        }
-        let mut message = format!("Invalid theme \"{label}\":\n");
-        if !missing.is_empty() {
-            missing.sort_unstable();
-            message.push_str("\nMissing required color tokens:\n");
-            message.push_str(
-                &missing
-                    .iter()
-                    .map(|c| format!("  - {c}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
-            message.push_str("\n\nPlease add these colors to your theme's \"colors\" object.");
-            message.push_str("\nSee the built-in themes (dark.json, light.json) for reference values.");
-        }
-        if !other.is_empty() {
-            message.push_str(&format!("\n\nOther errors:\n{}", other.join("\n")));
-        }
-        return Err(message);
+        return Err(format_validation_errors(label, &errors));
     }
     let empty = Map::new();
     let root = json.as_object().unwrap_or(&empty);
-    let name = root.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     assert_theme_name_is_valid(&name)?;
+
     let pairs = |key: &str| root.get(key).and_then(Value::as_object).unwrap_or(&empty);
     let export = pairs("export");
     let export_color = |key: &str| export.get(key).map(color_value);
     Ok(ThemeJson {
         name,
-        vars: pairs("vars").iter().map(|(k, v)| (k.clone(), color_value(v))).collect(),
-        colors: pairs("colors").iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        vars: pairs("vars")
+            .iter()
+            .map(|(key, val)| (key.clone(), color_value(val)))
+            .collect(),
+        colors: pairs("colors")
+            .iter()
+            .map(|(key, val)| (key.clone(), val.clone()))
+            .collect(),
         export: ThemeExport {
             page_bg: export_color("pageBg"),
             card_bg: export_color("cardBg"),

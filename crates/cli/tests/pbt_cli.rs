@@ -3,7 +3,7 @@
 
 use cli::args::{normalize_session_name, parse_args};
 use cli::export_html::{generate_html, native_entries_data};
-use serde_json::json;
+
 
 struct Rng(u64);
 

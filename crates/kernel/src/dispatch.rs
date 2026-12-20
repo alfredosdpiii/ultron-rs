@@ -42,35 +42,47 @@ impl Shared {
         })
     }
 
-    fn finish_enqueued_op(self: &Arc<Self>, op: u64, kind: &str, result: &mut Result<KernelReply, KernelError>) {
+    fn apply_op_completion(
+        self: &Arc<Self>,
+        state: &mut State,
+        kind: &str,
+        recovery: Option<ContinuityReport>,
+        result: &mut Result<KernelReply, KernelError>,
+    ) {
+        let Ok(reply) = result else {
+            if state.continuity.notice.is_none() {
+                state.continuity.notice = recovery;
+            }
+            return;
+        };
+        if let Some(report) = recovery {
+            reply.result.stderr = format!("{}{}", report.render(), reply.result.stderr);
+            reply.recovery = Some(report);
+        }
+        if kind == "execute" || kind == "reset_scratch" {
+            self.cell_completed(state);
+        }
+    }
+
+    fn finish_enqueued_op(
+        self: &Arc<Self>,
+        op: u64,
+        kind: &str,
+        result: &mut Result<KernelReply, KernelError>,
+    ) {
         let mut state = jsrt::sync::lock(&self.state);
         let recovery = state.ops.remove(&op).and_then(|entry| entry.recovery);
         if state.queue.front() == Some(&op) {
             state.queue.pop_front();
         }
-        match result {
-            Ok(reply) => {
-                if let Some(report) = recovery {
-                    reply.result.stderr = format!("{}{}", report.render(), reply.result.stderr);
-                    reply.recovery = Some(report);
-                }
-                if kind == "execute" || kind == "reset_scratch" {
-                    self.cell_completed(&mut state);
-                }
-            }
-            Err(_) => {
-                if state.continuity.notice.is_none() {
-                    state.continuity.notice = recovery;
-                }
-            }
-        }
+        self.apply_op_completion(&mut state, kind, recovery, result);
         drop(state);
         self.changed.notify_all();
     }
 
     pub(super) fn enqueue(
         self: &Arc<Self>,
-        frame: Map<String, Value>,
+        frame: JsonMap,
         signal: Option<&Signal>,
         handler: Option<Arc<dyn HostHandler>>,
     ) -> Result<KernelReply, KernelError> {
@@ -81,12 +93,12 @@ impl Shared {
             return Err(KernelError::new(reason));
         }
         let mut probe = frame.clone();
-        probe.insert("id".into(), Value::from(PLACEHOLDER_ID));
+        probe.insert("id".into(), JsonValue::from(PLACEHOLDER_ID));
         encode_frame(&probe)?;
         let op = self.register_op(handler)?;
         let kind = frame
             .get("request")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .unwrap_or_default()
             .to_string();
         let link = self.link_abort_signal(op, signal);
@@ -96,7 +108,23 @@ impl Shared {
         result
     }
 
-    /// Continuity: a cell may have changed the namespace; checkpoint now, or once the debounce interval has passed.
+    fn schedule_idle_flush(self: &Arc<Self>, due: Instant) {
+        let shared = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let mut state = jsrt::sync::lock(&shared.state);
+            state.continuity.idle_flush_scheduled = false;
+            let should_flush =
+                state.continuity.dirty && !state.continuity.snapshot_queued && !state.closed;
+            if should_flush {
+                shared.queue_checkpoint(&mut state, false);
+            }
+        });
+    }
+
     fn cell_completed(self: &Arc<Self>, state: &mut State) {
         let Some(policy) = self.options.continuity else {
             return;
@@ -107,6 +135,7 @@ impl Shared {
         if continuity.snapshot_queued || state.closed {
             return;
         }
+
         let due = continuity
             .last_checkpoint
             .map(|last| last + policy.min_interval)
@@ -115,25 +144,12 @@ impl Shared {
             None => self.queue_checkpoint(state, true),
             Some(due) if !continuity.idle_flush_scheduled => {
                 continuity.idle_flush_scheduled = true;
-                let shared = Arc::downgrade(self);
-                std::thread::spawn(move || {
-                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                    let Some(shared) = shared.upgrade() else {
-                        return;
-                    };
-                    let mut state = jsrt::sync::lock(&shared.state);
-                    state.continuity.idle_flush_scheduled = false;
-                    if state.continuity.dirty && !state.continuity.snapshot_queued && !state.closed {
-                        shared.queue_checkpoint(&mut state, false);
-                    }
-                });
+                self.schedule_idle_flush(due);
             }
             Some(_) => {}
         }
     }
 
-    /// Queues a checkpoint of the configured snapshot path, at the front of the queue or at its end, and runs it on
-    /// its own thread so the cell that triggered it returns at once.
     fn queue_checkpoint(self: &Arc<Self>, state: &mut State, front: bool) {
         let Some(path) = self.options.snapshot_path.as_ref() else {
             return;
@@ -157,8 +173,8 @@ impl Shared {
         }
         state.continuity.snapshot_queued = true;
         let frame = object([
-            ("request", Value::from("snapshot")),
-            ("path", Value::from(path.to_string_lossy().into_owned())),
+            ("request", JsonValue::from("snapshot")),
+            ("path", JsonValue::from(path.to_string_lossy().into_owned())),
         ]);
         let shared = self.clone();
         std::thread::spawn(move || {
@@ -201,11 +217,14 @@ impl Shared {
         });
     }
 
-    pub(super) fn take_outcome(state: &mut State, op: u64) -> Option<Result<KernelReply, KernelError>> {
+    pub(super) fn take_outcome(
+        state: &mut State,
+        op: u64,
+    ) -> Option<Result<KernelReply, KernelError>> {
         state.ops.get_mut(&op).and_then(|entry| entry.outcome.take())
     }
 
-    fn run(self: &Arc<Self>, op: u64, frame: Map<String, Value>) -> Result<KernelReply, KernelError> {
+    fn run(self: &Arc<Self>, op: u64, frame: JsonMap) -> Result<KernelReply, KernelError> {
         let mut state = jsrt::sync::lock(&self.state);
         loop {
             if let Some(outcome) = Self::take_outcome(&mut state, op) {
@@ -214,20 +233,28 @@ impl Shared {
             if state.queue.front() == Some(&op) {
                 break;
             }
-            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         if let Some(entry) = state.ops.get_mut(&op) {
             entry.running = true;
         }
+
         let kind = frame
             .get("request")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .unwrap_or_default()
             .to_string();
         let generation = self.ensure_started(&mut state, kind != "restore")?;
         let state = self.wait_started(state, generation, Some(op))?;
         drop(state);
-        let path = frame.get("path").and_then(Value::as_str).unwrap_or_default();
+
+        let path = frame
+            .get("path")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
         match kind.as_str() {
             "snapshot" => self.signed_snapshot(op, generation, Path::new(path)),
             "restore" => self.verified_restore(op, generation, Path::new(path)),
@@ -268,7 +295,8 @@ impl Shared {
         );
         if execute {
             if current.cpu_pid.is_none() {
-                current.cpu_pid = sandboxed::python_pid(current.pid, &self.python(), &self.options.runtime_path);
+                current.cpu_pid =
+                    sandboxed::python_pid(current.pid, &self.python(), &self.options.runtime_path);
             }
             current.cell_cpu_start = current.cpu_pid.and_then(process::process_cpu_seconds);
             current.active_cell = Some(request_id.to_string());
@@ -282,20 +310,33 @@ impl Shared {
         Ok(())
     }
 
-    fn send_or_fail(&self, state: &mut State, op: u64, generation: u64, request_id: &str, line: String) {
-        if let Err(error) = self.send(state, generation, line) {
-            if let Some(current) = state.current(generation) {
-                current.pending.remove(request_id);
-                if current.active_cell.as_deref() == Some(request_id) {
-                    current.active_cell = None;
-                }
+    fn send_or_fail(
+        &self,
+        state: &mut State,
+        op: u64,
+        generation: u64,
+        request_id: &str,
+        line: String,
+    ) {
+        let Err(error) = self.send(state, generation, line) else {
+            return;
+        };
+        if let Some(current) = state.current(generation) {
+            current.pending.remove(request_id);
+            if current.active_cell.as_deref() == Some(request_id) {
+                current.active_cell = None;
             }
-            entry_reject(state, op, error.clone());
-            self.fail(state, generation, error);
         }
+        entry_reject(state, op, error.clone());
+        self.fail(state, generation, error);
     }
 
-    fn check_startup_deadline(&self, state: &mut State, generation: u64, now: Instant) -> Option<Duration> {
+    fn check_startup_deadline(
+        &self,
+        state: &mut State,
+        generation: u64,
+        now: Instant,
+    ) -> Option<Duration> {
         let current = state.current(generation)?;
         if current.initialized {
             return Some(WATCHDOG_INTERVAL);
@@ -309,7 +350,11 @@ impl Shared {
         Some(deadline - now)
     }
 
-    fn check_output_deadline(state: &mut State, generation: u64, now: Instant) -> Option<Duration> {
+    fn check_output_deadline(
+        state: &mut State,
+        generation: u64,
+        now: Instant,
+    ) -> Option<Duration> {
         let deadline = state
             .current(generation)
             .and_then(|current| current.output.as_ref())
@@ -321,7 +366,13 @@ impl Shared {
         Some(deadline - now)
     }
 
-    fn check_cpu_backstop(&self, state: &mut State, generation: u64, now: Instant, cpu_checked: &mut Instant) -> bool {
+    fn check_cpu_backstop(
+        &self,
+        state: &mut State,
+        generation: u64,
+        now: Instant,
+        cpu_checked: &mut Instant,
+    ) -> bool {
         if now.duration_since(*cpu_checked) < WATCHDOG_INTERVAL {
             return false;
         }
@@ -348,12 +399,12 @@ impl Shared {
         }
         let startup = self.check_startup_deadline(state, generation, now)?;
         let mut timeout = WATCHDOG_INTERVAL.min(startup);
-        if state
+        let has_output_deadline = state
             .current(generation)
             .and_then(|current| current.output.as_ref())
             .and_then(|output| output.deadline)
-            .is_some()
-        {
+            .is_some();
+        if has_output_deadline {
             let output = Self::check_output_deadline(state, generation, now)?;
             timeout = timeout.min(output);
         }
@@ -363,17 +414,16 @@ impl Shared {
         Some(timeout)
     }
 
-    /// Sends one request of call `op` to `generation` and waits for its done frame.
     pub(super) fn request(
         self: &Arc<Self>,
         op: u64,
         generation: u64,
-        mut frame: Map<String, Value>,
+        mut frame: JsonMap,
     ) -> Result<KernelReply, KernelError> {
         let mut state = jsrt::sync::lock(&self.state);
-        let execute = frame.get("request") == Some(&Value::from("execute"));
+        let execute = frame.get("request").and_then(JsonValue::as_str) == Some("execute");
         let request_id = random_uuid()?;
-        frame.insert("id".into(), Value::from(request_id.clone()));
+        frame.insert("id".into(), JsonValue::from(request_id.clone()));
         let line = encode_frame(&frame)?;
         self.register_request(&mut state, op, generation, &request_id, execute)?;
         self.send_or_fail(&mut state, op, generation, &request_id, line);
@@ -382,7 +432,9 @@ impl Shared {
             if let Some(outcome) = Self::take_outcome(&mut state, op) {
                 return outcome;
             }
-            let Some(timeout) = self.next_wait_timeout(&mut state, generation, Instant::now(), &mut cpu_checked) else {
+            let Some(timeout) =
+                self.next_wait_timeout(&mut state, generation, Instant::now(), &mut cpu_checked)
+            else {
                 continue;
             };
             state = self

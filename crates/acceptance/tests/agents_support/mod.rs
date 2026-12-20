@@ -12,7 +12,8 @@ use delegation::usage::{Measurement, UsageLedger};
 use kernel::Signal;
 use kernel::store::DocumentStore;
 use kernel_apis::TaskHost;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -51,10 +52,10 @@ impl DocumentStore for Memory {
     }
     fn write(&self, document: &Value) -> Result<(), String> {
         let mut states = lock(&self.states);
-        for task in document["tasks"].as_array().into_iter().flatten() {
+        for task in document.at("tasks").as_array().into_iter().flatten() {
             let (id, state) = (
-                task["id"].as_str().unwrap_or_default(),
-                task["state"].as_str().unwrap_or_default(),
+                task.at("id").as_str().unwrap_or_default(),
+                task.at("state").as_str().unwrap_or_default(),
             );
             match states.iter_mut().find(|(task, _)| task == id) {
                 Some((_, seen)) if seen.last().map(String::as_str) != Some(state) => seen.push(state.into()),
@@ -213,7 +214,7 @@ pub fn definition(id: &str, strategy: &str, overrides: Value) -> Value {
         "maxRepairs": 0, "inputDescription": "{n:integer}", "outputDescription": "{doubled:integer}",
     });
     for (key, value) in overrides.as_object().cloned().unwrap_or_default() {
-        out[&key] = value;
+        out.set(&key, value);
     }
     out
 }
@@ -221,7 +222,7 @@ pub fn definition(id: &str, strategy: &str, overrides: Value) -> Value {
 /// The JSON input of a definition prompt (`/Input data:\n(.*)\n/`).
 pub fn input_of(prompt: &str) -> Value {
     let at = prompt.find("Input data:\n").expect("a definition prompt");
-    serde_json::from_str(prompt[at + 12..].lines().next().unwrap_or_default()).unwrap()
+    ultron_json::parse(prompt[at + 12..].lines().next().unwrap_or_default()).unwrap()
 }
 
 /// An adapter from a closure over (definition id, input, repair).
@@ -230,7 +231,7 @@ pub fn adapter(
 ) -> Adapter {
     Arc::new(move |request: AdapterRequest<'_>| {
         f(
-            request.definition["id"].as_str().unwrap_or_default(),
+            request.definition.at("id").as_str().unwrap_or_default(),
             request.input,
             request.repair.as_ref(),
             request.signal,

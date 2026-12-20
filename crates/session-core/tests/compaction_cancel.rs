@@ -3,7 +3,8 @@
 //! so a worker killed in between is settled `aborted` on reopen (`drive/reconcile.ts` `publishAbortedTerminal`),
 //! with the branch unchanged and the preparation removed; a live cancel ends the operation `aborted` the same way.
 
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::compaction_op::{self, CompactionOp};
 use session_core::recovery::settle;
 use session_journal::ns::OP_PREPARATION;
@@ -46,30 +47,28 @@ fn preparations(session: &Session) -> usize {
 }
 
 fn current_operation(session: &Session) -> Value {
-    session.value(LANE_STATE, "main").unwrap()["currentOperationId"].clone()
+    session.value(LANE_STATE, "main").unwrap().at("currentOperationId").clone()
 }
 
 /// Kill point: after the cancel request was journaled during the summary request, before the terminal
 /// transaction. The reopened session settles the operation `aborted`, keeps the branch, and leaves nothing open.
 #[test]
 fn session_core_compaction_cancel_journaled_before_a_kill_settles_aborted() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (mut session, tip) = session(dir.path());
     let mut op = CompactionOp::begin(&mut session, &preparation(&tip), &[json!({"role": "user"})], None).unwrap();
     op.request(&mut session, ai::retry::RetryPolicy::default()).unwrap();
     let operation = current_operation(&session).as_str().unwrap().to_string();
     compaction_op::request_cancel(&mut session, 5).unwrap();
     let state = session.value(OP_STATE, &operation).unwrap().clone();
-    assert_eq!(state["at"], "summary.effect_pending");
-    assert_eq!(
-        state["control"],
-        json!({"status": "cancel_requested", "requestedAt": 5})
+    assert_eq!(state.at("at").as_str(), Some("summary.effect_pending"));
+    assert_eq!(*(state.at("control")), json!({"status": "cancel_requested", "requestedAt": 5})
     );
     // A second request changes nothing.
     compaction_op::request_cancel(&mut session, 9).unwrap();
     assert_eq!(
-        session.value(OP_STATE, &operation).unwrap()["control"]["requestedAt"],
-        5
+        session.value(OP_STATE, &operation).unwrap().at("control").at("requestedAt").as_u64(),
+        Some(5)
     );
     // The worker died here (SIGKILL: nothing else is written).
     drop(op);
@@ -78,9 +77,9 @@ fn session_core_compaction_cancel_journaled_before_a_kill_settles_aborted() {
     assert_eq!(recovered.status.as_deref(), Some("aborted"));
     assert!(!recovered.resume);
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(result["kind"], "compaction");
-    assert_eq!(result["status"], "aborted");
-    assert_eq!(result["tipId"], tip.as_str());
+    assert_eq!(result.at("kind").as_str(), Some("compaction"));
+    assert_eq!(result.at("status").as_str(), Some("aborted"));
+    assert_eq!(result.at("tipId").as_str(), Some(tip.as_str()));
     assert!(result.get("error").is_none());
     assert_eq!(session.branch_tip("main").flatten().as_deref(), Some(tip.as_str()));
     assert_eq!(preparations(&session), 0);
@@ -91,7 +90,7 @@ fn session_core_compaction_cancel_journaled_before_a_kill_settles_aborted() {
 /// Kill point without a cancel request: the compaction ends `failed` (`interrupted`), its preparation removed too.
 #[test]
 fn session_core_compaction_killed_without_a_cancel_settles_failed_and_drops_its_preparation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (mut session, tip) = session(dir.path());
     let mut op = CompactionOp::begin(&mut session, &preparation(&tip), &[], Some("short")).unwrap();
     op.request(&mut session, ai::retry::RetryPolicy::default()).unwrap();
@@ -102,7 +101,7 @@ fn session_core_compaction_killed_without_a_cancel_settles_failed_and_drops_its_
     let recovered = settle(&mut session).unwrap();
     assert_eq!(recovered.status.as_deref(), Some("failed"));
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(result["error"]["code"], "interrupted");
+    assert_eq!(result.at("error").at("code").as_str(), Some("interrupted"));
     assert_eq!(preparations(&session), 0);
     assert_eq!(current_operation(&session), Value::Null);
 }
@@ -111,22 +110,22 @@ fn session_core_compaction_killed_without_a_cancel_settles_failed_and_drops_its_
 /// the branch is unchanged and nothing stays open. A cancel request for a run's operation is not a compaction's.
 #[test]
 fn session_core_compaction_cancelled_live_ends_aborted() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (mut session, tip) = session(dir.path());
     let op = CompactionOp::begin(&mut session, &preparation(&tip), &[], None).unwrap();
     let operation = current_operation(&session).as_str().unwrap().to_string();
-    assert_eq!(session.value(OP_STATE, &operation).unwrap()["at"], "summary.deciding");
+    assert_eq!(session.value(OP_STATE, &operation).unwrap().at("at").as_str(), Some("summary.deciding"));
     compaction_op::request_cancel(&mut session, 5).unwrap();
     op.abort(&mut session).unwrap();
     let result = session.value(OP_RESULT, &operation).unwrap();
     assert_eq!(
-        (&result["kind"], &result["status"]),
+        (result.at("kind"), result.at("status")),
         (&json!("compaction"), &json!("aborted"))
     );
     assert_eq!(session.branch_tip("main").flatten().as_deref(), Some(tip.as_str()));
     assert_eq!(preparations(&session), 0);
     assert_eq!(current_operation(&session), Value::Null);
-    assert!(session.state().entries().iter().all(|e| e["type"] != "compaction"));
+    assert!(session.state().entries().iter().all(|e| e.at("type").as_str() != Some("compaction")));
 }
 
 /// Kill point during the `session_before_compact` hook: `abort` journals the cancel request at
@@ -134,14 +133,14 @@ fn session_core_compaction_cancelled_live_ends_aborted() {
 /// `aborted` on reopen, the branch unchanged and nothing open.
 #[test]
 fn session_core_compaction_cancel_during_the_hook_then_a_kill_settles_aborted() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (mut session, tip) = session(dir.path());
     let op = CompactionOp::begin(&mut session, &preparation(&tip), &[], None).unwrap();
     let operation = current_operation(&session).as_str().unwrap().to_string();
     compaction_op::request_cancel(&mut session, 5).unwrap();
     let state = session.value(OP_STATE, &operation).unwrap().clone();
-    assert_eq!(state["at"], "summary.deciding");
-    assert_eq!(state["control"]["status"], "cancel_requested");
+    assert_eq!(state.at("at").as_str(), Some("summary.deciding"));
+    assert_eq!(state.at("control").at("status").as_str(), Some("cancel_requested"));
     drop(op);
     let mut session = repo(dir.path()).open(session.metadata()).unwrap();
     let recovered = settle(&mut session).unwrap();
@@ -149,7 +148,7 @@ fn session_core_compaction_cancel_during_the_hook_then_a_kill_settles_aborted() 
     assert!(!recovered.resume);
     let result = session.value(OP_RESULT, &operation).unwrap();
     assert_eq!(
-        (&result["kind"], &result["status"]),
+        (result.at("kind"), result.at("status")),
         (&json!("compaction"), &json!("aborted"))
     );
     assert_eq!(session.branch_tip("main").flatten().as_deref(), Some(tip.as_str()));
@@ -197,21 +196,21 @@ fn session_core_compaction_summary_retry_policy_matches_the_harness() {
 #[test]
 fn session_core_compaction_retry_wait_journal_and_kill() {
     use ai::retry::RetryPolicy;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (mut session, tip) = session(dir.path());
     let mut op = CompactionOp::begin(&mut session, &preparation(&tip), &[], None).unwrap();
     let operation = current_operation(&session).as_str().unwrap().to_string();
     op.request(&mut session, RetryPolicy::default()).unwrap();
-    let first_usage = session.value(OP_STATE, &operation).unwrap()["request"]["usageId"].clone();
+    let first_usage = session.value(OP_STATE, &operation).unwrap().at("request").at("usageId").clone();
     op.retry_wait(&mut session, Some(&json!({"totalTokens": 0})), "Overloaded", 1234)
         .unwrap();
     let state = session.value(OP_STATE, &operation).unwrap().clone();
     assert_eq!(
         (
-            &state["at"],
-            &state["nextAttempt"],
-            &state["notBefore"],
-            &state["errorMessage"]
+            state.at("at"),
+            state.at("nextAttempt"),
+            state.at("notBefore"),
+            state.at("errorMessage")
         ),
         (
             &json!("summary.retry_wait"),
@@ -220,15 +219,15 @@ fn session_core_compaction_retry_wait_journal_and_kill() {
             &json!("Overloaded")
         )
     );
-    assert_eq!(state["summaryContext"]["retryPolicy"]["maxAttempts"], 4);
-    assert_eq!(session.state().usage_rows()[0]["id"], first_usage);
+    assert_eq!(state.at("summaryContext").at("retryPolicy").at("maxAttempts").as_u64(), Some(4));
+    assert_eq!(*session.state().usage_rows()[0].at("id"), first_usage);
     op.retry(&mut session).unwrap();
     let state = session.value(OP_STATE, &operation).unwrap().clone();
     assert_eq!(
-        (&state["at"], &state["attempt"], &state["usageIds"]),
+        (state.at("at"), state.at("attempt"), state.at("usageIds")),
         (&json!("summary.effect_pending"), &json!(2), &json!([]))
     );
-    assert_ne!(state["request"]["usageId"], first_usage);
+    assert_ne!(*state.at("request").at("usageId"), first_usage);
     assert_eq!(op.attempt(), 2);
     let text = std::fs::read_to_string(&session.metadata().path).unwrap();
     assert!(
@@ -236,7 +235,7 @@ fn session_core_compaction_retry_wait_journal_and_kill() {
         "summary.ready for the second attempt"
     );
     op.record_usage(&mut session, &json!({"totalTokens": 5})).unwrap();
-    assert_eq!(session.value(OP_STATE, &operation).unwrap()["attempt"], 2);
+    assert_eq!(session.value(OP_STATE, &operation).unwrap().at("attempt").as_u64(), Some(2));
     let mut entry = Map::new();
     entry.insert("type".into(), "compaction".into());
     entry.insert("summary".into(), "After a retry.".into());
@@ -244,7 +243,7 @@ fn session_core_compaction_retry_wait_journal_and_kill() {
     assert_eq!(session.branch_tip("main").flatten().as_deref(), Some(id.as_str()));
 
     for cancel in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::common::tempdir().unwrap();
         let (mut session, tip) = self::session(dir.path());
         let mut op = CompactionOp::begin(&mut session, &preparation(&tip), &[], None).unwrap();
         let operation = current_operation(&session).as_str().unwrap().to_string();
@@ -263,7 +262,7 @@ fn session_core_compaction_retry_wait_journal_and_kill() {
         assert!(!recovered.resume);
         let result = session.value(OP_RESULT, &operation).unwrap();
         if !cancel {
-            assert_eq!(result["error"]["code"], "interrupted");
+            assert_eq!(result.at("error").at("code").as_str(), Some("interrupted"));
         }
         assert_eq!(session.branch_tip("main").flatten().as_deref(), Some(tip.as_str()));
         assert_eq!(preparations(&session), 0);
@@ -275,7 +274,7 @@ fn session_core_compaction_retry_wait_journal_and_kill() {
 /// state of the operation starts from the stored control, so a worker killed later still settles `aborted`.
 #[test]
 fn session_core_compaction_cancel_survives_the_states_written_after_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (mut session, tip) = session(dir.path());
     let mut op = CompactionOp::begin(&mut session, &preparation(&tip), &[], None).unwrap();
     let operation = current_operation(&session).as_str().unwrap().to_string();
@@ -284,10 +283,8 @@ fn session_core_compaction_cancel_survives_the_states_written_after_it() {
     op.request(&mut session, ai::retry::RetryPolicy::default()).unwrap();
     op.retry_wait(&mut session, None, "overloaded", 10).unwrap();
     let state = session.value(OP_STATE, &operation).unwrap().clone();
-    assert_eq!(state["at"], "summary.retry_wait");
-    assert_eq!(
-        state["control"],
-        json!({"status": "cancel_requested", "requestedAt": 5})
+    assert_eq!(state.at("at").as_str(), Some("summary.retry_wait"));
+    assert_eq!(*(state.at("control")), json!({"status": "cancel_requested", "requestedAt": 5})
     );
     drop(op);
     let mut session = repo(dir.path()).open(session.metadata()).unwrap();

@@ -11,9 +11,9 @@ use crate::pbt::run_pbt_gate;
 use crate::replay::run_replay_gate;
 use crate::rule_evals::run_rule_eval_gate;
 use crate::ui_fuzz::run_ui_fuzz_gate;
-use serde::Serialize;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::{JsonEncode, JsonMap, JsonValue};
 
 #[derive(Debug, Clone)]
 pub struct VerifyGateOptions {
@@ -50,7 +50,7 @@ impl VerifyGateOptions {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct VerifyGateReport {
     pub repo_id: String,
     pub store_root: String,
@@ -58,6 +58,19 @@ pub struct VerifyGateReport {
     pub warnings: Vec<String>,
     pub not_checked: Vec<String>,
     pub mutation_host: Option<String>,
+}
+
+impl JsonEncode for VerifyGateReport {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(6);
+        map.insert("repo_id".to_string(), self.repo_id.to_json());
+        map.insert("store_root".to_string(), self.store_root.to_json());
+        map.insert("blocking".to_string(), self.blocking.to_json());
+        map.insert("warnings".to_string(), self.warnings.to_json());
+        map.insert("not_checked".to_string(), self.not_checked.to_json());
+        map.insert("mutation_host".to_string(), self.mutation_host.to_json());
+        JsonValue::Object(map)
+    }
 }
 
 impl VerifyGateReport {
@@ -76,7 +89,9 @@ fn git_diff_output(repo_root: &Path, args: &[&str]) -> String {
         .output()
         .ok()
         .filter(|out| out.status.success())
-        .map_or_default(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .map_or_else(String::new, |out| {
+            String::from_utf8_lossy(&out.stdout).to_string()
+        })
 }
 
 /// Run the full external verification gate for `repo_root` against `opts.base`.
@@ -94,7 +109,11 @@ pub fn run_verify_gate(repo_root: &Path, opts: &VerifyGateOptions) -> VerifyGate
 }
 
 /// Run the verification gate using an already-opened `VerifyStore` (useful for tests).
-pub fn run_verify_gate_with_store(store: &VerifyStore, repo_root: &Path, opts: &VerifyGateOptions) -> VerifyGateReport {
+pub fn run_verify_gate_with_store(
+    store: &VerifyStore,
+    repo_root: &Path,
+    opts: &VerifyGateOptions,
+) -> VerifyGateReport {
     let mut report = VerifyGateReport {
         repo_id: store.repo_id.clone(),
         store_root: store.paths.root.to_string_lossy().to_string(),

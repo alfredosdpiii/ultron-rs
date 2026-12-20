@@ -4,22 +4,21 @@ version.workspace = true
 description = "Ultron's Hindsight memory client: the native Hindsight 0.9.2 document endpoints behind memory.* and autoreview's lessons, the Hindsight URL and bank resolution, over the blocking-http transport"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 
 [lib]
 name = "hindsight"
 
 [dependencies]
-blocking-http = { package = "ultron-blocking-http", path = "../blocking-http", version = "=1.0.2" }
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
-kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-url = "=2.5.8"
+blocking-http = { package = "ultron-blocking-http", path = "../blocking-http" }
+config = { package = "ultron-config", path = "../config" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+kernel = { package = "ultron-kernel", path = "../kernel" }
+kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [dev-dependencies]
-regex = "=1.13.1"
+ultron_regex = { path = "../../libs/ultron_regex" }
 
 [lints]
 workspace = true

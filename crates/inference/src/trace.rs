@@ -1,30 +1,31 @@
-//! Frame state, traces and `rlm.frames` (inference.ts `trace`, `summary`, `writeTrace`, `list`): every finished frame
-//! leaves a trace document (task, views, contract, budget, attempts, requests) and a summary in a bounded index,
-//! both kept in a [`TraceStore`] (the session values `ultron.rlm.frames/<id>` and `ultron.rlm.frames/index`), so
-//! `rlm.frames` reads them in any later cell, and after the session reopens.
+//! Frame state, traces, and `rlm.frames`: every finished frame leaves a trace document
+//! and a summary in a bounded index kept in a [`TraceStore`].
 
-use super::{Kind, Ledger, OUTPUT_PREVIEW_CHARS, Outcome, View, bounded, fields, optional_integer};
-use serde_json::{Map, Value, json};
+use super::{
+    Kind, Ledger, OUTPUT_PREVIEW_CHARS, Outcome, View, bounded, fields, json_obj,
+    optional_integer,
+};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue};
 
 const TRACE_INDEX_LIMIT: usize = 200;
 pub(crate) const TRACE_REQUEST_LIMIT: usize = 50;
 
-/// Where frame traces live (`FrameTraceStore`): one document per key, replaced whole.
+/// Storage for frame trace documents, replaced whole per key.
 pub trait TraceStore: Send + Sync {
-    fn read(&self, key: &str) -> Option<Value>;
-    fn write(&self, key: &str, document: &Value) -> Result<(), String>;
+    fn read(&self, key: &str) -> Option<JsonValue>;
+    fn write(&self, key: &str, document: &JsonValue) -> Result<(), String>;
 }
 
-/// Traces in memory (`createMemoryFrameStore`): a session without durable storage.
+/// In-memory trace store for sessions without durable storage.
 #[derive(Default)]
 pub struct MemoryTraceStore {
-    pub documents: Mutex<HashMap<String, Value>>,
+    pub documents: Mutex<HashMap<String, JsonValue>>,
 }
 
 impl TraceStore for MemoryTraceStore {
-    fn read(&self, key: &str) -> Option<Value> {
+    fn read(&self, key: &str) -> Option<JsonValue> {
         self.documents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -32,7 +33,7 @@ impl TraceStore for MemoryTraceStore {
             .cloned()
     }
 
-    fn write(&self, key: &str, document: &Value) -> Result<(), String> {
+    fn write(&self, key: &str, document: &JsonValue) -> Result<(), String> {
         self.documents
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -41,65 +42,74 @@ impl TraceStore for MemoryTraceStore {
     }
 }
 
-/// The budget node one `rlm.infer` or `rlm.map` call shares among its frames.
+/// Shared budget node for one `rlm.infer` or `rlm.map` call.
 pub(crate) struct Budget {
     pub id: String,
     pub node: usize,
     pub depth: u64,
-    /// The frame whose budget this one draws on (a nested call), by id.
+    /// Parent frame id when this budget draws on a nesting frame.
     pub parent: Option<String>,
-    /// The token limit is `rlm.map`'s default, not the caller's: exhaustion then says how to raise it.
+    /// True when the token limit came from `rlm.map`'s default rather than the caller.
     pub default_tokens: bool,
 }
 
 impl Budget {
-    pub fn snapshot(&self, ledger: &Ledger) -> Value {
+    pub fn snapshot(&self, ledger: &Ledger) -> JsonValue {
         let node = &ledger.nodes[self.node];
-        json!({
-            "id": self.id, "parent": self.parent, "depth": self.depth,
-            "limits": {"calls": node.calls.limit, "tokens": node.tokens.limit},
-            "spent": {"calls": node.calls.spent, "tokens": node.tokens.spent},
-        })
+        let limits = json_obj([
+            ("calls", nullable_u64(node.calls.limit)),
+            ("tokens", nullable_u64(node.tokens.limit)),
+        ]);
+        let spent = json_obj([
+            ("calls", JsonValue::from(node.calls.spent)),
+            ("tokens", JsonValue::from(node.tokens.spent)),
+        ]);
+
+        json_obj([
+            ("id", JsonValue::from(self.id.clone())),
+            ("parent", nullable(&self.parent)),
+            ("depth", JsonValue::from(self.depth)),
+            ("limits", limits),
+            ("spent", spent),
+        ])
     }
 
-    /// `budgetSummary`: the shared pool of a frame summary.
-    fn summary(&self, ledger: &Ledger) -> Value {
+    fn summary(&self, ledger: &Ledger) -> JsonValue {
         let node = &ledger.nodes[self.node];
-        json!({"id": self.id, "calls": node.calls.limit, "tokens": node.tokens.limit, "depth": self.depth})
+        json_obj([
+            ("id", JsonValue::from(self.id.clone())),
+            ("calls", nullable_u64(node.calls.limit)),
+            ("tokens", nullable_u64(node.tokens.limit)),
+            ("depth", JsonValue::from(self.depth)),
+        ])
     }
 }
 
-/// One frame: its request, what it spent and sent, and what came back.
+/// One frame's request metadata, spend, attempts, and provider replies.
 pub(crate) struct Frame {
     pub id: String,
     pub node: usize,
     pub task: String,
     pub views: Vec<View>,
-    /// The model the frame ran on; the requested one (`spec.model`) when it never ran.
     pub model: Option<String>,
     pub outputs: Vec<String>,
-    pub attempts: Vec<Value>,
-    pub requests: Vec<Value>,
-    /// Provider-reported input and output tokens and cost (summed into `rlm.map`'s reply).
+    pub attempts: Vec<JsonValue>,
+    pub requests: Vec<JsonValue>,
+    /// Provider-reported `(input_tokens, output_tokens, cost)` summed into `rlm.map`.
     pub measured: (u64, u64, f64),
     pub started_at: u64,
     pub ended_at: Option<u64>,
     pub kind: &'static str,
     pub batch: usize,
-    /// The `rlm-frame@1` task it runs as, and that task's lane.
     pub task_id: Option<String>,
     pub lane: Option<String>,
-    /// The task that made the request (`callerTaskId`), and the frame it was made from (a nested frame).
     pub caller_task: Option<String>,
     pub parent_frame: Option<String>,
-    /// The call claimed at admission, not yet used by the first request.
     pub call_held: bool,
-    /// Why a follow-up request (a tool round) was refused.
     pub exhausted: Option<String>,
 }
 
 impl Frame {
-    /// A frame whose node is a child of `budget`'s, at `depth`.
     pub fn new(ledger: &mut Ledger, budget: &Budget, task: &str, views: Vec<View>) -> Self {
         Self {
             id: format!("frame-{}", jsrt::random::uuid_v4()),
@@ -124,23 +134,26 @@ impl Frame {
         }
     }
 
-    pub fn spent(&self, ledger: &Ledger) -> Value {
+    pub fn spent(&self, ledger: &Ledger) -> JsonValue {
         let node = &ledger.nodes[self.node];
-        json!({"calls": node.calls.spent, "tokens": node.tokens.spent})
+        json_obj([
+            ("calls", JsonValue::from(node.calls.spent)),
+            ("tokens", JsonValue::from(node.tokens.spent)),
+        ])
     }
 
-    pub fn remaining(&self, ledger: &mut Ledger, depth: u64) -> Value {
-        json!({
-            "calls": ledger.available(self.node, Kind::Calls),
-            "tokens": ledger.available(self.node, Kind::Tokens),
-            "depth": depth,
-        })
+    pub fn remaining(&self, ledger: &mut Ledger, depth: u64) -> JsonValue {
+        json_obj([
+            ("calls", nullable_u64(ledger.available(self.node, Kind::Calls))),
+            ("tokens", nullable_u64(ledger.available(self.node, Kind::Tokens))),
+            ("depth", JsonValue::from(depth)),
+        ])
     }
 }
 
-/// What a frame's trace records besides the frame itself.
+/// Frame options recorded alongside the frame in its trace document.
 pub(crate) struct Spec<'a> {
-    pub contract: Option<&'a Value>,
+    pub contract: Option<&'a JsonValue>,
     pub max_repairs: u64,
     pub depth: u64,
     pub model: Option<&'a str>,
@@ -155,186 +168,239 @@ fn status(outcome: Option<&Outcome>) -> &'static str {
     }
 }
 
-fn nullable(value: &Option<String>) -> Value {
-    value.clone().map_or(Value::Null, Value::from)
+fn nullable(value: &Option<String>) -> JsonValue {
+    value.clone().map_or(JsonValue::Null, JsonValue::from)
 }
 
-/// `trace(frame)`: the full document `rlm.frames(id)` returns (`status: "running"` while it runs). View metadata
-/// only, never the materialized text.
+fn nullable_u64(value: Option<u64>) -> JsonValue {
+    value.map_or(JsonValue::Null, JsonValue::from)
+}
+
+fn view_metadata(view: &View) -> JsonValue {
+    let mut item = JsonMap::new();
+    item.insert("label".into(), JsonValue::from(view.label.clone()));
+    item.insert("chars".into(), JsonValue::from(view.chars));
+    item.insert("byReference".into(), JsonValue::from(view.by_reference));
+
+    if let Some(digest) = &view.digest {
+        item.insert("digest".into(), JsonValue::from(digest.clone()));
+    }
+    if let Some(start) = &view.start {
+        item.insert("start".into(), start.clone());
+    }
+    if let Some(end) = &view.end {
+        item.insert("end".into(), end.clone());
+    }
+
+    JsonValue::Object(item)
+}
+
+/// Full trace document returned by `rlm.frames(id)` (`status: "running"` while active).
+/// Includes view metadata only, never materialized text.
 pub(crate) fn trace(
     ledger: &mut Ledger,
     budget: &Budget,
     frame: &Frame,
     spec: &Spec,
     outcome: Option<&Outcome>,
-) -> Value {
-    let mut out = Map::new();
-    out.insert("version".into(), 1.into());
-    out.insert("id".into(), frame.id.clone().into());
-    out.insert("status".into(), status(outcome).into());
+) -> JsonValue {
+    let mut out = JsonMap::new();
+    out.insert("version".into(), JsonValue::from(1u64));
+    out.insert("id".into(), JsonValue::from(frame.id.clone()));
+    out.insert("status".into(), JsonValue::from(status(outcome)));
+
     match outcome {
         Some(Outcome::Incomplete(reason, detail)) => {
-            out.insert("reason".into(), (*reason).into());
-            out.insert("detail".into(), detail.clone().into());
+            out.insert("reason".into(), JsonValue::from(*reason));
+            out.insert("detail".into(), JsonValue::from(detail.clone()));
         }
         Some(Outcome::Error(error)) => {
-            out.insert("error".into(), bounded(error, OUTPUT_PREVIEW_CHARS).into());
+            out.insert(
+                "error".into(),
+                JsonValue::from(bounded(error, OUTPUT_PREVIEW_CHARS)),
+            );
         }
         Some(Outcome::Complete(value)) => {
-            out.insert("value".into(), bounded(&value.to_string(), OUTPUT_PREVIEW_CHARS).into());
+            out.insert(
+                "value".into(),
+                JsonValue::from(bounded(&value.to_string(), OUTPUT_PREVIEW_CHARS)),
+            );
         }
         None => {}
     }
-    out.insert("task".into(), bounded(&frame.task, OUTPUT_PREVIEW_CHARS).into());
-    let views: Vec<Value> = frame
-        .views
-        .iter()
-        .map(|view| {
-            let mut item = Map::new();
-            item.insert("label".into(), view.label.clone().into());
-            item.insert("chars".into(), view.chars.into());
-            item.insert("byReference".into(), view.by_reference.into());
-            if let Some(digest) = &view.digest {
-                item.insert("digest".into(), digest.clone().into());
-            }
-            if let Some(start) = &view.start {
-                item.insert("start".into(), start.clone());
-            }
-            if let Some(end) = &view.end {
-                item.insert("end".into(), end.clone());
-            }
-            Value::Object(item)
-        })
-        .collect();
-    out.insert("views".into(), views.into());
-    out.insert("contract".into(), spec.contract.cloned().unwrap_or(Value::Null));
-    out.insert("maxRepairs".into(), spec.max_repairs.into());
-    out.insert("depth".into(), spec.depth.into());
+
+    let views: Vec<JsonValue> = frame.views.iter().map(view_metadata).collect();
+    let model = frame.model.as_deref().or(spec.model);
+
+    out.insert(
+        "task".into(),
+        JsonValue::from(bounded(&frame.task, OUTPUT_PREVIEW_CHARS)),
+    );
+    out.insert("views".into(), JsonValue::Array(views));
+    out.insert(
+        "contract".into(),
+        spec.contract.cloned().unwrap_or(JsonValue::Null),
+    );
+    out.insert("maxRepairs".into(), JsonValue::from(spec.max_repairs));
+    out.insert("depth".into(), JsonValue::from(spec.depth));
+
     out.insert("budget".into(), budget.snapshot(ledger));
     out.insert("spent".into(), frame.spent(ledger));
     out.insert("remaining".into(), frame.remaining(ledger, spec.depth));
+
     out.insert("taskId".into(), nullable(&frame.task_id));
     out.insert("lane".into(), nullable(&frame.lane));
     out.insert("callerTaskId".into(), nullable(&frame.caller_task));
     out.insert("parentFrame".into(), nullable(&frame.parent_frame));
-    let model = frame.model.as_deref().or(spec.model);
-    out.insert("model".into(), model.map_or(Value::Null, Value::from));
-    out.insert("startedAt".into(), frame.started_at.into());
-    out.insert("endedAt".into(), frame.ended_at.map_or(Value::Null, Value::from));
-    out.insert("attempts".into(), frame.attempts.clone().into());
-    out.insert("requests".into(), frame.requests.clone().into());
-    Value::Object(out)
+    out.insert("model".into(), model.map_or(JsonValue::Null, JsonValue::from));
+
+    out.insert("startedAt".into(), JsonValue::from(frame.started_at));
+    out.insert("endedAt".into(), nullable_u64(frame.ended_at));
+    out.insert("attempts".into(), JsonValue::Array(frame.attempts.clone()));
+    out.insert("requests".into(), JsonValue::Array(frame.requests.clone()));
+
+    JsonValue::Object(out)
 }
 
-/// `summary(frame)`: one row of `rlm.frames()`.
-pub(crate) fn summary(ledger: &Ledger, budget: &Budget, frame: &Frame, outcome: Option<&Outcome>) -> Value {
-    let mut out = Map::new();
-    out.insert("id".into(), frame.id.clone().into());
-    out.insert("status".into(), status(outcome).into());
-    if let Some(Outcome::Incomplete(reason, _)) = outcome {
-        out.insert("reason".into(), (*reason).into());
-    }
+fn collapse_whitespace(text: &str) -> String {
     let mut collapsed = String::new();
-    for c in frame.task.chars() {
-        if jsrt::string::is_space(c) {
+    for ch in text.chars() {
+        if jsrt::string::is_space(ch) {
             if !collapsed.ends_with(' ') {
                 collapsed.push(' ');
             }
         } else {
-            collapsed.push(c);
+            collapsed.push(ch);
         }
     }
-    out.insert("task".into(), bounded(&collapsed, 120).into());
-    out.insert("views".into(), frame.views.len().into());
+    collapsed
+}
+
+/// Summary row returned by `rlm.frames()`.
+pub(crate) fn summary(
+    ledger: &Ledger,
+    budget: &Budget,
+    frame: &Frame,
+    outcome: Option<&Outcome>,
+) -> JsonValue {
+    let mut out = JsonMap::new();
+    out.insert("id".into(), JsonValue::from(frame.id.clone()));
+    out.insert("status".into(), JsonValue::from(status(outcome)));
+
+    if let Some(Outcome::Incomplete(reason, _)) = outcome {
+        out.insert("reason".into(), JsonValue::from(*reason));
+    }
+
+    let collapsed = collapse_whitespace(&frame.task);
+    out.insert("task".into(), JsonValue::from(bounded(&collapsed, 120)));
+    out.insert("views".into(), JsonValue::from(frame.views.len() as u64));
     out.insert("spent".into(), frame.spent(ledger));
     out.insert("taskId".into(), nullable(&frame.task_id));
     out.insert("parentFrame".into(), nullable(&frame.parent_frame));
-    out.insert("startedAt".into(), frame.started_at.into());
-    out.insert("endedAt".into(), frame.ended_at.map_or(Value::Null, Value::from));
-    out.insert("kind".into(), frame.kind.into());
-    out.insert("batch".into(), frame.batch.into());
+    out.insert("startedAt".into(), JsonValue::from(frame.started_at));
+    out.insert("endedAt".into(), nullable_u64(frame.ended_at));
+    out.insert("kind".into(), JsonValue::from(frame.kind));
+    out.insert("batch".into(), JsonValue::from(frame.batch as u64));
     out.insert("callerTaskId".into(), nullable(&frame.caller_task));
     out.insert("lane".into(), nullable(&frame.lane));
     out.insert("budget".into(), budget.summary(ledger));
-    Value::Object(out)
+
+    JsonValue::Object(out)
 }
 
-/// The session's frame traces: the store and the index of the newest 200 summaries (read from the store once).
+/// Session frame traces and the bounded index of the newest 200 summaries.
 pub(crate) struct Traces {
-    store: std::sync::Arc<dyn TraceStore>,
-    index: Option<Vec<Value>>,
+    store: Arc<dyn TraceStore>,
+    index: Option<Vec<JsonValue>>,
 }
 
 impl Traces {
-    pub fn new(store: std::sync::Arc<dyn TraceStore>) -> Self {
+    pub fn new(store: Arc<dyn TraceStore>) -> Self {
         Self { store, index: None }
     }
 
-    fn index(&mut self) -> &mut Vec<Value> {
+    fn index(&mut self) -> &mut Vec<JsonValue> {
         let store = &self.store;
         self.index.get_or_insert_with(|| match store.read("index") {
-            Some(Value::Array(items)) => items,
+            Some(JsonValue::Array(items)) => items,
             _ => Vec::new(),
         })
     }
 
-    /// `writeTrace`: the trace document, then the index with the summary (a write failure loses only the trace).
-    pub fn write(&mut self, id: &str, trace: &Value, summary: Value) {
-        let _ = self.store.write(id, trace);
+    /// Writes the trace document and updates the bounded summary index.
+    pub fn write(&mut self, id: &str, trace_doc: &JsonValue, summary_doc: JsonValue) {
+        let _ = self.store.write(id, trace_doc);
         let index = self.index();
-        match index.iter().position(|item| item["id"] == id) {
-            Some(at) => index[at] = summary,
-            None => index.push(summary),
+        match index
+            .iter()
+            .position(|item| item.get("id").and_then(JsonValue::as_str) == Some(id))
+        {
+            Some(pos) => index[pos] = summary_doc,
+            None => index.push(summary_doc),
         }
         if index.len() > TRACE_INDEX_LIMIT {
-            index.drain(..index.len() - TRACE_INDEX_LIMIT);
+            let drop_count = index.len() - TRACE_INDEX_LIMIT;
+            index.drain(..drop_count);
         }
-        let index = Value::Array(index.clone());
-        let _ = self.store.write("index", &index);
+        let snapshot = JsonValue::Array(index.clone());
+        let _ = self.store.write("index", &snapshot);
     }
 
-    /// `rlm.frames`: one frame's trace by id (a running frame's from `live`), else the newest `limit` (default 20)
-    /// summaries, newest first, running frames included.
+    /// Serves `rlm.frames`: one trace by id (live or stored), or the newest `limit` summaries.
     pub fn list(
         &mut self,
-        payload: &Map<String, Value>,
-        live_trace: &dyn Fn(&str) -> Option<Value>,
-        live_summaries: &[Value],
-    ) -> Result<Value, String> {
+        payload: &JsonMap,
+        live_trace: &dyn Fn(&str) -> Option<JsonValue>,
+        live_summaries: &[JsonValue],
+    ) -> Result<JsonValue, String> {
         fields(payload, &["id", "limit"])?;
-        if let Some(id) = payload.get("id") {
-            let id = id
+
+        if let Some(id_val) = payload.get("id") {
+            let id = id_val
                 .as_str()
-                .filter(|id| id.starts_with("frame-"))
+                .filter(|val| val.starts_with("frame-"))
                 .ok_or("id must be a frame id")?;
-            if let Some(trace) = live_trace(id) {
-                return Ok(trace);
+            if let Some(live_doc) = live_trace(id) {
+                return Ok(live_doc);
             }
-            return self.store.read(id).ok_or_else(|| format!("Unknown frame {id}"));
+            return self
+                .store
+                .read(id)
+                .ok_or_else(|| format!("Unknown frame {id}"));
         }
-        let limit = optional_integer(payload.get("limit"), "limit", 1, TRACE_INDEX_LIMIT as u64)?.unwrap_or(20);
-        let mut merged: Vec<Value> = self
+
+        let limit = optional_integer(
+            payload.get("limit"),
+            "limit",
+            1,
+            TRACE_INDEX_LIMIT as u64,
+        )?
+        .unwrap_or(20);
+
+        let mut merged: Vec<JsonValue> = self
             .index()
             .iter()
             .map(|item| {
                 live_summaries
                     .iter()
-                    .find(|live| live["id"] == item["id"])
+                    .find(|live| live.get("id") == item.get("id"))
                     .unwrap_or(item)
                     .clone()
             })
             .collect();
+
         for live in live_summaries {
-            if !merged.iter().any(|item| item["id"] == live["id"]) {
+            if !merged.iter().any(|item| item.get("id") == live.get("id")) {
                 merged.push(live.clone());
             }
         }
-        let frames: Vec<Value> = merged.into_iter().rev().take(limit as usize).collect();
-        Ok(json!({ "frames": frames }))
+
+        let frames: Vec<JsonValue> = merged.into_iter().rev().take(limit as usize).collect();
+        Ok(json_obj([("frames", JsonValue::Array(frames))]))
     }
 }
 
-/// `chars` of a view as the trace reports it.
+/// Character count of a view as reported in traces (UTF-16 code units).
 pub(crate) fn view_chars(text: &str) -> u64 {
     jsrt::utf16::len(text) as u64
 }

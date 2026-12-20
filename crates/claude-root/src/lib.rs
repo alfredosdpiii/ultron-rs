@@ -6,6 +6,12 @@
 //!
 //! RLM-first: Claude Code sees one tool, `mcp__ultron__rlm`; every capability is a kernel API reached from a cell.
 
+#[macro_use]
+mod json_macro;
+mod json_ext;
+#[cfg(test)]
+mod test_tmp;
+
 pub mod agy_launcher;
 pub mod child;
 mod child_usage;

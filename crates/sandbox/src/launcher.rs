@@ -1,13 +1,13 @@
-//! Running a command under the strongest isolation available: bubblewrap, then rootless `unshare` namespaces, then
-//! Docker (only with a configured image), else none.
+//! Running a command under the strongest isolation available: bubblewrap, then rootless
+//! `unshare` namespaces, then Docker (only with a configured image), else none.
 //!
-//! [`Policy`] is the interactive profile (autoreview's test launcher, `autoreview_tests.py` `Sandbox.wrap`, stays the
-//! Python reviews run): the project and session dirs writable, the home read-only with credentials hidden, network on unless
-//! configured off, the environment cleared to an allowlist, the sandbox dying with its parent.
+//! [`Policy`] is the interactive profile: the project and session dirs writable, the home
+//! read-only with credentials hidden, network on unless configured off, the environment cleared
+//! to an allowlist, and the sandbox dying with its parent.
 
 use crate::settings::{DEFAULT_ENV, Mode, Settings, expand};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,9 @@ pub enum Mechanism {
 }
 
 impl Mechanism {
-    pub const STRONGEST_FIRST: [Mechanism; 3] = [Mechanism::Bwrap, Mechanism::Unshare, Mechanism::Docker];
+    pub const STRONGEST_FIRST: [Mechanism; 3] =
+        [Mechanism::Bwrap, Mechanism::Unshare, Mechanism::Docker];
+
     pub fn name(self) -> &'static str {
         match self {
             Mechanism::Bwrap => "bwrap",
@@ -26,8 +28,11 @@ impl Mechanism {
             Mechanism::Docker => "docker",
         }
     }
+
     pub fn parse(name: &str) -> Option<Mechanism> {
-        Mechanism::STRONGEST_FIRST.into_iter().find(|m| m.name() == name)
+        Mechanism::STRONGEST_FIRST
+            .into_iter()
+            .find(|mech| mech.name() == name)
     }
 }
 
@@ -47,11 +52,10 @@ pub trait Layout {
     fn which(&self, name: &str) -> bool;
 }
 
-/// The host filesystem, with executables looked up on [`SANDBOX_PATH`] (never this process's PATH); [`PathLayout`]
-/// looks them up on a session's PATH.
+/// The host filesystem, with executables looked up on [`SANDBOX_PATH`] (never this process's
+/// PATH); [`PathLayout`] looks them up on a session's PATH.
 pub struct RealLayout;
 
-/// Whether `name` is an executable file in one of the `path` directories.
 fn on_path(path: &str, name: &str) -> bool {
     std::env::split_paths(path).any(|dir| {
         let candidate = dir.join(name);
@@ -65,20 +69,22 @@ fn on_path(path: &str, name: &str) -> bool {
 impl Layout for RealLayout {
     fn entry(&self, path: &Path) -> Entry {
         match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(path).map_or(Entry::Missing, |target| {
-                Entry::Symlink(target.to_string_lossy().into_owned())
-            }),
+            Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(path)
+                .map_or(Entry::Missing, |target| {
+                    Entry::Symlink(target.to_string_lossy().into_owned())
+                }),
             Ok(meta) if meta.is_dir() => Entry::Dir,
             Ok(_) => Entry::File,
             Err(_) => Entry::Missing,
         }
     }
+
     fn which(&self, name: &str) -> bool {
         on_path(SANDBOX_PATH, name)
     }
 }
 
-/// The host filesystem, with executables looked up on `path` (a session's PATH: [`Policy::layout`]).
+/// The host filesystem, with executables looked up on `path` (a session's PATH).
 pub struct PathLayout {
     pub path: String,
 }
@@ -87,12 +93,12 @@ impl Layout for PathLayout {
     fn entry(&self, path: &Path) -> Entry {
         RealLayout.entry(path)
     }
+
     fn which(&self, name: &str) -> bool {
         on_path(&self.path, name)
     }
 }
 
-/// `os.path.isdir` (follows symlinks) over a [`Layout`].
 fn is_dir(layout: &dyn Layout, path: &Path) -> bool {
     match layout.entry(path) {
         Entry::Dir => true,
@@ -105,19 +111,19 @@ fn is_dir(layout: &dyn Layout, path: &Path) -> bool {
     }
 }
 
-fn s(text: &str) -> String {
+fn owned(text: &str) -> String {
     text.to_owned()
 }
 
-fn p(path: &Path) -> String {
+fn path_str(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
 pub const SANDBOX_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const SYSTEM_DIRS: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32"];
 
-/// `detect_sandbox`: the first mechanism, strongest first, that is installed (Docker also needs an image) and whose
-/// probe works; `only` restricts the search to one.
+/// Returns the first mechanism, strongest first, that is installed (Docker also needs an image)
+/// and whose probe works; `only` restricts the search to one.
 pub fn detect(
     image: Option<&str>,
     only: Option<Mechanism>,
@@ -135,7 +141,6 @@ pub fn detect(
     })
 }
 
-/// Extra directories bubblewrap shows read-only besides the system ones (when present).
 const INTERACTIVE_SYSTEM_EXTRA: &[&str] = &["/opt", "/nix"];
 const INTERACTIVE_UNSHARE_SCRIPT: &str = r#"set -e
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
@@ -144,9 +149,15 @@ stage=/mnt
 mount -t tmpfs -o mode=700 tmpfs "$stage"
 : > "$stage/w"; : > "$stage/r"
 n=$1; shift; i=0
-while [ "$i" -lt "$n" ]; do mkdir "$stage/w$i"; mount --rbind "$1" "$stage/w$i"; printf '%s\n' "$1" >> "$stage/w"; shift; i=$((i+1)); done
+while [ "$i" -lt "$n" ]; do
+  mkdir "$stage/w$i"; mount --rbind "$1" "$stage/w$i"
+  printf '%s\n' "$1" >> "$stage/w"; shift; i=$((i+1))
+done
 n=$1; shift; i=0
-while [ "$i" -lt "$n" ]; do mkdir "$stage/r$i"; mount --rbind "$1" "$stage/r$i"; printf '%s\n' "$1" >> "$stage/r"; shift; i=$((i+1)); done
+while [ "$i" -lt "$n" ]; do
+  mkdir "$stage/r$i"; mount --rbind "$1" "$stage/r$i"
+  printf '%s\n' "$1" >> "$stage/r"; shift; i=$((i+1))
+done
 if [ -n "$tmp" ]; then mkdir "$stage/t"; mount --rbind "$tmp" "$stage/t"; fi
 for root in /home "$home"; do
   if [ -d "$root" ]; then
@@ -161,12 +172,18 @@ for d in /tmp /var/tmp /dev/shm /run/user; do
 done
 if [ -n "$tmp" ]; then mount --rbind "$stage/t" /tmp; fi
 i=0
-while IFS= read -r p; do mkdir -p "$p" 2>/dev/null || true; mount --rbind "$stage/w$i" "$p"; i=$((i+1)); done < "$stage/w"
+while IFS= read -r p; do
+  mkdir -p "$p" 2>/dev/null || true; mount --rbind "$stage/w$i" "$p"; i=$((i+1))
+done < "$stage/w"
 i=0
-while IFS= read -r p; do mkdir -p "$p" 2>/dev/null || true; mount --rbind "$stage/r$i" "$p"; mount -o remount,bind,ro "$p"; i=$((i+1)); done < "$stage/r"
+while IFS= read -r p; do
+  mkdir -p "$p" 2>/dev/null || true; mount --rbind "$stage/r$i" "$p"
+  mount -o remount,bind,ro "$p"; i=$((i+1))
+done < "$stage/r"
 n=$1; shift; i=0
 while [ "$i" -lt "$n" ]; do
-  if [ -d "$1" ]; then mount -t tmpfs -o mode=700 tmpfs "$1"; elif [ -e "$1" ]; then mount --bind /dev/null "$1"; fi
+  if [ -d "$1" ]; then mount -t tmpfs -o mode=700 tmpfs "$1"
+  elif [ -e "$1" ]; then mount --bind /dev/null "$1"; fi
   shift; i=$((i+1))
 done
 n=$1; shift; i=0
@@ -181,28 +198,33 @@ cd "$cwd"
 exec unshare --user --map-user="$uid" --map-group="$gid" -- "$@"
 "#;
 
-/// The Docker client's stdin: a pipe nobody writes, open exactly as long as the client runs (the reader of
-/// [`DOCKER_TIED`] inside sees end-of-input when the client is gone). `$$` is the shell that became the client.
-const DOCKER_CLIENT: &str = r#"exec "$@" < <(exec setpriv --pdeathsig KILL -- sleep infinity)"#;
-const DOCKER_CLIENT_POLLING: &str = r#"exec "$@" < <(while kill -0 $$ 2>/dev/null; do sleep 1; done)"#;
-/// Inside the container: the command runs with no stdin while a watcher reads the container's stdin (fd 3), which
-/// `docker run -i` closes when its client goes away; the watcher then kills the command, the shell exits, and with
-/// it `--init` and the whole container. A command that ends on its own ends the watcher.
-const DOCKER_TIED: &str = r#"exec 3<&0; "$@" </dev/null 3<&- & c=$!; { cat <&3 >/dev/null; kill -KILL $c 2>/dev/null; } & w=$!; exec 3<&-; wait $c; s=$?; kill $w 2>/dev/null; exit $s"#;
+/// The Docker client's stdin: a pipe nobody writes, open exactly as long as the client runs.
+const DOCKER_CLIENT: &str =
+    r#"exec "$@" < <(exec setpriv --pdeathsig KILL -- sleep infinity)"#;
+const DOCKER_CLIENT_POLLING: &str =
+    r#"exec "$@" < <(while kill -0 $$ 2>/dev/null; do sleep 1; done)"#;
 
-/// Writable (true) and readable paths strictly inside a hidden one, with their index in their list: mounted again
-/// after the hidden ones, so the most specific rule wins (a session dir under a hidden `~/.ultron` stays usable).
+/// Inside the container: runs the command with no stdin while a watcher reads fd 3,
+/// which `docker run -i` closes when its client exits; the watcher then kills the command.
+const DOCKER_TIED: &str = concat!(
+    r#"exec 3<&0; "$@" </dev/null 3<&- & c=$!; "#,
+    r#"{ cat <&3 >/dev/null; kill -KILL $c 2>/dev/null; } & w=$!; "#,
+    r#"exec 3<&-; wait $c; s=$?; kill $w 2>/dev/null; exit $s"#,
+);
+
+/// Writable (`true`) and readable (`false`) paths strictly inside a hidden one, with their index
+/// in their list: mounted again after the hidden ones so the most specific rule wins.
 fn nested<'a>(
     writable: &[&'a PathBuf],
     readable: &[&'a PathBuf],
     hidden: &[&PathBuf],
 ) -> Vec<(bool, usize, &'a PathBuf)> {
-    let inside = |path: &PathBuf| hidden.iter().any(|h| path != *h && path.starts_with(h));
-    let tagged = |list: &[&'a PathBuf], kind: bool| -> Vec<(bool, usize, &'a PathBuf)> {
+    let inside = |path: &PathBuf| hidden.iter().any(|root| path != *root && path.starts_with(root));
+    let tagged = |list: &[&'a PathBuf], is_writable: bool| -> Vec<(bool, usize, &'a PathBuf)> {
         list.iter()
             .enumerate()
             .filter(|(_, path)| inside(path))
-            .map(|(index, path)| (kind, index, *path))
+            .map(|(index, path)| (is_writable, index, *path))
             .collect()
     };
     let mut out = tagged(readable, false);
@@ -211,7 +233,7 @@ fn nested<'a>(
     out
 }
 
-/// The interactive isolation of one session: what is writable, readable, hidden, and what the command sees.
+/// The interactive isolation of one session: what is writable, readable, hidden, and visible.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub cwd: PathBuf,
@@ -222,8 +244,7 @@ pub struct Policy {
     pub readable: Vec<PathBuf>,
     /// Replaced by an empty directory or file (credentials).
     pub hidden: Vec<PathBuf>,
-    /// The disk-backed temp dir, writable at its own path (`TMPDIR`) and bound over /tmp so the host's stays hidden
-    /// without a tmpfs. Without a session temp dir, a fresh private one under `jsrt::fs::temp_dir()`.
+    /// Disk-backed temp dir, writable at its own path (`TMPDIR`) and bound over `/tmp`.
     pub tmp: PathBuf,
     pub network: bool,
     /// The whole environment inside.
@@ -231,20 +252,18 @@ pub struct Policy {
     pub image: Option<String>,
     pub uid: u32,
     pub gid: u32,
-    /// The environment of the launcher itself (bwrap, unshare, docker, setpriv), from the session's environment
-    /// ([`launch_env`]): where they are found and which Docker daemon is asked. Never this process's environment.
+    /// The environment of the launcher itself (`bwrap`, `unshare`, `docker`, `setpriv`),
+    /// derived from the session's environment ([`launch_env`]).
     pub launch: Vec<(String, String)>,
 }
 
-/// `path` with symlinks resolved when it exists; None when it does not.
 fn existing(path: PathBuf) -> Option<PathBuf> {
     std::fs::canonicalize(&path).ok()
 }
 
 impl Policy {
-    /// The policy for a session in `cwd`: the project, `extra_writable` (job and spill dirs) and `sandbox.writable`
-    /// writable; `host_env` (the session's environment) filtered to the allowlist, and its PATH and DOCKER_HOST for
-    /// the launcher ([`launch_env`]). Paths that do not exist are left out.
+    /// Builds the policy for a session in `cwd`, filtering `host_env` to the allowlist and
+    /// extracting its `PATH` and `DOCKER_HOST` for the launcher. Missing paths are omitted.
     pub fn new(
         settings: &Settings,
         cwd: &Path,
@@ -255,42 +274,51 @@ impl Policy {
     ) -> Policy {
         let resolve = |list: &[String]| -> Vec<PathBuf> {
             list.iter()
-                .filter_map(|path| existing(expand(path, home, cwd)))
+                .filter_map(|entry| existing(expand(entry, home, cwd)))
                 .collect()
         };
         let host_var = |key: &str| {
-            let host = host_env
+            host_env
                 .iter()
                 .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone());
-            host.or_else(|| std::env::var(key).ok())
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var(key).ok())
         };
+
         let tmp = tmp.map_or_else(
-            || jsrt::fs::temp_dir_for(&host_var).join(format!("ultron-sandbox-{}", jsrt::random::random_hex(8))),
+            || {
+                jsrt::fs::temp_dir_for(&host_var)
+                    .join(format!("ultron-sandbox-{}", jsrt::random::random_hex(8)))
+            },
             Path::to_path_buf,
         );
         let _ = jsrt::fs::ensure_temp_dir(&tmp);
         let tmp = existing(tmp.clone()).unwrap_or(tmp);
+
         let mut writable: Vec<PathBuf> = Vec::new();
-        for path in std::iter::once(cwd.to_path_buf())
+        let candidates = std::iter::once(cwd.to_path_buf())
             .chain(extra_writable.iter().cloned())
             .chain(std::iter::once(tmp.clone()))
             .filter_map(existing)
-            .chain(resolve(&settings.writable))
-        {
+            .chain(resolve(&settings.writable));
+        for path in candidates {
             if !writable.contains(&path) {
                 writable.push(path);
             }
         }
+
         let mut env: Vec<(String, String)> = host_env
             .iter()
             .filter(|(name, _)| {
-                DEFAULT_ENV.contains(&name.as_str()) || name.starts_with("LC_") || settings.env.contains(name)
+                DEFAULT_ENV.contains(&name.as_str())
+                    || name.starts_with("LC_")
+                    || settings.env.contains(name)
             })
             .filter(|(name, _)| name != "TMPDIR")
             .cloned()
             .collect();
-        env.push((s("TMPDIR"), p(&tmp)));
+        env.push((owned("TMPDIR"), path_str(&tmp)));
+
         Policy {
             cwd: existing(cwd.to_path_buf()).unwrap_or_else(|| cwd.to_path_buf()),
             home: existing(home.to_path_buf()).unwrap_or_else(|| home.to_path_buf()),
@@ -301,8 +329,8 @@ impl Policy {
             network: settings.network,
             env,
             image: settings.image.clone(),
-            uid: rustix::process::getuid().as_raw(),
-            gid: rustix::process::getgid().as_raw(),
+            uid: proc_shim::getuid(),
+            gid: proc_shim::getgid(),
             launch: launch_env(host_env),
         }
     }
@@ -314,12 +342,11 @@ impl Policy {
                 .launch
                 .iter()
                 .find(|(name, _)| name == "PATH")
-                .map_or_else(|| s(SANDBOX_PATH), |(_, value)| value.clone()),
+                .map_or_else(|| owned(SANDBOX_PATH), |(_, value)| value.clone()),
         }
     }
 
-    /// [`Policy::wrap`] on the host filesystem as a [`Command`]: started from the launcher's environment only, in
-    /// `cwd`. The launcher binary (`bwrap`, `unshare`, `setpriv`, `bash`) is found on that environment's PATH.
+    /// Wraps `argv` as a [`Command`] started from the launcher's environment only, in `cwd`.
     pub fn command(&self, mechanism: Mechanism, argv: &[String], cwd: &Path) -> Command {
         self.spawnable(self.wrap(mechanism, &self.layout(), argv, cwd), cwd)
     }
@@ -331,13 +358,13 @@ impl Policy {
         command
             .args(&wrapped[1..])
             .env_clear()
-            .envs(self.launch.iter().map(|(k, v)| (k, v)))
+            .envs(self.launch.iter().map(|(key, value)| (key, value)))
             .current_dir(cwd);
         command
     }
 
-    /// Whether `path` (absolute, lexically normal) may be written: inside a writable path and not hidden, the most
-    /// specific of the two winning (as the mounts do).
+    /// Whether `path` (absolute, lexically normal) may be written: inside a writable path and not
+    /// hidden, the most specific of the two winning (as the mounts do).
     pub fn may_write(&self, path: &Path) -> bool {
         let resolved = resolve_for_write(path);
         let deepest = |roots: &[PathBuf]| {
@@ -353,12 +380,8 @@ impl Policy {
         }
     }
 
-    /// [`Policy::wrap`] for a process that must outlive the one starting it (a shell job a successor worker
-    /// adopts). bwrap's `--die-with-parent` and the `setpriv --pdeathsig` of unshare and the Docker client kill the
-    /// sandbox when its parent ends, and they stay: they are what makes killing the job's process group end every
-    /// process inside (the sandbox's pid-1 is in a session of its own; a container is not a process of ours at all).
-    /// The parent they watch becomes a small `sh` that is not tied to the starter, so the sandbox lives as long as
-    /// that `sh`: until the job ends or its process group is killed.
+    /// Wraps a process that must outlive its starter (e.g. a shell job adopted by a successor
+    /// worker) in a small `sh` parent so `--die-with-parent` / `pdeathsig` stay tied to the job.
     pub fn wrap_persistent(
         &self,
         mechanism: Mechanism,
@@ -366,21 +389,36 @@ impl Policy {
         argv: &[String],
         cwd: &Path,
     ) -> Vec<String> {
-        [s("sh"), s("-c"), s(r#""$@"; exit $?"#), s("ultron-job")]
-            .into_iter()
-            .chain(self.wrap(mechanism, layout, argv, cwd))
-            .collect()
+        [
+            owned("sh"),
+            owned("-c"),
+            owned(r#""$@"; exit $?"#),
+            owned("ultron-job"),
+        ]
+        .into_iter()
+        .chain(self.wrap(mechanism, layout, argv, cwd))
+        .collect()
     }
 
-    pub fn wrap(&self, mechanism: Mechanism, layout: &dyn Layout, argv: &[String], cwd: &Path) -> Vec<String> {
+    pub fn wrap(
+        &self,
+        mechanism: Mechanism,
+        layout: &dyn Layout,
+        argv: &[String],
+        cwd: &Path,
+    ) -> Vec<String> {
         let exists = |path: &PathBuf| layout.entry(path) != Entry::Missing;
-        let writable: Vec<&PathBuf> = self.writable.iter().filter(|p| exists(p)).collect();
-        let readable: Vec<&PathBuf> = self.readable.iter().filter(|p| exists(p)).collect();
-        let hidden: Vec<&PathBuf> = self.hidden.iter().filter(|p| exists(p)).collect();
+        let writable: Vec<&PathBuf> = self.writable.iter().filter(|path| exists(path)).collect();
+        let readable: Vec<&PathBuf> = self.readable.iter().filter(|path| exists(path)).collect();
+        let hidden: Vec<&PathBuf> = self.hidden.iter().filter(|path| exists(path)).collect();
         match mechanism {
             Mechanism::Bwrap => self.wrap_bwrap(layout, &writable, &readable, &hidden, argv, cwd),
-            Mechanism::Unshare => self.wrap_unshare(layout, &writable, &readable, &hidden, argv, cwd),
-            Mechanism::Docker => self.wrap_docker(layout, &writable, &readable, &hidden, argv, cwd),
+            Mechanism::Unshare => {
+                self.wrap_unshare(layout, &writable, &readable, &hidden, argv, cwd)
+            }
+            Mechanism::Docker => {
+                self.wrap_docker(layout, &writable, &readable, &hidden, argv, cwd)
+            }
         }
     }
 
@@ -393,35 +431,46 @@ impl Policy {
         argv: &[String],
         cwd: &Path,
     ) -> Vec<String> {
-        let mut out: Vec<String> = vec![s("bwrap"), s("--unshare-all")];
+        let mut out: Vec<String> = vec![owned("bwrap"), owned("--unshare-all")];
         if self.network {
-            out.push(s("--share-net"));
+            out.push(owned("--share-net"));
         }
-        out.extend(["--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv"].map(s));
+        out.extend(
+            [
+                "--die-with-parent",
+                "--new-session",
+                "--cap-drop",
+                "ALL",
+                "--clearenv",
+            ]
+            .map(owned),
+        );
         for (name, value) in &self.env {
-            out.extend([s("--setenv"), name.clone(), value.clone()]);
+            out.extend([owned("--setenv"), name.clone(), value.clone()]);
         }
+
         self.push_bwrap_system_mounts(&mut out, layout);
         self.push_bwrap_user_mounts(&mut out, layout, writable, readable, hidden);
-        out.extend([s("--chdir"), p(cwd), s("--")]);
+        out.extend([owned("--chdir"), path_str(cwd), owned("--")]);
         out.extend(argv.iter().cloned());
         out
     }
 
     fn push_bwrap_system_mounts(&self, out: &mut Vec<String>, layout: &dyn Layout) {
         for dir in SYSTEM_DIRS.iter().chain(INTERACTIVE_SYSTEM_EXTRA) {
-            match layout.entry(Path::new(dir)) {
-                Entry::Symlink(target) => out.extend([s("--symlink"), target, s(dir)]),
-                _ if is_dir(layout, Path::new(dir)) => out.extend([s("--ro-bind"), s(dir), s(dir)]),
-                _ => {}
+            let path = Path::new(dir);
+            if let Entry::Symlink(target) = layout.entry(path) {
+                out.extend([owned("--symlink"), target, owned(dir)]);
+            } else if is_dir(layout, path) {
+                out.extend([owned("--ro-bind"), owned(dir), owned(dir)]);
             }
         }
-        out.extend(["--ro-bind", "/etc", "/etc"].map(s));
+        out.extend(["--ro-bind", "/etc", "/etc"].map(owned));
         if self.network {
-            out.extend(["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"].map(s));
+            out.extend(["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"].map(owned));
         }
-        out.extend(["--proc", "/proc", "--dev", "/dev"].map(s));
-        out.extend([s("--bind"), p(&self.tmp), s("/tmp")]);
+        out.extend(["--proc", "/proc", "--dev", "/dev"].map(owned));
+        out.extend([owned("--bind"), path_str(&self.tmp), owned("/tmp")]);
     }
 
     fn push_bwrap_user_mounts(
@@ -433,23 +482,24 @@ impl Policy {
         hidden: &[&PathBuf],
     ) {
         if is_dir(layout, &self.home) {
-            out.extend([s("--ro-bind"), p(&self.home), p(&self.home)]);
+            out.extend([owned("--ro-bind"), path_str(&self.home), path_str(&self.home)]);
         }
         for path in readable {
-            out.extend([s("--ro-bind"), p(path), p(path)]);
+            out.extend([owned("--ro-bind"), path_str(path), path_str(path)]);
         }
         for path in writable {
-            out.extend([s("--bind"), p(path), p(path)]);
+            out.extend([owned("--bind"), path_str(path), path_str(path)]);
         }
         for path in hidden {
             if is_dir(layout, path) {
-                out.extend([s("--tmpfs"), p(path)]);
+                out.extend([owned("--tmpfs"), path_str(path)]);
             } else {
-                out.extend([s("--ro-bind"), s("/dev/null"), p(path)]);
+                out.extend([owned("--ro-bind"), owned("/dev/null"), path_str(path)]);
             }
         }
         for (is_writable, _, path) in nested(writable, readable, hidden) {
-            out.extend([s(if is_writable { "--bind" } else { "--ro-bind" }), p(path), p(path)]);
+            let flag = if is_writable { "--bind" } else { "--ro-bind" };
+            out.extend([owned(flag), path_str(path), path_str(path)]);
         }
     }
 
@@ -464,27 +514,44 @@ impl Policy {
     ) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if layout.which("setpriv") {
-            out.extend(["setpriv", "--pdeathsig", "KILL", "--"].map(s));
+            out.extend(["setpriv", "--pdeathsig", "KILL", "--"].map(owned));
         }
-        out.extend(["unshare", "--user", "--map-root-user", "--mount"].map(s));
+        out.extend(["unshare", "--user", "--map-root-user", "--mount"].map(owned));
         if !self.network {
-            out.push(s("--net"));
+            out.push(owned("--net"));
         }
-        out.extend(["--pid", "--fork", "--ipc", "--uts", "--kill-child", "env", "-i"].map(s));
-        out.extend(self.env.iter().map(|(name, value)| format!("{name}={value}")));
-        out.extend([s("sh"), s("-c"), s(INTERACTIVE_UNSHARE_SCRIPT), s("sandbox")]);
-        out.extend([self.uid.to_string(), self.gid.to_string(), p(&self.home), p(cwd)]);
-        out.push(p(&self.tmp));
+        out.extend(["--pid", "--fork", "--ipc", "--uts", "--kill-child", "env", "-i"].map(owned));
+        let env_pairs = self
+            .env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"));
+        out.extend(env_pairs);
+
+        out.extend([
+            owned("sh"),
+            owned("-c"),
+            owned(INTERACTIVE_UNSHARE_SCRIPT),
+            owned("sandbox"),
+        ]);
+        out.extend([
+            self.uid.to_string(),
+            self.gid.to_string(),
+            path_str(&self.home),
+            path_str(cwd),
+            path_str(&self.tmp),
+        ]);
+
         for list in [writable, readable, hidden] {
             out.push(list.len().to_string());
-            out.extend(list.iter().map(|path| p(path)));
+            out.extend(list.iter().map(|path| path_str(path)));
         }
-        let nested = nested(writable, readable, hidden);
-        out.push(nested.len().to_string());
-        for (is_writable, index, path) in nested {
-            out.extend([format!("{}{index}", if is_writable { "w" } else { "r" }), p(path)]);
+        let nested_entries = nested(writable, readable, hidden);
+        out.push(nested_entries.len().to_string());
+        for (is_writable, index, path) in nested_entries {
+            let prefix = if is_writable { "w" } else { "r" };
+            out.extend([format!("{prefix}{index}"), path_str(path)]);
         }
-        out.push(s("--"));
+        out.push(owned("--"));
         out.extend(argv.iter().cloned());
         out
     }
@@ -501,13 +568,17 @@ impl Policy {
         let mut out: Vec<String> = Vec::new();
         let setpriv = layout.which("setpriv");
         if setpriv {
-            out.extend(["setpriv", "--pdeathsig", "KILL", "--"].map(s));
+            out.extend(["setpriv", "--pdeathsig", "KILL", "--"].map(owned));
         }
-        let client = if setpriv { DOCKER_CLIENT } else { DOCKER_CLIENT_POLLING };
-        out.extend([s("bash"), s("-c"), s(client), s("ultron-docker")]);
-        out.extend(["docker", "run", "--rm", "--init", "-i", "--pull", "never"].map(s));
+        let client = if setpriv {
+            DOCKER_CLIENT
+        } else {
+            DOCKER_CLIENT_POLLING
+        };
+        out.extend([owned("bash"), owned("-c"), owned(client), owned("ultron-docker")]);
+        out.extend(["docker", "run", "--rm", "--init", "-i", "--pull", "never"].map(owned));
         if !self.network {
-            out.extend([s("--network"), s("none")]);
+            out.extend([owned("--network"), owned("none")]);
         }
         out.extend(
             [
@@ -518,15 +589,20 @@ impl Policy {
                 "--pids-limit",
                 "1024",
             ]
-            .map(s),
+            .map(owned),
         );
-        out.extend([s("--user"), format!("{}:{}", self.uid, self.gid)]);
+        out.extend([owned("--user"), format!("{}:{}", self.uid, self.gid)]);
+
         self.push_docker_mounts(&mut out, layout, writable, readable, hidden);
-        out.extend([s("-w"), p(cwd)]);
+        out.extend([owned("-w"), path_str(cwd)]);
         out.push(self.image.clone().unwrap_or_default());
-        out.extend([s("sh"), s("-c"), s(DOCKER_TIED), s("sh")]);
-        out.extend([s("env"), s("-i")]);
-        out.extend(self.env.iter().map(|(name, value)| format!("{name}={value}")));
+        out.extend([owned("sh"), owned("-c"), owned(DOCKER_TIED), owned("sh")]);
+        out.extend([owned("env"), owned("-i")]);
+        out.extend(
+            self.env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
         out.extend(argv.iter().cloned());
         out
     }
@@ -539,45 +615,79 @@ impl Policy {
         readable: &[&PathBuf],
         hidden: &[&PathBuf],
     ) {
-        out.extend([s("-v"), format!("{}:/tmp:rw", p(&self.tmp))]);
+        out.extend([owned("-v"), format!("{}:/tmp:rw", path_str(&self.tmp))]);
         if is_dir(layout, &self.home) {
-            out.extend([s("-v"), format!("{0}:{0}:ro", p(&self.home))]);
+            out.extend([owned("-v"), format!("{0}:{0}:ro", path_str(&self.home))]);
         }
         for path in readable {
-            out.extend([s("-v"), format!("{0}:{0}:ro", p(path))]);
+            out.extend([owned("-v"), format!("{0}:{0}:ro", path_str(path))]);
         }
         for path in writable {
-            out.extend([s("-v"), format!("{0}:{0}:rw", p(path))]);
+            out.extend([owned("-v"), format!("{0}:{0}:rw", path_str(path))]);
         }
         for path in hidden {
             if is_dir(layout, path) {
-                out.extend([s("--tmpfs"), p(path)]);
+                out.extend([owned("--tmpfs"), path_str(path)]);
             } else {
-                out.extend([s("-v"), format!("/dev/null:{}:ro", p(path))]);
+                out.extend([owned("-v"), format!("/dev/null:{}:ro", path_str(path))]);
             }
         }
     }
 
     pub fn describe(&self, mechanism: Option<Mechanism>) -> String {
         let network = if self.network { "network on" } else { "no network" };
+        let image = self.image.as_deref().unwrap_or_default();
         match mechanism {
-            Some(Mechanism::Bwrap) => format!(
-                "bubblewrap: new user, mount, pid, ipc, uts and cgroup namespaces, {network}; an empty root with the system directories and /etc read-only, the home read-only with credentials hidden, the project and session directories writable, /tmp bound to the session temp dir; all capabilities dropped; environment cleared to an allowlist; dies with its parent"
-            ),
-            Some(Mechanism::Unshare) => format!(
-                "unshare: new user, mount, pid, ipc and uts namespaces, {network}; /home and the home read-only with credentials hidden, the project and session directories writable, /tmp bound to the session temp dir, private /var/tmp, /dev/shm and /run/user; capabilities dropped; environment cleared to an allowlist; dies with its parent"
-            ),
-            Some(Mechanism::Docker) => format!(
-                "docker ({}): {network}, all capabilities dropped, no new privileges, the home read-only with credentials hidden, the project and session directories writable; environment cleared to an allowlist; dies with its parent",
-                self.image.as_deref().unwrap_or_default()
-            ),
-            None => s("none: commands run without isolation"),
+            Some(Mechanism::Bwrap) => describe_bwrap(network),
+            Some(Mechanism::Unshare) => describe_unshare(network),
+            Some(Mechanism::Docker) => describe_docker(image, network),
+            None => owned("none: commands run without isolation"),
         }
     }
 }
 
-/// The real location a write to `path` would reach: the nearest existing ancestor with symlinks resolved, plus the
-/// rest. A symlink inside the project pointing outside therefore counts as outside.
+fn describe_bwrap(network: &str) -> String {
+    format!(
+        concat!(
+            "bubblewrap: new user, mount, pid, ipc, uts and cgroup namespaces, {network}; ",
+            "an empty root with the system directories and /etc read-only, the home ",
+            "read-only with credentials hidden, the project and session directories ",
+            "writable, /tmp bound to the session temp dir; all capabilities dropped; ",
+            "environment cleared to an allowlist; dies with its parent"
+        ),
+        network = network,
+    )
+}
+
+fn describe_unshare(network: &str) -> String {
+    format!(
+        concat!(
+            "unshare: new user, mount, pid, ipc and uts namespaces, {network}; /home and ",
+            "the home read-only with credentials hidden, the project and session ",
+            "directories writable, /tmp bound to the session temp dir, private /var/tmp, ",
+            "/dev/shm and /run/user; capabilities dropped; environment cleared to an ",
+            "allowlist; dies with its parent"
+        ),
+        network = network,
+    )
+}
+
+fn describe_docker(image: &str, network: &str) -> String {
+    format!(
+        concat!(
+            "docker ({image}): {network}, all capabilities dropped, no new privileges, ",
+            "the home read-only with credentials hidden, the project and session ",
+            "directories writable; environment cleared to an allowlist; dies with its ",
+            "parent"
+        ),
+        image = image,
+        network = network,
+    )
+}
+
+/// The real location a write to `path` would reach: the nearest existing ancestor with symlinks
+/// resolved, plus the rest. A symlink inside the project pointing outside therefore counts as
+/// outside.
 pub fn resolve_for_write(path: &Path) -> PathBuf {
     let path = jsrt::path::absolute(path);
     let mut existing = path.as_path();
@@ -600,8 +710,8 @@ pub fn resolve_for_write(path: &Path) -> PathBuf {
     }
 }
 
-/// The environment of the launcher itself (bwrap, unshare, docker) from a session's environment `env`: its PATH
-/// (else [`SANDBOX_PATH`]) and DOCKER_HOST, nothing else. Never this process's environment.
+/// The environment of the launcher itself (`bwrap`, `unshare`, `docker`) from a session's
+/// environment `env`: its `PATH` (else [`SANDBOX_PATH`]) and `DOCKER_HOST`, nothing else.
 pub fn launch_env(env: &[(String, String)]) -> Vec<(String, String)> {
     let var = |name: &str| {
         env.iter()
@@ -609,15 +719,18 @@ pub fn launch_env(env: &[(String, String)]) -> Vec<(String, String)> {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.clone())
     };
-    let mut out = vec![(s("PATH"), var("PATH").unwrap_or_else(|| s(SANDBOX_PATH)))];
+    let mut out = vec![(
+        owned("PATH"),
+        var("PATH").unwrap_or_else(|| owned(SANDBOX_PATH)),
+    )];
     if let Some(host) = var("DOCKER_HOST") {
-        out.push((s("DOCKER_HOST"), host));
+        out.push((owned("DOCKER_HOST"), host));
     }
     out
 }
 
-/// `program` as the launcher's PATH finds it: a bare name becomes the first executable of that name in `path`, so
-/// the spawn does not search this process's PATH; a name found nowhere (or a path) stays as it is.
+/// Resolves `program` on `path` so spawning does not search this process's PATH;
+/// an explicit path or a name found nowhere stays unchanged.
 pub fn resolve_program(program: &str, path: &str) -> PathBuf {
     if program.contains('/') {
         return PathBuf::from(program);
@@ -649,13 +762,13 @@ impl Launcher {
         }
     }
 
-    /// Use `mechanism` instead of detecting one (tests, `doctor --mechanism`).
+    /// Uses `mechanism` instead of detecting one (tests, `doctor --mechanism`).
     pub fn with_mechanism(self, mechanism: Option<Mechanism>) -> Self {
         let _ = self.mechanism.set(mechanism);
         self
     }
 
-    /// The mechanism in use: None when off, or when nothing works here.
+    /// The mechanism in use: `None` when off, or when nothing works here.
     pub fn mechanism(&self) -> Option<Mechanism> {
         if self.mode == Mode::Off {
             return None;
@@ -673,19 +786,23 @@ impl Launcher {
 
     /// Whether `true` runs under `mechanism` here.
     pub fn probe(&self, mechanism: Mechanism) -> bool {
-        let mut command = self.policy.command(mechanism, &[s("true")], &self.policy.cwd);
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut command = self.policy.command(mechanism, &[owned("true")], &self.policy.cwd);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         command.status().is_ok_and(|status| status.success())
     }
 
-    /// The process running `argv` in `cwd`: isolated when a mechanism is in use, as before when off or (auto)
-    /// when nothing works, refused when required and nothing works.
+    /// Builds the process running `argv` in `cwd`: isolated when a mechanism is in use, plain when
+    /// off or (`auto`) when nothing works, refused when `required` and nothing works.
     pub fn command(&self, argv: &[String], cwd: &Path) -> Result<Command, String> {
         let Some(mechanism) = self.mechanism() else {
             if self.mode == Mode::Required {
-                return Err(s(
-                    "sandbox.mode is required but no sandbox works here (install bubblewrap, allow unprivileged user namespaces, or set sandbox.image for Docker)",
-                ));
+                return Err(owned(concat!(
+                    "sandbox.mode is required but no sandbox works here (install bubblewrap, ",
+                    "allow unprivileged user namespaces, or set sandbox.image for Docker)"
+                )));
             }
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]).current_dir(cwd);
@@ -694,20 +811,21 @@ impl Launcher {
         Ok(self.policy.command(mechanism, argv, cwd))
     }
 
-    /// [`Launcher::command`] for a process that outlives its starter ([`Policy::wrap_persistent`]): shell jobs,
-    /// which a successor worker adopts after a hand-over.
+    /// [`Launcher::command`] for a process that outlives its starter ([`Policy::wrap_persistent`]).
     pub fn command_persistent(&self, argv: &[String], cwd: &Path) -> Result<Command, String> {
         let Some(mechanism) = self.mechanism() else {
             return self.command(argv, cwd);
         };
-        let wrapped = self.policy.wrap_persistent(mechanism, &self.policy.layout(), argv, cwd);
+        let wrapped = self
+            .policy
+            .wrap_persistent(mechanism, &self.policy.layout(), argv, cwd);
         Ok(self.policy.spawnable(wrapped, cwd))
     }
 
-    /// Which isolation is in use, for status lines and `doctor`.
+    /// Describes which isolation is in use, for status lines and `doctor`.
     pub fn describe(&self) -> String {
         match (self.mode, self.mechanism()) {
-            (Mode::Off, _) => s("off: commands run without isolation"),
+            (Mode::Off, _) => owned("off: commands run without isolation"),
             (_, mechanism) => self.policy.describe(mechanism),
         }
     }

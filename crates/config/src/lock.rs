@@ -1,7 +1,7 @@
-//! `proper-lockfile`-compatible locks: the lock is the directory `<file>.lock`, created atomically with `mkdir`.
-//! A lock directory whose mtime is older than `stale` is taken over, as `proper-lockfile` does; a holder that asks
-//! for it refreshes the mtime while it holds the lock (`update`), so a long hold never goes stale. TypeScript and
-//! Rust holders exclude each other.
+//! `proper-lockfile`-compatible locks: the lock is the directory `<file>.lock`,
+//! created atomically with `mkdir`. A lock directory whose mtime is older than
+//! `stale` is taken over; a holder that asks for it refreshes the mtime while
+//! holding the lock (`update`), so a long hold never goes stale.
 
 use std::fs;
 use std::io;
@@ -31,7 +31,7 @@ fn dir_identity(_meta: &fs::Metadata) -> Option<DirIdentity> {
 }
 
 fn path_identity(path: &Path) -> Option<DirIdentity> {
-    fs::symlink_metadata(path).ok().and_then(|m| dir_identity(&m))
+    fs::symlink_metadata(path).ok().and_then(|meta| dir_identity(&meta))
 }
 
 fn recover_path_for(lock_path: &Path) -> PathBuf {
@@ -44,7 +44,6 @@ struct RecoverGuard(PathBuf);
 
 impl Drop for RecoverGuard {
     fn drop(&mut self) {
-        // Best-effort cleanup of the transient recovery directory; stale recovery handles leftovers if killed.
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -55,7 +54,6 @@ fn try_recover_guard(lock_path: &Path, stale: Duration) -> Option<RecoverGuard> 
         return Some(RecoverGuard(recover));
     }
     if is_stale(&recover, stale).ok() == Some(true) {
-        // Safe to ignore remove failure: if another process already removed it, create_dir below decides ownership.
         let _ = fs::remove_dir_all(&recover);
         if fs::create_dir(&recover).is_ok() {
             return Some(RecoverGuard(recover));
@@ -80,7 +78,6 @@ impl Drop for LockGuard {
         {
             return;
         }
-        // Best-effort release in Drop; a concurrent stale takeover may have already removed the directory.
         let _ = fs::remove_dir(&self.path);
     }
 }
@@ -90,15 +87,15 @@ pub struct Options {
     /// A lock directory not refreshed for longer is taken over.
     pub stale: Duration,
     pub retry: Retry,
-    /// While held, the lock's mtime is refreshed this often (`proper-lockfile`'s `update`); `None`: never.
+    /// While held, the lock's mtime is refreshed this often; `None` disables it.
     pub update: Option<Duration>,
 }
 
-/// How long another holder is waited for: tries `delay` apart (a lock directory has no event to wait on).
+/// How long another holder is waited for: tries `delay` apart.
 #[derive(Clone, Copy, Debug)]
 pub struct Retry {
     pub delay: Duration,
-    /// The delay doubles after each try, up to this; `None`: it stays `delay`.
+    /// The delay doubles after each try, up to this; `None` keeps `delay`.
     pub backoff_to: Option<Duration>,
     pub until: Until,
 }
@@ -109,7 +106,8 @@ pub enum Until {
     Elapsed(Duration),
 }
 
-/// Settings and trust locks: `lockSync` retried 10 times, 20 ms apart, stale after 10 s.
+/// Settings and trust locks: `lockSync` retried 10 times, 20 ms apart, stale
+/// after 10 s.
 pub const SYNC: Options = Options {
     stale: Duration::from_secs(10),
     retry: Retry {
@@ -125,7 +123,7 @@ fn would_block() -> io::Error {
 }
 
 fn is_stale(path: &Path, stale: Duration) -> io::Result<bool> {
-    let modified = fs::metadata(path).and_then(|m| m.modified())?;
+    let modified = fs::metadata(path).and_then(|meta| meta.modified())?;
     let age = SystemTime::now().duration_since(modified).unwrap_or_default();
     Ok(age > stale)
 }
@@ -138,16 +136,16 @@ fn create_lock_dir(lock_path: &Path) -> io::Result<Option<DirIdentity>> {
 fn create_or_would_block(lock_path: &Path) -> io::Result<Option<DirIdentity>> {
     match create_lock_dir(lock_path) {
         Ok(id) => Ok(id),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(would_block()),
-        Err(e) => Err(e),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(would_block()),
+        Err(err) => Err(err),
     }
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -158,8 +156,8 @@ fn recover_stale(lock_path: &Path, stale: Duration) -> io::Result<Option<DirIden
     match is_stale(lock_path, stale) {
         Ok(true) => remove_if_present(lock_path)?,
         Ok(false) => return Err(would_block()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
     create_or_would_block(lock_path)
 }
@@ -167,18 +165,22 @@ fn recover_stale(lock_path: &Path, stale: Duration) -> io::Result<Option<DirIden
 fn try_acquire(lock_path: &Path, stale: Duration) -> io::Result<Option<DirIdentity>> {
     match create_lock_dir(lock_path) {
         Ok(id) => return Ok(id),
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
         Err(_) => {}
     }
     match is_stale(lock_path, stale) {
         Ok(false) => Err(would_block()),
         Ok(true) => recover_stale(lock_path, stale),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => create_or_would_block(lock_path),
-        Err(e) => Err(e),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => create_or_would_block(lock_path),
+        Err(err) => Err(err),
     }
 }
 
-fn spawn_refresh(lock_path: &Path, identity: Option<DirIdentity>, every: Duration) -> mpsc::Sender<()> {
+fn spawn_refresh(
+    lock_path: &Path,
+    identity: Option<DirIdentity>,
+    every: Duration,
+) -> mpsc::Sender<()> {
     let (stop, stopped) = mpsc::channel::<()>();
     let touch = lock_path.to_path_buf();
     std::thread::spawn(move || {
@@ -187,7 +189,7 @@ fn spawn_refresh(lock_path: &Path, identity: Option<DirIdentity>, every: Duratio
                 return;
             };
             if let Some(expected) = identity
-                && dir.metadata().ok().and_then(|m| dir_identity(&m)) != Some(expected)
+                && dir.metadata().ok().and_then(|meta| dir_identity(&meta)) != Some(expected)
             {
                 return;
             }
@@ -199,32 +201,43 @@ fn spawn_refresh(lock_path: &Path, identity: Option<DirIdentity>, every: Duratio
     stop
 }
 
-/// Locks `lock_path` (the `.lock` directory), retrying as `options.retry` says while another holder has it. A lock
-/// still held after the last try is an error of kind `WouldBlock`.
+fn has_more_retries(retry: Retry, tries: u32, started: Instant) -> bool {
+    match retry.until {
+        Until::Tries(count) => tries < count,
+        Until::Elapsed(wait) => started.elapsed() < wait,
+    }
+}
+
+fn next_delay(delay: Duration, backoff_to: Option<Duration>) -> Duration {
+    match backoff_to {
+        Some(most) => (delay * 2).min(most),
+        None => delay,
+    }
+}
+
+/// Locks `lock_path` (the `.lock` directory), retrying as `options.retry` says
+/// while another holder has it. A lock still held after the last try returns
+/// `io::ErrorKind::WouldBlock`.
 pub fn acquire(lock_path: &Path, options: Options) -> io::Result<LockGuard> {
     let started = Instant::now();
     let mut tries = 1;
     let mut delay = options.retry.delay;
+
     let identity = loop {
         match try_acquire(lock_path, options.stale) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                let more = match options.retry.until {
-                    Until::Tries(count) => tries < count,
-                    Until::Elapsed(wait) => started.elapsed() < wait,
-                };
-                if !more {
-                    return Err(e);
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                if !has_more_retries(options.retry, tries, started) {
+                    return Err(err);
                 }
                 tries += 1;
                 sleep(delay);
-                if let Some(most) = options.retry.backoff_to {
-                    delay = (delay * 2).min(most);
-                }
+                delay = next_delay(delay, options.retry.backoff_to);
             }
-            Err(e) => return Err(e),
+            Err(err) => return Err(err),
             Ok(id) => break id,
         }
     };
+
     let refresh = options.update.map(|every| spawn_refresh(lock_path, identity, every));
     Ok(LockGuard {
         path: lock_path.to_path_buf(),

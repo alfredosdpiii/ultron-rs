@@ -1,4 +1,4 @@
-//! Validated protocol envelopes (port of `protocol.ts` and `codec.ts`).
+//! Validated protocol envelopes.
 //!
 //! Strict objects: every envelope must carry exactly its schema's keys. Routed call, result and
 //! update payloads are opaque but must be JSON values (no byte strings).
@@ -14,8 +14,8 @@ pub const PROTOCOL_VERSION: i64 = 8;
 pub struct ProtocolValidationError(pub String);
 
 impl fmt::Display for ProtocolValidationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
@@ -54,7 +54,8 @@ pub enum RpcTarget {
 impl RpcTarget {
     pub fn server_id(&self) -> &str {
         match self {
-            RpcTarget::Server { server_id } | RpcTarget::Session(SessionTarget { server_id, .. }) => server_id,
+            RpcTarget::Server { server_id }
+            | RpcTarget::Session(SessionTarget { server_id, .. }) => server_id,
         }
     }
 }
@@ -93,11 +94,11 @@ pub enum ServerMessage {
 pub fn is_server_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
-        && bytes.iter().enumerate().all(|(i, &b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            14 => b == b'4',
-            19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
-            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        && bytes.iter().enumerate().all(|(idx, &byte)| match idx {
+            8 | 13 | 18 | 23 => byte == b'-',
+            14 => byte == b'4',
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
         })
 }
 
@@ -160,9 +161,14 @@ impl ServerMessage {
             ServerMessage::HelloError { error } => {
                 Value::map([("type", text("hello_error")), ("error", error_value(error))])
             }
-            ServerMessage::Response { id, result: Ok(None) } => {
-                Value::map([("type", text("response")), ("id", text(id)), ("ok", Value::Bool(true))])
-            }
+            ServerMessage::Response {
+                id,
+                result: Ok(None),
+            } => Value::map([
+                ("type", text("response")),
+                ("id", text(id)),
+                ("ok", Value::Bool(true)),
+            ]),
             ServerMessage::Response {
                 id,
                 result: Ok(Some(result)),
@@ -172,7 +178,10 @@ impl ServerMessage {
                 ("ok", Value::Bool(true)),
                 ("result", result.clone()),
             ]),
-            ServerMessage::Response { id, result: Err(error) } => Value::map([
+            ServerMessage::Response {
+                id,
+                result: Err(error),
+            } => Value::map([
                 ("type", text("response")),
                 ("id", text(id)),
                 ("ok", Value::Bool(false)),
@@ -188,17 +197,29 @@ impl ServerMessage {
             ]),
             ServerMessage::Attachment { attachment } => Value::map([
                 ("type", text("attachment")),
-                ("attachment", attachment.as_ref().map_or(Value::Null, session_value)),
+                (
+                    "attachment",
+                    attachment.as_ref().map_or(Value::Null, session_value),
+                ),
             ]),
         }
     }
 }
 
 /// A strict object view: exactly the `required` keys plus any of `optional`.
-fn strict<'a>(value: &'a Value, required: &[&str], optional: &[&str]) -> Option<&'a [(String, Value)]> {
-    let Value::Map(entries) = value else { return None };
-    let known = |k: &str| required.contains(&k) || optional.contains(&k);
-    (entries.iter().all(|(k, _)| known(k)) && required.iter().all(|k| value.get(k).is_some())).then_some(entries)
+fn strict<'a>(
+    value: &'a Value,
+    required: &[&str],
+    optional: &[&str],
+) -> Option<&'a [(String, Value)]> {
+    let Value::Map(entries) = value else {
+        return None;
+    };
+    let all_known = entries
+        .iter()
+        .all(|(key, _)| required.contains(&key.as_str()) || optional.contains(&key.as_str()));
+    let all_required = required.iter().all(|key| value.get(key).is_some());
+    (all_known && all_required).then_some(entries)
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -206,28 +227,31 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn id(value: &Value, key: &str) -> Option<String> {
-    field(value, key)?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+    field(value, key)?
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 fn server_id(value: &Value) -> Option<String> {
     field(value, "serverId")?
         .as_str()
-        .filter(|s| is_server_id(s))
+        .filter(|text| is_server_id(text))
         .map(str::to_owned)
 }
 
 fn is_json(value: &Value) -> bool {
     match value {
         Value::Bytes(_) => false,
-        Value::Float(f) => f.is_finite(),
+        Value::Float(number) => number.is_finite(),
         Value::Array(items) => items.iter().all(is_json),
-        Value::Map(entries) => entries.iter().all(|(_, v)| is_json(v)),
+        Value::Map(entries) => entries.iter().all(|(_, val)| is_json(val)),
         _ => true,
     }
 }
 
 fn opaque(value: &Value, key: &str) -> Option<Value> {
-    field(value, key).filter(|v| is_json(v)).cloned()
+    field(value, key).filter(|val| is_json(val)).cloned()
 }
 
 fn session_target(value: &Value) -> Option<SessionTarget> {
@@ -258,15 +282,15 @@ fn protocol_error(value: &Value) -> Option<ProtocolError> {
 
 fn integer(value: &Value) -> Option<i64> {
     match value {
-        Value::Int(n) => Some(*n),
-        Value::Float(f) if f.fract() == 0.0 => Some(*f as i64),
+        Value::Int(number) => Some(*number),
+        Value::Float(number) if number.fract() == 0.0 => Some(*number as i64),
         _ => None,
     }
 }
 
 fn parse_client_hello(value: &Value) -> Option<ClientMessage> {
     strict(value, &["type", "version"], &[])?;
-    let version = integer(field(value, "version")?).filter(|v| *v >= 0)?;
+    let version = integer(field(value, "version")?).filter(|version| *version >= 0)?;
     Some(ClientMessage::Hello { version })
 }
 
@@ -298,7 +322,7 @@ fn client_message(value: &Value) -> Option<ClientMessage> {
 
 fn parse_server_hello(value: &Value) -> Option<ServerMessage> {
     strict(value, &["type", "version", "serverId"], &[])?;
-    let version = integer(field(value, "version")?).filter(|v| *v == PROTOCOL_VERSION)?;
+    let version = integer(field(value, "version")?).filter(|version| *version == PROTOCOL_VERSION)?;
     Some(ServerMessage::Hello {
         version,
         server_id: server_id(value)?,
@@ -318,7 +342,10 @@ fn parse_server_ok_response(value: &Value, id: String) -> Option<ServerMessage> 
         Some(_) => Some(opaque(value, "result")?),
         None => None,
     };
-    Some(ServerMessage::Response { id, result: Ok(result) })
+    Some(ServerMessage::Response {
+        id,
+        result: Ok(result),
+    })
 }
 
 fn parse_server_err_response(value: &Value, id: String) -> Option<ServerMessage> {
@@ -367,11 +394,13 @@ fn server_message(value: &Value) -> Option<ServerMessage> {
 }
 
 pub fn parse_client_message(value: &Value) -> Result<ClientMessage, ProtocolValidationError> {
-    client_message(value).ok_or_else(|| ProtocolValidationError("Invalid client protocol message".into()))
+    client_message(value)
+        .ok_or_else(|| ProtocolValidationError("Invalid client protocol message".into()))
 }
 
 pub fn parse_server_message(value: &Value) -> Result<ServerMessage, ProtocolValidationError> {
-    server_message(value).ok_or_else(|| ProtocolValidationError("Invalid server protocol message".into()))
+    server_message(value)
+        .ok_or_else(|| ProtocolValidationError("Invalid server protocol message".into()))
 }
 
 fn bounded(message: &str) -> String {
@@ -389,11 +418,20 @@ fn options(max_frame_length: usize) -> CborOptions {
     }
 }
 
-fn encode(value: &Value, kind: &str, max_frame_length: usize) -> Result<Vec<u8>, ProtocolValidationError> {
-    encode_cbor(value, &options(max_frame_length))
-        .map_err(|e| e.0)
-        .and_then(|payload| encode_frame(&payload).map_err(|e| e.0))
-        .map_err(|e| ProtocolValidationError(format!("Unable to encode {kind} protocol message: {}", bounded(&e))))
+fn encode(
+    value: &Value,
+    kind: &str,
+    max_frame_length: usize,
+) -> Result<Vec<u8>, ProtocolValidationError> {
+    let payload = encode_cbor(value, &options(max_frame_length))
+        .map_err(|error| error.0)
+        .and_then(|bytes| encode_frame(&bytes).map_err(|error| error.0));
+    payload.map_err(|error| {
+        ProtocolValidationError(format!(
+            "Unable to encode {kind} protocol message: {}",
+            bounded(&error)
+        ))
+    })
 }
 
 pub fn encode_client_message(
@@ -423,13 +461,31 @@ struct Decoder {
 
 impl Decoder {
     fn new(kind: &'static str, max_frame_length: usize) -> Result<Self, ProtocolValidationError> {
-        let frames = FrameDecoder::new(max_frame_length).map_err(|e| ProtocolValidationError(e.0))?;
+        let frames =
+            FrameDecoder::new(max_frame_length).map_err(|error| ProtocolValidationError(error.0))?;
         Ok(Self {
             frames,
             kind,
             max_frame_length,
             failed: false,
         })
+    }
+
+    fn decode_frames<T>(
+        &self,
+        frames: Vec<Vec<u8>>,
+        parse: fn(&Value) -> Result<T, ProtocolValidationError>,
+    ) -> Result<Result<Vec<T>, ProtocolValidationError>, String> {
+        let mut messages = Vec::new();
+        for frame in frames {
+            let value =
+                decode_cbor(&frame, &options(self.max_frame_length)).map_err(|error| error.0)?;
+            match parse(&value) {
+                Ok(message) => messages.push(message),
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+        Ok(Ok(messages))
     }
 
     fn push<T>(
@@ -443,17 +499,11 @@ impl Decoder {
                 self.kind
             )));
         }
-        let result = self.frames.push(chunk).map_err(|e| e.0).and_then(|frames| {
-            let mut messages = Vec::new();
-            for frame in frames {
-                let value = decode_cbor(&frame, &options(self.max_frame_length)).map_err(|e| e.0)?;
-                match parse(&value) {
-                    Ok(message) => messages.push(message),
-                    Err(error) => return Ok(Err(error)),
-                }
-            }
-            Ok(Ok(messages))
-        });
+        let result = self
+            .frames
+            .push(chunk)
+            .map_err(|error| error.0)
+            .and_then(|frames| self.decode_frames(frames, parse));
         let outcome = match result {
             Ok(parsed) => parsed,
             Err(message) => Err(ProtocolValidationError(format!(
@@ -473,9 +523,13 @@ impl Decoder {
                 self.kind
             )));
         }
-        self.frames.end().map_err(|e| {
+        self.frames.end().map_err(|error| {
             self.failed = true;
-            ProtocolValidationError(format!("Invalid {} protocol framing: {}", self.kind, bounded(&e.0)))
+            ProtocolValidationError(format!(
+                "Invalid {} protocol framing: {}",
+                self.kind,
+                bounded(&error.0)
+            ))
         })
     }
 }

@@ -1,14 +1,14 @@
-//! Read queries over the telemetry store. A filter's `scope` pins every query to what a frozen scope saw: its
-//! sessions, and in each only rows at or below the seq it recorded, so later syncs never change a scoped answer.
+//! Read queries over the telemetry store. A filter's `scope` pins every query to what a frozen
+//! scope saw: its sessions, and in each only rows at or below the seq it recorded, so later syncs
+//! never change a scoped answer.
 
-use crate::schema::db;
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
-use serde::{Deserialize, Serialize};
+use crate::schema::{db, sql_params};
 use std::collections::BTreeMap;
+use ultron_json::{from_json_str, impl_json_string_enum, impl_json_struct, to_json_string};
+use ultron_sqlite::statement::Row;
+use ultron_sqlite::{Connection, Value as SqlValue};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryFilter {
     /// Substring of an action's command, input or output.
     pub search: Option<String>,
@@ -27,7 +27,20 @@ pub struct QueryFilter {
     pub limit: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(QueryFilter {
+    default search: "search" = None,
+    default tool: "tool" = None,
+    default kind: "kind" = None,
+    default status: "status" = None,
+    default failed_only: "failed_only" = false,
+    default session_id: "session_id" = None,
+    default scope: "scope" = None,
+    default cwd: "cwd" = None,
+    default since_ms: "since_ms" = None,
+    default limit: "limit" = None,
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct SessionRow {
     pub id: String,
     pub cwd: String,
@@ -43,7 +56,21 @@ pub struct SessionRow {
     pub error_count: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(SessionRow {
+    required id: "id",
+    required cwd: "cwd",
+    default parent_session_id: "parent_session_id" = None,
+    default name: "name" = None,
+    required created_at: "created_at",
+    required modified_at: "modified_at",
+    default model: "model" = None,
+    required total_tokens: "total_tokens",
+    required total_cost: "total_cost",
+    required action_count: "action_count",
+    required error_count: "error_count",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ActionRow {
     pub id: String,
     pub session_id: String,
@@ -63,14 +90,39 @@ pub struct ActionRow {
     pub span: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(ActionRow {
+    required id: "id",
+    required session_id: "session_id",
+    required seq: "seq",
+    default parent_action_id: "parent_action_id" = None,
+    required kind: "kind",
+    required tool_name: "tool_name",
+    default command: "command" = None,
+    default normalized_command: "normalized_command" = None,
+    default input_preview: "input_preview" = None,
+    default output_preview: "output_preview" = None,
+    required status: "status",
+    default exit_code: "exit_code" = None,
+    default error_text: "error_text" = None,
+    default duration_ms: "duration_ms" = None,
+    required started_at: "started_at",
+    required span: "span",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToolCount {
     pub tool_name: String,
     pub count: i64,
     pub error_count: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(ToolCount {
+    required tool_name: "tool_name",
+    required count: "count",
+    required error_count: "error_count",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct SummaryReport {
     pub sessions: i64,
     /// Top-level tool calls.
@@ -84,7 +136,18 @@ pub struct SummaryReport {
     pub top_tools: Vec<ToolCount>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(SummaryReport {
+    required sessions: "sessions",
+    required actions: "actions",
+    required rlm_ops: "rlm_ops",
+    required errors: "errors",
+    required pending: "pending",
+    required total_tokens: "total_tokens",
+    required total_cost: "total_cost",
+    required top_tools: "top_tools",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PatternRow {
     pub tool_name: String,
     pub normalized_command: String,
@@ -95,14 +158,28 @@ pub struct PatternRow {
     pub example_span: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl_json_struct!(PatternRow {
+    required tool_name: "tool_name",
+    required normalized_command: "normalized_command",
+    required count: "count",
+    required error_count: "error_count",
+    default avg_duration_ms: "avg_duration_ms" = None,
+    default example_command: "example_command" = None,
+    required example_span: "example_span",
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CostGroupBy {
     Model,
     Session,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_string_enum!(CostGroupBy {
+    Model => "model",
+    Session => "session",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CostRow {
     /// The model (`unknown` when unnamed) or session id.
     pub key: String,
@@ -111,7 +188,14 @@ pub struct CostRow {
     pub total_cost: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(CostRow {
+    required key: "key",
+    required messages: "messages",
+    required total_tokens: "total_tokens",
+    required total_cost: "total_cost",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CostReport {
     pub group_by: CostGroupBy,
     pub rows: Vec<CostRow>,
@@ -119,7 +203,14 @@ pub struct CostReport {
     pub total_cost: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl_json_struct!(CostReport {
+    required group_by: "group_by",
+    required rows: "rows",
+    required total_tokens: "total_tokens",
+    required total_cost: "total_cost",
+});
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScopeRow {
     pub name: String,
     pub created_at: i64,
@@ -128,6 +219,14 @@ pub struct ScopeRow {
     /// Each session's highest seq at the freeze.
     pub max_seq: BTreeMap<String, i64>,
 }
+
+impl_json_struct!(ScopeRow {
+    required name: "name",
+    required created_at: "created_at",
+    default cwd: "cwd" = None,
+    required session_ids: "session_ids",
+    required max_seq: "max_seq",
+});
 
 #[derive(Clone, Copy)]
 enum Table {
@@ -161,22 +260,26 @@ fn text(value: &str) -> SqlValue {
     SqlValue::Text(value.into())
 }
 
-/// The conditions `filter` puts on `table` (aliased `s`, `a` or `u`).
+/// Builds WHERE conditions from `filter` for `table` (aliased `s`, `a` or `u`).
 fn clauses(conn: &Connection, filter: &QueryFilter, table: Table) -> Result<Clauses, String> {
     let mut out = Clauses::default();
-    let (id, since) = match table {
+    let (id_col, since_col) = match table {
         Table::Sessions => ("s.id", "s.modified_at"),
         Table::Actions => ("a.session_id", "a.started_at"),
         Table::Usage => ("u.session_id", "u.at"),
     };
+
     if let Some(session) = &filter.session_id {
-        out.push(&format!("{id} = ?"), [text(session)]);
+        out.push(&format!("{id_col} = ?"), [text(session)]);
     }
     if let Some(cwd) = &filter.cwd {
-        out.push(&format!("{id} IN (SELECT id FROM sessions WHERE cwd = ?)"), [text(cwd)]);
+        out.push(
+            &format!("{id_col} IN (SELECT id FROM sessions WHERE cwd = ?)"),
+            [text(cwd)],
+        );
     }
     if let Some(since_ms) = filter.since_ms {
-        out.push(&format!("{since} >= ?"), [SqlValue::Integer(since_ms)]);
+        out.push(&format!("{since_col} >= ?"), [SqlValue::Integer(since_ms)]);
     }
     if let Some(name) = &filter.scope {
         scope_clause(conn, name, table, &mut out)?;
@@ -184,12 +287,19 @@ fn clauses(conn: &Connection, filter: &QueryFilter, table: Table) -> Result<Clau
     if matches!(table, Table::Actions) {
         action_clauses(filter, &mut out);
     }
+
     Ok(out)
 }
 
-fn scope_clause(conn: &Connection, name: &str, table: Table, out: &mut Clauses) -> Result<(), String> {
+fn scope_clause(
+    conn: &Connection,
+    name: &str,
+    table: Table,
+    out: &mut Clauses,
+) -> Result<(), String> {
     let scope = scope_show(conn, name)?.ok_or_else(|| format!("No scope {name}"))?;
-    let max_seq = text(&serde_json::to_string(&scope.max_seq).map_err(|e| e.to_string())?);
+    let max_seq = text(&to_json_string(&scope.max_seq));
+
     let (alias, extra) = match table {
         Table::Sessions => {
             out.push("s.id IN (SELECT key FROM json_each(?))", [max_seq]);
@@ -198,12 +308,16 @@ fn scope_clause(conn: &Connection, name: &str, table: Table, out: &mut Clauses) 
         Table::Actions => ("a", "a.status != 'pending' AND "),
         Table::Usage => ("u", ""),
     };
-    out.push(
-        &format!(
-            "{extra}EXISTS (SELECT 1 FROM json_each(?) j WHERE j.key = {alias}.session_id AND {alias}.seq <= j.value)"
+
+    let sql = format!(
+        concat!(
+            "{extra}EXISTS (SELECT 1 FROM json_each(?) j ",
+            "WHERE j.key = {alias}.session_id AND {alias}.seq <= j.value)",
         ),
-        [max_seq],
+        extra = extra,
+        alias = alias,
     );
+    out.push(&sql, [max_seq]);
     Ok(())
 }
 
@@ -215,6 +329,7 @@ fn action_clauses(filter: &QueryFilter, out: &mut Clauses) {
             [like.clone(), like.clone(), like],
         );
     }
+
     for (column, value) in [
         ("a.tool_name", &filter.tool),
         ("a.kind", &filter.kind),
@@ -224,43 +339,57 @@ fn action_clauses(filter: &QueryFilter, out: &mut Clauses) {
             out.push(&format!("{column} = ?"), [text(value)]);
         }
     }
+
     if filter.failed_only {
         out.push("a.status = 'error'", []);
     }
 }
 
 fn limit_sql(limit: Option<usize>) -> String {
-    limit.map_or_else(String::new, |n| format!(" LIMIT {n}"))
+    limit.map_or_else(String::new, |count| format!(" LIMIT {count}"))
 }
 
 fn rows<T>(
     conn: &Connection,
     sql: &str,
     params: &[SqlValue],
-    map: impl FnMut(&Row) -> rusqlite::Result<T>,
+    mut map: impl FnMut(&Row<'_>) -> ultron_sqlite::error::Result<T>,
 ) -> Result<Vec<T>, String> {
-    let mut statement = conn.prepare(sql).map_err(db)?;
-    statement
-        .query_map(params_from_iter(params.iter()), map)
-        .map_err(db)?
-        .collect::<rusqlite::Result<Vec<T>>>()
-        .map_err(db)
+    let statement = conn.prepare(sql).map_err(db)?;
+    let iter = statement.query(params).map_err(db)?;
+    let mut out = Vec::new();
+    for item in iter {
+        let row = item.map_err(db)?;
+        out.push(map(&row).map_err(db)?);
+    }
+    Ok(out)
 }
 
-const ACTION_COLUMNS: &str = "a.id, a.session_id, a.seq, a.parent_action_id, a.kind, a.tool_name, a.command, \
-    a.normalized_command, a.input_preview, a.output_preview, a.status, a.exit_code, a.error_text, a.duration_ms, \
-    a.started_at, a.span";
+const ACTION_COLUMNS: &str = concat!(
+    "a.id, a.session_id, a.seq, a.parent_action_id, a.kind, a.tool_name, a.command, ",
+    "a.normalized_command, a.input_preview, a.output_preview, a.status, a.exit_code, ",
+    "a.error_text, a.duration_ms, a.started_at, a.span",
+);
 
-fn action_row(row: &Row) -> rusqlite::Result<ActionRow> {
+fn action_row(row: &Row<'_>) -> ultron_sqlite::error::Result<ActionRow> {
+    let id = row.get(0)?;
+    let session_id = row.get(1)?;
+    let seq = row.get(2)?;
+    let parent_action_id = row.get(3)?;
+    let kind = row.get(4)?;
+    let tool_name = row.get(5)?;
+    let command = row.get(6)?;
+    let normalized_command = row.get(7)?;
+
     Ok(ActionRow {
-        id: row.get(0)?,
-        session_id: row.get(1)?,
-        seq: row.get(2)?,
-        parent_action_id: row.get(3)?,
-        kind: row.get(4)?,
-        tool_name: row.get(5)?,
-        command: row.get(6)?,
-        normalized_command: row.get(7)?,
+        id,
+        session_id,
+        seq,
+        parent_action_id,
+        kind,
+        tool_name,
+        command,
+        normalized_command,
         input_preview: row.get(8)?,
         output_preview: row.get(9)?,
         status: row.get(10)?,
@@ -276,21 +405,21 @@ fn count_query<T>(
     conn: &Connection,
     sql: &str,
     clauses: &Clauses,
-    map: impl FnOnce(&Row) -> rusqlite::Result<T>,
+    map: impl FnOnce(&Row<'_>) -> ultron_sqlite::error::Result<T>,
 ) -> Result<T, String> {
-    conn.query_row(
-        &format!("{sql}{}", clauses.render()),
-        params_from_iter(clauses.params.iter()),
-        map,
-    )
-    .map_err(db)
+    let full_sql = format!("{sql}{}", clauses.render());
+    conn.query_row(&full_sql, &clauses.params, map)
+        .map_err(db)?
+        .ok_or_else(|| "Telemetry database error: aggregate query returned no rows".to_string())
 }
 
 fn top_tools(conn: &Connection, actions: &Clauses) -> Result<Vec<ToolCount>, String> {
     let sql = format!(
-        "SELECT a.tool_name, COUNT(*), SUM(a.status = 'error') FROM actions a{} \
-         GROUP BY a.tool_name ORDER BY COUNT(*) DESC, a.tool_name LIMIT 10",
-        actions.render()
+        concat!(
+            "SELECT a.tool_name, COUNT(*), SUM(a.status = 'error') FROM actions a{} ",
+            "GROUP BY a.tool_name ORDER BY COUNT(*) DESC, a.tool_name LIMIT 10",
+        ),
+        actions.render(),
     );
     rows(conn, &sql, &actions.params, |row| {
         Ok(ToolCount {
@@ -301,27 +430,29 @@ fn top_tools(conn: &Connection, actions: &Clauses) -> Result<Vec<ToolCount>, Str
     })
 }
 
+const SUMMARY_ACTIONS_SQL: &str = concat!(
+    "SELECT COALESCE(SUM(a.kind = 'tool'), 0), ",
+    "COALESCE(SUM(a.kind = 'rlm_op'), 0), ",
+    "COALESCE(SUM(a.kind = 'tool' AND a.status = 'error'), 0), ",
+    "COALESCE(SUM(a.kind = 'tool' AND a.status = 'pending'), 0) ",
+    "FROM actions a",
+);
+
 pub fn summary(conn: &Connection, filter: &QueryFilter) -> Result<SummaryReport, String> {
     let actions = clauses(conn, filter, Table::Actions)?;
-    let mut report = count_query(
-        conn,
-        "SELECT COALESCE(SUM(a.kind = 'tool'), 0), COALESCE(SUM(a.kind = 'rlm_op'), 0), \
-         COALESCE(SUM(a.kind = 'tool' AND a.status = 'error'), 0), \
-         COALESCE(SUM(a.kind = 'tool' AND a.status = 'pending'), 0) FROM actions a",
-        &actions,
-        |row| {
-            Ok(SummaryReport {
-                sessions: 0,
-                actions: row.get(0)?,
-                rlm_ops: row.get(1)?,
-                errors: row.get(2)?,
-                pending: row.get(3)?,
-                total_tokens: 0,
-                total_cost: 0.0,
-                top_tools: Vec::new(),
-            })
-        },
-    )?;
+    let mut report = count_query(conn, SUMMARY_ACTIONS_SQL, &actions, |row| {
+        Ok(SummaryReport {
+            sessions: 0,
+            actions: row.get(0)?,
+            rlm_ops: row.get(1)?,
+            errors: row.get(2)?,
+            pending: row.get(3)?,
+            total_tokens: 0,
+            total_cost: 0.0,
+            top_tools: Vec::new(),
+        })
+    })?;
+
     report.top_tools = top_tools(conn, &actions)?;
     report.sessions = count_query(
         conn,
@@ -335,11 +466,12 @@ pub fn summary(conn: &Connection, filter: &QueryFilter) -> Result<SummaryReport,
         &clauses(conn, filter, Table::Usage)?,
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+
     Ok(report)
 }
 
-/// Sessions, most recently modified first. Under a scope, the model, last activity, tokens, cost and action counts
-/// come from the frozen rows only; the name is the session's current one.
+/// Sessions, most recently modified first. Under a scope, the model, last activity, tokens, cost
+/// and action counts come from the frozen rows only; the name is the session's current one.
 pub fn sessions(conn: &Connection, filter: &QueryFilter) -> Result<Vec<SessionRow>, String> {
     let scoped = QueryFilter {
         scope: filter.scope.clone(),
@@ -347,45 +479,53 @@ pub fn sessions(conn: &Connection, filter: &QueryFilter) -> Result<Vec<SessionRo
     };
     let mut columns: Vec<String> = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
-    let mut column = |table: Table, body: &str| -> Result<(), String> {
-        let clauses = clauses(conn, &scoped, table)?;
-        let and: String = clauses.sql.iter().map(|c| format!(" AND {c}")).collect();
+
+    let mut add_column = |table: Table, body: &str| -> Result<(), String> {
+        let clause_set = clauses(conn, &scoped, table)?;
+        let and: String = clause_set.sql.iter().map(|sql| format!(" AND {sql}")).collect();
         columns.push(body.replace("{and}", &and));
-        params.extend(clauses.params);
+        params.extend(clause_set.params);
         Ok(())
     };
+
     if filter.scope.is_some() {
-        column(
+        add_column(
             Table::Usage,
             "(SELECT MAX(u.at) FROM usage_events u WHERE u.session_id = s.id{and})",
         )?;
-        column(
+        add_column(
             Table::Usage,
-            "(SELECT u.model FROM usage_events u WHERE u.session_id = s.id AND u.model IS NOT NULL{and} \
-             ORDER BY u.seq DESC LIMIT 1)",
+            "(SELECT u.model FROM usage_events u \
+              WHERE u.session_id = s.id AND u.model IS NOT NULL{and} \
+              ORDER BY u.seq DESC LIMIT 1)",
         )?;
     } else {
-        column(Table::Usage, "s.modified_at")?;
-        column(Table::Usage, "s.model")?;
+        add_column(Table::Usage, "s.modified_at")?;
+        add_column(Table::Usage, "s.model")?;
     }
-    column(
+
+    add_column(
         Table::Usage,
-        "(SELECT COALESCE(SUM(u.total_tokens), 0) FROM usage_events u WHERE u.session_id = s.id{and})",
+        "(SELECT COALESCE(SUM(u.total_tokens), 0) FROM usage_events u \
+          WHERE u.session_id = s.id{and})",
     )?;
-    column(
+    add_column(
         Table::Usage,
         "(SELECT COALESCE(SUM(u.cost), 0.0) FROM usage_events u WHERE u.session_id = s.id{and})",
     )?;
-    column(
+    add_column(
         Table::Actions,
         "(SELECT COUNT(*) FROM actions a WHERE a.session_id = s.id AND a.kind = 'tool'{and})",
     )?;
-    column(
+    add_column(
         Table::Actions,
-        "(SELECT COUNT(*) FROM actions a WHERE a.session_id = s.id AND a.kind = 'tool' AND a.status = 'error'{and})",
+        "(SELECT COUNT(*) FROM actions a \
+          WHERE a.session_id = s.id AND a.kind = 'tool' AND a.status = 'error'{and})",
     )?;
+
     let where_sessions = clauses(conn, filter, Table::Sessions)?;
     params.extend(where_sessions.params.iter().cloned());
+
     let sql = format!(
         "SELECT s.id, s.cwd, s.parent_session_id, s.name, s.created_at, {} FROM sessions s{} \
          ORDER BY s.modified_at DESC, s.id{}",
@@ -393,46 +533,52 @@ pub fn sessions(conn: &Connection, filter: &QueryFilter) -> Result<Vec<SessionRo
         where_sessions.render(),
         limit_sql(filter.limit),
     );
-    rows(conn, &sql, &params, |row| {
-        Ok(SessionRow {
-            id: row.get(0)?,
-            cwd: row.get(1)?,
-            parent_session_id: row.get(2)?,
-            name: row.get(3)?,
-            created_at: row.get(4)?,
-            modified_at: row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
-            model: row.get(6)?,
-            total_tokens: row.get(7)?,
-            total_cost: row.get(8)?,
-            action_count: row.get(9)?,
-            error_count: row.get(10)?,
-        })
+    rows(conn, &sql, &params, session_row)
+}
+
+fn session_row(row: &Row<'_>) -> ultron_sqlite::error::Result<SessionRow> {
+    Ok(SessionRow {
+        id: row.get(0)?,
+        cwd: row.get(1)?,
+        parent_session_id: row.get(2)?,
+        name: row.get(3)?,
+        created_at: row.get(4)?,
+        modified_at: row.get::<Option<i64>>(5)?.unwrap_or_default(),
+        model: row.get(6)?,
+        total_tokens: row.get(7)?,
+        total_cost: row.get(8)?,
+        action_count: row.get(9)?,
+        error_count: row.get(10)?,
     })
 }
 
 /// Actions matching `filter`, newest first.
 pub fn actions(conn: &Connection, filter: &QueryFilter) -> Result<Vec<ActionRow>, String> {
-    let clauses = clauses(conn, filter, Table::Actions)?;
+    let clause_set = clauses(conn, filter, Table::Actions)?;
     let sql = format!(
-        "SELECT {ACTION_COLUMNS} FROM actions a{} ORDER BY a.started_at DESC, a.session_id, a.seq DESC, a.rowid{}",
-        clauses.render(),
+        "SELECT {ACTION_COLUMNS} FROM actions a{} \
+         ORDER BY a.started_at DESC, a.session_id, a.seq DESC, a.rowid{}",
+        clause_set.render(),
         limit_sql(filter.limit)
     );
-    rows(conn, &sql, &clauses.params, action_row)
+    rows(conn, &sql, &clause_set.params, action_row)
 }
 
 pub fn action(conn: &Connection, id: &str) -> Result<Option<ActionRow>, String> {
     conn.query_row(
         &format!("SELECT {ACTION_COLUMNS} FROM actions a WHERE a.id = ?"),
-        [id],
+        sql_params![id],
         action_row,
     )
-    .optional()
     .map_err(db)
 }
 
 /// A session's actions in journal order, each `rlm` call followed by its operations.
-pub fn timeline(conn: &Connection, session_id: &str, limit: Option<usize>) -> Result<Vec<ActionRow>, String> {
+pub fn timeline(
+    conn: &Connection,
+    session_id: &str,
+    limit: Option<usize>,
+) -> Result<Vec<ActionRow>, String> {
     let sql = format!(
         "SELECT {ACTION_COLUMNS} FROM actions a WHERE a.session_id = ? ORDER BY a.seq, a.rowid{}",
         limit_sql(limit)
@@ -440,20 +586,32 @@ pub fn timeline(conn: &Connection, session_id: &str, limit: Option<usize>) -> Re
     rows(conn, &sql, &[text(session_id)], action_row)
 }
 
-/// Commands repeated at least `min_count` times, grouped by tool and normalized command, most frequent first.
-pub fn patterns(conn: &Connection, filter: &QueryFilter, min_count: i64) -> Result<Vec<PatternRow>, String> {
-    let mut clauses = clauses(conn, filter, Table::Actions)?;
-    clauses.push("a.normalized_command IS NOT NULL AND a.normalized_command != ''", []);
-    let sql = format!(
-        "SELECT a.tool_name, a.normalized_command, COUNT(*), SUM(a.status = 'error'), AVG(a.duration_ms), \
-         MAX(a.started_at), a.command, a.span FROM actions a{} \
-         GROUP BY a.tool_name, a.normalized_command HAVING COUNT(*) >= ? \
-         ORDER BY COUNT(*) DESC, a.tool_name, a.normalized_command{}",
-        clauses.render(),
-        limit_sql(filter.limit)
+/// Commands repeated at least `min_count` times, grouped by tool and normalized command, most
+/// frequent first.
+pub fn patterns(
+    conn: &Connection,
+    filter: &QueryFilter,
+    min_count: i64,
+) -> Result<Vec<PatternRow>, String> {
+    let mut clause_set = clauses(conn, filter, Table::Actions)?;
+    clause_set.push(
+        "a.normalized_command IS NOT NULL AND a.normalized_command != ''",
+        [],
     );
-    clauses.params.push(SqlValue::Integer(min_count));
-    rows(conn, &sql, &clauses.params, |row| {
+
+    let sql = format!(
+        concat!(
+            "SELECT a.tool_name, a.normalized_command, COUNT(*), SUM(a.status = 'error'), ",
+            "AVG(a.duration_ms), MAX(a.started_at), a.command, a.span FROM actions a{} ",
+            "GROUP BY a.tool_name, a.normalized_command HAVING COUNT(*) >= ? ",
+            "ORDER BY COUNT(*) DESC, a.tool_name, a.normalized_command{}",
+        ),
+        clause_set.render(),
+        limit_sql(filter.limit),
+    );
+    clause_set.params.push(SqlValue::Integer(min_count));
+
+    rows(conn, &sql, &clause_set.params, |row| {
         Ok(PatternRow {
             tool_name: row.get(0)?,
             normalized_command: row.get(1)?,
@@ -467,19 +625,24 @@ pub fn patterns(conn: &Connection, filter: &QueryFilter, min_count: i64) -> Resu
 }
 
 /// Tokens and cost of assistant messages, grouped by model or session, costliest first.
-pub fn cost(conn: &Connection, filter: &QueryFilter, group_by: CostGroupBy) -> Result<CostReport, String> {
-    let clauses = clauses(conn, filter, Table::Usage)?;
+pub fn cost(
+    conn: &Connection,
+    filter: &QueryFilter,
+    group_by: CostGroupBy,
+) -> Result<CostReport, String> {
+    let clause_set = clauses(conn, filter, Table::Usage)?;
     let key = match group_by {
         CostGroupBy::Model => "COALESCE(u.model, 'unknown')",
         CostGroupBy::Session => "u.session_id",
     };
+
     let sql = format!(
         "SELECT {key}, COUNT(*), SUM(u.total_tokens), SUM(u.cost) FROM usage_events u{} \
          GROUP BY 1 ORDER BY 4 DESC, 1{}",
-        clauses.render(),
+        clause_set.render(),
         limit_sql(filter.limit)
     );
-    let rows = rows(conn, &sql, &clauses.params, |row| {
+    let cost_rows = rows(conn, &sql, &clause_set.params, |row| {
         Ok(CostRow {
             key: row.get(0)?,
             messages: row.get(1)?,
@@ -487,31 +650,48 @@ pub fn cost(conn: &Connection, filter: &QueryFilter, group_by: CostGroupBy) -> R
             total_cost: row.get(3)?,
         })
     })?;
+
     Ok(CostReport {
         group_by,
-        total_tokens: rows.iter().map(|r| r.total_tokens).sum(),
-        total_cost: rows.iter().map(|r| r.total_cost).sum(),
-        rows,
+        total_tokens: cost_rows.iter().map(|row| row.total_tokens).sum(),
+        total_cost: cost_rows.iter().map(|row| row.total_cost).sum(),
+        rows: cost_rows,
     })
 }
 
-/// Freezes the sessions now stored (those started in `cwd_filter` when given) as scope `name`, each at its highest
-/// stored seq. A name is frozen once: freezing it again is an error until it is deleted.
-pub fn scope_freeze(conn: &Connection, name: &str, cwd_filter: Option<&str>, now_ms: i64) -> Result<ScopeRow, String> {
+const SCOPE_FREEZE_SQL: &str = concat!(
+    "SELECT s.id, MAX(",
+    "COALESCE((SELECT MAX(seq) FROM actions WHERE session_id = s.id), 0), ",
+    "COALESCE((SELECT MAX(seq) FROM usage_events WHERE session_id = s.id), 0)) ",
+    "FROM sessions s WHERE ?1 IS NULL OR s.cwd = ?1 ORDER BY s.id",
+);
+
+const INSERT_SCOPE_SQL: &str = concat!(
+    "INSERT INTO scopes (name, created_at, cwd, session_ids_json, max_seq_json) ",
+    "VALUES (?1, ?2, ?3, ?4, ?5)",
+);
+
+/// Freezes the stored sessions (optionally filtered by `cwd_filter`) as scope `name`, each at its
+/// highest stored seq. A name freezes once until deleted.
+pub fn scope_freeze(
+    conn: &Connection,
+    name: &str,
+    cwd_filter: Option<&str>,
+    now_ms: i64,
+) -> Result<ScopeRow, String> {
     if scope_show(conn, name)?.is_some() {
         return Err(format!("Scope {name} already exists"));
     }
+
     let max_seq: BTreeMap<String, i64> = rows(
         conn,
-        "SELECT s.id, MAX( \
-             COALESCE((SELECT MAX(seq) FROM actions WHERE session_id = s.id), 0), \
-             COALESCE((SELECT MAX(seq) FROM usage_events WHERE session_id = s.id), 0)) \
-         FROM sessions s WHERE ?1 IS NULL OR s.cwd = ?1 ORDER BY s.id",
+        SCOPE_FREEZE_SQL,
         &[cwd_filter.map_or(SqlValue::Null, text)],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?
     .into_iter()
     .collect();
+
     let scope = ScopeRow {
         name: name.into(),
         created_at: now_ms,
@@ -519,58 +699,81 @@ pub fn scope_freeze(conn: &Connection, name: &str, cwd_filter: Option<&str>, now
         session_ids: max_seq.keys().cloned().collect(),
         max_seq,
     };
+
     conn.execute(
-        "INSERT INTO scopes (name, created_at, cwd, session_ids_json, max_seq_json) VALUES (?, ?, ?, ?, ?)",
-        params![
-            scope.name,
+        INSERT_SCOPE_SQL,
+        sql_params![
+            &scope.name,
             scope.created_at,
-            scope.cwd,
-            serde_json::to_string(&scope.session_ids).map_err(|e| e.to_string())?,
-            serde_json::to_string(&scope.max_seq).map_err(|e| e.to_string())?,
+            scope.cwd.as_deref(),
+            to_json_string(&scope.session_ids),
+            to_json_string(&scope.max_seq),
         ],
     )
     .map_err(db)?;
+
     Ok(scope)
 }
 
-fn scope_row(row: &Row) -> rusqlite::Result<ScopeRow> {
-    let json = |index: usize| -> rusqlite::Result<String> { row.get(index) };
-    let parse_error = |index: usize, e: serde_json::Error| {
-        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
-    };
-    Ok(ScopeRow {
+struct RawScopeRow {
+    name: String,
+    created_at: i64,
+    cwd: Option<String>,
+    session_ids_json: String,
+    max_seq_json: String,
+}
+
+fn raw_scope_row(row: &Row<'_>) -> ultron_sqlite::error::Result<RawScopeRow> {
+    Ok(RawScopeRow {
         name: row.get(0)?,
         created_at: row.get(1)?,
         cwd: row.get(2)?,
-        session_ids: serde_json::from_str(&json(3)?).map_err(|e| parse_error(3, e))?,
-        max_seq: serde_json::from_str(&json(4)?).map_err(|e| parse_error(4, e))?,
+        session_ids_json: row.get(3)?,
+        max_seq_json: row.get(4)?,
+    })
+}
+
+fn decode_scope_row(raw: RawScopeRow) -> Result<ScopeRow, String> {
+    let session_ids = from_json_str(&raw.session_ids_json)
+        .map_err(|error| format!("Telemetry database error: invalid scope session_ids: {error}"))?;
+    let max_seq = from_json_str(&raw.max_seq_json)
+        .map_err(|error| format!("Telemetry database error: invalid scope max_seq: {error}"))?;
+
+    Ok(ScopeRow {
+        name: raw.name,
+        created_at: raw.created_at,
+        cwd: raw.cwd,
+        session_ids,
+        max_seq,
     })
 }
 
 const SCOPE_COLUMNS: &str = "name, created_at, cwd, session_ids_json, max_seq_json";
 
 pub fn scope_list(conn: &Connection) -> Result<Vec<ScopeRow>, String> {
-    rows(
+    let raw_rows = rows(
         conn,
         &format!("SELECT {SCOPE_COLUMNS} FROM scopes ORDER BY created_at DESC, name"),
         &[],
-        scope_row,
-    )
+        raw_scope_row,
+    )?;
+    raw_rows.into_iter().map(decode_scope_row).collect()
 }
 
 pub fn scope_show(conn: &Connection, name: &str) -> Result<Option<ScopeRow>, String> {
-    conn.query_row(
-        &format!("SELECT {SCOPE_COLUMNS} FROM scopes WHERE name = ?"),
-        [name],
-        scope_row,
-    )
-    .optional()
-    .map_err(db)
+    let raw = conn
+        .query_row(
+            &format!("SELECT {SCOPE_COLUMNS} FROM scopes WHERE name = ?"),
+            sql_params![name],
+            raw_scope_row,
+        )
+        .map_err(db)?;
+    raw.map(decode_scope_row).transpose()
 }
 
-/// Whether scope `name` existed.
+/// Deletes scope `name`, returning whether it existed.
 pub fn scope_delete(conn: &Connection, name: &str) -> Result<bool, String> {
-    conn.execute("DELETE FROM scopes WHERE name = ?", [name])
+    conn.execute("DELETE FROM scopes WHERE name = ?", sql_params![name])
         .map(|deleted| deleted > 0)
         .map_err(db)
 }

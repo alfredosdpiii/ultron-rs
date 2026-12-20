@@ -9,7 +9,8 @@ use kernel::Signal;
 use kernel_apis::MemoryService;
 use kernel_apis::memory::MemoryBackend;
 use memory_support::*;
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -33,37 +34,37 @@ fn acceptance_a28_recorded_decision_equals_the_request_the_backend_received() {
     let recalls = hindsight.recalls();
     assert_eq!(recalls.len(), 1);
     let sent = &recalls[0];
-    let decision = memory.why(&json!("task-1")).unwrap()[0].clone();
+    let decision = memory.why(&json!("task-1")).unwrap().idx(0).clone();
     assert_match(
         &decision,
         &json!({"kind": "prepare", "state": "recalled", "scope": "project", "phase": "backend"}),
     );
-    assert_eq!(decision["queryHash"], sha256(sent["query"].as_str().unwrap()));
-    assert_eq!(sent["query"], query);
-    assert_eq!(decision["tags"], sent["tags"]);
+    assert_eq!(decision.at("queryHash"), sha256(sent.at("query").as_str().unwrap()));
+    assert_eq!(sent.at("query"), query);
+    assert_eq!(decision.at("tags"), sent.at("tags"));
     assert_match(sent, &json!({"tags": tags("project"), "tags_match": "exact"}));
-    let references = decision["references"].as_array().unwrap();
-    let results = prepared["results"].as_array().unwrap();
+    let references = decision.at("references").as_array().unwrap();
+    let results = prepared.at("results").as_array().unwrap();
     assert_eq!(references.len(), results.len());
     assert!(!results.is_empty());
     for (reference, item) in references.iter().zip(results) {
-        assert_eq!(reference["id"], item["id"]);
-        assert_eq!(reference["textHash"], sha256(item["text"].as_str().unwrap()));
+        assert_eq!(reference.at("id"), item.at("id"));
+        assert_eq!(reference.at("textHash"), sha256(item.at("text").as_str().unwrap()));
     }
-    assert_eq!(prepared["operation"], decision);
+    assert_eq!(prepared.at("operation"), decision);
 }
 
 /// The adapter with scope tags a test can change after the service was built (TS assigns `backend.scopeTags`).
 struct Advertised {
     inner: Arc<dyn MemoryBackend>,
-    tags: Mutex<Map<String, Value>>,
+    tags: Mutex<Map>,
 }
 
 impl MemoryBackend for Advertised {
     fn namespace(&self) -> String {
         self.inner.namespace()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         self.tags.lock().unwrap().clone()
     }
     fn recall(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
@@ -90,7 +91,7 @@ impl MemoryBackend for Widening {
     fn namespace(&self) -> String {
         self.0.namespace()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         self.0.scope_tags()
     }
     fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
@@ -118,7 +119,7 @@ fn acceptance_a28_a_rewriting_gate_cannot_change_the_executed_search() {
     // The gate returns extra "rewrite" fields. The TS gate also mutates the request it was given; a Rust gate gets it
     // as `&Value`, so that mutation cannot be written at all.
     let rewriting: kernel_apis::memory::MemoryGate = Arc::new(|request: &Value, _: &Signal| {
-        if request["action"] != "recall" {
+        if request.at("action") != "recall" {
             return Ok(json!({"action": "keep"}));
         }
         Ok(json!({
@@ -132,23 +133,23 @@ fn acceptance_a28_a_rewriting_gate_cannot_change_the_executed_search() {
     });
     let memory = MemoryService::new(durable_store(), advertised.clone(), rewriting).unwrap();
     // Widening the backend's advertised tags after construction also has no effect (TS `backend.scopeTags.session = ...`).
-    advertised.tags.lock().unwrap()["session"] = json!(["ultron:session:s1", "ultron:global:g1"]);
+    advertised.tags.lock().unwrap().insert("session".into(), json!(["ultron:session:s1", "ultron:global:g1"]));
     memory
         .prepare(&p(json!({"query": "original question", "taskId": "task-1"})), &sig())
         .unwrap();
     let sent: Vec<Value> = hindsight
         .recalls()
         .iter()
-        .map(|r| json!([r["query"], r["tags"]]))
+        .map(|r| json!([r.at("query"), r.at("tags")]))
         .collect();
     assert_eq!(sent, vec![json!(["original question", ["ultron:session:s1"]])]);
-    let decision = memory.why(&json!("task-1")).unwrap()[0].clone();
+    let decision = memory.why(&json!("task-1")).unwrap().idx(0).clone();
     assert_match(
         &decision,
         &json!({"scope": "session", "tags": ["ultron:session:s1"], "queryHash": sha256("original question"),
             "gate": {"retrieve": true, "probability": 0.99}}),
     );
-    let mut keys: Vec<&String> = decision["gate"].as_object().unwrap().keys().collect();
+    let mut keys: Vec<&String> = decision.at("gate").as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["probability", "retrieve"]);
 
@@ -181,7 +182,7 @@ fn acceptance_a28_gate_failure_reports_memory_unavailable_without_searching() {
     let why = failing.why(&json!("task-1")).unwrap();
     assert_eq!(why.as_array().unwrap().len(), 1);
     assert_match(
-        &why[0],
+        why.idx(0).as_value(),
         &json!({"state": "failed", "phase": "gate", "error": {"code": "OPERATION_ERROR"}}),
     );
 
@@ -196,7 +197,7 @@ fn acceptance_a28_gate_failure_reports_memory_unavailable_without_searching() {
     assert_eq!(error.code, "INVALID_GATE");
     let why = malformed.why(&json!("task-2")).unwrap();
     assert_eq!(why.as_array().unwrap().len(), 1);
-    assert_match(&why[0], &json!({"state": "failed", "error": {"code": "INVALID_GATE"}}));
+    assert_match(why.idx(0).as_value(), &json!({"state": "failed", "error": {"code": "INVALID_GATE"}}));
     assert_eq!(hindsight.captured(), vec![]);
 }
 
@@ -212,7 +213,7 @@ fn acceptance_a28_unauthorized_scope_is_denied_before_gate_or_backend_and_record
         )
         .unwrap_err();
     assert_eq!(error.code, "UNSUPPORTED_SCOPE");
-    let denial = memory.why(&json!("task-1")).unwrap()[0].clone();
+    let denial = memory.why(&json!("task-1")).unwrap().idx(0).clone();
     assert_match(
         &denial,
         &json!({"kind": "prepare", "scope": "project", "state": "failed", "phase": "gate",
@@ -242,18 +243,18 @@ fn acceptance_a28_compatible_repeat_reuses_the_decision_and_refresh_or_mutation_
     let reused = prepare(json!({"query": "facts", "taskId": "task-1"}));
     assert_eq!(reused, first);
     assert_eq!(hindsight.recalls().len(), 1);
-    let recall_gates = |log: &GateLog| log.lock().unwrap().iter().filter(|r| r["action"] == "recall").count();
+    let recall_gates = |log: &GateLog| log.lock().unwrap().iter().filter(|r| r.at("action") == "recall").count();
     assert_eq!(recall_gates(&log), 1);
     assert_eq!(memory.why(&json!("task-1")).unwrap().as_array().unwrap().len(), 1);
 
     let refreshed = prepare(json!({"query": "facts", "taskId": "task-1", "refresh": true}));
-    assert_ne!(refreshed["operation"]["id"], first["operation"]["id"]);
+    assert_ne!(refreshed.at("operation").at("id"), first.at("operation").at("id"));
     prepare(json!({"query": "other facts", "taskId": "task-1"}));
     prepare(json!({"query": "facts", "taskId": "task-1", "scope": "project"}));
     let sent: Vec<Value> = hindsight
         .recalls()
         .iter()
-        .map(|r| json!([r["query"], r["tags"]]))
+        .map(|r| json!([r.at("query"), r.at("tags")]))
         .collect();
     assert_eq!(
         sent,
@@ -272,11 +273,11 @@ fn acceptance_a28_compatible_repeat_reuses_the_decision_and_refresh_or_mutation_
         .unwrap();
     let after_write = prepare(json!({"query": "facts", "taskId": "task-1"}));
     assert_eq!(hindsight.recalls().len(), 5);
-    let texts: Vec<Value> = after_write["results"]
+    let texts: Vec<Value> = after_write.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["text"].clone())
+        .map(|r| r.at("text").clone())
         .collect();
     assert_eq!(texts, vec![json!("fact one"), json!("fact two")]);
 

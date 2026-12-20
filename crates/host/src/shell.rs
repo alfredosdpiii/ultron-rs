@@ -33,7 +33,7 @@ pub fn shell_config(
     exists: &dyn Fn(&Path) -> bool,
     which: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ShellConfig, String> {
-    if let Some(custom) = custom.filter(|c| !c.is_empty()) {
+    if let Some(custom) = custom.filter(|value| !value.is_empty()) {
         if exists(Path::new(custom)) {
             return Ok(ShellConfig::bash(custom));
         }
@@ -63,15 +63,14 @@ pub fn shell_config_on_path(custom: Option<&str>, path: Option<&str>) -> Result<
         std::env::split_paths(path?)
             .map(|dir| dir.join(name))
             .find(|candidate| candidate.is_file())
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|found| found.to_string_lossy().into_owned())
     };
-    shell_config(custom, &|p: &Path| p.exists(), &which)
+    shell_config(custom, &|candidate: &Path| candidate.exists(), &which)
 }
 
-/// A user `!` command under the `shellCommandPrefix` setting (session-control-provider.ts `bash`): the prefix, a
-/// newline, then the command; an absent or empty prefix leaves the command alone.
+/// A user `!` command under the `shellCommandPrefix` setting: the prefix, a newline, then the command.
 pub fn prefixed_command(prefix: Option<&str>, command: &str) -> String {
-    match prefix.filter(|p| !p.is_empty()) {
+    match prefix.filter(|value| !value.is_empty()) {
         Some(prefix) => format!("{prefix}\n{command}"),
         None => command.to_string(),
     }

@@ -9,7 +9,8 @@
 use claude_root::control::ControlClient;
 use claude_root::mcp_protocol::serve;
 use claude_root::mcp_server::{Running, start};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -26,16 +27,16 @@ fn python() -> String {
 }
 
 fn repo() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo")).unwrap()
 }
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
 }
 
 impl Root {
     fn new() -> Root {
-        let dir = tempfile::Builder::new().prefix("ucd-").tempdir_in("/tmp").unwrap();
+        let dir = crate::common::tempdir_in("/tmp", "ucd-").unwrap();
         for sub in ["h", "a", "s", "r", "w", "tmp"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
@@ -150,8 +151,8 @@ impl Server {
                 .stdout
                 .recv_timeout(HANG_GUARD)
                 .unwrap_or_else(|e| panic!("no answer to {method} within the hang guard: {e}"));
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::parse(&text).unwrap();
+            if message.at("id").as_u64() == Some(id) {
                 return message;
             }
         }
@@ -159,7 +160,7 @@ impl Server {
 
     fn cell(&mut self, code: &str) -> String {
         let reply = self.call("tools/call", json!({"name": "rlm", "arguments": {"code": code}}));
-        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+        reply.at("result").at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 
     /// `code` in a cell, printing the exception's text if it raises.
@@ -233,7 +234,7 @@ fn fake_provider(script: Script) -> (u16, Requests) {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
                 seen.lock().unwrap().push(body.clone());
                 let chunk = |delta: Value, finish: Value| {
                     format!(
@@ -269,18 +270,18 @@ fn fake_provider(script: Script) -> (u16, Requests) {
 
 /// The text of the request's last message (what the model is answering).
 fn last_message(body: &Value) -> String {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .and_then(|m| m.last())
         .map_or_default(Value::to_string)
 }
 
 fn has_tool_result(body: &Value) -> bool {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .any(|m| m["role"] == "tool")
+        .any(|m| m.at("role").as_str() == Some("tool"))
 }
 
 /// [`wait_events`] on a thread of its own, joined with a hang guard.
@@ -321,7 +322,7 @@ fn kept_child_script() -> Script {
         let last = last_message(body);
         if last.contains("QUESTION-2") {
             // The follow-up is asked in the same conversation: the first answer is in it.
-            let saw = body["messages"].to_string().contains("parser lives in src/parse.rs");
+            let saw = body.at("messages").to_string().contains("parser lives in src/parse.rs");
             return Reply::Text(format!("second answer (saw the first: {saw})"));
         }
         Reply::Text("parser lives in src/parse.rs".into())
@@ -346,17 +347,17 @@ fn claude_root_keep_children_answer_follow_ups_with_rlm_ask_and_are_charged_to_t
     let bodies = requests.lock().unwrap().clone();
     assert_eq!(bodies.len(), 2);
     assert!(
-        bodies.iter().all(|b| b["model"] == "llama-3.3-70b-versatile"),
+        bodies.iter().all(|b| b.at("model").as_str() == Some("llama-3.3-70b-versatile")),
         "{bodies:?}"
     );
     // A subagent's system prompt, not the root's.
-    let system = bodies[0]["messages"][0].to_string();
+    let system = bodies[0].at("messages").idx(0).to_string();
     assert!(system.contains("If you are a subagent"), "{system}");
     // Both responses were charged to the session's ledger (its default root), with their tokens.
     let opened = server.running.opened().unwrap();
     let status = opened.lane.stack.usage.status(None).unwrap();
     assert_eq!(
-        (status["turns"]["turns"].clone(), status["turns"]["tokens"].clone()),
+        (status.at("turns").at("turns").clone(), status.at("turns").at("tokens").clone()),
         (json!(2), json!(14))
     );
     // The child is still alive: another question queues behind nothing and is answered.
@@ -468,11 +469,11 @@ fn claude_root_durable_apis_refusals_name_what_works_instead() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|b| b["messages"].to_string().contains("KEEP-BRIEF"))
+        .filter(|b| b.at("messages").to_string().contains("KEEP-BRIEF"))
         .cloned()
         .collect();
     assert!(
-        !kept.is_empty() && kept.iter().all(|b| b["model"] == "llama-3.3-70b-versatile"),
+        !kept.is_empty() && kept.iter().all(|b| b.at("model").as_str() == Some("llama-3.3-70b-versatile")),
         "{kept:?}"
     );
     // An in-memory subagent has no conversation in the durable runtime: persistent children and schedules are
@@ -483,8 +484,8 @@ fn claude_root_durable_apis_refusals_name_what_works_instead() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|b| has_tool_result(b) && b["messages"].to_string().contains("CHILD-BRIEF"))
-        .map(|b| b["messages"].to_string())
+        .filter(|b| has_tool_result(b) && b.at("messages").to_string().contains("CHILD-BRIEF"))
+        .map(|b| b.at("messages").to_string())
         .next()
         .unwrap();
     for refused in [
@@ -621,7 +622,7 @@ fn claude_root_guide_names_persistent_agents_and_schedules_for_the_root_only() {
         "`h = await rlm.spawn(brief, name=..., keep=True)`",
         "`await rlm.ask(h, question)`",
         "`await swarm.route(question)`",
-        "`board` (tasks with exclusive claims) and `notes`",
+        "`board` (exclusive claims) and `notes`",
         "`await schedule.every(\"1h\", prompt)`",
     ] {
         assert!(root.contains(wanted), "{wanted}: {root}");
@@ -654,7 +655,7 @@ fn summ_definition(id: &str, model: Option<&str>) -> String {
         "maxRepairs": 0, "inputDescription": "{text:string}", "outputDescription": "{answer:string}",
     });
     if let Some(model) = model {
-        definition["model"] = json!(model);
+        definition.set("model", json!(model));
     }
     definition.to_string()
 }
@@ -662,7 +663,7 @@ fn summ_definition(id: &str, model: Option<&str>) -> String {
 /// The typed agent answers with the model id its request went to.
 fn typed_script() -> Script {
     Arc::new(|body: &Value| {
-        Reply::Text(json!({"answer": format!("on {}", body["model"].as_str().unwrap_or_default())}).to_string())
+        Reply::Text(json!({"answer": format!("on {}", body.at("model").as_str().unwrap_or_default())}).to_string())
     })
 }
 
@@ -696,13 +697,13 @@ fn claude_root_typed_rlm_agents_run_on_the_durable_runtime_on_the_request_then_d
     let defined = invoke(&mut server, "named@1", None);
     assert!(defined.ends_with(&succeeded("openai/gpt-oss-20b")), "{defined}");
     let bodies = requests.lock().unwrap().clone();
-    let models: Vec<&str> = bodies.iter().map(|b| b["model"].as_str().unwrap()).collect();
+    let models: Vec<&str> = bodies.iter().map(|b| b.at("model").as_str().unwrap()).collect();
     assert_eq!(
         models,
         ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-20b"]
     );
     // The lane is a subagent: its system prompt is a subagent's, its prompt the definition's.
-    assert!(bodies[0]["messages"][0].to_string().contains("If you are a subagent"));
+    assert!(bodies[0].at("messages").idx(0).to_string().contains("If you are a subagent"));
     assert!(last_message(&bodies[0]).contains("TYPED-SUMMARY"));
     server.close();
 }
@@ -715,7 +716,7 @@ fn assert_ends(text: &str, wanted: &str) {
 /// Register `definition`, run it once on `model=` (an Ultron model), retain the task and invoke the instance again:
 /// the follow-up's outcome.
 fn retained_follow_up(server: &mut Server, definition: &str, model: &str) -> String {
-    let id = serde_json::from_str::<Value>(definition).unwrap()["id"]
+    let id = ultron_json::parse(definition).unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
@@ -735,7 +736,7 @@ fn claude_root_a_retained_typed_agent_continues_its_conversation_on_a_named_mode
     assert!(kept.ends_with("succeeded\nsucceeded None"), "{kept}");
     let follow_up = requests.lock().unwrap().last().cloned().unwrap();
     assert!(
-        follow_up["messages"].to_string().contains("on llama-3.3-70b-versatile"),
+        follow_up.at("messages").to_string().contains("on llama-3.3-70b-versatile"),
         "{follow_up}"
     );
     assert_eq!(requests.lock().unwrap().len(), 2);
@@ -750,7 +751,7 @@ fn claude_root_in_memory_subagents_share_the_board_notes_and_swarm_with_the_root
         let last = last_message(body);
         if last.contains("Message from scout: look at the lexer") {
             Reply::Text("lexer heard scout".into())
-        } else if body["messages"].to_string().contains("SCOUT-BRIEF") {
+        } else if body.at("messages").to_string().contains("SCOUT-BRIEF") {
             if has_tool_result(body) {
                 Reply::Text("scout done".into())
             } else {
@@ -770,8 +771,8 @@ fn claude_root_in_memory_subagents_share_the_board_notes_and_swarm_with_the_root
         .lock()
         .unwrap()
         .iter()
-        .filter(|b| has_tool_result(b) && b["messages"].to_string().contains("SCOUT-BRIEF"))
-        .map(|b| b["messages"].to_string())
+        .filter(|b| has_tool_result(b) && b.at("messages").to_string().contains("SCOUT-BRIEF"))
+        .map(|b| b.at("messages").to_string())
         .next()
         .unwrap();
     for printed in [
@@ -867,13 +868,13 @@ fn claude_root_a_claude_subagents_server_forwards_the_shared_world_to_the_root()
     let spawned = server.cell("h = await rlm.spawn('CLAUDE-BRIEF: help out', name='scout')\nprint(h.rlm_child_id)");
     let record = fake.join("child.json");
     wait_until("the fake claude records its server", || record.exists());
-    let child: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
-    assert!(child["prompt"].as_str().unwrap().contains("CLAUDE-BRIEF"), "{child}");
-    assert_eq!(child["lane"], format!("ultron.rlm-child.{spawned}"));
+    let child: Value = ultron_json::parse(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    assert!(child.at("prompt").as_str().unwrap().contains("CLAUDE-BRIEF"), "{child}");
+    assert_eq!(child.at("lane").as_str(), Some(format!("ultron.rlm-child.{spawned}").as_str()));
     // The subagent's own `ultron mcp --child` server, as Claude Code would start it from its MCP config.
-    let token = child["token"].as_str().unwrap().to_string();
-    let socket = child["socket"].as_str().unwrap().to_string();
-    let lane = child["lane"].as_str().unwrap().to_string();
+    let token = child.at("token").as_str().unwrap().to_string();
+    let socket = child.at("socket").as_str().unwrap().to_string();
+    let lane = child.at("lane").as_str().unwrap().to_string();
     let mut sub = Server::launch(
         root.env(&[(host::PARENT_TOKEN_ENV, &token)]),
         &[

@@ -2,12 +2,13 @@
 //! [`Op::RestoreFiles`](super::Op::RestoreFiles) writes a checkpoint's files back after saving the current ones as
 //! another checkpoint.
 
+use crate::json_ext::JsonExt;
 use super::Core;
 use crate::durable_store::lock as lock_session;
 use crate::turn_checkpoints::TurnCheckpoints;
 use delegation::checkpoints::{self as vcs, Checkpoint};
 use jsrt::date::now_ms;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::checkpoints::{self as stored, RESTORE_PREFIX};
 
 /// A restore while a run streams.
@@ -39,12 +40,12 @@ impl Core {
             .into_iter()
             .map(|(key, value)| {
                 let mut item = json!({
-                    "key": key, "kind": value["kind"], "entryId": value["entryId"], "commit": value["commit"],
-                    "createdAt": value["createdAt"],
+                    "key": key, "kind": value.at("kind"), "entryId": value.at("entryId"), "commit": value.at("commit"),
+                    "createdAt": value.at("createdAt"),
                 });
                 for extra in ["skipped", "unchanged", "restoredTo"] {
-                    if !value[extra].is_null() {
-                        item[extra] = value[extra].clone();
+                    if !value.at(extra).is_null() {
+                        item.set(extra, value.at(extra).clone());
                     }
                 }
                 item
@@ -97,7 +98,7 @@ impl Core {
                     .into(),
             );
         };
-        if let Some(note) = value["skipped"].as_str() {
+        if let Some(note) = value.at("skipped").as_str() {
             return Err(format!("The files at this point were not recorded: {note}"));
         }
         let target = Checkpoint::from_json(&value).ok_or("The checkpoint record is incomplete")?;
@@ -116,10 +117,10 @@ impl Core {
             session_journal::lock_clock(&lock_session(&self.session).clock()).next_id()
         );
         let mut safety = restored.safety.to_json();
-        safety["kind"] = json!("restore");
-        safety["entryId"] = tip.map_or(Value::Null, Value::from);
-        safety["restoredTo"] = json!(key);
-        safety["createdAt"] = json!(now_ms());
+        safety.set("kind", json!("restore"));
+        safety.set("entryId", tip.map_or(Value::Null, Value::from));
+        safety.set("restoredTo", json!(key));
+        safety.set("createdAt", json!(now_ms()));
         stored::put(&mut lock_session(&self.session), &safety_key, safety)?;
         let counts = if target.vcs == "git" {
             format!(

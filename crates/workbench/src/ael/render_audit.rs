@@ -43,6 +43,7 @@ pub(super) fn render_entity(entity: &AelEntity, out: &mut String) {
         entity.kind.keyword(),
         quote_str(&entity.id)
     ));
+
     render_opt_str_field("title", &entity.title, out);
     if let Some(cat) = &entity.category {
         out.push_str(&format!("    category = {},\n", quote_str(cat)));
@@ -50,16 +51,19 @@ pub(super) fn render_entity(entity: &AelEntity, out: &mut String) {
     render_opt_str_field("statement", &entity.statement, out);
     render_opt_str_field("description", &entity.description, out);
     render_opt_str_field("rationale", &entity.rationale, out);
+
     render_ref_list_field("scope", &entity.scope, out);
     render_ref_list_field("governs", &entity.governs, out);
     render_ref_list_field("assumes", &entity.assumes, out);
     render_ref_list_field("implements", &entity.implements, out);
+
     render_uses_field(&entity.uses, out);
     render_forbids_field(&entity.forbids, out);
     if !entity.when_conditions.is_empty() {
         let items: Vec<String> = entity.when_conditions.iter().map(|s| quote_str(s)).collect();
         out.push_str(&format!("    when = [{}],\n", items.join(", ")));
     }
+
     out.push_str("}\n\n");
 }
 
@@ -113,21 +117,7 @@ pub(super) fn render_forbids_field(forbids: &[AelForbidRule], out: &mut String) 
 
 pub(super) fn render_binding(binding: &AelCodeBinding, out: &mut String) {
     out.push_str(&format!("impl.Bind({}) {{\n", binding.target.render()));
-    if !binding.owns.is_empty() {
-        out.push_str("    owns = [\n");
-        for glob in &binding.owns {
-            if glob.purpose.is_empty() {
-                out.push_str(&format!("        impl.Glob({}),\n", quote_str(&glob.pattern)));
-            } else {
-                out.push_str(&format!(
-                    "        impl.Glob({}, purpose = {}),\n",
-                    quote_str(&glob.pattern),
-                    quote_str(&glob.purpose)
-                ));
-            }
-        }
-        out.push_str("    ],\n");
-    }
+    render_binding_owns(&binding.owns, out);
     if !binding.code.is_empty() {
         out.push_str("    code = [\n");
         for sym in &binding.code {
@@ -148,6 +138,23 @@ pub(super) fn render_binding(binding: &AelCodeBinding, out: &mut String) {
         out.push_str(&format!("    verified_by = [{}],\n", files.join(", ")));
     }
     out.push_str("}\n\n");
+}
+
+fn render_binding_owns(owns: &[AelGlobBind], out: &mut String) {
+    if owns.is_empty() {
+        return;
+    }
+    out.push_str("    owns = [\n");
+    for glob in owns {
+        let pat = quote_str(&glob.pattern);
+        if glob.purpose.is_empty() {
+            out.push_str(&format!("        impl.Glob({pat}),\n"));
+        } else {
+            let purpose = quote_str(&glob.purpose);
+            out.push_str(&format!("        impl.Glob({pat}, purpose = {purpose}),\n"));
+        }
+    }
+    out.push_str("    ],\n");
 }
 
 pub(super) fn quote_str(value: &str) -> String {
@@ -182,14 +189,12 @@ impl<'a> AelDrafter<'a> {
     fn new(discovered: &'a DiscoveredGraph, arch_spec: Option<&'a ArchitectureSpec>) -> Self {
         let mut forbids_by_comp: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut paths_by_comp: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if let Some(spec) = arch_spec {
-            for rule in &spec.components {
-                forbids_by_comp
-                    .entry(rule.id.clone())
-                    .or_default()
-                    .extend(rule.forbids.iter().cloned());
-                paths_by_comp.insert(rule.id.clone(), rule.paths.clone());
-            }
+        for rule in arch_spec.iter().flat_map(|s| &s.components) {
+            forbids_by_comp
+                .entry(rule.id.clone())
+                .or_default()
+                .extend(rule.forbids.iter().cloned());
+            paths_by_comp.insert(rule.id.clone(), rule.paths.clone());
         }
         let files_by_path = discovered.files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
         let comp_ids = discovered.components.keys().cloned().collect();
@@ -224,7 +229,8 @@ impl<'a> AelDrafter<'a> {
         let forbidden = self.forbids_by_comp.get(&comp.id);
         let mut used = BTreeSet::new();
         for ((src, dst), evidence) in &self.discovered.raw_edges {
-            if src != &comp.id || !self.comp_ids.contains(dst) || forbidden.is_some_and(|s| s.contains(dst)) {
+            let is_forbidden = forbidden.is_some_and(|s| s.contains(dst));
+            if src != &comp.id || !self.comp_ids.contains(dst) || is_forbidden {
                 continue;
             }
             used.insert(dst.clone());
@@ -234,42 +240,23 @@ impl<'a> AelDrafter<'a> {
                 via: Vec::new(),
             });
         }
-        if let Some(forbid_set) = forbidden {
-            for dst in forbid_set {
-                if self.comp_ids.contains(dst) && !used.contains(dst) {
-                    entity.forbids.push(AelForbidRule {
-                        target: AelRef::new("component", short_component_id(dst)),
-                        reason: "Declared forbidden boundary in architecture spec".to_string(),
-                    });
-                }
+
+        for dst in forbidden.into_iter().flatten() {
+            if !self.comp_ids.contains(dst) || used.contains(dst) {
+                continue;
             }
+            entity.forbids.push(AelForbidRule {
+                target: AelRef::new("component", short_component_id(dst)),
+                reason: "Declared forbidden boundary in architecture spec".to_string(),
+            });
         }
+
         self.entities.push(entity);
         self.bindings.push(self.build_component_binding(comp));
     }
 
     fn build_component_binding(&self, comp: &DiscoveredComponent) -> AelCodeBinding {
-        let owns = match self.paths_by_comp.get(&comp.id).filter(|p| !p.is_empty()) {
-            Some(patterns) => patterns
-                .iter()
-                .map(|p| AelGlobBind {
-                    pattern: p.clone(),
-                    purpose: format!("{} sources", comp.name),
-                })
-                .collect(),
-            None => {
-                let pattern = if comp.root_path == "." || comp.root_path.is_empty() {
-                    "**".to_string()
-                } else {
-                    format!("{}/**", comp.root_path.trim_end_matches('/'))
-                };
-                vec![AelGlobBind {
-                    pattern,
-                    purpose: format!("{} sources", comp.name),
-                }]
-            }
-        };
-
+        let owns = self.build_component_owns(comp);
         let code = comp
             .symbols
             .iter()
@@ -293,24 +280,53 @@ impl<'a> AelDrafter<'a> {
         }
     }
 
+    fn build_component_owns(&self, comp: &DiscoveredComponent) -> Vec<AelGlobBind> {
+        if let Some(patterns) = self.paths_by_comp.get(&comp.id).filter(|p| !p.is_empty()) {
+            return patterns
+                .iter()
+                .map(|p| AelGlobBind {
+                    pattern: p.clone(),
+                    purpose: format!("{} sources", comp.name),
+                })
+                .collect();
+        }
+        let pattern = if comp.root_path == "." || comp.root_path.is_empty() {
+            "**".to_string()
+        } else {
+            format!("{}/**", comp.root_path.trim_end_matches('/'))
+        };
+        vec![AelGlobBind {
+            pattern,
+            purpose: format!("{} sources", comp.name),
+        }]
+    }
+
     fn add_architecture_hints(&mut self) {
         let mut seen_ids = BTreeSet::new();
         for comp in self.discovered.components.values() {
-            let comp_short = short_component_id(&comp.id);
-            for sym in &comp.symbols {
-                let Some(kind) = classify_hint_kind(sym) else {
-                    continue;
-                };
-                let id = sanitize_ael_id(&format!("{comp_short}_{}", sym.name));
-                if seen_ids.len() >= 24 || !seen_ids.insert((kind, id.clone())) {
-                    continue;
-                }
-                let mut entity = AelEntity::new(id, kind);
-                entity.title = sym.name.clone();
-                entity.statement = format!("{} `{}` defined in `{}`.", kind.keyword(), sym.name, sym.file);
-                entity.scope.push(AelRef::new("component", comp_short.clone()));
-                self.entities.push(entity);
+            self.add_component_hints(comp, &mut seen_ids);
+        }
+    }
+
+    fn add_component_hints(
+        &mut self,
+        comp: &DiscoveredComponent,
+        seen_ids: &mut BTreeSet<(AelEntityKind, String)>,
+    ) {
+        let comp_short = short_component_id(&comp.id);
+        for sym in &comp.symbols {
+            let Some(kind) = classify_hint_kind(sym) else {
+                continue;
+            };
+            let id = sanitize_ael_id(&format!("{comp_short}_{}", sym.name));
+            if seen_ids.len() >= 24 || !seen_ids.insert((kind, id.clone())) {
+                continue;
             }
+            let mut entity = AelEntity::new(id, kind);
+            entity.title = sym.name.clone();
+            entity.statement = format!("{} `{}` defined in `{}`.", kind.keyword(), sym.name, sym.file);
+            entity.scope.push(AelRef::new("component", comp_short.clone()));
+            self.entities.push(entity);
         }
     }
 
@@ -332,14 +348,15 @@ impl<'a> AelDrafter<'a> {
                 .map(|cid| AelRef::new("component", short_component_id(cid)))
                 .collect();
             self.entities.push(entity);
-            if !inv.anchor_file.is_empty() {
-                self.bindings.push(AelCodeBinding {
-                    target: AelRef::new("invariant", id),
-                    owns: Vec::new(),
-                    code: Vec::new(),
-                    verified_by: vec![inv.anchor_file.clone()],
-                });
+            if inv.anchor_file.is_empty() {
+                continue;
             }
+            self.bindings.push(AelCodeBinding {
+                target: AelRef::new("invariant", id),
+                owns: Vec::new(),
+                code: Vec::new(),
+                verified_by: vec![inv.anchor_file.clone()],
+            });
         }
     }
 
@@ -353,11 +370,15 @@ impl<'a> AelDrafter<'a> {
         let mut decision = AelEntity::new("boundary_enforcement", AelEntityKind::Decision);
         decision.title = "Architectural Boundary Policy".to_string();
         decision.statement = if spec.strict_boundaries {
-            "Strict module boundaries are enforced; undeclared cross-component imports are forbidden.".to_string()
+            String::from(
+                "Strict module boundaries are enforced; \
+                 undeclared cross-component imports are forbidden.",
+            )
         } else {
-            "Explicit forbid rules guard architectural boundaries across components.".to_string()
+            String::from("Explicit forbid rules guard architectural boundaries across components.")
         };
-        decision.rationale = "Prevents accidental architectural coupling and dependency cycles.".to_string();
+        decision.rationale =
+            String::from("Prevents accidental architectural coupling and dependency cycles.");
         decision.governs = self
             .discovered
             .components
@@ -441,62 +462,80 @@ impl<'a> AelAuditor<'a> {
 
     fn audit_refs_and_boundaries(&mut self) {
         for entity in &self.spec.entities {
-            for r in entity
-                .scope
-                .iter()
-                .chain(&entity.governs)
-                .chain(&entity.assumes)
-                .chain(&entity.implements)
-            {
-                self.check_ref(&entity.id, r);
-            }
-            let mut used_keys: BTreeSet<(String, String)> = BTreeSet::new();
-            for u in &entity.uses {
-                self.check_ref(&entity.id, &u.target);
-                used_keys.insert((u.target.kind.clone(), u.target.id.clone()));
-                for via in &u.via {
-                    self.check_ref(&entity.id, via);
-                }
-            }
-            for f in &entity.forbids {
-                self.check_ref(&entity.id, &f.target);
-                if used_keys.contains(&(f.target.kind.clone(), f.target.id.clone())) {
-                    self.diagnostics.push(AelDiagnostic::builtin(
-                        AelDiagnosticKind::ContradictoryBoundary,
-                        "error",
-                        Some(entity.id.clone()),
-                        None,
-                        format!("`{}` both uses and forbids `{}`", entity.id, f.target.render()),
-                    ));
-                }
-            }
+            self.audit_entity_refs(entity);
         }
         for binding in &self.spec.bindings {
             self.check_ref(&binding.target.id, &binding.target);
         }
     }
 
-    fn audit_bindings_and_invariants(&mut self) {
-        for binding in &self.spec.bindings {
-            for glob in &binding.owns {
-                if !self
-                    .discovered
-                    .files
-                    .iter()
-                    .any(|f| glob_matches(&f.rel_path, &glob.pattern))
-                {
-                    self.diagnostics.push(AelDiagnostic::builtin(
-                        AelDiagnosticKind::MissingBindingTarget,
-                        "error",
-                        Some(binding.target.id.clone()),
-                        Some(glob.pattern.clone()),
-                        format!("Glob `{}` on `{}` matches no files", glob.pattern, binding.target.id),
-                    ));
-                }
-            }
-            self.audit_binding_symbols_and_tests(binding);
+    fn audit_entity_refs(&mut self, entity: &AelEntity) {
+        for r in entity
+            .scope
+            .iter()
+            .chain(&entity.governs)
+            .chain(&entity.assumes)
+            .chain(&entity.implements)
+        {
+            self.check_ref(&entity.id, r);
         }
 
+        let mut used_keys: BTreeSet<(String, String)> = BTreeSet::new();
+        for u in &entity.uses {
+            self.check_ref(&entity.id, &u.target);
+            used_keys.insert((u.target.kind.clone(), u.target.id.clone()));
+            for via in &u.via {
+                self.check_ref(&entity.id, via);
+            }
+        }
+
+        for f in &entity.forbids {
+            self.check_ref(&entity.id, &f.target);
+            if !used_keys.contains(&(f.target.kind.clone(), f.target.id.clone())) {
+                continue;
+            }
+            self.diagnostics.push(AelDiagnostic::builtin(
+                AelDiagnosticKind::ContradictoryBoundary,
+                "error",
+                Some(entity.id.clone()),
+                None,
+                format!("`{}` both uses and forbids `{}`", entity.id, f.target.render()),
+            ));
+        }
+    }
+
+    fn audit_bindings_and_invariants(&mut self) {
+        for binding in &self.spec.bindings {
+            self.audit_binding_globs(binding);
+            self.audit_binding_symbols_and_tests(binding);
+        }
+        self.audit_unverified_invariants();
+    }
+
+    fn audit_binding_globs(&mut self, binding: &AelCodeBinding) {
+        for glob in &binding.owns {
+            let matched = self
+                .discovered
+                .files
+                .iter()
+                .any(|f| glob_matches(&f.rel_path, &glob.pattern));
+            if matched {
+                continue;
+            }
+            self.diagnostics.push(AelDiagnostic::builtin(
+                AelDiagnosticKind::MissingBindingTarget,
+                "error",
+                Some(binding.target.id.clone()),
+                Some(glob.pattern.clone()),
+                format!(
+                    "Glob `{}` on `{}` matches no files",
+                    glob.pattern, binding.target.id
+                ),
+            ));
+        }
+    }
+
+    fn audit_unverified_invariants(&mut self) {
         let verified_ids: BTreeSet<&str> = self
             .spec
             .bindings
@@ -504,51 +543,62 @@ impl<'a> AelAuditor<'a> {
             .filter(|b| b.target.kind == "invariant" && !b.verified_by.is_empty())
             .map(|b| b.target.id.as_str())
             .collect();
+
         for entity in &self.spec.entities {
-            if entity.kind == AelEntityKind::Invariant && !verified_ids.contains(entity.id.as_str()) {
-                self.diagnostics.push(AelDiagnostic::builtin(
-                    AelDiagnosticKind::UnverifiedInvariant,
-                    "warning",
-                    Some(entity.id.clone()),
-                    None,
-                    format!("Invariant `{}` has no `verified_by` binding", entity.id),
-                ));
+            if entity.kind != AelEntityKind::Invariant || verified_ids.contains(entity.id.as_str()) {
+                continue;
             }
+            self.diagnostics.push(AelDiagnostic::builtin(
+                AelDiagnosticKind::UnverifiedInvariant,
+                "warning",
+                Some(entity.id.clone()),
+                None,
+                format!("Invariant `{}` has no `verified_by` binding", entity.id),
+            ));
         }
     }
 
     fn audit_binding_symbols_and_tests(&mut self, binding: &AelCodeBinding) {
         for sym in &binding.code {
             let found = match self.files_by_path.get(sym.file.as_str()) {
-                Some(file) => file.symbols.iter().any(|s| s.name == sym.symbol) || file.content.contains(&sym.symbol),
+                Some(file) => {
+                    file.symbols.iter().any(|s| s.name == sym.symbol)
+                        || file.content.contains(&sym.symbol)
+                }
                 None => self.repo_root.join(&sym.file).exists(),
             };
-            if !found {
-                self.diagnostics.push(AelDiagnostic::builtin(
-                    AelDiagnosticKind::MissingBindingTarget,
-                    "error",
-                    Some(binding.target.id.clone()),
-                    Some(sym.file.clone()),
-                    format!(
-                        "Symbol `{}` in `{}` not found for `{}`",
-                        sym.symbol, sym.file, binding.target.id
-                    ),
-                ));
+            if found {
+                continue;
             }
+            let msg = format!(
+                "Symbol `{}` in `{}` not found for `{}`",
+                sym.symbol, sym.file, binding.target.id
+            );
+            self.diagnostics.push(AelDiagnostic::builtin(
+                AelDiagnosticKind::MissingBindingTarget,
+                "error",
+                Some(binding.target.id.clone()),
+                Some(sym.file.clone()),
+                msg,
+            ));
         }
+
         for verified in &binding.verified_by {
-            if !self.files_by_path.contains_key(verified.as_str()) && !self.repo_root.join(verified).exists() {
-                self.diagnostics.push(AelDiagnostic::builtin(
-                    AelDiagnosticKind::MissingBindingTarget,
-                    "error",
-                    Some(binding.target.id.clone()),
-                    Some(verified.clone()),
-                    format!(
-                        "Verification file `{verified}` does not exist for `{}`",
-                        binding.target.id
-                    ),
-                ));
+            let in_index = self.files_by_path.contains_key(verified.as_str());
+            if in_index || self.repo_root.join(verified).exists() {
+                continue;
             }
+            let msg = format!(
+                "Verification file `{verified}` does not exist for `{}`",
+                binding.target.id
+            );
+            self.diagnostics.push(AelDiagnostic::builtin(
+                AelDiagnosticKind::MissingBindingTarget,
+                "error",
+                Some(binding.target.id.clone()),
+                Some(verified.clone()),
+                msg,
+            ));
         }
     }
 
@@ -576,23 +626,35 @@ impl<'a> AelAuditor<'a> {
                 stats.owned_files += 1;
             } else {
                 stats.unowned_files.push(file.rel_path.clone());
-                self.diagnostics.push(AelDiagnostic::builtin(
-                    AelDiagnosticKind::UnownedFile,
-                    "warning",
-                    None,
-                    Some(file.rel_path.clone()),
-                    format!("File `{}` is not owned by any AEL component binding", file.rel_path),
-                ));
+                self.push_unowned_file_diag(&file.rel_path);
             }
-            let pub_syms: Vec<&SymbolEntry> = file.symbols.iter().filter(|sym| is_public_symbol(file, sym)).collect();
-            stats.total_public_symbols += pub_syms.len();
-            stats.owned_public_symbols += pub_syms
+
+            let pub_syms: Vec<&SymbolEntry> = file
+                .symbols
                 .iter()
-                .filter(|sym| owned || bound_symbols.contains(&(file.rel_path.as_str(), sym.name.as_str())))
+                .filter(|sym| is_public_symbol(file, sym))
+                .collect();
+            stats.total_public_symbols += pub_syms.len();
+            let owned_syms = pub_syms
+                .iter()
+                .filter(|sym| {
+                    owned || bound_symbols.contains(&(file.rel_path.as_str(), sym.name.as_str()))
+                })
                 .count();
+            stats.owned_public_symbols += owned_syms;
         }
         stats.unowned_files.sort();
         stats
+    }
+
+    fn push_unowned_file_diag(&mut self, rel_path: &str) {
+        self.diagnostics.push(AelDiagnostic::builtin(
+            AelDiagnosticKind::UnownedFile,
+            "warning",
+            None,
+            Some(rel_path.to_string()),
+            format!("File `{rel_path}` is not owned by any AEL component binding"),
+        ));
     }
 }
 

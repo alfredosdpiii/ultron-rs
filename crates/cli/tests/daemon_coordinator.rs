@@ -2,7 +2,8 @@
 //! coordinator process): the same scripted control and public socket exchange against `ultron __internal coordinator`
 //! must deliver byte-identical lines to every socket, close the same sockets, and end in the same empty shutdown.
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -55,8 +56,8 @@ fn wait_for(check: impl Fn() -> bool) {
 
 #[test]
 fn cli_daemon_coordinator_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../../daemon/fixtures/coordinator.json")).unwrap();
-    let tmp = tempfile::tempdir().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../daemon/fixtures/coordinator.json")).unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let tmp_text = root.display().to_string();
     let (public, control) = (root.join("public.sock"), root.join("control.sock"));
@@ -76,9 +77,9 @@ fn cli_daemon_coordinator_matches_typescript() {
     let seen: Shared = Arc::default();
     let mut streams: BTreeMap<String, UnixStream> = BTreeMap::new();
     let mut exit = None;
-    for step in fixture["script"].as_array().unwrap() {
-        let name = step["name"].as_str().unwrap_or_default().to_string();
-        match step["op"].as_str().unwrap() {
+    for step in fixture.at("script").as_array().unwrap() {
+        let name = step.at("name").as_str().unwrap_or_default().to_string();
+        match step.at("op").as_str().unwrap() {
             "endpoint" => {
                 seen.lock().unwrap().insert(name.clone(), Seen::default());
                 let listener = UnixListener::bind(root.join(format!("{name}.sock"))).unwrap();
@@ -99,23 +100,23 @@ fn cli_daemon_coordinator_matches_typescript() {
             }
             "connect" => {
                 seen.lock().unwrap().insert(name.clone(), Seen::default());
-                let public_socket = step["to"] == "public";
+                let public_socket = step.at("to") == "public";
                 let stream = UnixStream::connect(if public_socket { &public } else { &control }).unwrap();
                 reader(seen.clone(), name.clone(), stream.try_clone().unwrap(), !public_socket);
                 streams.insert(name, stream);
             }
             "send" => {
-                let line = format!("{}\n", step["line"]).replace("{TMP}", &tmp_text);
+                let line = format!("{}\n", step.at("line")).replace("{TMP}", &tmp_text);
                 // The fixture's lines are JSON.stringify output; serde writes the same text for these values.
                 let _ = streams.get_mut(&name).unwrap().write_all(line.as_bytes());
             }
             "write" => {
-                let data = step["data"].as_str().unwrap();
+                let data = step.at("data").as_str().unwrap();
                 streams.get_mut(&name).unwrap().write_all(data.as_bytes()).unwrap();
             }
             "expect" => {
-                let count = step["count"].as_u64().unwrap() as usize;
-                let must_close = step["closed"] == true;
+                let count = step.at("count").as_u64().unwrap() as usize;
+                let must_close = step.at("closed") == true;
                 wait_for(|| {
                     let seen = seen.lock().unwrap();
                     let entry = &seen[&name];
@@ -141,20 +142,20 @@ fn cli_daemon_coordinator_matches_typescript() {
     }
     let _ = child.kill();
     let _ = child.wait();
-    let want = &fixture["received"];
+    let want = fixture.at("received").as_value();
     let seen = seen.lock().unwrap();
     for (name, entry) in seen.iter() {
         let lines: Vec<String> = entry.lines.iter().map(|l| l.replace(&tmp_text, "<TMP>")).collect();
-        let want_lines: Vec<String> = serde_json::from_value(want[name]["lines"].clone()).unwrap();
+        let want_lines: Vec<String> = ultron_json::JsonDecode::from_json(want.at(name).at("lines").as_value()).unwrap();
         assert_eq!(lines, want_lines, "{name} lines");
-        assert_eq!(Value::Bool(entry.closed), want[name]["closed"], "{name} closed");
+        assert_eq!(Value::Bool(entry.closed), want.at(name).at("closed"), "{name} closed");
     }
     assert_eq!(
         exit.map(|c| c.to_string()),
-        want["exit"]["lines"][0].as_str().map(str::to_string)
+        want.at("exit").at("lines").idx(0).as_str().map(str::to_string)
     );
-    let sockets = [public.exists(), control.exists()].map(|e| e.to_string());
-    assert_eq!(serde_json::to_value(sockets).unwrap(), want["sockets"]["lines"]);
+    let sockets = vec![public.exists().to_string(), control.exists().to_string()];
+    assert_eq!(ultron_json::JsonEncode::to_json(&sockets), want.at("sockets").at("lines"));
     assert!(!Path::new(&public).exists());
 }
 

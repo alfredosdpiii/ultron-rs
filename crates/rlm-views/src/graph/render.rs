@@ -6,14 +6,16 @@ use tui::{truncate_to_width, visible_width};
 
 use crate::flat;
 use crate::visualizer::{
-    CellStatus, RlmFrame, RlmLimits, RlmPool, RlmSnapshot, RlmStyle, RlmUsage, format_duration, render_context_lines,
+    CellStatus, RlmFrame, RlmLimits, RlmPool, RlmSnapshot, RlmStyle, RlmUsage, format_duration,
+    render_context_lines,
 };
 
 use super::build::{build_rlm_graph, max_defined, sum};
 use super::{
-    Gauge, GraphKind, GraphNode, GraphProgress, GraphRow, GraphStatus, GraphTotals, RlmViewOptions, RowRenderOptions,
-    bar, count_active_tasks, find_node, format_bytes, format_cost, format_tokens, graph_active, graph_totals,
-    is_finished, layout_graph, node_elapsed, spinner_glyph, status_color, status_glyph, window_rows,
+    Gauge, GraphKind, GraphNode, GraphProgress, GraphRow, GraphStatus, GraphTotals, RlmViewOptions,
+    RowRenderOptions, bar, count_active_tasks, find_node, format_bytes, format_cost, format_tokens,
+    graph_active, graph_totals, is_finished, layout_graph, node_elapsed, spinner_glyph,
+    status_color, status_glyph, window_rows,
 };
 
 fn meta(node: &GraphNode, now: f64, compact: bool) -> String {
@@ -62,14 +64,22 @@ fn connector(row: &GraphRow, width: usize) -> String {
         return String::new();
     }
     let compress = row.depth * 3 > 12.max(width / 3);
-    let (rail, gap) = if compress { ("│", " ") } else { ("│  ", "   ") };
+    let (rail, gap) = if compress {
+        ("│", " ")
+    } else {
+        ("│  ", "   ")
+    };
     let tee = match (compress, row.last) {
         (true, true) => "└",
         (true, false) => "├",
         (false, true) => "└─ ",
         (false, false) => "├─ ",
     };
-    let mut out: String = row.rails.iter().map(|last| if *last { gap } else { rail }).collect();
+    let mut out: String = row
+        .rails
+        .iter()
+        .map(|last| if *last { gap } else { rail })
+        .collect();
     out.push_str(tee);
     out
 }
@@ -116,7 +126,11 @@ fn row_label(node: &GraphNode, selected: bool, style: &RlmStyle) -> String {
         _ => Fg::Text,
     };
     let colored = style.fg(label_color, &node.label);
-    if selected { style.bold(&colored) } else { colored }
+    if selected {
+        style.bold(&colored)
+    } else {
+        colored
+    }
 }
 
 fn row_parts(row: &GraphRow, narrow: bool, selected: bool, o: &RowRenderOptions) -> Vec<String> {
@@ -161,10 +175,16 @@ pub fn render_graph_row(row: &GraphRow, width: usize, o: &RowRenderOptions) -> S
     let right_width = visible_width(&right);
     let room = width as isize - right_width as isize - 1;
     if room < 12 {
-        return truncate_to_width(&format!("{left} {}", style.fg(Fg::Dim, &right)), width, "…", false);
+        return truncate_to_width(
+            &format!("{left} {}", style.fg(Fg::Dim, &right)),
+            width,
+            "…",
+            false,
+        );
     }
     let fitted = truncate_to_width(&left, room as usize, "…", false);
-    let pad = (width as isize - visible_width(&fitted) as isize - right_width as isize).max(1) as usize;
+    let pad =
+        (width as isize - visible_width(&fitted) as isize - right_width as isize).max(1) as usize;
     format!("{fitted}{}{}", " ".repeat(pad), style.fg(Fg::Dim, &right))
 }
 
@@ -182,7 +202,12 @@ pub fn render_details(
         if o.gutter { "  " } else { "" },
         " ".repeat((row.depth * 3 + 2).min(width / 3))
     );
-    let entries: Vec<&(String, String)> = row.node.details.iter().chain(extra.unwrap_or(&[]).iter()).collect();
+    let entries: Vec<&(String, String)> = row
+        .node
+        .details
+        .iter()
+        .chain(extra.unwrap_or(&[]).iter())
+        .collect();
     let mut lines = Vec::new();
     for (label, value) in entries.iter().take(max_lines).map(|e| (&e.0, &e.1)) {
         let color = match label.as_str() {
@@ -217,7 +242,11 @@ pub fn render_details(
     lines
 }
 
-fn push_usage_gauges(usage: Option<&RlmUsage>, limits: Option<&RlmLimits>, gauges: &mut Vec<Gauge>) {
+fn push_usage_gauges(
+    usage: Option<&RlmUsage>,
+    limits: Option<&RlmLimits>,
+    gauges: &mut Vec<Gauge>,
+) {
     if let Some(admitted) = usage.and_then(|u| u.admitted_tasks) {
         let max = limits.and_then(|l| l.max_admitted_tasks);
         gauges.push(Gauge {
@@ -265,7 +294,11 @@ fn push_usage_gauges(usage: Option<&RlmUsage>, limits: Option<&RlmLimits>, gauge
     }
 }
 
-fn push_turn_and_cost_gauges(usage: Option<&RlmUsage>, limits: Option<&RlmLimits>, gauges: &mut Vec<Gauge>) {
+fn push_turn_and_cost_gauges(
+    usage: Option<&RlmUsage>,
+    limits: Option<&RlmLimits>,
+    gauges: &mut Vec<Gauge>,
+) {
     let turn_limit = limits
         .and_then(|l| l.max_total_turns)
         .or(usage.and_then(|u| u.max_total_turns));
@@ -277,7 +310,9 @@ fn push_turn_and_cost_gauges(usage: Option<&RlmUsage>, limits: Option<&RlmLimits
             text: format!("{}/{}", number::to_string(turns), number::to_string(limit)),
         });
     }
-    let spent = usage.and_then(|u| u.spent_usd.or(u.usage_cost)).unwrap_or(0.0);
+    let spent = usage
+        .and_then(|u| u.spent_usd.or(u.usage_cost))
+        .unwrap_or(0.0);
     let cost_limit = usage
         .and_then(|u| u.max_cost_usd)
         .or(limits.and_then(|l| l.max_cost_usd));
@@ -307,12 +342,16 @@ fn push_frame_budget_gauges(frames: &[RlmFrame], gauges: &mut Vec<Gauge>) {
     let mut candidates: Vec<&Vec<&RlmFrame>> = order.iter().map(|k| &by_budget[k]).collect();
     let running = |fs: &Vec<&RlmFrame>| fs.iter().any(|f| f.status == "running");
     let newest = |fs: &Vec<&RlmFrame>| max_defined(fs.iter().map(|f| f.started_at)).unwrap_or(0.0);
+
     candidates.sort_by(|l, r| {
-        (i32::from(running(r)) - i32::from(running(l)))
-            .cmp(&0)
-            .then_with(|| newest(r).partial_cmp(&newest(l)).unwrap_or(std::cmp::Ordering::Equal))
+        let by_running = (i32::from(running(r)) - i32::from(running(l))).cmp(&0);
+        let by_time = newest(r).total_cmp(&newest(l));
+        by_running.then(by_time)
     });
-    let Some(chosen) = candidates.first() else { return };
+
+    let Some(chosen) = candidates.first() else {
+        return;
+    };
     let Some(budget) = chosen[0].budget.as_ref() else {
         return;
     };
@@ -374,12 +413,21 @@ fn render_single_gauge(g: &Gauge, cells: usize, style: &RlmStyle) -> String {
                 style.fg(Fg::Text, &g.text)
             )
         }
-        _ => format!("{} {}", style.fg(Fg::Dim, &g.label), style.fg(Fg::Text, &g.text)),
+        _ => format!(
+            "{} {}",
+            style.fg(Fg::Dim, &g.label),
+            style.fg(Fg::Text, &g.text)
+        ),
     }
 }
 
 /// Gauges packed into at most `max_lines` lines of `width`.
-pub fn render_gauges(gauges: &[Gauge], width: usize, style: &RlmStyle, max_lines: usize) -> Vec<String> {
+pub fn render_gauges(
+    gauges: &[Gauge],
+    width: usize,
+    style: &RlmStyle,
+    max_lines: usize,
+) -> Vec<String> {
     let cells = if width < 50 { 4 } else { 6 };
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -402,7 +450,10 @@ pub fn render_gauges(gauges: &[Gauge], width: usize, style: &RlmStyle, max_lines
     if !current.is_empty() && lines.len() < max_lines {
         lines.push(current);
     }
-    lines.iter().map(|l| truncate_to_width(l, width, "…", false)).collect()
+    lines
+        .iter()
+        .map(|l| truncate_to_width(l, width, "…", false))
+        .collect()
 }
 
 fn format_guard_ms(ms: f64) -> String {
@@ -451,7 +502,10 @@ fn append_pool_guards(pool: &RlmPool, style: &RlmStyle, parts: &mut Vec<String>)
             continue;
         }
         let blocked = if g.blocked > 0.0 {
-            style.fg(Fg::Warning, &format!(" {} blocked", number::to_string(g.blocked)))
+            style.fg(
+                Fg::Warning,
+                &format!(" {} blocked", number::to_string(g.blocked)),
+            )
         } else {
             String::new()
         };
@@ -465,10 +519,18 @@ fn append_pool_guards(pool: &RlmPool, style: &RlmStyle, parts: &mut Vec<String>)
 }
 
 /// `kernels ■■◆□······ 3/16 · 1 busy · 1 pinned · 2 evicted · 212 MiB · loki 85ms turn/1.4s`.
-pub fn render_kernel_strip(snapshot: &RlmSnapshot, width: usize, style: &RlmStyle) -> Option<String> {
+pub fn render_kernel_strip(
+    snapshot: &RlmSnapshot,
+    width: usize,
+    style: &RlmStyle,
+) -> Option<String> {
     let pool = snapshot.pool.as_ref()?;
     let busy = pool.lanes.iter().filter(|l| l.running > 0.0).count();
-    let pinned = pool.lanes.iter().filter(|l| !l.pinned_by.is_empty()).count();
+    let pinned = pool
+        .lanes
+        .iter()
+        .filter(|l| !l.pinned_by.is_empty())
+        .count();
     let mut parts = vec![
         kernel_pool_head(pool, width, style),
         format!("{busy} busy"),
@@ -498,7 +560,10 @@ fn plural(count: usize, noun: &str) -> String {
 }
 
 fn footer_cell_part(graph: &GraphNode, totals: &GraphTotals, now: f64) -> Option<String> {
-    let cell = totals.cell_key.as_deref().and_then(|k| find_node(graph, k))?;
+    let cell = totals
+        .cell_key
+        .as_deref()
+        .and_then(|k| find_node(graph, k))?;
     let index = graph
         .children
         .iter()
@@ -513,7 +578,11 @@ fn footer_cell_part(graph: &GraphNode, totals: &GraphTotals, now: f64) -> Option
 }
 
 fn footer_fanout_part(graph: &GraphNode, totals: &GraphTotals) -> Option<String> {
-    let fanouts: Vec<&GraphNode> = totals.fanout_keys.iter().filter_map(|k| find_node(graph, k)).collect();
+    let fanouts: Vec<&GraphNode> = totals
+        .fanout_keys
+        .iter()
+        .filter_map(|k| find_node(graph, k))
+        .collect();
     let fanout = fanouts
         .iter()
         .find(|n| n.status == GraphStatus::Running)
@@ -527,7 +596,12 @@ fn footer_fanout_part(graph: &GraphNode, totals: &GraphTotals) -> Option<String>
     ))
 }
 
-fn append_footer_counts(graph: &GraphNode, totals: &GraphTotals, style: &RlmStyle, parts: &mut Vec<String>) {
+fn append_footer_counts(
+    graph: &GraphNode,
+    totals: &GraphTotals,
+    style: &RlmStyle,
+    parts: &mut Vec<String>,
+) {
     if totals.tasks > 0 {
         let active = count_active_tasks(graph);
         let suffix = if active > 0 {
@@ -552,7 +626,11 @@ fn append_footer_counts(graph: &GraphNode, totals: &GraphTotals, style: &RlmStyl
 }
 
 /// Level (a): one line while the panel is hidden; `None` when nothing runs.
-pub fn render_rlm_footer(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOptions) -> Option<String> {
+pub fn render_rlm_footer(
+    snapshot: &RlmSnapshot,
+    width: usize,
+    o: &RlmViewOptions,
+) -> Option<String> {
     let graph = build_rlm_graph(snapshot);
     let root_running = snapshot
         .root_cell
@@ -565,7 +643,10 @@ pub fn render_rlm_footer(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOption
     let spinner = spinner_glyph(o.spinner_frame);
     let totals = graph_totals(&graph);
     let time = node_elapsed(&graph, snapshot.now);
-    let mut parts = vec![format!("turn{}", time.map_or_default(|t| format!(" {t}")))];
+    let mut parts = vec![format!(
+        "turn{}",
+        time.map_or_else(String::new, |t| format!(" {t}"))
+    )];
     parts.extend(footer_cell_part(&graph, &totals, snapshot.now));
     parts.extend(footer_fanout_part(&graph, &totals));
     append_footer_counts(&graph, &totals, style, &mut parts);
@@ -577,7 +658,7 @@ pub fn render_rlm_footer(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOption
     let hint = o
         .focus_key
         .as_ref()
-        .map_or_default(|k| style.fg(Fg::Dim, &format!(" · {k} graph")));
+        .map_or_else(String::new, |k| style.fg(Fg::Dim, &format!(" · {k} graph")));
     let bound = width.max(1);
     if !hint.is_empty() && visible_width(&summary) + visible_width(&hint) <= bound {
         return Some(format!("{summary}{hint}"));
@@ -585,7 +666,13 @@ pub fn render_rlm_footer(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOption
     Some(truncate_to_width(&summary, bound, "…", false))
 }
 
-fn header_line(graph: &GraphNode, snapshot: &RlmSnapshot, style: &RlmStyle, spinner: &str, suffix: &str) -> String {
+fn header_line(
+    graph: &GraphNode,
+    snapshot: &RlmSnapshot,
+    style: &RlmStyle,
+    spinner: &str,
+    suffix: &str,
+) -> String {
     let totals = graph_totals(graph);
     let state = if graph_active(graph) {
         style.fg(Fg::Accent, &format!("{spinner} running"))
@@ -611,7 +698,12 @@ fn header_line(graph: &GraphNode, snapshot: &RlmSnapshot, style: &RlmStyle, spin
 }
 
 /// Level (b): the docked panel.
-pub fn render_rlm_dock(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOptions, max_rows: usize) -> Vec<String> {
+pub fn render_rlm_dock(
+    snapshot: &RlmSnapshot,
+    width: usize,
+    o: &RlmViewOptions,
+    max_rows: usize,
+) -> Vec<String> {
     let style = &o.style;
     let spinner = spinner_glyph(o.spinner_frame);
     let bound = width.max(1);
@@ -619,14 +711,19 @@ pub fn render_rlm_dock(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOptions,
     let hint = o
         .focus_key
         .as_ref()
-        .map_or_default(|k| style.fg(Fg::Dim, &format!("  {k} focus")));
+        .map_or_else(String::new, |k| style.fg(Fg::Dim, &format!("  {k} focus")));
     let mut lines = vec![truncate_to_width(
         &header_line(&graph, snapshot, style, spinner, &hint),
         bound,
         "…",
         false,
     )];
-    lines.extend(render_gauges(&budget_gauges(snapshot, &graph), bound, style, 2));
+    lines.extend(render_gauges(
+        &budget_gauges(snapshot, &graph),
+        bound,
+        style,
+        2,
+    ));
     let all = layout_graph(&graph, &o.collapse);
     let row_options = RowRenderOptions::new(style.clone(), snapshot.now, spinner);
     lines.push(render_graph_row(&all[0], bound, &row_options));
@@ -653,27 +750,20 @@ pub fn render_rlm_dock(snapshot: &RlmSnapshot, width: usize, o: &RlmViewOptions,
     if end < rows.len() {
         let below = &rows[end..];
         let active = below.iter().filter(|r| !is_finished(r.node.status)).count();
-        lines.push(style.fg(
-            Fg::Dim,
-            &truncate_to_width(
-                &format!(
-                    "  ↓ {} more{}",
-                    below.len(),
-                    if active > 0 {
-                        format!(" ({active} active)")
-                    } else {
-                        String::new()
-                    }
-                ),
-                bound,
-                "…",
-                false,
-            ),
-        ));
+        let active_note = if active > 0 {
+            format!(" ({active} active)")
+        } else {
+            String::new()
+        };
+        let label = format!("  ↓ {} more{active_note}", below.len());
+        lines.push(style.fg(Fg::Dim, &truncate_to_width(&label, bound, "…", false)));
     }
     if let Some(strip) = render_kernel_strip(snapshot, bound, style) {
         lines.push(strip);
     }
     lines.extend(render_context_lines(snapshot.context.as_ref(), style));
-    lines.iter().map(|l| truncate_to_width(l, bound, "…", false)).collect()
+    lines
+        .iter()
+        .map(|l| truncate_to_width(l, bound, "…", false))
+        .collect()
 }

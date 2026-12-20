@@ -4,20 +4,21 @@
 //! (client-tui-sessions.ts `importPiSessionFile`, server.ts `importPi`). The Pi file is the linear fixture of
 //! crates/session-core/fixtures/migration (TypeScript test ultron-migration.test.ts).
 
+use crate::json_ext::JsonExt;
 use crate::tui_harness;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use tui_harness::{Mock, Tui};
 
 fn linear_pi() -> String {
     let fixture: Value =
-        serde_json::from_str(include_str!("../../session-core/fixtures/migration/migration.json")).unwrap();
-    fixture["cases"]
+        ultron_json::from_json_str(include_str!("../../session-core/fixtures/migration/migration.json")).unwrap();
+    fixture.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "linear")
-        .unwrap()["pi"]
+        .find(|c| c.at("name") == "linear")
+        .unwrap().at("pi")
         .as_str()
         .unwrap()
         .to_string()
@@ -27,8 +28,8 @@ fn linear_pi() -> String {
 /// the Pi session id, recorded with the fixture).
 fn native_session_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let fixture: Value =
-        serde_json::from_str(include_str!("../../session-core/fixtures/migration/migration.json")).unwrap();
-    let id = fixture["cases"][0]["result"]["sessionId"].as_str().unwrap().to_string();
+        ultron_json::from_json_str(include_str!("../../session-core/fixtures/migration/migration.json")).unwrap();
+    let id = fixture.at("cases").idx(0).at("result").at("sessionId").as_str().unwrap().to_string();
     let cwd = root.join("cwd").display().to_string();
     let dir = root
         .join("agent/experimental/sessions")

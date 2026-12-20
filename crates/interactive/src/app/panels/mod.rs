@@ -3,6 +3,7 @@
 mod input;
 mod overlay;
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 const UNUSED_BY_ULTRON: [&str; 17] = [
@@ -84,7 +85,7 @@ impl App {
         let stored = if value.is_empty() {
             Value::Null
         } else if key == "rlm.raceModels" {
-            Value::from(value.split(", ").collect::<Vec<_>>())
+            Value::Array(value.split(", ").map(Value::from).collect())
         } else {
             Value::String(value.clone())
         };
@@ -115,7 +116,7 @@ impl App {
             "enabledModels" => {
                 self.enabled_models = value
                     .as_array()
-                    .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                    .map_or_else(Default::default, |a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
             }
             _ => self.apply_local_setting(key, &value),
         }
@@ -124,10 +125,10 @@ impl App {
 
     fn sync_model_thinking_setting(&mut self, key: &str, value: &Value) {
         if key == "modelThinkingLevel"
-            && value["provider"] == self.model.provider.as_str()
-            && value["modelId"] == self.model.id.as_str()
+            && value.at("provider").as_str() == Some(self.model.provider.as_str())
+            && value.at("modelId").as_str() == Some(self.model.id.as_str())
         {
-            let level = value["level"].as_str().unwrap_or("medium").to_string();
+            let level = value.at("level").as_str().unwrap_or("medium").to_string();
             self.set_thinking(&level);
         }
     }
@@ -329,7 +330,7 @@ impl App {
         }) {
             self.send(LaneCommand::ExtensionUiRespond {
                 id,
-                answer: serde_json::json!({ "cancelled": true }),
+                answer: json!({ "cancelled": true }),
             });
         }
     }
@@ -377,7 +378,7 @@ impl App {
             Purpose::SearchMode => self.handle_search_mode_choice(&value),
             Purpose::AutoreviewAccount(accounts) => self.handle_autoreview_choice(&accounts, &value),
             Purpose::ExtensionSelect { id } => {
-                self.answer_extension_dialog(&id, serde_json::json!({ "value": value }));
+                self.answer_extension_dialog(&id, json!({ "value": value }));
             }
         }
     }
@@ -479,7 +480,7 @@ impl App {
             Some(Selection {
                 purpose: Purpose::ExtensionSelect { id },
                 ..
-            }) => self.answer_extension_dialog(&id, serde_json::json!({ "cancelled": true })),
+            }) => self.answer_extension_dialog(&id, json!({ "cancelled": true })),
             Some(Selection {
                 purpose: Purpose::AutoreviewAccount(_),
                 ..

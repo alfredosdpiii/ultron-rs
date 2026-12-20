@@ -7,7 +7,7 @@ use std::process::Command;
 
 #[test]
 fn cli_update_models_without_credentials_refreshes_nothing_and_succeeds() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("work")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ultron"))
         .args(["update", "--models"])

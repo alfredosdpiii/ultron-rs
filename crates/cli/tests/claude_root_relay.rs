@@ -6,9 +6,10 @@
 //! The `claude` on PATH is a FAKE (a Python script, never the real CLI): as a subagent it starts the MCP server its
 //! `--mcp-config` names, as Claude Code would, runs one `rlm` cell there and streams that cell's text as its reply.
 
+use crate::json_ext::JsonExt;
 use crate::executable_support;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -103,8 +104,8 @@ impl Mcp {
         loop {
             let mut text = String::new();
             assert!(self.stdout.read_line(&mut text).unwrap() > 0, "the server exited");
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::from_json_str(&text).unwrap();
+            if message.at("id") == id {
                 return message;
             }
         }
@@ -112,7 +113,7 @@ impl Mcp {
 
     fn cell(&mut self, id: u64, code: &str) -> String {
         let reply = self.call(id, "tools/call", json!({"name": "rlm", "arguments": {"code": code}}));
-        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+        reply.at("result").at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 }
 
@@ -123,7 +124,7 @@ fn control(socket: &Path, request: Value) -> Value {
     writeln!(writer, "{request}").unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();
-    serde_json::from_str(&line).unwrap()
+    ultron_json::from_json_str(&line).unwrap()
 }
 
 fn start(root: &Path, socket: &Path, log: &Path) -> Mcp {
@@ -160,8 +161,8 @@ fn start(root: &Path, socket: &Path, log: &Path) -> Mcp {
     mcp
 }
 
-fn temp_root() -> tempfile::TempDir {
-    let dir = tempfile::Builder::new().prefix("ucr-").tempdir_in("/tmp").unwrap();
+fn temp_root() -> crate::test_temp::TempDir {
+    let dir = crate::test_temp::Builder::new().prefix("ucr-").tempdir_in("/tmp").unwrap();
     for sub in ["h", "a", "s", "r", "w", "bin", "tmp"] {
         std::fs::create_dir(dir.path().join(sub)).unwrap();
     }
@@ -184,7 +185,7 @@ fn cli_claude_root_child_verdict_relays_from_its_own_server_to_the_parent() {
     );
     assert!(spawned.ends_with("spawned"), "{spawned}");
     let deadline = Instant::now() + HANG_GUARD;
-    while control(&socket, json!({"id": 1, "op": "status"}))["result"]["pendingEvents"]
+    while control(&socket, json!({"id": 1, "op": "status"})).at("result").at("pendingEvents")
         .as_u64()
         .unwrap_or(0)
         == 0
@@ -192,11 +193,11 @@ fn cli_claude_root_child_verdict_relays_from_its_own_server_to_the_parent() {
         assert!(Instant::now() < deadline, "the child never ended");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let record: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().next().unwrap()).unwrap();
-    let text = record["text"].as_str().unwrap();
+    let record: Value = ultron_json::from_json_str(std::fs::read_to_string(&log).unwrap().lines().next().unwrap()).unwrap();
+    let text = record.at("text").as_str().unwrap();
     let lines: Vec<&str> = text.lines().collect();
     // The token is in the child server's environment, never in its kernel's.
-    assert_eq!(record["token"].as_str().unwrap().len(), 48);
+    assert_eq!(record.at("token").as_str().unwrap().len(), 48);
     assert_eq!(lines[0], "TOKEN None", "{text}");
     // Spawned with depth=0 (the default): the child does its brief itself.
     assert!(
@@ -208,7 +209,7 @@ fn cli_claude_root_child_verdict_relays_from_its_own_server_to_the_parent() {
         "FINISH {'recorded': True, 'status': 'passed', 'next': 'End your turn now with a short reply; the host checks changed_files against the files that changed while you ran.'}",
         "{text}"
     );
-    let args: Vec<&str> = record["args"]
+    let args: Vec<&str> = record.at("args")
         .as_array()
         .unwrap()
         .iter()
@@ -235,16 +236,16 @@ fn cli_claude_root_mcp_answers_usage_report_with_its_session_report() {
     let (socket, log) = (root.join("r/s.sock"), root.join("children.jsonl"));
     let mut mcp = start(root, &socket, &log);
     assert_eq!(mcp.cell(2, "print(6 * 7)"), "42");
-    let status = control(&socket, json!({"id": 1, "op": "status"}))["result"].clone();
+    let status = control(&socket, json!({"id": 1, "op": "status"})).at("result").clone();
     let report = control(
         &socket,
         json!({"id": 2, "op": "inspect", "request": "usage.report", "payload": {}}),
     );
-    assert_eq!(report["ok"], true, "{report}");
-    let report = &report["result"];
-    assert_eq!(report["schema"], "ultron.session-report/1");
-    assert_eq!(report["session"]["id"], status["sessionId"]);
-    assert_eq!(report["mode"], "ultron claude");
+    assert_eq!(report.at("ok"), true, "{report}");
+    let report = report.at("result").as_value();
+    assert_eq!(report.at("schema"), "ultron.session-report/1");
+    assert_eq!(report.at("session").at("id"), status.at("sessionId"));
+    assert_eq!(report.at("mode"), "ultron claude");
     drop(mcp.stdin);
     assert!(mcp.child.wait().unwrap().success());
 }
@@ -266,27 +267,27 @@ fn cli_claude_root_nested_children_carry_their_level_and_never_their_parents_tok
         assert!(Instant::now() < deadline, "the child never ended");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let child: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().next().unwrap()).unwrap();
-    let text = child["text"].as_str().unwrap();
-    let grand: Value = serde_json::from_str(text.strip_prefix("GRAND ").unwrap_or_else(|| panic!("{text}"))).unwrap();
+    let child: Value = ultron_json::from_json_str(std::fs::read_to_string(&log).unwrap().lines().next().unwrap()).unwrap();
+    let text = child.at("text").as_str().unwrap();
+    let grand: Value = ultron_json::from_json_str(text.strip_prefix("GRAND ").unwrap_or_else(|| panic!("{text}"))).unwrap();
     let flag = |args: &Value, flag: &str| -> String {
         let args: Vec<&str> = args.as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
         args[args.iter().position(|a| *a == flag).unwrap() + 1].to_string()
     };
     assert_eq!(
-        (flag(&child["args"], "--level"), flag(&child["args"], "--allowance")),
+        (flag(child.at("args").as_value(), "--level"), flag(child.at("args").as_value(), "--allowance")),
         ("1".into(), "1".into())
     );
     // The grandchild is two levels down, and the child's server named itself as its parent.
     assert_eq!(
-        (flag(&grand["args"], "--level"), flag(&grand["args"], "--allowance")),
+        (flag(grand.at("args").as_value(), "--level"), flag(grand.at("args").as_value(), "--allowance")),
         ("2".into(), "0".into())
     );
-    assert_ne!(flag(&grand["args"], "--parent-socket"), socket.display().to_string());
+    assert_ne!(flag(grand.at("args").as_value(), "--parent-socket"), socket.display().to_string());
     // Its own token, never the child's.
-    assert_eq!(grand["inherited"], Value::Null, "{grand}");
-    assert_eq!(grand["own"].as_str().unwrap().len(), 48);
-    assert_ne!(grand["own"], child["token"]);
+    assert_eq!(grand.at("inherited"), Value::Null, "{grand}");
+    assert_eq!(grand.at("own").as_str().unwrap().len(), 48);
+    assert_ne!(grand.at("own"), child.at("token"));
     drop(mcp.stdin);
     assert!(mcp.child.wait().unwrap().success());
 }

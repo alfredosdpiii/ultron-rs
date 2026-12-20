@@ -2,13 +2,15 @@
 //! stop-line (a unit whose estimate would cross `max_cost_usd` is refused before it starts, with a receipt). New in
 //! Rust: no TypeScript counterpart; literal expectations.
 
+use crate::common::JsonExt;
 use delegation::usage::{
-    MAX_MODEL_CALLS_ENV, MAX_TASK_CALLS_ENV, ReserveRequest, UsageLedger, UsageLimits, UsageOptions, limits_from_env,
+    MAX_MODEL_CALLS_ENV, MAX_TASK_CALLS_ENV, ReserveRequest, UsageLedger, UsageLimits,
+    UsageOptions, limits_from_env,
 };
 use kernel::store::MemoryDocumentStore;
-use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 fn ledger(limits: UsageLimits) -> (UsageLedger, Arc<Mutex<Vec<String>>>) {
     let refused: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -17,7 +19,9 @@ fn ledger(limits: UsageLimits) -> (UsageLedger, Arc<Mutex<Vec<String>>>) {
         Box::new(MemoryDocumentStore::default()),
         UsageOptions {
             limits,
-            on_refused: Some(Arc::new(move |reason: &str| sink.lock().unwrap().push(reason.into()))),
+            on_refused: Some(Arc::new(move |reason: &str| {
+                sink.lock().unwrap().push(reason.into())
+            })),
             ..UsageOptions::default()
         },
     )
@@ -32,16 +36,25 @@ fn ceilings(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
 #[test]
 fn delegation_usage_call_ceilings_come_from_settings_and_the_environment_wins() {
     let read = |vars: &[(&str, &str)], settings: Value| {
-        let vars: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         limits_from_env(&|key| vars.get(key).cloned(), &settings).max_calls
     };
-    assert!(read(&[], json!({})).is_empty(), "no ceiling unless one is set");
+    assert!(
+        read(&[], json!({})).is_empty(),
+        "no ceiling unless one is set"
+    );
     assert_eq!(
         read(&[], json!({"maxCalls": {"task": 40, "model": 200}})),
         ceilings(&[("task", 40), ("model", 200)])
     );
     assert_eq!(
-        read(&[(MAX_TASK_CALLS_ENV, "5")], json!({"maxCalls": {"task": 40}})),
+        read(
+            &[(MAX_TASK_CALLS_ENV, "5")],
+            json!({"maxCalls": {"task": 40}})
+        ),
         ceilings(&[("task", 5)]),
         "the variable wins over the setting"
     );
@@ -93,15 +106,18 @@ fn delegation_usage_call_ceilings_refuse_the_call_past_the_ceiling_with_its_reas
         .unwrap();
     assert_eq!(refused.lock().unwrap().len(), 2, "each refusal is reported");
     let status = ledger.status(None).unwrap();
-    assert_eq!(status["limits"]["maxCalls"], json!({"model": 1, "task": 2}));
-    assert_eq!(status["calls"], json!({"task": 2, "model": 1}));
+    assert_eq!(
+        status.at("limits").at("maxCalls"),
+        &json!({"model": 1, "task": 2})
+    );
+    assert_eq!(status.at("calls"), &json!({"task": 2, "model": 1}));
 }
 
 #[test]
 fn delegation_usage_status_has_no_call_fields_without_ceilings() {
     let (ledger, _) = ledger(UsageLimits::default());
     let status = ledger.status(None).unwrap();
-    assert!(status["limits"].get("maxCalls").is_none());
+    assert!(status.at("limits").get("maxCalls").is_none());
     assert!(status.get("calls").is_none());
 }
 
@@ -132,9 +148,18 @@ fn delegation_usage_stop_line_refuses_a_unit_whose_estimate_would_cross_the_cost
         })
         .unwrap();
     // The receipt for work admitted elsewhere (a workflow's subagent node) is the same check.
-    let line = ledger.stop_line(None, 0.31, "workflow node fix").unwrap().unwrap();
-    assert!(line.contains("workflow node fix is estimated at $0.31"), "{line}");
-    assert_eq!(ledger.stop_line(None, 0.25, "workflow node fix").unwrap(), None);
+    let line = ledger
+        .stop_line(None, 0.31, "workflow node fix")
+        .unwrap()
+        .unwrap();
+    assert!(
+        line.contains("workflow node fix is estimated at $0.31"),
+        "{line}"
+    );
+    assert_eq!(
+        ledger.stop_line(None, 0.25, "workflow node fix").unwrap(),
+        None
+    );
     assert_eq!(refused.lock().unwrap().len(), 2);
 }
 

@@ -1,3 +1,4 @@
+use crate::json_ext::JsonExt;
 use super::*;
 
 /// Routes a cell's requests: subagents to the delegation host (as that lane), everything else to the host
@@ -52,7 +53,7 @@ impl CellShell {
         host: &Arc<Host>,
         lane: &str,
         kind: &str,
-        payload: Map<String, Value>,
+        payload: Map,
         request: &Signal,
     ) -> Result<Value, String> {
         if self.cancelled(request) {
@@ -68,8 +69,8 @@ impl CellShell {
         drop(links);
         if let Ok(value) = &result {
             let job = match kind {
-                "shell.run" => value["id"].as_str(),
-                _ => value["job"]["id"].as_str(),
+                "shell.run" => value.at("id").as_str(),
+                _ => value.at("job").at("id").as_str(),
             };
             if let Some(job) = job.filter(|_| kind != "shell.cancel") {
                 self.track(host, lane, job, request);
@@ -103,7 +104,7 @@ impl CellShell {
 }
 
 impl HostHandler for Router {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         if let Some(result) = self.handle_special(kind, &payload, signal) {
             return result;
         }
@@ -129,7 +130,7 @@ impl Router {
     fn handle_special(
         &self,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
     ) -> Option<Result<Value, String>> {
         match kind {
@@ -156,7 +157,7 @@ impl Router {
         let (Some(progress), Ok(value)) = (&self.progress, result) else {
             return;
         };
-        let Some(output) = value["output"].as_str().filter(|o| !o.is_empty()) else {
+        let Some(output) = value.at("output").as_str().filter(|o| !o.is_empty()) else {
             return;
         };
         let progress = sync::lock(progress);
@@ -196,7 +197,7 @@ pub(super) struct ObservedByHints {
 }
 
 impl HostHandler for ObservedByHints {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         let started = jsrt::date::now_ms();
         let observed = payload.clone();
         let result = self.inner.handle(kind, payload, signal);
@@ -214,7 +215,7 @@ pub(super) struct FramesOfCell {
 }
 
 impl HostHandler for FramesOfCell {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         if kind != "rlm.infer" && kind != "rlm.map" {
             return self.inner.handle(kind, payload, signal);
         }
@@ -242,21 +243,21 @@ impl HostHandler for FramesOfCell {
 /// tag (`[passed, verified]`, `[unverified]`, ...) when it has one, then its reply (a non-string value as JSON) or,
 /// unless it succeeded, its error.
 pub fn task_event_summary(task: &Value) -> String {
-    let result = &task["result"];
-    let detail = if result["status"] == "succeeded" {
-        match &result["value"] {
+    let result = &task.at("result");
+    let detail = if result.at("status").as_str() == Some("succeeded") {
+        match &result.at("value") {
             Value::String(text) => text.clone(),
             other => other.to_string(),
         }
     } else {
-        result["error"].as_str().unwrap_or_default().to_string()
+        result.at("error").as_str().unwrap_or_default().to_string()
     };
     let tag = if result.is_object() {
         delegation::verdict::verdict_tag(result)
     } else {
         None
     };
-    let definition = task["definition"].as_str().unwrap_or("undefined");
+    let definition = task.at("definition").as_str().unwrap_or("undefined");
     match tag {
         Some(tag) => format!("{definition}: {tag} {detail}"),
         None => format!("{definition}: {detail}"),
@@ -349,7 +350,7 @@ fn task_end_event(end: delegation::agents::TaskEnd) -> Option<RuntimeEvent> {
     let task = &end.task;
     Some(RuntimeEvent {
         kind: end.kind.into(),
-        id: task["id"].as_str().unwrap_or_default().into(),
+        id: task.at("id").as_str().unwrap_or_default().into(),
         status: task_status(task).into(),
         summary: task_event_summary(task),
         fetch: end.fetch.clone(),
@@ -363,7 +364,7 @@ fn child_end_event(end: DetachedEnd) -> RuntimeEvent {
     let task = &end.task;
     RuntimeEvent {
         kind: end.kind.into(),
-        id: task["id"].as_str().unwrap_or_default().into(),
+        id: task.at("id").as_str().unwrap_or_default().into(),
         status: task_status(task).into(),
         summary: task_event_summary(task),
         fetch: end.fetch.clone(),
@@ -398,15 +399,15 @@ fn cell_end_event(end: CellEnd) -> RuntimeEvent {
 
 /// A task's status: its result's, else its state, else `ended`.
 fn task_status(task: &Value) -> &str {
-    task["result"]["status"]
+    task.at("result").at("status")
         .as_str()
-        .or(task["state"].as_str())
+        .or(task.at("state").as_str())
         .unwrap_or("ended")
 }
 
 /// Whether a value lists exactly the `rlm` tool: the invariant every request body keeps.
 pub fn only_rlm(tools: &[Value]) -> bool {
-    tools.len() == 1 && tools[0]["name"] == json!("rlm")
+    tools.len() == 1 && tools[0].at("name").as_str() == Some("rlm")
 }
 
 /// Add `more` (each guard's `fileHooks.stats()` entry) into `totals`: matching by position and name, falling back to
@@ -422,16 +423,16 @@ pub(super) fn add_guard_stats(totals: &mut Vec<Value>, more: &[Value]) {
         "turnMs",
     ];
     for (index, stats) in more.iter().enumerate() {
-        let existing = if totals.get(index).is_some_and(|t| t["name"] == stats["name"]) {
+        let existing = if totals.get(index).is_some_and(|t| t.at("name") == stats.at("name")) {
             Some(index)
         } else {
-            totals.iter().position(|t| t["name"] == stats["name"])
+            totals.iter().position(|t| t.at("name") == stats.at("name"))
         };
         match existing.and_then(|pos| totals.get_mut(pos)) {
             Some(total) => {
                 for key in COUNTERS {
-                    let sum = total[key].as_u64().unwrap_or(0) + stats[key].as_u64().unwrap_or(0);
-                    total[key] = json!(sum);
+                    let sum = total.at(key).as_u64().unwrap_or(0) + stats.at(key).as_u64().unwrap_or(0);
+                    total.set(key, json!(sum));
                 }
             }
             None => totals.push(stats.clone()),

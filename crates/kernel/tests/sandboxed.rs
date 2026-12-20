@@ -1,36 +1,27 @@
-//! The kernel process inside the session's sandbox, with the real runtime.py, under every backend that works on this
-//! machine (one that does not is skipped with the reason printed). Docker cannot carry the protocol descriptors and
-//! is checked only for how it is refused.
-//!
-//! The scratch tree lives under the cargo target dir (inside /home on a usual checkout), never the real home:
-//!   base/fakehome                      fake HOME: notes.txt, .ssh/id_test (hidden), .ultron (hidden agent dir)
-//!   base/fakehome/.ultron/sessions/s1  the session dir (snapshots), writable although inside the hidden .ultron
-//!   base/fakehome/.ultron/spill        the spill dir (ULTRON_RLM_SPILL_DIR), writable likewise
-//!   base/fakehome/work/project         the project (writable, the kernel's cwd)
-//!   base/outside                       outside every writable path
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+//! Sandboxed kernel integration tests under every working sandbox mechanism (bwrap, unshare).
 
-use kernel::{ContinuityPolicy, ExecutionResult, HostHandler, Kernel, KernelOptions, LimitOverrides, Signal, Status};
-use sandbox::launcher::{Launcher, Mechanism, Policy};
-use sandbox::settings::{Mode, Settings};
-use serde_json::{Map, Value, json};
+mod common;
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const KEY: [u8; 32] = [7; 32];
+use common::{TempDir, json_obj, runtime_path};
+use kernel::{
+    ContinuityPolicy, ExecutionResult, HostHandler, Kernel, KernelOptions, LimitOverrides, Signal,
+    Status,
+};
+use sandbox::launcher::{Launcher, Mechanism, Policy};
+use sandbox::settings::{Mode, Settings};
+use ultron_json::{JsonMap, JsonValue};
 
-fn runtime() -> PathBuf {
-    std::fs::canonicalize(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py"),
-    )
-    .unwrap()
-}
+const KEY: [u8; 32] = [7; 32];
+const HANG_GUARD: Duration = Duration::from_secs(120);
 
 struct Tree {
-    _dir: tempfile::TempDir,
+    _dir: TempDir,
     home: PathBuf,
     project: PathBuf,
     outside: PathBuf,
@@ -43,10 +34,7 @@ fn tree() -> Tree {
 }
 
 fn tree_in(base: &Path) -> Tree {
-    let dir = tempfile::Builder::new()
-        .prefix("kernel-sandbox-")
-        .tempdir_in(base)
-        .unwrap();
+    let dir = TempDir::in_dir(base, "kernel-sandbox");
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let home = base.join("fakehome");
     let project = home.join("work/project");
@@ -83,7 +71,6 @@ fn policy(tree: &Tree) -> Policy {
         ("HOME".into(), tree.home.to_string_lossy().into_owned()),
         ("SECRET_TOKEN".into(), "leaked-token".into()),
     ];
-    // The bash policy as the host builds it; the kernel adds its snapshot and spill dirs itself.
     Policy::new(&settings, &tree.project, &tree.home, &[], None, &host_env)
 }
 
@@ -91,7 +78,6 @@ fn launcher(tree: &Tree, mode: Mode, mechanism: Option<Mechanism>) -> Arc<Launch
     Arc::new(Launcher::new(mode, policy(tree)).with_mechanism(mechanism))
 }
 
-/// The backends that work here; prints why the others are skipped.
 fn backends() -> Vec<Mechanism> {
     let tree = tree();
     let mut out = Vec::new();
@@ -105,44 +91,49 @@ fn backends() -> Vec<Mechanism> {
             );
         }
     }
-    println!("skip docker: it cannot pass the kernel's protocol descriptors (refusal checked separately)");
     out
 }
 
-/// Runs `bash -c command` on the host for the kernel's `bash()` (the host side of the request, unsandboxed here:
-/// what matters is that the request crosses the protocol).
 fn host_handler(cwd: PathBuf) -> Arc<dyn HostHandler> {
-    Arc::new(move |kind: &str, payload: Map<String, Value>, _: &Signal| {
+    Arc::new(move |kind: &str, payload: JsonMap, _: &Signal| {
         if kind != "bash" {
             return Err(format!("unexpected {kind}"));
         }
-        let command = payload.get("command").and_then(Value::as_str).unwrap_or_default();
+        let command = payload
+            .get("command")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
         let output = Command::new("bash")
-            .arg("-c")
-            .arg(command)
+            .args(["-c", command])
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| error.to_string())?;
-        Ok(json!({
-            "output": String::from_utf8_lossy(&output.stdout),
-            "exit_code": output.status.code().unwrap_or(-1),
-        }))
+        Ok(json_obj([
+            (
+                "output",
+                JsonValue::from(String::from_utf8_lossy(&output.stdout).into_owned()),
+            ),
+            ("exit_code", JsonValue::from(output.status.code().unwrap_or(-1))),
+        ]))
     })
 }
 
 fn options(tree: &Tree, launcher: Arc<Launcher>) -> KernelOptions {
-    let mut options = KernelOptions::new(&tree.project, runtime());
-    options.sandbox = Some(launcher);
-    options.snapshot_key = Some(KEY.to_vec());
-    options.snapshot_path = Some(tree.session.join("main.snapshot"));
-    options.env = vec![(kernel::env::RLM_SPILL_DIR_ENV.into(), tree.spill.display().to_string())];
-    options
+    let mut opts = KernelOptions::new(&tree.project, runtime_path());
+    opts.sandbox = Some(launcher);
+    opts.snapshot_key = Some(KEY.to_vec());
+    opts.snapshot_path = Some(tree.session.join("main.snapshot"));
+    opts.env = vec![(
+        kernel::env::RLM_SPILL_DIR_ENV.into(),
+        tree.spill.display().to_string(),
+    )];
+    opts
 }
 
 fn sandboxed(tree: &Tree, mechanism: Mechanism) -> Kernel {
-    let options = options(tree, launcher(tree, Mode::Required, Some(mechanism)));
-    Kernel::new(options, host_handler(tree.project.clone())).unwrap()
+    let opts = options(tree, launcher(tree, Mode::Required, Some(mechanism)));
+    Kernel::new(opts, host_handler(tree.project.clone())).unwrap()
 }
 
 fn run(kernel: &Kernel, code: &str) -> ExecutionResult {
@@ -157,13 +148,13 @@ fn value(kernel: &Kernel, code: &str) -> String {
     result.result.unwrap_or_default()
 }
 
-/// A hang guard, never a timing expectation: every wait in these tests is for a condition.
-const HANG_GUARD: Duration = Duration::from_secs(120);
-
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "{what}: not reached in {HANG_GUARD:?}");
+        assert!(
+            Instant::now() < deadline,
+            "{what}: not reached in {HANG_GUARD:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -173,23 +164,31 @@ fn alive(pid: i32) -> bool {
         .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'))
 }
 
-/// Live descendants of `root` (host pids), breadth first.
+fn live_parent_pid(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit(')').next()?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?;
+    if state == "Z" {
+        return None;
+    }
+    fields.next()?.parse().ok()
+}
+
 fn descendants(root: i32) -> Vec<i32> {
     let mut parents: Vec<(i32, i32)> = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
-        if let (Some(state), Some(ppid)) = (fields.first(), fields.get(1).and_then(|p| p.parse().ok()))
-            && *state != "Z"
+        let pid = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok());
+        if let Some(pid) = pid
+            && let Some(ppid) = live_parent_pid(pid)
         {
             parents.push((pid, ppid));
         }
     }
+
     let mut out = Vec::new();
     let mut queue = vec![root];
     while let Some(parent) = queue.pop() {
@@ -201,32 +200,34 @@ fn descendants(root: i32) -> Vec<i32> {
     out
 }
 
-/// The Python process of a sandboxed kernel (host pid): `kernel.pid()` is the launcher.
 fn python_pid(kernel: &Kernel) -> i32 {
     let root = i32::try_from(kernel.pid().unwrap()).unwrap();
-    let runtime = runtime();
+    let runtime = runtime_path();
     descendants(root)
         .into_iter()
         .find(|pid| {
             std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
-                cmdline.split(|byte| *byte == 0).nth(1) == Some(runtime.as_os_str().as_encoded_bytes())
+                cmdline.split(|byte| *byte == 0).nth(1)
+                    == Some(runtime.as_os_str().as_encoded_bytes())
             })
         })
         .expect("the sandboxed Python process")
 }
 
 fn kill(pid: i32) {
-    let pid = rustix::process::Pid::from_raw(pid).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    proc_shim::kill(pid, proc_shim::sys::SIGKILL).unwrap();
 }
 
 #[test]
-fn kernel_sandbox_contains_direct_writes_and_reads_of_a_cell() {
+fn sandbox_contains_direct_io() {
     for mechanism in backends() {
         let name = mechanism.name();
         let tree = tree();
         let kernel = sandboxed(&tree, mechanism);
-        let host_tmp = PathBuf::from(format!("/tmp/kernel-sandbox-{}-{name}.txt", std::process::id()));
+        let host_tmp = PathBuf::from(format!(
+            "/tmp/kernel-sandbox-{}-{name}.txt",
+            std::process::id()
+        ));
         let code = format!(
             r"import os
 def attempt(path, text='x'):
@@ -264,7 +265,7 @@ results",
         assert_eq!(kernel.sandbox(), Some(mechanism), "{name}");
         assert!(result.contains("'project': 'wrote'"), "{name}: {result}");
         assert!(result.contains("'private_tmp': 'wrote'"), "{name}: {result}");
-        assert!(!result.contains("SECRET"), "{name}: credentials readable: {result}");
+        assert!(!result.contains("SECRET"), "{name}: {result}");
         assert!(result.contains("'secret_env': None"), "{name}: {result}");
         assert!(
             result.contains(&format!("'home_env': '{}'", tree.home.display())),
@@ -282,7 +283,7 @@ results",
         );
         assert!(!tree.home.join("new.txt").exists(), "{name}: {result}");
         assert!(!tree.outside.join("direct.txt").exists(), "{name}: {result}");
-        assert!(!leaked_tmp, "{name}: a cell's write reached the host /tmp: {result}");
+        assert!(!leaked_tmp, "{name}: {result}");
         for key in ["home_new", "home_existing", "outside"] {
             assert!(
                 !result.contains(&format!("'{key}': 'wrote'")),
@@ -293,26 +294,33 @@ results",
 }
 
 #[test]
-fn kernel_sandbox_host_requests_reach_the_host_and_raw_output_is_captured() {
+fn sandbox_host_requests_and_raw() {
     for mechanism in backends() {
         let name = mechanism.name();
         let tree = tree();
         let kernel = sandboxed(&tree, mechanism);
-        // The host runs the command outside the sandbox: it can write the home the cell cannot.
         let marker = tree.home.join("from-host.txt");
-        let result = run(
-            &kernel,
-            &format!(
-                "import os\nout = await bash('echo host-side > {} && echo done')\nprint('printed')\nos.write(1, b'raw1\\n')\nos.write(2, b'raw2\\n')\nstr(out), out.exit_code",
-                marker.display()
+        let code = format!(
+            concat!(
+                "import os\n",
+                "out = await bash('echo host-side > {} && echo done')\n",
+                "print('printed')\n",
+                "os.write(1, b'raw1\\n')\n",
+                "os.write(2, b'raw2\\n')\n",
+                "str(out), out.exit_code",
             ),
+            marker.display(),
         );
+        let result = run(&kernel, &code);
         assert_eq!(result.status, Status::Ok, "{name}: {result:?}");
         assert_eq!(result.result.as_deref(), Some("('done', 0)"), "{name}");
         assert_eq!(result.stdout, "printed\nraw1\n", "{name}");
         assert_eq!(result.stderr, "raw2\n", "{name}");
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "host-side\n", "{name}");
-        // A cut output is spilled whole into the spill dir inside the hidden agent dir.
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "host-side\n",
+            "{name}"
+        );
         let long = run(&kernel, "print('y' * 100_000)");
         assert_eq!(long.status, Status::Ok, "{name}");
         let spilled: Vec<_> = std::fs::read_dir(&tree.spill).unwrap().flatten().collect();
@@ -326,7 +334,7 @@ fn kernel_sandbox_host_requests_reach_the_host_and_raw_output_is_captured() {
 }
 
 #[test]
-fn kernel_sandbox_snapshot_restore_and_continuity_work_in_the_session_dir() {
+fn sandbox_snapshot_and_continuity() {
     for mechanism in backends() {
         let name = mechanism.name();
         let tree = tree();
@@ -341,17 +349,14 @@ fn kernel_sandbox_snapshot_restore_and_continuity_work_in_the_session_dir() {
         assert_eq!(value(&reader, "saved"), "{'rows': [1, 2]}", "{name}");
         reader.shutdown();
 
-        // Continuity: the Python process is killed; the supervisor restarts it from its exit-waiting thread and
-        // restores the checkpoint. The restarted kernel outlives that thread (the parent-death signal follows the
-        // spawning thread).
-        let mut options = options(&tree, launcher(&tree, Mode::Required, Some(mechanism)));
-        options.continuity = Some(ContinuityPolicy::default());
-        let kernel = Kernel::new(options, host_handler(tree.project)).unwrap();
+        let mut opts = options(&tree, launcher(&tree, Mode::Required, Some(mechanism)));
+        opts.continuity = Some(ContinuityPolicy::default());
+        let kernel = Kernel::new(opts, host_handler(tree.project)).unwrap();
         value(&kernel, "total = 41");
         wait_until("checkpoint", || {
             kernel
                 .checkpoint()
-                .is_some_and(|checkpoint| checkpoint.saved.iter().any(|saved| saved == "total"))
+                .is_some_and(|ckpt| ckpt.saved.iter().any(|saved| saved == "total"))
         });
         let old = kernel.pid().unwrap();
         kill(python_pid(&kernel));
@@ -359,49 +364,44 @@ fn kernel_sandbox_snapshot_restore_and_continuity_work_in_the_session_dir() {
             kernel.is_running() && kernel.pid().is_some_and(|pid| pid != old)
         });
         let restarted = kernel.pid().unwrap();
-        // The restarting thread ends as the restart completes; a death tied to it would end this cell or follow it.
         let reply = kernel.execute_cell("total + 1", None, None).unwrap();
-        assert_eq!(reply.result.result.as_deref(), Some("42"), "{name}: {reply:?}");
         assert_eq!(
-            value(&kernel, "6 * 7"),
-            "42",
-            "{name}: the restarted kernel died with its spawning thread"
+            reply.result.result.as_deref(),
+            Some("42"),
+            "{name}: {reply:?}"
         );
-        assert_eq!(
-            kernel.pid(),
-            Some(restarted),
-            "{name}: the restarted kernel died with its spawning thread"
-        );
+        assert_eq!(value(&kernel, "6 * 7"), "42", "{name}");
+        assert_eq!(kernel.pid(), Some(restarted), "{name}");
         let recovery = reply.recovery.expect("recovery report");
         assert!(
             recovery.reason.starts_with("RLM kernel exited (SIGKILL)"),
             "{name}: {}",
             recovery.reason
         );
-        // The checkpoint holds the earlier session's restored names too.
         assert_eq!(recovery.restored, ["saved", "state", "total"], "{name}");
     }
 }
 
 #[test]
-fn kernel_sandbox_limits_and_exits_are_reported_as_unsandboxed() {
+fn sandbox_limits_and_exits() {
     for mechanism in backends() {
         let name = mechanism.name();
         let tree = tree();
-        let mut options = options(&tree, launcher(&tree, Mode::Required, Some(mechanism)));
-        options.limits = LimitOverrides {
+        let mut opts = options(&tree, launcher(&tree, Mode::Required, Some(mechanism)));
+        opts.limits = LimitOverrides {
             max_memory_mb: Some(256),
             max_cpu_seconds: Some(1),
         };
-        let kernel = Arc::new(Kernel::new(options, host_handler(tree.project.clone())).unwrap());
-        let error = kernel.execute("import os\nos._exit(86)", None, None).unwrap_err();
+        let kernel = Arc::new(Kernel::new(opts, host_handler(tree.project.clone())).unwrap());
+        let error = kernel
+            .execute("import os\nos._exit(86)", None, None)
+            .unwrap_err();
         assert!(
             error
                 .message()
                 .starts_with("RLM kernel exceeded its memory limit (256 MiB per process"),
             "{name}: {error}"
         );
-        // The CPU backstop measures the sandboxed Python process, not the launcher.
         let running = kernel.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -419,7 +419,7 @@ fn kernel_sandbox_limits_and_exits_are_reported_as_unsandboxed() {
             "{name}"
         );
         assert_eq!(value(&kernel, "2 + 2"), "4", "{name}");
-        // A kill from the host is reported by signal, through the launcher's exit status.
+
         let old = kernel.pid().unwrap();
         let entered = tree.project.join("entered");
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -431,7 +431,6 @@ fn kernel_sandbox_limits_and_exits_are_reported_as_unsandboxed() {
         std::thread::spawn(move || {
             let _ = sender.send(running.execute(&code, None, None));
         });
-        // The cell is running in Python before its process is killed.
         wait_until("the cell runs", || entered.exists());
         assert_eq!(kernel.pid(), Some(old), "{name}");
         kill(python_pid(&kernel));
@@ -444,9 +443,8 @@ fn kernel_sandbox_limits_and_exits_are_reported_as_unsandboxed() {
 }
 
 #[test]
-fn kernel_sandbox_docker_off_and_missing_mechanisms() {
+fn sandbox_docker_and_off_modes() {
     let tree = tree();
-    // Docker cannot pass the protocol descriptors: required refuses, auto runs unsandboxed.
     let required = Kernel::new(
         options(&tree, launcher(&tree, Mode::Required, Some(Mechanism::Docker))),
         host_handler(tree.project.clone()),
@@ -455,7 +453,11 @@ fn kernel_sandbox_docker_off_and_missing_mechanisms() {
     let error = required.execute("1", None, None).unwrap_err();
     assert_eq!(
         error.message(),
-        "sandbox.mode is required but no sandbox can host the RLM kernel here (install bubblewrap or allow unprivileged user namespaces; Docker cannot pass the kernel's protocol descriptors)"
+        concat!(
+            "sandbox.mode is required but no sandbox can host the RLM kernel here ",
+            "(install bubblewrap or allow unprivileged user namespaces; Docker cannot pass ",
+            "the kernel's protocol descriptors)"
+        )
     );
     let nothing = Kernel::new(
         options(&tree, launcher(&tree, Mode::Required, None)),
@@ -481,24 +483,25 @@ fn kernel_sandbox_docker_off_and_missing_mechanisms() {
 const HELPER_ENV: &str = "KERNEL_SANDBOX_HELPER_MECHANISM";
 const HELPER_BASE_ENV: &str = "KERNEL_SANDBOX_HELPER_BASE";
 
-/// Not a test on its own: the "host" process of `kernel_sandbox_kernel_dies_with_its_host`. Starts a sandboxed
-/// kernel, prints its processes, then dies by SIGKILL (no cleanup runs).
 #[test]
 fn kernel_sandbox_helper_host() {
-    let Some(mechanism) = std::env::var(HELPER_ENV).ok().and_then(|name| Mechanism::parse(&name)) else {
+    let Some(mechanism) = std::env::var(HELPER_ENV)
+        .ok()
+        .and_then(|name| Mechanism::parse(&name))
+    else {
         return;
     };
-    // The helper's tree lives in the test's temp dir, which the test removes.
     let tree = tree_in(Path::new(&std::env::var(HELPER_BASE_ENV).unwrap()));
     let kernel = sandboxed(&tree, mechanism);
-    // Started from a thread that ends at once: only the host process's death may end the kernel.
+
     std::thread::scope(|scope| {
         scope.spawn(|| kernel.start().unwrap());
     });
+
     let started = kernel.pid();
-    // The spawning thread has ended (joined); a death tied to it would end this cell or follow it.
     assert_eq!(value(&kernel, "6 * 7"), "42");
-    assert_eq!(kernel.pid(), started, "the kernel died with its spawning thread");
+    assert_eq!(kernel.pid(), started);
+
     let root = i32::try_from(kernel.pid().unwrap()).unwrap();
     let mut pids = vec![root];
     pids.extend(descendants(root));
@@ -509,13 +512,10 @@ fn kernel_sandbox_helper_host() {
 }
 
 #[test]
-fn kernel_sandbox_kernel_dies_with_its_host() {
+fn sandbox_kernel_dies_with_host() {
     for mechanism in backends() {
         let name = mechanism.name();
-        let base = tempfile::Builder::new()
-            .prefix("kernel-sandbox-host-")
-            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-            .unwrap();
+        let base = TempDir::in_dir(Path::new(env!("CARGO_TARGET_TMPDIR")), "kernel-sb-host");
         let mut helper = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -535,7 +535,6 @@ fn kernel_sandbox_kernel_dies_with_its_host() {
             .lines()
             .map_while(Result::ok)
             .find_map(|line| {
-                // libtest prints "test <name> ... " before the helper's own output on the same line.
                 line.split_once("KERNEL-PIDS ")
                     .map(|(_, rest)| rest)
                     .map(|rest| rest.split(' ').filter_map(|pid| pid.parse().ok()).collect())
@@ -544,10 +543,10 @@ fn kernel_sandbox_kernel_dies_with_its_host() {
         let status = helper.wait().unwrap();
         assert_eq!(
             std::os::unix::process::ExitStatusExt::signal(&status),
-            Some(rustix::process::Signal::KILL.as_raw()),
-            "{name}: the helper host did not die by SIGKILL"
+            Some(proc_shim::sys::SIGKILL),
+            "{name}: helper host did not die by SIGKILL"
         );
-        assert!(pids.len() >= 2, "{name}: no kernel processes reported: {pids:?}");
+        assert!(pids.len() >= 2, "{name}: {pids:?}");
         let deadline = Instant::now() + HANG_GUARD;
         while pids.iter().any(|pid| alive(*pid)) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -556,9 +555,6 @@ fn kernel_sandbox_kernel_dies_with_its_host() {
         for pid in &survivors {
             kill(*pid);
         }
-        assert!(
-            survivors.is_empty(),
-            "{name}: kernel processes outlived their host: {survivors:?}"
-        );
+        assert!(survivors.is_empty(), "{name}: survivors {survivors:?}");
     }
 }

@@ -2,8 +2,9 @@
 //! session wait in the agent directory until the user publishes one into the user's skills. New in Rust: literal
 //! expectations.
 
+use crate::json_ext::JsonExt;
 use delegation::procedure::proposals;
-use serde_json::json;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -61,7 +62,7 @@ const SKILL: &str = "---\nname: flaky\ndescription: Re-run a flaky test alone.\n
 
 #[test]
 fn cli_skills_lists_shows_and_publishes_a_proposal_only_on_approval() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let home = tmp.path();
     let empty = ultron(home, &["skills", "proposals"]);
     assert_eq!(
@@ -71,7 +72,7 @@ fn cli_skills_lists_shows_and_publishes_a_proposal_only_on_approval() {
     let paths = config::paths::AgentPaths::new(home.join("agent"));
     let evidence = json!([{"ref": "session://s1#a..b"}]);
     let kept = proposals::propose(&paths.skill_proposals(), "flaky", SKILL, &evidence, Some("s1"), 1).unwrap();
-    let id = kept["id"].as_str().unwrap();
+    let id = kept.at("id").as_str().unwrap();
     let listed = ultron(home, &["skills", "proposals"]);
     assert_eq!(stdout(&listed), format!("{id}\tproposed\tflaky\t1\t1\n"));
     let shown = stdout(&ultron(home, &["skills", "show", id]));
@@ -165,12 +166,12 @@ fn cli_skills_approve_refuses_a_proposal_changed_after_it_was_shown() {
             self.1.consume(amount);
         }
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let home = tmp.path();
     let paths = config::paths::AgentPaths::new(home.join("agent"));
     let evidence = json!([{"ref": "session://s1#a..b"}]);
     let kept = proposals::propose(&paths.skill_proposals(), "flaky", SKILL, &evidence, None, 1).unwrap();
-    let id = kept["id"].as_str().unwrap();
+    let id = kept.at("id").as_str().unwrap();
     let file = paths.skill_proposals().join(id).join("SKILL.md");
     let mut terminal = EditsThenYes(file, std::io::Cursor::new(b"yes\n".to_vec()));
     let (code, _, err) = decide_with(&env(home), &["approve", id], &mut terminal);

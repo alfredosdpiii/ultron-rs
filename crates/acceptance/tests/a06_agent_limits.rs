@@ -11,15 +11,16 @@ use agents_support::{Memory, Options, aborted, fixture};
 use common::{Recorder, kernel_in, run, value};
 use delegation::usage::{UsageLedger, UsageLimits};
 use kernel::Status;
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonMap as Map;
 use std::sync::Arc;
 use std::time::Duration;
 
 #[test]
 fn acceptance_a06_a_request_larger_than_the_rpc_frame_never_reaches_the_host_from_python() {
     let (handler, requests) =
-        Recorder::new(|_: &str, _: Map<String, Value>, _: &kernel::Signal| Ok(json!({ "id": "stored" })));
-    let dir = tempfile::tempdir().unwrap();
+        Recorder::new(|_: &str, _: Map, _: &kernel::Signal| Ok(json!({ "id": "stored" })));
+    let dir = crate::common::temp::tempdir().unwrap();
     let kernel = kernel_in(dir.path(), handler);
     value(&kernel, "kept = 1");
     // Refused in the cell (a ValueError), so the kernel and its variables survive.
@@ -65,20 +66,20 @@ fn acceptance_a06_an_agents_spawn_task_past_its_timeout_is_cancelled_with_a_dura
             json!({ "definition": "security-reviewer@1", "input": { "request": "review" }, "timeout_ms": 50 }),
         )
         .unwrap();
-    let result = host.call("agents.result", json!({ "id": spawned["id"] })).unwrap();
+    let result = host.call("agents.result", json!({ "id": spawned.at("id") })).unwrap();
     assert_eq!(
-        (result["status"].clone(), result["error"].clone()),
+        (result.at("status").clone(), result.at("error").clone()),
         (json!("cancelled"), json!("Ultron task exceeded 50ms timeout"))
     );
     host.agents.close();
     // A new host over the same journal sees the committed terminal result.
     let reopened = hanging(&store, None);
-    let inspected = reopened.call("agents.inspect", json!({ "id": spawned["id"] })).unwrap();
-    assert_eq!(inspected["state"], "cancelled");
+    let inspected = reopened.call("agents.inspect", json!({ "id": spawned.at("id") })).unwrap();
+    assert_eq!(inspected.at("state"), "cancelled");
     assert_eq!(
         (
-            inspected["result"]["status"].clone(),
-            inspected["result"]["error"].clone()
+            inspected.at("result").at("status").clone(),
+            inspected.at("result").at("error").clone()
         ),
         (json!("cancelled"), json!("Ultron task exceeded 50ms timeout"))
     );
@@ -99,7 +100,7 @@ fn acceptance_a06_the_root_wall_deadline_caps_task_timeouts_and_rejects_work_aft
         )
         .unwrap();
     assert_eq!(
-        host.call("agents.result", json!({ "id": spawned["id"] })).unwrap()["status"],
+        host.call("agents.result", json!({ "id": spawned.at("id") })).unwrap().at("status"),
         "cancelled"
     );
     std::thread::sleep(Duration::from_millis(200));

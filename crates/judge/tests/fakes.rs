@@ -1,18 +1,29 @@
-//! Fakes for the judge's tests: a scripted transport (what Jev and d1 answer), a scripted chat model, a loopback
-//! HTTP server for the real transport, and keys built at run time.
-#![allow(dead_code, reason = "shared test helper used across integration test binaries")]
+//! Fakes for the judge's tests: a scripted transport (what Jev and d1 answer), a scripted chat
+//! model, a loopback HTTP server for the real transport, and keys built at run time.
+#![allow(
+    dead_code,
+    reason = "shared test helper used across integration test binaries"
+)]
 
 use ai::{AssistantMessage, TranscriptContext};
 use blocking_http::{HttpRequest, HttpResponse, Transport, TransportError};
 use judge::backend::KeySource;
 use judge::chat::ChatModel;
 use kernel::Signal;
-use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::{JsonDecode, JsonMap, JsonValue, json_object};
+
+pub fn parse_json(text: &str) -> JsonValue {
+    ultron_json::parse(text).unwrap()
+}
+
+pub fn parse_bytes(bytes: &[u8]) -> JsonValue {
+    ultron_json::parse(std::str::from_utf8(bytes).unwrap()).unwrap()
+}
 
 /// An obviously fake key, assembled at run time.
 pub fn fake_key(name: &str) -> String {
@@ -29,14 +40,14 @@ pub fn key(value: Option<&str>) -> KeySource {
 pub struct Sent {
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Value,
+    pub body: JsonValue,
     pub timeout: Duration,
 }
 
 /// One scripted answer of the transport.
 pub type Outcome = Result<HttpResponse, TransportError>;
 /// What the loopback server saw: path, authorization, body.
-pub type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
+pub type Seen = Arc<Mutex<Vec<(String, String, JsonValue)>>>;
 /// A loopback answer: status, headers, body.
 pub type Canned = (u16, Vec<(&'static str, String)>, String);
 
@@ -47,7 +58,7 @@ pub struct FakeTransport {
     pub sent: Mutex<Vec<Sent>>,
 }
 
-pub fn ok(body: Value) -> Result<HttpResponse, TransportError> {
+pub fn ok(body: JsonValue) -> Result<HttpResponse, TransportError> {
     Ok(HttpResponse {
         status: 200,
         retry_after: None,
@@ -76,7 +87,7 @@ impl FakeTransport {
     }
 
     pub fn urls(&self) -> Vec<String> {
-        self.sent().into_iter().map(|s| s.url).collect()
+        self.sent().into_iter().map(|req| req.url).collect()
     }
 }
 
@@ -91,13 +102,14 @@ impl Transport for FakeTransport {
         let body = request
             .body
             .as_ref()
-            .map_or(Value::Null, |b| serde_json::from_slice(b).unwrap());
+            .map_or(JsonValue::Null, |bytes| parse_bytes(bytes));
         self.sent.lock().unwrap().push(Sent {
             url: request.url.clone(),
             headers: request.headers.clone(),
             body,
             timeout,
         });
+
         let mut scripts = self.scripts.lock().unwrap();
         let script = scripts
             .iter_mut()
@@ -108,37 +120,60 @@ impl Transport for FakeTransport {
 }
 
 /// A SubQ Snap answer to a single yes/no question `q`.
-pub fn subq_yes_no(p: f64, input_tokens: u64, cost: Option<f64>) -> Value {
-    let mut usage = json!({"input_tokens": input_tokens, "output_tokens": 0});
-    if let Some(cost) = cost {
-        usage["cost"] = json!(cost);
+pub fn subq_yes_no(prob: f64, input_tokens: u64, cost: Option<f64>) -> JsonValue {
+    let mut usage = JsonMap::new();
+    usage.insert("input_tokens".into(), JsonValue::from(input_tokens));
+    usage.insert("output_tokens".into(), JsonValue::from(0_u64));
+    if let Some(amount) = cost {
+        usage.insert("cost".into(), JsonValue::from(amount));
     }
-    json!({"answers": {"q": {"noul": p}}, "model": "subq-snap-1.3", "usage": usage})
+    json_object! {
+        "answers" => json_object! { "q" => json_object! { "noul" => prob } },
+        "model" => "subq-snap-1.3",
+        "usage" => JsonValue::Object(usage),
+    }
 }
 
 /// A Jev answer to a single yes/no question `q`.
-pub fn jev_yes_no(p: f64, cost: Option<f64>) -> Value {
-    let mut usage = json!({"input_tokens": 400, "output_tokens": 42});
-    if let Some(cost) = cost {
-        usage["cost"] = json!(cost);
+pub fn jev_yes_no(prob: f64, cost: Option<f64>) -> JsonValue {
+    let mut usage = JsonMap::new();
+    usage.insert("input_tokens".into(), JsonValue::from(400_u64));
+    usage.insert("output_tokens".into(), JsonValue::from(42_u64));
+    if let Some(amount) = cost {
+        usage.insert("cost".into(), JsonValue::from(amount));
     }
-    json!({"answers": {"q": {"noul": p}}, "model": "jev-1.13", "usage": usage})
+    json_object! {
+        "answers" => json_object! { "q" => json_object! { "noul" => prob } },
+        "model" => "jev-1.13",
+        "usage" => JsonValue::Object(usage),
+    }
 }
 
 /// A d1 answer to a single choice question `q`.
-pub fn d1_choice(choice: &str, confidence: f64) -> Value {
-    json!({"answers": {"q": {"choice": choice, "confidence": confidence, "probabilities": {choice: confidence}}}, "ms": 194.3})
+pub fn d1_choice(choice: &str, confidence: f64) -> JsonValue {
+    let mut probs = JsonMap::new();
+    probs.insert(choice.to_string(), JsonValue::from(confidence));
+    json_object! {
+        "answers" => json_object! {
+            "q" => json_object! {
+                "choice" => choice,
+                "confidence" => confidence,
+                "probabilities" => JsonValue::Object(probs),
+            },
+        },
+        "ms" => 194.3_f64,
+    }
 }
 
 /// A chat model answering with the scripted `answer` arguments (or failing), at a known cost.
 #[derive(Default)]
 pub struct FakeChat {
-    pub replies: Mutex<VecDeque<Result<Value, String>>>,
+    pub replies: Mutex<VecDeque<Result<JsonValue, String>>>,
     pub asked: Mutex<Vec<(String, TranscriptContext)>>,
 }
 
 impl FakeChat {
-    pub fn answering(replies: Vec<Result<Value, String>>) -> Arc<FakeChat> {
+    pub fn answering(replies: Vec<Result<JsonValue, String>>) -> Arc<FakeChat> {
         Arc::new(FakeChat {
             replies: Mutex::new(replies.into_iter().collect()),
             asked: Mutex::default(),
@@ -146,25 +181,41 @@ impl FakeChat {
     }
 
     pub fn models(&self) -> Vec<String> {
-        self.asked.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(model, _)| model.clone())
+            .collect()
     }
 }
 
 /// An assistant message calling `answer` with `arguments`, from `model_ref`, costing $0.002.
-pub fn answer_message(model_ref: &str, arguments: Value) -> AssistantMessage {
+pub fn answer_message(model_ref: &str, arguments: JsonValue) -> AssistantMessage {
     let (provider, model) = model_ref.split_once('/').unwrap();
-    serde_json::from_value(json!({
-        "role": "assistant",
-        "content": [{"type": "toolCall", "id": "call-1", "name": "answer", "arguments": arguments}],
-        "api": "anthropic-messages",
-        "provider": provider,
-        "model": model,
-        "usage": {"input": 300, "output": 20, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 320,
-            "cost": {"input": 0.0015, "output": 0.0005, "cacheRead": 0, "cacheWrite": 0, "total": 0.002}},
-        "stopReason": "toolUse",
-        "timestamp": 0,
-    }))
-    .unwrap()
+    let usage = parse_json(
+        r#"{"input": 300, "output": 20, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 320,
+            "cost": {"input": 0.0015, "output": 0.0005, "cacheRead": 0, "cacheWrite": 0, "total": 0.002}}"#,
+    );
+
+    let content = JsonValue::Array(vec![json_object! {
+        "type" => "toolCall",
+        "id" => "call-1",
+        "name" => "answer",
+        "arguments" => arguments,
+    }]);
+
+    let payload = json_object! {
+        "role" => "assistant",
+        "content" => content,
+        "api" => "anthropic-messages",
+        "provider" => provider,
+        "model" => model,
+        "usage" => usage,
+        "stopReason" => "toolUse",
+        "timestamp" => 0_i64,
+    };
+    AssistantMessage::from_json(&payload).unwrap()
 }
 
 impl ChatModel for FakeChat {
@@ -188,57 +239,73 @@ impl ChatModel for FakeChat {
     }
 }
 
-/// A loopback HTTP server answering each connection with the next `(status, headers, body)` after an optional
-/// hold; it records each request's path, headers and body. Ends after the last answer.
+fn read_request_parts(stream: &std::net::TcpStream) -> Option<(String, String, JsonValue)> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).ok()?;
+
+    let mut length = 0usize;
+    let mut authorization = String::new();
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authorization = value.trim().to_string();
+            }
+        }
+    }
+
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    let parsed_body = std::str::from_utf8(&body)
+        .ok()
+        .and_then(|text| ultron_json::parse(text).ok())
+        .unwrap_or(JsonValue::Null);
+    Some((path, authorization, parsed_body))
+}
+
+/// A loopback HTTP server answering each connection with the next `(status, headers, body)` after
+/// an optional hold; it records each request's path, headers and body. Ends after the last answer.
 pub fn serve(answers: Vec<Canned>) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let seen: Seen = Arc::default();
     let log = seen.clone();
+
     std::thread::spawn(move || {
         let mut answers = answers.into_iter();
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request_line = String::new();
-            if reader.read_line(&mut request_line).is_err() {
+            let Some(parts) = read_request_parts(&stream) else {
                 continue;
-            }
-            let mut length = 0;
-            let mut authorization = String::new();
-            loop {
-                let mut header = String::new();
-                if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = header.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        length = v.trim().parse().unwrap_or(0);
-                    }
-                    if k.eq_ignore_ascii_case("authorization") {
-                        authorization = v.trim().to_string();
-                    }
-                }
-            }
-            let mut body = vec![0; length];
-            let _ = reader.read_exact(&mut body);
-            let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_string();
-            log.lock().unwrap().push((
-                path,
-                authorization,
-                serde_json::from_slice(&body).unwrap_or(Value::Null),
-            ));
-            let Some((status, headers, text)) = answers.next() else {
+            };
+            log.lock().unwrap().push(parts);
+
+            let Some((status_code, headers, text)) = answers.next() else {
                 return;
             };
-            let mut head = format!("HTTP/1.1 {status} X\r\n");
+            let mut head = format!("HTTP/1.1 {status_code} X\r\n");
             for (name, value) in headers {
                 head.push_str(&format!("{name}: {value}\r\n"));
             }
-            head.push_str(&format!("content-length: {}\r\nconnection: close\r\n\r\n", text.len()));
+            head.push_str(&format!(
+                "content-length: {}\r\nconnection: close\r\n\r\n",
+                text.len()
+            ));
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(text.as_bytes());
         }
     });
+
     (base, seen)
 }

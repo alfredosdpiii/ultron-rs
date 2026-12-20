@@ -13,7 +13,8 @@ use delegation::usage::UsageLedger;
 use inference::{FrameSession, Frames, Inference, MemoryTraceStore, ModelSettings};
 use kernel::store::MemoryDocumentStore;
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::frames::{StackFrameTasks, frame_runner};
 use std::future::Future;
 use std::pin::Pin;
@@ -25,7 +26,7 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The scripted frame model (TS `MODEL`).
 fn model() -> Model {
-    serde_json::from_value(json!({
+    ultron_json::JsonDecode::from_json(&json!({
         "id": "frame-model", "name": "Frame model", "api": "openai-completions", "provider": "fake",
         "baseUrl": "http://fake.invalid/v1", "reasoning": false, "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
@@ -59,18 +60,18 @@ struct Call {
 
 impl Call {
     fn messages(&self, role: &str) -> Vec<String> {
-        self.body["messages"]
+        self.body.at("messages")
             .as_array()
             .unwrap()
             .iter()
-            .filter(|m| m["role"] == role)
-            .map(|m| match &m["content"] {
+            .filter(|m| m.at("role") == role)
+            .map(|m| match m.at("content").as_value() {
                 Value::String(text) => text.clone(),
                 other => other
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|p| p["text"].as_str())
+                    .filter_map(|p| p.at("text").as_str())
                     .collect::<Vec<_>>()
                     .join(""),
             })
@@ -86,9 +87,9 @@ impl Call {
         self.messages("user").first().cloned().unwrap_or_default()
     }
     fn max_tokens(&self) -> u64 {
-        self.body["max_completion_tokens"]
+        self.body.at("max_completion_tokens")
             .as_u64()
-            .or(self.body["max_tokens"].as_u64())
+            .or(self.body.at("max_tokens").as_u64())
             .unwrap()
     }
 }
@@ -130,7 +131,7 @@ impl Drop for Held {
 impl Transport for Scripted {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         let call = Call {
-            body: serde_json::from_str(&request.body).unwrap(),
+            body: ultron_json::parse(&request.body).unwrap(),
         };
         let reply = (self.script)(&call);
         let bytes = request.body.len() as u64;
@@ -146,7 +147,7 @@ impl Transport for Scripted {
             if let Some(flag) = &reply.wait {
                 // Pending until released (the flag has no wake of its own: looked at every millisecond).
                 while !flag.load(Ordering::SeqCst) {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    ultron_async::sleep(std::time::Duration::from_millis(1)).await;
                 }
             }
             held.armed = false;
@@ -188,7 +189,7 @@ struct Setup {
     frames: Arc<FrameSession>,
     traces: Arc<MemoryTraceStore>,
     transport: Arc<Scripted>,
-    context: tempfile::TempDir,
+    context: crate::common::temp::TempDir,
 }
 
 fn setup(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Setup {
@@ -214,7 +215,7 @@ fn setup(script: impl Fn(&Call) -> Reply + Send + Sync + 'static) -> Setup {
             calls: Mutex::default(),
             dropped: Arc::default(),
         }),
-        context: tempfile::tempdir().unwrap(),
+        context: crate::common::temp::tempdir().unwrap(),
     }
 }
 
@@ -222,7 +223,7 @@ impl Setup {
     /// The request handler of `lane`, as the session builds it for each cell.
     fn handler(&self, lane: &str) -> Frames {
         let refuse: Arc<dyn HostHandler> =
-            Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Err(format!("not wired: {kind}")));
+            Arc::new(|kind: &str, _: Map, _: &Signal| Err(format!("not wired: {kind}")));
         let inference = Inference::new(
             refuse,
             model(),
@@ -250,11 +251,11 @@ impl Setup {
     /// The journal's `rlm-frame@1` tasks: `(state, lane)`.
     fn frame_tasks(&self) -> Vec<Value> {
         let status = self.agents.handle("agents.status", json!({}), "main", None).unwrap();
-        status["tasks"]
+        status.at("tasks")
             .as_array()
             .unwrap()
             .iter()
-            .filter(|task| task["definition"] == "rlm-frame@1")
+            .filter(|task| task.at("definition") == "rlm-frame@1")
             .cloned()
             .collect()
     }
@@ -262,7 +263,7 @@ impl Setup {
     fn frame_states(&self) -> Vec<String> {
         self.frame_tasks()
             .iter()
-            .map(|task| task["state"].as_str().unwrap().to_string())
+            .map(|task| task.at("state").as_str().unwrap().to_string())
             .collect()
     }
 }
@@ -310,8 +311,8 @@ fn acceptance_a47_host_the_frame_is_a_journaled_task_seeing_only_its_task_and_vi
                 "contract": {"type": "integer"}}),
         )
         .unwrap();
-    assert_eq!(reply["status"], "complete");
-    assert_eq!(reply["value"], 2);
+    assert_eq!(reply.at("status"), "complete");
+    assert_eq!(reply.at("value"), 2);
     let calls = s.calls();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].system().contains("inference frame"));
@@ -322,10 +323,10 @@ fn acceptance_a47_host_the_frame_is_a_journaled_task_seeing_only_its_task_and_vi
     // The frame is an ordinary journaled task, and its observation names it.
     let tasks = s.frame_tasks();
     assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0]["state"], "completed");
-    assert_eq!(reply["task_id"], tasks[0]["id"]);
-    assert_eq!(reply["spent"]["calls"], 1);
-    assert!(reply["spent"]["tokens"].as_u64().unwrap() > 0);
+    assert_eq!(tasks[0].at("state"), "completed");
+    assert_eq!(reply.at("task_id"), tasks[0].at("id"));
+    assert_eq!(reply.at("spent").at("calls"), 1);
+    assert!(reply.at("spent").at("tokens").as_u64().unwrap() > 0);
 }
 
 #[test]
@@ -350,14 +351,14 @@ fn acceptance_a49_host_a_map_of_8_frames_under_calls_6_runs_6_and_marks_2_incomp
         )
         .unwrap();
     assert_eq!(s.calls().len(), 6);
-    let results = reply["results"].as_array().unwrap();
-    let statuses: Vec<&str> = results.iter().map(|r| r["status"].as_str().unwrap()).collect();
+    let results = reply.at("results").as_array().unwrap();
+    let statuses: Vec<&str> = results.iter().map(|r| r.at("status").as_str().unwrap()).collect();
     assert_eq!(statuses, [["complete"; 6].as_slice(), &["incomplete"; 2]].concat());
-    let values: Vec<Value> = results[..6].iter().map(|r| r["value"].clone()).collect();
+    let values: Vec<Value> = results[..6].iter().map(|r| r.at("value").clone()).collect();
     assert_eq!(values, ["0", "1", "2", "3", "4", "5"].map(|v| json!(v)));
-    assert_eq!(results[6]["reason"], "budget_exhausted");
-    assert_eq!(results[6]["remaining"]["calls"], 0);
-    assert_eq!(reply["budget"]["spent"]["calls"], 6);
+    assert_eq!(results[6].at("reason"), "budget_exhausted");
+    assert_eq!(results[6].at("remaining").at("calls"), 0);
+    assert_eq!(reply.at("budget").at("spent").at("calls"), 6);
     // Frames that never got a call are refused before admission: only the six that ran are tasks.
     assert_eq!(s.frame_states(), ["completed"; 6]);
 }
@@ -390,9 +391,9 @@ fn acceptance_a49_host_concurrent_siblings_hold_tranches_that_never_oversubscrib
         assert!(*cap <= 16_384u64.min(pool / 4), "{caps:?}");
     }
     assert!(caps.iter().sum::<u64>() < pool, "{caps:?}");
-    let results = reply["results"].as_array().unwrap();
-    assert!(results.iter().all(|r| r["status"] == "complete"));
-    assert_eq!(reply["budget"]["spent"]["tokens"], 8 * 108);
+    let results = reply.at("results").as_array().unwrap();
+    assert!(results.iter().all(|r| r.at("status") == "complete"));
+    assert_eq!(reply.at("budget").at("spent").at("tokens"), 8 * 108);
 }
 
 #[test]
@@ -408,14 +409,14 @@ fn acceptance_a49_host_when_the_pool_cannot_cover_a_request_the_frame_is_incompl
                 "contract": {"type": "integer"}, "budget": {"tokens": 700}, "concurrency": 1}),
         )
         .unwrap();
-    let results = reply["results"].as_array().unwrap();
-    assert_eq!(results[0]["status"], "complete");
+    let results = reply.at("results").as_array().unwrap();
+    assert_eq!(results[0].at("status"), "complete");
     assert_eq!(
-        (&results[1]["status"], &results[1]["reason"]),
+        (results[1].at("status").as_value(), results[1].at("reason").as_value()),
         (&json!("incomplete"), &json!("budget_exhausted"))
     );
     assert_eq!(s.calls().len(), 1);
-    assert!(reply["budget"]["spent"]["tokens"].as_u64().unwrap() <= 700);
+    assert!(reply.at("budget").at("spent").at("tokens").as_u64().unwrap() <= 700);
     // The second frame ran as a task that could not afford its first request: it failed, unsent.
     assert_eq!(s.frame_states(), ["completed", "failed"]);
 }
@@ -442,17 +443,17 @@ fn acceptance_a49_host_a_provider_failure_refunds_its_tranche_cache_reads_are_di
                 "contract": {"type": "integer"}, "budget": {"tokens": 50000}}),
         )
         .unwrap();
-    let results = reply["results"].as_array().unwrap();
-    assert_eq!(results[0]["status"], "error");
-    assert_eq!(results[0]["spent"], json!({"calls": 1, "tokens": 0}));
-    assert_eq!(results[1]["status"], "complete");
-    assert_eq!(results[1]["value"], 7);
-    assert_eq!(results[1]["spent"], json!({"calls": 1, "tokens": 210}));
+    let results = reply.at("results").as_array().unwrap();
+    assert_eq!(results[0].at("status"), "error");
+    assert_eq!(results[0].at("spent"), json!({"calls": 1, "tokens": 0}));
+    assert_eq!(results[1].at("status"), "complete");
+    assert_eq!(results[1].at("value"), 7);
+    assert_eq!(results[1].at("spent"), json!({"calls": 1, "tokens": 210}));
     // Nothing is left held: the whole pool minus what was charged remains.
-    assert_eq!(reply["budget"]["spent"], json!({"calls": 2, "tokens": 210}));
+    assert_eq!(reply.at("budget").at("spent"), json!({"calls": 2, "tokens": 210}));
     let status = s.usage.status(None).unwrap();
-    assert_eq!(status["activeReservations"], 0);
-    assert_eq!(status["usage"]["modelCalls"], 2);
+    assert_eq!(status.at("activeReservations"), 0);
+    assert_eq!(status.at("usage").at("modelCalls"), 2);
     // Both frames start together, so `agents.status` lists them in either order (admitted in the same millisecond);
     // which one failed is checked per frame above.
     let mut states = s.frame_states();
@@ -473,7 +474,7 @@ fn acceptance_a49_host_a_frame_without_depth_cannot_start_nested_frames() {
         let outer = scope.spawn(|| s.call("rlm.infer", json!({"task": "outer", "context": []})));
         wait_until("the outer frame's request", || s.calls().len() == 1);
         // A request from the outer frame's lane (its task's lane) is a nested frame with no depth left.
-        let lane = s.frame_tasks()[0]["id"]
+        let lane = s.frame_tasks()[0].at("id")
             .as_str()
             .map(|id| format!("ultron.rlm-frame.{id}"))
             .unwrap();
@@ -488,26 +489,26 @@ fn acceptance_a49_host_a_frame_without_depth_cannot_start_nested_frames() {
         release.store(true, Ordering::SeqCst);
         let nested = nested.unwrap();
         assert_eq!(
-            (&nested["status"], &nested["reason"]),
+            (nested.at("status").as_value(), nested.at("reason").as_value()),
             (&json!("incomplete"), &json!("depth_exhausted"))
         );
         assert_eq!(calls, 1);
-        assert_eq!(outer.join().unwrap().unwrap()["status"], "complete");
+        assert_eq!(outer.join().unwrap().unwrap().at("status"), "complete");
     });
     // The nested frame never became a task; its trace names the frame it was asked from.
     assert_eq!(s.frame_states(), ["completed"]);
     let listed = s.call("rlm.frames", json!({})).unwrap();
-    let frames = listed["frames"].as_array().unwrap();
+    let frames = listed.at("frames").as_array().unwrap();
     assert_eq!(frames.len(), 2);
-    let (nested, outer) = match frames[0]["reason"] == "depth_exhausted" {
+    let (nested, outer) = match frames[0].at("reason") == "depth_exhausted" {
         true => (&frames[0], &frames[1]),
         false => (&frames[1], &frames[0]),
     };
-    assert_eq!(nested["status"], "incomplete");
-    assert_eq!(nested["reason"], "depth_exhausted");
-    assert_eq!(nested["parentFrame"], outer["id"]);
-    assert_eq!(nested["callerTaskId"], s.frame_tasks()[0]["id"]);
-    assert_eq!(outer["taskId"], s.frame_tasks()[0]["id"]);
+    assert_eq!(nested.at("status"), "incomplete");
+    assert_eq!(nested.at("reason"), "depth_exhausted");
+    assert_eq!(nested.at("parentFrame"), outer.at("id"));
+    assert_eq!(nested.at("callerTaskId"), s.frame_tasks()[0].at("id"));
+    assert_eq!(outer.at("taskId"), s.frame_tasks()[0].at("id"));
 }
 
 #[test]
@@ -530,11 +531,11 @@ fn acceptance_a50_host_all_in_flight_frames_are_cancelled_and_the_map_returns_pe
         cell.abort("user pressed Esc");
         pending.join().unwrap().unwrap()
     });
-    let statuses: Vec<&str> = reply["results"]
+    let statuses: Vec<&str> = reply.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["status"].as_str().unwrap())
+        .map(|r| r.at("status").as_str().unwrap())
         .collect();
     assert_eq!(statuses, ["error"; 4]);
     // Every frame's request was dropped unanswered (its lane aborted), and every frame task is cancelled.
@@ -550,19 +551,19 @@ fn acceptance_a50_host_all_in_flight_frames_are_cancelled_and_the_map_returns_pe
     // Cancelled by the cell's abort (not by their own timeout).
     for task in s.frame_tasks() {
         assert_eq!(
-            task["result"]["error"], "Inference cancelled: the calling cell was aborted",
+            task.at("result").at("error"), "Inference cancelled: the calling cell was aborted",
             "{task}"
         );
     }
     // The per-item errors stay observable after the abort: each frame's trace records its error.
     let listed = s.call("rlm.frames", json!({})).unwrap();
-    let traced: Vec<&Value> = listed["frames"].as_array().unwrap().iter().collect();
+    let traced: Vec<&Value> = listed.at("frames").as_array().unwrap().iter().collect();
     assert_eq!(traced.len(), 4);
-    assert!(traced.iter().all(|frame| frame["status"] == "error"), "{listed}");
-    for result in reply["results"].as_array().unwrap() {
-        let trace = s.call("rlm.frames", json!({"id": result["trace_id"]})).unwrap();
-        assert_eq!(trace["status"], "error");
-        assert_eq!(trace["taskId"], result["task_id"]);
+    assert!(traced.iter().all(|frame| frame.at("status") == "error"), "{listed}");
+    for result in reply.at("results").as_array().unwrap() {
+        let trace = s.call("rlm.frames", json!({"id": result.at("trace_id")})).unwrap();
+        assert_eq!(trace.at("status"), "error");
+        assert_eq!(trace.at("taskId"), result.at("task_id"));
     }
 }
 
@@ -579,22 +580,22 @@ fn acceptance_a47_host_traces_are_stored_as_session_values_and_listed_newest_fir
         .call("rlm.infer", json!({"task": "second", "context": [literal("b")]}))
         .unwrap();
     let listed = s.call("rlm.frames", json!({})).unwrap();
-    let ids: Vec<&Value> = listed["frames"].as_array().unwrap().iter().map(|f| &f["id"]).collect();
-    assert_eq!(ids, [&second["trace_id"], &first["trace_id"]]);
-    let trace = s.call("rlm.frames", json!({"id": first["trace_id"]})).unwrap();
+    let ids: Vec<&Value> = listed.at("frames").as_array().unwrap().iter().map(|f| f.at("id").as_value()).collect();
+    assert_eq!(ids, [second.at("trace_id").as_value(), first.at("trace_id").as_value()]);
+    let trace = s.call("rlm.frames", json!({"id": first.at("trace_id")})).unwrap();
     assert_eq!(
-        (&trace["id"], &trace["status"], &trace["task"], &trace["value"]),
-        (&first["trace_id"], &json!("complete"), &json!("first"), &json!("42"))
+        (trace.at("id").as_value(), trace.at("status").as_value(), trace.at("task").as_value(), trace.at("value").as_value()),
+        (first.at("trace_id").as_value(), &json!("complete"), &json!("first"), &json!("42"))
     );
     let documents = s.traces.documents.lock().unwrap();
     assert!(documents.contains_key("index"));
     // The trace records view metadata, never the materialized text.
-    let stored = documents[first["trace_id"].as_str().unwrap()].to_string();
+    let stored = documents[first.at("trace_id").as_str().unwrap()].to_string();
     assert!(!stored.contains("\"text\""));
     drop(documents);
     // Another handler of the session (a later cell) reads the same traces.
     let later = s
-        .call_with("rlm.frames", json!({"id": second["trace_id"]}), "main", &Signal::new())
+        .call_with("rlm.frames", json!({"id": second.at("trace_id")}), "main", &Signal::new())
         .unwrap();
-    assert_eq!(later["task"], "second");
+    assert_eq!(later.at("task"), "second");
 }

@@ -19,6 +19,9 @@
 //! the inner handler. Modules start once, on the first request of any type. Requests carry the calling lane, the
 //! task that owns it (from the [`TaskHost`]) and the host's task operations.
 
+#[macro_use]
+mod json_macro;
+
 pub mod artifacts;
 pub mod cell_hints;
 pub mod code_skills;
@@ -27,6 +30,7 @@ pub mod durable_work;
 pub mod family;
 pub mod goal;
 pub mod hints;
+
 pub mod images;
 pub mod instances;
 pub mod memory;
@@ -35,6 +39,7 @@ pub mod memory_pointers;
 pub mod memory_records;
 pub mod progress;
 pub mod prompt_schedule;
+
 pub mod schedule_tick;
 pub mod schedules;
 pub mod sessions;
@@ -46,8 +51,8 @@ pub mod tool_calls;
 pub mod util;
 
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue};
 
 pub use artifacts::{FileKeyedDocuments, KeyedDocuments, MemoryKeyedDocuments};
 pub use code_skills::{CodeSkillKind, CodeSkills, CodeSkillsOptions};
@@ -71,7 +76,7 @@ pub use tool_calls::{ToolCallEnd, ToolCalls, ToolInfo, ToolRunner};
 /// One host request as a module sees it (TS `HostModuleRequest` plus the `NativeHostApi`).
 pub struct Request<'a> {
     pub kind: &'a str,
-    pub payload: &'a Map<String, Value>,
+    pub payload: &'a JsonMap,
     /// Lane whose kernel sent the request; the root agent is "main".
     pub lane: &'a str,
     /// Task that owns the lane, `None` for the root lane.
@@ -88,7 +93,7 @@ pub trait ApiModule: Send + Sync {
     fn start(&self, _host: &dyn TaskHost) -> Result<(), String> {
         Ok(())
     }
-    fn handle(&self, request: &Request<'_>) -> Result<Value, String>;
+    fn handle(&self, request: &Request<'_>) -> Result<JsonValue, String>;
 }
 
 pub struct KernelApis {
@@ -139,12 +144,19 @@ impl KernelApis {
 }
 
 impl HostHandler for KernelApis {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(
+        &self,
+        kind: &str,
+        payload: JsonMap,
+        signal: &Signal,
+    ) -> Result<JsonValue, String> {
         self.start()?;
-        let module = self
-            .modules
-            .iter()
-            .find(|module| module.prefixes().iter().any(|prefix| kind.starts_with(prefix)));
+        let module = self.modules.iter().find(|module| {
+            module
+                .prefixes()
+                .iter()
+                .any(|prefix| kind.starts_with(prefix))
+        });
         let Some(module) = module else {
             return self.inner.handle(kind, payload, signal);
         };

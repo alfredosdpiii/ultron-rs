@@ -8,7 +8,7 @@ use crate::reopen_support;
 use host::file_hooks::{CellChanges, CellObserver};
 use p_session_support::{text, tool, tool_results};
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use session_core::situational_skills::{
     MAX_TEXT_CHARS, SHIP_SKILL, SelfReview, SituationalSkills, excerpt, rules, self_review,
@@ -58,7 +58,8 @@ fn session_core_situational_skills_rules_come_from_the_settings() {
             "principle-boundary-discipline",
             "principle-type-system-discipline",
             "maintain-formal-verification-skill",
-            "create-formal-verification-skill"
+            "create-formal-verification-skill",
+            "verify-store"
         ],
         "no setting: the defaults"
     );
@@ -74,7 +75,8 @@ fn session_core_situational_skills_rules_come_from_the_settings() {
             "principle-boundary-discipline",
             "principle-type-system-discipline",
             "maintain-formal-verification-skill",
-            "create-formal-verification-skill"
+            "create-formal-verification-skill",
+            "verify-store"
         ],
         "an always-on skill is in the prompt already"
     );
@@ -231,7 +233,7 @@ fn session_core_self_review_refuses_a_pull_request_until_the_committed_tree_is_r
     assert_eq!(self_review(&json!({"selfReview": "advise"})), SelfReview::Require);
     assert_eq!(self_review(&json!({"selfReview": "off"})), SelfReview::Require);
 
-    let repo = tempfile::tempdir().unwrap();
+    let repo = crate::common::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
     std::fs::write(dir.join("a.txt"), "one\n").unwrap();
@@ -353,7 +355,7 @@ fn session_core_self_review_refuses_a_pull_request_until_the_committed_tree_is_r
     );
 
     // The pull request is opened where the command goes, not where the session started.
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::common::tempdir().unwrap();
     git(other.path(), &["init", "-q"]);
     let elsewhere = format!("cd {} && gh pr create --fill", other.path().display());
     let refused = skills.before_shell(&elsewhere, "main").unwrap_or_default();
@@ -523,7 +525,7 @@ fn session_core_situational_skills_stay_quiet_outside_engineering_mode() {
 /// repository (it used to be dropped, so sessions that worked in worktrees got no skills).
 #[test]
 fn session_core_situational_skills_follow_a_change_in_a_sibling_repository() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let tmp = dir.path().canonicalize().unwrap();
     let (session, sibling) = (tmp.join("session"), tmp.join("sibling"));
     std::fs::create_dir_all(sibling.join("tests")).unwrap();
@@ -560,7 +562,7 @@ fn session_core_first_ship_of_a_lane_carries_hygiene_notes_for_the_whole_change(
     if hygiene::score(&["x = 1\n"], loki::proc::Deadline::after(60.0)).is_err() {
         return;
     }
-    let repo = tempfile::tempdir().unwrap();
+    let repo = crate::common::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-q"]);
     std::fs::write(dir.join("store.py"), "LIMIT = 10\n").unwrap();
@@ -630,7 +632,7 @@ fn session_core_ship_gate_resolves_nested_git_c_repo_for_hygiene() {
     if hygiene::score(&["x = 1\n"], loki::proc::Deadline::after(60.0)).is_err() {
         return;
     }
-    let parent = tempfile::tempdir().unwrap();
+    let parent = crate::common::tempdir().unwrap();
     let nested = parent.path().join("repo");
     std::fs::create_dir_all(&nested).unwrap();
     git(&nested, &["init", "-q"]);
@@ -655,9 +657,9 @@ fn session_core_ship_gate_resolves_nested_git_c_repo_for_hygiene() {
 
 #[test]
 fn session_core_subagent_prompt_includes_rigor_worker_rules_in_engineering_mode() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let bundled =
-        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")).unwrap();
+        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")).unwrap();
     let env = session_core::RunEnv {
         cwd: tmp.path().to_path_buf(),
         home: tmp.path().to_path_buf(),
@@ -709,7 +711,7 @@ fn session_core_subagent_prompt_includes_rigor_worker_rules_in_engineering_mode(
 #[test]
 fn session_core_every_playbook_route_and_default_skill_exists_in_shipped_package() {
     let skills_root =
-        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills"))
+        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/skills"))
             .unwrap();
     let playbooks_dir = skills_root.join("pstack/rigor/playbooks");
     let routed: std::collections::HashSet<&str> = session_core::playbook_route::ROUTES
@@ -780,7 +782,7 @@ fn session_core_situational_skills_excerpt_omits_heading_list_when_none_remain()
 
 #[test]
 fn session_core_situational_skills_default_and_ship_skills_fit_within_max_text_chars() {
-    let pstack_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills/pstack");
+    let pstack_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/skills/pstack");
     let mut skills: Vec<String> = rules(&json!({})).into_iter().map(|r| r.skill).collect();
     skills.push(SHIP_SKILL.to_string());
     for skill in skills {

@@ -14,7 +14,7 @@ pub use layout::render_status_line;
 pub use segments::render_segment;
 
 use theme::{Fg, Theme};
-use tui::VimMode;
+use tui::vim::VimMode;
 
 /// Segment identifiers (omp `STATUS_LINE_SEGMENT_IDS`, plus Ultron's `state`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

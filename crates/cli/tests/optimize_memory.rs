@@ -1,11 +1,12 @@
 //! The memory pipeline: memorantado's bench:ultron set loaded through `MemoryBackend` and recalled as a session turn
 //! recalls; the reference backend offline, and backends that leak, fail or rank differently.
 
+use crate::json_ext::JsonExt;
 use cli::optimize::Outcome;
 use cli::optimize::memory::{MemorySet, Reference, SET, check_config, load, measure};
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::Mutex;
 
 fn set() -> MemorySet {
@@ -35,16 +36,16 @@ fn the_reference_backend_recalls_within_scope_and_never_a_retired_memory() {
     let point = reference(json!({"backend": "reference"}));
     assert_eq!(point.outcome, Outcome::Passed, "{:?}", point.failures);
     assert_eq!(point.penalty, 0.0);
-    assert_eq!(point.metrics["scopeLeakage"], 0.0);
-    assert_eq!(point.metrics["retiredLeakage"], 0);
+    assert_eq!(point.metrics.at("scopeLeakage"), 0.0);
+    assert_eq!(point.metrics.at("retiredLeakage"), 0);
     assert_eq!(point.cost_usd, None);
-    let recall = point.metrics["recallAtK"].as_f64().unwrap();
+    let recall = point.metrics.at("recallAtK").as_f64().unwrap();
     assert!(recall > 0.5, "{}", point.metrics);
     assert_eq!(point.quality, recall);
-    assert!(point.metrics["mrr"].as_f64().unwrap() <= recall);
+    assert!(point.metrics.at("mrr").as_f64().unwrap() <= recall);
     // Misses are kept as failures, with what came back.
     for failure in &point.failures {
-        assert_eq!(failure["failure"], "missed", "{failure}");
+        assert_eq!(failure.at("failure"), "missed", "{failure}");
     }
 }
 
@@ -66,7 +67,7 @@ impl MemoryBackend for Leaky {
     fn namespace(&self) -> String {
         "leaky".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         Map::new()
     }
     fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
@@ -78,11 +79,11 @@ impl MemoryBackend for Leaky {
         Ok(json!({"results": results}))
     }
     fn retain(&self, request: &Value, _: &Signal) -> Result<Value, String> {
-        let item = &request["items"][0];
-        let id = item["document_id"].as_str().unwrap().to_string();
+        let item = request.at("items").idx(0).as_value();
+        let id = item.at("document_id").as_str().unwrap().to_string();
         let mut documents = self.documents.lock().unwrap();
         if !documents.iter().any(|(d, _)| *d == id) {
-            documents.push((id, item["content"].as_str().unwrap().to_string()));
+            documents.push((id, item.at("content").as_str().unwrap().to_string()));
         }
         Ok(json!({}))
     }
@@ -109,19 +110,19 @@ fn a_backend_that_leaks_scopes_or_retired_memories_fails() {
         &Signal::new(),
     );
     assert_eq!(point.outcome, Outcome::Failed);
-    assert!(point.metrics["outOfScope"].as_u64().unwrap() > 0);
+    assert!(point.metrics.at("outOfScope").as_u64().unwrap() > 0);
     assert!(
-        point.metrics["retiredLeakage"].as_u64().unwrap() > 0,
+        point.metrics.at("retiredLeakage").as_u64().unwrap() > 0,
         "the invalidated and the replaced texts"
     );
-    let kinds: Vec<&str> = point.failures.iter().filter_map(|f| f["failure"].as_str()).collect();
+    let kinds: Vec<&str> = point.failures.iter().filter_map(|f| f.at("failure").as_str()).collect();
     assert!(
         kinds.contains(&"out of scope") && kinds.contains(&"retired memory recalled"),
         "{kinds:?}"
     );
     assert_eq!(
         point.penalty,
-        (point.metrics["outOfScope"].as_u64().unwrap() + point.metrics["retiredLeakage"].as_u64().unwrap()) as f64
+        (point.metrics.at("outOfScope").as_u64().unwrap() + point.metrics.at("retiredLeakage").as_u64().unwrap()) as f64
     );
 }
 
@@ -132,7 +133,7 @@ impl MemoryBackend for Down {
     fn namespace(&self) -> String {
         "down".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         Map::new()
     }
     fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
@@ -159,8 +160,8 @@ fn a_backend_that_errors_is_incomplete() {
     load(&backend, &set, &Signal::new()).unwrap();
     let point = measure(&backend, &set, &json!({"backend": "reference"}), &Signal::new());
     assert_eq!(point.outcome, Outcome::Incomplete);
-    assert_eq!(point.metrics["errors"], 12);
-    assert_eq!(point.failures[0]["error"], "HTTP_ERROR");
+    assert_eq!(point.metrics.at("errors"), 12);
+    assert_eq!(point.failures[0].at("error"), "HTTP_ERROR");
 }
 
 #[test]

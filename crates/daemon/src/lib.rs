@@ -1,6 +1,12 @@
 //! Ultron's local session daemon (packages/coding-agent/src/experimental: coordinator.ts, server.ts,
 //! session-worker-manager.ts, session-worker.ts, process.ts) on the protocol of crates/protocol.
 
+#[macro_use]
+mod json_macro;
+pub(crate) mod json_ext;
+#[cfg(test)]
+pub(crate) mod test_tmp;
+
 pub mod catalog;
 pub mod chord;
 pub mod control;

@@ -2,7 +2,7 @@
 
 use super::{Choice, InputOptions, SetupDeps, SetupQuit, SetupUi, SummaryLine, Tone, line, pick, step_title};
 use crate::setup_core;
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 const JUDGE: &str = "Judge";
 
@@ -276,7 +276,7 @@ enum LokiAction {
     On,
 }
 
-pub fn describe_loki(settings: &Map<String, Value>) -> String {
+pub fn describe_loki(settings: &Map) -> String {
     let mode = settings.get("mode").and_then(Value::as_str).unwrap_or("on");
     if mode == "off" {
         return "off".into();
@@ -334,7 +334,7 @@ fn note_loki_environment<U: SetupUi>(ui: &mut U, deps: &SetupDeps) {
     }
 }
 
-fn loki_choices(current: &Map<String, Value>) -> Vec<(Choice, LokiAction)> {
+fn loki_choices(current: &Map) -> Vec<(Choice, LokiAction)> {
     let mode = current.get("mode").and_then(Value::as_str).unwrap_or("on");
     if mode == "off" {
         return vec![
@@ -368,8 +368,8 @@ fn loki_choices(current: &Map<String, Value>) -> Vec<(Choice, LokiAction)> {
     ]
 }
 
-fn apply_loki_action(current: &mut Map<String, Value>, action: LokiAction) {
-    let off = |m: &Map<String, Value>, key: &str| m.get(key) == Some(&Value::Bool(false));
+fn apply_loki_action(current: &mut Map, action: LokiAction) {
+    let off = |m: &Map, key: &str| m.get(key) == Some(&Value::Bool(false));
     match action {
         LokiAction::AutoInit => {
             let value = off(current, "autoInit");

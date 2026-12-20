@@ -17,7 +17,11 @@ fn git(cwd: &Path, args: &[&str]) {
         .env("HOME", cwd)
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn repo(dir: &Path) {
@@ -60,7 +64,8 @@ fn worktree(cwd: &Path, session_id: &str, name: &str, dead: bool) -> WorktreeRec
         let file = Path::new(&record.common_dir)
             .join(kernel::env::WORKTREES_DIR)
             .join(format!("{}.json", record.id));
-        let mut saved: WorktreeRecord = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut saved: WorktreeRecord =
+            ultron_json::from_json_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         saved.owner.pid = dead_pid();
         std::fs::write(&file, wt::record_json(&saved)).unwrap();
     }
@@ -76,7 +81,7 @@ fn host(workspace: &Path, keep: bool) -> Delegation {
 
 #[test]
 fn delegation_startup_prunes_dead_owners_worktrees_unless_kept() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let cwd = dir.path().canonicalize().unwrap();
     repo(&cwd);
     let orphan = worktree(&cwd, "old", "orphan", true);
@@ -84,7 +89,10 @@ fn delegation_startup_prunes_dead_owners_worktrees_unless_kept() {
     // The starting session's own children are reattached with their worktrees, whoever owned them.
     let own = worktree(&cwd, "session", "mine", true);
     // ULTRON_KEEP_WORKTREES: nothing is pruned.
-    assert_eq!(host(&cwd, true).prune_orphan_worktrees(), wt::PruneReport::default());
+    assert_eq!(
+        host(&cwd, true).prune_orphan_worktrees(),
+        wt::PruneReport::default()
+    );
     assert!(Path::new(&orphan.path).exists());
     let report = host(&cwd, false).prune_orphan_worktrees();
     assert_eq!(report.removed, vec![orphan.path.clone()]);
@@ -100,15 +108,21 @@ fn delegation_startup_prunes_dead_owners_worktrees_unless_kept() {
 /// prune` does not run (a stale admin entry of the user's own stays).
 #[test]
 fn delegation_startup_pruning_leaves_repositories_without_ultron_worktrees_alone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let cwd = dir.path().canonicalize().unwrap();
     repo(&cwd);
     let other = dir.path().join("other-tree");
-    git(&cwd, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    git(
+        &cwd,
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
     std::fs::remove_dir_all(&other).unwrap();
     let admin = cwd.join(".git/worktrees/other-tree");
     assert!(admin.exists());
-    assert_eq!(host(&cwd, false).prune_orphan_worktrees(), wt::PruneReport::default());
+    assert_eq!(
+        host(&cwd, false).prune_orphan_worktrees(),
+        wt::PruneReport::default()
+    );
     assert!(admin.exists(), "git worktree prune ran");
     assert!(!cwd.join(".git").join(kernel::env::WORKTREES_DIR).exists());
 }
@@ -118,7 +132,7 @@ fn delegation_startup_pruning_leaves_repositories_without_ultron_worktrees_alone
 #[test]
 fn delegation_worktree_record_saves_replace_the_file_or_fail_loudly() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let cwd = dir.path().canonicalize().unwrap();
     repo(&cwd);
     let mut record = worktree(&cwd, "session", "saved", false);

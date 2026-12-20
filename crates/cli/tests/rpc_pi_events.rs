@@ -10,8 +10,9 @@
 //! recorded command's `message_*` and `entry_appended`) that `rpc_mode.rs` compares with the native command, which
 //! Pi's RPC mode does not emit.
 
+use crate::json_ext::JsonExt;
 use cli::rpc::client::{RpcClient, RpcClientOptions};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,11 +26,11 @@ const COVERED: [&str; 1] = ["session_info_changed"];
 fn fixture() -> Value {
     let text =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/rpc_pi_events.json")).unwrap();
-    serde_json::from_str(&text).unwrap()
+    ultron_json::from_json_str(&text).unwrap()
 }
 
 /// The generator's `canonical`: timestamps 0, `cwd` `<CWD>`; deltas joined per id.
-fn canonical(lines: &[Value], cwd: &str) -> (Vec<Value>, Vec<Value>, Map<String, Value>) {
+fn canonical(lines: &[Value], cwd: &str) -> (Vec<Value>, Vec<Value>, Map) {
     fn scrub(value: &Value, key: &str, cwd: &str) -> Value {
         match value {
             Value::Array(items) => Value::Array(items.iter().map(|v| scrub(v, key, cwd)).collect()),
@@ -41,16 +42,12 @@ fn canonical(lines: &[Value], cwd: &str) -> (Vec<Value>, Vec<Value>, Map<String,
     }
     let (mut responses, mut events, mut output) = (Vec::new(), Vec::new(), Map::new());
     for line in lines.iter().map(|l| scrub(l, "", cwd)) {
-        match line["type"].as_str().unwrap_or_default() {
+        match line.at("type").as_str().unwrap_or_default() {
             "response" => responses.push(line),
             "bash_execution_update" => {
-                let id = line["id"].as_str().unwrap_or("<none>").to_string();
-                let joined = output.entry(id).or_insert_with(|| json!(""));
-                *joined = json!(format!(
-                    "{}{}",
-                    joined.as_str().unwrap(),
-                    line["delta"].as_str().unwrap()
-                ));
+                let id = line.at("id").as_str().unwrap_or("<none>").to_string();
+                let prev = output.get(&id).and_then(Value::as_str).unwrap_or_default().to_string();
+                output.insert(id, json!(format!("{prev}{}", line.at("delta").as_str().unwrap())));
             }
             kind if COVERED.contains(&kind) => events.push(line),
             _ => {}
@@ -78,7 +75,7 @@ fn silent_provider() -> (u16, Arc<AtomicUsize>) {
 fn cli_rpc_pi_events_bash_updates_and_session_info() {
     let case = fixture();
     let (port, connections) = silent_provider();
-    let tmp = tempfile::Builder::new()
+    let tmp = crate::test_temp::Builder::new()
         .prefix("ultron-rpc-pi-events-")
         .tempdir()
         .unwrap();
@@ -121,23 +118,23 @@ fn cli_rpc_pi_events_bash_updates_and_session_info() {
         ..Default::default()
     };
     let mut client = RpcClient::start(&options).unwrap();
-    for step in case["steps"].as_array().unwrap() {
+    for step in case.at("steps").as_array().unwrap() {
         client.mark();
-        client.write_line(&step["command"].to_string()).unwrap();
+        client.write_line(&step.at("command").to_string()).unwrap();
         let waits: Vec<String> = match step.get("wait") {
             Some(Value::Array(waits)) => waits.iter().map(|w| w.as_str().unwrap().to_string()).collect(),
             _ => vec!["response".into()],
         };
-        let id = step["command"].get("id").cloned();
+        let id = step.at("command").get("id").cloned();
         for want in waits {
             let id = id.clone();
             client
                 .wait_for(
                     &move |line| {
                         if want == "response" {
-                            line["type"] == "response" && line.get("id") == id.as_ref()
+                            line.at("type") == "response" && line.get("id") == id.as_ref()
                         } else {
-                            line["type"] == want.as_str()
+                            line.at("type") == want.as_str()
                         }
                     },
                     HANG,
@@ -149,22 +146,22 @@ fn cli_rpc_pi_events_bash_updates_and_session_info() {
     let (lines, code) = client.finish(HANG);
     assert_eq!(
         code.map(i64::from),
-        case["code"].as_i64(),
+        case.at("code").as_i64(),
         "exit code; stderr: {stderr}"
     );
     let (responses, events, output) = canonical(&lines, &cwd.display().to_string());
-    let want_events = case["events"].as_array().unwrap();
+    let want_events = case.at("events").as_array().unwrap();
     assert!(
         want_events
             .iter()
-            .all(|e| COVERED.contains(&e["type"].as_str().unwrap()))
+            .all(|e| COVERED.contains(&e.at("type").as_str().unwrap()))
     );
-    let want_responses = case["responses"].as_array().unwrap();
+    let want_responses = case.at("responses").as_array().unwrap();
     assert_eq!(responses.len(), want_responses.len(), "{responses:#?}");
     for (got, want) in responses.iter().zip(want_responses) {
         assert_eq!(got, want);
     }
     assert_eq!(&events, want_events);
-    assert_eq!(Value::Object(output), case["output"]);
+    assert_eq!(Value::Object(output), case.at("output"));
     assert_eq!(connections.load(Ordering::SeqCst), 0, "no model call");
 }

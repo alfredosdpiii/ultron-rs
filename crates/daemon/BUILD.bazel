@@ -1,0 +1,28 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "daemon",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/chord-delta:chord_delta",
+        "//crates/config:config",
+        "//crates/jsrt:jsrt",
+        "//crates/kernel-apis:kernel_apis",
+        "//crates/mcp:mcp",
+        "//crates/model-scope:model_scope",
+        "//crates/protocol:protocol",
+        "//crates/resources:resources",
+        "//crates/review:review",
+        "//crates/server:server",
+        "//crates/session-core:session_core",
+        "//crates/session-journal:session_journal",
+        "//crates/signals:signals",
+        "//ffi/linux_shim:linux_shim",
+        "//ffi/proc_shim:proc_shim",
+        "//libs/ultron_encoding:ultron_encoding",
+        "//libs/ultron_json:ultron_json",
+    ],
+)

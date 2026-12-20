@@ -15,9 +15,8 @@
 
 use std::collections::BTreeMap;
 
-use regex::Regex;
-use serde::Serialize;
-use serde_json::Value;
+use ultron_json::{JsonEncode, JsonMap, JsonNumber, JsonValue};
+use ultron_regex::Regex;
 
 use crate::checks::Check;
 use crate::eval::Proof;
@@ -29,7 +28,7 @@ pub const EXAMPLES: usize = 3;
 /// as rejected.
 pub const MIN_RECURRING: i64 = 3;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mode {
     pub id: String,
     /// `fate`, `dropped`, `notChecked` or `check`.
@@ -39,8 +38,19 @@ pub struct Mode {
     pub examples: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl JsonEncode for Mode {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("id".into(), JsonValue::String(self.id.clone()));
+        map.insert("source".into(), JsonValue::String(self.source.to_string()));
+        map.insert("description".into(), JsonValue::String(self.description.clone()));
+        map.insert("count".into(), JsonValue::Number(JsonNumber::from_u64(self.count)));
+        map.insert("examples".into(), self.examples.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CheckStatus {
     pub id: &'static str,
     pub rule: &'static str,
@@ -50,13 +60,36 @@ pub struct CheckStatus {
     pub hits: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+impl JsonEncode for CheckStatus {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("id".into(), JsonValue::String(self.id.to_string()));
+        map.insert("rule".into(), JsonValue::String(self.rule.to_string()));
+        map.insert("flags".into(), JsonValue::String(self.flags.to_string()));
+        map.insert("proven".into(), JsonValue::Bool(self.proven));
+        map.insert("hits".into(), JsonValue::Number(JsonNumber::from_u64(self.hits)));
+        JsonValue::Object(map)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Register {
     pub reviews: usize,
     pub fates: usize,
     /// Most frequent first.
     pub modes: Vec<Mode>,
     pub checks: Vec<CheckStatus>,
+}
+
+impl JsonEncode for Register {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("reviews".into(), self.reviews.to_json());
+        map.insert("fates".into(), self.fates.to_json());
+        map.insert("modes".into(), self.modes.to_json());
+        map.insert("checks".into(), self.checks.to_json());
+        JsonValue::Object(map)
+    }
 }
 
 #[derive(Default)]
@@ -99,17 +132,22 @@ pub fn normalize(line: &str) -> String {
 }
 
 fn tally_record(
-    record: &Value,
+    record: &JsonValue,
     proven: &[&Check],
     modes: &mut BTreeMap<(String, &'static str), Tally>,
     hits: &mut BTreeMap<&'static str, u64>,
 ) {
     let result = record.get("result").unwrap_or(record);
-    let pull = record.get("pull").and_then(Value::as_str).unwrap_or("a review");
+    let pull = record.get("pull").and_then(JsonValue::as_str).unwrap_or("a review");
     for (key, description) in DROPPED {
-        let count = result["dropped"][key]
-            .as_u64()
-            .or_else(|| result["dropped"][key].as_array().map(|items| items.len() as u64))
+        let count = result
+            .get("dropped")
+            .and_then(|dropped| dropped.get(key))
+            .and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_array().map(|items| items.len() as u64))
+            })
             .unwrap_or(0);
         if count > 0 {
             let tally = modes.entry((format!("dropped:{key}"), "dropped")).or_default();
@@ -117,11 +155,12 @@ fn tally_record(
             tally.add(count, Some(pull.to_string()));
         }
     }
-    for line in result["notChecked"]
-        .as_array()
+    for line in result
+        .get("notChecked")
+        .and_then(JsonValue::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
+        .filter_map(JsonValue::as_str)
     {
         let mode = normalize(line);
         let tally = modes.entry((format!("notChecked:{mode}"), "notChecked")).or_default();
@@ -142,7 +181,7 @@ fn tally_record(
 
 /// The register of `fates` and review `records` (each a review record, its engine result under `result`), with the
 /// library's checks run where `proofs` say they count.
-pub fn build(fates: &[Fate], records: &[Value], library: &[Check], proofs: &[Proof]) -> Register {
+pub fn build(fates: &[Fate], records: &[JsonValue], library: &[Check], proofs: &[Proof]) -> Register {
     let mut modes: BTreeMap<(String, &'static str), Tally> = BTreeMap::new();
     for fate in fates.iter().filter(|fate| fate.fate == FateKind::Rejected) {
         let id = format!("fate:{}/{}:{}", fate.category, fate.kind, fate.how);
@@ -190,7 +229,7 @@ pub fn build(fates: &[Fate], records: &[Value], library: &[Check], proofs: &[Pro
 }
 
 /// A Loki rule proposed from a recurring review rule, as a `rules.rs` tuple for a person to approve.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Proposal {
     /// `loki/review-r<id>`.
     pub rule: String,
@@ -206,6 +245,21 @@ pub struct Proposal {
     pub source: String,
 }
 
+impl JsonEncode for Proposal {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("rule".into(), self.rule.to_json());
+        map.insert("pattern".into(), self.pattern.to_json());
+        map.insert("paths".into(), self.paths.to_json());
+        map.insert("message".into(), self.message.to_json());
+        map.insert("tuple".into(), self.tuple.to_json());
+        map.insert("accepted".into(), self.accepted.to_json());
+        map.insert("rejected".into(), self.rejected.to_json());
+        map.insert("source".into(), self.source.to_json());
+        JsonValue::Object(map)
+    }
+}
+
 /// Proposals for the rules of one repository that recur (see [`MIN_RECURRING`]).
 pub fn loki_proposals(rules: &[knowledge::RuleCredit]) -> Vec<Proposal> {
     let quoted = Regex::new(r"`([^`\n]{3,80})`").expect("static pattern");
@@ -215,7 +269,8 @@ pub fn loki_proposals(rules: &[knowledge::RuleCredit]) -> Vec<Proposal> {
         .map(|rule| {
             let pattern = quoted
                 .captures(&rule.body)
-                .map(|found| regex::escape(found[1].trim()))
+                .and_then(|found| found.get(1))
+                .map(|matched| ultron_regex::escape(matched.as_str().trim()))
                 .filter(|pattern| !pattern.is_empty());
             let first = rule.body.split(['\n', '.']).find(|part| !part.trim().is_empty());
             let message: String = first.unwrap_or(&rule.body).trim().chars().take(160).collect();
@@ -267,27 +322,32 @@ pub fn from_disk(paths: &crate::settings::AutoreviewPaths, repo: Option<&str>) -
         .iter()
         .flat_map(|repo| lessons.get(repo).cloned().unwrap_or_default())
         .collect();
-    let mut records: Vec<Value> = std::fs::read_dir(std::path::Path::new(&paths.dir).join("reviews"))
+    let mut records: Vec<JsonValue> = std::fs::read_dir(std::path::Path::new(&paths.dir).join("reviews"))
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".json"))
-        .filter_map(|entry| serde_json::from_str::<Value>(&std::fs::read_to_string(entry.path()).ok()?).ok())
+        .filter_map(|entry| ultron_json::parse(&std::fs::read_to_string(entry.path()).ok()?).ok())
         .filter(|record| {
             repo.is_none_or(|repo| {
-                record["pull"]
-                    .as_str()
+                record
+                    .get("pull")
+                    .and_then(JsonValue::as_str)
                     .is_some_and(|pull| pull.to_lowercase().starts_with(&format!("{repo}#")))
             })
         })
         .collect();
-    records.sort_by(|a, b| a["pull"].as_str().cmp(&b["pull"].as_str()));
+    records.sort_by(|a, b| {
+        a.get("pull")
+            .and_then(JsonValue::as_str)
+            .cmp(&b.get("pull").and_then(JsonValue::as_str))
+    });
     let library = &crate::checks::LIBRARY;
     let proofs = crate::eval::prove(library, &crate::eval::planted());
     let register = build(&fates, &records, library, &proofs);
     let db = std::path::Path::new(&paths.knowledge);
     let proposals = if db.exists() {
-        knowledge::Store::open(db).map_or_default(|store| {
+        knowledge::Store::open(db).map_or_else(|_| Default::default(), |store| {
             repos
                 .iter()
                 .flat_map(|repo| loki_proposals(&store.credited_rules(repo).unwrap_or_default()))

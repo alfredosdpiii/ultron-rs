@@ -2,19 +2,20 @@
 //! github-ref-autocomplete.ts), plus ported omp literals for model mentions, the off-thread title source and
 //! provider chaining.
 
+use crate::support::JsonExt;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use interactive::autocomplete_sources::*;
-use serde_json::{Value, json};
-use tui::{AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions};
+use ultron_json::JsonValue as Value;
+use tui::autocomplete::{Autocomplete as AutocompleteProvider, AutocompleteItem, AutocompleteSuggestions};
 
 use crate::latch;
 use latch::{HANG_GUARD, Latch};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/autocomplete-sources-parity.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/autocomplete-sources-parity.json")).unwrap()
 }
 
 fn suggestions_json(s: &Option<AutocompleteSuggestions>) -> Value {
@@ -23,7 +24,7 @@ fn suggestions_json(s: &Option<AutocompleteSuggestions>) -> Value {
         Some(s) => json!({
             "items": s.items.iter().map(|i| {
                 let mut o = json!({"value": i.value, "label": i.label});
-                if let Some(d) = &i.description { o["description"] = json!(d); }
+                if let Some(d) = &i.description { o.set("description", json!(d)); }
                 o
             }).collect::<Vec<_>>(),
             "prefix": s.prefix,
@@ -34,16 +35,16 @@ fn suggestions_json(s: &Option<AutocompleteSuggestions>) -> Value {
 #[test]
 fn tui_autocomplete_sources_emoji_matches_omp() {
     let f = fixture();
-    for case in f["emoji"].as_array().unwrap() {
-        let input = case["input"].as_str().unwrap();
+    for case in f.at("emoji").as_array().unwrap() {
+        let input = case.at("input").as_str().unwrap();
         let got = emoji_suggestions(input);
-        assert_eq!(suggestions_json(&got), case["result"], "{input:?}");
+        assert_eq!(&suggestions_json(&got), case.at("result"), "{input:?}");
         if let Some(s) = got {
             let line = format!("{input}|after");
             let c = EmojiProvider.apply_completion(&[line], 0, input.len(), &s.items[0], &s.prefix);
             assert_eq!(
-                json!({"lines": c.lines, "cursorCol": c.cursor_col}),
-                case["applied"],
+                &json!({"lines": c.lines, "cursorCol": c.cursor_col}),
+                case.at("applied"),
                 "{input:?}"
             );
         }
@@ -52,8 +53,8 @@ fn tui_autocomplete_sources_emoji_matches_omp() {
 
 #[test]
 fn tui_autocomplete_sources_github_refs_match_omp() {
-    for case in fixture()["github"].as_array().unwrap() {
-        let input = case["input"].as_str().unwrap();
+    for case in fixture().at("github").as_array().unwrap() {
+        let input = case.at("input").as_str().unwrap();
         let ctx = github_ref_context(input).map(|c| {
             json!({
                 "prefix": c.prefix,
@@ -61,10 +62,10 @@ fn tui_autocomplete_sources_github_refs_match_omp() {
                 "number": c.number,
             })
         });
-        assert_eq!(ctx.unwrap_or(Value::Null), case["context"], "{input:?}");
+        assert_eq!(&ctx.unwrap_or(Value::Null), case.at("context"), "{input:?}");
         assert_eq!(
-            suggestions_json(&github_ref_suggestions(input, None)),
-            case["suggestions"],
+            &suggestions_json(&github_ref_suggestions(input, None)),
+            case.at("suggestions"),
             "{input:?}"
         );
     }

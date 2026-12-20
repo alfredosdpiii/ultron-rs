@@ -2,7 +2,8 @@
 //! the session root (`sessionDirectoryName`), one format-4 journal per session named `<ISO time>_<id>.jsonl`
 //! (crates/session-journal; legacy Pi v3 files are listed and upgraded by their first commit).
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_journal::fork::ForkOptions;
 use session_journal::repo::Metadata;
 use session_journal::{SessionRepo, SystemClock, names};
@@ -27,20 +28,20 @@ impl Meta {
             "cwd": self.cwd, "path": self.path.display().to_string(), "modifiedAt": self.modified_at,
         });
         if let Some(parent) = &self.parent_session_id {
-            value["parentSessionId"] = json!(parent);
+            value.set("parentSessionId", json!(parent));
         }
         value
     }
 
     pub fn from_json(value: &Value) -> Option<Meta> {
         Some(Meta {
-            id: value["id"].as_str()?.to_string(),
-            created_at: value["createdAt"].as_i64()?,
-            storage_version: value["storageVersion"].as_i64()?,
-            cwd: value["cwd"].as_str()?.to_string(),
-            path: PathBuf::from(value["path"].as_str()?),
-            modified_at: value["modifiedAt"].as_f64()?,
-            parent_session_id: value["parentSessionId"].as_str().map(str::to_string),
+            id: value.at("id").as_str()?.to_string(),
+            created_at: value.at("createdAt").as_i64()?,
+            storage_version: value.at("storageVersion").as_i64()?,
+            cwd: value.at("cwd").as_str()?.to_string(),
+            path: PathBuf::from(value.at("path").as_str()?),
+            modified_at: value.at("modifiedAt").as_f64()?,
+            parent_session_id: value.at("parentSessionId").as_str().map(str::to_string),
         })
     }
 
@@ -135,8 +136,8 @@ impl ForkPath {
             return ForkPath::Tree;
         }
         ForkPath::Branch {
-            entry_id: value["entryId"].as_str().map(str::to_string),
-            before: value["position"] == "before",
+            entry_id: value.at("entryId").as_str().map(str::to_string),
+            before: value.at("position").as_str() == Some("before"),
         }
     }
 }

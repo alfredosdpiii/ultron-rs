@@ -16,6 +16,7 @@ pub mod pbt;
 pub mod replay;
 pub mod repo_id;
 pub mod rule_evals;
+pub mod toml_parse;
 pub mod tools;
 pub mod ui_fuzz;
 
@@ -38,13 +39,13 @@ impl VerifyStore {
 
     /// Open or initialize the store under an explicit `store_base` (useful for tests).
     pub fn open_in(store_base: &Path, repo_root: &Path) -> Result<Self, String> {
-        let id = repo_id::repo_id_for(repo_root);
-        let paths = repo_id::StorePaths::new(store_base.join(&id));
+        let repo_id = repo_id::repo_id_for(repo_root);
+        let paths = repo_id::StorePaths::new(store_base.join(&repo_id));
         paths.ensure_layout()?;
-        let profile = detect::detect_repo_profile(repo_root, &id);
+        let profile = detect::detect_repo_profile(repo_root, &repo_id);
         detect::write_profile(&paths.repo_json, &profile)?;
         Ok(Self {
-            repo_id: id,
+            repo_id,
             paths,
             profile,
         })

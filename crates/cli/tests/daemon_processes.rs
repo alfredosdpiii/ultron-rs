@@ -2,36 +2,42 @@
 //! worker processes, each with private ULTRON_SERVER_DIR / ULTRON_CODING_AGENT_DIR / HOME temp dirs. Every test
 //! checks that no process it started is left running.
 
+use crate::json_ext::JsonExt;
+#[macro_use]
+mod json_macro;
+mod json_ext;
+mod test_temp;
+
 #[path = "daemon_common/mod.rs"]
 mod common;
 
 use cli::client::runtime::{ClientCommand, ClientResult, Connection, run_client};
 use common::{Home, assert_no_processes, processes_mentioning, provider, start_server, text_reply};
 use protocol::RpcTarget;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::time::{Duration, Instant};
 
 /// The user texts of a provider request body, in order.
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
 
 fn assistant_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "assistant")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "assistant")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .collect()
 }
 
@@ -41,7 +47,7 @@ fn json_line(output: &std::process::Output) -> Value {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap()
 }
 
 #[test]
@@ -53,17 +59,17 @@ fn cli_daemon_reattach_after_client_exit_resumes_the_session() {
     let home = Home::new(provider.port);
     let model = "anthropic/claude-sonnet-4-5";
     let first = json_line(&home.run(&["--mode", "json", "--model", model, "first"]));
-    let id = first["sessionId"].as_str().unwrap().to_string();
-    assert_eq!(first["text"], "One.");
+    let id = first.at("sessionId").as_str().unwrap().to_string();
+    assert_eq!(first.at("text"), "One.");
     // The first client exited: a new process resumes the session by ID, then with -c.
     let second = json_line(&home.run(&["--mode", "json", "--model", model, "--session-id", &id, "second"]));
     assert_eq!(
-        (second["sessionId"].as_str(), second["text"].as_str()),
+        (second.at("sessionId").as_str(), second.at("text").as_str()),
         (Some(id.as_str()), Some("Two."))
     );
     let third = json_line(&home.run(&["--mode", "json", "--model", model, "-c", "third"]));
     assert_eq!(
-        (third["sessionId"].as_str(), third["text"].as_str()),
+        (third.at("sessionId").as_str(), third.at("text").as_str()),
         (Some(id.as_str()), Some("Three."))
     );
     let requests = provider.requests.lock().unwrap().clone();
@@ -138,8 +144,8 @@ fn cli_daemon_print_client_spawned_under_an_open_stdin_reaches_the_provider() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let output = client.wait_with_output().unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["text"], "Fine.");
+    let result: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(result.at("text"), "Fine.");
     assert_no_processes(&home.root, common::HANG_GUARD);
 }
 
@@ -189,8 +195,8 @@ fn cli_daemon_print_client_reads_an_open_stdin_to_its_end_before_its_first_reque
     std::io::Write::write_all(&mut stdin, b"piped text\n").unwrap();
     drop(stdin);
     let output = client.wait_with_output().unwrap();
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["text"], "Read.");
+    let result: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(result.at("text"), "Read.");
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(user_texts(&requests[0]), ["piped text\n\nhello"]);
     assert_no_processes(&home.root, common::HANG_GUARD);
@@ -239,10 +245,10 @@ fn cli_daemon_busy_worker_survives_a_killed_client_and_is_adopted() {
         assert!(Instant::now() < deadline, "the detached worker did not commit its turn");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let header: Value = serde_json::from_str(std::fs::read_to_string(&file).unwrap().lines().next().unwrap()).unwrap();
-    let id = header["id"].as_str().unwrap();
+    let header: Value = ultron_json::from_json_str(std::fs::read_to_string(&file).unwrap().lines().next().unwrap()).unwrap();
+    let id = header.at("id").as_str().unwrap();
     let next = json_line(&home.run(&["--mode", "json", "--model", model, "--session-id", id, "next"]));
-    assert_eq!(next["text"], "Next.");
+    assert_eq!(next.at("text"), "Next.");
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(user_texts(&requests[1]), ["slow", "next"]);
     assert_eq!(assistant_texts(&requests[1]), ["Slow."]);
@@ -261,11 +267,11 @@ fn worker_pid(home: &Home, session_id: &str) -> Option<u32> {
 
 fn transcript_roles(connection: &Connection, subscription: &str) -> Vec<String> {
     connection.state(subscription, "state").map_or_default(|s| {
-        s["snapshot"]["transcript"]
+        s.at("snapshot").at("transcript")
             .as_array()
             .into_iter()
             .flatten()
-            .map(|e| e["message"]["role"].as_str().unwrap_or_default().to_string())
+            .map(|e| e.at("message").at("role").as_str().unwrap_or_default().to_string())
             .collect()
     })
 }
@@ -282,7 +288,7 @@ fn cli_daemon_worker_crash_restarts_with_committed_state() {
         .call(target, protocol::names::SESSION_MANAGEMENT, "create", json!([{}]))
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     let attach = |connection: &Connection| {
         connection
             .call(
@@ -313,14 +319,11 @@ fn cli_daemon_worker_crash_restarts_with_committed_state() {
             .unwrap()
             .unwrap()
     };
-    assert_eq!(prompt(&connection, &session, "before")["accepted"], true);
+    assert_eq!(prompt(&connection, &session, "before").at("accepted"), true);
     assert_eq!(transcript_roles(&connection, &transcript), ["user", "assistant"]);
     let pid = worker_pid(&home, &id).expect("the worker runs");
     // The worker crashes: the server drops the attachment.
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(pid as i32).unwrap(),
-        rustix::process::Signal::KILL,
-    )
+    proc_shim::kill(pid as i32, 9)
     .unwrap();
     connection.wait_attachment(|a| a.is_none()).unwrap();
     connection.forget(&transcript);
@@ -329,7 +332,7 @@ fn cli_daemon_worker_crash_restarts_with_committed_state() {
     let restarted = worker_pid(&home, &id).expect("a new worker runs");
     assert_ne!(restarted, pid);
     assert_eq!(transcript_roles(&connection, &transcript), ["user", "assistant"]);
-    assert_eq!(prompt(&connection, &session, "after")["accepted"], true);
+    assert_eq!(prompt(&connection, &session, "after").at("accepted"), true);
     assert_eq!(
         transcript_roles(&connection, &transcript),
         ["user", "assistant", "user", "assistant"]
@@ -357,7 +360,7 @@ fn cli_daemon_two_clients_share_one_server_and_session() {
     b.listen(
         &directory,
         Box::new(move |_, value| {
-            let _ = listed_tx.send(value["sessions"][0]["sessionId"].clone());
+            let _ = listed_tx.send(value.at("sessions").idx(0).at("sessionId").clone());
         }),
     );
     let created = a
@@ -369,7 +372,7 @@ fn cli_daemon_two_clients_share_one_server_and_session() {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     // B's directory replica learns about A's session: its update reaches B's connection on its own, and may arrive
     // after A's create response.
     loop {
@@ -382,7 +385,7 @@ fn cli_daemon_two_clients_share_one_server_and_session() {
     }
     b.unlisten(&directory);
     assert_eq!(
-        b.state(&directory, "state").unwrap()["sessions"][0]["sessionId"],
+        b.state(&directory, "state").unwrap().at("sessions").idx(0).at("sessionId"),
         json!(id)
     );
     let mut transcripts = Vec::new();
@@ -412,7 +415,7 @@ fn cli_daemon_two_clients_share_one_server_and_session() {
     b.listen(
         &transcripts[1],
         Box::new(move |_, value| {
-            let _ = seen.send(value["event"].clone());
+            let _ = seen.send(value.at("event").clone());
         }),
     );
     let response = a
@@ -424,20 +427,20 @@ fn cli_daemon_two_clients_share_one_server_and_session() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(response["accepted"], true);
+    assert_eq!(response.at("accepted"), true);
     // B saw A's run from start to end, and both replicas hold the same transcript.
     let mut types = Vec::new();
     while let Ok(event) = events.recv_timeout(Duration::from_secs(120)) {
-        types.push(event["type"].as_str().unwrap_or_default().to_string());
-        if event["type"] == "run_end" {
+        types.push(event.at("type").as_str().unwrap_or_default().to_string());
+        if event.at("type") == "run_end" {
             break;
         }
     }
     assert_eq!(types.first().map(String::as_str), Some("run_start"));
     assert_eq!(types.last().map(String::as_str), Some("run_end"));
     assert_eq!(
-        a.state(&transcripts[0], "state").unwrap()["snapshot"],
-        b.state(&transcripts[1], "state").unwrap()["snapshot"]
+        a.state(&transcripts[0], "state").unwrap().at("snapshot"),
+        b.state(&transcripts[1], "state").unwrap().at("snapshot")
     );
     assert_eq!(transcript_roles(&b, &transcripts[1]), ["user", "assistant"]);
     // A client on the same server can also take the run's result through runClient.
@@ -530,7 +533,7 @@ fn cli_daemon_new_server_adopts_a_busy_orphan_worker() {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -592,12 +595,12 @@ fn cli_daemon_new_server_adopts_a_busy_orphan_worker() {
 #[test]
 fn cli_daemon_describe_lists_all_messages_text() {
     let fixture: Value =
-        serde_json::from_str(include_str!("../../session-journal/fixtures/all-messages.json")).unwrap();
+        ultron_json::from_json_str(include_str!("../../session-journal/fixtures/all-messages.json")).unwrap();
     let case = fixture
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "later-messages-are-searched")
+        .find(|c| c.at("name") == "later-messages-are-searched")
         .unwrap();
     let provider = provider(vec![], Duration::ZERO);
     let home = Home::new(provider.port);
@@ -605,7 +608,7 @@ fn cli_daemon_describe_lists_all_messages_text() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
         folder.join("2026-09-21T14-13-20-000Z_11111111-aaaa.jsonl"),
-        case["nativeText"].as_str().unwrap(),
+        case.at("nativeText").as_str().unwrap(),
     )
     .unwrap();
     let server = start_server(&home, common::SERVER_ID);
@@ -624,11 +627,11 @@ fn cli_daemon_describe_lists_all_messages_text() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["sessionId"] == "11111111-aaaa")
+        .find(|s| s.at("sessionId") == "11111111-aaaa")
         .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(listing["firstMessage"], "fix the parser");
-    assert_eq!(listing["allMessagesText"], case["allMessagesText"]);
-    assert_eq!(listing["messageCount"], 4);
+    assert_eq!(listing.at("firstMessage"), "fix the parser");
+    assert_eq!(listing.at("allMessagesText"), case.at("allMessagesText"));
+    assert_eq!(listing.at("messageCount"), 4);
     connection.disconnect();
     drop(server);
     assert_no_processes(&home.root, Duration::from_secs(120));

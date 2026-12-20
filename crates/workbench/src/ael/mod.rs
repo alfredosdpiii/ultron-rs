@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use ultron_json::{impl_json_string_enum, impl_json_struct};
 
 use crate::discover::{DiscoveredComponent, DiscoveredFile, DiscoveredGraph};
 use crate::model::{Error, InvariantItem, SymbolEntry};
@@ -10,13 +10,18 @@ use crate::spec::ArchitectureSpec;
 
 pub const AEL_SPEC_REL_PATH: &str = ".ultron/spec.ael";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AelPillar {
     Intent,
     Architecture,
     Reasoning,
 }
+
+impl_json_string_enum!(AelPillar {
+    Intent => "intent",
+    Architecture => "architecture",
+    Reasoning => "reasoning",
+});
 
 impl AelPillar {
     #[must_use]
@@ -29,8 +34,7 @@ impl AelPillar {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AelEntityKind {
     Invariant,
     Constraint,
@@ -47,16 +51,37 @@ pub enum AelEntityKind {
     Tradeoff,
 }
 
+impl_json_string_enum!(AelEntityKind {
+    Invariant => "invariant",
+    Constraint => "constraint",
+    Requirement => "requirement",
+    Assumption => "assumption",
+    Measure => "measure",
+    Component => "component",
+    State => "state",
+    Interface => "interface",
+    Operation => "operation",
+    Flow => "flow",
+    Config => "config",
+    Decision => "decision",
+    Tradeoff => "tradeoff",
+});
+
 impl AelEntityKind {
     #[must_use]
     pub fn pillar(self) -> AelPillar {
         match self {
-            Self::Invariant | Self::Constraint | Self::Requirement | Self::Assumption | Self::Measure => {
-                AelPillar::Intent
-            }
-            Self::Component | Self::State | Self::Interface | Self::Operation | Self::Flow | Self::Config => {
-                AelPillar::Architecture
-            }
+            Self::Invariant
+            | Self::Constraint
+            | Self::Requirement
+            | Self::Assumption
+            | Self::Measure => AelPillar::Intent,
+            Self::Component
+            | Self::State
+            | Self::Interface
+            | Self::Operation
+            | Self::Flow
+            | Self::Config => AelPillar::Architecture,
             Self::Decision | Self::Tradeoff => AelPillar::Reasoning,
         }
     }
@@ -140,13 +165,18 @@ impl AelEntityKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AelRef {
     pub kind: String,
     pub id: String,
-    #[serde(default)]
     pub member: Option<String>,
 }
+
+impl_json_struct!(AelRef {
+    required kind: "kind",
+    required id: "id",
+    default member: "member" = None,
+});
 
 impl AelRef {
     #[must_use]
@@ -171,76 +201,103 @@ impl AelRef {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelUseRule {
     pub target: AelRef,
-    #[serde(default)]
     pub purpose: String,
-    #[serde(default)]
     pub via: Vec<AelRef>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(AelUseRule {
+    required target: "target",
+    default purpose: "purpose" = String::new(),
+    default via: "via" = Vec::new(),
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelForbidRule {
     pub target: AelRef,
-    #[serde(default)]
     pub reason: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(AelForbidRule {
+    required target: "target",
+    default reason: "reason" = String::new(),
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelGlobBind {
     pub pattern: String,
-    #[serde(default)]
     pub purpose: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(AelGlobBind {
+    required pattern: "pattern",
+    default purpose: "purpose" = String::new(),
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelSymbolBind {
     pub symbol: String,
     pub file: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(AelSymbolBind {
+    required symbol: "symbol",
+    required file: "file",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelCodeBinding {
     pub target: AelRef,
-    #[serde(default)]
     pub owns: Vec<AelGlobBind>,
-    #[serde(default)]
     pub code: Vec<AelSymbolBind>,
-    #[serde(default)]
     pub verified_by: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(AelCodeBinding {
+    required target: "target",
+    default owns: "owns" = Vec::new(),
+    default code: "code" = Vec::new(),
+    default verified_by: "verified_by" = Vec::new(),
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelEntity {
     pub id: String,
     pub kind: AelEntityKind,
     pub pillar: AelPillar,
-    #[serde(default)]
     pub title: String,
-    #[serde(default)]
     pub category: Option<String>,
-    #[serde(default)]
     pub statement: String,
-    #[serde(default)]
     pub description: String,
-    #[serde(default)]
     pub rationale: String,
-    #[serde(default)]
     pub scope: Vec<AelRef>,
-    #[serde(default)]
     pub governs: Vec<AelRef>,
-    #[serde(default)]
     pub assumes: Vec<AelRef>,
-    #[serde(default)]
     pub implements: Vec<AelRef>,
-    #[serde(default)]
     pub uses: Vec<AelUseRule>,
-    #[serde(default)]
     pub forbids: Vec<AelForbidRule>,
-    #[serde(default)]
     pub when_conditions: Vec<String>,
 }
+
+impl_json_struct!(AelEntity {
+    required id: "id",
+    required kind: "kind",
+    required pillar: "pillar",
+    default title: "title" = String::new(),
+    default category: "category" = None,
+    default statement: "statement" = String::new(),
+    default description: "description" = String::new(),
+    default rationale: "rationale" = String::new(),
+    default scope: "scope" = Vec::new(),
+    default governs: "governs" = Vec::new(),
+    default assumes: "assumes" = Vec::new(),
+    default implements: "implements" = Vec::new(),
+    default uses: "uses" = Vec::new(),
+    default forbids: "forbids" = Vec::new(),
+    default when_conditions: "when_conditions" = Vec::new(),
+});
 
 impl AelEntity {
     #[must_use]
@@ -265,22 +322,24 @@ impl AelEntity {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AelSpec {
-    #[serde(default)]
     pub source_path: Option<String>,
-    #[serde(default)]
     pub entities: Vec<AelEntity>,
-    #[serde(default)]
     pub bindings: Vec<AelCodeBinding>,
 }
+
+impl_json_struct!(AelSpec {
+    default source_path: "source_path" = None,
+    default entities: "entities" = Vec::new(),
+    default bindings: "bindings" = Vec::new(),
+});
 
 fn default_engine() -> String {
     "builtin".to_string()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AelDiagnosticKind {
     UnownedFile,
     DanglingRef,
@@ -290,24 +349,41 @@ pub enum AelDiagnosticKind {
     CliRule,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_string_enum!(AelDiagnosticKind {
+    UnownedFile => "unowned_file",
+    DanglingRef => "dangling_ref",
+    ContradictoryBoundary => "contradictory_boundary",
+    MissingBindingTarget => "missing_binding_target",
+    UnverifiedInvariant => "unverified_invariant",
+    CliRule => "cli_rule",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelDiagnostic {
     pub kind: AelDiagnosticKind,
     pub severity: String,
     pub entity_id: Option<String>,
     pub path: Option<String>,
     pub message: String,
-    #[serde(default)]
     pub rule: Option<String>,
-    #[serde(default)]
     pub line: Option<usize>,
-    #[serde(default)]
     pub fix_in_code: Option<String>,
-    #[serde(default)]
     pub escalate_hint: Option<String>,
-    #[serde(default)]
     pub doc: Option<String>,
 }
+
+impl_json_struct!(AelDiagnostic {
+    required kind: "kind",
+    required severity: "severity",
+    default entity_id: "entity_id" = None,
+    default path: "path" = None,
+    required message: "message",
+    default rule: "rule" = None,
+    default line: "line" = None,
+    default fix_in_code: "fix_in_code" = None,
+    default escalate_hint: "escalate_hint" = None,
+    default doc: "doc" = None,
+});
 
 impl AelDiagnostic {
     #[must_use]
@@ -333,7 +409,7 @@ impl AelDiagnostic {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AelAuditSummary {
     pub spec_present: bool,
     pub spec_path: String,
@@ -347,19 +423,34 @@ pub struct AelAuditSummary {
     pub entities: Vec<AelEntity>,
     pub bindings: Vec<AelCodeBinding>,
     pub raw_source: String,
-    #[serde(default = "default_engine")]
     pub engine: String,
-    #[serde(default)]
     pub cli_available: bool,
-    #[serde(default)]
     pub cli_version: Option<String>,
-    #[serde(default)]
     pub lock_status: Option<String>,
-    #[serde(default)]
     pub coverage_label: Option<String>,
-    #[serde(default)]
     pub spec_files: Vec<String>,
 }
+
+impl_json_struct!(AelAuditSummary {
+    required spec_present: "spec_present",
+    required spec_path: "spec_path",
+    required entity_counts: "entity_counts",
+    required owned_files: "owned_files",
+    required total_files: "total_files",
+    required unowned_files: "unowned_files",
+    required owned_public_symbols: "owned_public_symbols",
+    required total_public_symbols: "total_public_symbols",
+    required diagnostics: "diagnostics",
+    required entities: "entities",
+    required bindings: "bindings",
+    required raw_source: "raw_source",
+    default engine: "engine" = default_engine(),
+    default cli_available: "cli_available" = false,
+    default cli_version: "cli_version" = None,
+    default lock_status: "lock_status" = None,
+    default coverage_label: "coverage_label" = None,
+    default spec_files: "spec_files" = Vec::new(),
+});
 
 impl Default for AelAuditSummary {
     fn default() -> Self {
@@ -386,7 +477,7 @@ impl Default for AelAuditSummary {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AelFileContract {
     pub path: String,
     pub available: bool,
@@ -397,6 +488,17 @@ pub struct AelFileContract {
     pub raw_markdown: String,
     pub error: Option<String>,
 }
+
+impl_json_struct!(AelFileContract {
+    required path: "path",
+    required available: "available",
+    required owners: "owners",
+    required forbids: "forbids",
+    required invariants: "invariants",
+    required verifiers: "verifiers",
+    required raw_markdown: "raw_markdown",
+    default error: "error" = None,
+});
 
 #[must_use]
 pub fn ael_spec_path(repo_root: &Path) -> PathBuf {
@@ -529,11 +631,12 @@ impl Lexer {
 
     fn next_token(&mut self, ch: char) -> Result<Token, Error> {
         let (line, col) = (self.line, self.col);
+        let is_signed_digit = ch == '-' && self.peek_at(1).is_some_and(|c| c.is_ascii_digit());
         let kind = if ch == '"' || ch == '\'' {
             TokenKind::Str(self.read_string(ch)?)
         } else if ch.is_ascii_alphabetic() || ch == '_' {
             TokenKind::Ident(self.read_ident())
-        } else if ch.is_ascii_digit() || (ch == '-' && self.peek_at(1).is_some_and(|c| c.is_ascii_digit())) {
+        } else if ch.is_ascii_digit() || is_signed_digit {
             TokenKind::Number(self.read_number())
         } else {
             self.read_punct(ch, line, col)?
@@ -604,7 +707,11 @@ impl Lexer {
             if ch == quote {
                 return Ok(out);
             }
-            out.push(if ch == '\\' { self.read_escape(start_line)? } else { ch });
+            out.push(if ch == '\\' {
+                self.read_escape(start_line)?
+            } else {
+                ch
+            });
         }
         Err(Error(format!("unterminated string literal at line {start_line}")))
     }
@@ -629,9 +736,15 @@ impl Lexer {
                 return Ok(out.trim_end_matches('\n').to_string());
             }
             self.bump();
-            out.push(if ch == '\\' { self.read_escape(start_line)? } else { ch });
+            out.push(if ch == '\\' {
+                self.read_escape(start_line)?
+            } else {
+                ch
+            });
         }
-        Err(Error(format!("unterminated triple-quoted string at line {start_line}")))
+        Err(Error(format!(
+            "unterminated triple-quoted string at line {start_line}"
+        )))
     }
 
     fn read_escape(&mut self, start_line: usize) -> Result<char, Error> {
@@ -874,7 +987,10 @@ impl Parser {
         Ok(AelRef { kind, id, member })
     }
 
-    fn parse_list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T, Error>) -> Result<Vec<T>, Error> {
+    fn parse_list<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
         self.expect_kind(TokenKind::LBracket, "`[` to start list")?;
         let mut items = Vec::new();
         while !self.eat(&TokenKind::RBracket) {
@@ -983,19 +1099,23 @@ impl Parser {
             TokenKind::LBracket => self.skip_delimited(TokenKind::RBracket),
             TokenKind::LBrace => self.skip_delimited(TokenKind::RBrace),
             TokenKind::LParen => self.skip_delimited(TokenKind::RParen),
-            TokenKind::Ident(_) => loop {
-                if self.eat(&TokenKind::Dot) {
-                    let _ = self.expect_ident("member identifier")?;
-                } else if self.eat(&TokenKind::LParen) {
-                    self.skip_delimited(TokenKind::RParen)?;
-                } else {
-                    return Ok(());
-                }
-            },
+            TokenKind::Ident(_) => self.skip_ident_chain(),
             _ => Err(Error(format!(
                 "unexpected token in value at line {}, col {}",
                 tok.line, tok.col
             ))),
+        }
+    }
+
+    fn skip_ident_chain(&mut self) -> Result<(), Error> {
+        loop {
+            if self.eat(&TokenKind::Dot) {
+                let _ = self.expect_ident("member identifier")?;
+            } else if self.eat(&TokenKind::LParen) {
+                self.skip_delimited(TokenKind::RParen)?;
+            } else {
+                return Ok(());
+            }
         }
     }
 

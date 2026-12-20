@@ -4,14 +4,14 @@
 //! charged to). Without one set, requests pass through unchanged.
 
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, OnceLock};
 
 /// Passes the request (with this payload) on to the session's own handler.
-pub type Next<'a> = &'a dyn Fn(Map<String, Value>) -> Result<Value, String>;
+pub type Next<'a> = &'a dyn Fn(Map) -> Result<Value, String>;
 
 /// `(lane, kind, payload, next)`: answer the request, or call `next` and return (or inspect) what it answers.
-pub type RequestLayer = Arc<dyn Fn(&str, &str, Map<String, Value>, Next<'_>) -> Result<Value, String> + Send + Sync>;
+pub type RequestLayer = Arc<dyn Fn(&str, &str, Map, Next<'_>) -> Result<Value, String> + Send + Sync>;
 
 /// The outermost handler of a lane's requests: the stack's layer when one is set (read at each request, so a layer
 /// set after a kernel started still applies), else the inner handler.
@@ -22,7 +22,7 @@ pub(crate) struct Layered {
 }
 
 impl HostHandler for Layered {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         match self.layer.get() {
             Some(layer) => layer(&self.lane, kind, payload, &|payload| {
                 self.inner.handle(kind, payload, signal)

@@ -1,7 +1,7 @@
 //! `ultron verify`: inspect and run the external per-repo verification store (`~/.ultron/verify/<repo-id>/`).
 
 use crate::Env;
-use serde_json::json;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use verify_store::VerifyStore;
@@ -57,7 +57,7 @@ fn render_gate_report(
     err: &mut dyn Write,
 ) -> Result<i32, String> {
     if as_json {
-        let text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(report);
         writeln!(out, "{text}").map_err(io_err)?;
         return Ok(if report.passed() { 0 } else { 2 });
     }
@@ -171,8 +171,8 @@ fn resolve_ui_fuzz_trace(store: &VerifyStore, root: &Path, raw: PathBuf) -> Path
     in_root
 }
 
-fn emit_json_line(out: &mut dyn Write, doc: &serde_json::Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
+fn emit_json_line(out: &mut dyn Write, doc: &ultron_json::JsonValue) -> Result<(), String> {
+    let text = ultron_json::to_json_string_pretty(doc);
     writeln!(out, "{text}").map_err(io_err)
 }
 
@@ -293,16 +293,16 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             if as_json {
                 let doc = json!({
                     "repo_id": store.repo_id,
-                    "store_root": store.paths.root,
-                    "pbt_tear": store.paths.pbt_tear,
-                    "ui_fuzz": store.paths.ui_fuzz,
+                    "store_root": store.paths.root.display().to_string(),
+                    "pbt_tear": store.paths.pbt_tear.display().to_string(),
+                    "ui_fuzz": store.paths.ui_fuzz.display().to_string(),
                     "profile": store.profile,
                     "offload_hosts": hosts,
                 });
                 writeln!(
                     out,
                     "{}",
-                    serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?
+                    ultron_json::to_json_string_pretty(&doc)
                 )
                 .map_err(io_err)?;
             } else {
@@ -320,7 +320,7 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
                 writeln!(
                     out,
                     "{}",
-                    serde_json::to_string_pretty(&hosts).map_err(|e| e.to_string())?
+                    ultron_json::to_json_string_pretty(&hosts)
                 )
                 .map_err(io_err)?;
             } else if hosts.is_empty() {
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn stage_help_exits_zero_without_opening_verify_store() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_temp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let env = session_core::RunEnv {
             cwd: dir.path().to_path_buf(),
             home: dir.path().to_path_buf(),
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn ui_fuzz_rejects_conflicting_reproduce_and_shrink_flags() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_temp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let store = VerifyStore::open_in(dir.path(), dir.path()).unwrap();
         let args: Vec<String> = ["--reproduce", "web", "--shrink", "web"]
             .into_iter()
@@ -393,14 +393,15 @@ mod tests {
 
     #[test]
     fn ui_fuzz_empty_store_passes_with_json_output() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_temp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let store = VerifyStore::open_in(dir.path(), dir.path()).unwrap();
         let args = vec!["--json".to_string()];
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run_single_stage(&store, dir.path(), "ui-fuzz", &args, &mut out, &mut err)
             .expect("empty ui-fuzz stage should succeed");
         assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
-        let parsed: serde_json::Value = serde_json::from_slice(&out).expect("valid json report");
-        assert_eq!(parsed["blocking"].as_array().map(Vec::len), Some(0));
+        let parsed: ultron_json::JsonValue =
+            ultron_json::parse(&String::from_utf8_lossy(&out)).expect("valid json report");
+        assert_eq!(parsed.get("blocking").and_then(ultron_json::JsonValue::as_array).map(Vec::len), Some(0));
     }
 }

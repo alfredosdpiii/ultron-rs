@@ -1,5 +1,6 @@
 //! Stack assembly for [`super::Runtime::stack_with`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 type DelegationParts = (
@@ -468,24 +469,24 @@ impl Runtime {
         let (schedules_store, goal_store) = (stores.module("schedules"), stores.module("goal"));
         let memory_children_on = memory_children.is_some();
         let agent_lanes = self.services.agent_lanes.clone();
-        Arc::new_cyclic(|me: &Weak<Stack>| {
-            let cyclic = build_cyclic_parts(
-                me,
-                &config,
-                &session_id,
-                host,
-                stats,
-                &prepared,
-                &wake,
-                child,
-                schedules_store,
-                goal_store,
-                subagents.take(),
-                memory_children,
-                &agent_lanes,
-                built,
-            );
-            Stack {
+        let me = StackRef::new();
+        let cyclic = build_cyclic_parts(
+            &me,
+            &config,
+            &session_id,
+            host,
+            stats,
+            &prepared,
+            &wake,
+            child,
+            schedules_store,
+            goal_store,
+            subagents.take(),
+            memory_children,
+            &agent_lanes,
+            built,
+        );
+        let stack = Arc::new(Stack {
                 config,
                 mcp: prepared.gateway,
                 host: host.clone(),
@@ -528,8 +529,9 @@ impl Runtime {
                 memory_children: memory_children_on,
                 ledger: prepared.ledger,
                 mined_procedures: prepared.mined_procedures,
-            }
-        })
+            });
+        me.set(&stack);
+        stack
     }
 }
 
@@ -568,7 +570,7 @@ fn build_cell_hints(
 }
 
 fn resolve_delegation_parts(
-    me: &Weak<Stack>,
+    me: &StackRef,
     subagents: Option<SubagentHost>,
     child: ChildDefaults,
     memory_children: &Option<Arc<crate::memory_children::MemoryChildren>>,
@@ -601,7 +603,7 @@ fn resolve_delegation_parts(
 
 #[expect(clippy::too_many_arguments, reason = "internal stack assembly helper")]
 fn build_cyclic_parts(
-    me: &Weak<Stack>,
+    me: &StackRef,
     config: &Arc<Config>,
     session_id: &str,
     host: &Arc<Host>,
@@ -677,7 +679,7 @@ fn build_cyclic_parts(
 
 #[expect(clippy::too_many_arguments, reason = "internal stack assembly helper")]
 fn build_delegation(
-    me: &Weak<Stack>,
+    me: &StackRef,
     config: &Arc<Config>,
     session_id: &str,
     stats: &Arc<SessionStats>,
@@ -740,7 +742,7 @@ fn build_delegation(
 }
 
 fn build_lanes(
-    me: &Weak<Stack>,
+    me: &StackRef,
     config: &Arc<Config>,
     session_id: &str,
     stats: &Arc<SessionStats>,
@@ -774,7 +776,7 @@ fn build_lanes(
                 if let Some(stack) = guards_of.upgrade() {
                     let guards = stack.guard_stats();
                     if !guards.is_empty() {
-                        pool["guards"] = Value::Array(guards);
+                        pool.set("guards", Value::Array(guards));
                     }
                 }
             }));

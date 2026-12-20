@@ -1,17 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use walkdir::WalkDir;
-
 use crate::model::{OverlayEntry, Provenance};
 use crate::review::analysis::should_skip_entry;
 use crate::review::git::{blob_sha_at_rev, short_sha};
 use crate::review::stories::is_test_path;
 use crate::review::types::{
-    AelRevisionStatus, CaptureRevisionStatus, EvidenceGap, LinkedTest, ReviewAelContext, ReviewCaptureEvidence,
-    ReviewFileSummary, ReviewSymbolChange, TestExecutionStatus,
+    AelRevisionStatus,
+    CaptureRevisionStatus,
+    EvidenceGap,
+    LinkedTest,
+    ReviewAelContext,
+    ReviewCaptureEvidence,
+    ReviewFileSummary,
+    ReviewSymbolChange,
+    TestExecutionStatus,
 };
 use crate::store::WorkbenchStore;
+use crate::walk::walk_dir;
 
 const MAX_TEST_FILES_SCANNED: usize = 600;
 const MAX_LINKED_TESTS: usize = 30;
@@ -38,7 +44,8 @@ pub fn find_linked_tests(
                 binding_evidence: vec!["Modified in this story's diff".to_string()],
                 provenance: Provenance::Resolved,
                 execution_status: TestExecutionStatus::NotRun,
-                status_note: "Test file exists in diff; not executed by Workbench for this revision".to_string(),
+                status_note: "Test file exists in diff; not executed by Workbench for this revision"
+                    .to_string(),
             },
         );
     }
@@ -61,15 +68,19 @@ pub fn find_linked_tests(
     linked.into_values().take(MAX_LINKED_TESTS).collect()
 }
 
-fn scan_repo_tests(repo_root: &Path, target: &TestMatchTarget<'_>, linked: &mut BTreeMap<String, LinkedTest>) {
+fn scan_repo_tests(
+    repo_root: &Path,
+    target: &TestMatchTarget<'_>,
+    linked: &mut BTreeMap<String, LinkedTest>,
+) {
     let mut scanned = 0usize;
-    for entry in WalkDir::new(repo_root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| !should_skip_entry(e.file_name().to_str().unwrap_or("")))
-        .flatten()
-    {
-        if !entry.file_type().is_file() || scanned >= MAX_TEST_FILES_SCANNED || linked.len() >= MAX_LINKED_TESTS {
+    let entries = walk_dir(repo_root, |path, _is_dir| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        !should_skip_entry(name)
+    });
+    for entry in entries {
+        if !entry.is_file() || scanned >= MAX_TEST_FILES_SCANNED || linked.len() >= MAX_LINKED_TESTS
+        {
             continue;
         }
         let Ok(rel) = entry.path().strip_prefix(repo_root) else {
@@ -117,12 +128,17 @@ fn record_test_match(
                 Provenance::Heuristic
             },
             execution_status: TestExecutionStatus::NotRun,
-            status_note: "Test file exists in repo; not executed by Workbench for this revision".to_string(),
+            status_note: "Test file exists in repo; not executed by Workbench for this revision"
+                .to_string(),
         },
     );
 }
 
-fn collect_test_binding_evidence(content: &str, stems: &[String], sym_names: &[&str]) -> Vec<String> {
+fn collect_test_binding_evidence(
+    content: &str,
+    stems: &[String],
+    sym_names: &[&str],
+) -> Vec<String> {
     let mut evidence = Vec::new();
     let lower = content.to_ascii_lowercase();
     for stem in stems {
@@ -152,10 +168,15 @@ pub fn resolve_story_captures(
     story_files: &[ReviewFileSummary],
     store: &WorkbenchStore,
 ) -> Vec<ReviewCaptureEvidence> {
-    let touched_comps: BTreeSet<&str> = story_files.iter().map(|f| f.component_id.as_str()).collect();
+    let touched_comps: BTreeSet<&str> = story_files
+        .iter()
+        .map(|f| f.component_id.as_str())
+        .collect();
     let head_blobs: BTreeMap<String, String> = story_files
         .iter()
-        .filter_map(|f| blob_sha_at_rev(repo_root, head_sha, &f.path).map(|sha| (f.path.clone(), sha)))
+        .filter_map(|f| {
+            blob_sha_at_rev(repo_root, head_sha, &f.path).map(|sha| (f.path.clone(), sha))
+        })
         .collect();
     let Ok(overlays) = store.load_overlays(repo_name, &std::collections::HashMap::new()) else {
         return Vec::new();
@@ -163,7 +184,9 @@ pub fn resolve_story_captures(
     overlays
         .into_iter()
         .filter(|ov| {
-            ov.symbol_id.as_deref().is_some_and(|p| head_blobs.contains_key(p))
+            ov.symbol_id
+                .as_deref()
+                .is_some_and(|p| head_blobs.contains_key(p))
                 || touched_comps.contains(ov.component_id.as_str())
         })
         .map(|ov| evaluate_capture_evidence(ov, head_sha, &head_blobs))
@@ -175,24 +198,28 @@ pub(crate) fn evaluate_capture_evidence(
     head_sha: &str,
     head_blobs: &BTreeMap<String, String>,
 ) -> ReviewCaptureEvidence {
-    let (revision_status, status_note) = match ov.symbol_id.as_deref().and_then(|p| head_blobs.get(p)) {
-        Some(live_sha) if !ov.blob_sha.is_empty() && ov.blob_sha == *live_sha => (
-            CaptureRevisionStatus::VerifiedForRevision,
-            format!("Capture blob {} matches reviewed head revision.", short_sha(live_sha)),
-        ),
-        Some(_) => (
-            CaptureRevisionStatus::StaleBlob,
-            format!(
-                "Captured for older blob {}; does not match reviewed head {}.",
-                short_sha(&ov.blob_sha),
-                short_sha(head_sha)
+    let (revision_status, status_note) =
+        match ov.symbol_id.as_deref().and_then(|p| head_blobs.get(p)) {
+            Some(live_sha) if !ov.blob_sha.is_empty() && ov.blob_sha == *live_sha => (
+                CaptureRevisionStatus::VerifiedForRevision,
+                format!(
+                    "Capture blob {} matches reviewed head revision.",
+                    short_sha(live_sha)
+                ),
             ),
-        ),
-        None => (
-            CaptureRevisionStatus::Unverified,
-            "Component-level capture not pinned to a specific reviewed file blob.".to_string(),
-        ),
-    };
+            Some(_) => (
+                CaptureRevisionStatus::StaleBlob,
+                format!(
+                    "Captured for older blob {}; does not match reviewed head {}.",
+                    short_sha(&ov.blob_sha),
+                    short_sha(head_sha)
+                ),
+            ),
+            None => (
+                CaptureRevisionStatus::Unverified,
+                "Component-level capture not pinned to a specific reviewed file blob.".to_string(),
+            ),
+        };
     ReviewCaptureEvidence {
         id: ov.id,
         title: ov.title,
@@ -227,8 +254,9 @@ fn push_test_gap(head_sha: &str, linked_tests: &[LinkedTest], gaps: &mut Vec<Evi
         gaps.push(EvidenceGap {
             kind: "tests".to_string(),
             summary: "No linked test files bound to this story".to_string(),
-            detail: "No test files in the diff or repository matched this story's changed files or symbols."
-                .to_string(),
+            detail:
+                "No test files in the diff or repository matched this story's changed files or symbols."
+                    .to_string(),
         });
     } else {
         gaps.push(EvidenceGap {
@@ -238,7 +266,9 @@ fn push_test_gap(head_sha: &str, linked_tests: &[LinkedTest], gaps: &mut Vec<Evi
                 linked_tests.len(),
                 short_sha(head_sha)
             ),
-            detail: "Test file existence proves binding only, not that tests pass for this revision.".to_string(),
+            detail:
+                "Test file existence proves binding only, not that tests pass for this revision."
+                    .to_string(),
         });
     }
 }
@@ -280,18 +310,22 @@ fn push_capture_and_lazy_gaps(
         gaps.push(EvidenceGap {
             kind: "captures".to_string(),
             summary: "No revision-verified UI capture for changed UI files".to_string(),
-            detail:
-                "Visual/behavior overlays are only shown as verified when their blob SHA matches the reviewed revision."
-                    .to_string(),
+            detail: concat!(
+                "Visual/behavior overlays are only shown as verified ",
+                "when their blob SHA matches the reviewed revision."
+            )
+            .to_string(),
         });
     }
     if omitted_count > 0 {
         gaps.push(EvidenceGap {
             kind: "lazy_diff".to_string(),
             summary: format!("{omitted_count} additional file(s) loaded lazily on click"),
-            detail:
-                "Large stories bound upfront diff extraction to keep UI responsive; select any file to load its hunks."
-                    .to_string(),
+            detail: concat!(
+                "Large stories bound upfront diff extraction to keep UI responsive; ",
+                "select any file to load its hunks."
+            )
+            .to_string(),
         });
     }
 }

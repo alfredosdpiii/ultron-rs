@@ -4,7 +4,7 @@
 //!
 //! `app_keybindings` stays a byte-for-byte port of Ultron's TypeScript `KEYBINDINGS` (its fixture test compares
 //! the whole list), so these ids live here and the composition root resolves [`native_app_keybindings`]. Every
-//! overlay matches keys through a [`tui::KeybindingsManager`] built from it, never with literal key
+//! overlay matches keys through a [`tui::keybindings::KeybindingsManager`] built from it, never with literal key
 //! checks, so a user override in `<agentDir>/keybindings.json` (loaded by the composition root through
 //! [`tui::keybindings_file`], and again on `/reload`) reaches the overlays too.
 //!
@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use tui::{KeybindingDefinition, tui_keybindings};
+use tui::keybindings::{KeybindingDefinition, tui_keybindings};
 
 /// Platform facts the TS module reads from `process.platform` and the WSL environment.
 #[derive(Clone, Copy, Debug, Default)]

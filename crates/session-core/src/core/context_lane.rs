@@ -8,6 +8,7 @@
 //! at the run's end; a worker that died with entries waiting places them when the session opens again. Outside a
 //! run an entry joins the branch at once.
 
+use crate::json_ext::JsonExt;
 use super::*;
 use kernel_apis::context_control::{CONTEXT_NOTE_CUSTOM_TYPE, ContextBranches, project_note};
 use session_journal::context::EntryProjector;
@@ -40,7 +41,7 @@ pub(super) fn placement(session: &session_journal::Session, tip: Option<String>)
     let mut tip = tip;
     for waiting in session.state().scan_values(CONTEXT_PENDING, "") {
         let value = &waiting.value;
-        let custom_type = value["customType"].as_str().unwrap_or_default();
+        let custom_type = value.at("customType").as_str().unwrap_or_default();
         writes.push(Write::custom_entry(
             &waiting.key,
             tip.as_deref(),

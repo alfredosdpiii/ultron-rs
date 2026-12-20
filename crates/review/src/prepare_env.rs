@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
-use regex::Regex;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonDecode, JsonEncode, JsonMap as Map, JsonValue as Value};
+use ultron_regex::Regex;
 
 use crate::prepare::{NODE_LOCKS, ToolchainEntry, ToolchainRequests, detect_ecosystems, environment_hash, find_mise};
 use crate::reviewer::PreparedEnvironment;
@@ -86,17 +86,17 @@ impl Prepared {
     fn from_record(json: Value) -> Self {
         let text = |key: &str| json.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
         let strings = |key: &str| -> Vec<String> {
-            json.get(key).and_then(Value::as_array).map_or_default(|items| {
+            json.get(key).and_then(Value::as_array).map_or_else(Default::default, |items| {
                 items
                     .iter()
                     .filter_map(|item| item.as_str().map(String::from))
                     .collect()
             })
         };
-        let toolchain = json.get("toolchain").and_then(Value::as_array).map_or_default(|items| {
+        let toolchain = json.get("toolchain").and_then(Value::as_array).map_or_else(Default::default, |items| {
             items
                 .iter()
-                .filter_map(|item| serde_json::from_value::<ToolchainEntry>(item.clone()).ok())
+                .filter_map(|item| ToolchainEntry::from_json(item).ok())
                 .collect()
         });
         Prepared {
@@ -154,7 +154,7 @@ fn realpath(path: &str) -> Option<String> {
 }
 
 /// `mise ls --json`: installed versions per tool (an object), else nothing.
-fn mise_installed(runner: &dyn Runner, mise: &str, env: &HashMap<String, String>) -> Map<String, Value> {
+fn mise_installed(runner: &dyn Runner, mise: &str, env: &HashMap<String, String>) -> Map {
     let result = runner.run(
         &[mise.to_string(), "ls".into(), "--json".into()],
         &RunOptions {
@@ -166,7 +166,7 @@ fn mise_installed(runner: &dyn Runner, mise: &str, env: &HashMap<String, String>
     if result.code != 0 {
         return Map::new();
     }
-    match serde_json::from_str::<Value>(&result.stdout) {
+    match ultron_json::parse(&result.stdout) {
         Ok(Value::Object(parsed)) => parsed,
         _ => Map::new(),
     }
@@ -212,7 +212,7 @@ fn pick(entries: Option<&Value>, request: &str) -> Option<(String, String)> {
         .split(|c: char| c == ',' || c == '<' || jsrt::string::is_space(c))
         .next()
         .unwrap_or(stripped);
-    let mut candidates: Vec<(String, String)> = entries.and_then(Value::as_array).map_or_default(|items| {
+    let mut candidates: Vec<(String, String)> = entries.and_then(Value::as_array).map_or_else(Default::default, |items| {
         items
             .iter()
             .filter(|entry| entry.get("installed") != Some(&Value::Bool(false)))
@@ -339,7 +339,7 @@ fn io_error(what: &str, path: &str, error: std::io::Error) -> String {
 }
 
 /// The cached record of `dir` when it says it succeeded.
-fn ok_record(record_path: &str) -> Option<Map<String, Value>> {
+fn ok_record(record_path: &str) -> Option<Map> {
     any_record(record_path).filter(|record| jsrt::value::truthy(record.get("ok")))
 }
 
@@ -390,17 +390,17 @@ impl<'a> EnvRunner<'a> {
 }
 
 fn cached_prepared(
-    mut record: Map<String, Value>,
+    mut record: Map,
     lock: fs::File,
     dir: &str,
     hash: &str,
     started: i64,
     options: &PrepareOptions,
 ) -> Prepared {
-    record.insert("dir".into(), json!(dir));
-    record.insert("hash".into(), json!(hash));
-    record.insert("cached".into(), json!(true));
-    record.insert("ms".into(), json!((options.now)() - started));
+    record.insert("dir".into(), Value::String(dir.to_string()));
+    record.insert("hash".into(), Value::String(hash.to_string()));
+    record.insert("cached".into(), Value::Bool(true));
+    record.insert("ms".into(), ((options.now)() - started).to_json());
     let mut prepared = Prepared::from_record(Value::Object(record));
     prepared.lease = EnvLease {
         _held: Some(std::sync::Arc::new(lock)),
@@ -408,7 +408,7 @@ fn cached_prepared(
     prepared
 }
 
-fn record_with_prepared(record_path: &str) -> Option<Map<String, Value>> {
+fn record_with_prepared(record_path: &str) -> Option<Map> {
     any_record(record_path).filter(|record| {
         record
             .get("prepared")
@@ -417,14 +417,14 @@ fn record_with_prepared(record_path: &str) -> Option<Map<String, Value>> {
     })
 }
 
-fn try_shared_cache(record_path: &str, force: bool) -> Option<Map<String, Value>> {
+fn try_shared_cache(record_path: &str, force: bool) -> Option<Map> {
     if force || !exists(record_path) {
         return None;
     }
     ok_record(record_path)
 }
 
-fn try_exclusive_cache(record_path: &str, seen: Option<Vec<u8>>, force: bool) -> Option<Map<String, Value>> {
+fn try_exclusive_cache(record_path: &str, seen: Option<Vec<u8>>, force: bool) -> Option<Map> {
     if force || fs::read(record_path).ok() == seen {
         return None;
     }
@@ -840,18 +840,18 @@ fn finish_prepared_env(
 ) -> Result<Prepared, String> {
     let ok = !prepared.is_empty() && failures.is_empty();
     let now = (options.now)();
-    let record = json!({
-        "dir": dir,
-        "hash": hash,
-        "prepared": prepared,
-        "cached": false,
-        "toolchain": toolchain,
-        "failures": failures,
-        "ms": now - started,
-        "ok": ok,
-        "at": jsrt::date::iso_string(now),
-        "repo": repo_dir,
-    });
+    let mut record_map = Map::new();
+    record_map.insert("dir".into(), Value::String(dir.to_string()));
+    record_map.insert("hash".into(), Value::String(hash.to_string()));
+    record_map.insert("prepared".into(), prepared.to_json());
+    record_map.insert("cached".into(), Value::Bool(false));
+    record_map.insert("toolchain".into(), toolchain.to_json());
+    record_map.insert("failures".into(), failures.to_json());
+    record_map.insert("ms".into(), (now - started).to_json());
+    record_map.insert("ok".into(), Value::Bool(ok));
+    record_map.insert("at".into(), Value::String(jsrt::date::iso_string(now)));
+    record_map.insert("repo".into(), Value::String(repo_dir.to_string()));
+    let record = Value::Object(record_map);
     write_record(record_path, &to_json_1(&record))?;
     lock.lock_shared()
         .map_err(|error| io_error("cannot lock", dir, error))?;
@@ -935,8 +935,8 @@ fn open_env_lock(cache_dir: &str, hash: &str) -> Result<fs::File, String> {
 }
 
 /// The record in `record_path`, whatever it says.
-fn any_record(record_path: &str) -> Option<Map<String, Value>> {
-    match serde_json::from_str::<Value>(&fs::read_to_string(record_path).ok()?) {
+fn any_record(record_path: &str) -> Option<Map> {
+    match ultron_json::parse(&fs::read_to_string(record_path).ok()?) {
         Ok(Value::Object(record)) => Some(record),
         _ => None,
     }
@@ -954,7 +954,7 @@ pub fn cached_environment(repo_dir: &str, cache_dir: &str, python: Option<&str>)
     let hash = environment_hash(Path::new(repo_dir), python);
     let record_path = jsrt::path::join(&[cache_dir, "envs", &hash, "toolchain.json"]);
     let mut record = ok_record(&record_path)?;
-    record.insert("cached".into(), json!(true));
+    record.insert("cached".into(), Value::Bool(true));
     Some(Prepared::from_record(Value::Object(record)))
 }
 

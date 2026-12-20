@@ -10,7 +10,6 @@ use host::cell::{CellFormat, cell_output};
 use host::secrets::OutputMasker;
 use host::{AllowAll, Host};
 use kernel::{HostHandler, Status};
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -22,7 +21,7 @@ fn task_cells() -> [String; 3] {
     [
         format!(
             "import csv, io, json, statistics\nlines = ['id,region,amount,status']\nregions = {}\nfor i in range({ROWS}):\n    lines.append(f\"{{i}},{{regions[i % 4]}},{{(i * 37) % 101}},{{'void' if i % 7 == 0 else 'ok'}}\")\nraw = '\\n'.join(lines)\nlen(raw.splitlines())",
-            json!(REGIONS)
+            json!(REGIONS.to_vec())
         ),
         "rows = list(csv.DictReader(io.StringIO(raw)))\ntotals = {}\nfor row in rows:\n    if row['status'] == 'ok':\n        totals[row['region']] = totals.get(row['region'], 0) + int(row['amount'])\nvoided = sum(1 for row in rows if row['status'] == 'void')\ntop = max(totals, key=totals.get)\nmedian = statistics.median(int(row['amount']) for row in rows)".into(),
         "print(json.dumps({'totals': totals, 'voided': voided, 'top': top, 'median': median}, sort_keys=True))".into(),
@@ -103,7 +102,7 @@ fn rejecting_kernel_part() {
 /// The Rust host operations behind a recorder: the task makes no request.
 fn native_host_part() {
     let cells = task_cells();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = Arc::new(Host::new(
         dir.path(),
         dir.path().join("jobs"),

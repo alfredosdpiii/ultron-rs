@@ -3,7 +3,7 @@
 
 use chord_delta::Seg;
 use durable::{ConversationId, Tx};
-use serde_json::{Map, Number, Value, json};
+use ultron_json::{JsonMap as Map, JsonNumber as Number, JsonValue as Value};
 
 use super::docs::USAGE;
 use super::util::{d, owner};
@@ -31,7 +31,10 @@ const COSTS: [&str; 5] = ["input", "output", "cacheRead", "cacheWrite", "total"]
 
 /// `a + b` keeping integers integral.
 fn sum(a: Option<&Value>, b: Option<&Value>) -> Value {
-    let (a, b) = (a.cloned().unwrap_or(json!(0)), b.cloned().unwrap_or(json!(0)));
+    let (a, b) = (
+        a.cloned().unwrap_or(json!(0)),
+        b.cloned().unwrap_or(json!(0)),
+    );
     match (a.as_u64(), b.as_u64()) {
         (Some(a), Some(b)) => json!(a + b),
         _ => Number::from_f64(a.as_f64().unwrap_or(0.0) + b.as_f64().unwrap_or(0.0))
@@ -59,17 +62,26 @@ pub fn record_usage(
         return d(ledger.set(&path(&[]), super::util::strict(usage.clone())));
     };
     for counter in COUNTERS {
-        d(ledger.set(&path(&[counter]), sum(total.get(counter), usage.get(counter))))?;
+        d(ledger.set(
+            &path(&[counter]),
+            sum(total.get(counter), usage.get(counter)),
+        ))?;
     }
     for counter in OPTIONAL {
         if usage.get(counter).is_some_and(|value| !value.is_null()) {
-            d(ledger.set(&path(&[counter]), sum(total.get(counter), usage.get(counter))))?;
+            d(ledger.set(
+                &path(&[counter]),
+                sum(total.get(counter), usage.get(counter)),
+            ))?;
         }
     }
     for cost in COSTS {
         d(ledger.set(
             &path(&["cost", cost]),
-            sum(total["cost"].get(cost), usage["cost"].get(cost)),
+            sum(
+                total.get("cost").and_then(|c| c.get(cost)),
+                usage.get("cost").and_then(|c| c.get(cost)),
+            ),
         ))?;
     }
     Ok(())
@@ -77,35 +89,50 @@ pub fn record_usage(
 
 /// Add every counter of `usage` into `total` (plain values).
 pub fn add_usage(total: &mut Value, usage: &Value) {
+    let Some(total_map) = total.as_object_mut() else {
+        return;
+    };
     for counter in COUNTERS {
-        total[counter] = sum(total.get(counter), usage.get(counter));
+        let summed = sum(total_map.get(counter), usage.get(counter));
+        total_map.insert(counter.to_owned(), summed);
     }
     for counter in OPTIONAL {
         if usage.get(counter).is_some_and(|value| !value.is_null()) {
-            total[counter] = sum(total.get(counter), usage.get(counter));
+            let summed = sum(total_map.get(counter), usage.get(counter));
+            total_map.insert(counter.to_owned(), summed);
         }
     }
-    if !total["cost"].is_object() {
-        total["cost"] = json!({});
+    if !total_map.get("cost").is_some_and(Value::is_object) {
+        total_map.insert("cost".to_owned(), json!({}));
     }
-    for cost in COSTS {
-        total["cost"][cost] = sum(total["cost"].get(cost), usage["cost"].get(cost));
+    if let Some(cost_map) = total_map.get_mut("cost").and_then(Value::as_object_mut) {
+        let usage_cost = usage.get("cost");
+        for cost in COSTS {
+            let summed = sum(cost_map.get(cost), usage_cost.and_then(|c| c.get(cost)));
+            cost_map.insert(cost.to_owned(), summed);
+        }
     }
 }
 
 pub(crate) fn add_usage_state(total: &mut Value, state: &Value) {
+    let Some(total_map) = total.as_object_mut() else {
+        return;
+    };
     for bucket in ["models", "tools"] {
-        if !total[bucket].is_object() {
-            total[bucket] = Value::Object(Map::new());
+        if !total_map.get(bucket).is_some_and(Value::is_object) {
+            total_map.insert(bucket.to_owned(), Value::Object(Map::new()));
         }
-        let Some(entries) = state[bucket].as_object() else {
+        let Some(entries) = state.get(bucket).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(target) = total_map.get_mut(bucket).and_then(Value::as_object_mut) else {
             continue;
         };
         for (key, usage) in entries {
-            match total[bucket].get_mut(key) {
+            match target.get_mut(key) {
                 Some(existing) => add_usage(existing, usage),
                 None => {
-                    total[bucket][key] = usage.clone();
+                    target.insert(key.clone(), usage.clone());
                 }
             }
         }

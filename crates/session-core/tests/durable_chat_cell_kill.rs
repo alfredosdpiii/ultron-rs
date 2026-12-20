@@ -7,6 +7,11 @@
 //! finishes.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+use crate::common::JsonExt;
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+mod common;
 #[path = "../../harness/tests/chat_support/mod.rs"]
 mod chat_support;
 mod journal_kill_support;
@@ -26,14 +31,14 @@ use harness::scheduler::Registry;
 use journal_kill_support::{create_session, kill_reported_pid, open_journal};
 use kernel::{HostHandler, Kernel, KernelOptions, Signal};
 use kernel_cells_support::{KernelCells, rlm_tool};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use support::{bg, eventually};
 
 const CHILD_ENV: &str = "ULTRON_CHAT_KILL_CHILD";
 const DIR_ENV: &str = "ULTRON_CHAT_KILL_DIR";
 
 fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 /// Cells in per-lane kernels rooted at `dir`, with private agent and server directories.
@@ -51,7 +56,7 @@ fn kernel_cells(dir: &Path) -> Arc<KernelCells> {
                 cwd.join("server").display().to_string(),
             ),
         ];
-        let handler: Arc<dyn HostHandler> = Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| {
+        let handler: Arc<dyn HostHandler> = Arc::new(|kind: &str, _: Map, _: &Signal| {
             Err::<Value, String>(format!("Unknown host request {kind}"))
         });
         let kernel = Kernel::new(options, handler).map_err(|error| error.to_string())?;
@@ -93,7 +98,7 @@ fn child_main(journal: &Path, dir: &Path) {
     root.submit(SubmissionDraft::input("go")).unwrap();
     // The partial output is durable and the effect happened: hand the kernel's PID to the parent.
     eventually(|| {
-        chat.live(root.id).unwrap()["tools"][0]["output"] == json!("partial line\n")
+        *chat.live(root.id).unwrap().at("tools").idx(0).at("output") == json!("partial line\n")
             && std::fs::read_to_string(dir.join("effects.log")).is_ok_and(|log| log == "ran\n")
     });
     let pid = cells.lane(root.id, "main").unwrap().pid().unwrap();
@@ -116,7 +121,7 @@ fn session_core_durable_chat_cell_kill_child_process() {
 
 #[test]
 fn session_core_durable_chat_cell_kill_answers_a_cell_interrupted_by_sigkill_exactly_once_without_rerunning_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let journal = create_session(dir.path());
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -174,11 +179,11 @@ fn session_core_durable_chat_cell_kill_answers_a_cell_interrupted_by_sigkill_exa
         .map(|entry| entry.model.as_ref().unwrap()[0].clone())
         .collect();
     assert_eq!(results.len(), 1, "exactly one result for the interrupted cell");
-    let text: Vec<&str> = results[0]["content"]
+    let text: Vec<&str> = results[0].at("content")
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| item["text"].as_str().unwrap())
+        .map(|item| item.at("text").as_str().unwrap())
         .collect();
     assert_eq!(
         text,
@@ -187,8 +192,8 @@ fn session_core_durable_chat_cell_kill_answers_a_cell_interrupted_by_sigkill_exa
             "<harness>\n[error] Tool rlm was interrupted by a restart; effect unknown: it may have partially run and was not replayed. Check what it changed before you run it again\n</harness>"
         ]
     );
-    assert_eq!(results[0]["isError"], true);
-    assert_eq!(results[0]["toolCallId"], "c1");
+    assert_eq!(results[0].at("isError").as_bool(), Some(true));
+    assert_eq!(results[0].at("toolCallId").as_str(), Some("c1"));
     // Nothing was executed again: the effect happened once, and no kernel was started for the cell.
     assert!(cells.open_lanes().is_empty());
     assert_eq!(
@@ -204,7 +209,7 @@ fn session_core_durable_chat_cell_kill_answers_a_cell_interrupted_by_sigkill_exa
 /// The same cell runs to completion through the kernel when nothing interrupts it: the executor's own output.
 #[test]
 fn session_core_durable_chat_cell_kill_runs_a_cell_in_the_kernel_and_answers_with_its_output() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let journal = create_session(dir.path());
     let setup = Setup::new();
     setup.faux.set_responses(vec![
@@ -228,8 +233,8 @@ fn session_core_durable_chat_cell_kill_runs_a_cell_in_the_kernel_and_answers_wit
         .model
         .unwrap()[0]
         .clone();
-    assert_eq!(result["content"], json!([{ "type": "text", "text": "42" }]));
-    assert_eq!(result["isError"], false);
+    assert_eq!(*(result.at("content")), json!([{ "type": "text", "text": "42" }]));
+    assert_eq!(result.at("isError").as_bool(), Some(false));
     chat.close().unwrap();
     cells.shutdown();
 }

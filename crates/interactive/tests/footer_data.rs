@@ -5,6 +5,7 @@
 //! must hold the TypeScript footer lines exactly. Plus the branch following a `HEAD` change, and the Rust root's
 //! `claude-subscription` provider read as Claude Code (literal expectations).
 
+use crate::support::JsonExt;
 use crate::support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use interactive::app::{App, AppOptions};
 use interactive::footer_data::{FooterBranch, claude_code_usage_text, read_branch};
 use interactive::history::PromptHistoryStore;
 use interactive::lane::{LaneEvent, ModelInfo, SessionOpened};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 struct Root(PathBuf);
 
@@ -60,12 +61,12 @@ fn write_files(root: &Path, files: &Value) {
 
 fn model_info(m: &Value) -> ModelInfo {
     ModelInfo {
-        provider: m["provider"].as_str().unwrap().into(),
-        id: m["id"].as_str().unwrap().into(),
-        name: m["name"].as_str().unwrap().into(),
+        provider: m.at("provider").as_str().unwrap().into(),
+        id: m.at("id").as_str().unwrap().into(),
+        name: m.at("name").as_str().unwrap().into(),
         api: String::new(),
-        reasoning: m["reasoning"] == true,
-        context_window: m["contextWindow"].as_u64().unwrap(),
+        reasoning: m.at("reasoning").as_bool() == Some(true),
+        context_window: m.at("contextWindow").as_u64().unwrap(),
         thinking_levels: Vec::new(),
     }
 }
@@ -110,32 +111,32 @@ fn assert_rows(screen: &[String], want: &[String], label: &str) {
 
 #[test]
 fn interactive_footer_data_branch_sub_and_usage_match_the_ts_native_footer() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/footer-data.json")).unwrap();
-    let width = fixture["width"].as_u64().unwrap() as usize;
-    for case in fixture["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
+    let fixture: Value = ultron_json::parse(include_str!("../fixtures/footer-data.json")).unwrap();
+    let width = fixture.at("width").as_u64().unwrap() as usize;
+    for case in fixture.at("cases").as_array().unwrap() {
+        let name = case.at("name").as_str().unwrap();
         let root = root(name);
-        write_files(&root.0, &case["files"]);
-        let cwd = root.0.join(case["cwd"].as_str().unwrap());
-        let path_var = case["path"].as_str().map(|p| root.0.join(p).display().to_string());
-        let messages = case["messages"].as_array().unwrap().clone();
+        write_files(&root.0, case.at("files"));
+        let cwd = root.0.join(case.at("cwd").as_str().unwrap());
+        let path_var = case.at("path").as_str().map(|p| root.0.join(p).display().to_string());
+        let messages = case.at("messages").as_array().unwrap().clone();
         assert_eq!(
-            claude_code_usage_text(&messages).map_or(Value::Null, Value::from),
-            case["usageText"],
+            &claude_code_usage_text(&messages).map_or(Value::Null, Value::from),
+            case.at("usageText"),
             "{name}: usage text"
         );
-        let models: Vec<ModelInfo> = case["models"].as_array().unwrap().iter().map(model_info).collect();
-        let mut app = app(&cwd, &root.0, model_info(&case["model"]), models);
+        let models: Vec<ModelInfo> = case.at("models").as_array().unwrap().iter().map(model_info).collect();
+        let mut app = app(&cwd, &root.0, model_info(case.at("model")), models);
         let branch = read_branch_of(&cwd, path_var);
         app.set_footer_branch(branch);
         app.poll_services();
         app.apply(LaneEvent::Opened(SessionOpened {
             session_id: "sess".into(),
             session_file: None,
-            name: case["sessionName"].as_str().map(str::to_string),
+            name: case.at("sessionName").as_str().map(str::to_string),
             messages,
         }));
-        let want: Vec<String> = case["lines"]
+        let want: Vec<String> = case.at("lines")
             .as_array()
             .unwrap()
             .iter()
@@ -232,7 +233,7 @@ fn interactive_footer_data_claude_subscription_reads_as_claude_code() {
     let screen: Vec<String> = app
         .render(100, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect();
     assert!(
         screen.iter().any(|l| l.starts_with("↑10 ↓5 $0.000 (sub) ")),

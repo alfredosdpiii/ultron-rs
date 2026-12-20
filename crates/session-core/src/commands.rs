@@ -5,7 +5,8 @@
 //! settings entries `local`; the bundled skills the worker passes as paths are `{source: "local", scope:
 //! "temporary"}` with the skill's directory as `baseDir`. Pi extensions are not supported by ultron-rs.
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// `REVIEW_COMMAND` of ultron/review.ts.
 const REVIEW_DESCRIPTION: &str = "Review code changes: specialist reviewer frames, then a verifier per finding";
@@ -68,7 +69,7 @@ pub fn mcp_command() -> Value {
 /// `ultron.legacy-extension-commands.list` answers it.
 pub fn command_info(command: &Value) -> Value {
     let mut out = Map::new();
-    out.insert("name".into(), command["name"].clone());
+    out.insert("name".into(), command.at("name").clone());
     for key in ["description", "sourceInfo"] {
         if let Some(value) = command.get(key) {
             out.insert(key.into(), value.clone());
@@ -83,8 +84,8 @@ pub fn session_command_infos(commands: &[Value]) -> Vec<Value> {
     commands
         .iter()
         .map(|c| {
-            json!({"name": c["name"], "description": c.get("description").cloned().unwrap_or(Value::Null),
-                "source": c["source"], "sourceInfo": c.get("sourceInfo").cloned().unwrap_or(Value::Null)})
+            json!({"name": c.at("name"), "description": c.get("description").cloned().unwrap_or(Value::Null),
+                "source": c.at("source"), "sourceInfo": c.get("sourceInfo").cloned().unwrap_or(Value::Null)})
         })
         .collect()
 }

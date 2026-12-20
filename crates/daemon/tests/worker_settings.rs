@@ -1,14 +1,15 @@
 //! Replays `fixtures/worker-settings.json` (recorded by `fixtures/generate-worker-settings.mjs` from the TypeScript
 //! worker-settings.ts and session-control-provider.ts) against `daemon::worker_settings`, in temp profile directories.
 
+use crate::common::JsonExt;
 use config::settings::SettingsManager;
 use daemon::worker_settings::{self, Live};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/worker-settings.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/worker-settings.json")).unwrap()
 }
 
 /// A case's profile and project directories with its files (as the generator lays them out).
@@ -17,24 +18,24 @@ fn dirs(root: &Path, case: usize, files: &Value) -> (PathBuf, PathBuf) {
     let (agent, cwd) = (base.join("agent"), base.join("project"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
-    if let Some(raw) = files["raw"].as_str() {
+    if let Some(raw) = files.at("raw").as_str() {
         std::fs::write(agent.join("settings.json"), raw).unwrap();
-    } else if !files["global"].is_null() {
-        std::fs::write(agent.join("settings.json"), files["global"].to_string()).unwrap();
+    } else if !files.at("global").is_null() {
+        std::fs::write(agent.join("settings.json"), files.at("global").to_string()).unwrap();
     }
-    if !files["project"].is_null() {
-        std::fs::write(cwd.join(".pi/settings.json"), files["project"].to_string()).unwrap();
+    if !files.at("project").is_null() {
+        std::fs::write(cwd.join(".pi/settings.json"), files.at("project").to_string()).unwrap();
     }
-    if let Some(trust) = files["trust"].as_array() {
+    if let Some(trust) = files.at("trust").as_array() {
         let updates: Vec<config::trust::TrustUpdate> = trust
             .iter()
             .map(|t| config::trust::TrustUpdate {
-                path: match t["path"].as_str().unwrap() {
+                path: match t.at("path").as_str().unwrap() {
                     "." => cwd.clone(),
                     ".." => base.clone(),
                     other => PathBuf::from(other),
                 },
-                decision: t["decision"].as_bool(),
+                decision: t.at("decision").as_bool(),
             })
             .collect();
         config::trust::ProjectTrustStore::new(&agent)
@@ -46,7 +47,7 @@ fn dirs(root: &Path, case: usize, files: &Value) -> (PathBuf, PathBuf) {
 
 fn normalized(value: Value, root: &Path) -> Value {
     let text = value.to_string().replace(&root.display().to_string(), "<root>");
-    serde_json::from_str(&text).unwrap()
+    ultron_json::parse(&text).unwrap()
 }
 
 fn env_of(case: &Value) -> HashMap<String, String> {
@@ -66,25 +67,29 @@ fn claude_code_child(key: &str, value: &Value) -> bool {
 
 #[test]
 fn daemon_worker_settings_read_matches_typescript() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
-    for (index, case) in fixture()["reads"].as_array().unwrap().iter().enumerate() {
-        let name = case["name"].as_str().unwrap();
-        let (agent, cwd) = dirs(&root, index + 1, &case["files"]);
-        let settings = SettingsManager::create(&cwd, &agent, case["projectTrusted"] == true);
+    for (index, case) in fixture().at("reads").as_array().unwrap().iter().enumerate() {
+        let name = case.at("name").as_str().unwrap();
+        let (agent, cwd) = dirs(&root, index + 1, case.at("files"));
+        let settings = SettingsManager::create(&cwd, &agent, case.at("projectTrusted").as_bool() == Some(true));
         let live = Live {
-            compaction: case["live"]["compaction"] == true,
-            retry: case["live"]["retry"] == true,
-            steering_mode: case["live"]["steeringMode"].as_str().unwrap().into(),
-            follow_up_mode: case["live"]["followUpMode"].as_str().unwrap().into(),
+            compaction: case.at("live").at("compaction").as_bool() == Some(true),
+            retry: case.at("live").at("retry").as_bool() == Some(true),
+            steering_mode: case.at("live").at("steeringMode").as_str().unwrap().into(),
+            follow_up_mode: case.at("live").at("followUpMode").as_str().unwrap().into(),
         };
-        let env = env_of(&case["env"]);
+        let env = env_of(case.at("env"));
         let read = worker_settings::read(&settings, &live, &cwd, &agent, &|name| env.get(name).cloned()).unwrap();
-        let mut expected = case["read"].clone();
-        expected["values"]["observer.model"] = Value::Null;
-        let child = &case["files"]["global"]["rlm"]["childModel"];
-        if claude_code_child("rlm.childModel", child) {
-            expected["values"]["rlm.childModel"] = json!(child.as_str().unwrap().trim());
+        let mut expected = case.at("read").clone();
+        if let Some(vals) = expected.get_mut("values") {
+            vals.set("observer.model", Value::Null);
+        }
+        let child = case.at("files").at("global").at("rlm").at("childModel");
+        if claude_code_child("rlm.childModel", child)
+            && let Some(vals) = expected.get_mut("values")
+        {
+            vals.set("rlm.childModel", json!(child.as_str().unwrap().trim()));
         }
         assert_eq!(normalized(read, &root), expected, "{name}");
     }
@@ -92,79 +97,79 @@ fn daemon_worker_settings_read_matches_typescript() {
 
 #[test]
 fn daemon_worker_settings_apply_matches_typescript() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
-    for (index, case) in fixture()["applies"].as_array().unwrap().iter().enumerate() {
-        let name = case["name"].as_str().unwrap();
-        let (agent, cwd) = dirs(&root, index + 1, &case["files"]);
+    for (index, case) in fixture().at("applies").as_array().unwrap().iter().enumerate() {
+        let name = case.at("name").as_str().unwrap();
+        let (agent, cwd) = dirs(&root, index + 1, case.at("files"));
         let mut settings = SettingsManager::create(&cwd, &agent, false);
         let model = (
-            case["model"]["provider"].as_str().unwrap(),
-            case["model"]["id"].as_str().unwrap(),
+            case.at("model").at("provider").as_str().unwrap(),
+            case.at("model").at("id").as_str().unwrap(),
         );
-        for step in case["steps"].as_array().unwrap() {
-            let key = step["key"].as_str().unwrap();
-            let label = format!("{name}: {key} = {}", step["value"]);
-            if claude_code_child(key, &step["value"]) {
+        for step in case.at("steps").as_array().unwrap() {
+            let key = step.at("key").as_str().unwrap();
+            let label = format!("{name}: {key} = {}", step.at("value"));
+            if claude_code_child(key, step.at("value")) {
                 // Saved, as any provider/model; then the fixture's file (which kept the old value) is put back so its
                 // later steps start where TypeScript's did.
-                worker_settings::apply(&mut settings, key, &step["value"], Some(model))
+                worker_settings::apply(&mut settings, key, step.at("value"), Some(model))
                     .unwrap_or_else(|e| panic!("{label}: {e}"));
                 let text = std::fs::read_to_string(agent.join("settings.json")).unwrap();
                 let (section, field) = key.split_once('.').unwrap();
                 assert_eq!(
-                    serde_json::from_str::<Value>(&text).unwrap()[section][field],
-                    step["value"],
+                    ultron_json::parse(&text).unwrap().at(section).at(field),
+                    step.at("value"),
                     "{label}"
                 );
-                let previous = &step["file"][section][field];
+                let previous = step.at("file").at(section).at(field);
                 worker_settings::apply(&mut settings, key, previous, Some(model)).unwrap();
                 let text = std::fs::read_to_string(agent.join("settings.json")).unwrap();
                 assert_eq!(
-                    serde_json::from_str::<Value>(&text).unwrap(),
-                    step["file"],
+                    &ultron_json::parse(&text).unwrap(),
+                    step.at("file"),
                     "{label}: restored"
                 );
                 continue;
             }
-            let outcome = worker_settings::apply(&mut settings, key, &step["value"], Some(model));
+            let outcome = worker_settings::apply(&mut settings, key, step.at("value"), Some(model));
             match outcome {
                 Ok((applied, changes)) => {
-                    assert_eq!(json!({"applied": applied.name()}), step["result"], "{label}");
+                    assert_eq!(&json!({"applied": applied.name()}), step.at("result"), "{label}");
                     let live: Vec<String> = changes.iter().map(daemon::worker_settings::Change::describe).collect();
-                    assert_eq!(json!(live), step["live"], "{label}");
+                    assert_eq!(&json!(live), step.at("live"), "{label}");
                 }
                 Err(error) => {
-                    assert_eq!(Some(error.as_str()), step["error"].as_str(), "{label}");
-                    assert_eq!(step["live"], json!([]), "{label}");
+                    assert_eq!(Some(error.as_str()), step.at("error").as_str(), "{label}");
+                    assert_eq!(step.at("live"), &json!([]), "{label}");
                 }
             }
             let text = std::fs::read_to_string(agent.join("settings.json")).unwrap();
-            let file = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
-            assert_eq!(normalized(file, &root), step["file"], "{label}: settings.json");
+            let file = ultron_json::parse(&text).unwrap_or(Value::String(text));
+            assert_eq!(&normalized(file, &root), step.at("file"), "{label}: settings.json");
         }
     }
 }
 
 #[test]
 fn daemon_worker_settings_model_env_overrides_match_typescript() {
-    for case in fixture()["envOverrides"].as_array().unwrap() {
-        let env = env_of(&case["env"]);
+    for case in fixture().at("envOverrides").as_array().unwrap() {
+        let env = env_of(case.at("env"));
         let overrides = worker_settings::model_env_overrides(&|name| env.get(name).cloned());
-        assert_eq!(Value::Object(overrides), case["overrides"], "{}", case["env"]);
+        assert_eq!(&Value::Object(overrides), case.at("overrides"), "{}", case.at("env"));
     }
 }
 
 #[test]
 fn daemon_worker_settings_debug_environment_redacts_like_typescript() {
-    for case in fixture()["debugEnvironments"].as_array().unwrap() {
-        let env = env_of(&case["env"]);
+    for case in fixture().at("debugEnvironments").as_array().unwrap() {
+        let env = env_of(case.at("env"));
         let shown = worker_settings::debug_environment(env);
         // Key order is part of the contract (`/debug` prints the object as is).
         let keys: Vec<&String> = shown.keys().collect();
-        let expected: Vec<&String> = case["environment"].as_object().unwrap().keys().collect();
+        let expected: Vec<&String> = case.at("environment").as_object().unwrap().keys().collect();
         assert_eq!(keys, expected);
-        assert_eq!(Value::Object(shown), case["environment"]);
+        assert_eq!(&Value::Object(shown), case.at("environment"));
     }
 }
 
@@ -181,7 +186,7 @@ fn daemon_worker_settings_debug_environment_sorts_like_locale_compare() {
 fn daemon_worker_settings_invalid_idle_timeout_prints_like_string_of_value() {
     // `String([1, null])` is "1," and `String(-1.0)` is "-1" (serde printed "[1,null]"-style "1,null" and "-1.0").
     for (setting, shown) in [(json!([1, null]), "1,"), (json!(-1.0), "-1")] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::common::tempdir().unwrap();
         let (cwd, agent) = (tmp.path().join("cwd"), tmp.path().join("agent"));
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&agent).unwrap();
@@ -225,12 +230,12 @@ fn daemon_session_command_trims_like_js_trim() {
 /// null removes each.
 #[test]
 fn daemon_worker_settings_apply_takes_the_rust_only_tui_keys() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
     let file =
-        || -> Value { serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap() };
+        || -> Value { ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap() };
     let mut settings = SettingsManager::create(&cwd, &agent, false);
     let mut apply = |key: &str, value: Value| worker_settings::apply(&mut settings, key, &value, None);
     let (applied, _) = apply("rlm.raceModels", json!(["anthropic/a", "openai/b"])).unwrap();
@@ -254,7 +259,7 @@ fn daemon_worker_settings_apply_takes_the_rust_only_tui_keys() {
 
 #[test]
 fn daemon_worker_settings_observer_model_persists_and_clears() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let agent = tmp.path().join("agent");
     let cwd = tmp.path().join("project");
     std::fs::create_dir_all(&agent).unwrap();
@@ -268,11 +273,14 @@ fn daemon_worker_settings_observer_model_persists_and_clears() {
     )
     .unwrap();
     let saved = SettingsManager::create(&cwd, &agent, false);
-    assert_eq!(saved.settings()["observer"]["model"], "anthropic/claude-haiku-4-5");
+    assert_eq!(
+        saved.settings().at("observer").at("model").as_str(),
+        Some("anthropic/claude-haiku-4-5")
+    );
     assert!(worker_settings::apply(&mut settings, "observer.model", &json!("invalid"), None).is_err());
     worker_settings::apply(&mut settings, "observer.model", &Value::Null, None).unwrap();
     assert!(
-        SettingsManager::create(&cwd, &agent, false).settings()["observer"]
+        SettingsManager::create(&cwd, &agent, false).settings().at("observer")
             .get("model")
             .is_none()
     );

@@ -4,14 +4,15 @@
 //! config.ts then). Where a recording prints that version, this build prints `config::version()`; nothing else in it
 //! changes.
 
+use crate::json_ext::JsonExt;
 use std::sync::LazyLock;
 
 /// The version the fixtures were recorded at: cli.json's `version`.
 pub fn recorded() -> &'static str {
     static RECORDED: LazyLock<String> = LazyLock::new(|| {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../fixtures/cli.json")).expect("cli.json parses");
-        fixture["version"]
+        let fixture: ultron_json::JsonValue =
+            ultron_json::from_json_str(include_str!("../../fixtures/cli.json")).expect("cli.json parses");
+        fixture.at("version")
             .as_str()
             .expect("cli.json records the version")
             .to_string()
@@ -35,7 +36,7 @@ pub fn current(text: &str) -> String {
 
 /// `value` with the string at JSON `pointer` (an MCP `/result/serverInfo/version`, a registry's latest
 /// `/body/version`) set to `config::version()` when it is the recorded version.
-pub fn current_at(value: &mut serde_json::Value, pointer: &str) {
+pub fn current_at(value: &mut ultron_json::JsonValue, pointer: &str) {
     if let Some(field) = value.pointer_mut(pointer)
         && field.as_str() == Some(recorded())
     {

@@ -8,7 +8,7 @@
 use crate::compose::Config;
 use crate::diagram::{DiagramConfig, DiagramModule, NODE_TIMEOUT, ShownDiagram, ThemeInputs};
 use crate::view_images::ViewImages;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::Arc;
 
 /// The diagram module of session `session_id`, showing diagrams through `images`.

@@ -5,46 +5,51 @@
 //! session. The setting `memory.filePointers: false` turns this off.
 
 use crate::memory_records::{Glob, IndexEntry, RecordIndex};
+use crate::util::JsonExt;
 use host::file_hooks::{CellChanges, CellObserver, inside};
-use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue};
 
 /// Pointer lines per cell.
 pub const MAX_POINTERS: usize = 3;
 
 /// Whether the settings leave file pointers on (`memory.filePointers`, default true).
-pub fn file_pointers_enabled(settings: &Value) -> bool {
-    settings["memory"]["filePointers"] != false
+pub fn file_pointers_enabled(settings: &JsonValue) -> bool {
+    settings.at("memory").at("filePointers").as_bool() != Some(false)
 }
 
 /// A session's pointer observer, or `None` when the settings turn pointers off (what the composition root registers
 /// with the session's file hooks).
 pub fn session_pointers(
-    settings: &Value,
+    settings: &JsonValue,
     index: Arc<RecordIndex>,
-    filters: Map<String, Value>,
+    filters: JsonMap,
 ) -> Option<Arc<dyn CellObserver>> {
-    file_pointers_enabled(settings).then(|| Arc::new(MemoryPointers::new(index, filters)) as Arc<dyn CellObserver>)
+    file_pointers_enabled(settings)
+        .then(|| Arc::new(MemoryPointers::new(index, filters)) as Arc<dyn CellObserver>)
 }
 
 /// One pointer line.
 pub fn pointer_line(entry: &IndexEntry) -> String {
-    format!("[memory] {} {}: {}", entry.id, entry.typed.kind, entry.typed.situation)
+    format!(
+        "[memory] {} {}: {}",
+        entry.id, entry.typed.kind, entry.typed.situation
+    )
 }
 
 /// The pointers of one session, over the shared record index.
 pub struct MemoryPointers {
     index: Arc<RecordIndex>,
     /// Scope → identity tags of the session: only its own, its project's and the machine's records apply.
-    filters: Map<String, Value>,
+    filters: JsonMap,
     /// Records already pointed at in this session.
     delivered: Mutex<HashSet<String>>,
 }
 
 impl MemoryPointers {
-    pub fn new(index: Arc<RecordIndex>, filters: Map<String, Value>) -> MemoryPointers {
+    pub fn new(index: Arc<RecordIndex>, filters: JsonMap) -> MemoryPointers {
         MemoryPointers {
             index,
             filters,
@@ -66,7 +71,10 @@ impl MemoryPointers {
             if lines.len() == MAX_POINTERS {
                 break;
             }
-            if entry.typed.path_globs.is_empty() || delivered.contains(&entry.id) || !entry.visible(&self.filters) {
+            if entry.typed.path_globs.is_empty()
+                || delivered.contains(&entry.id)
+                || !entry.visible(&self.filters)
+            {
                 continue;
             }
             let globs: Vec<Glob> = entry
@@ -75,7 +83,10 @@ impl MemoryPointers {
                 .iter()
                 .filter_map(|pattern| Glob::new(pattern).ok())
                 .collect();
-            if paths.iter().any(|path| globs.iter().any(|glob| glob.matches(path))) {
+            if paths
+                .iter()
+                .any(|path| globs.iter().any(|glob| glob.matches(path)))
+            {
                 delivered.insert(entry.id.clone());
                 lines.push(pointer_line(&entry));
             }

@@ -1,38 +1,20 @@
-//! `convertToPng` (utils/image-convert.ts) for inline tool images on Kitty, whose graphics protocol takes PNG only:
-//! decode (EXIF orientation applied, as `applyExifOrientation`) and encode RGBA PNG, on a converter thread so the
-//! paint path never decodes. A result that is not ready yet, or a failed conversion, leaves the image undrawn, as in
-//! TypeScript.
+//! Background PNG conversion for inline Kitty tool images.
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as B64;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-/// `convertToPng`: a PNG stays as it is; another format is decoded (orientation applied) and encoded as PNG;
-/// `None` when it cannot be decoded.
+/// `convertToPng`: a PNG stays as it is; another format is decoded and encoded as PNG when supported
+/// by the pure-Rust codec; `None` when it cannot be decoded.
 pub fn convert_to_png(b64: &str, mime: &str) -> Option<(String, String)> {
     if mime == "image/png" {
         return Some((b64.to_string(), mime.to_string()));
     }
-    let bytes = B64.decode(b64).ok()?;
-    let mut decoder = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
-    let orientation = decoder.orientation().ok();
-    let mut image = DynamicImage::from_decoder(decoder).ok()?;
-    if let Some(orientation) = orientation {
-        image.apply_orientation(orientation);
-    }
-    let mut out = Cursor::new(Vec::new());
-    image.to_rgba8().write_to(&mut out, ImageFormat::Png).ok()?;
-    Some((jsrt::base64::encode(out.into_inner()), "image/png".into()))
+    let bytes = ultron_encoding::decode_standard(b64).ok()?;
+    let png = tui::clipboard_image::convert_to_png(&bytes)?;
+    Some((jsrt::base64::encode(png), "image/png".into()))
 }
 
 /// A source image: its MIME type and data, hashed.

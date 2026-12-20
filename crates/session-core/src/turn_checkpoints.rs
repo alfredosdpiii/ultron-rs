@@ -9,10 +9,11 @@
 //! fsmonitor that sandboxed code can write into the repository's config (Mirror disables checkpoints in a sandbox
 //! for the same reason).
 
+use crate::json_ext::JsonExt;
 use crate::durable_store::{SharedSession, lock};
 use crate::lane::Lane;
 use delegation::checkpoints::{self as vcs, Capture, Checkpoint, Limits};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::checkpoints as stored;
 use std::path::PathBuf;
 
@@ -37,23 +38,23 @@ impl TurnCheckpoints {
         TurnCheckpoints {
             session,
             cwd,
-            settings: settings["checkpoints"].clone(),
+            settings: settings.at("checkpoints").clone(),
             sandboxed,
             jj: on_path(path, "jj"),
         }
     }
 
     pub fn enabled(&self) -> bool {
-        self.settings["enabled"] != false && !self.sandboxed
+        self.settings.at("enabled").as_bool() != Some(false) && !self.sandboxed
     }
 
     pub fn limits(&self) -> Limits {
         let defaults = Limits::default();
         Limits {
-            max_files: self.settings["maxFiles"]
+            max_files: self.settings.at("maxFiles")
                 .as_u64()
                 .map_or(defaults.max_files, |n| n as usize),
-            max_file_bytes: self.settings["maxFileBytes"]
+            max_file_bytes: self.settings.at("maxFileBytes")
                 .as_u64()
                 .unwrap_or(defaults.max_file_bytes),
         }
@@ -72,14 +73,14 @@ impl TurnCheckpoints {
             Ok(Capture::Taken(checkpoint)) => checkpoint.to_json(),
             Ok(Capture::Unchanged(checkpoint)) => {
                 let mut value = checkpoint.to_json();
-                value["unchanged"] = json!(true);
+                value.set("unchanged", json!(true));
                 value
             }
             Ok(Capture::Skipped(note)) | Err(note) => json!({"skipped": note}),
         };
-        value["kind"] = json!("turn");
-        value[field] = json!(key);
-        value["createdAt"] = json!(jsrt::date::now_ms());
+        value.set("kind", json!("turn"));
+        value.set(field, json!(key));
+        value.set("createdAt", json!(jsrt::date::now_ms()));
         let _ = stored::put(&mut lock(&self.session), key, value);
     }
 }

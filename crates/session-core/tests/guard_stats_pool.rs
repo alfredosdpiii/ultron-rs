@@ -3,10 +3,11 @@
 //! worktree subagent has a host (and file hooks) of its own; the pool reports the sum, also after the subagent's
 //! lane is gone, and a cell's own `rlm.pool` request carries the same guards as the inspected pool.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::sync::{Arc, Mutex};
 
@@ -15,13 +16,13 @@ const POOL_CELL: &str =
 
 /// The first user text that is not a clock line (root and subagent lanes open with one, clock-context.ts).
 fn first_user_text(body: &Value) -> String {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .map(|m| match &m["content"] {
+        .map(|m| match m.at("content") {
             Value::String(text) => text.clone(),
-            content => content[0]["text"].as_str().unwrap_or_default().to_string(),
+            content => content.idx(0).at("text").as_str().unwrap_or_default().to_string(),
         })
         .find(|text| !text.starts_with("[clock] "))
         .unwrap_or_default()
@@ -44,11 +45,11 @@ fn git(cwd: &std::path::Path, home: &std::path::Path, args: &[&str]) {
 }
 
 fn tool_result(body: &Value, id: &str) -> Option<String> {
-    body["messages"].as_array()?.iter().find_map(|m| {
-        m["content"].as_array()?.iter().find_map(|b| {
-            (b["type"] == "tool_result" && b["tool_use_id"] == id).then(|| match &b["content"] {
+    body.at("messages").as_array()?.iter().find_map(|m| {
+        m.at("content").as_array()?.iter().find_map(|b| {
+            (b.at("type").as_str() == Some("tool_result") && b.at("tool_use_id").as_str() == Some(id)).then(|| match b.at("content") {
                 Value::String(text) => text.clone(),
-                other => other[0]["text"].as_str().unwrap_or_default().to_string(),
+                other => other.idx(0).at("text").as_str().unwrap_or_default().to_string(),
             })
         })
     })
@@ -111,7 +112,7 @@ fn session_core_pool_guards_add_worktree_subagents_and_reach_the_cell() {
     let a = actor(script_pair(parent, child), Setup::default());
     init_repo(&a.cwd, &a.root);
     let end = a.prompt("go");
-    assert!(end["error"].is_null(), "{end}");
+    assert!(end.at("error").is_null(), "{end}");
     // The subagent's end re-invokes the root, whose next turn asks for the pool from its cell.
     let asked = a.requests.wait("the root's pool cell", |requests| {
         requests.iter().find_map(|r| tool_result(r, "toolu_pool"))
@@ -125,10 +126,10 @@ fn session_core_pool_guards_add_worktree_subagents_and_reach_the_cell() {
         })
         .unwrap()
         .unwrap();
-    let guards = inspected["guards"].as_array().expect("the inspected pool has guards");
+    let guards = inspected.at("guards").as_array().expect("the inspected pool has guards");
     assert_eq!(guards.len(), 1, "{inspected}");
     assert_eq!(
-        (&guards[0]["name"], &guards[0]["checks"], &guards[0]["blocked"]),
+        (guards[0].at("name"), guards[0].at("checks"), guards[0].at("blocked")),
         (&json!("Loki"), &json!(2), &json!(0))
     );
     // The merge and the subagent's model are in the session's counters (`onMerge`, `childModel`).
@@ -141,18 +142,18 @@ fn session_core_pool_guards_add_worktree_subagents_and_reach_the_cell() {
         .writes()
         .iter()
         .rev()
-        .find(|w| w["namespace"] == "ultron.module" && w["key"] == "stats" && w["op"] == "set")
-        .map(|w| w["value"].clone())
+        .find(|w| w.at("namespace").as_str() == Some("ultron.module") && w.at("key").as_str() == Some("stats") && w.at("op").as_str() == Some("set"))
+        .map(|w| w.at("value").clone())
         .unwrap();
-    let values = |key: &str| stats[key].as_object().unwrap().values().cloned().collect::<Vec<_>>();
+    let values = |key: &str| stats.at(key).as_object().unwrap().values().cloned().collect::<Vec<_>>();
     assert_eq!(values("merges"), [json!("merged")], "{stats}");
     assert_eq!(values("childModels"), [json!("anthropic/claude-sonnet-4-5")], "{stats}");
     assert_eq!(
-        stats["merges"].as_object().unwrap().keys().collect::<Vec<_>>(),
-        stats["childModels"].as_object().unwrap().keys().collect::<Vec<_>>()
+        stats.at("merges").as_object().unwrap().keys().collect::<Vec<_>>(),
+        stats.at("childModels").as_object().unwrap().keys().collect::<Vec<_>>()
     );
-    assert_eq!(stats["guards"]["Loki"]["checks"], 2, "{stats}");
-    assert_eq!(stats["cells"]["subagents"]["count"], 1, "{stats}");
+    assert_eq!(stats.at("guards").at("Loki").at("checks").as_u64(), Some(2), "{stats}");
+    assert_eq!(stats.at("cells").at("subagents").at("count").as_u64(), Some(1), "{stats}");
 }
 
 #[test]
@@ -183,7 +184,7 @@ fn session_core_pool_guards_merge_loki_by_name_when_orchestrator_is_enabled() {
     );
     init_repo(&a.cwd, &a.root);
     let end = a.prompt("go");
-    assert!(end["error"].is_null(), "{end}");
+    assert!(end.at("error").is_null(), "{end}");
     let asked = a.requests.wait("the root's pool cell", |requests| {
         requests.iter().find_map(|r| tool_result(r, "toolu_pool"))
     });
@@ -195,14 +196,14 @@ fn session_core_pool_guards_merge_loki_by_name_when_orchestrator_is_enabled() {
         })
         .unwrap()
         .unwrap();
-    let guards = inspected["guards"].as_array().expect("the inspected pool has guards");
+    let guards = inspected.at("guards").as_array().expect("the inspected pool has guards");
     assert_eq!(guards.len(), 2, "{inspected}");
     assert_eq!(
-        (&guards[0]["name"], &guards[0]["checks"], &guards[0]["blocked"]),
+        (guards[0].at("name"), guards[0].at("checks"), guards[0].at("blocked")),
         (&json!("Orchestrator"), &json!(1), &json!(0))
     );
     assert_eq!(
-        (&guards[1]["name"], &guards[1]["checks"], &guards[1]["blocked"]),
+        (guards[1].at("name"), guards[1].at("checks"), guards[1].at("blocked")),
         (&json!("Loki"), &json!(2), &json!(0))
     );
 }

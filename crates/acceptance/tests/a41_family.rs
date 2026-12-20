@@ -12,7 +12,8 @@ use kernel::Signal;
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::family::{FamilyModule, FamilyOptions};
 use kernel_apis::{ApiModule, Request, TaskHost};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -29,8 +30,8 @@ impl TaskHost for FakeHost {
         }
         self.tasks
             .iter()
-            .find(|t| lane_name(t["definition"].as_str().unwrap(), t["id"].as_str().unwrap()) == lane)
-            .map(|t| t["id"].as_str().unwrap().to_string())
+            .find(|t| lane_name(t.at("definition").as_str().unwrap(), t.at("id").as_str().unwrap()) == lane)
+            .map(|t| t.at("id").as_str().unwrap().to_string())
     }
     fn task_lane(&self, _: &str) -> Option<String> {
         None
@@ -88,7 +89,7 @@ fn host_of(specs: &[Spec], live: &[&str]) -> FakeHost {
             .map(|(id, definition, parent, state)| {
                 let mut task = json!({"id": id, "key": id, "fingerprint": "0".repeat(64), "definition": definition, "state": state});
                 if let Some(parent) = parent {
-                    task["parentId"] = (*parent).into();
+                    task.set("parentId", (*parent).into());
                 }
                 task
             })
@@ -154,11 +155,11 @@ impl Setup {
         self.call(kind, payload, lane).unwrap()
     }
     fn contents(&self, lane: &str) -> Vec<Value> {
-        self.ok("agent_message.receive", json!({}), lane)["messages"]
+        self.ok("agent_message.receive", json!({}), lane).at("messages")
             .as_array()
             .unwrap()
             .iter()
-            .map(|m| m["content"].clone())
+            .map(|m| m.at("content").clone())
             .collect()
     }
 }
@@ -184,11 +185,11 @@ fn acceptance_a41_rejects_forged_sender_fields_and_takes_the_sender_from_the_cal
     );
     s.ok("agent_message.send", json!({"message": "from a1"}), &lane("a1"));
     let inbox = s.ok("agent_message.receive", json!({}), &lane("a"));
-    let messages = inbox["messages"].as_array().unwrap();
+    let messages = inbox.at("messages").as_array().unwrap();
     assert_eq!(messages.len(), 1);
     let m = &messages[0];
     assert_eq!(
-        (&m["sender_id"], &m["sender_role"], &m["trust"], &m["content"]),
+        (m.at("sender_id").as_value(), m.at("sender_role").as_value(), m.at("trust").as_value(), m.at("content").as_value()),
         (&json!("a1"), &json!("child"), &json!("untrusted"), &json!("from a1"))
     );
 }
@@ -212,15 +213,15 @@ fn acceptance_a41_delivers_between_parent_and_child_in_both_directions_including
         json!({"message": "a to root", "receiver_role": "parent", "receiver_name": null}),
         &lane("a"),
     );
-    let to_a1 = &s.ok("agent_message.receive", json!({}), &lane("a1"))["messages"][0];
+    let to_a1 = s.ok("agent_message.receive", json!({}), &lane("a1")).at("messages").idx(0).clone();
     assert_eq!(
-        (&to_a1["sender_id"], &to_a1["sender_role"], &to_a1["content"]),
+        (to_a1.at("sender_id").as_value(), to_a1.at("sender_role").as_value(), to_a1.at("content").as_value()),
         (&json!("a"), &json!("parent"), &json!("to child"))
     );
     assert_eq!(s.contents(&lane("a")), vec![json!("to parent"), json!("root to a")]);
-    let to_root = &s.ok("agent_message.receive", json!({}), ROOT)["messages"][0];
+    let to_root = s.ok("agent_message.receive", json!({}), ROOT).at("messages").idx(0).clone();
     assert_eq!(
-        (&to_root["sender_id"], &to_root["content"]),
+        (to_root.at("sender_id").as_value(), to_root.at("content").as_value()),
         (&json!("a"), &json!("a to root"))
     );
     // receiver_name resolves a unique direct child by definition id.
@@ -291,8 +292,8 @@ fn acceptance_a41_replays_a_keyed_send_idempotently_and_rejects_conflicting_cont
         &lane("a1"),
     );
     assert_eq!(
-        (&again["id"], &again["duplicate"], &again["state"]),
-        (&first["id"], &json!(true), &json!("pending"))
+        (again.at("id").as_value(), again.at("duplicate").as_value(), again.at("state").as_value()),
+        (first.at("id").as_value(), &json!(true), &json!("pending"))
     );
     rejects(
         s.call(
@@ -308,7 +309,7 @@ fn acceptance_a41_replays_a_keyed_send_idempotently_and_rejects_conflicting_cont
         json!({"message": "different", "key": "k1"}),
         &lane("a2"),
     );
-    assert_ne!(other["id"], first["id"]);
+    assert_ne!(other.at("id"), first.at("id"));
     assert_eq!(s.contents(&lane("a")).len(), 2);
     let replay = s.ok(
         "agent_message.send",
@@ -316,8 +317,8 @@ fn acceptance_a41_replays_a_keyed_send_idempotently_and_rejects_conflicting_cont
         &lane("a1"),
     );
     assert_eq!(
-        (&replay["id"], &replay["duplicate"], &replay["state"]),
-        (&first["id"], &json!(true), &json!("delivered"))
+        (replay.at("id").as_value(), replay.at("duplicate").as_value(), replay.at("state").as_value()),
+        (first.at("id").as_value(), &json!(true), &json!("delivered"))
     );
     assert!(s.contents(&lane("a")).is_empty());
 }
@@ -337,17 +338,17 @@ fn acceptance_a41_never_delivers_expired_messages_and_reports_them_as_expired() 
         list.as_array()
             .unwrap()
             .iter()
-            .find(|m| m["id"] == short["id"])
-            .unwrap()["state"]
+            .find(|m| m.at("id") == short.at("id"))
+            .unwrap().at("state")
             .clone()
     };
     assert_eq!(
-        state_in(&s.ok("agent_message.list", json!({}), &lane("a"))["received"]),
-        "expired"
+        state_in(&s.ok("agent_message.list", json!({}), &lane("a")).at("received")).as_str(),
+        Some("expired")
     );
     assert_eq!(
-        state_in(&s.ok("agent_message.list", json!({}), &lane("a1"))["sent"]),
-        "expired"
+        state_in(&s.ok("agent_message.list", json!({}), &lane("a1")).at("sent")).as_str(),
+        Some("expired")
     );
     rejects(
         s.call("agent_message.send", json!({"message": "x", "ttl_ms": 0}), &lane("a1")),
@@ -404,25 +405,25 @@ fn acceptance_a41_receive_is_at_most_once_and_respects_limit_and_fifo_order() {
         s.ok("agent_message.send", json!({"message": text}), &lane("a1"));
     }
     let first = s.ok("agent_message.receive", json!({"limit": 2}), &lane("a"));
-    let contents: Vec<_> = first["messages"]
+    let contents: Vec<_> = first.at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["content"].clone())
+        .map(|m| m.at("content").clone())
         .collect();
     assert_eq!(contents, vec![json!("1"), json!("2")]);
-    assert_eq!(first["remaining"], 1);
+    assert_eq!(first.at("remaining"), 1);
     assert_eq!(s.contents(&lane("a")), vec![json!("3")]);
     assert!(s.contents(&lane("a")).is_empty());
     let listing = s.ok("agent_message.list", json!({}), &lane("a1"));
-    let states: Vec<_> = listing["sent"]
+    let states: Vec<_> = listing.at("sent")
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["state"].clone())
+        .map(|m| m.at("state").clone())
         .collect();
     assert_eq!(states, vec![json!("delivered"); 3]);
-    assert_eq!(listing["received"], json!([]));
+    assert_eq!(listing.at("received"), json!([]));
 }
 
 #[test]
@@ -434,7 +435,7 @@ fn acceptance_a41_steers_a_live_receiver_through_the_host_and_falls_back_to_the_
             "receiver_role": "child", "receiver_id": "a1", "steer": true}),
         &lane("a"),
     );
-    assert_eq!((&live["steered"], &live["state"]), (&json!(true), &json!("delivered")));
+    assert_eq!((live.at("steered").as_value(), live.at("state").as_value()), (&json!(true), &json!("delivered")));
     {
         let steered = s.host.steered.lock().unwrap();
         assert_eq!(steered.len(), 1);
@@ -442,7 +443,7 @@ fn acceptance_a41_steers_a_live_receiver_through_the_host_and_falls_back_to_the_
         assert_eq!(task, "a1");
         assert!(message.contains("[Untrusted family message]"));
         assert!(message.contains("Verified sender: task a (your parent"));
-        assert!(message.contains(&format!("Message id: {}", live["id"].as_str().unwrap())));
+        assert!(message.contains(&format!("Message id: {}", live.at("id").as_str().unwrap())));
         // The body is JSON-encoded, so it cannot forge the closing marker on its own line.
         assert_eq!(
             message
@@ -460,7 +461,7 @@ fn acceptance_a41_steers_a_live_receiver_through_the_host_and_falls_back_to_the_
         &lane("a"),
     );
     assert_eq!(
-        (&offline["steered"], &offline["state"]),
+        (offline.at("steered").as_value(), offline.at("state").as_value()),
         (&json!(false), &json!("pending"))
     );
     let to_root = s.ok(
@@ -468,7 +469,7 @@ fn acceptance_a41_steers_a_live_receiver_through_the_host_and_falls_back_to_the_
         json!({"message": "root", "steer": true}),
         &lane("a"),
     );
-    assert_eq!(to_root["steered"], false);
+    assert_eq!(to_root.at("steered"), false);
     assert_eq!(s.host.steered.lock().unwrap().len(), 1);
     assert_eq!(s.contents(&lane("a2")), vec![json!("later")]);
 }
@@ -622,13 +623,13 @@ fn acceptance_a41_durable_state_survives_a_new_module_instance_on_the_same_store
         &lane("a1"),
     );
     assert_eq!(
-        (&replay["id"], &replay["duplicate"], &replay["state"]),
-        (&sent["id"], &json!(true), &json!("delivered"))
+        (replay.at("id").as_value(), replay.at("duplicate").as_value(), replay.at("state").as_value()),
+        (sent.at("id").as_value(), &json!(true), &json!("delivered"))
     );
     assert_eq!(second.contents(&lane("a")), vec![json!("read")]);
     // The stored document is plain JSON.
     let saved = store.read().unwrap().unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&saved.to_string()).unwrap(), saved);
+    assert_eq!(ultron_json::parse(&saved.to_string()).unwrap(), saved);
 }
 
 #[test]
@@ -646,7 +647,7 @@ fn acceptance_a41_serializes_concurrent_sends_against_the_inbox_cap() {
     let fulfilled = threads.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count();
     assert_eq!(fulfilled, 3);
     assert_eq!(
-        s.ok("agent_message.list", json!({}), &lane("a"))["received"]
+        s.ok("agent_message.list", json!({}), &lane("a")).at("received")
             .as_array()
             .unwrap()
             .len(),
@@ -664,8 +665,8 @@ fn acceptance_a41_derives_identity_from_real_task_lanes_and_steers_a_live_child_
             FamilyOptions::default(),
         )) as Arc<dyn ApiModule>],
     );
-    let a = host.call("background.start", json!({"prompt": "wait"})).unwrap()["id"].clone();
-    let b = host.call("background.start", json!({"prompt": "wait"})).unwrap()["id"].clone();
+    let a = host.call("background.start", json!({"prompt": "wait"})).unwrap().at("id").clone();
+    let b = host.call("background.start", json!({"prompt": "wait"})).unwrap().at("id").clone();
     let lane_a = lane_name("background-job@1", a.as_str().unwrap());
     let lane_b = lane_name("background-job@1", b.as_str().unwrap());
 
@@ -676,11 +677,11 @@ fn acceptance_a41_derives_identity_from_real_task_lanes_and_steers_a_live_child_
     host.call_in(&lane_a, "agent_message.send", json!({"message": "status from a"}))
         .unwrap();
     let inbox = host.call("agent_message.receive", json!({})).unwrap();
-    let senders: Vec<_> = inbox["messages"]
+    let senders: Vec<_> = inbox.at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["sender_id"].clone())
+        .map(|m| m.at("sender_id").clone())
         .collect();
     assert_eq!(senders, vec![a]);
 
@@ -698,11 +699,11 @@ fn acceptance_a41_derives_identity_from_real_task_lanes_and_steers_a_live_child_
             json!({"message": "focus", "receiver_role": "child", "receiver_id": b, "steer": true}),
         )
         .unwrap();
-    assert_eq!(result["steered"], true);
+    assert_eq!(result.at("steered"), true);
     let steered = tasks.probe(b.as_str().unwrap()).steered;
     assert!(steered[0].contains("Verified sender: the root agent"), "{steered:?}");
     assert_eq!(
-        host.call_in(&lane_b, "agent_message.receive", json!({})).unwrap()["messages"],
+        host.call_in(&lane_b, "agent_message.receive", json!({})).unwrap().at("messages"),
         json!([])
     );
     tasks.close();

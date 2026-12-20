@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
 use theme::{Bg, Fg, Theme};
-use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::{slice_with_width, truncate_to_width, visible_width, wrap_text_with_ansi};
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::{truncate_to_width, visible_width, wrap_text_with_ansi};
+use tui::utils::slice_with_width;
 
 use crate::components::format_key_text;
 
@@ -78,7 +78,7 @@ impl TreeList {
         let label = node
             .label
             .as_ref()
-            .map_or_default(|l| t.fg(Fg::Warning, &format!("[{l}] ")));
+            .map_or_else(Default::default, |l| t.fg(Fg::Warning, &format!("[{l}] ")));
         let label_time = match (&node.label, &node.label_timestamp) {
             (Some(_), Some(ts)) if self.show_label_timestamps => {
                 t.fg(Fg::Muted, &format!("{} ", format_label_timestamp(ts)))

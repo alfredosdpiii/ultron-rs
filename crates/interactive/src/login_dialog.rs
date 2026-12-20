@@ -8,7 +8,7 @@ use crate::components::{bold, key_hint, key_text};
 use crate::lane::{LoginEvent, LoginPrompt};
 use std::rc::Rc;
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 use tui::{Component, Text};
 
 /// A hyperlinked label (OSC 8 with BEL, as the TypeScript writes it).
@@ -45,7 +45,7 @@ pub enum DialogAction {
 pub struct LoginDialog {
     title: String,
     items: Vec<Item>,
-    input: tui::Input,
+    input: tui::input::Input,
     keys: KeybindingsManager,
     secret: bool,
     /// The prompt has no meaningful empty answer (paste-the-code): Enter on an empty input is ignored.
@@ -60,7 +60,7 @@ pub struct LoginDialog {
 impl LoginDialog {
     /// The dialog for signing in to `name` (`Login to <name>`).
     pub fn new(keys: KeybindingsManager, name: &str, reach: &str) -> Self {
-        let mut input = tui::Input::new(keys.clone());
+        let mut input = tui::input::Input::new(keys.clone());
         input.focused = true;
         LoginDialog {
             title: format!("Login to {name}"),
@@ -82,9 +82,9 @@ impl LoginDialog {
     /// A new input, masked for secrets (`createInput`).
     fn reset_input(&mut self, secret: bool) {
         let mut input = if secret {
-            tui::Input::new(self.keys.clone()).with_options(None, None, None, Some("•"))
+            tui::input::Input::new(self.keys.clone()).with_options(None, None, None, Some("•"))
         } else {
-            tui::Input::new(self.keys.clone())
+            tui::input::Input::new(self.keys.clone())
         };
         input.focused = true;
         self.input = input;
@@ -253,7 +253,7 @@ impl LoginDialog {
     /// `LoginDialogComponent.handleMouse` (a `Container`: border, title, the content, border): the input's row goes
     /// to the `Input` (a press moves its cursor); the selector shown in the dialog's place takes no mouse
     /// (`ExtensionSelectorComponent` renders text rows only).
-    pub fn handle_mouse(&mut self, theme: &Rc<Theme>, event: &tui::MouseEvent) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, theme: &Rc<Theme>, event: &tui::mouse::MouseEvent) -> Option<tui::mouse::MouseResult> {
         if self.select.is_some() {
             return None;
         }
@@ -268,7 +268,7 @@ impl LoginDialog {
                 Item::Input => {
                     let rows = self.input.render(width).len() as i64;
                     if event.y >= top && event.y < top + rows {
-                        let local = tui::MouseEvent {
+                        let local = tui::mouse::MouseEvent {
                             y: event.y - top,
                             ..*event
                         };

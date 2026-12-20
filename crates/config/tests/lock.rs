@@ -1,5 +1,9 @@
-use config::lock::{Options, Retry, SYNC, Until, acquire};
 use std::time::{Duration, Instant, SystemTime};
+
+use config::lock::{Options, Retry, SYNC, Until, acquire};
+use ultron_json::JsonValue;
+
+use crate::common::TempDir;
 
 fn once(stale: Duration, update: Option<Duration>) -> Options {
     Options {
@@ -13,8 +17,8 @@ fn once(stale: Duration, update: Option<Duration>) -> Options {
 }
 
 #[test]
-fn config_lock_a_held_lock_is_refused_with_proper_lockfiles_error_and_freed_on_drop() {
-    let dir = tempfile::tempdir().unwrap();
+fn lock_held_refused_and_freed_on_drop() {
+    let dir = TempDir::new("lock-held");
     let path = dir.path().join("file.lock");
     let held = acquire(&path, SYNC).unwrap();
     let error = acquire(&path, once(Duration::from_secs(10), None)).unwrap_err();
@@ -26,8 +30,8 @@ fn config_lock_a_held_lock_is_refused_with_proper_lockfiles_error_and_freed_on_d
 }
 
 #[test]
-fn config_lock_a_stale_lock_is_taken_over() {
-    let dir = tempfile::tempdir().unwrap();
+fn lock_stale_is_taken_over() {
+    let dir = TempDir::new("lock-stale");
     let path = dir.path().join("file.lock");
     std::fs::create_dir(&path).unwrap();
     let old = SystemTime::now() - Duration::from_secs(60);
@@ -36,8 +40,8 @@ fn config_lock_a_stale_lock_is_taken_over() {
 }
 
 #[test]
-fn config_lock_a_holder_with_update_keeps_its_lock_fresh_until_released() {
-    let dir = tempfile::tempdir().unwrap();
+fn lock_update_keeps_lock_fresh() {
+    let dir = TempDir::new("lock-refresh");
     let path = dir.path().join("file.lock");
     let held = acquire(&path, once(Duration::from_secs(10), Some(Duration::from_millis(10)))).unwrap();
     let old = SystemTime::now() - Duration::from_secs(60);
@@ -54,8 +58,8 @@ fn config_lock_a_holder_with_update_keeps_its_lock_fresh_until_released() {
 }
 
 #[test]
-fn config_lock_drop_of_superseded_holder_does_not_remove_new_holders_lock() {
-    let dir = tempfile::tempdir().unwrap();
+fn lock_superseded_drop_keeps_new_lock() {
+    let dir = TempDir::new("lock-super");
     let path = dir.path().join("file.lock");
     let first = acquire(&path, once(Duration::from_secs(10), None)).unwrap();
     let old = SystemTime::now() - Duration::from_secs(60);
@@ -75,9 +79,9 @@ fn config_lock_drop_of_superseded_holder_does_not_remove_new_holders_lock() {
 }
 
 #[test]
-fn config_lock_concurrent_stale_takeover_grants_at_most_one_holder() {
+fn lock_concurrent_stale_single_winner() {
     use std::sync::{Arc, Barrier};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new("lock-race");
     let path = dir.path().join("stale.lock");
     for _ in 0..20 {
         let _ = std::fs::remove_dir_all(&path);
@@ -88,12 +92,12 @@ fn config_lock_concurrent_stale_takeover_grants_at_most_one_holder() {
         let barrier = Arc::new(Barrier::new(4));
         let mut handles = Vec::new();
         for _ in 0..4 {
-            let p = path.clone();
-            let b = barrier.clone();
+            let lock_path = path.clone();
+            let bar = barrier.clone();
             handles.push(std::thread::spawn(move || {
-                b.wait();
-                let guard = acquire(&p, once(Duration::from_secs(10), None)).ok();
-                b.wait();
+                bar.wait();
+                let guard = acquire(&lock_path, once(Duration::from_secs(10), None)).ok();
+                bar.wait();
                 let won = guard.is_some();
                 drop(guard);
                 won
@@ -101,38 +105,39 @@ fn config_lock_concurrent_stale_takeover_grants_at_most_one_holder() {
         }
         let winners: usize = handles
             .into_iter()
-            .filter_map(|h| h.join().unwrap().then_some(()))
+            .filter_map(|handle| handle.join().unwrap().then_some(()))
             .count();
         assert_eq!(winners, 1, "exactly one contender must win stale-lock recovery");
     }
 }
 
 #[test]
-fn config_settings_cold_start_concurrent_saves_preserve_both_keys() {
+fn cold_start_concurrent_saves_keep_all() {
     use std::sync::{Arc, Barrier};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new("cold-start");
     let agent_dir = dir.path().join("agent");
     let cwd = dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
 
     let barrier = Arc::new(Barrier::new(2));
     let (a1, c1, b1) = (agent_dir.clone(), cwd.clone(), barrier.clone());
-    let t1 = std::thread::spawn(move || {
+    let first = std::thread::spawn(move || {
         let mut mgr = config::settings::SettingsManager::create(&c1, &a1, false);
         b1.wait();
-        mgr.set_global("defaultThinkingLevel", Some(serde_json::json!("high")));
+        mgr.set_global("defaultThinkingLevel", Some(JsonValue::from("high")));
     });
     let (a2, c2, b2) = (agent_dir.clone(), cwd, barrier);
-    let t2 = std::thread::spawn(move || {
+    let second = std::thread::spawn(move || {
         let mut mgr = config::settings::SettingsManager::create(&c2, &a2, false);
         b2.wait();
-        mgr.set_global("hideThinkingBlock", Some(serde_json::json!(true)));
+        mgr.set_global("hideThinkingBlock", Some(JsonValue::Bool(true)));
     });
-    t1.join().unwrap();
-    t2.join().unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
 
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(agent_dir.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(saved["defaultThinkingLevel"], "high");
-    assert_eq!(saved["hideThinkingBlock"], true);
+    let saved =
+        ultron_json::parse(&std::fs::read_to_string(agent_dir.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved.get("defaultThinkingLevel"), Some(&JsonValue::from("high")));
+    assert_eq!(saved.get("hideThinkingBlock"), Some(&JsonValue::Bool(true)));
 }

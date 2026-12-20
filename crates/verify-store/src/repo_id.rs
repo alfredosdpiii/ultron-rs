@@ -1,7 +1,7 @@
 //! Deterministic, worktree-safe repository identity and external store directory layout.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 
 /// Environment override for the external verification store root (defaults to `~/.ultron/verify`).
 pub const VERIFY_DIR_ENV: &str = "ULTRON_VERIFY_DIR";
@@ -33,7 +33,6 @@ pub fn canonicalize_remote_url(raw: &str) -> String {
             text = text[at_pos + 1..].to_string();
         }
     }
-    // Convert SCP syntax `host:org/repo` or strip `:port` before `/`.
     if let Some(colon) = text.find(':') {
         let slash = text.find('/').unwrap_or(text.len());
         if colon < slash {
@@ -110,7 +109,7 @@ pub fn repo_id_for(repo_root: &Path) -> String {
 
     if let Some(remote) = first_remote_url(&canonical) {
         let norm = canonicalize_remote_url(&remote);
-        let hash = loki::compat::sha256_hex(norm.as_bytes());
+        let hash = ultron_hash::sha256_hex(norm.as_bytes());
         return format!("{base}-{}", &hash[..12]);
     }
 
@@ -122,11 +121,11 @@ pub fn repo_id_for(repo_root: &Path) -> String {
             canonical.join(common_path)
         };
         let real = std::fs::canonicalize(&resolved).unwrap_or(resolved);
-        let hash = loki::compat::sha256_hex(real.to_string_lossy().as_bytes());
+        let hash = ultron_hash::sha256_hex(real.to_string_lossy().as_bytes());
         return format!("{base}-local-{}", &hash[..12]);
     }
 
-    let hash = loki::compat::sha256_hex(canonical.to_string_lossy().as_bytes());
+    let hash = ultron_hash::sha256_hex(canonical.to_string_lossy().as_bytes());
     format!("{base}-dir-{}", &hash[..12])
 }
 
@@ -233,7 +232,8 @@ impl StorePaths {
             &self.cache,
         ];
         for dir in dirs {
-            std::fs::create_dir_all(dir).map_err(|err| format!("create verify-store dir {}: {err}", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .map_err(|err| format!("create verify-store dir {}: {err}", dir.display()))?;
         }
         Ok(())
     }

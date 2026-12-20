@@ -87,7 +87,7 @@ const DEFAULT_ONBOARDING: &str = concat!(
 
 fn new_topic_prompt(trimmed: &str) -> String {
     let (mode, topic) = parse_start_mode(trimmed);
-    let literal = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
+    let literal = ultron_json::to_json_string(&topic);
     let onboarding = match mode {
         Some("beginner") => BEGINNER_ONBOARDING,
         Some("hands-on") => HANDS_ON_ONBOARDING,
@@ -110,7 +110,7 @@ fn progress_prompt(trimmed: &str, rest: &str) -> String {
     let call = if topic.is_empty() {
         "learning_api.render_dashboard()".to_string()
     } else {
-        let lit = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
+        let lit = ultron_json::to_json_string(&topic);
         format!("learning_api.render_dashboard({lit})")
     };
     format!("/learning {trimmed}\n\nRun one REPL cell: `import learning_api; print({call})` ")
@@ -119,7 +119,7 @@ fn progress_prompt(trimmed: &str, rest: &str) -> String {
 
 fn switch_prompt(trimmed: &str, rest: &str) -> String {
     let topic = rest.trim();
-    let lit = serde_json::to_string(topic).unwrap_or_else(|_| "\"\"".into());
+    let lit = ultron_json::to_json_string(&topic);
     format!(
         "/learning {trimmed}\n\nSwitch active learning topic to `{topic}` in one REPL cell:\n\n\
 import learning_api\nlearning_api.switch({lit})\nprint(learning_api.render_dashboard({lit}))\n\n\

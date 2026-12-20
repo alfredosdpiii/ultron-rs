@@ -1,6 +1,7 @@
 //! Replays `fixtures/client.json`, recorded by driving the TypeScript `Client` over an in-memory transport:
 //! the Rust `Client` must send the same frames and settle each step with the same result or error.
 
+use crate::json_ext::JsonExt;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -10,7 +11,7 @@ use crate::client_server_support::gateway::{hex, unhex};
 use cli::client::{Client, ClientError};
 use protocol::json::{to_cbor, to_json};
 use protocol::{RpcTarget, SessionTarget};
-use serde_json::{Value as Json, json};
+use ultron_json::JsonValue as Json;
 
 /// Scripted server side: queued reads (`None` = orderly close) and the frames the client wrote.
 #[derive(Default)]
@@ -47,7 +48,7 @@ impl Write for Stream {
 }
 
 fn target(json: &Json) -> RpcTarget {
-    let field = |k: &str| json[k].as_str().expect("target field").to_owned();
+    let field = |k: &str| json.at(k).as_str().expect("target field").to_owned();
     match json.get("sessionId") {
         None => RpcTarget::Server {
             server_id: field("serverId"),
@@ -81,24 +82,24 @@ fn attachment_json(attachment: Option<&SessionTarget>) -> Json {
 
 #[test]
 fn client_scripts_match_typescript() {
-    let fixture: Json = serde_json::from_str(include_str!("../fixtures/client.json")).expect("fixture");
-    let server_id = fixture["serverId"].as_str().expect("server id");
-    let scripts = fixture["scripts"].as_array().expect("scripts");
+    let fixture: Json = ultron_json::from_json_str(include_str!("../fixtures/client.json")).expect("fixture");
+    let server_id = fixture.at("serverId").as_str().expect("server id");
+    let scripts = fixture.at("scripts").as_array().expect("scripts");
     assert!(scripts.len() >= 14);
     for script in scripts {
         let stream = Stream::default();
         let mut client: Option<Client<Stream>> = None;
-        let steps = script["steps"].as_array().expect("steps");
-        for (step, result) in steps.iter().zip(script["results"].as_array().expect("results")) {
+        let steps = script.at("steps").as_array().expect("steps");
+        for (step, result) in steps.iter().zip(script.at("results").as_array().expect("results")) {
             {
                 let mut wire = stream.0.borrow_mut();
                 wire.sent.clear();
-                for reply in step["replies"].as_array().expect("replies") {
+                for reply in step.at("replies").as_array().expect("replies") {
                     let reply = reply.as_str().expect("reply");
                     wire.replies.push_back((reply != "close").then(|| unhex(reply)));
                 }
             }
-            let settled = if step["action"] == "connect" {
+            let settled = if step.at("action") == "connect" {
                 match Client::connect(stream.clone(), server_id) {
                     Ok(connected) => {
                         client = Some(connected);
@@ -108,16 +109,16 @@ fn client_scripts_match_typescript() {
                 }
             } else {
                 let client = client.as_mut().expect("connected in an earlier step");
-                match client.request(target(&step["target"]), &to_cbor(&step["call"])) {
+                match client.request(target(step.at("target").as_value()), &to_cbor(step.at("call").as_value())) {
                     Ok(value) => json!({ "ok": value.as_ref().map_or(Json::Null, to_json) }),
                     Err(error) => error_json(&error),
                 }
             };
-            let name = &script["name"];
-            assert_eq!(settled, result["settled"], "{name}");
-            assert_eq!(Json::from(stream.0.borrow().sent.clone()), result["sent"], "{name}");
+            let name = script.at("name").as_value();
+            assert_eq!(settled, result.at("settled"), "{name}");
+            assert_eq!(json!(stream.0.borrow().sent.clone()), result.at("sent"), "{name}");
             let attachment = attachment_json(client.as_ref().and_then(Client::attachment));
-            assert_eq!(attachment, result["attachment"], "{name}");
+            assert_eq!(attachment, result.at("attachment"), "{name}");
             assert!(stream.0.borrow().replies.is_empty(), "{name}: unread replies");
         }
     }

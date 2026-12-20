@@ -5,14 +5,15 @@
 //! CLI's ambient credentials, a models.json override of a built-in, and models.json providers with `$VAR`, literal
 //! and `!command` keys. Each case runs in a private temp HOME / agent dir with only the variables it names.
 
+use crate::json_ext::JsonExt;
 use crate::tui_harness;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 use std::sync::Arc;
 
 fn fixture() -> Vec<Value> {
-    serde_json::from_str(include_str!("../fixtures/bug_report_provider.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/bug_report_provider.json")).unwrap()
 }
 
 /// The case's environment in `root`: its files, models.json and auth.json written, its variables (with `${TMP}`
@@ -20,18 +21,18 @@ fn fixture() -> Vec<Value> {
 fn case_env(case: &Value, root: &Path) -> cli::Env {
     let agent = root.join("agent");
     std::fs::create_dir_all(&agent).unwrap();
-    if !case["models"].is_null() {
-        std::fs::write(agent.join("models.json"), case["models"].to_string()).unwrap();
+    if !case.at("models").is_null() {
+        std::fs::write(agent.join("models.json"), case.at("models").to_string()).unwrap();
     }
-    if !case["auth"].is_null() {
-        std::fs::write(agent.join("auth.json"), case["auth"].to_string()).unwrap();
+    if !case.at("auth").is_null() {
+        std::fs::write(agent.join("auth.json"), case.at("auth").to_string()).unwrap();
     }
-    for (path, content) in case["files"].as_object().unwrap() {
+    for (path, content) in case.at("files").as_object().unwrap() {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, content.as_str().unwrap()).unwrap();
     }
-    let mut vars: std::collections::HashMap<String, String> = case["env"]
+    let mut vars: std::collections::HashMap<String, String> = case.at("env")
         .as_object()
         .unwrap()
         .iter()
@@ -61,17 +62,17 @@ fn described(env: &cli::Env, provider: &str) -> Value {
 fn cli_bug_report_provider_section_matches_typescript() {
     let mut compared = 0;
     for case in fixture() {
-        let name = case["name"].as_str().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let name = case.at("name").as_str().unwrap();
+        let root = crate::test_temp::tempdir().unwrap();
         let env = case_env(&case, root.path());
-        if case["model"]["provider"] == "--every-builtin" {
-            for (provider, recorded) in case["provider"].as_object().unwrap() {
-                assert_eq!(described(&env, provider), recorded["provider"], "{name}: {provider}");
+        if case.at("model").at("provider") == "--every-builtin" {
+            for (provider, recorded) in case.at("provider").as_object().unwrap() {
+                assert_eq!(described(&env, provider), recorded.at("provider"), "{name}: {provider}");
                 compared += 1;
             }
         } else {
-            let provider = case["model"]["provider"].as_str().unwrap();
-            assert_eq!(described(&env, provider), case["provider"], "{name}");
+            let provider = case.at("model").at("provider").as_str().unwrap();
+            assert_eq!(described(&env, provider), case.at("provider"), "{name}");
             compared += 1;
         }
     }
@@ -82,23 +83,23 @@ fn cli_bug_report_provider_section_matches_typescript() {
 /// (Pi extensions are not supported by ultron-rs), not even one nothing declares.
 #[test]
 fn cli_bug_report_provider_runtime_key_and_no_extension_provider() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_temp::tempdir().unwrap();
     let case = json!({"env": {"ANTHROPIC_API_KEY": "k"}, "files": {}, "models": null,
         "auth": {"anthropic": {"type": "oauth", "access": "a", "refresh": "r", "expires": 4102444800000_u64}}});
     let env = case_env(&case, root.path());
     let info = cli::bug_report::provider_info(&env, "anthropic", true);
     let section = cli::telemetry::bug_report::describe_provider(&info);
-    assert_eq!(section["authStatus"], json!({"configured": true, "source": "runtime"}));
-    assert_eq!(section["usingOAuth"], true);
+    assert_eq!(section.at("authStatus"), json!({"configured": true, "source": "runtime"}));
+    assert_eq!(section.at("usingOAuth"), true);
     let info = cli::bug_report::provider_info(&env, "from-extension", false);
     let section = cli::telemetry::bug_report::describe_provider(&info);
-    assert_eq!(section["registeredByExtension"], false);
-    assert_eq!(section["name"], "from-extension");
-    assert_eq!(section["authStatus"], json!({"configured": false}));
+    assert_eq!(section.at("registeredByExtension"), false);
+    assert_eq!(section.at("name"), "from-extension");
+    assert_eq!(section.at("authStatus"), json!({"configured": false}));
 }
 
 /// The archive's files, read by the tests' Python.
-fn unzip(path: &Path) -> serde_json::Map<String, Value> {
+fn unzip(path: &Path) -> ultron_json::JsonMap {
     let python = kernel::env::python(|name| std::env::var(name).ok());
     let out = std::process::Command::new(python)
         .args([
@@ -110,7 +111,7 @@ fn unzip(path: &Path) -> serde_json::Map<String, Value> {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    serde_json::from_slice::<Value>(&out.stdout)
+    ultron_json::parse(&String::from_utf8_lossy(&out.stdout))
         .unwrap()
         .as_object()
         .unwrap()
@@ -148,9 +149,9 @@ fn cli_bug_report_provider_section_of_the_tui_report() {
         .map(|e| e.unwrap().path())
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("pi-bug-report-"))
         .unwrap();
-    let report: Value = serde_json::from_str(unzip(&zip)["report.json"].as_str().unwrap()).unwrap();
+    let report: Value = ultron_json::from_json_str(unzip(&zip).at("report.json").as_str().unwrap()).unwrap();
     assert_eq!(
-        report["provider"],
+        report.at("provider"),
         json!({
             "id": "anthropic",
             "name": "Anthropic",

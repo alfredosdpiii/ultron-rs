@@ -1,30 +1,34 @@
-//! One configured server's connection (`extensions/mcp/runtime.ts` `McpServerConnection`): connected on first use,
-//! shared by every call, reconnected lazily when a call finds it gone (a stdio server that exited), and closed with
-//! the session. Concurrent callers share one connection attempt. The tools, resources and instructions are what
-//! the server listed at the last connect or change notification.
+//! One configured server's connection (`extensions/mcp/runtime.ts` `McpServerConnection`):
+//! connected on first use, shared by every call, reconnected lazily when a call finds it gone (a
+//! stdio server that exited), and closed with the session. Concurrent callers share one
+//! connection attempt. The tools, resources and instructions are what the server listed at the
+//! last connect or change notification.
 //!
-//! An OAuth server sends the stored access token (`mcp-auth.json`, crate::oauth) and refreshes it after a 401; when
-//! no token works it reads as `needs-auth` until `/mcp login` or `ultron mcp login` signs in (crate::oauth::signin).
-//! A server with `auth.provider` sends that `/login` provider's current key.
+//! An OAuth server sends the stored access token (`mcp-auth.json`, crate::oauth) and refreshes it
+//! after a 401; when no token works it reads as `needs-auth` until `/mcp login` or `ultron mcp
+//! login` signs in (crate::oauth::signin). A server with `auth.provider` sends that `/login`
+//! provider's current key.
 
 use crate::client::{Client, ClientOptions, ConnState, RequestOptions};
 use crate::config::ServerEntry;
 use crate::http::{AuthProvider, HttpTransport, http_error};
+use crate::json_object;
 use crate::jsonrpc::{Error, HttpErrorKind, METHOD_NOT_FOUND};
 use crate::log::ServerLog;
 use crate::oauth::Challenge;
-use crate::oauth::signin::{OAuthAuth, OAuthSettings, ProviderAuth};
+use crate::oauth::signin::{OAuthAuth, OAuthSettings, TokenAuth};
 use crate::oauth::store::CredentialStore;
 use crate::results::is_mcp_app_resource;
 use crate::runtime::{CONNECT_RETRY_DELAYS_MS, TransportSpec, is_transient_error, transport_spec};
 use crate::stdio::StdioTransport;
 use crate::{CancelToken, Transport};
+use ai_types::net::ProxyEnv;
 use jsrt::sync;
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
+use ultron_json::{JsonMap, JsonValue};
 
 const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 const STDERR_TAIL_CHARS: usize = 2_000;
@@ -35,14 +39,16 @@ pub type SecretSink = Arc<dyn Fn(&[String]) + Send + Sync>;
 pub type ProviderToken = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// The session's environment variables (the injected run environment, never this process's own).
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-/// Builds the transport of a server in place of the default stdio and HTTP ones (`createTransport`).
-pub type TransportFactory = Arc<dyn Fn(&ServerEntry) -> Result<Arc<dyn Transport>, Error> + Send + Sync>;
+/// Builds the transport of a server in place of the default stdio and HTTP ones
+/// (`createTransport`).
+pub type TransportFactory =
+    Arc<dyn Fn(&ServerEntry) -> Result<Arc<dyn Transport>, Error> + Send + Sync>;
 
 /// What every connection of a session shares.
 #[derive(Clone, Default)]
 pub struct ConnectionEnv {
-    /// The session's working directory: relative stdio `cwd`s resolve against it; it is the client's root.
+    /// The session's working directory: relative stdio `cwd`s resolve against it; it is the
+    /// client's root.
     pub cwd: PathBuf,
     pub home: PathBuf,
     /// Overlays the process environment when `$VAR` config values resolve (tests).
@@ -56,46 +62,52 @@ pub struct ConnectionEnv {
     pub transport: Option<TransportFactory>,
     /// OAuth credentials (`mcp-auth.json`); without them OAuth servers send no token.
     pub credentials: Option<Arc<CredentialStore>>,
-    /// The proxies HTTP servers and their OAuth requests are reached through (`Some`: the run's environment, with
-    /// undici's semantics; `None`: reqwest's own lookup of this process's environment).
-    pub proxy: Option<ai::net::ProxyEnv>,
-    /// The session's environment, for what the sign-in reads from it (`browserReach`: SSH, container, callback
-    /// host). `None`: an empty environment.
+    /// The proxies HTTP servers and their OAuth requests are reached through (`Some`: the run's
+    /// environment, with undici's semantics; `None`: this process's environment).
+    pub proxy: Option<ProxyEnv>,
+    /// The session's environment, for what the sign-in reads from it (`browserReach`: SSH,
+    /// container, callback host). `None`: an empty environment.
     pub var: Option<EnvLookup>,
 }
 
-/// HTTP servers authenticate with OAuth unless the config supplies an `Authorization` header or `auth`.
+/// HTTP servers authenticate with OAuth unless the config supplies an `Authorization` header or
+/// `auth`.
 fn oauth_url_of(entry: &ServerEntry) -> Option<String> {
     let config = &entry.config;
-    let url = config.get("url").and_then(Value::as_str)?;
-    if config.get("auth").is_some_and(|a| !a.is_null()) {
+    let url = config.get("url").and_then(JsonValue::as_str)?;
+    if config.get("auth").is_some_and(|auth| !auth.is_null()) {
         return None;
     }
     let keyed = config
         .get("headers")
-        .and_then(Value::as_object)
-        .is_some_and(|h| h.keys().any(|k| k.eq_ignore_ascii_case("authorization")));
+        .and_then(JsonValue::as_object)
+        .is_some_and(|headers| {
+            headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("authorization"))
+        });
     (!keyed).then(|| url.to_string())
 }
 
 fn oauth_settings_of(
     entry: &ServerEntry,
     env: &HashMap<String, String>,
-    proxy: Option<&ai::net::ProxyEnv>,
+    proxy: Option<&ProxyEnv>,
 ) -> Result<OAuthSettings, String> {
     let Some(oauth) = entry
         .config
         .get("url")
         .and(entry.config.get("oauth"))
-        .and_then(Value::as_object)
+        .and_then(JsonValue::as_object)
     else {
         return Ok(OAuthSettings {
             proxy: proxy.cloned(),
             ..OAuthSettings::default()
         });
     };
-    let text = |key: &str| oauth.get(key).and_then(Value::as_str).map(String::from);
-    let client_secret = match oauth.get("clientSecret").and_then(Value::as_str) {
+
+    let text = |key: &str| oauth.get(key).and_then(JsonValue::as_str).map(String::from);
+    let client_secret = match oauth.get("clientSecret").and_then(JsonValue::as_str) {
         Some(secret) => Some(crate::resolve::value(
             secret,
             &format!("MCP server \"{}\" oauth.clientSecret", entry.name),
@@ -103,13 +115,14 @@ fn oauth_settings_of(
         )?),
         None => None,
     };
+
     Ok(OAuthSettings {
         client_id: text("clientId"),
         client_secret,
         callback_port: oauth
             .get("callbackPort")
-            .and_then(Value::as_u64)
-            .and_then(|p| u16::try_from(p).ok()),
+            .and_then(JsonValue::as_u64)
+            .and_then(|port| u16::try_from(port).ok()),
         callback_url: text("callbackUrl"),
         scope: text("scope"),
         client_name: text("clientName"),
@@ -118,7 +131,8 @@ fn oauth_settings_of(
     })
 }
 
-/// `disconnected`: the connection dropped (for example the stdio server exited); the next call reconnects.
+/// `disconnected`: the connection dropped (for example the stdio server exited); the next call
+/// reconnects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerState {
     Connecting,
@@ -151,11 +165,11 @@ type ConnectFailure = (Error, Option<String>);
 struct Data {
     state: ServerState,
     error: Option<String>,
-    tools: Vec<Value>,
+    tools: Vec<JsonValue>,
     /// Whether the server declared the resources capability at the last connect (`hasResources`).
     has_resources: bool,
-    resources: Vec<Value>,
-    resource_templates: Vec<Value>,
+    resources: Vec<JsonValue>,
+    resource_templates: Vec<JsonValue>,
     instructions: Option<String>,
     /// The live client and its generation (callbacks of older clients compare generations).
     client: Option<(u64, Client)>,
@@ -172,7 +186,8 @@ pub struct Connection {
     env: ConnectionEnv,
     data: Mutex<Data>,
     settled: Condvar,
-    /// OAuth (HTTP servers without an Authorization header or `auth`), or a `/login` provider's key.
+    /// OAuth (HTTP servers without an Authorization header or `auth`), or a `/login` provider's
+    /// key.
     auth: Option<Arc<dyn AuthProvider>>,
     /// The server's last OAuth challenge; sign-in uses its resource metadata URL and scope.
     challenge: Arc<Mutex<Option<Challenge>>>,
@@ -187,8 +202,9 @@ fn tail(text: &str, max: usize) -> Option<String> {
 }
 
 /// `pathToFileURL(cwd).href`.
-fn file_url(path: &std::path::Path) -> String {
-    url::Url::from_file_path(path).map_or_else(|()| format!("file://{}", path.display()), |u| u.to_string())
+fn file_url(path: &Path) -> String {
+    ultron_encoding::path_to_file_url(path)
+        .map_or_else(|_| format!("file://{}", path.display()), |url| url.to_string())
 }
 
 impl Connection {
@@ -228,11 +244,12 @@ impl Connection {
         env: &ConnectionEnv,
         challenge: &Arc<Mutex<Option<Challenge>>>,
     ) -> Option<Arc<dyn AuthProvider>> {
-        entry.config.get("url").and_then(Value::as_str)?;
+        entry.config.get("url").and_then(JsonValue::as_str)?;
         if let Some(url) = oauth_url_of(entry)
             && let Some(credentials) = &env.credentials
         {
-            let (settings_entry, settings_env, proxy) = (entry.clone(), env.env_overlay.clone(), env.proxy.clone());
+            let (settings_entry, settings_env, proxy) =
+                (entry.clone(), env.env_overlay.clone(), env.proxy.clone());
             return Some(Arc::new(OAuthAuth::new(
                 &url,
                 credentials.for_server(&entry.name, &url),
@@ -240,9 +257,13 @@ impl Connection {
                 challenge.clone(),
             )));
         }
+
         let provider = entry.config.get("auth")?.get("provider")?.as_str()?;
-        let token = env.provider_token.clone().unwrap_or_else(|| Arc::new(|_: &str| None));
-        Some(Arc::new(ProviderAuth {
+        let token = env
+            .provider_token
+            .clone()
+            .unwrap_or_else(|| Arc::new(|_: &str| None));
+        Some(Arc::new(TokenAuth {
             provider: provider.to_string(),
             token,
         }))
@@ -270,7 +291,7 @@ impl Connection {
         sync::lock(&self.data).error.clone()
     }
 
-    pub fn tools(&self) -> Vec<Value> {
+    pub fn tools(&self) -> Vec<JsonValue> {
         sync::lock(&self.data).tools.clone()
     }
 
@@ -278,14 +299,16 @@ impl Connection {
         sync::lock(&self.data).instructions.clone()
     }
 
-    /// Whether the server listed resources or templates at the last connect (`mcp.read` can then be named).
+    /// Whether the server listed resources or templates at the last connect (`mcp.read` can then
+    /// be named).
     pub fn has_listed_resources(&self) -> bool {
         let data = sync::lock(&self.data);
         !data.resources.is_empty() || !data.resource_templates.is_empty()
     }
 
-    /// `hasResources` with the lists of the last connect or change, without MCP App resources: how many resources
-    /// and URI templates a server offering resources listed (`None` without the capability).
+    /// `hasResources` with the lists of the last connect or change, without MCP App resources: how
+    /// many resources and URI templates a server offering resources listed (`None` without the
+    /// capability).
     pub fn listed_resource_counts(&self) -> Option<(usize, usize)> {
         let data = sync::lock(&self.data);
         data.has_resources
@@ -298,7 +321,7 @@ impl Connection {
             .entry
             .config
             .get("timeout")
-            .and_then(Value::as_f64)
+            .and_then(JsonValue::as_f64)
             .unwrap_or(DEFAULT_TIMEOUT_SECONDS);
         Duration::from_millis((seconds * 1000.0) as u64)
     }
@@ -314,7 +337,8 @@ impl Connection {
         self.entry.config.get("auth")?.get("provider")?.as_str()
     }
 
-    /// A refresh that needs the user, or a rejection of a server with OAuth or a `/login` provider, needs sign-in.
+    /// A refresh that needs the user, or a rejection of a server with OAuth or a `/login`
+    /// provider, needs sign-in.
     fn needs_sign_in(&self, error: &Error) -> bool {
         match http_error(error) {
             Some((HttpErrorKind::OAuthAuthorizationRequired, _)) => true,
@@ -326,7 +350,7 @@ impl Connection {
     fn sign_in_required_message(&self) -> String {
         let how = self
             .auth_provider_name()
-            .map_or_else(|| "/mcp".to_string(), |p| format!("/login {p}"));
+            .map_or_else(|| "/mcp".to_string(), |provider| format!("/login {provider}"));
         format!(
             "MCP server \"{}\" requires sign-in. Run {how} to sign in.",
             self.entry.name
@@ -349,19 +373,16 @@ impl Connection {
                 break;
             }
             let attempt = data.attempts;
-            while data.opening && data.attempts == attempt {
-                data = self
-                    .settled
-                    .wait(data)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
+            data = self.wait_for_attempt(data, attempt);
             if let Err(error) = &data.outcome {
                 return Err(error.clone());
             }
         }
+
         data.opening = true;
         drop(data);
         let result = self.open();
+
         let mut data = sync::lock(&self.data);
         data.opening = false;
         data.attempts += 1;
@@ -370,34 +391,58 @@ impl Connection {
         result
     }
 
+    fn wait_for_attempt<'a>(
+        &self,
+        mut data: std::sync::MutexGuard<'a, Data>,
+        attempt: u64,
+    ) -> std::sync::MutexGuard<'a, Data> {
+        while data.opening && data.attempts == attempt {
+            data = self
+                .settled
+                .wait(data)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        data
+    }
+
+    fn retry_delay_for(&self, retries: &[u64], attempt: usize, error: &Error) -> Option<u64> {
+        let closed = sync::lock(&self.data).closed;
+        retries
+            .get(attempt)
+            .copied()
+            .filter(|_| !closed && is_transient_error(error))
+    }
+
     fn open(self: &Arc<Self>) -> Result<(u64, Client), String> {
         sync::lock(&self.data).state = ServerState::Connecting;
-        let retries: &[u64] = if self.is_http() { &CONNECT_RETRY_DELAYS_MS } else { &[] };
-        let mut attempt = 0;
-        loop {
-            match self.connect_once() {
+        let retries: &[u64] = if self.is_http() {
+            &CONNECT_RETRY_DELAYS_MS
+        } else {
+            &[]
+        };
+
+        for attempt in 0.. {
+            let failure = match self.connect_once() {
                 Ok(client) => return Ok(client),
-                Err(failure) => {
-                    let (error, stderr) = *failure;
-                    let delay = retries.get(attempt);
-                    let closed = sync::lock(&self.data).closed;
-                    let Some(delay) = delay.filter(|_| !closed && is_transient_error(&error)) else {
-                        return Err(self.connect_failed(&error, stderr));
-                    };
-                    std::thread::sleep(Duration::from_millis(*delay));
-                    if sync::lock(&self.data).closed {
-                        return Err(self.connect_failed(&error, stderr));
-                    }
-                }
+                Err(failure) => failure,
+            };
+            let (error, stderr) = *failure;
+            let Some(delay) = self.retry_delay_for(retries, attempt, &error) else {
+                return Err(self.connect_failed(&error, stderr));
+            };
+            std::thread::sleep(Duration::from_millis(delay));
+            if sync::lock(&self.data).closed {
+                return Err(self.connect_failed(&error, stderr));
             }
-            attempt += 1;
         }
+        unreachable!()
     }
 
     fn transport(&self) -> Result<Transports, Error> {
         if let Some(factory) = &self.env.transport {
             return Ok((factory(&self.entry)?, None));
         }
+
         let (spec, secrets) = transport_spec(
             &self.entry.name,
             &self.entry.config,
@@ -409,6 +454,7 @@ impl Connection {
         if let Some(sink) = &self.env.secrets {
             sink(&secrets);
         }
+
         Ok(match spec {
             TransportSpec::Http(mut options) => {
                 options.auth = self.auth.clone();
@@ -422,19 +468,26 @@ impl Connection {
         })
     }
 
-    fn attach_client_hooks(self: &Arc<Self>, client: &Client, generation: u64, stdio: Option<Arc<StdioTransport>>) {
+    fn attach_client_hooks(
+        self: &Arc<Self>,
+        client: &Client,
+        generation: u64,
+        stdio: Option<Arc<StdioTransport>>,
+    ) {
         let weak = Arc::downgrade(self);
         let refreshed = client.clone();
         client.on_notification("notifications/tools/list_changed", move |_| {
             let (weak, client) = (weak.clone(), refreshed.clone());
             std::thread::spawn(move || refresh_tools(&weak, generation, &client));
         });
+
         let weak = Arc::downgrade(self);
         let refreshed = client.clone();
         client.on_notification("notifications/resources/list_changed", move |_| {
             let (weak, client) = (weak.clone(), refreshed.clone());
             std::thread::spawn(move || refresh_resources(&weak, generation, &client));
         });
+
         let weak = Arc::downgrade(self);
         client.on_close(move || {
             if let Some(connection) = weak.upgrade() {
@@ -444,7 +497,7 @@ impl Connection {
     }
 
     fn finish_connect(&self, client: &Client, generation: u64) -> Result<(u64, Client), Error> {
-        let capabilities = client.server_capabilities().unwrap_or(Value::Null);
+        let capabilities = client.server_capabilities().unwrap_or(JsonValue::Null);
         let has_resources = capabilities.get("resources").is_some();
         let tools = if jsrt::value::truthy(capabilities.get("tools")) {
             client.list_tools(RequestOptions::default())?
@@ -456,6 +509,7 @@ impl Connection {
         } else {
             (Vec::new(), Vec::new())
         };
+
         let mut data = sync::lock(&self.data);
         if data.closed {
             return Err(Error::Other("shut down while connecting".into()));
@@ -463,6 +517,7 @@ impl Connection {
         if client.connection_state() != ConnState::Connected {
             return Err(Error::Other("connection closed during setup".into()));
         }
+
         data.client = Some((generation, client.clone()));
         data.tools = tools;
         data.has_resources = has_resources;
@@ -470,8 +525,8 @@ impl Connection {
         data.resource_templates = templates;
         data.instructions = client
             .instructions()
-            .map(|i| i.trim().to_string())
-            .filter(|i| !i.is_empty());
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
         data.state = ServerState::Connected;
         data.error = None;
         Ok((generation, client.clone()))
@@ -479,20 +534,28 @@ impl Connection {
 
     fn connect_once(self: &Arc<Self>) -> Result<(u64, Client), Box<ConnectFailure>> {
         let cwd = &self.env.cwd;
+        let root_name = cwd
+            .file_name()
+            .map_or_else(Default::default, |name| name.to_string_lossy().into_owned());
+        let root_entry = json_object([
+            ("uri", JsonValue::from(file_url(cwd))),
+            ("name", JsonValue::from(root_name)),
+        ]);
+
         let client = Client::new(ClientOptions {
             name: "ultron".into(),
             version: self.env.client_version.clone(),
             request_timeout: Some(self.timeout()),
-            roots: Some(vec![json!({
-                "uri": file_url(cwd),
-                "name": cwd.file_name().map_or_default(|n| n.to_string_lossy().into_owned()),
-            })]),
+            roots: Some(vec![root_entry]),
             ..ClientOptions::default()
         });
         if let Some(log) = self.env.log.clone() {
             let name = self.entry.name.clone();
-            client.on_notification("notifications/message", move |params| log.write(&name, params));
+            client.on_notification("notifications/message", move |params| {
+                log.write(&name, params);
+            });
         }
+
         let mut stdio = None;
         let result = (|| {
             let (transport, stdio_transport) = self.transport()?;
@@ -506,22 +569,23 @@ impl Connection {
             self.attach_client_hooks(&client, generation, stdio.clone());
             self.finish_connect(&client, generation)
         })();
+
         result.map_err(|error| {
             client.close();
-            let stderr = stdio.and_then(|s| tail(&s.stderr(), STDERR_TAIL_CHARS));
+            let stderr = stdio.and_then(|proc| tail(&proc.stderr(), STDERR_TAIL_CHARS));
             Box::new((error, stderr))
         })
     }
 
-    /// Node's message for a stdio server that could not be spawned (`spawn <command> ENOENT`), which the gateway
-    /// shows; other errors keep their text.
+    /// Node's message for a stdio server that could not be spawned (`spawn <command> ENOENT`),
+    /// which the gateway shows; other errors keep their text.
     fn node_message(&self, error: &Error) -> String {
         let text = error.to_string();
         let command = self
             .entry
             .config
             .get("command")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .unwrap_or_default();
         let command = crate::resolve::expand_home(command, &self.env.home)
             .display()
@@ -530,8 +594,8 @@ impl Connection {
             return text;
         };
         let code = match reason {
-            r if r.ends_with("(os error 2)") => "ENOENT",
-            r if r.ends_with("(os error 13)") => "EACCES",
+            msg if msg.ends_with("(os error 2)") => "ENOENT",
+            msg if msg.ends_with("(os error 13)") => "EACCES",
             _ => return text,
         };
         format!("spawn {command} {code}")
@@ -554,27 +618,32 @@ impl Connection {
             None => self.node_message(error),
         };
         data.error = Some(message.clone());
-        format!("MCP server \"{}\" failed to connect: {message}", self.entry.name)
+        format!(
+            "MCP server \"{}\" failed to connect: {message}",
+            self.entry.name
+        )
     }
 
     /// The transport dropped. The next call reconnects; until then the status shows why.
     fn client_closed(&self, generation: u64, stdio: Option<&StdioTransport>) {
         let mut data = sync::lock(&self.data);
-        if data.closed || data.client.as_ref().map(|(g, _)| *g) != Some(generation) {
+        if data.closed || data.client.as_ref().map(|(epoch, _)| *epoch) != Some(generation) {
             return;
         }
         data.client = None;
         data.state = ServerState::Disconnected;
-        data.error = Some(match stdio.and_then(|s| tail(&s.stderr(), STDERR_TAIL_CHARS)) {
-            Some(stderr) => format!("Connection closed\n{stderr}"),
-            None => "Connection closed".into(),
-        });
+        data.error = Some(
+            match stdio.and_then(|proc| tail(&proc.stderr(), STDERR_TAIL_CHARS)) {
+                Some(stderr) => format!("Connection closed\n{stderr}"),
+                None => "Connection closed".into(),
+            },
+        );
     }
 
     fn drop_client(&self, generation: u64, client: &Client) {
         {
             let mut data = sync::lock(&self.data);
-            if data.client.as_ref().map(|(g, _)| *g) == Some(generation) {
+            if data.client.as_ref().map(|(epoch, _)| *epoch) == Some(generation) {
                 data.client = None;
             }
         }
@@ -590,14 +659,17 @@ impl Connection {
         attempt: u32,
     ) -> Result<bool, String> {
         let kind = http_error(&error).map(|(kind, _)| kind);
-        if read_only && attempt == 1 && kind.is_some_and(|k| k != HttpErrorKind::Network) && is_transient_error(&error)
+        if read_only
+            && attempt == 1
+            && kind.is_some_and(|kind| kind != HttpErrorKind::Network)
+            && is_transient_error(&error)
         {
             std::thread::sleep(Duration::from_millis(CONNECT_RETRY_DELAYS_MS[0]));
             return Ok(true);
         }
         if kind == Some(HttpErrorKind::SessionExpired) && attempt == 1 {
             let mut data = sync::lock(&self.data);
-            if data.client.as_ref().map(|(g, _)| *g) == Some(generation) {
+            if data.client.as_ref().map(|(epoch, _)| *epoch) == Some(generation) {
                 data.client = None;
             }
             return Ok(true);
@@ -605,6 +677,7 @@ impl Connection {
         if !self.needs_sign_in(&error) {
             return Err(error.to_string());
         }
+
         self.drop_client(generation, client);
         let mut data = sync::lock(&self.data);
         data.state = ServerState::NeedsAuth;
@@ -612,8 +685,8 @@ impl Connection {
         Err(self.sign_in_required_message())
     }
 
-    /// Runs a request, reconnecting when needed. `read_only` requests are retried once after a transient HTTP
-    /// error; tool calls are not, since they may have run.
+    /// Runs a request, reconnecting when needed. `read_only` requests are retried once after a
+    /// transient HTTP error; tool calls are not, since they may have run.
     fn with_client<T>(
         self: &Arc<Self>,
         read_only: bool,
@@ -643,26 +716,36 @@ impl Connection {
     pub fn call_tool(
         self: &Arc<Self>,
         name: &str,
-        args: &Map<String, Value>,
+        args: &JsonMap,
         cancel: Option<&CancelToken>,
-    ) -> Result<Value, String> {
+    ) -> Result<JsonValue, String> {
         let options = self.request_options(cancel);
         self.with_client(false, |client| {
-            client.call_tool(name, Some(Value::Object(args.clone())), options.clone())
+            client.call_tool(name, Some(JsonValue::Object(args.clone())), options.clone())
         })
     }
 
-    pub fn read_resource(self: &Arc<Self>, uri: &str, cancel: Option<&CancelToken>) -> Result<Value, String> {
+    pub fn read_resource(
+        self: &Arc<Self>,
+        uri: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<JsonValue, String> {
         let options = self.request_options(cancel);
         self.with_client(true, |client| client.read_resource(uri, options.clone()))
     }
 
-    pub fn all_resources(self: &Arc<Self>, cancel: Option<&CancelToken>) -> Result<Vec<Value>, String> {
+    pub fn all_resources(
+        self: &Arc<Self>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<JsonValue>, String> {
         let options = self.request_options(cancel);
         self.with_client(true, |client| client.list_resources(options.clone()))
     }
 
-    pub fn all_resource_templates(self: &Arc<Self>, cancel: Option<&CancelToken>) -> Result<Vec<Value>, String> {
+    pub fn all_resource_templates(
+        self: &Arc<Self>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<JsonValue>, String> {
         let options = self.request_options(cancel);
         self.with_client(true, |client| list_templates(client, options.clone()))
     }
@@ -714,32 +797,43 @@ impl Connection {
 }
 
 /// Servers that do not implement `resources/templates/list` have no templates.
-fn list_templates(client: &Client, options: RequestOptions) -> Result<Vec<Value>, Error> {
+fn list_templates(client: &Client, options: RequestOptions) -> Result<Vec<JsonValue>, Error> {
     match client.list_resource_templates(options) {
         Err(Error::Mcp {
-            code: METHOD_NOT_FOUND, ..
+            code: METHOD_NOT_FOUND,
+            ..
         }) => Ok(Vec::new()),
         other => other,
     }
 }
 
 /// Resources and templates at connect time. A server whose lists fail still connects.
-fn fetch_resources(client: &Client) -> (Vec<Value>, Vec<Value>) {
-    let resources = client.list_resources(RequestOptions::default()).unwrap_or_default();
+fn fetch_resources(client: &Client) -> (Vec<JsonValue>, Vec<JsonValue>) {
+    let resources = client
+        .list_resources(RequestOptions::default())
+        .unwrap_or_default();
     let templates = list_templates(client, RequestOptions::default()).unwrap_or_default();
     (
-        resources.into_iter().filter(|r| !is_mcp_app_resource(r)).collect(),
-        templates.into_iter().filter(|t| !is_mcp_app_resource(t)).collect(),
+        resources
+            .into_iter()
+            .filter(|item| !is_mcp_app_resource(item))
+            .collect(),
+        templates
+            .into_iter()
+            .filter(|item| !is_mcp_app_resource(item))
+            .collect(),
     )
 }
 
 fn refresh_tools(weak: &Weak<Connection>, generation: u64, client: &Client) {
     let result = client.list_tools(RequestOptions::default());
-    let Some(connection) = weak.upgrade() else { return };
+    let Some(connection) = weak.upgrade() else {
+        return;
+    };
     let mut data = sync::lock(&connection.data);
     match result {
         Ok(tools) => {
-            if data.closed || data.client.as_ref().map(|(g, _)| *g) != Some(generation) {
+            if data.closed || data.client.as_ref().map(|(epoch, _)| *epoch) != Some(generation) {
                 return;
             }
             data.tools = tools;
@@ -750,9 +844,11 @@ fn refresh_tools(weak: &Weak<Connection>, generation: u64, client: &Client) {
 
 fn refresh_resources(weak: &Weak<Connection>, generation: u64, client: &Client) {
     let (resources, templates) = fetch_resources(client);
-    let Some(connection) = weak.upgrade() else { return };
+    let Some(connection) = weak.upgrade() else {
+        return;
+    };
     let mut data = sync::lock(&connection.data);
-    if data.closed || data.client.as_ref().map(|(g, _)| *g) != Some(generation) {
+    if data.closed || data.client.as_ref().map(|(epoch, _)| *epoch) != Some(generation) {
         return;
     }
     data.resources = resources;

@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use memory_log::{BeliefStatus, EventFilter, EventRef, MemoryStore, NewEvent};
-use serde_json::{Map, Value, json};
-use tempfile::tempdir;
+use ultron_json::{json_object, JsonMap, JsonValue as Value};
+
+use crate::common::TempDir;
 
 struct Rng(u64);
 
@@ -67,7 +68,7 @@ impl Harness {
                     role: role.to_string(),
                     kind: kind.to_string(),
                     text,
-                    meta: Map::new(),
+                    meta: JsonMap::new(),
                 },
             )
             .unwrap();
@@ -76,7 +77,7 @@ impl Harness {
 
     fn step_put(&mut self, rng: &mut Rng, seed: u64, step: usize) {
         let key = KEYS[rng.below(KEYS.len())];
-        let val = json!({"claim": format!("claim-{seed}-{step}")});
+        let val = json_object!("claim" => format!("claim-{seed}-{step}"));
         let mut cites = Vec::new();
         if !self.refs.is_empty() {
             for _ in 0..rng.below(3) {
@@ -105,54 +106,63 @@ impl Harness {
         match op {
             4 => {
                 let got = self.store.cache_confirm(key, self.now_ms).unwrap();
-                if let Some(m) = self.model.get_mut(key) {
-                    assert_eq!(got.unwrap().status, BeliefStatus::Confirmed);
-                    m.status = BeliefStatus::Confirmed;
-                } else {
+                let Some(m) = self.model.get_mut(key) else {
                     assert!(got.is_none());
-                }
+                    return;
+                };
+
+                assert_eq!(got.unwrap().status, BeliefStatus::Confirmed);
+                m.status = BeliefStatus::Confirmed;
             }
             5 => {
                 let got = self.store.cache_falsify(key, self.now_ms).unwrap();
-                if let Some(m) = self.model.get_mut(key) {
-                    assert_eq!(got.unwrap().status, BeliefStatus::Falsified);
-                    m.status = BeliefStatus::Falsified;
-                } else {
+                let Some(m) = self.model.get_mut(key) else {
                     assert!(got.is_none());
-                }
+                    return;
+                };
+
+                assert_eq!(got.unwrap().status, BeliefStatus::Falsified);
+                m.status = BeliefStatus::Falsified;
             }
             6 => {
                 let new_k = KEYS[rng.below(KEYS.len())];
-                if key != new_k && self.model.contains_key(key) {
-                    let val = json!({"supersede": format!("{seed}-{step}")});
-                    let _ = self
-                        .store
-                        .cache_supersede(key, new_k, val.clone(), Vec::new(), self.now_ms)
-                        .unwrap();
-                    self.model.get_mut(key).unwrap().status = BeliefStatus::Superseded;
-                    self.model.insert(
-                        new_k.to_string(),
-                        ModelEntry {
-                            value: val,
-                            citations: Vec::new(),
-                            expires_ms: None,
-                            status: BeliefStatus::Confirmed,
-                        },
-                    );
+                if key == new_k || !self.model.contains_key(key) {
+                    return;
                 }
+
+                let val = json_object!("supersede" => format!("{seed}-{step}"));
+                let now_ms = self.now_ms;
+                let superseded =
+                    self.store.cache_supersede(key, new_k, val.clone(), Vec::new(), now_ms);
+                let _ = superseded.unwrap();
+
+                self.model.get_mut(key).unwrap().status = BeliefStatus::Superseded;
+                let entry = ModelEntry {
+                    value: val,
+                    citations: Vec::new(),
+                    expires_ms: None,
+                    status: BeliefStatus::Confirmed,
+                };
+
+                self.model.insert(new_k.to_string(), entry);
             }
             _ => {
                 let kb = KEYS[rng.below(KEYS.len())];
                 if key != kb {
-                    let marked = self.store.cache_mark_conflict(key, kb, self.now_ms).unwrap();
-                    let both = self.model.contains_key(key) && self.model.contains_key(kb);
-                    assert_eq!(marked, both, "seed {seed} step {step}: conflict mismatch");
-                    if both {
-                        self.model.get_mut(key).unwrap().status = BeliefStatus::Contested;
-                        self.model.get_mut(kb).unwrap().status = BeliefStatus::Contested;
-                    }
+                    self.mark_conflict(key, kb, seed, step);
                 }
             }
+        }
+    }
+
+    fn mark_conflict(&mut self, key: &str, kb: &str, seed: u64, step: usize) {
+        let marked = self.store.cache_mark_conflict(key, kb, self.now_ms).unwrap();
+        let both = self.model.contains_key(key) && self.model.contains_key(kb);
+        assert_eq!(marked, both, "seed {seed} step {step}: conflict mismatch");
+
+        if both {
+            self.model.get_mut(key).unwrap().status = BeliefStatus::Contested;
+            self.model.get_mut(kb).unwrap().status = BeliefStatus::Contested;
         }
     }
 
@@ -198,10 +208,10 @@ impl Harness {
 }
 
 #[test]
-fn pbt_memory_log_belief_cache_and_filter_state_machine() {
+fn pbt_belief_cache_state_machine() {
     for seed in 0..60_u64 {
         let mut rng = Rng::new(seed);
-        let dir = tempdir().unwrap();
+        let dir = TempDir::new("pbt");
         let mut h = Harness {
             store: MemoryStore::open(dir.path()).unwrap(),
             model: BTreeMap::new(),
@@ -219,11 +229,9 @@ fn pbt_memory_log_belief_cache_and_filter_state_machine() {
                 _ => {
                     h.store.save_index().unwrap();
                     h.store = MemoryStore::open(dir.path()).unwrap();
-                    assert_eq!(
-                        h.store.cache_all().len(),
-                        h.model.len(),
-                        "seed {seed} step {step}: reopen"
-                    );
+
+                    let reopened = h.store.cache_all().len();
+                    assert_eq!(reopened, h.model.len(), "seed {seed} step {step}: reopen");
                 }
             }
             h.assert_invariants(seed, step);

@@ -13,8 +13,9 @@
 //! The model writes the brief (a kernel API payload); the host stamps the hop, so a child cannot claim to be
 //! shallower than it is.
 
+use crate::json_ext::JsonExt;
 use jsonschema::json_equal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Most checks one contract may list.
 pub const MAX_CHECKS: usize = 32;
@@ -39,17 +40,19 @@ pub struct Brief {
     pub hop: u32,
 }
 
-fn only(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), String> {
+fn only(map: &Map, allowed: &[&str], what: &str) -> Result<(), String> {
     match map.keys().find(|key| !allowed.contains(&key.as_str())) {
         Some(key) => Err(format!("Unknown {what} field: {key}")),
         None => Ok(()),
     }
 }
 
-fn text(map: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+fn text(map: &Map, key: &str) -> Result<Option<String>, String> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.trim().is_empty() && text.chars().count() <= MAX_TEXT => {
+        Some(Value::String(text))
+            if !text.trim().is_empty() && text.chars().count() <= MAX_TEXT =>
+        {
             Ok(Some(text.clone()))
         }
         Some(_) => Err(format!(
@@ -58,16 +61,18 @@ fn text(map: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn path_of(map: &Map<String, Value>, index: usize) -> Result<String, String> {
+fn path_of(map: &Map, index: usize) -> Result<String, String> {
     match map.get("path").and_then(Value::as_str) {
-        Some(path) if !path.is_empty() && path.split('.').all(|segment| !segment.is_empty()) => Ok(path.into()),
+        Some(path) if !path.is_empty() && path.split('.').all(|segment| !segment.is_empty()) => {
+            Ok(path.into())
+        }
         _ => Err(format!(
             "brief.contract[{index}].path must be a dotted path such as \"value.passed\""
         )),
     }
 }
 
-fn check_operand(map: &Map<String, Value>, index: usize, kind: &str) -> Result<Value, String> {
+fn check_operand(map: &Map, index: usize, kind: &str) -> Result<Value, String> {
     map.get("value")
         .cloned()
         .ok_or_else(|| format!("brief.contract[{index}].value is required for {kind}"))
@@ -101,10 +106,14 @@ impl Check {
     /// The check as written (its evidence entry, before the outcome).
     pub fn describe(&self) -> Value {
         match self {
-            Check::Equals { path, value } => json!({"check": "equals", "path": path, "value": value}),
+            Check::Equals { path, value } => {
+                json!({"check": "equals", "path": path, "value": value})
+            }
             Check::Present { path } => json!({"check": "present", "path": path}),
             Check::Nonempty { path } => json!({"check": "nonempty", "path": path}),
-            Check::Contains { path, value } => json!({"check": "contains", "path": path, "value": value}),
+            Check::Contains { path, value } => {
+                json!({"check": "contains", "path": path, "value": value})
+            }
         }
     }
 
@@ -122,7 +131,9 @@ impl Check {
             },
             Check::Contains { value, .. } => match (field, value) {
                 (Some(Value::String(text)), Value::String(part)) => text.contains(part.as_str()),
-                (Some(Value::Array(items)), item) => items.iter().any(|candidate| json_equal(candidate, item)),
+                (Some(Value::Array(items)), item) => {
+                    items.iter().any(|candidate| json_equal(candidate, item))
+                }
                 _ => false,
             },
         }
@@ -131,14 +142,18 @@ impl Check {
 
 /// The field at a dotted path; array segments are indexes.
 fn lookup<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.').try_fold(value, |current, segment| match current {
-        Value::Object(map) => map.get(segment),
-        Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
-        _ => None,
-    })
+    path.split('.')
+        .try_fold(value, |current, segment| match current {
+            Value::Object(map) => map.get(segment),
+            Value::Array(items) => segment
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => None,
+        })
 }
 
-fn parse_value_check(kind: &str, map: &Map<String, Value>, index: usize) -> Result<Check, String> {
+fn parse_value_check(kind: &str, map: &Map, index: usize) -> Result<Check, String> {
     only(map, &["check", "path", "value"], "contract check")?;
     let path = path_of(map, index)?;
     let value = check_operand(map, index, kind)?;
@@ -149,7 +164,7 @@ fn parse_value_check(kind: &str, map: &Map<String, Value>, index: usize) -> Resu
     }
 }
 
-fn parse_unary_check(kind: &str, map: &Map<String, Value>, index: usize) -> Result<Check, String> {
+fn parse_unary_check(kind: &str, map: &Map, index: usize) -> Result<Check, String> {
     only(map, &["check", "path"], "contract check")?;
     let path = path_of(map, index)?;
     if kind == "present" {
@@ -159,7 +174,7 @@ fn parse_unary_check(kind: &str, map: &Map<String, Value>, index: usize) -> Resu
     }
 }
 
-fn validate_brief_hop(map: &Map<String, Value>, hop: Option<u32>) -> Result<(), String> {
+fn validate_brief_hop(map: &Map, hop: Option<u32>) -> Result<(), String> {
     if let (Some(claimed), Some(hop)) = (map.get("hop"), hop)
         && !claimed.is_null()
         && claimed.as_u64() != Some(u64::from(hop))
@@ -169,7 +184,7 @@ fn validate_brief_hop(map: &Map<String, Value>, hop: Option<u32>) -> Result<(), 
     Ok(())
 }
 
-fn parse_brief_contract(map: &Map<String, Value>) -> Result<Vec<Check>, String> {
+fn parse_brief_contract(map: &Map) -> Result<Vec<Check>, String> {
     match map.get("contract") {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) if items.len() <= MAX_CHECKS => items
@@ -219,7 +234,11 @@ impl Brief {
             lines.push(format!("Instruction: {instruction}"));
         }
         if !self.contract.is_empty() {
-            let checks: Vec<String> = self.contract.iter().map(|check| check.describe().to_string()).collect();
+            let checks: Vec<String> = self
+                .contract
+                .iter()
+                .map(|check| check.describe().to_string())
+                .collect();
             lines.push(format!(
                 "Contract (the host checks your result against these): {}",
                 checks.join("; ")
@@ -236,7 +255,7 @@ impl Brief {
     /// journal's result shape is the TypeScript one, whose `check` is free-form) and, when a check fails, becomes a
     /// failure naming the first failing check. Any other result is returned as it is: nothing was claimed.
     pub fn verify(&self, result: Value) -> Value {
-        if result["status"] != "succeeded" {
+        if result.at("status").as_str() != Some("succeeded") {
             return result;
         }
         let mut result = result;
@@ -245,29 +264,34 @@ impl Brief {
             .iter()
             .map(|check| {
                 let mut entry = check.describe();
-                entry["ok"] = json!(check.holds(&result));
+                entry.set("ok", json!(check.holds(&result)));
                 entry
             })
             .collect();
-        let failed = checks.iter().find(|check| check["ok"] == false).cloned();
+        let failed = checks
+            .iter()
+            .find(|check| check.at("ok").as_bool() == Some(false))
+            .cloned();
         let evidence = json!({
             "role": self.role, "instruction": self.instruction, "hop": self.hop,
             "passed": failed.is_none(), "checks": checks,
         });
-        if !result["check"].is_object() {
-            result["check"] = json!({});
+        if !result.at("check").is_object() {
+            result.set("check", json!({}));
         }
-        result["check"]["contract"] = evidence;
+        if let Some(check_obj) = result.get_mut("check") {
+            check_obj.set("contract", evidence);
+        }
         if let Some(check) = failed {
             if let Some(map) = result.as_object_mut() {
-                map.shift_remove("value");
+                map.remove("value");
             }
-            result["status"] = json!("failed");
+            result.set("status", json!("failed"));
             let mut described = check;
             if let Some(map) = described.as_object_mut() {
-                map.shift_remove("ok");
+                map.remove("ok");
             }
-            result["error"] = json!(format!("Contract not met: {described}"));
+            result.set("error", json!(format!("Contract not met: {described}")));
         }
         result
     }

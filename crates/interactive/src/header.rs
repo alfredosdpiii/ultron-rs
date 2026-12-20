@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 use tui::{Component, Text};
 
 use crate::components::{bold, key_hint, key_text};

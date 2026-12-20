@@ -140,7 +140,7 @@ fn interactive_theme_reports_switch_the_running_app() {
     let editor: String = app
         .render(80, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l))
+        .map(|l| tui::utils::strip_terminal_sequences(l))
         .collect();
     assert!(!editor.contains("997"), "a report is not typed into the editor");
     app.stop_terminal_notifications();

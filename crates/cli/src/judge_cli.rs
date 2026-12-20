@@ -68,7 +68,7 @@ pub fn deps(env: &Env, chat: bool, transport: Arc<dyn blocking_http::Transport>)
         }));
         let settings = config::settings::SettingsManager::create(&env.cwd, &env.agent_dir(), false);
         let global = settings.global_settings();
-        let text = |key: &str| global.get(key).and_then(serde_json::Value::as_str);
+        let text = |key: &str| global.get(key).and_then(ultron_json::JsonValue::as_str);
         deps.session_model = text("defaultProvider")
             .zip(text("defaultModel"))
             .map(|(p, m)| format!("{p}/{m}"));

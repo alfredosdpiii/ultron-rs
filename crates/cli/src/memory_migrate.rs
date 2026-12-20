@@ -4,10 +4,11 @@
 //! an episode. Run `--dry-run` first: it lists what would be copied and writes nothing. A copied document is noted
 //! in the agent directory's migrate journal with its text's hash, so running it again copies only what changed.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::Write;
 use std::path::Path;
 
@@ -25,13 +26,13 @@ enum Plan {
     Skip(&'static str),
 }
 
-fn plan(document: &Value, journal: &Map<String, Value>) -> Plan {
-    let id = document["id"].as_str().unwrap_or_default();
-    let text = document["original_text"].as_str().unwrap_or_default();
+fn plan(document: &Value, journal: &Map) -> Plan {
+    let id = document.at("id").as_str().unwrap_or_default();
+    let text = document.at("original_text").as_str().unwrap_or_default();
     if jsrt::string::trim(text).is_empty() {
         return Plan::Skip("no text");
     }
-    if document["tags"].as_array().is_none_or(Vec::is_empty) {
+    if document.at("tags").as_array().is_none_or(Vec::is_empty) {
         return Plan::Skip("no scope tags");
     }
     if journal.get(id).and_then(Value::as_str) == Some(jsrt::hash::sha256_hex(text.as_bytes()).as_str()) {
@@ -44,15 +45,15 @@ fn plan(document: &Value, journal: &Map<String, Value>) -> Plan {
     }
 }
 
-fn read_journal(path: &Path) -> Map<String, Value> {
+fn read_journal(path: &Path) -> Map {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|text| ultron_json::parse(&text).ok())
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default()
 }
 
-fn write_journal(path: &Path, journal: &Map<String, Value>) -> Result<(), String> {
+fn write_journal(path: &Path, journal: &Map) -> Result<(), String> {
     jsrt::fs::atomic_write(path, Value::Object(journal.clone()).to_string()).map_err(|e| e.to_string())
 }
 
@@ -118,9 +119,9 @@ fn fetch_hindsight_documents(
         let page = hindsight
             .documents(PAGE, offset, signal)
             .map_err(|e| format!("Hindsight at {source_url}: {e}"))?;
-        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let items = page.at("items").as_array().cloned().unwrap_or_default();
         for item in &items {
-            let Some(id) = item["id"].as_str() else { continue };
+            let Some(id) = item.at("id").as_str() else { continue };
             documents.push(
                 hindsight
                     .get(id, signal)
@@ -128,7 +129,7 @@ fn fetch_hindsight_documents(
             );
         }
         offset += items.len() as u32;
-        if items.is_empty() || page["total"].as_u64().is_some_and(|total| u64::from(offset) >= total) {
+        if items.is_empty() || page.at("total").as_u64().is_some_and(|total| u64::from(offset) >= total) {
             break;
         }
     }
@@ -177,7 +178,7 @@ fn print_dry_run(
             out,
             "  {}: {}",
             plan_verb(plan),
-            document["id"].as_str().unwrap_or_default()
+            document.at("id").as_str().unwrap_or_default()
         )
         .map_err(io)?;
     }
@@ -189,7 +190,7 @@ fn copy_planned(
     planned: &[(Value, Plan)],
     memorantado: &dyn MemoryBackend,
     signal: &Signal,
-    journal: &mut Map<String, Value>,
+    journal: &mut Map,
     err: &mut dyn Write,
 ) -> Result<(usize, usize), String> {
     let (mut copied, mut failed) = (0, 0);
@@ -199,14 +200,14 @@ fn copy_planned(
             Plan::Episode => "append",
             _ => continue,
         };
-        let id = document["id"].as_str().unwrap_or_default();
-        let text = document["original_text"].as_str().unwrap_or_default();
-        let metadata = if document["document_metadata"].is_object() {
-            document["document_metadata"].clone()
+        let id = document.at("id").as_str().unwrap_or_default();
+        let text = document.at("original_text").as_str().unwrap_or_default();
+        let metadata = if document.at("document_metadata").is_object() {
+            document.at("document_metadata").clone()
         } else {
             json!({})
         };
-        let item = json!({"content": text, "document_id": id, "tags": document["tags"], "update_mode": mode,
+        let item = json!({"content": text, "document_id": id, "tags": document.at("tags"), "update_mode": mode,
             "metadata": metadata});
         match memorantado.retain(&json!({"items": [item]}), signal) {
             Ok(_) => {
@@ -245,7 +246,7 @@ fn execute_migration(
     target: &memorantado::Endpoint,
     signal: &Signal,
     journal_path: &Path,
-    journal: &mut Map<String, Value>,
+    journal: &mut Map,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, String> {
@@ -264,7 +265,7 @@ fn execute_migration(
 
 fn build_migration_plan(
     source: &hindsight::Endpoint,
-    journal: &Map<String, Value>,
+    journal: &Map,
     signal: &Signal,
 ) -> Result<Vec<(Value, Plan)>, String> {
     let hindsight =

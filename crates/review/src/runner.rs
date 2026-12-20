@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -78,7 +78,7 @@ fn reader(
     })
 }
 
-fn spawn_command(command: &str, args: &[String], options: &RunOptions) -> Result<std::process::Child, RunResult> {
+fn spawn_command(command: &str, args: &[String], options: &RunOptions) -> Result<Child, RunResult> {
     let mut child = Command::new(command);
     child
         .args(args)
@@ -114,7 +114,7 @@ fn spawn_command(command: &str, args: &[String], options: &RunOptions) -> Result
 }
 
 fn wait_for_streams(
-    child: &mut std::process::Child,
+    child: &mut Child,
     received: &mpsc::Receiver<Event>,
     mut open: usize,
     deadline: Instant,

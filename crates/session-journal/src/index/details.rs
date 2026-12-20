@@ -1,9 +1,9 @@
-//! Tier 2 per-directory `DetailsIndex` sidecar for full `SessionListing` queries (`all_messages_text`, `message_count`).
+//! Tier 2 per-directory `DetailsIndex` sidecar for full `SessionListing` queries.
 
 use super::layout::{CacheLayout, RACY_WINDOW_NS, is_racy, now_ns, run_parallel};
 use super::{
-    CachedDetailsEntry, CachedDir, CachedFile, CachedHeader, DetailsIndex, DirFiles, FileFingerprint, MetaQuery,
-    compare_metadata, refresh_meta_index,
+    CachedDetailsEntry, CachedDir, CachedFile, CachedHeader, DetailsIndex, DirFiles,
+    FileFingerprint, MetaQuery, compare_metadata, refresh_meta_index,
 };
 use crate::catalog;
 use crate::index_codec::{self, persist_atomic};
@@ -58,6 +58,17 @@ fn filter_live_entries(
     (kept, pruned)
 }
 
+fn listing_from_cached(metadata: Metadata, cached: &CachedDetailsEntry) -> SessionListing {
+    SessionListing {
+        metadata,
+        name: cached.name.clone(),
+        automatic_name: cached.automatic_name,
+        first_message: cached.first_message.clone(),
+        all_messages_text: cached.all_messages_text.clone(),
+        message_count: cached.message_count,
+    }
+}
+
 impl DirDetailsState {
     fn load(layout: &CacheLayout, dir_name: &str, files: &[CachedFile]) -> Self {
         let details_path = layout.details_path(dir_name);
@@ -93,14 +104,7 @@ impl DirDetailsState {
             .into_metadata(dir_path.join(&file.file_name), file.modified_at_ms);
         if let Some(cached) = self.entries.get(&file.file_name) {
             if cached.fp == file.fp && !is_racy(file.fp.mtime_ns, self.prev_saved_at) {
-                return PlannedDetails::Hit(SessionListing {
-                    metadata,
-                    name: cached.name.clone(),
-                    automatic_name: cached.automatic_name,
-                    first_message: cached.first_message.clone(),
-                    all_messages_text: cached.all_messages_text.clone(),
-                    message_count: cached.message_count,
-                });
+                return PlannedDetails::Hit(listing_from_cached(metadata, cached));
             }
             if cached.fp == file.fp {
                 self.any_racy_recheck = true;
@@ -143,7 +147,9 @@ impl DirDetailsState {
     }
 
     fn persist_if_dirty(mut self, scan_started_ns: i128) {
-        if self.any_racy_recheck && scan_started_ns > self.prev_saved_at.saturating_add(RACY_WINDOW_NS) {
+        if self.any_racy_recheck
+            && scan_started_ns > self.prev_saved_at.saturating_add(RACY_WINDOW_NS)
+        {
             self.dirty = true;
         }
         if !self.dirty {
@@ -193,7 +199,7 @@ impl DetailsBatch {
     }
 }
 
-/// Indexed `names::list_sessions` / `names::list_all_sessions`: full `SessionListing` via Tier 2 sidecars.
+/// Indexed `names::list_sessions` / `names::list_all_sessions`.
 pub(crate) fn list_details(root: &Path, cwd: Option<&str>) -> Vec<SessionListing> {
     let cwd = cwd.map(catalog::absolute);
     let query = MetaQuery::for_opt_cwd(cwd.as_deref(), false);

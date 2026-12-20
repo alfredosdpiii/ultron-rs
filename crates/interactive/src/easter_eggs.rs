@@ -366,18 +366,18 @@ const IMAGE: &[u8] = ultron_assets::CLANKOLAS_PNG;
 /// every image as its fallback line).
 pub struct EarendilAnnouncement {
     theme: Rc<Theme>,
-    image: tui::Image,
+    image: tui::image::Image,
 }
 
 impl EarendilAnnouncement {
     pub fn new(theme: Rc<Theme>) -> Self {
         let muted = Rc::clone(&theme);
-        let caps = tui::Capabilities {
+        let caps = tui::image::Capabilities {
             images: None,
             true_color: false,
             hyperlinks: false,
         };
-        let mut image = tui::Image::new(
+        let mut image = tui::image::Image::new(
             &jsrt::base64::encode(IMAGE),
             "image/png",
             Box::new(move |s: &str| muted.fg(Fg::Muted, s)),

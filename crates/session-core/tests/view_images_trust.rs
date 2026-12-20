@@ -7,23 +7,22 @@ use crate::p_session_support;
 
 use agent::AgentTool;
 use ai::{AbortSignal, UserContent};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services};
 use std::path::Path;
 use std::sync::Arc;
 
 fn view_big_image(global: Value) -> String {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = root.join("home");
     let agent_dir = home.join(".ultron/agent");
     std::fs::create_dir_all(&agent_dir).unwrap();
     let mut settings = json!({"sandbox": {"mode": "off"}});
-    settings
-        .as_object_mut()
-        .unwrap()
-        .extend(global.as_object().unwrap().clone());
+    for (k, v) in global.as_object().unwrap().clone() {
+        settings.as_object_mut().unwrap().insert(k, v);
+    }
     std::fs::write(agent_dir.join("settings.json"), settings.to_string()).unwrap();
     let cwd = root.join("project");
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
@@ -48,7 +47,7 @@ fn view_big_image(global: Value) -> String {
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     let mut model = ai::models::builtin_model("anthropic", "claude-sonnet-4-5")
@@ -59,13 +58,8 @@ fn view_big_image(global: Value) -> String {
     model.input = vec!["text".into(), "image".into()];
     let stack = runtime.stack(&model, None, "view-image-trust").unwrap();
     let tool = stack.rlm("main").unwrap();
-    let tokio = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let update = |_| {};
-    let content = tokio
-        .block_on(tool.execute(
+    let content = ultron_async::block_on(tool.execute(
             "call",
             json!({"code": "print(await view_image('big.png'))"}),
             &AbortSignal::new(),

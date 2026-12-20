@@ -98,7 +98,7 @@ pub fn retry_policy(settings: &config::settings::SettingsManager) -> RetryPolicy
         .settings()
         .get("retry")
         .cloned()
-        .unwrap_or(serde_json::Value::Null);
+        .unwrap_or(ultron_json::JsonValue::Null);
     RetryPolicy::from_settings(&retry, true)
 }
 
@@ -139,10 +139,10 @@ impl<S: StreamFn> StreamFn for Retrying<S> {
 /// Waits `delay`; false when `signal` aborts first.
 async fn wait(delay: std::time::Duration, signal: Option<&ai::AbortSignal>) -> bool {
     let Some(signal) = signal else {
-        tokio::time::sleep(delay).await;
+        ultron_async::time::sleep(delay).await;
         return true;
     };
-    let mut sleep = pin!(tokio::time::sleep(delay));
+    let mut sleep = pin!(ultron_async::time::sleep(delay));
     let mut cancelled = pin!(signal.cancelled());
     std::future::poll_fn(|cx| {
         if cancelled.as_mut().poll(cx).is_ready() {

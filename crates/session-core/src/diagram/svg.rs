@@ -6,9 +6,7 @@
 //! draw such shapes black, so the host resolves them itself: a `--pele-*` name takes the theme's colour, a `--_*`
 //! name its definition, anything else its fallback.
 
-use resvg::tiny_skia;
-use resvg::usvg;
-use resvg::usvg::fontdb;
+use crate::diagram::raster::{self, FontDatabase};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use theme::{Bg, Fg};
@@ -445,17 +443,12 @@ const MONO: [&str; 7] = [
     "Courier New",
 ];
 
-/// A font database with `fonts` loaded and its generic families (serif, the last fallback of usvg, too) set to
+/// A font database with `fonts` loaded and its generic families (serif, the last fallback, too) set to
 /// fonts it has.
-pub fn font_database(fonts: impl FnOnce(&mut fontdb::Database)) -> fontdb::Database {
-    let mut db = fontdb::Database::new();
+pub fn font_database(fonts: impl FnOnce(&mut FontDatabase)) -> FontDatabase {
+    let mut db = FontDatabase::new();
     fonts(&mut db);
-    let mut families: Vec<String> = db
-        .faces()
-        .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
-        .collect();
-    families.sort();
-    families.dedup();
+    let families: Vec<String> = db.families().to_vec();
     if let Some(sans) = pick_family(&families, &SANS) {
         db.set_sans_serif_family(sans.clone());
         db.set_serif_family(sans);
@@ -467,10 +460,10 @@ pub fn font_database(fonts: impl FnOnce(&mut fontdb::Database)) -> fontdb::Datab
 }
 
 /// The system's fonts, loaded once per process.
-pub fn system_fonts() -> Arc<fontdb::Database> {
-    static FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
+pub fn system_fonts() -> Arc<FontDatabase> {
+    static FONTS: OnceLock<Arc<FontDatabase>> = OnceLock::new();
     FONTS
-        .get_or_init(|| Arc::new(font_database(fontdb::Database::load_system_fonts)))
+        .get_or_init(|| Arc::new(font_database(FontDatabase::load_system_fonts)))
         .clone()
 }
 
@@ -486,33 +479,11 @@ pub struct Png {
 }
 
 /// The SVG drawn at `scale` (2.0: twice its size) on `background`, as PNG bytes.
-pub fn rasterize(svg: &str, scale: f32, background: &str, fonts: Arc<fontdb::Database>) -> Result<Png, String> {
-    let options = usvg::Options {
-        fontdb: fonts,
-        font_family: "sans-serif".into(),
-        ..usvg::Options::default()
-    };
-    let tree =
-        usvg::Tree::from_str(svg, &options).map_err(|e| format!("diagram.mermaid: the SVG does not parse: {e}"))?;
-    let size = tree.size();
-    let longest = size.width().max(size.height()) * scale;
-    let scale = if longest > MAX_PNG_SIDE as f32 {
-        scale * MAX_PNG_SIDE as f32 / longest
-    } else {
-        scale
-    };
-    let width = ((size.width() * scale).ceil() as u32).max(1);
-    let height = ((size.height() * scale).ceil() as u32).max(1);
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| format!("diagram.mermaid: cannot draw a {width}x{height} image"))?;
-    if let Some((r, g, b)) = parse_hex(background) {
-        pixmap.fill(tiny_skia::Color::from_rgba8(r as u8, g as u8, b as u8, 255));
-    }
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
+pub fn rasterize(svg: &str, scale: f32, background: &str, _fonts: Arc<FontDatabase>) -> Result<Png, String> {
+    let bg = parse_hex(background).map(|(r, g, b)| (r as u8, g as u8, b as u8));
+    let pixmap = raster::render_svg(svg, scale, bg, Some(MAX_PNG_SIDE))?;
+    let width = pixmap.width();
+    let height = pixmap.height();
     let data = pixmap
         .encode_png()
         .map_err(|e| format!("diagram.mermaid: PNG encoding failed: {e}"))?;

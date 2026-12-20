@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use cli::autoreview_cli::{Overrides, run_command_with};
 use review::runner::{RunOptions, RunResult, Runner};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 type Respond = Box<dyn Fn(&[String]) -> RunResult + Send + Sync>;
 
@@ -34,7 +34,7 @@ fn ok(stdout: String) -> RunResult {
 }
 
 fn docs() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/docs")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/docs")
 }
 
 fn script() -> String {
@@ -93,7 +93,7 @@ fn run(base: &Path, args: &[&str], settings: Value, respond: Respond) -> Run {
 #[test]
 fn cli_autoreview_doctor_runs_the_review_test_script() {
     assert!(Path::new(&script()).is_file(), "the shipped script {}", script());
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::test_temp::tempdir().unwrap();
     let report = json!({
         "mechanism": "bwrap",
         "isolation": "bubblewrap: new user, mount, pid, ipc, uts, cgroup and network namespaces",
@@ -175,7 +175,7 @@ fn cli_autoreview_doctor_runs_the_review_test_script() {
     );
     assert_eq!(image.code, 1);
     assert_eq!(image.calls[0].0[2..], ["doctor".to_string(), "img:1".to_string()]);
-    let json: Value = serde_json::from_str(image.stdout.trim()).unwrap();
+    let json: Value = ultron_json::from_json_str(image.stdout.trim()).unwrap();
     assert_eq!(json, json!({"mechanism": "podman", "ok": false, "runTests": true}));
 
     // A script that printed no report: its stderr (else stdout), trimmed, in the error.
@@ -200,7 +200,7 @@ fn cli_autoreview_doctor_runs_the_review_test_script() {
 
 #[test]
 fn cli_autoreview_doctor_repo_lists_bound_environments_from_the_script() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::test_temp::tempdir().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();
     let roots = base.join("roots");
     std::fs::create_dir_all(roots.join("r/.git")).unwrap();

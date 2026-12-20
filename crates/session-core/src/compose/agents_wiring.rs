@@ -1,10 +1,11 @@
+use crate::json_ext::JsonExt;
 use super::*;
 
 /// How a session's subagents run, and where their task journal lives.
 pub struct SubagentHost {
     pub store: Box<dyn kernel::store::DocumentStore>,
     /// Builds the runner from the stack being built (it may hold the stack weakly).
-    pub runner: Box<dyn FnOnce(Weak<Stack>) -> delegation::host::ChildRunner>,
+    pub runner: Box<dyn FnOnce(StackRef) -> delegation::host::ChildRunner>,
     /// The typed agents' task journal, definition registry and usage ledger stores, and the runner of their `rlm`
     /// lanes (none: in memory, and no `rlm` strategy).
     pub agents: Option<AgentStores>,
@@ -15,7 +16,7 @@ pub struct AgentStores {
     pub tasks: Box<dyn kernel::store::DocumentStore>,
     pub definitions: Box<dyn kernel::store::DocumentStore>,
     pub usage: Box<dyn kernel::store::DocumentStore>,
-    pub lanes: Box<dyn FnOnce(Weak<Stack>) -> delegation::agents::LaneRunner>,
+    pub lanes: Box<dyn FnOnce(StackRef) -> delegation::agents::LaneRunner>,
     /// Where frame traces are kept (`ultron.rlm.frames`).
     pub frames: Arc<dyn inference::TraceStore>,
 }
@@ -30,7 +31,7 @@ pub struct AgentStores {
 pub(super) fn typed_agents(
     config: &Config,
     stores: Option<AgentStores>,
-    stack: Weak<Stack>,
+    stack: StackRef,
     root_model: Arc<Mutex<Model>>,
     keys: crate::request_keys::Keys,
     goal: Arc<std::sync::OnceLock<Arc<GoalDriver>>>,
@@ -85,7 +86,7 @@ pub(super) fn typed_agents(
     options.pricing = Some(crate::budget_pricing::pricing(config, root_model.clone()));
     let context_stack = stack.clone();
     options.on_task_end = Some(Arc::new(move |task: &Value, cost, _| {
-        if let (Some(goal), Some(id)) = (goal.get(), task["id"].as_str()) {
+        if let (Some(goal), Some(id)) = (goal.get(), task.at("id").as_str()) {
             let _ = goal.task_ended(id, task.get("result"));
         }
         if let Some(stack) = context_stack.upgrade()
@@ -176,14 +177,9 @@ fn complete_once(model: &Model, provider: &dyn StreamFn, call: &PredictCall<'_>)
         }
     });
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string());
-    let message = runtime.map(|runtime| runtime.block_on(provider.stream(model, &context, &options, &mut sink)));
+    let message = ultron_async::block_on(provider.stream(model, &context, &options, &mut sink));
     done.abort("done");
     let _ = watcher.join();
-    let message = message?;
     let text = message
         .content
         .iter()
@@ -193,9 +189,9 @@ fn complete_once(model: &Model, provider: &dyn StreamFn, call: &PredictCall<'_>)
         })
         .collect::<Vec<_>>()
         .join("");
-    let stop = serde_json::to_value(message.stop_reason)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
+    let stop = ultron_json::JsonEncode::to_json(&message.stop_reason)
+        .as_str()
+        .map(str::to_string)
         .unwrap_or_default();
     Ok(Completion {
         text,
@@ -287,7 +283,7 @@ pub fn child_setup(stack: &Stack, run: &ChildRun) -> ChildSetup {
 
 /// A subagent's agent (its lane per [`child_setup`]), the loop that runs it when it is not run durably.
 pub(super) fn child_agent(
-    stack: &Weak<Stack>,
+    stack: &StackRef,
     defaults: &ChildDefaults,
     run: &ChildRun,
 ) -> (AgentOptions, Box<dyn StreamFn>) {

@@ -2,7 +2,8 @@
 //! the same recorder calls on the same clock leave the same stored documents, written as often, and the same
 //! snapshots; the pure helpers (`cellApis`, `classifyNudge`, `statsLane`, `parseSessionStats`) agree case by case.
 
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::session_stats::{GuardOutcome, SessionStats, StatsStore, parse_session_stats};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -10,7 +11,7 @@ use std::time::Duration;
 use usage::stats::{cell_apis, classify_nudge, stats_lane};
 
 static FIXTURE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../fixtures/session_stats.json")).expect("fixture parses"));
+    LazyLock::new(|| ultron_json::from_json_str(include_str!("../fixtures/session_stats.json")).expect("fixture parses"));
 
 /// A store holding one document, refusing the first `fail` writes, recording what it wrote.
 struct Recorded {
@@ -35,7 +36,7 @@ impl StatsStore for Recorded {
 }
 
 fn s<'a>(op: &'a Value, key: &str) -> &'a str {
-    op[key].as_str().unwrap()
+    op.at(key).as_str().unwrap()
 }
 
 /// Run one recorded case; returns (writes, snapshots).
@@ -44,37 +45,37 @@ fn replay(case: &Value) -> (Vec<Value>, Vec<Value>) {
     let clock = now.clone();
     // The scheduled save never fires within a test: only flushes and close save, as in the recording.
     let stats = SessionStats::new(
-        case["root"].as_str().unwrap(),
+        case.at("root").as_str().unwrap(),
         Arc::new(move || clock.load(Ordering::SeqCst)),
         Duration::from_secs(1_000_000),
     );
     let store = Arc::new(Recorded {
-        document: Mutex::new(case["hasStored"].as_bool().unwrap().then(|| case["stored"].clone())),
+        document: Mutex::new(case.at("hasStored").as_bool().unwrap().then(|| case.at("stored").clone())),
         writes: Mutex::new(Vec::new()),
-        fail: AtomicUsize::new(case["failWrites"].as_u64().unwrap() as usize),
+        fail: AtomicUsize::new(case.at("failWrites").as_u64().unwrap() as usize),
     });
     // The TypeScript recorder reads its store with its first change, the Rust one when the session attaches it; the
     // stored document is the same until the recorder writes.
     stats.attach(store.clone());
     let mut snapshots = Vec::new();
-    for op in case["ops"].as_array().unwrap() {
+    for op in case.at("ops").as_array().unwrap() {
         match s(op, "op") {
-            "tick" => now.store(op["now"].as_u64().unwrap(), Ordering::SeqCst),
+            "tick" => now.store(op.at("now").as_u64().unwrap(), Ordering::SeqCst),
             "touch" => stats.touch(),
             "cell" => stats.cell(
                 s(op, "lane"),
                 s(op, "code"),
-                op["failed"].as_bool().unwrap(),
-                op["masked"].as_u64().unwrap() as usize,
+                op.at("failed").as_bool().unwrap(),
+                op.at("masked").as_u64().unwrap() as usize,
             ),
             "hostCall" => stats.host_call(s(op, "type")),
             "guard" => {
-                let record = &op["record"];
+                let record = op.at("record");
                 stats.guard(&GuardOutcome {
                     guard: s(record, "guard"),
                     phase: s(record, "phase"),
                     outcome: s(record, "outcome"),
-                    ms: record["ms"].as_f64().unwrap(),
+                    ms: record.at("ms").as_f64().unwrap(),
                 });
             }
             "nudge" => stats.nudge(s(op, "text")),
@@ -95,11 +96,11 @@ fn replay(case: &Value) -> (Vec<Value>, Vec<Value>) {
 }
 
 fn case(name: &str) -> &'static Value {
-    FIXTURE["cases"]
+    FIXTURE.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == name)
+        .find(|c| c.at("name").as_str() == Some(name))
         .unwrap_or_else(|| panic!("case {name}"))
 }
 
@@ -109,12 +110,12 @@ fn check(name: &str) {
     // Compared as text: key order (the newest merge last) is part of the document.
     assert_eq!(
         Value::Array(writes).to_string(),
-        case["writes"].to_string(),
+        case.at("writes").to_string(),
         "{name}: stored documents differ from TypeScript"
     );
     assert_eq!(
         Value::Array(snapshots).to_string(),
-        case["snapshots"].to_string(),
+        case.at("snapshots").to_string(),
         "{name}: snapshots differ from TypeScript"
     );
 }
@@ -163,25 +164,25 @@ fn session_core_session_stats_write_only_changes_and_retry_failed_writes_like_ty
 
 #[test]
 fn session_core_session_stats_helpers_match_typescript() {
-    for item in FIXTURE["cellApis"].as_array().unwrap() {
-        let got: Vec<&str> = cell_apis(item["code"].as_str().unwrap());
-        assert_eq!(serde_json::json!(got), item["apis"], "{}", item["code"]);
+    for item in FIXTURE.at("cellApis").as_array().unwrap() {
+        let got: Vec<&str> = cell_apis(item.at("code").as_str().unwrap());
+        assert_eq!(&json!(got), item.at("apis"), "{}", item.at("code"));
     }
-    for item in FIXTURE["nudges"].as_array().unwrap() {
-        let got = classify_nudge(item["text"].as_str().unwrap());
-        assert_eq!(serde_json::json!(got), item["kind"], "{}", item["text"]);
+    for item in FIXTURE.at("nudges").as_array().unwrap() {
+        let got = classify_nudge(item.at("text").as_str().unwrap());
+        assert_eq!(&json!(got), item.at("kind"), "{}", item.at("text"));
     }
-    for item in FIXTURE["lanes"].as_array().unwrap() {
+    for item in FIXTURE.at("lanes").as_array().unwrap() {
         assert_eq!(
-            stats_lane(item["lane"].as_str().unwrap()),
-            item["kind"],
+            Some(stats_lane(item.at("lane").as_str().unwrap())),
+            item.at("kind").as_str(),
             "{}",
-            item["lane"]
+            item.at("lane")
         );
     }
-    for item in FIXTURE["parsed"].as_array().unwrap() {
-        let got = parse_session_stats(&item["saved"]).unwrap_or(Value::Null);
-        assert_eq!(got, item["parsed"], "{}", item["saved"]);
+    for item in FIXTURE.at("parsed").as_array().unwrap() {
+        let got = parse_session_stats(item.at("saved")).unwrap_or(Value::Null);
+        assert_eq!(&got, item.at("parsed"), "{}", item.at("saved"));
     }
 }
 
@@ -208,8 +209,8 @@ fn session_core_session_stats_save_on_their_own_after_a_change() {
     let document = written
         .recv_timeout(Duration::from_secs(120))
         .expect("the scheduled save ran");
-    assert_eq!(document["usageLimitBlocks"], 1);
-    assert_eq!(document["updatedAt"], 7);
+    assert_eq!(document.at("usageLimitBlocks").as_u64(), Some(1));
+    assert_eq!(document.at("updatedAt").as_u64(), Some(7));
 }
 
 /// A store that cannot be read is never written over (Rust-only: the TypeScript recorder counts from zero and
@@ -233,5 +234,5 @@ fn session_core_session_stats_never_overwrite_a_store_they_could_not_read() {
     stats.flush();
     stats.close();
     assert_eq!(*store.0.lock().unwrap(), 0);
-    assert_eq!(stats.snapshot()["usageLimitBlocks"], 1);
+    assert_eq!(stats.snapshot().at("usageLimitBlocks").as_u64(), Some(1));
 }

@@ -4,7 +4,7 @@
 //! JavaScript facets this client cannot load (the Rust server never selects any).
 
 use cli::interactive::apply_presentation_plugins;
-use serde_json::json;
+
 
 #[test]
 fn cli_presentation_plugins_data_is_checked_like_create_presentation_facet_loaders() {

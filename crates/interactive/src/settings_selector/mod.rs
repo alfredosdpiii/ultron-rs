@@ -3,17 +3,18 @@
 //! section, experimental/client-tui-models-settings.ts). It reads a snapshot of the settings ([`SettingsInput`])
 //! and returns [`SettingsEvent`]s; the client saves each change and applies the live ones.
 
+use crate::json_ext::JsonExt;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
 use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::fuzzy_filter;
-use tui::{MouseButton, MouseEvent, MouseEventType, MouseResult};
-use tui::{SelectEvent, SelectItem, SelectList};
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::fuzzy::fuzzy_filter;
+use tui::mouse::{MouseButton, MouseEvent, MouseEventType, MouseResult};
+use tui::select::{SelectEvent, SelectItem, SelectList};
 use tui::{truncate_to_width, visible_width, wrap_text_with_ansi};
 
 use crate::components::bold;
@@ -103,15 +104,20 @@ fn judge_order(value: &Value) -> String {
 
 /// What a `judge.provider` choice saves.
 fn judge_order_value(label: &str) -> Value {
-    let names: Vec<&str> = label.split(", ").filter(|n| *n != "none").collect();
-    Value::from(names)
+    let names: Vec<Value> = label
+        .split(", ")
+        .filter(|n| *n != "none")
+        .map(Value::from)
+        .collect();
+    Value::Array(names)
 }
 
 /// `memory.backend` choices: detect (unset), then the backends.
-const MEMORY_BACKENDS: [&str; 3] = [
+const MEMORY_BACKENDS: [&str; 4] = [
     "detect",
     config::keys::MEMORY_BACKENDS[0],
     config::keys::MEMORY_BACKENDS[1],
+    config::keys::MEMORY_BACKENDS[2],
 ];
 
 /// A saved `judge.budgetUsd` as a choice.
@@ -165,7 +171,7 @@ impl SettingsInput {
     fn get(&self, key: &str) -> &Value {
         let mut v = &self.settings;
         for part in key.split('.') {
-            v = &v[part];
+            v = v.at(part);
         }
         v
     }
@@ -303,7 +309,7 @@ impl SettingsSelector {
         let model_thinking: BTreeMap<String, String> = input
             .settings
             .as_object()
-            .map_or_default(config::keys::model_thinking_levels)
+            .map_or_else(Default::default, config::keys::model_thinking_levels)
             .into_iter()
             .collect();
         let theme_setting = input.str("theme", "dark");
@@ -312,7 +318,7 @@ impl SettingsSelector {
             list: List::new(Rc::clone(&theme), keys.clone(), Vec::new(), 10, true),
             theme,
             keys,
-            warnings_extra: input.get("warnings")["anthropicExtraUsage"].as_bool().unwrap_or(true),
+            warnings_extra: input.get("warnings").at("anthropicExtraUsage").as_bool().unwrap_or(true),
             input,
             stack: Vec::new(),
             model_thinking,
@@ -743,7 +749,7 @@ impl Component for SettingsSelector {
 impl SettingsSelector {
     /// The input value of the search line (tests).
     pub fn query(&self) -> String {
-        self.list.search.as_ref().map_or_default(|s| s.value().to_string())
+        self.list.search.as_ref().map_or_else(Default::default, |s| s.value().to_string())
     }
 }
 
@@ -837,7 +843,7 @@ mod tests {
             rows[0].description
         );
         let mut durable = global.clone();
-        durable["durable"] = json!({});
+        durable.set("durable", json!({}));
         let rows = selector(durable).model_rows();
         let row = &rows[1];
         assert_eq!(
@@ -864,7 +870,7 @@ mod tests {
             rows[0].description
         );
         let mut chosen = global;
-        chosen["durable"] = json!({"model": "anthropic/claude-haiku-4-5"});
+        chosen.set("durable", json!({"model": "anthropic/claude-haiku-4-5"}));
         let rows = selector(chosen).model_rows();
         assert_eq!(
             (rows[1].display.as_str(), rows[1].current.as_str()),

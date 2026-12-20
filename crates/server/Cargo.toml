@@ -1,27 +1,22 @@
 [package]
 name = "ultron-server"
 version.workspace = true
-description = "Ultron server: the Radius relay host"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "server"
 
 [dependencies]
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
-reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
-serde_json = { version = "=1.0.151", features = ["float_roundtrip", "preserve_order"] }
-tokio = { version = "=1.53.2", features = ["sync", "time", "macros", "rt", "net", "io-util"] }
-websocket = { package = "ultron-websocket", path = "../websocket", version = "=1.0.2" }
-
-[dev-dependencies]
-serde_json = { version = "=1.0.151", features = ["float_roundtrip", "preserve_order"] }
-tempfile = "=3.27.0"
+config = { package = "ultron-config", path = "../config" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+protocol = { package = "ultron-protocol", path = "../protocol" }
+tls_crypto_shim = { path = "../../ffi/tls_crypto_shim" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_http = { path = "../../libs/ultron_http" }
+ultron_json = { path = "../../libs/ultron_json" }
+websocket = { package = "ultron-websocket", path = "../websocket" }
 
 [lints]
 workspace = true

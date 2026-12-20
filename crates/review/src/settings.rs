@@ -4,9 +4,10 @@
 
 use std::collections::HashMap;
 
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use ai::OrderedMap;
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap as Map, JsonValue as Value, impl_json_struct,
+};
 
 use jsrt::json::Num;
 
@@ -127,24 +128,65 @@ pub fn thinking_default(stage: Stage, model: Option<&str>) -> &'static str {
 }
 
 /// `autoreview.mise`: on/off, or the path of the mise binary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Mise {
     Enabled(bool),
     Path(String),
 }
 
+impl JsonEncode for Mise {
+    fn to_json(&self) -> Value {
+        match self {
+            Mise::Enabled(b) => Value::Bool(*b),
+            Mise::Path(s) => Value::String(s.clone()),
+        }
+    }
+}
+
+impl JsonDecode for Mise {
+    fn from_json(value: &Value) -> Result<Self, JsonDecodeError> {
+        match value {
+            Value::Bool(b) => Ok(Mise::Enabled(*b)),
+            Value::String(s) => Ok(Mise::Path(s.clone())),
+            _ => Err(JsonDecodeError::new(format!(
+                "expected bool or string for Mise, got {}",
+                value.kind_name()
+            ))),
+        }
+    }
+}
+
 /// `autoreview.ackArt`: `false`, or text (`logo`, `none`, or the art itself).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AckArtSetting {
     Off(bool),
     Text(String),
 }
 
+impl JsonDecode for AckArtSetting {
+    fn from_json(value: &Value) -> Result<Self, JsonDecodeError> {
+        match value {
+            Value::Bool(b) => Ok(AckArtSetting::Off(*b)),
+            Value::String(s) => Ok(AckArtSetting::Text(s.clone())),
+            _ => Err(JsonDecodeError::new(format!(
+                "expected bool or string for AckArtSetting, got {}",
+                value.kind_name()
+            ))),
+        }
+    }
+}
+
+impl JsonEncode for AckArtSetting {
+    fn to_json(&self) -> Value {
+        match self {
+            AckArtSetting::Off(b) => Value::Bool(*b),
+            AckArtSetting::Text(s) => Value::String(s.clone()),
+        }
+    }
+}
+
 /// The saved `autoreview.*` settings (`AutoreviewSettings` in settings-manager.ts), every field optional.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
 pub struct AutoreviewSettings {
     pub enabled: Option<bool>,
     pub accounts: Option<Vec<String>>,
@@ -161,7 +203,7 @@ pub struct AutoreviewSettings {
     pub mode: Option<String>,
     pub verify_candidates: Option<f64>,
     pub verify_batch: Option<f64>,
-    pub model_concurrency: Option<IndexMap<String, f64>>,
+    pub model_concurrency: Option<OrderedMap<String, f64>>,
     /// Only `true` turns it on.
     pub system_prefix: Option<Value>,
     /// Only `true` turns it on.
@@ -185,7 +227,7 @@ pub struct AutoreviewSettings {
     pub test_owners: Option<Vec<String>>,
     pub test_runs: Option<f64>,
     pub test_timeout_seconds: Option<f64>,
-    pub test_env: Option<IndexMap<String, String>>,
+    pub test_env: Option<OrderedMap<String, String>>,
     pub test_image: Option<String>,
     pub prepare_envs: Option<bool>,
     pub mise: Option<Mise>,
@@ -205,6 +247,61 @@ pub struct AutoreviewSettings {
     pub ban: Option<Value>,
 }
 
+impl_json_struct!(AutoreviewSettings {
+    optional enabled: "enabled",
+    optional accounts: "accounts",
+    optional poll_seconds: "pollSeconds",
+    optional concurrency: "concurrency",
+    optional model: "model",
+    optional finder_models: "finderModels",
+    optional verify_model: "verifyModel",
+    optional budget: "budget",
+    optional frame_concurrency: "frameConcurrency",
+    optional thinking: "thinking",
+    optional verify_thinking: "verifyThinking",
+    optional mode: "mode",
+    optional verify_candidates: "verifyCandidates",
+    optional verify_batch: "verifyBatch",
+    optional model_concurrency: "modelConcurrency",
+    optional system_prefix: "systemPrefix",
+    optional overlap: "overlap",
+    optional deep_model: "deepModel",
+    optional deep_thinking: "deepThinking",
+    optional plan_model: "planModel",
+    optional plan_thinking: "planThinking",
+    optional ask_model: "askModel",
+    optional ask_thinking: "askThinking",
+    optional plan_style: "planStyle",
+    optional plan_cells: "planCells",
+    optional deep_rounds: "deepRounds",
+    optional reference_view: "referenceView",
+    optional block_at: "blockAt",
+    optional never_request_changes: "neverRequestChanges",
+    optional quiet_minutes: "quietMinutes",
+    optional max_comments: "maxComments",
+    optional max_pr_lines: "maxPrLines",
+    optional run_tests: "runTests",
+    optional test_owners: "testOwners",
+    optional test_runs: "testRuns",
+    optional test_timeout_seconds: "testTimeoutSeconds",
+    optional test_env: "testEnv",
+    optional test_image: "testImage",
+    optional prepare_envs: "prepareEnvs",
+    optional mise: "mise",
+    optional checkout_roots: "checkoutRoots",
+    optional guides: "guides",
+    optional deadline_seconds: "deadlineSeconds",
+    optional frame_timeout_seconds: "frameTimeoutSeconds",
+    optional dry_run: "dryRun",
+    optional ack: "ack",
+    optional ack_lines: "ackLines",
+    optional ack_art: "ackArt",
+    optional signature: "signature",
+    optional learn: "learn",
+    optional skip_bots: "skipBots",
+    optional ban: "ban",
+});
+
 /// What the model settings say besides `autoreview.*`: the fallbacks of `autoreview.model`.
 #[derive(Default)]
 pub struct ModelFallbacks<'a> {
@@ -218,33 +315,25 @@ pub struct ModelFallbacks<'a> {
 }
 
 /// The resolved configuration (`AutoreviewConfig`), serialized as config.ts writes it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AutoreviewConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<String>>,
     pub poll_seconds: Num,
     pub concurrency: Num,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finder_models: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub verify_model: Option<String>,
     pub budget: Num,
     pub frame_concurrency: Num,
     pub thinking: String,
     pub verify_thinking: String,
     pub mode: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_model: Option<String>,
     pub deep_thinking: String,
     pub deep_rounds: Num,
     pub reference_view: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_model: Option<String>,
     pub plan_thinking: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_model: Option<String>,
     pub ask_thinking: String,
     pub plan_style: String,
@@ -253,11 +342,9 @@ pub struct AutoreviewConfig {
     pub verify_batch: Num,
     pub system_prefix: bool,
     pub overlap: bool,
-    pub model_concurrency: IndexMap<String, Num>,
+    pub model_concurrency: OrderedMap<String, Num>,
     pub block_at: String,
-    #[serde(default, skip_serializing_if = "is_false")]
     pub never_request_changes: bool,
-    #[serde(default, skip_serializing_if = "is_zero_num")]
     pub quiet_minutes: Num,
     pub max_comments: Num,
     pub max_pr_lines: Num,
@@ -265,12 +352,11 @@ pub struct AutoreviewConfig {
     pub test_owners: Vec<String>,
     pub test_runs: Num,
     pub test_timeout_seconds: Num,
-    pub test_env: IndexMap<String, String>,
+    pub test_env: OrderedMap<String, String>,
     pub prepare_envs: bool,
     pub mise: Mise,
     pub checkout_roots: Vec<String>,
     pub guides: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub test_image: Option<String>,
     pub deadline_seconds: Num,
     pub frame_timeout_seconds: Num,
@@ -281,6 +367,83 @@ pub struct AutoreviewConfig {
     pub signature: bool,
     pub learn: bool,
     pub skip_bots: bool,
+}
+
+impl JsonEncode for AutoreviewConfig {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        if let Some(ref v) = self.accounts {
+            map.insert("accounts".into(), v.to_json());
+        }
+        map.insert("pollSeconds".into(), self.poll_seconds.to_json());
+        map.insert("concurrency".into(), self.concurrency.to_json());
+        if let Some(ref v) = self.model {
+            map.insert("model".into(), v.to_json());
+        }
+        if !self.finder_models.is_empty() {
+            map.insert("finderModels".into(), self.finder_models.to_json());
+        }
+        if let Some(ref v) = self.verify_model {
+            map.insert("verifyModel".into(), v.to_json());
+        }
+        map.insert("budget".into(), self.budget.to_json());
+        map.insert("frameConcurrency".into(), self.frame_concurrency.to_json());
+        map.insert("thinking".into(), self.thinking.to_json());
+        map.insert("verifyThinking".into(), self.verify_thinking.to_json());
+        map.insert("mode".into(), self.mode.to_json());
+        if let Some(ref v) = self.deep_model {
+            map.insert("deepModel".into(), v.to_json());
+        }
+        map.insert("deepThinking".into(), self.deep_thinking.to_json());
+        map.insert("deepRounds".into(), self.deep_rounds.to_json());
+        map.insert("referenceView".into(), self.reference_view.to_json());
+        if let Some(ref v) = self.plan_model {
+            map.insert("planModel".into(), v.to_json());
+        }
+        map.insert("planThinking".into(), self.plan_thinking.to_json());
+        if let Some(ref v) = self.ask_model {
+            map.insert("askModel".into(), v.to_json());
+        }
+        map.insert("askThinking".into(), self.ask_thinking.to_json());
+        map.insert("planStyle".into(), self.plan_style.to_json());
+        map.insert("planCells".into(), self.plan_cells.to_json());
+        map.insert("verifyCandidates".into(), self.verify_candidates.to_json());
+        map.insert("verifyBatch".into(), self.verify_batch.to_json());
+        map.insert("systemPrefix".into(), self.system_prefix.to_json());
+        map.insert("overlap".into(), self.overlap.to_json());
+        map.insert("modelConcurrency".into(), self.model_concurrency.to_json());
+        map.insert("blockAt".into(), self.block_at.to_json());
+        if !is_false(&self.never_request_changes) {
+            map.insert("neverRequestChanges".into(), self.never_request_changes.to_json());
+        }
+        if !is_zero_num(&self.quiet_minutes) {
+            map.insert("quietMinutes".into(), self.quiet_minutes.to_json());
+        }
+        map.insert("maxComments".into(), self.max_comments.to_json());
+        map.insert("maxPrLines".into(), self.max_pr_lines.to_json());
+        map.insert("runTests".into(), self.run_tests.to_json());
+        map.insert("testOwners".into(), self.test_owners.to_json());
+        map.insert("testRuns".into(), self.test_runs.to_json());
+        map.insert("testTimeoutSeconds".into(), self.test_timeout_seconds.to_json());
+        map.insert("testEnv".into(), self.test_env.to_json());
+        map.insert("prepareEnvs".into(), self.prepare_envs.to_json());
+        map.insert("mise".into(), self.mise.to_json());
+        map.insert("checkoutRoots".into(), self.checkout_roots.to_json());
+        map.insert("guides".into(), self.guides.to_json());
+        if let Some(ref v) = self.test_image {
+            map.insert("testImage".into(), v.to_json());
+        }
+        map.insert("deadlineSeconds".into(), self.deadline_seconds.to_json());
+        map.insert("frameTimeoutSeconds".into(), self.frame_timeout_seconds.to_json());
+        map.insert("dryRun".into(), self.dry_run.to_json());
+        map.insert("ack".into(), self.ack.to_json());
+        map.insert("ackLines".into(), self.ack_lines.to_json());
+        map.insert("ackArt".into(), self.ack_art.to_json());
+        map.insert("signature".into(), self.signature.to_json());
+        map.insert("learn".into(), self.learn.to_json());
+        map.insert("skipBots".into(), self.skip_bots.to_json());
+        Value::Object(map)
+    }
 }
 
 /// The finder model: `autoreview.model`, then the first recommended model that is available, then `review.model`,
@@ -331,15 +494,15 @@ pub fn resolve_config(settings: &AutoreviewSettings, fallbacks: &ModelFallbacks,
         own.clone()
             .unwrap_or_else(|| thinking_default(stage, model.as_deref()).to_string())
     };
-    let mut model_concurrency: IndexMap<String, Num> = settings
+    let mut model_concurrency: OrderedMap<String, Num> = settings
         .model_concurrency
         .iter()
         .flatten()
         .map(|(name, limit)| (name.clone(), Num(at_least_one(*limit, MAX_MODEL_CONCURRENCY))))
         .collect();
-    model_concurrency
-        .entry(RECOMMENDED_MODEL.to_string())
-        .or_insert(Num(RECOMMENDED_MODEL_CONCURRENCY));
+    if !model_concurrency.contains_key(&String::from(RECOMMENDED_MODEL)) {
+        model_concurrency.insert(RECOMMENDED_MODEL.to_string(), Num(RECOMMENDED_MODEL_CONCURRENCY));
+    }
     let text = |own: &Option<String>, default: &str| own.clone().unwrap_or_else(|| default.to_string());
     let strings = |own: &Option<Vec<String>>| own.clone().unwrap_or_default();
     AutoreviewConfig {
@@ -435,46 +598,88 @@ pub fn resolve_config(settings: &AutoreviewSettings, fallbacks: &ModelFallbacks,
 }
 
 /// The engine spec fields every review takes from the configuration (`engineSettings`).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EngineSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finder_models: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub verify_model: Option<String>,
     /// Absent when there is no cap.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<Num>,
     pub concurrency: Num,
     pub thinking: String,
     pub verify_thinking: String,
     pub mode: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_model: Option<String>,
     pub deep_thinking: String,
     pub deep_rounds: Num,
     pub reference_view: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_model: Option<String>,
     pub plan_thinking: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_model: Option<String>,
     pub ask_thinking: String,
     pub plan_style: String,
     pub plan_cells: Num,
     pub verify_candidates: Num,
     pub verify_batch: Num,
-    pub model_concurrency: IndexMap<String, Num>,
+    pub model_concurrency: OrderedMap<String, Num>,
     pub system_prefix: bool,
     pub overlap: bool,
     pub test_runs: Num,
     pub test_timeout_seconds: Num,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub test_image: Option<String>,
     pub deadline_seconds: Num,
     pub frame_timeout_seconds: Num,
+}
+
+impl JsonEncode for EngineSettings {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        if let Some(ref v) = self.model {
+            map.insert("model".into(), v.to_json());
+        }
+        if !self.finder_models.is_empty() {
+            map.insert("finderModels".into(), self.finder_models.to_json());
+        }
+        if let Some(ref v) = self.verify_model {
+            map.insert("verifyModel".into(), v.to_json());
+        }
+        if let Some(ref v) = self.budget {
+            map.insert("budget".into(), v.to_json());
+        }
+        map.insert("concurrency".into(), self.concurrency.to_json());
+        map.insert("thinking".into(), self.thinking.to_json());
+        map.insert("verifyThinking".into(), self.verify_thinking.to_json());
+        map.insert("mode".into(), self.mode.to_json());
+        if let Some(ref v) = self.deep_model {
+            map.insert("deepModel".into(), v.to_json());
+        }
+        map.insert("deepThinking".into(), self.deep_thinking.to_json());
+        map.insert("deepRounds".into(), self.deep_rounds.to_json());
+        map.insert("referenceView".into(), self.reference_view.to_json());
+        if let Some(ref v) = self.plan_model {
+            map.insert("planModel".into(), v.to_json());
+        }
+        map.insert("planThinking".into(), self.plan_thinking.to_json());
+        if let Some(ref v) = self.ask_model {
+            map.insert("askModel".into(), v.to_json());
+        }
+        map.insert("askThinking".into(), self.ask_thinking.to_json());
+        map.insert("planStyle".into(), self.plan_style.to_json());
+        map.insert("planCells".into(), self.plan_cells.to_json());
+        map.insert("verifyCandidates".into(), self.verify_candidates.to_json());
+        map.insert("verifyBatch".into(), self.verify_batch.to_json());
+        map.insert("modelConcurrency".into(), self.model_concurrency.to_json());
+        map.insert("systemPrefix".into(), self.system_prefix.to_json());
+        map.insert("overlap".into(), self.overlap.to_json());
+        map.insert("testRuns".into(), self.test_runs.to_json());
+        map.insert("testTimeoutSeconds".into(), self.test_timeout_seconds.to_json());
+        if let Some(ref v) = self.test_image {
+            map.insert("testImage".into(), v.to_json());
+        }
+        map.insert("deadlineSeconds".into(), self.deadline_seconds.to_json());
+        map.insert("frameTimeoutSeconds".into(), self.frame_timeout_seconds.to_json());
+        Value::Object(map)
+    }
 }
 
 pub fn engine_settings(config: &AutoreviewConfig) -> EngineSettings {
@@ -517,8 +722,7 @@ pub fn tests_eligible(config: &AutoreviewConfig, owner: &str, can_push: bool) ->
 }
 
 /// Where the reviewer keeps its files.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AutoreviewPaths {
     /// `<agentDir>/autoreview`: state.json, logs/, dry-run/, sessions/.
     pub dir: String,
@@ -529,8 +733,19 @@ pub struct AutoreviewPaths {
     pub cache: String,
     /// `<agentDir>/knowledge/graph.db`: the knowledge graph every repository's reviews index into and read. Not
     /// serialized: the TypeScript reviewer has no knowledge graph, and these paths are compared with its own.
-    #[serde(skip)]
     pub knowledge: String,
+}
+
+impl JsonEncode for AutoreviewPaths {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("dir".into(), self.dir.to_json());
+        map.insert("state".into(), self.state.to_json());
+        map.insert("logs".into(), self.logs.to_json());
+        map.insert("dryRun".into(), self.dry_run.to_json());
+        map.insert("cache".into(), self.cache.to_json());
+        Value::Object(map)
+    }
 }
 
 pub fn autoreview_paths(agent_dir: &str, env: &HashMap<String, String>, home: &str) -> AutoreviewPaths {
@@ -559,46 +774,49 @@ pub fn autoreview_paths(agent_dir: &str, env: &HashMap<String, String>, home: &s
     }
 }
 
-fn saved_strings(c: &Map<String, Value>, key: &str) -> Option<Value> {
+fn saved_strings(c: &Map, key: &str) -> Option<Value> {
     let items: Vec<Value> = c
         .get(key)?
         .as_array()?
         .iter()
         .filter_map(Value::as_str)
         .filter(|s| !jsrt::string::trim(s).is_empty())
-        .map(|s| jsrt::string::trim(s).into())
+        .map(|s| Value::String(jsrt::string::trim(s).to_string()))
         .collect();
     (!items.is_empty()).then_some(Value::Array(items))
 }
 
-fn saved_count(c: &Map<String, Value>, key: &str) -> Option<Value> {
+fn saved_count(c: &Map, key: &str) -> Option<Value> {
     let n = c.get(key)?.as_f64()?;
     (n.is_finite() && n > 0.0).then(|| jsrt::json::number(n.floor()))
 }
 
-fn saved_flag(c: &Map<String, Value>, key: &str) -> Option<Value> {
+fn saved_flag(c: &Map, key: &str) -> Option<Value> {
     c.get(key).filter(|v| v.is_boolean()).cloned()
 }
 
-fn saved_one_of(c: &Map<String, Value>, key: &str, options: &[&str]) -> Option<Value> {
-    c.get(key)?.as_str().filter(|s| options.contains(s)).map(Value::from)
+fn saved_one_of(c: &Map, key: &str, options: &[&str]) -> Option<Value> {
+    c.get(key)?
+        .as_str()
+        .filter(|s| options.contains(s))
+        .map(|s| Value::String(s.to_string()))
 }
 
-fn saved_model(c: &Map<String, Value>, key: &str) -> Option<Value> {
-    config::settings::model_ref(c.get(key)).map(Value::from)
+fn saved_model(c: &Map, key: &str) -> Option<Value> {
+    config::settings::model_ref(c.get(key)).map(Value::String)
 }
 
-fn saved_zero(c: &Map<String, Value>, key: &str) -> Option<Value> {
-    (c.get(key).and_then(Value::as_f64) == Some(0.0)).then(|| 0.into())
+fn saved_zero(c: &Map, key: &str) -> Option<Value> {
+    (c.get(key).and_then(Value::as_f64) == Some(0.0)).then(|| 0i64.to_json())
 }
 
-fn put_opt(out: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+fn put_opt(out: &mut Map, key: &str, value: Option<Value>) {
     if let Some(v) = value {
         out.insert(key.into(), v);
     }
 }
 
-fn saved_model_concurrency(c: &Map<String, Value>) -> Option<Value> {
+fn saved_model_concurrency(c: &Map) -> Option<Value> {
     let Value::Object(limits) = c.get("modelConcurrency")? else {
         return None;
     };
@@ -614,20 +832,20 @@ fn saved_model_concurrency(c: &Map<String, Value>) -> Option<Value> {
     (!parsed.is_empty()).then_some(Value::Object(parsed))
 }
 
-fn saved_test_env(c: &Map<String, Value>) -> Option<Value> {
+fn saved_test_env(c: &Map) -> Option<Value> {
     let Value::Object(env) = c.get("testEnv")? else {
         return None;
     };
     let mut parsed = Map::new();
     for (repo, dir) in env {
         if let Some(dir) = dir.as_str().map(jsrt::string::trim).filter(|d| !d.is_empty()) {
-            parsed.insert(repo.to_lowercase(), dir.into());
+            parsed.insert(repo.to_lowercase(), Value::String(dir.to_string()));
         }
     }
     (!parsed.is_empty()).then_some(Value::Object(parsed))
 }
 
-fn saved_ban(c: &Map<String, Value>) -> Option<Value> {
+fn saved_ban(c: &Map) -> Option<Value> {
     let Value::Object(ban) = c.get("ban")? else {
         return None;
     };
@@ -642,7 +860,7 @@ fn saved_ban(c: &Map<String, Value>) -> Option<Value> {
             .filter_map(Value::as_str)
             .map(jsrt::string::trim)
             .filter(|login| !login.is_empty())
-            .map(Value::from)
+            .map(|login| Value::String(login.to_string()))
             .collect();
         if logins.is_empty() {
             continue;
@@ -657,7 +875,7 @@ fn saved_ban(c: &Map<String, Value>) -> Option<Value> {
     (!parsed.is_empty()).then_some(Value::Object(parsed))
 }
 
-fn saved_engine_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
+fn saved_engine_fields(c: &Map, out: &mut Map) {
     let modes = ["fast", "deep", "both", "compiled", "hybrid", "auto", "minimal"];
     for key in ["enabled", "systemPrefix", "overlap"] {
         put_opt(out, key, saved_flag(c, key));
@@ -679,11 +897,11 @@ fn saved_engine_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
     for key in ["model", "verifyModel", "deepModel", "planModel", "askModel"] {
         put_opt(out, key, saved_model(c, key));
     }
-    let finder_models: Vec<Value> = c.get("finderModels").and_then(Value::as_array).map_or_default(|items| {
+    let finder_models: Vec<Value> = c.get("finderModels").and_then(Value::as_array).map_or_else(Default::default, |items| {
         items
             .iter()
             .filter_map(|item| config::settings::model_ref(Some(item)))
-            .map(Value::from)
+            .map(Value::String)
             .collect()
     });
     put_opt(
@@ -712,7 +930,7 @@ fn saved_engine_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
     );
 }
 
-fn saved_policy_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
+fn saved_policy_fields(c: &Map, out: &mut Map) {
     put_opt(
         out,
         "blockAt",
@@ -748,17 +966,19 @@ fn saved_policy_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
             .and_then(Value::as_str)
             .map(jsrt::string::trim)
             .filter(|s| !s.is_empty())
-            .map(Value::from),
+            .map(|s| Value::String(s.to_string())),
     );
     let mise = match c.get("mise") {
         Some(Value::Bool(b)) => Some(Value::Bool(*b)),
-        Some(Value::String(s)) if !jsrt::string::trim(s).is_empty() => Some(jsrt::string::trim(s).into()),
+        Some(Value::String(s)) if !jsrt::string::trim(s).is_empty() => {
+            Some(Value::String(jsrt::string::trim(s).to_string()))
+        }
         _ => None,
     };
     put_opt(out, "mise", mise);
     let ack_art = match c.get("ackArt") {
         Some(Value::Bool(false)) => Some(Value::Bool(false)),
-        Some(Value::String(s)) if !jsrt::string::trim(s).is_empty() => Some(s.as_str().into()),
+        Some(Value::String(s)) if !jsrt::string::trim(s).is_empty() => Some(Value::String(s.clone())),
         _ => None,
     };
     put_opt(out, "ackArt", ack_art);
@@ -766,7 +986,7 @@ fn saved_policy_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
 }
 
 /// The saved `autoreview` settings of the global settings (`getAutoreviewSettings`), dropping invalid values.
-pub fn saved(global: &Map<String, Value>) -> Map<String, Value> {
+pub fn saved(global: &Map) -> Map {
     let mut out = Map::new();
     let Some(Value::Object(c)) = global.get(KEY) else {
         return out;

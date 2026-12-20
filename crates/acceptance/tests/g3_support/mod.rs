@@ -11,7 +11,8 @@ use delegation::agents::{Agents, AgentsOptions, LaneReply, LaneRun};
 use kernel::Signal;
 use kernel::store::DocumentStore;
 use kernel_apis::{ApiModule, Request, TaskHost};
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -125,10 +126,10 @@ impl Tasks {
             let task = TaskHost::tasks(&self.agents)
                 .unwrap_or_default()
                 .into_iter()
-                .find(|task| task["id"] == id);
+                .find(|task| task.at("id") == id);
             let lane = task.as_ref().is_some_and(|task| {
                 task.get("result").is_none()
-                    && TaskHost::strategy(&self.agents, task["definition"].as_str().unwrap_or_default())
+                    && TaskHost::strategy(&self.agents, task.at("definition").as_str().unwrap_or_default())
                         .is_ok_and(|strategy| strategy == "rlm")
             });
             if !lane {
@@ -169,7 +170,7 @@ impl TaskHost for Tasks {
     }
     fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String> {
         let admitted = TaskHost::spawn(&self.agents, request, parent)?;
-        self.wait_started(admitted["id"].as_str().unwrap_or_default());
+        self.wait_started(admitted.at("id").as_str().unwrap_or_default());
         Ok(admitted)
     }
     fn result(&self, task_id: &str) -> Result<Value, String> {
@@ -212,7 +213,7 @@ impl Host {
         if kind.starts_with("agents.") || kind.starts_with("background.") {
             let answer = tasks.agents.handle(kind, payload, lane, None)?;
             if matches!(kind, "agents.spawn" | "background.start") {
-                tasks.wait_started(answer["id"].as_str().unwrap_or_default());
+                tasks.wait_started(answer.at("id").as_str().unwrap_or_default());
             }
             return Ok(answer);
         }

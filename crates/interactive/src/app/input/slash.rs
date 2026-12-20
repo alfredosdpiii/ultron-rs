@@ -76,7 +76,7 @@ impl App {
             Slash::Schedules => self.send(LaneCommand::Inspect {
                 title: "/schedules".into(),
                 request: "schedule.list".into(),
-                payload: serde_json::json!({"text": true}),
+                payload: json!({"text": true}),
             }),
             Slash::Autoreview => self.cmd_autoreview(args),
             Slash::Review => self.cmd_review(args),

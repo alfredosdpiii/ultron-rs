@@ -2,8 +2,11 @@
 //! Harness cleanup for outcomes the scheduler writes itself. Port of upstream `harness/live.ts`.
 
 use chord_delta::{Draft, Seg};
-use durable::{ConversationId, EntryDraft, EntryRecord, SubmissionId, SubmissionSettlement, TaskId, TaskRecord, Tx};
-use serde_json::{Value, json};
+use durable::{
+    ConversationId, EntryDraft, EntryRecord, SubmissionId, SubmissionSettlement, TaskId,
+    TaskRecord, Tx,
+};
+use ultron_json::JsonValue as Value;
 
 use super::docs::LIVE;
 use super::entries;
@@ -21,16 +24,26 @@ pub(crate) fn live(tx: &mut Tx<'_>, conversation_id: ConversationId) -> Result<D
 
 /// The task that owns the run, if the conversation is busy.
 pub(crate) fn run_task(live: &Draft) -> Result<Option<TaskId>> {
-    Ok(get(live, &["run", "taskId"])?.and_then(|id| id.as_u64()).map(TaskId))
+    Ok(get(live, &["run", "taskId"])?
+        .and_then(|id| id.as_u64())
+        .map(TaskId))
 }
 
 /// End the run owned by `task_id`: settle each of its inputs and remove `run`. Always removes `generation`, `tools`
 /// and `nestedTools`, whose presentation belongs to the ending run.
-pub(crate) fn end_run(tx: &mut Tx<'_>, live: &Draft, task_id: TaskId, settlement: SubmissionSettlement) -> Result<()> {
+pub(crate) fn end_run(
+    tx: &mut Tx<'_>,
+    live: &Draft,
+    task_id: TaskId,
+    settlement: SubmissionSettlement,
+) -> Result<()> {
     if run_task(live)? == Some(task_id) {
         let inputs = get(live, &["run", "inputs"])?.unwrap_or(json!([]));
         for input in inputs.as_array().into_iter().flatten() {
-            tx.settle_submission(SubmissionId(input.as_u64().unwrap_or_default()), settlement.clone());
+            tx.settle_submission(
+                SubmissionId(input.as_u64().unwrap_or_default()),
+                settlement.clone(),
+            );
         }
         delete(live, &["run"])?;
     }
@@ -55,10 +68,17 @@ pub(crate) fn append_assistant(
 ) -> Result<EntryRecord> {
     let key = format!(
         "{}/{}",
-        message["provider"].as_str().unwrap_or_default(),
-        message["model"].as_str().unwrap_or_default()
+        message
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        message
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
     );
-    record_usage(tx, conversation_id, Bucket::Models, &key, &message["usage"])?;
+    let usage = message.get("usage").cloned().unwrap_or(Value::Null);
+    record_usage(tx, conversation_id, Bucket::Models, &key, &usage)?;
     Ok(tx.append_entry(
         conversation_id,
         EntryDraft {
@@ -70,11 +90,17 @@ pub(crate) fn append_assistant(
 
 /// Append a committed partial left by an interrupted, aborted, faulted, or orphaned attempt as an aborted assistant
 /// entry; the caller replaces or removes `generation`.
-pub(crate) fn convert_partial(tx: &mut Tx<'_>, live: &Draft, conversation_id: ConversationId) -> Result<()> {
+pub(crate) fn convert_partial(
+    tx: &mut Tx<'_>,
+    live: &Draft,
+    conversation_id: ConversationId,
+) -> Result<()> {
     let Some(mut partial) = get(live, &["generation", "message"])? else {
         return Ok(());
     };
-    partial["stopReason"] = json!("aborted");
+    if let Some(map) = partial.as_object_mut() {
+        map.insert("stopReason".to_owned(), json!("aborted"));
+    }
     append_assistant(tx, conversation_id, &partial)?;
     Ok(())
 }
@@ -82,9 +108,11 @@ pub(crate) fn convert_partial(tx: &mut Tx<'_>, live: &Draft, conversation_id: Co
 /// Index of the slot of cell task `task_id` in `ultron.live.tools`.
 pub(crate) fn slot_index(live: &Draft, task_id: TaskId) -> Result<Option<usize>> {
     let tools = get(live, &["tools"])?.unwrap_or(json!([]));
-    Ok(tools
-        .as_array()
-        .and_then(|slots| slots.iter().position(|slot| slot["taskId"].as_u64() == Some(task_id.0))))
+    Ok(tools.as_array().and_then(|slots| {
+        slots
+            .iter()
+            .position(|slot| slot.get("taskId").and_then(Value::as_u64) == Some(task_id.0))
+    }))
 }
 
 pub(crate) fn slot_path(index: usize, field: Option<&str>) -> Vec<Seg> {
@@ -105,7 +133,13 @@ pub(crate) fn slot(live: &Draft, task_id: TaskId) -> Result<Option<Value>> {
 
 /// Remove what a cell published while running; its result entry or a rerun replaces it.
 pub(crate) fn clear_progress(live: &Draft, index: usize) -> Result<()> {
-    for field in ["output", "droppedBytes", "droppedLines", "details", "diagnostics"] {
+    for field in [
+        "output",
+        "droppedBytes",
+        "droppedLines",
+        "details",
+        "diagnostics",
+    ] {
         d(live.delete(&slot_path(index, Some(field))))?;
     }
     Ok(())
@@ -131,7 +165,7 @@ pub(crate) fn compaction_status_index(live: &Draft, task_id: TaskId) -> Result<O
         statuses.as_array().and_then(|statuses| {
             statuses
                 .iter()
-                .position(|status| status["taskId"].as_u64() == Some(task_id.0))
+                .position(|status| status.get("taskId").and_then(Value::as_u64) == Some(task_id.0))
         })
     }))
 }
@@ -142,7 +176,9 @@ pub(crate) fn remove_compaction_status(live: &Draft, task_id: TaskId) -> Result<
         return Ok(());
     };
     d(live.splice(&[Seg::from("compactions")], index, 1, Vec::new()))?;
-    if get(live, &["compactions"])?.is_some_and(|statuses| statuses.as_array().is_some_and(Vec::is_empty)) {
+    if get(live, &["compactions"])?
+        .is_some_and(|statuses| statuses.as_array().is_some_and(Vec::is_empty))
+    {
         delete(live, &["compactions"])?;
     }
     Ok(())
@@ -161,7 +197,11 @@ fn settlement_for_outcome(outcome: &SchedulerOutcome) -> SubmissionSettlement {
     }
 }
 
-fn settle_generation_outcome(tx: &mut Tx<'_>, record: &TaskRecord, outcome: &SchedulerOutcome) -> Result<()> {
+fn settle_generation_outcome(
+    tx: &mut Tx<'_>,
+    record: &TaskRecord,
+    outcome: &SchedulerOutcome,
+) -> Result<()> {
     let live = live(tx, record.conversation_id)?;
     if run_task(&live)? != Some(record.id) {
         return Ok(());
@@ -173,7 +213,11 @@ fn settle_generation_outcome(tx: &mut Tx<'_>, record: &TaskRecord, outcome: &Sch
 /// Harness cleanup for a terminal outcome the scheduler writes itself (`faulted` or `orphaned`). A run task ends its
 /// run, converting a committed partial; a cell task's slot is marked done without an entry, and context derivation
 /// synthesizes the missing result; a compaction task's status is removed. Other kinds are ignored.
-pub(crate) fn settle_scheduler_outcome(tx: &mut Tx<'_>, record: &TaskRecord, outcome: &SchedulerOutcome) -> Result<()> {
+pub(crate) fn settle_scheduler_outcome(
+    tx: &mut Tx<'_>,
+    record: &TaskRecord,
+    outcome: &SchedulerOutcome,
+) -> Result<()> {
     match record.kind.as_str() {
         CELL_KIND => {
             let live = live(tx, record.conversation_id)?;

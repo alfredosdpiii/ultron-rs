@@ -18,7 +18,8 @@ use common::{HANG, Install, Provider, Reply, Request, kernel_in, null_handler, r
 use kernel::Status;
 use kernel_apis::KernelApis;
 use kernel_apis::context_control::{ContextBranches, ContextControl, message_text};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_journal::context::CONTEXT_OMITTED_CUSTOM_TYPE;
 use session_journal::context::apply_context_edits;
 use std::sync::{Arc, Mutex};
@@ -35,10 +36,10 @@ impl Lane {
         let seq = entries.len() as i64 + 1;
         let id = format!("e{seq}");
         let mut entry = entry;
-        entry["id"] = id.clone().into();
-        entry["parentId"] = entries.last().map_or(Value::Null, |e| e["id"].clone());
-        entry["seq"] = seq.into();
-        entry["timestamp"] = seq.into();
+        entry.set("id", id.clone().into());
+        entry.set("parentId", entries.last().map_or(Value::Null, |e| e.at("id").clone()));
+        entry.set("seq", seq.into());
+        entry.set("timestamp", seq.into());
         entries.push(entry);
         id
     }
@@ -58,8 +59,8 @@ impl Lane {
     fn context(&self) -> Vec<String> {
         apply_context_edits(&self.all())
             .into_iter()
-            .filter(|e| e["type"] == "message" && e["customType"] != CONTEXT_OMITTED_CUSTOM_TYPE)
-            .map(|e| message_text(&e["message"]))
+            .filter(|e| e.at("type") == "message" && e.at("customType") != CONTEXT_OMITTED_CUSTOM_TYPE)
+            .map(|e| message_text(e.at("message").as_value()))
             .collect()
     }
 }
@@ -72,7 +73,7 @@ impl ContextBranches for Lane {
         Ok(self.push(json!({"type": "custom", "customType": custom_type, "data": data})))
     }
     fn tip_id(&self, _lane: &str) -> Result<Option<String>, String> {
-        Ok(self.all().last().and_then(|e| e["id"].as_str().map(str::to_string)))
+        Ok(self.all().last().and_then(|e| e.at("id").as_str().map(str::to_string)))
     }
 }
 
@@ -81,7 +82,7 @@ fn acceptance_a52_ctx_history_summarize_guards_pin_note_and_state_follow_the_bra
     let lane = Arc::new(Lane::default());
     let control = Arc::new(ContextControl::new(lane.clone()));
     let handler = KernelApis::new(null_handler()).with(control.clone());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let kernel = kernel_in(dir.path(), Arc::new(handler));
     let events: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = Arc::new(Mutex::new(0usize));
@@ -106,7 +107,7 @@ fn acceptance_a52_ctx_history_summarize_guards_pin_note_and_state_follow_the_bra
     lane.prompt("first question SECRET_ONE", "first answer");
     lane.prompt("second question", "answer 1");
     observe();
-    let items: Value = serde_json::from_str(&cell(
+    let items: Value = ultron_json::parse(&cell(
         "import json\nh = await ctx.history(limit=50)\nitems = h['items']\nprint(json.dumps(items))",
     ))
     .unwrap();
@@ -114,12 +115,12 @@ fn acceptance_a52_ctx_history_summarize_guards_pin_note_and_state_follow_the_bra
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["kind"].as_str().unwrap())
+        .map(|i| i.at("kind").as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["user", "assistant", "user", "assistant"]);
-    let id = |n: usize| items[n]["id"].as_str().unwrap().to_string();
+    let id = |n: usize| items.idx(n).at("id").as_str().unwrap().to_string();
     let (first_q, first_a, second_q, second_a) = (id(0), id(1), id(2), id(3));
-    assert_eq!(items[2]["protected"], true);
+    assert_eq!(items.idx(2).at("protected"), true);
     assert_eq!(
         cell("try:\n    await ctx.history(kinds=['bogus'])\nexcept Exception as e:\n    print('ERR', e)"),
         "ERR kinds must be a list of: user, assistant, tool, custom, note, summary, compaction\n"
@@ -152,25 +153,25 @@ fn acceptance_a52_ctx_history_summarize_guards_pin_note_and_state_follow_the_bra
     ));
     assert!(pinned.contains("pinned"), "{pinned}");
 
-    let summary: Value = serde_json::from_str(&cell(&format!(
+    let summary: Value = ultron_json::parse(&cell(&format!(
         "print(json.dumps((await ctx.summarize(['{first_q}', '{first_a}'], 'They asked one thing.'))['summarized']))"
     )))
     .unwrap();
     assert_eq!(summary, json!([first_q, first_a]));
     cell("await ctx.note('REMEMBER_THIS')");
     let items: Value =
-        serde_json::from_str(&cell("print(json.dumps((await ctx.history(limit=50))['items']))")).unwrap();
-    let state_of = |id: &str| items.as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()["state"].clone();
+        ultron_json::parse(&cell("print(json.dumps((await ctx.history(limit=50))['items']))")).unwrap();
+    let state_of = |id: &str| items.as_array().unwrap().iter().find(|i| i.at("id") == id).unwrap().at("state").as_str().unwrap().to_string();
     assert_eq!(state_of(&first_q), "summarized");
     assert_eq!(state_of(&first_a), "summarized");
     let last = items.as_array().unwrap().last().unwrap();
     assert_eq!(
-        (&last["kind"], &last["preview"]),
+        (last.at("kind").as_value(), last.at("preview").as_value()),
         (&json!("note"), &json!("REMEMBER_THIS"))
     );
-    let got: Value = serde_json::from_str(&cell(&format!("print(json.dumps(await ctx.get('{first_q}')))"))).unwrap();
-    assert!(got["text"].as_str().unwrap().contains("SECRET_ONE"));
-    assert!(got["visible_text"].as_str().unwrap().contains("They asked one thing."));
+    let got: Value = ultron_json::parse(&cell(&format!("print(json.dumps(await ctx.get('{first_q}')))"))).unwrap();
+    assert!(got.at("text").as_str().unwrap().contains("SECRET_ONE"));
+    assert!(got.at("visible_text").as_str().unwrap().contains("They asked one thing."));
 
     lane.prompt("third question", "answer 2");
     let third = lane.context();
@@ -180,22 +181,22 @@ fn acceptance_a52_ctx_history_summarize_guards_pin_note_and_state_follow_the_bra
     assert!(third[0].contains("They asked one thing."));
     assert!(third.iter().any(|i: &String| i == "answer 1"));
     let events = events.lock().unwrap().clone();
-    let sources: Vec<&str> = events.iter().map(|e| e["source"].as_str().unwrap()).collect();
+    let sources: Vec<&str> = events.iter().map(|e| e.at("source").as_str().unwrap()).collect();
     assert_eq!(sources, ["ctx.summarize"]);
     assert_eq!(
-        events[0]["edits"],
+        events[0].at("edits"),
         json!([{"targetId": first_q, "action": "replace"}, {"targetId": first_a, "action": "omit"}])
     );
-    assert_eq!(events[0]["lane"], "main");
+    assert_eq!(events[0].at("lane"), "main");
 
     // `ctx.state` has no Python wrapper (the TS test, too, asks the module): the `/rlm` panel's read.
     let state = control
-        .handle_request("ctx.state", &serde_json::Map::new(), "main")
+        .handle_request("ctx.state", &ultron_json::JsonMap::new(), "main")
         .unwrap();
-    assert_eq!(state["forgottenCount"], 2);
-    assert_eq!(state["pinnedCount"], 1);
-    assert_eq!(state["notes"], 1);
-    assert_eq!(state["collapsedCount"], 0);
+    assert_eq!(state.at("forgottenCount"), 2);
+    assert_eq!(state.at("pinnedCount"), 1);
+    assert_eq!(state.at("notes"), 1);
+    assert_eq!(state.at("collapsedCount"), 0);
 
     // Unpinning makes it editable again.
     assert_eq!(
@@ -321,14 +322,14 @@ fn acceptance_a52_forget_spares_the_current_turn_and_pins_compaction_keeps_notes
     assert!(after_edit.raw.contains(&format!("Note (ctx.note): {NOTE}")));
     // Appended while the cell ran, the note waited for the turn's boundary: it follows the cell's result and never
     // separates the call from it.
-    let roles: Vec<(String, String)> = after_edit.body["messages"]
+    let roles: Vec<(String, String)> = after_edit.body.at("messages")
         .as_array()
         .unwrap()
         .iter()
         .map(|m| {
             (
-                m["role"].as_str().unwrap_or_default().to_string(),
-                m["content"].to_string(),
+                m.at("role").as_str().unwrap_or_default().to_string(),
+                m.at("content").to_string(),
             )
         })
         .collect();
@@ -336,8 +337,7 @@ fn acceptance_a52_forget_spares_the_current_turn_and_pins_compaction_keeps_notes
     assert_eq!(at("user", NOTE), at("tool", "REFUSED_CURRENT") + 1, "{roles:?}");
     // The durable transcript still has it.
     assert!(
-        serde_json::to_string(&client.get_messages().unwrap())
-            .unwrap()
+        ultron_json::to_json_string(&client.get_messages().unwrap())
             .contains(SECRET)
     );
 
@@ -346,7 +346,7 @@ fn acceptance_a52_forget_spares_the_current_turn_and_pins_compaction_keeps_notes
         .prompt_and_wait(&format!("P3 {}", "filler ".repeat(14_000)), HANG)
         .unwrap();
     let compacted = client.send(json!({"type": "compact"})).unwrap();
-    assert_eq!(compacted["success"], true, "{compacted}");
+    assert_eq!(compacted.at("success"), true, "{compacted}");
     client.prompt_and_wait("P4 continue", HANG).unwrap();
     assert_eq!(client.get_last_assistant_text().unwrap().as_deref(), Some("ACK4"));
     let (_, code) = client.finish(HANG);

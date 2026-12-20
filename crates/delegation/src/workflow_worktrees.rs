@@ -4,8 +4,9 @@
 //! and lets the caller merge it with `rlm.merge` like any other worktree child.
 
 use crate::host::Delegation;
+use crate::json_ext::JsonExt;
 use kernel::Signal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 impl Delegation {
     /// Admit a worktree node's child for `lane` (`rlm.spawn(prompt, name=, model=, timeout_ms=, worktree=, **extra)`,
@@ -22,17 +23,22 @@ impl Delegation {
         model: Option<&str>,
         timeout_ms: u64,
         worktree: &Value,
-        extra: &Map<String, Value>,
+        extra: &Map,
     ) -> Result<String, String> {
         let mut kwargs = json!({ "name": name, "timeout_ms": timeout_ms, "worktree": worktree });
         for (key, value) in extra {
-            kwargs[key] = value.clone();
+            kwargs.set(key, value.clone());
         }
         if let Some(model) = model {
-            kwargs["model"] = json!(model);
+            kwargs.set("model", json!(model));
         }
-        let reply = self.handle("rlm.spawn", json!({ "prompt": prompt, "kwargs": kwargs }), lane)?;
-        reply["rlm_child_id"]
+        let reply = self.handle(
+            "rlm.spawn",
+            json!({ "prompt": prompt, "kwargs": kwargs }),
+            lane,
+        )?;
+        reply
+            .at("rlm_child_id")
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| "rlm.spawn returned no child id".to_string())
@@ -43,15 +49,18 @@ impl Delegation {
     pub(crate) fn worktree_node_result(&self, id: &str, cell: Option<&Signal>) -> Value {
         let ids = [id.to_string()];
         if let Some((_, outcome)) = self.wait_until(&ids, None, cell).pop() {
-            return outcome
-                .unwrap_or_else(|error| json!({ "status": "failed", "error": error, "verification": "unverified" }));
+            return outcome.unwrap_or_else(
+                |error| json!({ "status": "failed", "error": error, "verification": "unverified" }),
+            );
         }
         let reason = cell
             .and_then(Signal::reason)
             .unwrap_or_else(|| "the calling cell was aborted".into());
         match self.cancel(id, &reason) {
             Ok(result) => result,
-            Err(error) => json!({ "status": "cancelled", "error": error, "verification": "unverified" }),
+            Err(error) => {
+                json!({ "status": "cancelled", "error": error, "verification": "unverified" })
+            }
         }
     }
 }

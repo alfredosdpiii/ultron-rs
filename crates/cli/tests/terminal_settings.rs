@@ -3,14 +3,15 @@
 //! crates/tui/fixtures/generate-capability-overrides.mjs) through a settings file and `cli::terminal_settings`, and
 //! `useWindowsKeybindings()`'s WSL detection.
 
+use crate::json_ext::JsonExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use cli::Env;
 use config::settings::SettingsManager;
-use serde_json::{Value, json};
-use tui::ImageProtocol;
+use ultron_json::JsonValue as Value;
+use tui::image::ImageProtocol;
 
 fn env_with(vars: HashMap<String, String>, home: PathBuf) -> Env {
     Env {
@@ -23,14 +24,14 @@ fn env_with(vars: HashMap<String, String>, home: PathBuf) -> Env {
 
 #[test]
 fn cli_terminal_settings_override_detected_capabilities_like_ts() {
-    let fixture: Value = serde_json::from_str(include_str!("../../tui/fixtures/capability-overrides.json")).unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/external/capability-overrides.json")).unwrap();
+    for case in fixture.at("cases").as_array().unwrap() {
+        let dir = crate::test_temp::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
-        std::fs::write(agent.join("settings.json"), case["settings"].to_string()).unwrap();
+        std::fs::write(agent.join("settings.json"), case.at("settings").to_string()).unwrap();
         let settings = SettingsManager::create(dir.path(), &agent, false);
-        let vars: HashMap<String, String> = case["env"]
+        let vars: HashMap<String, String> = case.at("env")
             .as_object()
             .unwrap()
             .iter()
@@ -44,7 +45,7 @@ fn cli_terminal_settings_override_detected_capabilities_like_ts() {
         };
         assert_eq!(
             json!({"images": images, "trueColor": caps.true_color, "hyperlinks": caps.hyperlinks}),
-            case["capabilities"],
+            case.at("capabilities"),
             "{case}"
         );
     }
@@ -74,7 +75,7 @@ fn cli_terminal_settings_wsl_interop_selects_windows_keybindings() {
     // WSLENV alone is the clipboard's WSL test (utils/wsl.ts), not the keybindings'.
     assert!(!cli::terminal_settings::wsl_keybindings(&env(&[("WSLENV", "x")])));
     let paste = |platform| {
-        tui::KeybindingsManager::new(
+        tui::keybindings::KeybindingsManager::new(
             interactive::keybindings::native_app_keybindings(platform),
             Vec::new(),
             Default::default(),
@@ -107,7 +108,7 @@ fn cli_terminal_settings_windows_terminal_session_needs_wt_session_without_ssh()
     let home = PathBuf::from("/nonexistent");
     let wt = |pairs: &[(&str, &str)]| {
         let env = env_of(pairs, home.clone());
-        tui::KeyContext::from_env(&|k| (env.var)(k))
+        tui::keys::KeyContext::from_env(&|k| (env.var)(k))
     };
     assert!(wt(&[("WT_SESSION", "abc")]).windows_terminal);
     assert!(!wt(&[("WT_SESSION", "abc")]).kitty_active);
@@ -120,7 +121,7 @@ fn cli_terminal_settings_windows_terminal_session_needs_wt_session_without_ssh()
 }
 
 fn tmux_probe(env: &Env, timeout: std::time::Duration) -> bool {
-    tui::tmux_forwards_hyperlinks(&|k| (env.var)(k), timeout)
+    tui::image::tmux_forwards_hyperlinks(&|k| (env.var)(k), timeout)
 }
 
 /// A fake `tmux` in its own directory: prints `features`, records its arguments and environment.
@@ -138,7 +139,7 @@ fn fake_tmux(dir: &std::path::Path, script_body: &str) -> PathBuf {
 #[test]
 fn cli_terminal_settings_tmux_probe_reads_client_termfeatures() {
     use std::time::Duration;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let record = dir.path().join("record");
     let bin = fake_tmux(
         dir.path(),
@@ -187,15 +188,15 @@ fn cli_terminal_settings_tmux_probe_reads_client_termfeatures() {
         dir.path().to_path_buf(),
     );
     assert!(!tmux_probe(&env, Duration::from_millis(50)));
-    assert!(tui::termfeatures_list_hyperlinks("hyperlinks"));
-    assert!(!tui::termfeatures_list_hyperlinks("hyperlinks2,RGB"));
+    assert!(tui::image::termfeatures_list_hyperlinks("hyperlinks"));
+    assert!(!tui::image::termfeatures_list_hyperlinks("hyperlinks2,RGB"));
 }
 
 /// `detectCapabilities`: the tmux probe runs only inside tmux (`TMUX`, or `TERM` starting with tmux) when neither
 /// `PI_HYPERLINKS` nor `terminal.hyperlinks` decides, and its answer is the hyperlinks capability.
 #[test]
 fn cli_terminal_settings_capabilities_probe_tmux_only_when_undecided() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let agent = dir.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     let probes = std::cell::Cell::new(0);
@@ -208,14 +209,14 @@ fn cli_terminal_settings_capabilities_probe_tmux_only_when_undecided() {
         let manager = SettingsManager::create(dir.path(), &agent, false);
         let env = env_of(pairs, dir.path().to_path_buf());
         let overrides = cli::terminal_settings::overrides(&manager);
-        tui::probed_capabilities(&|k| (env.var)(k), &overrides, &probe)
+        tui::image::probed_capabilities(&|k| (env.var)(k), &overrides, &probe)
     };
     assert!(caps(&[("TMUX", "/s,1,0")], json!({})).hyperlinks);
     assert_eq!(probes.get(), 1);
     assert!(caps(&[("TERM", "tmux-256color")], json!({})).hyperlinks);
     assert_eq!(probes.get(), 2);
-    assert!(!caps(&[("TMUX", "/s,1,0"), (tui::HYPERLINKS_ENV, "0")], json!({})).hyperlinks);
-    assert!(caps(&[("TMUX", "/s,1,0"), (tui::HYPERLINKS_ENV, "1")], json!({})).hyperlinks);
+    assert!(!caps(&[("TMUX", "/s,1,0"), (tui::image::HYPERLINKS_ENV, "0")], json!({})).hyperlinks);
+    assert!(caps(&[("TMUX", "/s,1,0"), (tui::image::HYPERLINKS_ENV, "1")], json!({})).hyperlinks);
     assert!(!caps(&[("TMUX", "/s,1,0")], json!({"terminal": {"hyperlinks": false}})).hyperlinks);
     assert!(!caps(&[("TERM", "xterm-256color")], json!({})).hyperlinks);
     assert_eq!(probes.get(), 2);

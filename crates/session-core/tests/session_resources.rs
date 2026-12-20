@@ -6,29 +6,30 @@
 //! lists, their order, every `SourceInfo` (also in the command list), the prompt texts and the system prompt built from
 //! them must match. Every case runs in a private temp root that is also HOME.
 
+use crate::common::JsonExt;
 use resources::system_prompt::{BuildOptions, build_system_prompt};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::session_resources::{self, SessionResources};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/session_resources.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/session_resources.json")).unwrap()
 }
 
 fn case(name: &str) -> Value {
-    fixture()["cases"]
+    fixture().at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == name)
+        .find(|c| c.at("name").as_str() == Some(name))
         .cloned()
         .unwrap_or_else(|| panic!("no case {name}"))
 }
 
 struct Root {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
     root: PathBuf,
 }
 
@@ -37,7 +38,7 @@ impl Root {
         self.root.display().to_string()
     }
     fn sub(&self, value: &Value) -> Value {
-        serde_json::from_str(&value.to_string().replace(&self.text(), "<TMP>")).unwrap()
+        ultron_json::from_json_str(&value.to_string().replace(&self.text(), "<TMP>")).unwrap()
     }
     fn cwd(&self) -> String {
         self.root.join("work").display().to_string()
@@ -52,16 +53,16 @@ impl Root {
 
 /// The case's files and settings under a fresh temp root.
 fn materialize(case: &Value) -> Root {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    for (rel, text) in case["files"].as_object().unwrap() {
+    for (rel, text) in case.at("files").as_object().unwrap() {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text.as_str().unwrap()).unwrap();
     }
-    std::fs::write(root.join("agent/settings.json"), case["settings"].to_string()).unwrap();
-    if !case["project"].is_null() {
-        std::fs::write(root.join("work/.pi/settings.json"), case["project"].to_string()).unwrap();
+    std::fs::write(root.join("agent/settings.json"), case.at("settings").to_string()).unwrap();
+    if !case.at("project").is_null() {
+        std::fs::write(root.join("work/.pi/settings.json"), case.at("project").to_string()).unwrap();
     }
     Root { _tmp: tmp, root }
 }
@@ -93,18 +94,18 @@ fn run_env(root: &Path) -> RunEnv {
 fn resolve(root: &Root, case: &Value) -> SessionResources {
     let env = run_env(&root.root);
     let settings =
-        config::settings::SettingsManager::create(&env.cwd, &root.root.join("agent"), case["trusted"] == true);
+        config::settings::SettingsManager::create(&env.cwd, &root.root.join("agent"), case.at("trusted").as_bool() == Some(true));
     session_resources::resolve(&env, settings, None)
 }
 
 #[test]
 fn session_core_resources_match_typescript_resource_loader() {
     let mut diffs = Vec::new();
-    for case in fixture()["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
+    for case in fixture().at("cases").as_array().unwrap() {
+        let name = case.at("name").as_str().unwrap();
         let root = materialize(case);
         let resources = resolve(&root, case);
-        let no_skills = case["noSkills"] == true;
+        let no_skills = case.at("noSkills").as_bool() == Some(true);
         let (cwd, agent, bundled) = (root.cwd(), root.agent(), root.bundled());
         let skills = session_resources::skills(&cwd, &agent, &resources, no_skills, Some(&bundled));
         let skill_rows: Vec<Value> = skills
@@ -131,23 +132,23 @@ fn session_core_resources_match_typescript_resource_loader() {
                 diffs.push(format!("{name} {what}:\n  rust {rust}\n  node {node}"));
             }
         };
-        check("skills", Value::from(skill_rows.clone()), &case["skills"]);
-        check("prompts", Value::from(prompt_rows.clone()), &case["prompts"]);
-        check("systemPrompt", json!(resources.system_prompt), &case["systemPrompt"]);
+        check("skills", Value::from(skill_rows.clone()), case.at("skills"));
+        check("prompts", Value::from(prompt_rows.clone()), case.at("prompts"));
+        check("systemPrompt", json!(resources.system_prompt), case.at("systemPrompt"));
         check(
             "appendSystemPrompt",
             json!(resources.append_system_prompt),
-            &case["appendSystemPrompt"],
+            case.at("appendSystemPrompt"),
         );
         // The command list (`get_commands`) carries the same `SourceInfo`s (`resourceSourceInfo`).
         let commands = session_core::commands::list_commands_with(&cwd, &agent, Some(&bundled), &resources);
         let listed = |prefix: &str, rows: &[Value]| -> (Value, Value) {
             let from_commands: Vec<Value> = commands
                 .iter()
-                .filter(|c| c["source"] == prefix)
-                .map(|c| root.sub(&c["sourceInfo"]))
+                .filter(|c| c.at("source").as_str() == Some(prefix))
+                .map(|c| root.sub(c.at("sourceInfo")))
                 .collect();
-            let from_rows: Vec<Value> = rows.iter().map(|r| r["sourceInfo"].clone()).collect();
+            let from_rows: Vec<Value> = rows.iter().map(|r| r.at("sourceInfo").clone()).collect();
             (Value::from(from_commands), Value::from(from_rows))
         };
         let skills_expected: Vec<Value> = if no_skills {
@@ -183,7 +184,7 @@ fn session_core_resources_match_typescript_resource_loader() {
             ..BuildOptions::new(&cwd)
         };
         let prompt = build_system_prompt(&options, None).unwrap();
-        check("prompt", json!(prompt.replace(&root.text(), "<TMP>")), &case["prompt"]);
+        check("prompt", json!(prompt.replace(&root.text(), "<TMP>")), case.at("prompt"));
     }
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
@@ -211,28 +212,28 @@ fn session_core_resources_shape_the_session_system_prompt() {
         )
         .unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        let custom = case["systemPrompt"].as_str().unwrap();
+        let custom = case.at("systemPrompt").as_str().unwrap();
         assert!(prompt.starts_with(custom), "{name}: {prompt}");
         assert!(!prompt.contains(absent), "{name}");
         let addendum = format!(
             "<addendum>\n{}\n</addendum>",
-            case["appendSystemPrompt"][0].as_str().unwrap()
+            case.at("appendSystemPrompt").idx(0).as_str().unwrap()
         );
         assert!(prompt.contains(&addendum), "{name}: {prompt}");
-        let ts = case["prompt"].as_str().unwrap();
-        for skill in case["skills"].as_array().unwrap() {
-            let file = skill["filePath"].as_str().unwrap().replace("<TMP>", &root.text());
+        let ts = case.at("prompt").as_str().unwrap();
+        for skill in case.at("skills").as_array().unwrap() {
+            let file = skill.at("filePath").as_str().unwrap().replace("<TMP>", &root.text());
             // Bundled skills come from the package's own directory in the session; the fixture's are not there.
             if file.starts_with(&root.bundled()) {
                 continue;
             }
             assert!(prompt.contains(&file), "{name}: {file} missing");
-            assert!(ts.contains(skill["filePath"].as_str().unwrap()));
+            assert!(ts.contains(skill.at("filePath").as_str().unwrap()));
         }
         let project_skill = root.root.join("work/.pi/skills/proj-skill/SKILL.md");
         assert_eq!(
             prompt.contains(&project_skill.display().to_string()),
-            case["trusted"] == true,
+            case.at("trusted").as_bool() == Some(true),
             "{name}"
         );
     }
@@ -307,9 +308,9 @@ fn session_core_resources_ignore_settings_packages_and_keep_local_ones() {
     std::fs::create_dir_all(npm.parent().unwrap()).unwrap();
     std::fs::write(&npm, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display())).unwrap();
     std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut settings = case["settings"].clone();
-    settings["packages"] = json!(["npm:fixture-missing-package@1.0.0", {"source": "../pkgs/local"}]);
-    settings["npmCommand"] = json!([npm.display().to_string()]);
+    let mut settings = case.at("settings").clone();
+    settings.set("packages", json!(["npm:fixture-missing-package@1.0.0", {"source": "../pkgs/local"}]));
+    settings.set("npmCommand", json!([npm.display().to_string()]));
     std::fs::write(root.root.join("agent/settings.json"), settings.to_string()).unwrap();
     std::fs::create_dir_all(root.root.join("work/.pi")).unwrap();
     std::fs::write(
@@ -333,11 +334,11 @@ fn session_core_resources_ignore_settings_packages_and_keep_local_ones() {
     let resources = session_resources::resolve(&env, trusted, None);
     assert!(!ran.exists(), "npm ran for a settings package");
     let skills = session_resources::skills(&root.cwd(), &root.agent(), &resources, false, Some(&root.bundled()));
-    let want: Vec<&str> = case["skills"]
+    let want: Vec<&str> = case.at("skills")
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| s["name"].as_str().unwrap())
+        .map(|s| s.at("name").as_str().unwrap())
         .collect();
     let got: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(got, want);

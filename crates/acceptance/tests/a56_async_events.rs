@@ -7,6 +7,7 @@
 //! The `child_done` summary leads with the task definition and the verdict tag, as session-worker.ts `taskEvent`
 //! writes it (`rlm-child@1: [unverified] child found 3 files`, the TS test's literal).
 
+use crate::common::JsonExt;
 use crate::common;
 
 use common::{Install, Provider, Reply, Request};
@@ -114,7 +115,7 @@ fn acceptance_a56_child_done_event_reinvokes_the_idle_root() {
     // The turn ends with DELEGATED; the child's end re-invokes the idle root as a run of its own.
     assert_eq!(client.get_last_assistant_text().unwrap().as_deref(), Some("DELEGATED"));
     client.mark();
-    client.wait_for(&|l| l["type"] == "agent_end", common::HANG).unwrap();
+    client.wait_for(&|l| l.at("type") == "agent_end", common::HANG).unwrap();
     assert_eq!(
         client.get_last_assistant_text().unwrap().as_deref(),
         Some("ROOT GOT rlm-child@1: [unverified] child found 3 files")
@@ -144,17 +145,17 @@ fn acceptance_a56_child_done_event_reinvokes_the_idle_root() {
     assert!(
         messages
             .iter()
-            .any(|m| m["role"] == "custom" && m["customType"] == "ultron-runtime-event"),
+            .any(|m| m.at("role") == "custom" && m.at("customType") == "ultron-runtime-event"),
         "{messages:#?}"
     );
     // Nothing loops: two runs, no further requests once the session is idle.
     common::wait_until("the session is idle", || {
         client
             .get_state()
-            .is_ok_and(|s| s["isStreaming"] == false && s["pendingMessageCount"] == 0)
+            .is_ok_and(|s| s.at("isStreaming") == false && s.at("pendingMessageCount") == 0)
     });
     assert_eq!(
-        client.transcript.iter().filter(|l| l["type"] == "agent_start").count(),
+        client.transcript.iter().filter(|l| l.at("type") == "agent_start").count(),
         2
     );
     assert_eq!(provider.requests().len(), 4);

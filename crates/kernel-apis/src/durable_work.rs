@@ -29,8 +29,8 @@ use crate::schedule_tick::{ScheduleTicker, SystemTickClock, TickClock, TickObser
 use crate::schedules::SchedulesModule;
 use crate::tasks::TaskHost;
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue};
 
 /// What [`DurableWork::open`] takes. Every part is optional except the task host.
 pub struct DurableWorkOptions {
@@ -88,11 +88,11 @@ impl DurableWorkOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recovered {
     /// The session goal after reconciliation (`None`: no goal).
-    pub goal: Option<Value>,
+    pub goal: Option<JsonValue>,
     /// The earliest time a schedule fires (`None`: none will).
     pub next_fire: Option<i64>,
     /// The shell jobs as `rlm.jobs()` lists them, newest first.
-    pub jobs: Vec<Value>,
+    pub jobs: Vec<JsonValue>,
 }
 
 pub struct DurableWork {
@@ -110,26 +110,34 @@ impl DurableWork {
             schedules.start(options.tasks.as_ref())?;
             next_fire = schedules.next_fire()?;
         }
+
         let goal = match &options.goal {
             Some(driver) => driver.recover()?,
             None => None,
         };
+
         let jobs = match &options.jobs {
             Some(host) => host
-                .handle("shell.list", Map::new(), &Signal::new())?
+                .handle("shell.list", JsonMap::new(), &Signal::new())?
                 .as_array()
                 .cloned()
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        let ticker = options
-            .schedules
-            .map(|schedules| ScheduleTicker::start(schedules, options.tasks, options.clock, options.on_tick));
+
+        let ticker = options.schedules.map(|schedules| {
+            ScheduleTicker::start(schedules, options.tasks, options.clock, options.on_tick)
+        });
+
         Ok(DurableWork {
             ticker: Mutex::new(ticker),
             goal: options.goal,
             jobs: options.jobs,
-            recovered: Recovered { goal, next_fire, jobs },
+            recovered: Recovered {
+                goal,
+                next_fire,
+                jobs,
+            },
         })
     }
 

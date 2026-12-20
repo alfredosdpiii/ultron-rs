@@ -1,4 +1,5 @@
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -72,25 +73,25 @@ impl WorkerModel {
     pub fn session_options(&self) -> Option<Value> {
         let mut options = json!({});
         if let Some(model) = &self.model {
-            options["model"] = json!(model);
+            options.set("model", json!(model));
             if let Some(provider) = &self.provider {
-                options["provider"] = json!(provider);
+                options.set("provider", json!(provider));
             }
         }
         if let Some(key) = &self.api_key {
-            options["apiKey"] = json!(key);
+            options.set("apiKey", json!(key));
         }
         if let Some(thinking) = &self.thinking {
-            options["thinking"] = json!(thinking);
+            options.set("thinking", json!(thinking));
         }
         if let Some(models) = &self.models {
-            options["models"] = json!(models);
+            options.set("models", json!(models));
         }
         if self.no_naming {
-            options["noNaming"] = json!(true);
+            options.set("noNaming", json!(true));
         }
         if let Some(trusted) = self.project_trust {
-            options["projectTrust"] = json!(trusted);
+            options.set("projectTrust", json!(trusted));
         }
         self.session.write_worker_options(&mut options);
         options.as_object().is_some_and(|o| !o.is_empty()).then_some(options)
@@ -98,7 +99,7 @@ impl WorkerModel {
 
     /// These options with a client's session options (see [`WorkerModel::session_options`]) over them.
     pub fn with_session_options(&self, options: &Value) -> WorkerModel {
-        let text = |key: &str| options[key].as_str().map(str::to_string);
+        let text = |key: &str| options.at(key).as_str().map(str::to_string);
         let mut model = self.clone();
         if options.get("model").is_some() {
             model.provider = text("provider");
@@ -110,11 +111,11 @@ impl WorkerModel {
         if let Some(thinking) = text("thinking") {
             model.thinking = Some(thinking);
         }
-        if let Some(models) = options["models"].as_array() {
+        if let Some(models) = options.at("models").as_array() {
             model.models = Some(models.iter().filter_map(Value::as_str).map(str::to_string).collect());
         }
-        model.no_naming |= options["noNaming"] == true;
-        if let Some(trusted) = options["projectTrust"].as_bool() {
+        model.no_naming |= options.at("noNaming").as_bool() == Some(true);
+        if let Some(trusted) = options.at("projectTrust").as_bool() {
             model.project_trust = Some(trusted);
         }
         let flags = session_core::session_flags::SessionFlags::from_worker_options(options);

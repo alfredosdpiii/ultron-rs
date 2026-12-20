@@ -4,10 +4,11 @@
 //! same provider requests, exit the same way, and leave the same session files: format-4 journals equal under
 //! `normalize_journal` (fixtures/journal.mjs). The canonical form is the generator's `canonical`, ported below.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -27,9 +28,9 @@ impl Reply {
         match value {
             Value::String(body) => Reply::sse(body),
             reply => Reply {
-                status: reply["status"].as_u64().unwrap_or(200) as u16,
-                content_type: reply["contentType"].as_str().unwrap_or("text/event-stream").to_string(),
-                body: reply["body"].as_str().unwrap_or_default().to_string(),
+                status: reply.at("status").as_u64().unwrap_or(200) as u16,
+                content_type: reply.at("contentType").as_str().unwrap_or("text/event-stream").to_string(),
+                body: reply.at("body").as_str().unwrap_or_default().to_string(),
             },
         }
     }
@@ -77,7 +78,7 @@ fn mock_server(replies: Vec<Reply>) -> (u16, Arc<Mutex<Vec<Value>>>) {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
             seen.lock()
                 .unwrap()
                 .push(json!({"method": method, "url": url, "body": body}));
@@ -111,7 +112,7 @@ fn text_reply(text: &str) -> String {
     ];
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -261,7 +262,7 @@ const PI_ONLY_EVENTS: [&str; 3] = ["bash_execution_update", "session_info_change
 fn canonical(lines: &[Value], tmp: &str) -> Canonical {
     let (mut responses, mut events, mut updates) = (Vec::new(), Vec::new(), Vec::new());
     for line in lines.iter().map(|l| scrub(l, tmp, "")) {
-        let kind = line["type"].as_str().unwrap_or_default().to_string();
+        let kind = line.at("type").as_str().unwrap_or_default().to_string();
         // Pi's RPC events the native command (the recorded TypeScript) does not emit: rpc_pi_events.rs compares them
         // with Pi's RPC mode.
         if PI_ONLY_EVENTS.contains(&kind.as_str()) {
@@ -270,18 +271,18 @@ fn canonical(lines: &[Value], tmp: &str) -> Canonical {
         if kind == "response" {
             responses.push(line);
         } else if kind == "message_update" {
-            updates.push(line["assistantMessageEvent"].clone());
-        } else if kind == "message_start" && line["message"]["role"] == "assistant" {
+            updates.push(line.at("assistantMessageEvent").clone());
+        } else if kind == "message_start" && line.at("message").at("role") == "assistant" {
             let mut line = line;
-            let message = line["message"].as_object_mut().unwrap();
-            message.shift_remove("content");
-            message.shift_remove("usage");
-            message.shift_remove("responseId");
+            let message = line.get_mut("message").and_then(Value::as_object_mut).unwrap();
+            message.remove("content");
+            message.remove("usage");
+            message.remove("responseId");
             events.push(line);
         } else if kind == "entry_appended" {
             let mut line = line;
-            let entry = line["entry"].as_object_mut().unwrap();
-            entry.shift_remove("seq");
+            let entry = line.get_mut("entry").and_then(Value::as_object_mut).unwrap();
+            entry.remove("seq");
             if entry.get("type") == Some(&json!("compaction")) {
                 let keep = [
                     "id",
@@ -292,7 +293,14 @@ fn canonical(lines: &[Value], tmp: &str) -> Canonical {
                     "details",
                     "timestamp",
                 ];
-                entry.retain(|k, _| keep.contains(&k.as_str()));
+                let remove_keys: Vec<String> = entry
+                    .keys()
+                    .filter(|k| !keep.contains(&k.as_str()))
+                    .cloned()
+                    .collect();
+                for key in remove_keys {
+                    entry.remove(&key);
+                }
             }
             events.push(line);
         } else {
@@ -317,13 +325,13 @@ fn resolve_refs(command: &Value, lines: &[Value]) -> Value {
         let id = parts.next().unwrap();
         let mut found = lines
             .iter()
-            .find(|l| l["type"] == "response" && l["id"] == id)
+            .find(|l| l.at("type") == "response" && l.at("id") == id)
             .cloned()
             .unwrap_or(Value::Null);
         for part in parts {
             found = match part.parse::<usize>() {
-                Ok(index) => found[index].clone(),
-                Err(_) => found[part].clone(),
+                Ok(index) => found.idx(index).clone(),
+                Err(_) => found.at(part).clone(),
             };
         }
         *value = found;
@@ -381,10 +389,10 @@ fn run_case(case: &Value) {
 /// [`run_case`]; `journals`: the session files must equal TypeScript's (else they are only returned). Returns the
 /// Rust journals, normalized.
 fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
-    let name = case["name"].as_str().unwrap();
-    let replies = case["replies"].as_array().unwrap().iter().map(Reply::of).collect();
+    let name = case.at("name").as_str().unwrap();
+    let replies = case.at("replies").as_array().unwrap().iter().map(Reply::of).collect();
     let (port, requests) = mock_server(replies);
-    let tmp = tempfile::Builder::new()
+    let tmp = crate::test_temp::Builder::new()
         .prefix("ultron-rpc-fixture-")
         .tempdir()
         .unwrap();
@@ -395,8 +403,8 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
     std::fs::create_dir_all(&cwd).unwrap();
     // The case's `provider`: more of the provider's models.json configuration (`modelOverrides`).
     let mut provider = json!({"baseUrl": format!("http://127.0.0.1:{port}")});
-    for (key, value) in case["provider"].as_object().into_iter().flatten() {
-        provider[key] = value.clone();
+    for (key, value) in case.at("provider").as_object().into_iter().flatten() {
+        provider.set(key, value.clone());
     }
     std::fs::write(
         agent_dir.join("models.json"),
@@ -431,7 +439,7 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
         cwd: Some(cwd),
         env_clear: true,
         env: env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
-        args: case["args"]
+        args: case.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -440,9 +448,9 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
         ..Default::default()
     };
     let mut client = RpcClient::start(&options).unwrap();
-    for step in case["steps"].as_array().unwrap() {
+    for step in case.at("steps").as_array().unwrap() {
         client.mark();
-        let line = match &step["command"] {
+        let line = match step.at("command").as_value() {
             Value::String(raw) => raw.clone(),
             command => resolve_refs(command, &client.transcript).to_string(),
         };
@@ -451,20 +459,20 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
             Some(Value::Array(waits)) => waits.iter().map(|w| w.as_str().unwrap().to_string()).collect(),
             _ => vec!["response".into()],
         };
-        let id = step["command"].get("id").cloned();
+        let id = step.at("command").get("id").cloned();
         // The generator's `touch`: a file a scripted cell waits for, created once the step is done, or once its
         // `touchAfter` line was seen (a state read while the cell still runs).
-        let mut touch = step["touch"].as_str();
+        let mut touch = step.at("touch").as_str();
         for want in waits {
-            let touch_now = step["touchAfter"].as_str() == Some(want.as_str());
+            let touch_now = step.at("touchAfter").as_str() == Some(want.as_str());
             let id = id.clone();
             client
                 .wait_for(
                     &move |line| {
                         if want == "response" {
-                            line["type"] == "response" && line.get("id") == id.as_ref()
+                            line.at("type") == "response" && line.get("id") == id.as_ref()
                         } else {
-                            line["type"] == want.as_str()
+                            line.at("type") == want.as_str()
                         }
                     },
                     Duration::from_secs(120),
@@ -482,13 +490,13 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
     let (lines, code) = client.finish(Duration::from_secs(120));
     assert_eq!(
         code.map(i64::from),
-        case["code"].as_i64(),
+        case.at("code").as_i64(),
         "{name} exit code; stderr: {stderr}"
     );
-    assert_eq!(stderr, case["stderr"].as_str().unwrap(), "{name} stderr");
+    assert_eq!(stderr, case.at("stderr").as_str().unwrap(), "{name} stderr");
 
     let got = canonical(&lines, &tmp_text);
-    let want_responses = case["responses"].as_array().unwrap();
+    let want_responses = case.at("responses").as_array().unwrap();
     let got_responses = got.responses.as_array().unwrap();
     assert_eq!(
         got_responses.len(),
@@ -496,29 +504,29 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
         "{name} response count: {got_responses:#?}"
     );
     for (g, w) in got_responses.iter().zip(want_responses) {
-        let id = w["id"].as_str().unwrap_or_default();
-        if w["command"] == "parse" {
+        let id = w.at("id").as_str().unwrap_or_default();
+        if w.at("command") == "parse" {
             // V8's JSON.parse messages are not reproduced; the response shape is.
-            assert_eq!(g["success"], false);
+            assert_eq!(g.at("success"), false);
             assert!(
-                g["error"].as_str().unwrap().starts_with("Failed to parse command: "),
+                g.at("error").as_str().unwrap().starts_with("Failed to parse command: "),
                 "{g}"
             );
             assert!(g.get("id").is_none());
-        } else if w["command"] == "get_commands" {
+        } else if w.at("command") == "get_commands" {
             let mut got = g.clone();
-            let commands = got["data"]["commands"].as_array_mut().unwrap();
+            let commands = got.pointer_mut("/data/commands").and_then(Value::as_array_mut).unwrap();
             assert_eq!(
-                commands.iter().filter(|command| command["name"] == "observer").count(),
+                commands.iter().filter(|command| command.at("name") == "observer").count(),
                 1
             );
-            commands.retain(|command| command["name"] != "observer");
+            commands.retain(|command| command.at("name") != "observer");
             assert_same(&got, w, &format!("{name} response {id}"));
         } else {
             assert_same(g, w, &format!("{name} response {id}"));
         }
     }
-    let (got_events, want_events) = (got.events.as_array().unwrap(), case["events"].as_array().unwrap());
+    let (got_events, want_events) = (got.events.as_array().unwrap(), case.at("events").as_array().unwrap());
     for (i, (g, w)) in got_events.iter().zip(want_events).enumerate() {
         assert_same(g, w, &format!("{name} event {i}"));
     }
@@ -527,11 +535,11 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
         want_events.len(),
         "{name} event count: {got_events:#?}"
     );
-    assert_subsequence(case["updates"].as_array().unwrap(), &got.updates, name);
+    assert_subsequence(case.at("updates").as_array().unwrap(), &got.updates, name);
 
     // Generated ids numbered on both sides (a trimmed result names its entry in later requests).
     let got_requests = number_ids(&scrub(&Value::Array(requests.lock().unwrap().clone()), &tmp_text, ""));
-    let want_requests = number_ids(&case["requests"]);
+    let want_requests = number_ids(case.at("requests").as_value());
     let want_requests = want_requests.as_array().unwrap();
     assert_eq!(
         got_requests.as_array().unwrap().len(),
@@ -539,22 +547,22 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
         "{name} request count"
     );
     for (i, (g, w)) in got_requests.as_array().unwrap().iter().zip(want_requests).enumerate() {
-        for (field, value) in w["body"].as_object().unwrap() {
+        for (field, value) in w.at("body").as_object().unwrap() {
             // The native harness sizes the summary budget from its own reserve; Rust uses Pi's compaction settings.
-            let summary = w["body"]["system"]
+            let summary = w.at("body").at("system")
                 .to_string()
                 .contains("context summarization assistant");
             if summary && field == "max_tokens" {
                 continue;
             }
-            assert_same(&g["body"][field], value, &format!("{name} request {i} body.{field}"));
+            assert_same(g.at("body").at(field).as_value(), value, &format!("{name} request {i} body.{field}"));
         }
-        assert_eq!(g["url"], w["url"], "{name} request {i} url");
+        assert_eq!(g.at("url"), w.at("url"), "{name} request {i} url");
     }
 
     // The session files: each Rust journal equals one TypeScript journal (files are matched by content, their names
     // carry times and ids).
-    let mut wanted: Vec<&Value> = case["sessions"].as_array().unwrap().iter().collect();
+    let mut wanted: Vec<&Value> = case.at("sessions").as_array().unwrap().iter().collect();
     let files = common::session_files(&agent_dir.join("experimental").join("sessions"));
     assert_eq!(files.len(), wanted.len(), "{name} session files");
     let mut normalized = Vec::new();
@@ -572,14 +580,14 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
             let closest = wanted
                 .iter()
                 .min_by_key(|w| {
-                    let count = |v: &Value| v["transactions"].as_array().map_or(0, Vec::len) as i64;
+                    let count = |v: &Value| v.at("transactions").as_array().map_or(0, Vec::len) as i64;
                     (count(w) - count(&journal)).abs()
                 })
                 .copied()
                 .unwrap_or(&Value::Null);
             let lines = |v: &Value| -> String {
-                std::iter::once(v["header"].to_string())
-                    .chain(v["transactions"].as_array().into_iter().flatten().map(Value::to_string))
+                std::iter::once(v.at("header").to_string())
+                    .chain(v.at("transactions").as_array().into_iter().flatten().map(Value::to_string))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
@@ -597,25 +605,25 @@ fn run_case_with(case: &Value, journals: bool) -> Vec<Value> {
 }
 
 fn fixture() -> Vec<Value> {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/rpc_mode.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/rpc_mode.json")).unwrap();
     fixture.as_array().unwrap().clone()
 }
 
 fn case(name: &str) -> Value {
     fixture()
         .into_iter()
-        .find(|c| c["name"] == name)
+        .find(|c| c.at("name") == name)
         .unwrap_or_else(|| panic!("no case {name}"))
 }
 
 /// A case of `fixtures/rpc_auto_compaction.json` (recorded by `fixtures/rpc_auto_compaction.mjs`).
 fn auto_case(name: &str) -> Value {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/rpc_auto_compaction.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/rpc_auto_compaction.json")).unwrap();
     fixture
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == name)
+        .find(|c| c.at("name") == name)
         .cloned()
         .unwrap_or_else(|| panic!("no case {name}"))
 }
@@ -675,7 +683,7 @@ fn cli_rpc_auto_compaction_trimmed_instead_matches_typescript() {
     let case = auto_case("auto-compaction-trimmed");
     let journals = run_case_with(&case, false);
     let records = |journal: &Value| -> Vec<Value> {
-        journal["transactions"]
+        journal.at("transactions")
             .as_array()
             .into_iter()
             .flatten()
@@ -685,17 +693,17 @@ fn cli_rpc_auto_compaction_trimmed_instead_matches_typescript() {
     let edits = |journal: &Value| -> Vec<Value> {
         records(journal)
             .into_iter()
-            .filter(|r| r["kind"] == "entry" && r["customType"] == "context_edit")
-            .map(|r| r["data"].clone())
+            .filter(|r| r.at("kind") == "entry" && r.at("customType") == "context_edit")
+            .map(|r| r.at("data").clone())
             .collect()
     };
-    let (rust, ts) = (&journals[0], &case["sessions"][0]);
+    let (rust, ts) = (&journals[0], case.at("sessions").idx(0).as_value());
     let trimmed = edits(rust);
     assert_eq!(trimmed.len(), 1, "one trim edit");
     assert_eq!(trimmed, edits(ts), "the trim edit equals TypeScript's");
-    assert_eq!(trimmed[0]["source"], "trim");
+    assert_eq!(trimmed[0].at("source"), "trim");
     assert!(
-        trimmed[0]["edits"][0]["replacement"]["content"]
+        trimmed[0].at("edits").idx(0).at("replacement").at("content")
             .as_str()
             .unwrap()
             .contains("characters trimmed before compaction"),
@@ -704,19 +712,19 @@ fn cli_rpc_auto_compaction_trimmed_instead_matches_typescript() {
     assert!(
         !records(rust)
             .iter()
-            .any(|r| r["kind"] == "entry" && r["type"] == "compaction"),
+            .any(|r| r.at("kind") == "entry" && r.at("type") == "compaction"),
         "nothing was summarized"
     );
     let results: Vec<Value> = records(rust)
         .into_iter()
-        .filter(|r| r["namespace"] == "ultron.result")
-        .map(|r| r["value"]["status"].clone())
+        .filter(|r| r.at("namespace") == "ultron.result")
+        .map(|r| r.at("value").at("status").clone())
         .collect();
     assert_eq!(results, [json!("completed")]);
     let preparations: Vec<String> = records(rust)
         .into_iter()
-        .filter(|r| r["namespace"] == "ultron.op.preparation")
-        .map(|r| r["op"].as_str().unwrap().to_string())
+        .filter(|r| r.at("namespace") == "ultron.op.preparation")
+        .map(|r| r.at("op").as_str().unwrap().to_string())
         .collect();
     assert_eq!(
         preparations,
@@ -731,7 +739,7 @@ fn cli_rpc_auto_compaction_trimmed_instead_matches_typescript() {
 fn cli_rpc_auto_compaction_trimmed_mid_run_matches_typescript() {
     let case = auto_case("auto-compaction-trimmed-mid-run");
     let journals = run_case_with(&case, false);
-    let records: Vec<Value> = journals[0]["transactions"]
+    let records: Vec<Value> = journals[0].at("transactions")
         .as_array()
         .into_iter()
         .flatten()
@@ -739,19 +747,19 @@ fn cli_rpc_auto_compaction_trimmed_mid_run_matches_typescript() {
         .collect();
     let edits: Vec<&Value> = records
         .iter()
-        .filter(|r| r["kind"] == "entry" && r["customType"] == "context_edit")
+        .filter(|r| r.at("kind") == "entry" && r.at("customType") == "context_edit")
         .collect();
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0]["data"]["source"], "trim");
+    assert_eq!(edits[0].at("data").at("source"), "trim");
     assert!(
         !records
             .iter()
-            .any(|r| r["kind"] == "entry" && r["type"] == "compaction")
+            .any(|r| r.at("kind") == "entry" && r.at("type") == "compaction")
     );
     let results: Vec<&Value> = records
         .iter()
-        .filter(|r| r["namespace"] == "ultron.result")
-        .map(|r| &r["value"]["status"])
+        .filter(|r| r.at("namespace") == "ultron.result")
+        .map(|r| r.at("value").at("status").as_value())
         .collect();
     assert_eq!(results, [&json!("completed")]);
 }
@@ -784,15 +792,15 @@ fn reply_using(input: u64, text: Option<&str>, call: Option<(&str, &str)>) -> Re
     Reply::sse(
         &events
             .iter()
-            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
             .collect::<String>(),
     )
 }
 
 /// The Rust binary in RPC mode against a scripted provider in a private temp home (claude-sonnet-4-5).
-fn start_client(replies: Vec<Reply>) -> (RpcClient, Arc<Mutex<Vec<Value>>>, tempfile::TempDir) {
+fn start_client(replies: Vec<Reply>) -> (RpcClient, Arc<Mutex<Vec<Value>>>, crate::test_temp::TempDir) {
     let (port, requests) = mock_server(replies);
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root_dir = tmp.path().canonicalize().unwrap();
     let (agent_dir, cwd) = (root_dir.join("agent"), root_dir.join("cwd"));
     std::fs::create_dir_all(&agent_dir).unwrap();
@@ -837,13 +845,13 @@ fn start_client(replies: Vec<Reply>) -> (RpcClient, Arc<Mutex<Vec<Value>>>, temp
 fn compaction_events(events: &[Value]) -> Vec<String> {
     events
         .iter()
-        .filter(|e| matches!(e["type"].as_str(), Some("compaction_start" | "compaction_end")))
-        .map(|e| format!("{} {}", e["type"].as_str().unwrap(), e["reason"].as_str().unwrap()))
+        .filter(|e| matches!(e.at("type").as_str(), Some("compaction_start" | "compaction_end")))
+        .map(|e| format!("{} {}", e.at("type").as_str().unwrap(), e.at("reason").as_str().unwrap()))
         .collect()
 }
 
 fn is_summary(request: &Value) -> bool {
-    request["body"]["system"]
+    request.at("body").at("system")
         .to_string()
         .contains("context summarization assistant")
 }
@@ -875,7 +883,7 @@ fn cli_rpc_auto_compaction_compacts_again_after_an_earlier_compaction() {
     let summaries: Vec<usize> = (0..requests.len()).filter(|i| is_summary(&requests[*i])).collect();
     assert_eq!(summaries, [1, 4], "{requests:#?}");
     // The second summary updates the first one.
-    assert!(requests[4]["body"].to_string().contains("First summary."));
+    assert!(requests[4].at("body").to_string().contains("First summary."));
 }
 
 /// With automatic compaction off (`set_auto_compaction false`) an overflow is still recovered once, as the
@@ -900,7 +908,7 @@ fn cli_rpc_auto_compaction_off_still_recovers_an_overflow_once() {
     let off = client
         .send(json!({"type": "set_auto_compaction", "enabled": false}))
         .unwrap();
-    assert_eq!(off["success"], true);
+    assert_eq!(off.at("success"), true);
     let first = client.prompt_and_wait("first", hang).unwrap();
     assert!(compaction_events(&first).is_empty(), "{first:#?}");
     let events = client.prompt_and_wait("second", hang).unwrap();
@@ -914,7 +922,7 @@ fn cli_rpc_auto_compaction_off_still_recovers_an_overflow_once() {
     let requests = requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 4, "{requests:#?}");
     assert!(is_summary(&requests[2]));
-    assert!(requests[3]["body"].to_string().contains("Overflow summary."));
+    assert!(requests[3].at("body").to_string().contains("Overflow summary."));
 }
 
 /// A note made in an earlier run survives a compaction in the middle of a later run: the request after it carries
@@ -946,12 +954,12 @@ fn cli_rpc_auto_compaction_mid_run_keeps_notes_across_it() {
     let requests = requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 5);
     assert!(is_summary(&requests[3]));
-    let after = &requests[4]["body"]["messages"];
+    let after = requests[4].at("body").at("messages").as_value();
     let texts: Vec<String> = after
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["content"].to_string())
+        .map(|m| m.at("content").to_string())
         .collect();
     let summary = texts
         .iter()
@@ -966,12 +974,12 @@ fn cli_rpc_auto_compaction_mid_run_keeps_notes_across_it() {
 
 #[test]
 fn cli_rpc_auto_compaction_fixture_covers_every_case() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/rpc_auto_compaction.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/rpc_auto_compaction.json")).unwrap();
     let names: Vec<&str> = fixture
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| c["name"].as_str().unwrap())
+        .map(|c| c.at("name").as_str().unwrap())
         .collect();
     assert_eq!(
         names,
@@ -1054,7 +1062,7 @@ fn cli_rpc_fork_and_switch_match_typescript() {
 fn cli_rpc_fixture_covers_every_case() {
     let names: Vec<String> = fixture()
         .iter()
-        .map(|c| c["name"].as_str().unwrap().to_string())
+        .map(|c| c.at("name").as_str().unwrap().to_string())
         .collect();
     assert_eq!(
         names,
@@ -1083,7 +1091,7 @@ fn cli_rpc_invalid_queue_mode_prints_string_of_the_value() {
     let response = client
         .send(json!({"type": "set_steering_mode", "mode": [1, null]}))
         .unwrap();
-    assert_eq!(response["error"], "Invalid queue mode: 1,", "{response}");
+    assert_eq!(response.at("error"), "Invalid queue mode: 1,", "{response}");
     let (_, code) = client.finish(Duration::from_secs(120));
     assert_eq!(code, Some(0));
 }
@@ -1092,13 +1100,13 @@ fn cli_rpc_invalid_queue_mode_prints_string_of_the_value() {
 fn cli_rpc_observer_commands_do_not_start_a_model_turn() {
     let (mut client, requests, _tmp) = start_client(Vec::new());
     let on = client.send(json!({"type":"prompt", "message":"/observer on"})).unwrap();
-    assert_eq!(on["data"]["text"], "Observer enabled for this session.");
+    assert_eq!(on.at("data").at("text"), "Observer enabled for this session.");
     let show = client.send(json!({"type":"observer", "args":"show"})).unwrap();
-    assert_eq!(show["data"]["text"], "Observer is on. No suggestion.");
+    assert_eq!(show.at("data").at("text"), "Observer is on. No suggestion.");
     let off = client
         .send(json!({"type":"prompt", "message":"/observer off"}))
         .unwrap();
-    assert_eq!(off["data"]["text"], "Observer disabled for this session.");
+    assert_eq!(off.at("data").at("text"), "Observer disabled for this session.");
     let (_, code) = client.finish(Duration::from_secs(120));
     assert_eq!(code, Some(0));
     assert!(requests.lock().unwrap().is_empty());

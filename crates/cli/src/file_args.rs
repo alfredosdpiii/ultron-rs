@@ -4,8 +4,8 @@
 //! processing hints. Paths resolve like the read tool's (`resolveReadPath`: `~`, a stray `@`, unicode spaces, the
 //! macOS screenshot variants).
 
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use ultron_json::{JsonMap, JsonValue as Value};
 
 /// The prompt text and image attachments of the `@file` arguments.
 #[derive(Debug, Default, PartialEq)]
@@ -78,17 +78,7 @@ pub fn resolve_read_path(input: &str, cwd: &Path, home: &Path) -> PathBuf {
 
 /// Header dimensions of an inline image type.
 fn dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
-    let format = match mime {
-        "image/png" => image::ImageFormat::Png,
-        "image/jpeg" => image::ImageFormat::Jpeg,
-        "image/gif" => image::ImageFormat::Gif,
-        "image/webp" => image::ImageFormat::WebP,
-        "image/bmp" => image::ImageFormat::Bmp,
-        _ => return None,
-    };
-    image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-        .into_dimensions()
-        .ok()
+    host::image_codec::dimensions(bytes, mime)
 }
 
 /// The hint for an image shown at `w`x`h` instead of its original `ow`x`oh`; the ratio is `(ow / w).toFixed(2)`.
@@ -102,8 +92,8 @@ fn resize_hint(ow: u32, oh: u32, w: u32, h: u32) -> String {
 /// `processImage(bytes, mime, {autoResizeImages: true})`: the attachment and its hints, or the omission message.
 fn process_image(path: &Path, bytes: &[u8], mime: &str) -> Result<(Value, Vec<String>), String> {
     let mut images = host::view_image::CellImages::new(host::view_image::ViewImageOptions::default());
-    let mut payload = serde_json::Map::new();
-    payload.insert("path".into(), path.display().to_string().into());
+    let mut payload = JsonMap::new();
+    payload.insert("path".into(), Value::from(path.display().to_string()));
     if let Err(error) = images.attach(&payload) {
         return Err(if error.contains("converted") {
             "[Image omitted: could not be converted to a supported inline image format.]".into()

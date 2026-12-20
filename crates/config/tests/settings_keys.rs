@@ -1,110 +1,129 @@
-//! Replays crates/config/fixtures/settings-keys.json (settings-manager.ts getters recorded by
-//! fixtures/generate-settings-keys.mjs) against `config::keys`.
+//! Replays `crates/config/fixtures/settings-keys.json` against `config::keys`.
 
 use std::fs;
 use std::path::Path;
 
 use config::keys::{self, CapabilityOverrides};
 use config::settings::SettingsManager;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap, JsonNumber, JsonValue};
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/settings-keys.json")).expect("fixture parses")
+use crate::common::TempDir;
+
+fn fixture() -> JsonValue {
+    ultron_json::parse(include_str!("../fixtures/settings-keys.json")).expect("fixture parses")
 }
 
-fn ok(value: Value) -> Value {
-    json!({ "value": value })
+fn ok(value: JsonValue) -> JsonValue {
+    let mut map = JsonMap::new();
+    map.insert("value".into(), value);
+    JsonValue::Object(map)
 }
 
-fn overrides_json(o: CapabilityOverrides) -> Value {
-    let mut out = Map::new();
-    if let Some(images) = o.images {
-        out.insert("images".into(), images.map_or(Value::Null, Value::from));
+fn err_obj(message: String) -> JsonValue {
+    let mut map = JsonMap::new();
+    map.insert("error".into(), JsonValue::from(message));
+    JsonValue::Object(map)
+}
+
+fn overrides_json(overrides: CapabilityOverrides) -> JsonValue {
+    let mut out = JsonMap::new();
+    if let Some(images) = overrides.images {
+        out.insert("images".into(), images.map_or(JsonValue::Null, JsonValue::from));
     }
-    if let Some(b) = o.true_color {
-        out.insert("trueColor".into(), b.into());
+    if let Some(true_color) = overrides.true_color {
+        out.insert("trueColor".into(), true_color.into());
     }
-    if let Some(b) = o.hyperlinks {
-        out.insert("hyperlinks".into(), b.into());
+    if let Some(hyperlinks) = overrides.hyperlinks {
+        out.insert("hyperlinks".into(), hyperlinks.into());
     }
-    Value::Object(out)
+    JsonValue::Object(out)
+}
+
+fn js_timeout_value(timeout: f64) -> JsonValue {
+    JsonNumber::from_f64(timeout).map_or(JsonValue::Null, |num| match num.as_f64() {
+        Some(val) if val.fract() == 0.0 && val.abs() < 9.0e15 => JsonValue::from(val as i64),
+        _ => JsonValue::Number(num),
+    })
 }
 
 #[test]
-fn config_settings_keys_getters_match_ts() {
+fn settings_keys_getters_match_ts() {
     let home = Path::new("<home>");
-    for case in fixture()["cases"].as_array().unwrap() {
-        let settings = case["settings"].as_object().unwrap();
-        let label = case["settings"].to_string();
-        let text = |v: Option<String>| v.map_or(Value::Null, Value::from);
-        assert_eq!(ok(text(keys::shell_path(settings, home))), case["shellPath"], "{label}");
+    for case in fixture().get("cases").unwrap().as_array().unwrap() {
+        let settings = case.get("settings").unwrap().as_object().unwrap();
+        let label = case.get("settings").unwrap().to_string();
+        let text = |val: Option<String>| val.map_or(JsonValue::Null, JsonValue::from);
         assert_eq!(
-            ok(text(keys::shell_command_prefix(settings))),
-            case["shellCommandPrefix"],
+            ok(text(keys::shell_path(settings, home))),
+            *case.get("shellPath").unwrap(),
             "{label}"
         );
         assert_eq!(
-            ok(keys::thinking_budgets(settings).cloned().unwrap_or(Value::Null)),
-            case["thinkingBudgets"],
+            ok(text(keys::shell_command_prefix(settings))),
+            *case.get("shellCommandPrefix").unwrap(),
+            "{label}"
+        );
+        assert_eq!(
+            ok(keys::thinking_budgets(settings).cloned().unwrap_or(JsonValue::Null)),
+            *case.get("thinkingBudgets").unwrap(),
             "{label}"
         );
         let timeout = match keys::websocket_connect_timeout_ms(settings) {
-            Ok(v) => ok(v.map_or(Value::Null, |n| {
-                serde_json::Number::from_f64(n).map_or(Value::Null, |n| {
-                    // JSON.stringify writes integral values without a fraction.
-                    match n.as_f64() {
-                        Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => Value::from(f as i64),
-                        _ => Value::Number(n),
-                    }
-                })
-            })),
-            Err(e) => json!({ "error": e }),
+            Ok(val) => ok(val.map_or(JsonValue::Null, js_timeout_value)),
+            Err(err) => err_obj(err),
         };
-        assert_eq!(timeout, case["websocketConnectTimeoutMs"], "{label}");
+        assert_eq!(timeout, *case.get("websocketConnectTimeoutMs").unwrap(), "{label}");
         assert_eq!(
             ok(overrides_json(keys::terminal_capability_overrides(settings))),
-            case["terminalCapabilityOverrides"],
+            *case.get("terminalCapabilityOverrides").unwrap(),
             "{label}"
         );
         assert_eq!(
             ok(keys::code_block_indent(settings).into()),
-            case["codeBlockIndent"],
+            *case.get("codeBlockIndent").unwrap(),
             "{label}"
         );
-        // getWarnings returns the object; the one key read from it decides the warning.
-        let warnings = &case["warnings"]["value"];
+        let warnings = case.get("warnings").unwrap().get("value").unwrap();
         assert_eq!(
             keys::anthropic_extra_usage_warning(settings),
-            warnings["anthropicExtraUsage"] != json!(false),
+            warnings.get("anthropicExtraUsage") != Some(&JsonValue::Bool(false)),
             "{label}"
         );
     }
 }
 
-/// `getLastChangelogVersion` reads the merged settings (a project value wins); `setLastChangelogVersion` writes the
-/// global file, merged into what it holds, and leaves the project file alone.
 #[test]
-fn config_settings_keys_last_changelog_version_writes_global() {
-    for case in fixture()["writes"].as_array().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
+fn last_changelog_version_writes_global() {
+    for case in fixture().get("writes").unwrap().as_array().unwrap() {
+        let dir = TempDir::new("changelog");
         let (agent, cwd) = (dir.path().join("agent"), dir.path().join("cwd"));
         fs::create_dir_all(&agent).unwrap();
         fs::create_dir_all(cwd.join(".pi")).unwrap();
-        if !case["before"].is_null() {
-            fs::write(agent.join("settings.json"), case["before"].to_string()).unwrap();
+        let before = case.get("before").unwrap();
+        if !before.is_null() {
+            fs::write(agent.join("settings.json"), before.to_string()).unwrap();
         }
         fs::write(cwd.join(".pi/settings.json"), r#"{"lastChangelogVersion":"9.9.9"}"#).unwrap();
+
         let mut manager = SettingsManager::create(&cwd, &agent, true);
-        assert_eq!(json!(manager.last_changelog_version()), case["seen"]);
+        let seen = manager
+            .last_changelog_version()
+            .map_or(JsonValue::Null, JsonValue::from);
+        assert_eq!(seen, *case.get("seen").unwrap());
+
         manager.set_last_changelog_version("1.2.3");
-        assert_eq!(json!(manager.last_changelog_version()), case["after"]);
+        let after = manager
+            .last_changelog_version()
+            .map_or(JsonValue::Null, JsonValue::from);
+        assert_eq!(after, *case.get("after").unwrap());
+
         assert_eq!(
             fs::read_to_string(agent.join("settings.json")).unwrap(),
-            case["global"].as_str().unwrap()
+            case.get("global").unwrap().as_str().unwrap()
         );
         assert_eq!(
             fs::read_to_string(cwd.join(".pi/settings.json")).unwrap(),
-            case["project"].as_str().unwrap()
+            case.get("project").unwrap().as_str().unwrap()
         );
     }
 }

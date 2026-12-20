@@ -23,7 +23,7 @@ pub struct LoginSlot {
 
 struct Login {
     signal: AbortSignal,
-    reply: Option<tokio::sync::oneshot::Sender<Option<String>>>,
+    reply: Option<ultron_async::channel::OneshotSender<Option<String>>>,
 }
 
 impl LoginSlot {
@@ -54,7 +54,7 @@ impl LoginSlot {
     }
 
     /// Login `id` waits for an answer on `sender`; false when it is no longer running.
-    fn prompting(&self, id: u64, sender: tokio::sync::oneshot::Sender<Option<String>>) -> bool {
+    fn prompting(&self, id: u64, sender: ultron_async::channel::OneshotSender<Option<String>>) -> bool {
         match self
             .logins
             .lock()
@@ -161,19 +161,29 @@ impl AuthInteraction for DialogInteraction {
             if self.signal.aborted() || cancel.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(CANCELLED.into());
             }
-            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let (sender, receiver) = ultron_async::oneshot_channel();
             if !self.slot.prompting(self.id, sender) {
                 return Err(CANCELLED.into());
             }
             (self.send)(LaneEvent::Login(self.id, LoginStep::Prompt(view)));
-            tokio::select! {
-                answer = receiver => match answer {
-                    Ok(Some(answer)) => Ok(answer),
-                    _ => Err(CANCELLED.into()),
-                },
-                () = self.signal.cancelled() => Err(CANCELLED.into()),
-                () = wait_cancelled(cancel.as_ref()) => Err(CANCELLED.into()),
-            }
+            let mut receiver = std::pin::pin!(receiver);
+            let mut sig_cancel = std::pin::pin!(self.signal.cancelled());
+            let mut opt_cancel = std::pin::pin!(wait_cancelled(cancel.as_ref()));
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                use std::task::Poll;
+                if let Poll::Ready(answer) = receiver.as_mut().poll(cx) {
+                    return Poll::Ready(match answer {
+                        Some(Some(answer)) => Ok(answer),
+                        _ => Err(CANCELLED.into()),
+                    });
+                }
+                if sig_cancel.as_mut().poll(cx).is_ready() || opt_cancel.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(CANCELLED.into()));
+                }
+                Poll::Pending
+            })
+            .await
         })
     }
 
@@ -233,11 +243,7 @@ fn run_oauth_login(
 ) -> Result<(), String> {
     let oauth = session_core::stored_auth::oauth_handler_with(env, provider, options)
         .ok_or_else(|| format!("{name} does not support oauth login"))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let credential = runtime.block_on(oauth.login(interaction))?;
+    let credential = ultron_async::block_on(oauth.login(interaction))?;
     if signal.aborted() {
         return Err(CANCELLED.into());
     }

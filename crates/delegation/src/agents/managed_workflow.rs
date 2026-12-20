@@ -1,4 +1,5 @@
 use super::*;
+use crate::json_ext::JsonExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkflowStatus {
@@ -24,7 +25,7 @@ pub(super) struct ManagedWorkflow {
     pub(super) nodes: Vec<Node>,
     pub(super) parent: Option<String>,
     pub(super) status: WorkflowStatus,
-    pub(super) completed_outputs: Map<String, Value>,
+    pub(super) completed_outputs: Map,
     pub(super) cancel: Signal,
     pub(super) started_at: f64,
     pub(super) updated_at: f64,
@@ -56,10 +57,10 @@ impl Agents {
             "updatedAt": json::number(wf.updated_at),
         });
         if let Some(ended) = wf.ended_at {
-            out["endedAt"] = json::number(ended);
+            out.set("endedAt", json::number(ended));
         }
         if let Some(error) = &wf.error {
-            out["error"] = json!(error);
+            out.set("error", json!(error));
         }
         out
     }
@@ -68,18 +69,28 @@ impl Agents {
         &self,
         id: String,
         nodes: Vec<Node>,
-        initial: Map<String, Value>,
+        initial: Map,
         cancel: Signal,
         parent: Option<String>,
     ) {
         let agents = self.clone();
         std::thread::spawn(move || {
-            let outputs =
-                agents.execute_workflow_graph(&id, &nodes, initial, Some(&cancel), parent.as_deref(), Some(&id));
+            let outputs = agents.execute_workflow_graph(
+                &id,
+                &nodes,
+                initial,
+                Some(&cancel),
+                parent.as_deref(),
+                Some(&id),
+            );
             let now = agents.now();
             let mut state = agents.state();
-            if let Some(record) = state.workflow_runs.iter_mut().find(|r| r["run"] == id.as_str()) {
-                record["endedAt"] = json::number(now);
+            if let Some(record) = state
+                .workflow_runs
+                .iter_mut()
+                .find(|r| r.at("run").as_str() == Some(id.as_str()))
+            {
+                record.set("endedAt", json::number(now));
             }
             if let Some(wf) = state.managed_workflows.get_mut(&id) {
                 wf.completed_outputs = outputs.clone();
@@ -88,9 +99,12 @@ impl Agents {
                     wf.status = WorkflowStatus::Stopped;
                     wf.ended_at = Some(now);
                 } else {
-                    let any_failed = outputs
-                        .values()
-                        .any(|o| matches!(o["status"].as_str(), Some("failed" | "exhausted" | "cancelled")));
+                    let any_failed = outputs.values().any(|o| {
+                        matches!(
+                            o.at("status").as_str(),
+                            Some("failed" | "exhausted" | "cancelled")
+                        )
+                    });
                     wf.status = if any_failed {
                         WorkflowStatus::Failed
                     } else {
@@ -98,9 +112,9 @@ impl Agents {
                     };
                     wf.ended_at = Some(now);
                     if any_failed {
-                        wf.error = outputs
-                            .values()
-                            .find_map(|o| o.get("error").and_then(Value::as_str).map(str::to_string));
+                        wf.error = outputs.values().find_map(|o| {
+                            o.get("error").and_then(Value::as_str).map(str::to_string)
+                        });
                     }
                 }
             }
@@ -109,7 +123,11 @@ impl Agents {
     }
 
     /// `workflows.start`: validates the graph and runs it asynchronously, returning `{id, status, ...}` at once.
-    pub(super) fn start_workflow(&self, nodes: Vec<Node>, parent: Option<&str>) -> Result<Value, String> {
+    pub(super) fn start_workflow(
+        &self,
+        nodes: Vec<Node>,
+        parent: Option<&str>,
+    ) -> Result<Value, String> {
         let id = format!("wf-{}", &random::uuid_v4()[..8]);
         let now = self.now();
         let cancel = Signal::new();
@@ -137,7 +155,7 @@ impl Agents {
     }
 
     /// `workflows.status`: inspects a managed workflow's live state and completed node outputs.
-    pub(super) fn workflow_status(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub(super) fn workflow_status(&self, payload: &Map) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["id"])?;
         let id = nonempty_string(payload.get("id"), "id")?;
         let state = self.state();
@@ -149,7 +167,7 @@ impl Agents {
     }
 
     /// `workflows.stop`: signals a running managed workflow to stop while preserving completed node outputs.
-    pub(super) fn stop_workflow(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub(super) fn stop_workflow(&self, payload: &Map) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["id", "reason"])?;
         let id = nonempty_string(payload.get("id"), "id")?;
         let reason = payload
@@ -181,7 +199,7 @@ impl Agents {
     }
 
     /// `workflows.resume`: resumes a stopped or failed managed workflow, skipping already-succeeded nodes.
-    pub(super) fn resume_workflow(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub(super) fn resume_workflow(&self, payload: &Map) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["id"])?;
         let id = nonempty_string(payload.get("id"), "id")?;
         let (nodes, initial, cancel, parent, resumed_from, view) = {
@@ -196,10 +214,10 @@ impl Agents {
             if wf.status == WorkflowStatus::Completed {
                 return Err(format!("Workflow {id} already completed"));
             }
-            let succeeded: Map<String, Value> = wf
+            let succeeded: Map = wf
                 .completed_outputs
                 .iter()
-                .filter(|(_, v)| v["status"] == "succeeded")
+                .filter(|(_, v)| v.at("status").as_str() == Some("succeeded"))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let resumed_from: Vec<String> = succeeded.keys().cloned().collect();
@@ -222,7 +240,7 @@ impl Agents {
         };
         self.spawn_managed_workflow(id, nodes, initial, cancel, parent);
         let mut out = view;
-        out["resumedFrom"] = json!(resumed_from);
+        out.set("resumedFrom", json!(resumed_from));
         Ok(out)
     }
 }
@@ -253,7 +271,12 @@ mod workflow_state_machine_tests {
             "outputDescription": "test"
         });
         agents
-            .handle("agents.register", json!({ "definition": def }), "main", None)
+            .handle(
+                "agents.register",
+                json!({ "definition": def }),
+                "main",
+                None,
+            )
             .unwrap();
     }
 
@@ -264,11 +287,11 @@ mod workflow_state_machine_tests {
     #[test]
     fn workflow_foreach_fans_out_and_enforces_max_items() {
         let mut opts = test_options();
-        opts.deterministic = Some(Arc::new(|req| match req.definition["id"].as_str() {
+        opts.deterministic = Some(Arc::new(|req| match req.definition.at("id").as_str() {
             Some("list-items") => Ok(json!({ "items": [2, 3, 5] })),
             Some("double-item") => {
-                let n = req.input["x"].as_i64().unwrap();
-                let mul = req.input["mul"].as_i64().unwrap_or(2);
+                let n = req.input.at("x").as_i64().unwrap();
+                let mul = req.input.at("mul").as_i64().unwrap_or(2);
                 Ok(json!({ "out": n * mul }))
             }
             other => Err(format!("unexpected def {other:?}")),
@@ -295,10 +318,10 @@ mod workflow_state_machine_tests {
             }),
         )
         .unwrap();
-        assert_eq!(result["mapped"]["status"], "succeeded");
+        assert_eq!(result.at("mapped").at("status").as_str(), Some("succeeded"));
         assert_eq!(
-            result["mapped"]["value"],
-            json!([{ "out": 20 }, { "out": 30 }, { "out": 50 }])
+            result.at("mapped").at("value"),
+            &json!([{ "out": 20 }, { "out": 30 }, { "out": 50 }])
         );
 
         let capped = call(
@@ -317,15 +340,22 @@ mod workflow_state_machine_tests {
             }),
         )
         .unwrap();
-        assert_eq!(capped["mapped"]["status"], "failed");
-        assert!(capped["mapped"]["error"].as_str().unwrap().contains("maxItems"));
+        assert_eq!(capped.at("mapped").at("status").as_str(), Some("failed"));
+        assert!(
+            capped
+                .at("mapped")
+                .at("error")
+                .as_str()
+                .unwrap()
+                .contains("maxItems")
+        );
     }
 
     #[test]
     fn workflow_bounded_loop_converges_and_exhausts() {
         let mut opts = test_options();
         opts.deterministic = Some(Arc::new(|req| {
-            let n = req.input["n"].as_i64().unwrap_or(0) + 1;
+            let n = req.input.at("n").as_i64().unwrap_or(0) + 1;
             Ok(json!({ "n": n, "done": n >= 3 }))
         }));
         let (agents, _rx) = Agents::new(opts);
@@ -345,10 +375,19 @@ mod workflow_state_machine_tests {
             }),
         )
         .unwrap();
-        assert_eq!(converged["iter"]["status"], "succeeded");
-        assert_eq!(converged["iter"]["value"]["n"], 3);
-        assert_eq!(converged["iter"]["loop"]["outcome"], "converged");
-        assert_eq!(converged["iter"]["loop"]["rounds"], 3);
+        assert_eq!(
+            converged.at("iter").at("status").as_str(),
+            Some("succeeded")
+        );
+        assert_eq!(converged.at("iter").at("value").at("n").as_i64(), Some(3));
+        assert_eq!(
+            converged.at("iter").at("loop").at("outcome").as_str(),
+            Some("converged")
+        );
+        assert_eq!(
+            converged.at("iter").at("loop").at("rounds").as_u64(),
+            Some(3)
+        );
 
         let exhausted = call(
             &agents,
@@ -363,9 +402,18 @@ mod workflow_state_machine_tests {
             }),
         )
         .unwrap();
-        assert_eq!(exhausted["iter"]["status"], "exhausted");
-        assert_eq!(exhausted["iter"]["loop"]["outcome"], "exhausted");
-        assert_eq!(exhausted["iter"]["loop"]["rounds"], 2);
+        assert_eq!(
+            exhausted.at("iter").at("status").as_str(),
+            Some("exhausted")
+        );
+        assert_eq!(
+            exhausted.at("iter").at("loop").at("outcome").as_str(),
+            Some("exhausted")
+        );
+        assert_eq!(
+            exhausted.at("iter").at("loop").at("rounds").as_u64(),
+            Some(2)
+        );
     }
 
     #[test]
@@ -378,27 +426,29 @@ mod workflow_state_machine_tests {
         let b_counter = b_runs.clone();
 
         let mut opts = test_options();
-        opts.deterministic = Some(Arc::new(move |req| match req.definition["id"].as_str() {
-            Some("node-a") => {
-                a_counter.fetch_add(1, Ordering::SeqCst);
-                Ok(json!({ "val": 42 }))
-            }
-            Some("node-b") => {
-                let attempt = b_counter.fetch_add(1, Ordering::SeqCst);
-                if attempt == 0 {
-                    if let Some(tx) = jsrt::sync::lock(&b_started_tx).take() {
-                        let _ = tx.send(());
-                    }
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    while !req.signal.is_aborted() && Instant::now() < deadline {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    return Err("stopped mid-flight".into());
+        opts.deterministic = Some(Arc::new(move |req| {
+            match req.definition.at("id").as_str() {
+                Some("node-a") => {
+                    a_counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({ "val": 42 }))
                 }
-                let v = req.input["val"].as_i64().unwrap();
-                Ok(json!({ "final": v + 8 }))
+                Some("node-b") => {
+                    let attempt = b_counter.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        if let Some(tx) = jsrt::sync::lock(&b_started_tx).take() {
+                            let _ = tx.send(());
+                        }
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while !req.signal.is_aborted() && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        return Err("stopped mid-flight".into());
+                    }
+                    let v = req.input.at("val").as_i64().unwrap();
+                    Ok(json!({ "final": v + 8 }))
+                }
+                other => Err(format!("unexpected {other:?}")),
             }
-            other => Err(format!("unexpected {other:?}")),
         }));
         let (agents, _rx) = Agents::new(opts);
         let obj = json!({ "type": "object" });
@@ -416,19 +466,24 @@ mod workflow_state_machine_tests {
             }),
         )
         .unwrap();
-        let wf_id = started["id"].as_str().unwrap().to_string();
-        assert_eq!(started["status"], "running");
+        let wf_id = started.at("id").as_str().unwrap().to_string();
+        assert_eq!(started.at("status").as_str(), Some("running"));
 
         b_started_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("node_b should start after node_a completes");
 
         let mid = call(&agents, "workflows.status", json!({ "id": wf_id })).unwrap();
-        assert_eq!(mid["completed"], json!(["a"]));
-        assert_eq!(mid["pending"], json!(["b"]));
+        assert_eq!(mid.at("completed"), &json!(["a"]));
+        assert_eq!(mid.at("pending"), &json!(["b"]));
 
-        let stopped = call(&agents, "workflows.stop", json!({ "id": wf_id, "reason": "pause" })).unwrap();
-        assert_eq!(stopped["status"], "stopped");
+        let stopped = call(
+            &agents,
+            "workflows.stop",
+            json!({ "id": wf_id, "reason": "pause" }),
+        )
+        .unwrap();
+        assert_eq!(stopped.at("status").as_str(), Some("stopped"));
 
         let wait_stopped = Instant::now() + Duration::from_secs(5);
         while b_runs.load(Ordering::SeqCst) < 1 && Instant::now() < wait_stopped {
@@ -437,21 +492,31 @@ mod workflow_state_machine_tests {
         std::thread::sleep(Duration::from_millis(50));
 
         let resumed = call(&agents, "workflows.resume", json!({ "id": wf_id })).unwrap();
-        assert_eq!(resumed["status"], "running");
-        assert_eq!(resumed["resumedFrom"], json!(["a"]));
+        assert_eq!(resumed.at("status").as_str(), Some("running"));
+        assert_eq!(resumed.at("resumedFrom"), &json!(["a"]));
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let done = loop {
             let st = call(&agents, "workflows.status", json!({ "id": wf_id })).unwrap();
-            if st["status"] != "running" {
+            if st.at("status").as_str() != Some("running") {
                 break st;
             }
-            assert!(Instant::now() < deadline, "resumed workflow did not finish: {st}");
+            assert!(
+                Instant::now() < deadline,
+                "resumed workflow did not finish: {st}"
+            );
             std::thread::sleep(Duration::from_millis(15));
         };
-        assert_eq!(done["status"], "completed");
-        assert_eq!(done["outputs"]["b"]["value"]["final"], 50);
-        assert_eq!(a_runs.load(Ordering::SeqCst), 1, "node_a must NOT re-run on resume");
+        assert_eq!(done.at("status").as_str(), Some("completed"));
+        assert_eq!(
+            done.at("outputs").at("b").at("value").at("final").as_i64(),
+            Some(50)
+        );
+        assert_eq!(
+            a_runs.load(Ordering::SeqCst),
+            1,
+            "node_a must NOT re-run on resume"
+        );
         assert_eq!(
             b_runs.load(Ordering::SeqCst),
             2,

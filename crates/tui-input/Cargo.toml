@@ -1,0 +1,18 @@
+[package]
+name = "ultron-tui-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tui_input"
+
+[dependencies]
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+tui_ansi = { package = "ultron-tui-ansi", path = "../tui-ansi" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_unicode = { path = "../../libs/ultron_unicode" }
+
+[lints]
+workspace = true

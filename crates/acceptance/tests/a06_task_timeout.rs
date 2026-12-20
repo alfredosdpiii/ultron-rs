@@ -5,7 +5,8 @@
 
 use delegation::host::{ChildRunner, Delegation, DelegationOptions};
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,12 +45,12 @@ fn acceptance_a06_task_past_its_timeout_is_cancelled_with_a_durable_cancelled_re
             "main",
         )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap().to_string();
-    assert_eq!(spawned["timeout_ms"], 50);
+    let id = spawned.at("rlm_child_id").as_str().unwrap().to_string();
+    assert_eq!(spawned.at("timeout_ms"), 50);
     let waited = first.wait(std::slice::from_ref(&id), Some(Duration::from_secs(120)));
     let result = waited[0].1.as_ref().unwrap();
-    assert_eq!(result["status"], "cancelled", "{result}");
-    assert_eq!(result["error"], "Ultron task exceeded 50ms timeout");
+    assert_eq!(result.at("status"), "cancelled", "{result}");
+    assert_eq!(result.at("error"), "Ultron task exceeded 50ms timeout");
     first.close();
 
     // A new host over the same journal sees the committed terminal result.
@@ -58,11 +59,11 @@ fn acceptance_a06_task_past_its_timeout_is_cancelled_with_a_durable_cancelled_re
         .tasks()
         .unwrap()
         .into_iter()
-        .find(|t| t["id"] == id.as_str())
+        .find(|t| t.at("id") == id.as_str())
         .unwrap();
-    assert_eq!(task["state"], "cancelled", "{task}");
-    assert_eq!(task["result"]["status"], "cancelled");
-    assert_eq!(task["result"]["error"], "Ultron task exceeded 50ms timeout");
+    assert_eq!(task.at("state"), "cancelled", "{task}");
+    assert_eq!(task.at("result").at("status"), "cancelled");
+    assert_eq!(task.at("result").at("error"), "Ultron task exceeded 50ms timeout");
     reopened.close();
 
     // The range is bounded: a timeout outside 1..=3600000 is refused before admission.

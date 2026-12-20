@@ -1,26 +1,25 @@
-//! The summary attempts of a compaction or a summarized navigation (`drive/structural.ts`), as both a run's
-//! compaction ([`super::Run`]) and a structural operation outside a run journal them: `summary.deciding` before any
-//! request, then per attempt `summary.ready` (`nextAttempt`), `summary.effect_pending` (`attempt`, `usageIds`)
-//! before the request and with it (`request{index, usageId}`), and `summary.retry_wait` (`notBefore`,
-//! `errorMessage`) between attempts.
+//! The summary attempts of a compaction or a summarized navigation (`drive/structural.ts`), as
+//! both a run's compaction ([`super::Run`]) and a structural operation outside a run journal them.
 
 use super::OpAt;
 use crate::ns::OP_STATE;
 use crate::{Session, Write, lock_clock};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 /// A summary request's `streamOptions`: the generation defaults, never deferred.
 fn stream_options() -> Value {
     let mut options = super::stream_options();
-    options["deferred"] = false.into();
+    if let Some(obj) = options.as_object_mut() {
+        obj.insert("deferred".into(), false.into());
+    }
     options
 }
 
-/// The operation an attempt's states belong to: its id, the scope every state starts with (`control`, `settings`,
-/// `latestAssistantEntryId`) and its task (`Null`: none).
+/// The operation an attempt's states belong to: its id, the scope every state starts with, and
+/// its task (`Null`: none).
 pub struct Scope {
     pub operation_id: String,
-    pub base: Map<String, Value>,
+    pub base: Map,
     pub task: Value,
 }
 
@@ -43,8 +42,8 @@ impl Scope {
     }
 }
 
-/// The summary request of one operation: its context, the attempt in progress (1-based) and the usage id of that
-/// attempt's request.
+/// The summary request of one operation: its context, the attempt in progress (1-based) and the
+/// usage id of that attempt's request.
 #[derive(Clone, Debug)]
 pub struct SummaryAttempt {
     context: Value,
@@ -53,16 +52,16 @@ pub struct SummaryAttempt {
 }
 
 impl SummaryAttempt {
-    /// The first attempt of a summary that commits as `result_entry_id`, requested with `configuration` (the lane's)
-    /// under `retry_policy`.
+    /// The first attempt of a summary that commits as `result_entry_id`, requested with
+    /// `configuration` under `retry_policy`.
     pub fn new(result_entry_id: &str, configuration: Value, retry_policy: Value) -> SummaryAttempt {
         SummaryAttempt {
-            context: json!({
-                "resultEntryId": result_entry_id,
-                "configuration": configuration,
-                "streamOptions": stream_options(),
-                "retryPolicy": retry_policy,
-            }),
+            context: json_object!(
+                "resultEntryId" => result_entry_id,
+                "configuration" => configuration,
+                "streamOptions" => stream_options(),
+                "retryPolicy" => retry_policy,
+            ),
             attempt: 1,
             usage_id: None,
         }
@@ -72,43 +71,54 @@ impl SummaryAttempt {
         self.attempt
     }
 
-    /// Start the attempt in progress: `summary.ready`, `summary.effect_pending`, then the same with its request
-    /// and a new usage id, each its own transaction.
+    /// Start the attempt in progress: `summary.ready`, `summary.effect_pending`, then the same
+    /// with its request and a new usage id, each its own transaction.
     pub fn start(&mut self, session: &mut Session, scope: &Scope) -> Result<(), String> {
         self.usage_id = None;
         session.commit(&[scope.write(
             OpAt::SummaryReady,
             vec![
                 ("summaryContext", self.context.clone()),
-                ("nextAttempt", json!(self.attempt)),
+                ("nextAttempt", Value::from(self.attempt)),
             ],
         )])?;
         session.commit(&[scope.write(OpAt::SummaryEffectPending, self.pending_fields())])?;
         let usage_id = lock_clock(&session.clock()).next_id();
         let mut requested = self.pending_fields();
-        requested.push(("request", json!({"index": 0, "usageId": usage_id})));
+        requested.push((
+            "request",
+            json_object!("index" => 0, "usageId" => usage_id.as_str()),
+        ));
         session.commit(&[scope.write(OpAt::SummaryEffectPending, requested)])?;
         self.usage_id = Some(usage_id);
         Ok(())
     }
 
-    /// The wait after a failed attempt ended (`runStructuralRetryWait`): start the next one.
+    /// The wait after a failed attempt ended: start the next one.
     pub fn retry(&mut self, session: &mut Session, scope: &Scope) -> Result<(), String> {
         self.attempt += 1;
         self.start(session, scope)
     }
 
-    /// A retryable failed attempt (`publishAttemptResult`): its response's usage row (when it reported one) and
-    /// `summary.retry_wait` until `not_before` with the next attempt and the error.
-    pub fn retry_wait(&self, scope: &Scope, usage: Option<&Value>, error: &str, not_before: i64) -> Vec<Write> {
-        let mut writes: Vec<Write> = usage.and_then(|usage| self.usage_row(usage)).into_iter().collect();
+    /// A retryable failed attempt: its response's usage row and `summary.retry_wait`.
+    pub fn retry_wait(
+        &self,
+        scope: &Scope,
+        usage: Option<&Value>,
+        error: &str,
+        not_before: i64,
+    ) -> Vec<Write> {
+        let mut writes: Vec<Write> = usage
+            .and_then(|usage| self.usage_row(usage))
+            .into_iter()
+            .collect();
         writes.push(scope.write(
             OpAt::SummaryRetryWait,
             vec![
                 ("summaryContext", self.context.clone()),
-                ("nextAttempt", json!(self.attempt + 1)),
-                ("notBefore", json!(not_before)),
-                ("errorMessage", json!(error)),
+                ("nextAttempt", Value::from(self.attempt + 1)),
+                ("notBefore", Value::from(not_before)),
+                ("errorMessage", Value::from(error)),
             ],
         ));
         writes
@@ -117,7 +127,10 @@ impl SummaryAttempt {
     /// The summary response arrived: its usage row, with the state that lists it.
     pub fn record_usage(&self, scope: &Scope, usage: &Value) -> Vec<Write> {
         match self.usage_row(usage) {
-            Some(row) => vec![row, scope.write(OpAt::SummaryEffectPending, self.pending_fields())],
+            Some(row) => vec![
+                row,
+                scope.write(OpAt::SummaryEffectPending, self.pending_fields()),
+            ],
             None => Vec::new(),
         }
     }
@@ -128,10 +141,11 @@ impl SummaryAttempt {
     }
 
     fn pending_fields(&self) -> Vec<(&'static str, Value)> {
+        let ids: Vec<Value> = self.usage_id.iter().cloned().map(Value::from).collect();
         vec![
             ("summaryContext", self.context.clone()),
-            ("attempt", json!(self.attempt)),
-            ("usageIds", json!(self.usage_id.iter().collect::<Vec<_>>())),
+            ("attempt", Value::from(self.attempt)),
+            ("usageIds", Value::Array(ids)),
         ]
     }
 

@@ -4,6 +4,7 @@
 //! refused instead of running the child on the root's model (A04). Private HOME and agent/server dirs, a scripted
 //! Anthropic server on 127.0.0.1.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use common::{Naming, Sandbox, anthropic_text, anthropic_tool, assert_private_home, mock_server, tool_result_text};
@@ -41,16 +42,16 @@ fn cli_frame_naming_another_catalog_model_calls_it_and_spawn_refuses_an_unknown_
     let requests = seen.lock().unwrap().requests.clone();
     assert_eq!(requests.len(), 3, "{requests:#?}");
     // The frame's request went to the named model, with the frame's own system prompt and the session's key.
-    assert_eq!(requests[1]["body"]["model"], other.as_str());
+    assert_eq!(requests[1].at("body").at("model"), other.as_str());
     assert!(
-        requests[1]["body"]["system"]
+        requests[1].at("body").at("system")
             .to_string()
             .contains("You are an inference frame inside Ultron"),
         "{}",
-        requests[1]["body"]
+        requests[1].at("body")
     );
-    assert_eq!(requests[0]["body"]["model"], "claude-sonnet-4-5");
-    let result = tool_result_text(&requests[2]["body"], "toolu_f").unwrap();
+    assert_eq!(requests[0].at("body").at("model"), "claude-sonnet-4-5");
+    let result = tool_result_text(requests[2].at("body").as_value(), "toolu_f").unwrap();
     assert_eq!(
         result,
         "refused: model must be provider/model naming a known model, not nope/not-a-model\nframe: hello from the frame model"

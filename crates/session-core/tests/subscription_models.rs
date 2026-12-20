@@ -41,7 +41,7 @@ fn subscription_ids(env: &RunEnv) -> Vec<String> {
 
 #[test]
 fn session_core_subscription_models_are_listed_when_claude_code_is_installed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let claude = dir.path().join("claude");
     std::fs::write(&claude, "#!/bin/sh\nexit 97\n").unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -62,7 +62,7 @@ fn session_core_subscription_models_are_listed_when_claude_code_is_installed() {
 
 #[test]
 fn session_core_subscription_models_are_absent_without_claude_code() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let env = env(dir.path(), &dir.path().join("missing").join("claude"));
     assert!(subscription_ids(&env).is_empty());
 }

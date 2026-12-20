@@ -3,10 +3,11 @@
 //! kernel runs the real runtime.py from a copy of its directory whose `autoreview_api.run_file` (the review cell's
 //! entry) is replaced by a probe that records what it finds. New in Rust: literal expectations.
 
+use crate::common::JsonIndexExt;
 use ai::retry::RetryPolicy;
 use ai::{HttpRequest, HttpResponse, Model, Transport};
 use review::engine::{EngineOptions, KernelEngine, ModelResolver, ReviewEngine};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ impl Transport for NoCalls {
 }
 
 fn model() -> Model {
-    serde_json::from_value(json!({
+    crate::common::from_value(json!({
         "id": "frames", "name": "frames", "api": "openai-completions", "provider": "stub", "baseUrl": "http://fake.invalid/v1",
         "reasoning": false, "input": ["text"], "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
         "contextWindow": 128000, "maxTokens": 8192,
@@ -38,7 +39,7 @@ fn model() -> Model {
 
 /// runtime.py and its modules, copied, with the probe as `autoreview_api`.
 fn probe_runtime(root: &Path) -> PathBuf {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm");
     let target = root.join("rlm");
     std::fs::create_dir(&target).unwrap();
     for entry in std::fs::read_dir(&source).unwrap().flatten() {
@@ -80,7 +81,7 @@ fn review_w17e_a_review_kernel_sees_the_session_path_not_the_process_path() {
         .map(|dir| dir.join("sh"))
         .find(|sh| sh.is_file())
         .unwrap_or_else(|| panic!("this process's PATH has no sh: {process_path}"));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let bin = root.join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -94,15 +95,15 @@ fn review_w17e_a_review_kernel_sees_the_session_path_not_the_process_path() {
         session.push((kernel::env::PYTHON_ENV.into(), python));
     }
     let seen = review(&root, runtime.clone(), Some(session));
-    assert_eq!(seen["fake"], json!(fake.display().to_string()), "{seen}");
-    assert_eq!(seen["sh"], Value::Null, "{seen}");
-    assert_eq!(seen["model"], "stub/frames");
+    assert_eq!(seen.k("fake"), json!(fake.display().to_string()), "{seen}");
+    assert_eq!(seen.k("sh"), Value::Null, "{seen}");
+    assert_eq!(seen.k("model"), "stub/frames");
 
     // Without a session environment the kernel has this process's (the control: the probe sees sh there).
     let control = review(&root, runtime, None);
-    assert_eq!(control["fake"], Value::Null, "{control}");
+    assert_eq!(control.k("fake"), Value::Null, "{control}");
     assert_eq!(
-        Path::new(control["sh"].as_str().unwrap()).file_name(),
+        Path::new(control.k("sh").as_str().unwrap()).file_name(),
         process_sh.file_name(),
         "{control}"
     );

@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
-use tui::markdown_tokens;
+use tui::keybindings::KeybindingsManager;
+use tui::marked::markdown_tokens;
 use tui::{Component, Spacer, Text};
-use tui::{Markdown, MarkdownOptions};
+use tui::markdown::{Markdown, MarkdownOptions};
 
 use crate::components::{bold, format_key_text, format_tokens, markdown_theme};
 use jsrt::number;
@@ -609,7 +609,7 @@ impl Component for MarkdownNotice {
 pub struct LexedNotice {
     pub theme: Rc<Theme>,
     pub title: String,
-    pub tokens: Vec<tui::Token>,
+    pub tokens: Vec<tui::markdown::Token>,
 }
 
 impl Component for LexedNotice {
@@ -618,7 +618,7 @@ impl Component for LexedNotice {
     }
 }
 
-fn notice_lines(t: &Rc<Theme>, title: &str, tokens: Vec<tui::Token>, width: usize) -> Vec<String> {
+fn notice_lines(t: &Rc<Theme>, title: &str, tokens: Vec<tui::markdown::Token>, width: usize) -> Vec<String> {
     let border = t.fg(Fg::Border, &"─".repeat(width.max(1)));
     let mut lines = vec![border.clone()];
     lines.extend(Text::new(&bold(&t.fg(Fg::Accent, title)), 1, 0, None).render(width));

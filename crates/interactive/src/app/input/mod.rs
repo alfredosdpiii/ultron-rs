@@ -52,7 +52,7 @@ impl App {
         if let Some((height, width)) = parse_cell_size_response(data) {
             if height > 0 && width > 0 {
                 let mut images = self.chat.image_settings();
-                images.cell = tui::Dimensions {
+                images.cell = tui::image::Dimensions {
                     width_px: width,
                     height_px: height,
                 };
@@ -91,7 +91,7 @@ impl App {
     }
 
     fn handle_modal_key(&mut self, data: &str) -> bool {
-        if tui::is_key_release(data) {
+        if tui::keys::is_key_release(data) {
             return true;
         }
         if self.recovering {

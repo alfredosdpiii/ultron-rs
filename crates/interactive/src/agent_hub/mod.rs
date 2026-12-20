@@ -16,9 +16,9 @@ use std::rc::Rc;
 
 use crate::outline::FrameBrowser;
 use theme::{Fg, Theme};
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::parse_sgr_mouse;
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::mouse::parse_sgr_mouse;
 
 use crate::chat::{ChatStyle, ChatView};
 use crate::copy_targets::TranscriptEntry;
@@ -243,7 +243,7 @@ impl AgentHub {
         } else {
             ordered
                 .into_iter()
-                .filter(|r| tui::fuzzy_match(&query, &r.id.to_lowercase()).matches)
+                .filter(|r| tui::fuzzy::fuzzy_match(&query, &r.id.to_lowercase()).matches)
                 .collect()
         };
         self.children = roster.iter().filter_map(|r| r.parent_id.clone()).collect();
@@ -289,7 +289,7 @@ impl AgentHub {
         self.keys.matches(data, id)
     }
 
-    fn handle_roster_mouse(&mut self, mouse: tui::SgrMouse) -> HubEvent {
+    fn handle_roster_mouse(&mut self, mouse: tui::mouse::SgrMouse) -> HubEvent {
         let row = usize::try_from(mouse.row)
             .ok()
             .and_then(|r| self.hit_rows.get(r).copied().flatten());
@@ -495,7 +495,7 @@ impl AgentHub {
     }
 }
 
-fn handle_viewer_mouse(v: &mut Viewer, mouse: tui::SgrMouse) -> HubEvent {
+fn handle_viewer_mouse(v: &mut Viewer, mouse: tui::mouse::SgrMouse) -> HubEvent {
     if let Some(wheel) = mouse.wheel {
         v.browser.body.scroll(wheel * 3);
         v.follow = v.browser.body.offset >= v.browser.body.max_offset();

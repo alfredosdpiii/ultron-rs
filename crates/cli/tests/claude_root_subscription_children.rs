@@ -11,7 +11,8 @@
 //! `rlm.childModel` whose provider is a loopback listener that must never be reached. Rust-only behavior (the
 //! TypeScript `ultron claude` refuses persistent children), so the expectations are literal.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
@@ -52,8 +53,8 @@ impl Server {
                 .lines
                 .recv_timeout(HANG_GUARD)
                 .unwrap_or_else(|e| panic!("no answer to {method} within the hang guard: {e}"));
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::from_json_str(&text).unwrap();
+            if message.at("id") == id {
                 return message;
             }
         }
@@ -61,7 +62,7 @@ impl Server {
 
     fn cell(&mut self, code: &str) -> String {
         let reply = self.call("tools/call", json!({"name": "rlm", "arguments": {"code": code}}));
-        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+        reply.at("result").at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 }
 
@@ -78,7 +79,7 @@ fn inspect(socket: &Path, request: &str) -> Value {
     .unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();
-    serde_json::from_str(&line).unwrap()
+    ultron_json::from_json_str(&line).unwrap()
 }
 
 /// A loopback listener that counts connections and answers none: the paid provider nothing may reach.
@@ -101,16 +102,16 @@ fn runs(log: &Path) -> Vec<Value> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|line| ultron_json::parse(line).unwrap())
         .filter(|record| record.get("frames").is_some())
         .collect()
 }
 
 fn argv_value<'a>(record: &'a Value, flag: &str) -> &'a str {
-    let argv = record["argv"].as_array().unwrap();
+    let argv = record.at("argv").as_array().unwrap();
     let at = argv
         .iter()
-        .position(|a| a == flag)
+        .position(|a| a.as_str() == Some(flag))
         .unwrap_or_else(|| panic!("{flag}: {record}"));
     argv[at + 1].as_str().unwrap()
 }
@@ -120,17 +121,17 @@ fn argv_value<'a>(record: &'a Value, flag: &str) -> &'a str {
 fn assert_subscription_run(record: &Value) {
     assert_eq!(argv_value(record, "--max-turns"), "1", "{record}");
     assert_eq!(argv_value(record, "--permission-mode"), "dontAsk", "{record}");
-    let tools: Vec<&str> = record["mcp"]["ultron"]["tools"]
+    let tools: Vec<&str> = record.at("mcp").at("ultron").at("tools")
         .as_array()
         .unwrap_or_else(|| panic!("no inert inventory: {record}"))
         .iter()
-        .map(|t| t["name"].as_str().unwrap())
+        .map(|t| t.at("name").as_str().unwrap())
         .collect();
     assert_eq!(tools, ["rlm"], "{record}");
 }
 
 fn frames_text(record: &Value) -> String {
-    record["frames"].to_string()
+    record.at("frames").to_string()
 }
 
 fn start(root: &Path, paid: u16, args: &[&str]) -> (Server, PathBuf, PathBuf) {
@@ -151,7 +152,7 @@ fn start(root: &Path, paid: u16, args: &[&str]) -> (Server, PathBuf, PathBuf) {
         json!({"providers": {"groq": {"baseUrl": format!("http://127.0.0.1:{paid}/v1")}}}).to_string(),
     )
     .unwrap();
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../session-core/fixtures/ai/claude-subscription/claude");
     let log = root.join("claude.jsonl");
     let socket = root.join("r/s.sock");
     let p = |s: &str| root.join(s).display().to_string();
@@ -216,7 +217,7 @@ fn close(mut server: Server) {
 
 #[test]
 fn claude_root_subscription_children_keep_children_run_on_the_roots_subscription_and_take_follow_ups() {
-    let dir = tempfile::Builder::new().prefix("ucs-").tempdir_in("/tmp").unwrap();
+    let dir = crate::test_temp::Builder::new().prefix("ucs-").tempdir_in("/tmp").unwrap();
     let (paid, hits) = paid_provider();
     let (mut server, log, socket) = start(dir.path(), paid, &[]);
 
@@ -258,12 +259,12 @@ fn claude_root_subscription_children_keep_children_run_on_the_roots_subscription
     // The children's responses are the session's sub-agent usage (`usage.report`, what `ultron usage` prints), on
     // the subscription models they ran as, priced as notional subscription usage: nothing reported as billed.
     let report = inspect(&socket, "usage.report");
-    let usage = &report["result"]["usage"];
-    let models: Vec<(&str, u64)> = usage["models"]
+    let usage = report.at("result").at("usage").as_value();
+    let models: Vec<(&str, u64)> = usage.at("models")
         .as_array()
         .unwrap_or_else(|| panic!("{report}"))
         .iter()
-        .map(|m| (m["model"].as_str().unwrap(), m["responses"].as_u64().unwrap()))
+        .map(|m| (m.at("model").as_str().unwrap(), m.at("responses").as_u64().unwrap()))
         .collect();
     assert_eq!(
         models,
@@ -273,10 +274,10 @@ fn claude_root_subscription_children_keep_children_run_on_the_roots_subscription
         ],
         "{report}"
     );
-    let subagents = &usage["lanes"]["subagents"];
-    assert_eq!(subagents["responses"], 3, "{report}");
+    let subagents = usage.at("lanes").at("subagents").as_value();
+    assert_eq!(subagents.at("responses"), 3, "{report}");
     assert_eq!(
-        subagents["cost"],
+        subagents.at("cost"),
         json!({"reportedUsd": null, "subscriptionUsd": 0, "unpricedResponses": 0})
     );
     close(server);
@@ -286,7 +287,7 @@ fn claude_root_subscription_children_keep_children_run_on_the_roots_subscription
 
 #[test]
 fn claude_root_subscription_children_a_retained_typed_agent_continues_on_the_subscription() {
-    let dir = tempfile::Builder::new().prefix("uct-").tempdir_in("/tmp").unwrap();
+    let dir = crate::test_temp::Builder::new().prefix("uct-").tempdir_in("/tmp").unwrap();
     let (paid, hits) = paid_provider();
     let (mut server, log, _) = start(dir.path(), paid, &[]);
     let definition = json!({
@@ -323,7 +324,7 @@ fn claude_root_subscription_children_a_retained_typed_agent_continues_on_the_sub
 
 #[test]
 fn claude_root_subscription_children_follow_the_roots_model_for_in_memory_and_kept_children() {
-    let dir = tempfile::Builder::new().prefix("ucr-").tempdir_in("/tmp").unwrap();
+    let dir = crate::test_temp::Builder::new().prefix("ucr-").tempdir_in("/tmp").unwrap();
     let (paid, hits) = paid_provider();
     // The launcher passes the root's `--model sonnet` as `--root-model sonnet`.
     let (mut server, log, _) = start(dir.path(), paid, &["--root-model", "sonnet", "--children", "ultron"]);

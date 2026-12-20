@@ -56,7 +56,7 @@ fn app(provider: &str) -> (App, Rc<Sent>) {
     (app, calls)
 }
 
-fn opened(messages: Vec<serde_json::Value>) -> LaneEvent {
+fn opened(messages: Vec<ultron_json::JsonValue>) -> LaneEvent {
     LaneEvent::Opened(SessionOpened {
         session_id: "sess".into(),
         session_file: None,
@@ -68,7 +68,7 @@ fn opened(messages: Vec<serde_json::Value>) -> LaneEvent {
 fn screen(app: &mut App) -> String {
     app.render(100, 60)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l))
+        .map(|l| tui::utils::strip_terminal_sequences(l))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -83,7 +83,7 @@ fn interactive_startup_asks_for_the_changelog_only_for_a_session_without_message
     assert_eq!(changelog(&calls), 1);
     let (mut resumed, calls) = app("openai");
     resumed.apply(opened(vec![
-        serde_json::json!({"role": "user", "content": "hi", "timestamp": 1}),
+        json!({"role": "user", "content": "hi", "timestamp": 1}),
     ]));
     assert_eq!(changelog(&calls), 0);
 }

@@ -2,10 +2,11 @@
 //! binary appends its milestones to the named file as `{at, origin, pid, label}` JSON lines; unset, nothing is written.
 //! The trace file lives in the test's private directory.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 use crate::tui_harness;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::Write;
 use std::process::Stdio;
 
@@ -47,13 +48,13 @@ fn cli_rpc_startup_trace_appends_milestones_as_json_lines() {
     let lines: Vec<Value> = std::fs::read_to_string(&trace)
         .unwrap()
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect();
-    assert_eq!(lines[0]["label"], "cli.native");
+    assert_eq!(lines[0].at("label"), "cli.native");
     let mine: Vec<&str> = lines
         .iter()
-        .filter(|l| l["pid"] == pid)
-        .map(|l| l["label"].as_str().unwrap())
+        .filter(|l| l.at("pid") == pid)
+        .map(|l| l.at("label").as_str().unwrap())
         .collect();
     // The CLI process's milestones in TS order (main.ts, native-command.ts, rpc-native.ts:56-94, server.ts,
     // session-worker-manager.ts): its foreground server starts first, the client runtime opens after it, services are
@@ -76,17 +77,17 @@ fn cli_rpc_startup_trace_appends_milestones_as_json_lines() {
     );
     let ours: Vec<&Value> = lines
         .iter()
-        .filter(|l| l["pid"] == pid && l["label"].as_str().unwrap().starts_with("rpc."))
+        .filter(|l| l.at("pid") == pid && l.at("label").as_str().unwrap().starts_with("rpc."))
         .collect();
     for line in &ours {
         let keys: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["at", "origin", "pid", "label"]);
-        let (at, origin) = (line["at"].as_f64().unwrap(), line["origin"].as_f64().unwrap());
+        let (at, origin) = (line.at("at").as_f64().unwrap(), line.at("origin").as_f64().unwrap());
         assert!(origin > 1.6e12 && origin <= at, "{line}");
     }
     for pair in ours.windows(2) {
-        assert!(pair[0]["at"].as_f64() <= pair[1]["at"].as_f64(), "{pair:?}");
-        assert_eq!(pair[0]["origin"], pair[1]["origin"], "one time origin per process");
+        assert!(pair[0].at("at").as_f64() <= pair[1].at("at").as_f64(), "{pair:?}");
+        assert_eq!(pair[0].at("origin"), pair[1].at("origin"), "one time origin per process");
     }
 
     // Unset: no trace is written anywhere in the sandbox.
@@ -108,7 +109,7 @@ fn cli_rpc_startup_trace_line_matches_json_stringify() {
 #[test]
 fn cli_rpc_startup_trace_milestones_are_not_traced_by_the_tui() {
     let (port, _) = common::mock_server(Vec::new(), common::Naming::Fail);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let trace = dir.path().join("startup.jsonl");
     let trace_text = trace.display().to_string();
     let tui = tui_harness::Tui::start(
@@ -140,7 +141,7 @@ fn cli_rpc_startup_trace_milestones_are_not_traced_by_the_tui() {
         .unwrap()
         .lines()
         .map(|l| {
-            serde_json::from_str::<Value>(l).unwrap()["label"]
+            ultron_json::parse(l).unwrap().at("label")
                 .as_str()
                 .unwrap()
                 .to_string()

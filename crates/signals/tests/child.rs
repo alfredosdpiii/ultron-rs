@@ -1,5 +1,5 @@
 use signals::child::{self, Bound, End, Stop};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn sh(script: &str) -> Command {
@@ -14,12 +14,13 @@ fn sh(script: &str) -> Command {
 const LONG: Option<Duration> = Some(Duration::from_secs(60));
 
 #[test]
-fn output_larger_than_a_pipe_buffer_is_drained_while_the_child_runs() {
+fn large_pipe_output_drains_live() {
     let bound = Bound {
         timeout: LONG,
         ..Bound::default()
     };
-    let out = child::run(&mut sh("head -c 1000000 /dev/zero; echo done >&2"), None, bound).unwrap();
+    let script = "head -c 1000000 /dev/zero; echo done >&2";
+    let out = child::run(&mut sh(script), None, bound).unwrap();
     assert!(out.success());
     assert_eq!(out.stdout.len(), 1_000_000);
     assert_eq!(out.stderr, b"done\n");
@@ -27,14 +28,14 @@ fn output_larger_than_a_pipe_buffer_is_drained_while_the_child_runs() {
 }
 
 #[test]
-fn input_is_fed_to_stdin_and_closed() {
+fn stdin_is_fed_and_closed() {
     let out = child::run(&mut sh("cat"), Some(b"hello"), Bound::default()).unwrap();
     assert_eq!(out.code(), Some(0));
     assert_eq!(out.stdout, b"hello");
 }
 
 #[test]
-fn a_child_past_its_timeout_is_stopped() {
+fn timeout_stops_child() {
     let started = Instant::now();
     let bound = Bound {
         timeout: Some(Duration::from_millis(100)),
@@ -47,7 +48,7 @@ fn a_child_past_its_timeout_is_stopped() {
 }
 
 #[test]
-fn cancel_from_another_thread_stops_the_child() {
+fn cancel_from_other_thread_stops_child() {
     let running = child::start(&mut sh("exec sleep 30"), None, Bound::default()).unwrap();
     let watched = running.watched().clone();
     std::thread::spawn(move || watched.cancel());
@@ -56,7 +57,7 @@ fn cancel_from_another_thread_stops_the_child() {
 }
 
 #[test]
-fn a_group_stop_terminates_what_the_child_started() {
+fn group_stop_kills_descendants() {
     let bound = Bound {
         timeout: Some(Duration::from_millis(100)),
         stop: Stop {
@@ -66,26 +67,26 @@ fn a_group_stop_terminates_what_the_child_started() {
         keep: None,
     };
     let started = Instant::now();
-    // The background sleep holds stdout open: only a group stop closes it before the pipe grace.
     let out = child::run(&mut sh("sleep 30 & wait"), None, bound).unwrap();
     assert_eq!(out.end, End::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
 }
 
 #[test]
-fn keep_holds_the_last_bytes_and_reports_the_cut() {
+fn keep_retains_tail_and_marks_cut() {
     let bound = Bound {
         keep: Some(4),
         ..Bound::default()
     };
-    let out = child::run(&mut sh("head -c 200000 /dev/zero; printf tail"), None, bound).unwrap();
+    let script = "head -c 200000 /dev/zero; printf tail";
+    let out = child::run(&mut sh(script), None, bound).unwrap();
     assert!(out.success());
     assert_eq!(out.stdout, b"tail");
     assert!(out.cut);
 }
 
 #[test]
-fn a_leftover_process_holding_the_pipe_does_not_hold_the_run() {
+fn leftover_pipe_holder_respects_grace() {
     let started = Instant::now();
     let out = child::run(&mut sh("printf early; sleep 10 &"), None, Bound::default()).unwrap();
     assert!(out.success());

@@ -5,6 +5,7 @@
 //! recording its spec; exit codes, stdout, stderr, runner calls and engine specs compared exactly. Plus the doctor's
 //! prepared-environment lines. No network, no real uv, git or model.
 
+use crate::json_ext::JsonExt;
 use crate::github_common;
 
 use std::collections::HashMap;
@@ -13,13 +14,13 @@ use std::sync::{Arc, Mutex};
 
 use cli::autoreview_cli::{Overrides, doctor_prepared_lines, run_command_with};
 use github_common::FakeEngine;
-use regex::Regex;
+use ultron_regex::Regex;
 use review::runner::{RunOptions, RunResult, Runner};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/autoreview_prepare.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json")
+    ultron_json::from_json_str(&std::fs::read_to_string(path).expect("fixture")).expect("json")
 }
 
 fn env_for(base: &str) -> cli::Env {
@@ -39,7 +40,7 @@ fn env_for(base: &str) -> cli::Env {
             "HOME" => Some(home_text.clone()),
             _ => None,
         }),
-        package: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+        package: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
     }
 }
 
@@ -60,7 +61,7 @@ impl Runner for Scripted {
         let Some(index) = self
             .rules
             .iter()
-            .position(|rule| joined.starts_with(rule["match"].as_str().unwrap()))
+            .position(|rule| joined.starts_with(rule.at("match").as_str().unwrap()))
         else {
             return RunResult {
                 code: 127,
@@ -74,12 +75,12 @@ impl Runner for Scripted {
             *count += 1;
             *count - 1
         };
-        let results = self.rules[index]["results"].as_array().unwrap();
+        let results = self.rules[index].at("results").as_array().unwrap();
         let result = &results[count.min(results.len() - 1)];
         RunResult {
-            code: result["code"].as_i64().unwrap() as i32,
-            stdout: result["stdout"].as_str().unwrap().into(),
-            stderr: result["stderr"].as_str().unwrap().into(),
+            code: result.at("code").as_i64().unwrap() as i32,
+            stdout: result.at("stdout").as_str().unwrap().into(),
+            stderr: result.at("stderr").as_str().unwrap().into(),
         }
     }
 }
@@ -116,9 +117,9 @@ fn cli_autoreview_prepare_cases_match_typescript() {
     let ms = Regex::new(r#""ms":\d+"#).unwrap();
     let at = Regex::new(r#""at":"[^"]*""#).unwrap();
     let seconds = Regex::new(r"(?m)^  \d+ s$").unwrap();
-    for case in fixture()["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let temp = tempfile::tempdir().unwrap();
+    for case in fixture().at("cases").as_array().unwrap() {
+        let name = case.at("name").as_str().unwrap();
+        let temp = crate::test_temp::tempdir().unwrap();
         let base = std::fs::canonicalize(temp.path()).unwrap().display().to_string();
         build(&base);
         let hashes: Vec<String> = [None, Some("3.11"), Some("3.12")]
@@ -132,7 +133,7 @@ fn cli_autoreview_prepare_cases_match_typescript() {
             })
         };
         let runner = Arc::new(Scripted {
-            rules: case["rules"].as_array().unwrap().clone(),
+            rules: case.at("rules").as_array().unwrap().clone(),
             used: Mutex::default(),
             calls: Mutex::default(),
             norm: Box::new(norm.clone()),
@@ -143,24 +144,24 @@ fn cli_autoreview_prepare_cases_match_typescript() {
             engine: Some(engine.clone()),
         };
         let env = env_for(&base);
-        let args: Vec<String> = case["args"]
+        let args: Vec<String> = case.at("args")
             .as_array()
             .unwrap()
             .iter()
             .map(|arg| arg.as_str().unwrap().replace("<root>", &base))
             .collect();
-        for (round, run) in case["runs"].as_array().unwrap().iter().enumerate() {
+        for (round, run) in case.at("runs").as_array().unwrap().iter().enumerate() {
             let label = format!("{name} round {round}");
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = run_command_with(&args, &env, &overrides, &mut out, &mut err);
             let stdout = norm(&String::from_utf8(out).unwrap());
-            let stdout = ms.replace_all(&stdout, r#""ms":0"#).into_owned();
-            let stdout = at.replace_all(&stdout, r#""at":"<at>""#).into_owned();
-            let stdout = seconds.replace(&stdout, "  0 s").into_owned();
+            let stdout = ms.replace_all(&stdout, r#""ms":0"#);
+            let stdout = at.replace_all(&stdout, r#""at":"<at>""#);
+            let stdout = seconds.replace(&stdout, "  0 s");
             let stderr = norm(&String::from_utf8(err).unwrap());
-            assert_eq!(json!(code), run["code"], "{label}: code; stderr {stderr}");
-            assert_eq!(json!(stderr), run["stderr"], "{label}: stderr");
-            let mut expected_stdout = run["stdout"].clone();
+            assert_eq!(json!(code), run.at("code"), "{label}: code; stderr {stderr}");
+            assert_eq!(json!(stderr), run.at("stderr"), "{label}: stderr");
+            let mut expected_stdout = run.at("stdout").clone();
             if expected_stdout.as_str()
                 == Some(
                     "**Approve.** No confirmed finding at medium or above.\n\nRead the diff of `h` (1 file, +1 -1) with the code around it; every finding below was checked against the source by a second pass.\n\nAutomated review by Ultron\n",
@@ -172,18 +173,18 @@ fn cli_autoreview_prepare_cases_match_typescript() {
             }
             assert_eq!(json!(stdout), expected_stdout, "{label}: stdout");
         }
-        assert_eq!(json!(*runner.calls.lock().unwrap()), case["calls"], "{name}: calls");
+        assert_eq!(json!(*runner.calls.lock().unwrap()), case.at("calls"), "{name}: calls");
         let specs: Vec<Value> = engine
             .specs()
             .into_iter()
             .map(|mut spec| {
                 if let Some(spec) = spec.as_object_mut() {
-                    spec.shift_remove("diff");
+                    spec.remove("diff");
                 }
-                serde_json::from_str(&norm(&spec.to_string())).unwrap()
+                ultron_json::from_json_str(&norm(&spec.to_string())).unwrap()
             })
             .collect();
-        let recorded = case["specs"].as_array().unwrap();
+        let recorded = case.at("specs").as_array().unwrap();
         assert_eq!(specs.len(), recorded.len(), "{name}: specs");
         for (got, want) in specs.iter().zip(recorded) {
             for key in [
@@ -211,7 +212,7 @@ fn cli_autoreview_doctor_prepared_lines() {
         doctor_prepared_lines(true, None),
         vec!["Prepared environment: none (run `ultron autoreview prepare <repo-dir>`)"]
     );
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::test_temp::tempdir().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap().display().to_string();
     let repo = format!("{base}/repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -231,7 +232,7 @@ fn cli_autoreview_doctor_prepared_lines() {
     )
     .unwrap();
     let cached = review::prepare_env::cached_environment(&repo, &format!("{base}/cache"), None).expect("cached");
-    assert_eq!(cached.json["cached"], json!(true));
+    assert_eq!(cached.json.at("cached"), json!(true));
     assert_eq!(
         doctor_prepared_lines(true, Some(&cached)),
         vec![

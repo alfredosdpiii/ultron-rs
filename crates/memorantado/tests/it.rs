@@ -1,6 +1,7 @@
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 #[path = "support/fake.rs"]
 mod fake;
+#[path = "support/tempdir.rs"]
+mod tempdir;
 
 #[path = "backend.rs"]
 mod backend;

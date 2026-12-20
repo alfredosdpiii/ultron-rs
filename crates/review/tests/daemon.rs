@@ -3,6 +3,7 @@
 //! ported against the fake hub and a scripted engine. Concurrency tests wait on events (a gate in the engine hook,
 //! the outcome channel); every deadline is a hang guard of at least 120 s. No network, no model calls.
 
+use crate::common::JsonIndexExt;
 use crate::github_common;
 
 use std::collections::VecDeque;
@@ -19,13 +20,13 @@ use review::github::{Error, GitHub, PullRef};
 use review::runner::{RunOptions, RunResult, Runner};
 use review::settings::RETENTION_DAYS;
 use review::state::{AccountState, AutoreviewState, PullState};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 const GUARD: Duration = Duration::from_secs(120);
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/daemon.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("daemon.json")).expect("json")
+    ultron_json::parse(&std::fs::read_to_string(path).expect("daemon.json")).expect("json")
 }
 
 fn s(value: &Value) -> &str {
@@ -34,10 +35,10 @@ fn s(value: &Value) -> &str {
 
 fn pull_ref(value: &Value) -> PullRef {
     PullRef::new(
-        s(&value["host"]),
-        s(&value["owner"]),
-        s(&value["repo"]),
-        value["number"].as_u64().expect("number"),
+        s(&value.k("host")),
+        s(&value.k("owner")),
+        s(&value.k("repo")),
+        value.k("number").as_u64().expect("number"),
     )
 }
 
@@ -60,14 +61,14 @@ fn wait_until(what: &str, condition: impl Fn() -> bool) {
 fn review_daemon_blocked_pulls_match_typescript() {
     let data = fixture();
     let mut state = AutoreviewState::default();
-    for (key, pull) in data["blockedState"]["pulls"].as_object().expect("pulls") {
-        let pull: PullState = serde_json::from_value(pull.clone()).expect("pull state");
+    for (key, pull) in data.k("blockedState").k("pulls").as_object().expect("pulls") {
+        let pull: PullState = crate::common::from_value(pull.clone()).expect("pull state");
         state.pulls.insert(key.clone(), pull);
     }
-    for case in data["blocked"].as_array().expect("blocked") {
-        let account = Account::new(s(&case["account"]["login"]), s(&case["account"]["host"]));
+    for case in data.k("blocked").as_array().expect("blocked") {
+        let account = Account::new(s(&case.k("account").k("login")), s(&case.k("account").k("host")));
         let found: Vec<Value> = blocked_pulls(&state, &account).iter().map(ref_json).collect();
-        assert_eq!(Value::Array(found), case["blocked"], "{account:?}");
+        assert_eq!(Value::Array(found), case.k("blocked"), "{account:?}");
     }
 }
 
@@ -81,7 +82,7 @@ impl Runner for Scripted {
         self.calls
             .lock()
             .expect("calls")
-            .push(json!({ "argv": argv, "env": options.env }));
+            .push(json!({ "argv": argv.to_vec(), "env": options.env }));
         self.replies.lock().expect("replies").pop_front().unwrap_or(RunResult {
             code: 1,
             stdout: String::new(),
@@ -119,27 +120,27 @@ fn same(a: &Value, b: &Value) -> bool {
 #[test]
 fn review_daemon_discover_matches_typescript() {
     let data = fixture();
-    let cases = data["discover"].as_array().expect("discover");
+    let cases = data.k("discover").as_array().expect("discover");
     assert!(cases.len() >= 10);
     for case in cases {
-        let name = s(&case["name"]);
-        let replies = case["replies"]
+        let name = s(case.k("name").0);
+        let replies = case.k("replies")
             .as_array()
             .expect("replies")
             .iter()
             .map(|r| RunResult {
-                code: r["code"].as_i64().expect("code") as i32,
-                stdout: s(&r["stdout"]).into(),
-                stderr: s(&r["stderr"]).into(),
+                code: r.k("code").as_i64().expect("code") as i32,
+                stdout: s(&r.k("stdout")).into(),
+                stderr: s(&r.k("stderr")).into(),
             })
             .collect();
         let runner = Arc::new(Scripted {
             replies: Mutex::new(replies),
             calls: Mutex::new(Vec::new()),
         });
-        let account = Account::new(s(&case["account"][0]), s(&case["account"][1]));
+        let account = Account::new(s(&case.k("account").i(0)), s(&case.k("account").i(1)));
         let host = account.host.clone();
-        let now = case["now"].as_i64().expect("now");
+        let now = case.k("now").as_i64().expect("now");
         let gh = GitHub::new(
             runner.clone(),
             account,
@@ -151,38 +152,39 @@ fn review_daemon_discover_matches_typescript() {
             }),
             Some(Arc::new(move || now)),
         );
-        let state: AccountState = serde_json::from_value(case["state"].clone()).expect("state");
-        let blocked: Vec<PullRef> = case["blocked"]
+        let state: AccountState = crate::common::from_value(case.k("state").clone()).expect("state");
+        let blocked: Vec<PullRef> = case.k("blocked")
             .as_array()
             .expect("blocked")
             .iter()
             .map(pull_ref)
             .collect();
-        let search = case["search"].as_bool().expect("search");
+        let search = case.k("search").as_bool().expect("search");
         match discover(&gh, &state, now, search, &blocked) {
             Ok((pulls, next)) => {
-                assert!(case["error"].is_null(), "{name}: expected {}", case["error"]);
+                assert!(case.k("error").is_null(), "{name}: expected {}", case.k("error"));
                 let pulls: Vec<Value> = pulls
                     .iter()
                     .map(|found| {
                         let mut item = json!({ "ref": ref_json(&found.pull), "reasons": found.reasons });
                         if let Some(at) = found.notified_at {
-                            item["notifiedAt"] = json!(at);
+                            use crate::common::JsonIndexExt;
+                            item.set("notifiedAt", json!(at));
                         }
                         item
                     })
                     .collect();
-                let result = json!({ "pulls": pulls, "state": serde_json::to_value(&next).expect("state") });
-                assert!(same(&result, &case["result"]), "{name}: {result} != {}", case["result"]);
+                let result = json!({ "pulls": pulls, "state": ultron_json::JsonEncode::to_json(&(&next)) });
+                assert!(same(&result, &case.k("result")), "{name}: {result} != {}", case.k("result"));
             }
             Err(error) => assert!(
-                same(&error_json(&error), &case["error"]),
+                same(&error_json(&error), &case.k("error")),
                 "{name}: {error:?} != {}",
-                case["error"]
+                case.k("error")
             ),
         }
         let calls = runner.calls.lock().expect("calls").clone();
-        assert_eq!(Value::Array(calls), case["calls"], "{name}");
+        assert_eq!(Value::Array(calls), case.k("calls"), "{name}");
     }
 }
 
@@ -199,28 +201,28 @@ fn set_mtime(path: &Path, at_ms: i64) {
 #[test]
 fn review_daemon_prune_old_matches_typescript() {
     let data = fixture();
-    let now = data["now"].as_i64().expect("now");
-    for case in data["prune"].as_array().expect("prune") {
-        let tmp = tempfile::tempdir().expect("tempdir");
+    let now = data.k("now").as_i64().expect("now");
+    for case in data.k("prune").as_array().expect("prune") {
+        let tmp = crate::common::tempdir().expect("tempdir");
         let base = tmp.path().join("prune");
-        for file in data["pruneFiles"].as_array().expect("files") {
-            let path = base.join(s(&file["name"]));
+        for file in data.k("pruneFiles").as_array().expect("files") {
+            let path = base.join(s(&file.k("name")));
             std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
             std::fs::write(&path, "x").expect("write");
-            set_mtime(&path, now - file["age"].as_i64().expect("age"));
+            set_mtime(&path, now - file.k("age").as_i64().expect("age"));
         }
         std::fs::create_dir(base.join("a/sub")).expect("sub");
         std::os::unix::fs::symlink(base.join("a/old.md"), base.join("a/link.md")).expect("link");
-        let dirs: Vec<String> = case["dirs"]
+        let dirs: Vec<String> = case.k("dirs")
             .as_array()
             .expect("dirs")
             .iter()
             .map(|dir| base.join(s(dir)).to_string_lossy().into_owned())
             .collect();
         let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-        let days = case["days"].as_u64().map_or(RETENTION_DAYS, |days| days as u32);
+        let days = case.k("days").as_u64().map_or(RETENTION_DAYS, |days| days as u32);
         let removed = prune_old(&dirs, now, days);
-        assert_eq!(removed as u64, case["removed"].as_u64().expect("removed"), "{case}");
+        assert_eq!(removed as u64, case.k("removed").as_u64().expect("removed"), "{case}");
         let mut left = Vec::new();
         for dir in ["a", "b"] {
             let mut names: Vec<String> = std::fs::read_dir(base.join(dir))
@@ -230,20 +232,20 @@ fn review_daemon_prune_old_matches_typescript() {
             names.sort();
             left.extend(names);
         }
-        assert_eq!(json!(left), case["left"], "{case}");
+        assert_eq!(json!(left), case.k("left"), "{case}");
     }
 }
 
 #[test]
 fn review_daemon_create_logger_matches_typescript() {
-    for case in fixture()["logger"].as_array().expect("logger") {
-        let tmp = tempfile::tempdir().expect("tempdir");
+    for case in fixture().k("logger").as_array().expect("logger") {
+        let tmp = crate::common::tempdir().expect("tempdir");
         let root = tmp.path().join("log");
         std::fs::create_dir(&root).expect("log");
-        let dir = case["logs"]
+        let dir = case.k("logs")
             .as_str()
             .map(|logs| root.join(logs).to_string_lossy().into_owned());
-        let nows: Vec<i64> = case["nows"]
+        let nows: Vec<i64> = case.k("nows")
             .as_array()
             .expect("nows")
             .iter()
@@ -259,11 +261,11 @@ fn review_daemon_create_logger_matches_typescript() {
             Arc::new(move |text: &str| sink.lock().expect("written").push(text.into())),
             Arc::new(|line: &str| line.to_string()),
         );
-        for line in case["lines"].as_array().expect("lines") {
+        for line in case.k("lines").as_array().expect("lines") {
             log(s(line));
             *index.lock().expect("i") += 1;
         }
-        assert_eq!(json!(*written.lock().expect("written")), case["written"]);
+        assert_eq!(json!(*written.lock().expect("written")), case.k("written"));
         let mut files = Vec::new();
         if let Some(dir) = &dir {
             let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -278,9 +280,9 @@ fn review_daemon_create_logger_matches_typescript() {
                     .push(json!({ "name": name, "text": std::fs::read_to_string(&path).expect("text"), "mode": mode }));
             }
             let mode = std::fs::metadata(dir).expect("meta").permissions().mode() & 0o777;
-            assert_eq!(json!(mode), case["dirMode"]);
+            assert_eq!(json!(mode), case.k("dirMode"));
         }
-        assert_eq!(json!(files), case["files"]);
+        assert_eq!(json!(files), case.k("files"));
     }
 }
 
@@ -356,7 +358,14 @@ fn review_daemon_notifications_find_requests_and_mentions() {
     let mut found = outcomes_of(&outcomes);
     found.sort();
     assert_eq!(found, vec![pair(1, "posted"), pair(2, "posted")]);
-    let account = context.deps.store.read().accounts["github.com/ultron-bot"].clone();
+    let account = context
+        .deps
+        .store
+        .read()
+        .accounts
+        .get("github.com/ultron-bot")
+        .expect("account")
+        .clone();
     assert_eq!(account.last_poll_at.as_deref(), Some("2026-10-04T10:00:00.000Z"));
     assert_eq!(account.last_modified.as_deref(), Some("Sun, 04 Oct 2026 10:00:00 GMT"));
     assert_eq!(account.poll_interval.map(|n| n.0), Some(60.0));
@@ -519,7 +528,14 @@ fn review_daemon_rate_limit_pauses_account() {
     let (instance, outcomes) = daemon(&context);
     instance.once();
     assert_eq!(outcomes_of(&outcomes), vec![]);
-    let account = context.deps.store.read().accounts["github.com/ultron-bot"].clone();
+    let account = context
+        .deps
+        .store
+        .read()
+        .accounts
+        .get("github.com/ultron-bot")
+        .expect("account")
+        .clone();
     assert_eq!(account.paused_until.as_deref(), Some("2026-10-04T10:05:00.000Z"));
     assert_eq!(
         account.last_error.as_deref(),
@@ -535,7 +551,14 @@ fn review_daemon_rate_limit_pauses_account() {
     instance.once();
     assert_eq!(outcomes_of(&outcomes), vec![pair(1, "posted")]);
     // A successful poll clears the pause and the error.
-    let account = context.deps.store.read().accounts["github.com/ultron-bot"].clone();
+    let account = context
+        .deps
+        .store
+        .read()
+        .accounts
+        .get("github.com/ultron-bot")
+        .expect("account")
+        .clone();
     assert_eq!((account.paused_until, account.last_error), (None, None));
 }
 
@@ -593,7 +616,7 @@ fn review_daemon_every_due_pull_acknowledged_at_once() {
         vec!["issues/1/comments", "issues/2/comments", "issues/3/comments"]
     );
     assert!(
-        regex::Regex::new(r"^pulls/[123]/reviews$")
+        ultron_regex::Regex::new(r"^pulls/[123]/reviews$")
             .expect("re")
             .is_match(&posts[3]),
         "{posts:?}"
@@ -607,7 +630,7 @@ fn review_daemon_every_due_pull_acknowledged_at_once() {
         "{logs}"
     );
     assert!(
-        regex::Regex::new(r"posted APPROVE for [123]{7}: .* 50\.0 s after the acknowledgement")
+        ultron_regex::Regex::new(r"posted APPROVE for [123]{7}: .* 50\.0 s after the acknowledgement")
             .expect("re")
             .is_match(&logs),
         "{logs}"
@@ -820,7 +843,14 @@ fn review_daemon_rate_limited_review_waits_until_resume() {
     let (instance, outcomes) = daemon(&context);
     instance.once();
     assert_eq!(outcomes_of(&outcomes), vec![pair(1, "failed")]);
-    let account = context.deps.store.read().accounts["github.com/ultron-bot"].clone();
+    let account = context
+        .deps
+        .store
+        .read()
+        .accounts
+        .get("github.com/ultron-bot")
+        .expect("account")
+        .clone();
     assert_eq!(account.paused_until.as_deref(), Some("2026-10-04T10:02:00.000Z"));
     hub.lock().notifications.clear();
     hub.advance(119_999);
@@ -839,7 +869,14 @@ fn review_daemon_last_error_cut_to_300_characters() {
     context.hub.fail("GET notifications", 500, &[], &"x".repeat(1000));
     let (instance, _) = daemon(&context);
     instance.once();
-    let account = context.deps.store.read().accounts["github.com/ultron-bot"].clone();
+    let account = context
+        .deps
+        .store
+        .read()
+        .accounts
+        .get("github.com/ultron-bot")
+        .expect("account")
+        .clone();
     let error = account.last_error.expect("last error");
     assert_eq!(error.chars().count(), 300);
     assert!(error.starts_with("GitHub GET notifications?all=true"));
@@ -1026,7 +1063,13 @@ fn review_daemon_run_polls_again_after_the_poll_interval() {
     assert_eq!(&slept[..4], &[5_000, 5_000, 5_000, 5_000]);
     assert_eq!(
         jsrt::date::parse_date(
-            context.deps.store.read().accounts["github.com/ultron-bot"]
+            context
+                .deps
+                .store
+                .read()
+                .accounts
+                .get("github.com/ultron-bot")
+                .expect("account")
                 .last_poll_at
                 .as_deref()
                 .expect("polled")
@@ -1127,7 +1170,7 @@ impl review::engine::ReviewEngine for SizeGatedEngine {
     fn review(&self, spec: &Value, signal: Option<&kernel::Signal>) -> Result<Value, String> {
         let daemon = self.daemon.get().and_then(std::sync::Weak::upgrade).expect("daemon");
         wait_until("every decision", || daemon.deciding() == 0);
-        let label = s(&spec["label"]).to_string();
+        let label = s(&spec.k("label")).to_string();
         let mut gate = self.gate.lock().expect("gate");
         gate.active.push(label.clone());
         gate.started += 1;

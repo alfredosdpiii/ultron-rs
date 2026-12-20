@@ -2,14 +2,16 @@
 //! literal expectations, over `kernel_apis::cell_hints::CellHints` and the `hints.*` module it shares mutes and
 //! counts with. The A56 cases are job-detached, blocked-on-job and poll-loop.
 
+use crate::common::JsonExt;
 use kernel::store::MemoryDocumentStore;
 use kernel_apis::HintsModule;
 use kernel_apis::cell_hints::{
-    CellHints, CellHintsOptions, CellOutcome, hint_max_per_tag, hints_enabled, read_handle_bytes,
+    CellHints, CellHintsOptions, CellOutcome, hint_max_per_tag, hints_enabled,
+    read_handle_bytes,
 };
-use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use ultron_json::{JsonMap, JsonValue};
 
 const TRUNCATED: &str = "head\n[... 5000 bytes truncated ...]\ntail";
 
@@ -47,7 +49,7 @@ impl Fixture {
         &self,
         hints: &CellHints,
         code: &str,
-        requests: &[(&str, Value, Value, i64)],
+        requests: &[(&str, JsonValue, JsonValue, i64)],
         outcome: (&str, Option<&str>),
     ) -> Option<String> {
         self.cell_on(hints, "main", code, requests, outcome)
@@ -58,7 +60,7 @@ impl Fixture {
         hints: &CellHints,
         lane: &str,
         code: &str,
-        requests: &[(&str, Value, Value, i64)],
+        requests: &[(&str, JsonValue, JsonValue, i64)],
         (text, ename): (&str, Option<&str>),
     ) -> Option<String> {
         hints.begin_cell(lane, code);
@@ -71,14 +73,19 @@ impl Fixture {
     }
 }
 
-fn object(value: &Value) -> Map<String, Value> {
+fn object(value: &JsonValue) -> JsonMap {
     value.as_object().cloned().unwrap_or_default()
 }
 
 const OK: (&str, Option<&str>) = ("", None);
 
-fn module_request(module: &HintsModule, kind: &str, tags: &[&str], lane: &str) -> Result<Value, String> {
-    let payload = object(&json!({"tags": tags}));
+fn module_request(
+    module: &HintsModule,
+    kind: &str,
+    tags: &[&str],
+    lane: &str,
+) -> Result<JsonValue, String> {
+    let payload = object(&json!({"tags": tags.to_vec()}));
     module.handle(kind, &payload, lane)
 }
 
@@ -87,7 +94,7 @@ fn starts(hint: &Option<String>, prefix: &str) -> bool {
 }
 
 #[test]
-fn kernel_apis_hints_job_detached_a_plain_bash_that_came_back_running() {
+fn hints_job_detached_running_bash() {
     let fx = Fixture::new();
     let hints = fx.make();
     let hint = fx.cell(
@@ -150,7 +157,7 @@ fn kernel_apis_hints_job_detached_a_plain_bash_that_came_back_running() {
 }
 
 #[test]
-fn kernel_apis_hints_blocked_on_job_over_60_s_awaiting_job_result_while_events_are_on() {
+fn hints_blocked_on_job_over_60s() {
     let fx = Fixture::new();
     let hints = fx.make();
     assert_eq!(
@@ -197,7 +204,12 @@ fn kernel_apis_hints_blocked_on_job_over_60_s_awaiting_job_result_while_events_a
             &collecting,
             "await rlm.collect(hs)",
             &[
-                ("rlm.collect", json!({"selectors": []}), json!({"results": []}), 120_000),
+                (
+                    "rlm.collect",
+                    json!({"selectors": []}),
+                    json!({"results": []}),
+                    120_000
+                ),
                 ("agents.result", json!({"id": "t-2"}), json!({}), 90_000),
             ],
             OK
@@ -224,7 +236,16 @@ fn kernel_apis_hints_blocked_on_job_over_60_s_awaiting_job_result_while_events_a
         Some(&json!({"running": false})),
         start,
     );
-    assert_eq!(gathered.end_cell("main", &CellOutcome { text: "", ename: None }), None);
+    assert_eq!(
+        gathered.end_cell(
+            "main",
+            &CellOutcome {
+                text: "",
+                ename: None
+            }
+        ),
+        None
+    );
     // A wait inside another counts once (`unionMs` skips intervals that end before the covered span does).
     let fx5 = Fixture::new();
     let nested = fx5.make();
@@ -246,7 +267,13 @@ fn kernel_apis_hints_blocked_on_job_over_60_s_awaiting_job_result_while_events_a
         Some(&json!({"running": false})),
         start,
     );
-    let hint = nested.end_cell("main", &CellOutcome { text: "", ename: None });
+    let hint = nested.end_cell(
+        "main",
+        &CellOutcome {
+            text: "",
+            ename: None,
+        },
+    );
     assert!(
         starts(
             &hint,
@@ -264,7 +291,12 @@ fn kernel_apis_hints_blocked_on_job_over_60_s_awaiting_job_result_while_events_a
         fx4.cell(
             &quiet,
             "x",
-            &[("shell.result", json!({"id": "j"}), json!({"running": false}), 120_000)],
+            &[(
+                "shell.result",
+                json!({"id": "j"}),
+                json!({"running": false}),
+                120_000
+            )],
             OK
         ),
         None
@@ -272,7 +304,7 @@ fn kernel_apis_hints_blocked_on_job_over_60_s_awaiting_job_result_while_events_a
 }
 
 #[test]
-fn kernel_apis_hints_poll_loop_repeated_status_calls_or_sleeping_in_a_loop_around_a_check() {
+fn hints_poll_loop_detection() {
     let fx = Fixture::new();
     let hints = fx.make_with(CellHintsOptions {
         max_per_tag: 10,
@@ -302,31 +334,25 @@ fn kernel_apis_hints_poll_loop_repeated_status_calls_or_sleeping_in_a_loop_aroun
             .contains("Completions arrive as <runtime_event> messages on their own")
     );
     // Consecutive cells asking the same status.
-    assert_eq!(
-        fx.cell(
-            &hints,
-            "await agents.status()",
-            &[("agents.status", json!({}), json!({}), 10)],
-            OK
-        ),
-        None
-    );
+    let empty_obj = JsonValue::Object(JsonMap::new());
+    let status_req = [("agents.status", empty_obj.clone(), empty_obj, 10)];
+    assert_eq!(fx.cell(&hints, "await agents.status()", &status_req, OK), None);
     assert!(
-        fx.cell(
-            &hints,
-            "await agents.status()",
-            &[("agents.status", json!({}), json!({}), 10)],
-            OK
-        )
-        .unwrap()
-        .contains("[hint:poll-loop]")
+        fx.cell(&hints, "await agents.status()", &status_req, OK)
+            .unwrap()
+            .contains("[hint:poll-loop]")
     );
     // A result fetch of finished work is not a poll.
     assert_eq!(
         fx.cell(
             &hints,
             "a",
-            &[("shell.result", json!({"id": "j"}), json!({"running": false}), 10)],
+            &[(
+                "shell.result",
+                json!({"id": "j"}),
+                json!({"running": false}),
+                10
+            )],
             OK
         ),
         None
@@ -335,13 +361,23 @@ fn kernel_apis_hints_poll_loop_repeated_status_calls_or_sleeping_in_a_loop_aroun
         fx.cell(
             &hints,
             "b",
-            &[("shell.result", json!({"id": "j"}), json!({"running": false}), 10)],
+            &[(
+                "shell.result",
+                json!({"id": "j"}),
+                json!({"running": false}),
+                10
+            )],
             OK
         ),
         None
     );
     // Sleep in a loop with a status check.
-    let looped = "while True:\n    s = await rlm.job(j)\n    if not s.running: break\n    await asyncio.sleep(5)";
+    let looped = concat!(
+        "while True:\n",
+        "    s = await rlm.job(j)\n",
+        "    if not s.running: break\n",
+        "    await asyncio.sleep(5)",
+    );
     assert!(starts(
         &fx.cell(&hints, looped, &[], OK),
         "[hint:poll-loop] Sleeping in a loop around a status check"
@@ -358,7 +394,7 @@ fn kernel_apis_hints_poll_loop_repeated_status_calls_or_sleeping_in_a_loop_aroun
 }
 
 #[test]
-fn kernel_apis_hints_output_truncated_and_large_read() {
+fn hints_truncated_and_large_read() {
     let fx = Fixture::new();
     let hints = fx.make();
     assert!(starts(
@@ -366,8 +402,16 @@ fn kernel_apis_hints_output_truncated_and_large_read() {
         "[hint:output-truncated] The output was cut"
     ));
     assert!(starts(
-        &fx.cell(&hints, "print(open('big.log').read())", &[], (TRUNCATED, None)),
-        "[hint:large-read] This cell read a large file into a string. `await read(path)` returns a ContextHandle for files over 256 KiB"
+        &fx.cell(
+            &hints,
+            "print(open('big.log').read())",
+            &[],
+            (TRUNCATED, None)
+        ),
+        concat!(
+            "[hint:large-read] This cell read a large file into a string. ",
+            "`await read(path)` returns a ContextHandle for files over 256 KiB"
+        )
     ));
     let shown = "<str: 900,000 chars, 12,000 lines, sha256 0123456789ab>\nhead: 'x'";
     assert!(
@@ -388,7 +432,7 @@ fn kernel_apis_hints_output_truncated_and_large_read() {
 }
 
 #[test]
-fn kernel_apis_hints_repeated_failure_the_same_exception_three_cells_in_a_row() {
+fn hints_repeated_failure_streak() {
     let fx = Fixture::new();
     let hints = fx.make();
     // The stuck-loop hint covers failure streaks first; muted, this one fires.
@@ -409,7 +453,7 @@ fn kernel_apis_hints_repeated_failure_the_same_exception_three_cells_in_a_row() 
 }
 
 #[test]
-fn kernel_apis_hints_repeated_cell_three_times_in_a_row_and_again_at_six() {
+fn hints_repeated_cell_three_and_six() {
     let fx = Fixture::new();
     let hints = fx.make();
     let code = "print(len(rows))";
@@ -421,12 +465,21 @@ fn kernel_apis_hints_repeated_cell_three_times_in_a_row_and_again_at_six() {
     ));
     assert_eq!(fx.cell(&hints, code, &[], OK), None);
     assert_eq!(fx.cell(&hints, code, &[], OK), None);
-    assert!(fx.cell(&hints, code, &[], OK).unwrap().contains("run 6 times in a row"));
+    assert!(
+        fx.cell(&hints, code, &[], OK)
+            .unwrap()
+            .contains("run 6 times in a row")
+    );
     let paging = Fixture::new();
     let p = paging.make();
     for i in 0..6 {
         assert_eq!(
-            paging.cell(&p, &format!("print(rows[{}:{}])", i * 10, i * 10 + 10), &[], OK),
+            paging.cell(
+                &p,
+                &format!("print(rows[{}:{}])", i * 10, i * 10 + 10),
+                &[],
+                OK
+            ),
             None
         );
     }
@@ -438,7 +491,7 @@ fn kernel_apis_hints_repeated_cell_three_times_in_a_row_and_again_at_six() {
 }
 
 #[test]
-fn kernel_apis_hints_truncation_marker_naming_the_file_is_recognized() {
+fn hints_truncation_marker_with_file() {
     let fx = Fixture::new();
     let hints = fx.make();
     assert!(starts(
@@ -456,7 +509,7 @@ fn kernel_apis_hints_truncation_marker_naming_the_file_is_recognized() {
 }
 
 #[test]
-fn kernel_apis_hints_one_hint_per_cell_most_specific_first_a_spent_tag_gives_way() {
+fn hints_one_per_cell_priority() {
     let fx = Fixture::new();
     let hints = fx.make_with(CellHintsOptions {
         max_per_tag: 1,
@@ -481,12 +534,18 @@ fn kernel_apis_hints_one_hint_per_cell_most_specific_first_a_spent_tag_gives_way
 }
 
 #[test]
-fn kernel_apis_hints_mutes_are_per_lane_and_persist_each_tag_fires_at_most_n_times() {
+fn hints_mutes_per_lane_and_cap() {
     let fx = Fixture::new();
     let module = Arc::new(HintsModule::new(fx.store.clone()));
     let hints = CellHints::new(module.clone(), fx.options());
     assert_eq!(
-        module_request(&module, "hints.mute", &["output-truncated", "poll-loop"], "main").unwrap(),
+        module_request(
+            &module,
+            "hints.mute",
+            &["output-truncated", "poll-loop"],
+            "main"
+        )
+        .unwrap(),
         json!({"muted": ["output-truncated", "poll-loop"]})
     );
     assert_eq!(fx.cell(&hints, "x", &[], (TRUNCATED, None)), None);
@@ -516,9 +575,19 @@ fn kernel_apis_hints_mutes_are_per_lane_and_persist_each_tag_fires_at_most_n_tim
         json!({"muted": ["poll-loop"]})
     );
     assert_eq!(fx.cell(&again, "x", &[], (TRUNCATED, None)), None);
-    let stored = kernel::store::DocumentStore::read(fx.store.as_ref()).unwrap().unwrap();
-    assert_eq!(stored["version"], 1);
-    assert_eq!(stored["lanes"]["main"]["fired"]["output-truncated"], 3);
+    let stored = kernel::store::DocumentStore::read(fx.store.as_ref())
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.at("version").as_i64(), Some(1));
+    assert_eq!(
+        stored
+            .at("lanes")
+            .at("main")
+            .at("fired")
+            .at("output-truncated")
+            .as_i64(),
+        Some(3)
+    );
     // Disabled: nothing fires.
     let fx2 = Fixture::new();
     let off = fx2.make_with(CellHintsOptions {
@@ -537,7 +606,7 @@ fn kernel_apis_hints_mutes_are_per_lane_and_persist_each_tag_fires_at_most_n_tim
 /// A lane the host does not wake (a subagent's, a root nothing wakes) gets the awaiting wording for a detached job,
 /// never "end your turn"; the woken root gets the waking one (session_core::wake).
 #[test]
-fn kernel_apis_cell_hints_job_wording_follows_the_woken_lanes() {
+fn hints_job_wording_by_woken_lane() {
     let detached = |root_woken: bool, lane: &str| {
         let fx = Fixture::new();
         let hints = fx.make();
@@ -563,16 +632,17 @@ fn kernel_apis_cell_hints_job_wording_follows_the_woken_lanes() {
     );
     for (woken, lane) in [(true, "ultron.rlm-child.7"), (false, "main")] {
         let hint = detached(woken, lane);
-        assert!(
-            hint.contains("`await <result>.job.result()` waits for it when your answer needs it (nothing wakes you after you reply)"),
-            "{hint}"
+        let await_msg = concat!(
+            "`await <result>.job.result()` waits for it ",
+            "when your answer needs it (nothing wakes you after you reply)"
         );
+        assert!(hint.contains(await_msg), "{hint}");
         assert!(!hint.contains("end your turn"), "{hint}");
     }
 }
 
 #[test]
-fn kernel_apis_loop_guards_fire_without_hints_and_refuse_the_seventh_identical_cell() {
+fn loop_guards_refuse_seventh_repeat() {
     let fx = Fixture::new();
     let guards = fx.make_with(CellHintsOptions {
         enabled: false,
@@ -601,7 +671,10 @@ fn kernel_apis_loop_guards_fire_without_hints_and_refuse_the_seventh_identical_c
     let key = Some("KeyError");
     assert_eq!(fx.cell(&guards, "a[1]", &[], ("", key)), None);
     assert_eq!(fx.cell(&guards, "a[2]", &[], ("", key)), None);
-    assert!(starts(&fx.cell(&guards, "a[3]", &[], ("", key)), "[hint:stuck-loop] "));
+    assert!(starts(
+        &fx.cell(&guards, "a[3]", &[], ("", key)),
+        "[hint:stuck-loop] "
+    ));
     // Without the guards, nothing is observed or refused.
     let off = fx.make_with(CellHintsOptions {
         enabled: false,

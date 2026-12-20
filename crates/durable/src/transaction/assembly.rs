@@ -1,20 +1,21 @@
 //! Transaction settlement, batch assembly, owner validation, and post-commit adoption.
 
 use super::types::{
-    DocEntry, Plan, PlanChange, PlanRecord, PlanTracker, SubmissionChange, Target, TaskWrite, apply_submission_change,
-    object_of,
+    DocEntry, Plan, PlanChange, PlanRecord, PlanTracker, SubmissionChange, Target, TaskWrite,
+    apply_submission_change, object_of,
 };
 use super::{INTERNAL_SCAN_PAGE_SIZE, Tx};
 use crate::documents::{address_id, address_of};
 use crate::session::{CommitChange, Inner, Loaded, LoadedDocument, Result, SessionError, lock};
 use crate::{
-    ConversationId, Cursor, DocumentContent, DocumentFork, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord,
-    DocumentScope, Seq, StorageWrite, SubmissionId, TaskId, TaskStatus,
+    ConversationId, Cursor, DocumentContent, DocumentFork, DocumentId, DocumentPoint,
+    DocumentQuery, DocumentRecord, DocumentScope, Seq, StorageWrite, SubmissionId, TaskId,
+    TaskStatus,
 };
 use chord_delta::{Op, Prepared, Tracker};
-use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 type PublishedDoc = (u64, Arc<Value>, Vec<Op>);
 
@@ -79,12 +80,19 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
-    fn validate_replaced_task(&mut self, id: TaskId, conversation_id: ConversationId) -> Result<()> {
+    fn validate_replaced_task(
+        &mut self,
+        id: TaskId,
+        conversation_id: ConversationId,
+    ) -> Result<()> {
         let Some(committed) = self.committed_task(id)? else {
             return Err(SessionError::Error(format!("Task {} does not exist", id.0)));
         };
         if committed.state.status() == TaskStatus::Terminal {
-            return Err(SessionError::Error(format!("Task {} is already terminal", id.0)));
+            return Err(SessionError::Error(format!(
+                "Task {} is already terminal",
+                id.0
+            )));
         }
         if committed.conversation_id != conversation_id {
             return Err(SessionError::Error(format!(
@@ -131,7 +139,9 @@ impl<'a> Tx<'a> {
         };
         let mut cursor: Option<Cursor> = None;
         loop {
-            let page = self.read(|storage| storage.scan_documents(&query, INTERNAL_SCAN_PAGE_SIZE, cursor.as_ref()))?;
+            let page = self.read(|storage| {
+                storage.scan_documents(&query, INTERNAL_SCAN_PAGE_SIZE, cursor.as_ref())
+            })?;
             for record in page.items {
                 if retiring.insert(record.identity.id) {
                     plans.push(committed_retire_plan(record));
@@ -155,20 +165,28 @@ impl<'a> Tx<'a> {
 
     fn resolve_plan_conversation(&mut self, plan: &mut Plan) -> Result<()> {
         match plan.record.identity().scope {
-            DocumentScope::Conversation { conversation_id } => plan.conversation_id = Some(conversation_id),
-            DocumentScope::Task { task_id } => {
-                let known = self.tasks.get(&task_id).and_then(|task| task.publication_conversation);
-                let conversation = match known {
-                    Some(conversation) => Some(conversation),
-                    None => self.current_task(task_id)?.map(|task| task.conversation_id),
-                };
-                if let Some(conversation) = conversation {
-                    self.tasks.entry(task_id).or_default().publication_conversation = Some(conversation);
-                }
-                plan.conversation_id = conversation;
+            DocumentScope::Conversation { conversation_id } => {
+                plan.conversation_id = Some(conversation_id)
             }
+            DocumentScope::Task { task_id } => self.resolve_task_conversation(plan, task_id)?,
             DocumentScope::Session => {}
         }
+        Ok(())
+    }
+
+    fn resolve_task_conversation(&mut self, plan: &mut Plan, task_id: TaskId) -> Result<()> {
+        let known = self
+            .tasks
+            .get(&task_id)
+            .and_then(|task| task.publication_conversation);
+        let conversation = match known {
+            Some(conversation) => Some(conversation),
+            None => self.current_task(task_id)?.map(|task| task.conversation_id),
+        };
+        if let Some(conversation) = conversation {
+            self.tasks.entry_or_default(task_id).publication_conversation = Some(conversation);
+        }
+        plan.conversation_id = conversation;
         Ok(())
     }
 
@@ -179,13 +197,20 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
-    fn apply_one_submission_change(&mut self, id: SubmissionId, change: &SubmissionChange) -> Result<()> {
+    fn apply_one_submission_change(
+        &mut self,
+        id: SubmissionId,
+        change: &SubmissionChange,
+    ) -> Result<()> {
         let current = match self.submissions.get(&id) {
             Some(current) => Some(current.clone()),
             None => self.read(|storage| storage.submission(id))?,
         };
         let Some(current) = current else {
-            return Err(SessionError::Error(format!("Submission {} does not exist", id.0)));
+            return Err(SessionError::Error(format!(
+                "Submission {} does not exist",
+                id.0
+            )));
         };
         let next = apply_submission_change(&current, change)?;
         if next != current {
@@ -199,12 +224,14 @@ impl<'a> Tx<'a> {
         writes.extend(
             self.submissions
                 .values()
-                .map(|value| StorageWrite::Submission { value: value.clone() }),
+                .map(|value| StorageWrite::Submission {
+                    value: value.clone(),
+                }),
         );
         writes.extend(self.tasks.values().filter_map(|task| {
-            task.write
-                .as_ref()
-                .map(|(_, record)| StorageWrite::Task { value: record.clone() })
+            task.write.as_ref().map(|(_, record)| StorageWrite::Task {
+                value: record.clone(),
+            })
         }));
         for plan in plans {
             maybe_checkpoint_plan(plan)?;
@@ -212,9 +239,7 @@ impl<'a> Tx<'a> {
                 writes.push(content.clone());
             }
             if plan.retire {
-                writes.push(StorageWrite::DocumentRetire {
-                    id: plan.record.identity().id,
-                });
+                writes.push(StorageWrite::DocumentRetire { id: plan.record.identity().id });
             }
         }
         Ok(writes)
@@ -241,17 +266,31 @@ impl<'a> Tx<'a> {
 
     fn validate_owner(&mut self, what: &'static str, task_id: TaskId) -> Result<()> {
         let Some(task) = self.current_task(task_id)? else {
-            return Err(SessionError::Error(format!("{what} {} does not exist", task_id.0)));
+            return Err(SessionError::Error(format!(
+                "{what} {} does not exist",
+                task_id.0
+            )));
         };
         match task.state.status() {
-            TaskStatus::Terminal => return Err(SessionError::Error(format!("{what} {} is terminal", task_id.0))),
+            TaskStatus::Terminal => {
+                return Err(SessionError::Error(format!(
+                    "{what} {} is terminal",
+                    task_id.0
+                )));
+            }
             TaskStatus::Completing => {
-                return Err(SessionError::Error(format!("{what} {} is completing", task_id.0)));
+                return Err(SessionError::Error(format!(
+                    "{what} {} is completing",
+                    task_id.0
+                )));
             }
             _ => {}
         }
         if task.abort_requested {
-            return Err(SessionError::Error(format!("{what} {} is abort-marked", task_id.0)));
+            return Err(SessionError::Error(format!(
+                "{what} {} is abort-marked",
+                task_id.0
+            )));
         }
         Ok(())
     }
@@ -266,25 +305,31 @@ impl<'a> Tx<'a> {
 
     fn reject_fork_source_writes(&self, plans: &[Plan]) -> Result<()> {
         for plan in plans {
-            if plan.content.is_none() && !plan.retire {
-                continue;
-            }
-            let record = plan.record.identity();
-            if self.fork_source_documents.contains(&record.id) {
-                return Err(SessionError::Error(format!(
-                    "Cannot change fork source document {} in the fork transaction",
-                    record.id.0
-                )));
-            }
-            if let DocumentScope::Conversation { conversation_id } = record.scope
-                && self.fork_source_conversations.contains(&conversation_id)
-                && record.fork == Some(DocumentFork::Current)
-            {
-                return Err(SessionError::Error(format!(
-                    "Cannot fork conversation {} while changing its current-policy documents",
-                    conversation_id.0
-                )));
-            }
+            self.reject_fork_source_write(plan)?;
+        }
+        Ok(())
+    }
+
+    fn reject_fork_source_write(&self, plan: &Plan) -> Result<()> {
+        if plan.content.is_none() && !plan.retire {
+            return Ok(());
+        }
+        let record = plan.record.identity();
+        if self.fork_source_documents.contains(&record.id) {
+            let message = format!(
+                "Cannot change fork source document {} in the fork transaction",
+                record.id.0
+            );
+            return Err(SessionError::Error(message));
+        }
+        if let DocumentScope::Conversation { conversation_id } = record.scope
+            && self.fork_source_conversations.contains(&conversation_id)
+            && record.fork == Some(DocumentFork::Current)
+        {
+            return Err(SessionError::Error(format!(
+                "Cannot fork conversation {} while changing its current-policy documents",
+                conversation_id.0
+            )));
         }
         Ok(())
     }
@@ -336,7 +381,9 @@ fn maybe_checkpoint_plan(plan: &mut Plan) -> Result<()> {
     let info = crate::documents::CheckpointInfo {
         deltas_since_base: lock(loaded).deltas_since_base,
     };
-    if predicate(doc.definition(), &prepared.value, &prepared.ops, info).map_err(SessionError::Error)? {
+    if predicate(doc.definition(), &prepared.value, &prepared.ops, info)
+        .map_err(SessionError::Error)?
+    {
         plan.content = Some(StorageWrite::DocumentChange {
             id: *id,
             content: DocumentContent::Base {
@@ -413,16 +460,17 @@ fn plan_document(entry: DocEntry) -> Result<Option<Plan>> {
                 (document.record.clone(), document.stored_version)
             };
             let id = record.identity.id;
+            let delta = DocumentContent::Delta {
+                version,
+                ops: prepared.ops.clone(),
+            };
             let content = if stored_version < version {
                 Some(DocumentContent::Base {
                     version,
                     value: object_of(&prepared.value),
                 })
             } else if !prepared.ops.is_empty() {
-                Some(DocumentContent::Delta {
-                    version,
-                    ops: prepared.ops.clone(),
-                })
+                Some(delta)
             } else {
                 None
             };
@@ -516,9 +564,9 @@ fn adopt_plan_change(
         ..
     } = change;
     match tracker {
-        PlanTracker::Created(tracker) => {
-            adopt_created_tracker(inner, address_id, record, retire, version, tracker, prepared)
-        }
+        PlanTracker::Created(tracker) => adopt_created_tracker(
+            inner, address_id, record, retire, version, tracker, prepared,
+        ),
         PlanTracker::Loaded(loaded) => adopt_loaded_tracker(loaded, version, prepared, content),
     }
 }

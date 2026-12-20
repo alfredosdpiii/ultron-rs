@@ -2,6 +2,7 @@
 //! fixture holds the TS components' lines for scripted messages, per theme (dark truecolor, light 256color) and width.
 //! Fixture: fixtures/conversation-parity.json, produced by `node crates/interactive/fixtures/generate.mjs`.
 
+use crate::support::JsonExt;
 use std::rc::Rc;
 
 use interactive::keybindings::{Platform, app_keybindings};
@@ -11,15 +12,15 @@ use interactive::{
     ToolContent, ToolExecution, ToolRenderers, ToolResultView, UserMessage, format_key_text, key_text, render_diff,
     render_footer,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{ColorMode, Fg, Theme, builtin_theme_json, create_theme};
-use tui::KeyContext;
-use tui::KeybindingsManager;
+use tui::keys::KeyContext;
+use tui::keybindings::KeybindingsManager;
 use tui::{Component, Text};
 
 fn fixture() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/conversation-parity.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json")
+    ultron_json::parse(&std::fs::read_to_string(path).expect("fixture")).expect("json")
 }
 
 fn themes() -> Vec<Rc<Theme>> {
@@ -30,7 +31,7 @@ fn themes() -> Vec<Rc<Theme>> {
 }
 
 fn widths(f: &Value) -> Vec<usize> {
-    f["widths"]
+    f.at("widths")
         .as_array()
         .unwrap()
         .iter()
@@ -66,8 +67,8 @@ fn check(section: &str, make: Make) {
     let ws = widths(&f);
     let mut failures = Vec::new();
     let mut total = 0;
-    for (ci, case) in f[section].as_array().unwrap().iter().enumerate() {
-        for (theme, per_width) in themes().iter().zip(case["outputs"].as_array().unwrap()) {
+    for (ci, case) in f.at(section).as_array().unwrap().iter().enumerate() {
+        for (theme, per_width) in themes().iter().zip(case.at("outputs").as_array().unwrap()) {
             for (w, want) in ws.iter().zip(per_width.as_array().unwrap()) {
                 total += 1;
                 let got = make(case, theme).render(*w);
@@ -91,12 +92,12 @@ fn check(section: &str, make: Make) {
 fn interactive_key_text_matches_ts() {
     let f = fixture();
     let k = keys();
-    assert_eq!(key_text(&k, "app.tools.expand"), s(&f["keys"]["expand"]));
-    assert_eq!(key_text(&k, "tui.select.cancel"), s(&f["keys"]["cancel"]));
-    assert_eq!(key_text(&k, "app.interrupt"), s(&f["keys"]["interrupt"]));
-    for row in f["keys"]["format"].as_array().unwrap() {
-        assert_eq!(format_key_text(row[0].as_str().unwrap(), false), s(&row[1]));
-        assert_eq!(format_key_text(row[0].as_str().unwrap(), true), s(&row[2]));
+    assert_eq!(key_text(&k, "app.tools.expand"), s(f.at("keys").at("expand")));
+    assert_eq!(key_text(&k, "tui.select.cancel"), s(f.at("keys").at("cancel")));
+    assert_eq!(key_text(&k, "app.interrupt"), s(f.at("keys").at("interrupt")));
+    for row in f.at("keys").at("format").as_array().unwrap() {
+        assert_eq!(format_key_text(row.idx(0).as_str().unwrap(), false), s(row.idx(1)));
+        assert_eq!(format_key_text(row.idx(0).as_str().unwrap(), true), s(row.idx(2)));
     }
     let alt = if jsrt::process::platform() == "darwin" {
         "Option"
@@ -111,26 +112,26 @@ fn interactive_user_message_matches_ts() {
     check("user", &|c, t| {
         Box::new(UserMessage {
             theme: Rc::clone(t),
-            text: s(&c["text"]),
-            output_pad: c["pad"].as_u64().unwrap() as usize,
+            text: s(c.at("text")),
+            output_pad: c.at("pad").as_u64().unwrap() as usize,
         })
     });
 }
 
 fn assistant_view(m: &Value) -> AssistantView {
     AssistantView {
-        content: m["content"]
+        content: m.at("content")
             .as_array()
             .unwrap()
             .iter()
-            .map(|b| match b["type"].as_str().unwrap() {
-                "text" => AssistantBlock::Text(s(&b["text"])),
-                "thinking" => AssistantBlock::Thinking(s(&b["thinking"])),
+            .map(|b| match b.at("type").as_str().unwrap() {
+                "text" => AssistantBlock::Text(s(b.at("text"))),
+                "thinking" => AssistantBlock::Thinking(s(b.at("thinking"))),
                 _ => AssistantBlock::ToolCall,
             })
             .collect(),
-        stop_reason: s(&m["stopReason"]),
-        error_message: m["errorMessage"].as_str().map(str::to_string),
+        stop_reason: s(m.at("stopReason")),
+        error_message: m.at("errorMessage").as_str().map(str::to_string),
     }
 }
 
@@ -139,13 +140,13 @@ fn interactive_assistant_message_matches_ts() {
     check("assistant", &|c, t| {
         Box::new(AssistantMessage {
             theme: Rc::clone(t),
-            message: assistant_view(&c["m"]),
-            hide_thinking: c["hide"].as_bool().unwrap_or(false),
-            hidden_thinking_label: c["label"].as_str().unwrap_or("Thinking...").to_string(),
-            output_pad: c["pad"].as_u64().unwrap_or(1) as usize,
-            thinking_overrides: c["overrides"].as_array().map_or_default(|a| {
+            message: assistant_view(c.at("m")),
+            hide_thinking: c.at("hide").as_bool().unwrap_or(false),
+            hidden_thinking_label: c.at("label").as_str().unwrap_or("Thinking...").to_string(),
+            output_pad: c.at("pad").as_u64().unwrap_or(1) as usize,
+            thinking_overrides: c.at("overrides").as_array().map_or_default(|a| {
                 a.iter()
-                    .map(|o| (o[0].as_u64().unwrap() as usize, o[1].as_bool().unwrap()))
+                    .map(|o| (o.idx(0).as_u64().unwrap() as usize, o.idx(1).as_bool().unwrap()))
                     .collect()
             }),
             code_highlight: None,
@@ -158,9 +159,9 @@ fn interactive_summary_messages_match_ts() {
     check("summary", &|c, t| {
         Box::new(SummaryMessage {
             theme: Rc::clone(t),
-            tokens_before: (c["kind"] == "compaction").then(|| c["tokensBefore"].as_u64().unwrap()),
-            summary: s(&c["summary"]),
-            expanded: c["expanded"].as_bool().unwrap(),
+            tokens_before: (c.at("kind").as_str() == Some("compaction")).then(|| c.at("tokensBefore").as_u64().unwrap()),
+            summary: s(c.at("summary")),
+            expanded: c.at("expanded").as_bool().unwrap(),
             expand_key: expand_key(),
         })
     });
@@ -170,13 +171,13 @@ fn interactive_summary_messages_match_ts() {
 fn interactive_render_diff_matches_ts() {
     let f = fixture();
     let themes = themes();
-    for case in f["diff"].as_array().unwrap() {
-        for (theme, want) in themes.iter().zip(case["outputs"].as_array().unwrap()) {
+    for case in f.at("diff").as_array().unwrap() {
+        for (theme, want) in themes.iter().zip(case.at("outputs").as_array().unwrap()) {
             assert_eq!(
-                render_diff(theme, case["diff"].as_str().unwrap()),
+                render_diff(theme, case.at("diff").as_str().unwrap()),
                 s(want),
                 "diff {:?}",
-                case["diff"]
+                case.at("diff")
             );
         }
     }
@@ -185,42 +186,42 @@ fn interactive_render_diff_matches_ts() {
 #[test]
 fn interactive_diff_words_matches_jsdiff() {
     let f = fixture();
-    for case in f["words"].as_array().unwrap() {
-        let got: Vec<(String, bool, bool)> = diff_words(case["old"].as_str().unwrap(), case["new"].as_str().unwrap())
+    for case in f.at("words").as_array().unwrap() {
+        let got: Vec<(String, bool, bool)> = diff_words(case.at("old").as_str().unwrap(), case.at("new").as_str().unwrap())
             .into_iter()
             .map(|c| (c.value, c.added, c.removed))
             .collect();
-        let want: Vec<(String, bool, bool)> = case["changes"]
+        let want: Vec<(String, bool, bool)> = case.at("changes")
             .as_array()
             .unwrap()
             .iter()
             .map(|c| {
                 (
-                    s(&c["value"]),
-                    c["added"].as_bool().unwrap(),
-                    c["removed"].as_bool().unwrap(),
+                    s(c.at("value")),
+                    c.at("added").as_bool().unwrap(),
+                    c.at("removed").as_bool().unwrap(),
                 )
             })
             .collect();
-        assert_eq!(got, want, "{} -> {}", case["old"], case["new"]);
+        assert_eq!(got, want, "{} -> {}", case.at("old"), case.at("new"));
     }
 }
 
 fn tool_result(v: &Value) -> Option<ToolResultView> {
     (!v.is_null()).then(|| ToolResultView {
-        content: v["content"]
+        content: v.at("content")
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| match c["type"].as_str().unwrap() {
+            .map(|c| match c.at("type").as_str().unwrap() {
                 "image" => ToolContent::Image {
-                    data: s(&c["data"]),
-                    mime_type: c["mimeType"].as_str().map(str::to_string),
+                    data: s(c.at("data")),
+                    mime_type: c.at("mimeType").as_str().map(str::to_string),
                 },
-                _ => ToolContent::Text(s(&c["text"])),
+                _ => ToolContent::Text(s(c.at("text"))),
             })
             .collect(),
-        is_error: v["isError"].as_bool().unwrap(),
+        is_error: v.at("isError").as_bool().unwrap(),
         file_changes: Vec::new(),
     })
 }
@@ -228,7 +229,7 @@ fn tool_result(v: &Value) -> Option<ToolResultView> {
 /// Rust equivalents of the generator's renderers (`callR`, `resultR`, `thrower`).
 fn renderers(def: &str) -> Option<ToolRenderers> {
     let call: interactive::CallRenderer = Box::new(|args, theme, _| {
-        let code = args["code"].as_str().unwrap_or("?");
+        let code = args.at("code").as_str().unwrap_or("?");
         Some(Box::new(Text::new(
             &theme.fg(Fg::Accent, &format!("call {code}")),
             0,
@@ -281,18 +282,18 @@ fn renderers(def: &str) -> Option<ToolRenderers> {
 #[test]
 fn interactive_tool_execution_matches_ts() {
     check("tool", &|c, t| {
-        let result = tool_result(&c["result"]);
+        let result = tool_result(c.at("result"));
         Box::new(ToolExecution {
             theme: Rc::clone(t),
             tool_name: "rlm".into(),
-            args: c["args"].clone(),
-            is_partial: result.is_none() || c["partial"].as_bool().unwrap_or(false),
+            args: c.at("args").clone(),
+            is_partial: result.is_none() || c.at("partial").as_bool().unwrap_or(false),
             result,
-            expanded: c["expanded"].as_bool().unwrap_or(false),
+            expanded: c.at("expanded").as_bool().unwrap_or(false),
             show_images: true,
             execution_started: false,
             args_complete: false,
-            renderers: renderers(c["def"].as_str().unwrap()),
+            renderers: renderers(c.at("def").as_str().unwrap()),
             expand_key: expand_key(),
             inline: None,
         })
@@ -305,20 +306,20 @@ fn interactive_bash_execution_matches_ts() {
     check("bash", &|c, t| {
         let mut b = BashExecution::new(
             Rc::clone(t),
-            c["cmd"].as_str().unwrap(),
-            c["exclude"].as_bool().unwrap_or(false),
+            c.at("cmd").as_str().unwrap(),
+            c.at("exclude").as_bool().unwrap_or(false),
             &expand_key(),
             &cancel,
         );
-        for step in c["steps"].as_array().unwrap() {
-            match step[0].as_str().unwrap() {
-                "append" => b.append_output(step[1].as_str().unwrap()),
+        for step in c.at("steps").as_array().unwrap() {
+            match step.idx(0).as_str().unwrap() {
+                "append" => b.append_output(step.idx(1).as_str().unwrap()),
                 "expand" => b.expanded = true,
                 _ => b.set_complete(
-                    step[1].as_i64(),
-                    step[2].as_bool().unwrap(),
-                    step.get(3).and_then(Value::as_bool).unwrap_or(false),
-                    step.get(4).and_then(Value::as_str),
+                    step.idx(1).as_i64(),
+                    step.idx(2).as_bool().unwrap(),
+                    step.get_index(3).and_then(Value::as_bool).unwrap_or(false),
+                    step.get_index(4).and_then(Value::as_str),
                 ),
             }
         }
@@ -335,43 +336,43 @@ impl Component for Footer {
 }
 
 fn footer_view(c: &Value) -> FooterView {
-    let u = &c["usage"];
-    let n = |k: &str| u[k].as_u64().unwrap();
+    let u = &c.at("usage");
+    let n = |k: &str| u.at(k).as_u64().unwrap();
     let prompt = n("input") + n("cacheRead") + n("cacheWrite");
-    let model = c["model"].as_object().map(|m| FooterModel {
-        id: s(&m["id"]),
-        provider: s(&m["provider"]),
-        reasoning: m["reasoning"].as_bool().unwrap(),
-        context_window: m["contextWindow"].as_u64().unwrap(),
+    let model = c.at("model").as_object().map(|m| FooterModel {
+        id: s(m.at("id")),
+        provider: s(m.at("provider")),
+        reasoning: m.at("reasoning").as_bool().unwrap(),
+        context_window: m.at("contextWindow").as_u64().unwrap(),
     });
     let percent = c.get("percent").map(Value::as_f64);
     FooterView {
-        cwd: s(&c["cwd"]),
+        cwd: s(c.at("cwd")),
         home: Some("/home/u".into()),
-        git_branch: c["branch"].as_str().map(str::to_string),
-        session_name: c["name"].as_str().map(str::to_string),
+        git_branch: c.at("branch").as_str().map(str::to_string),
+        session_name: c.at("name").as_str().map(str::to_string),
         input: n("input"),
         output: n("output"),
         cache_read: n("cacheRead"),
         cache_write: n("cacheWrite"),
-        cost: u["cost"].as_f64().unwrap(),
+        cost: u.at("cost").as_f64().unwrap(),
         latest_cache_hit_rate: (prompt > 0).then(|| n("cacheRead") as f64 / prompt as f64 * 100.0),
         context_window: percent.map(|_| {
-            c["contextWindow"]
+            c.at("contextWindow")
                 .as_u64()
                 .or(model.as_ref().map(|m| m.context_window))
                 .unwrap_or(0)
         }),
         context_percent: percent,
         model,
-        thinking_level: s(&c["thinking"]),
-        using_subscription: c["subscription"].as_bool().unwrap_or(false),
-        provider_count: c["providers"].as_u64().unwrap() as usize,
-        auto_compact: c["autoCompact"].as_bool().unwrap_or(true),
+        thinking_level: s(c.at("thinking")),
+        using_subscription: c.at("subscription").as_bool().unwrap_or(false),
+        provider_count: c.at("providers").as_u64().unwrap() as usize,
+        auto_compact: c.at("autoCompact").as_bool().unwrap_or(true),
         experimental: false,
-        statuses: c["statuses"]
+        statuses: c.at("statuses")
             .as_array()
-            .map_or_default(|a| a.iter().map(|p| (s(&p[0]), s(&p[1]))).collect()),
+            .map_or_default(|a| a.iter().map(|p| (s(p.idx(0)), s(p.idx(1)))).collect()),
     }
 }
 
@@ -393,7 +394,7 @@ fn interactive_footer_prints_a_nan_context_percent_like_to_fixed() {
     };
     let lines: Vec<String> = render_footer(theme, &view, 120)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l))
+        .map(|l| tui::utils::strip_terminal_sequences(l))
         .collect();
     assert!(lines.iter().any(|l| l.contains("NaN%/200k")), "{lines:?}");
 }
@@ -450,30 +451,30 @@ fn interactive_rlm_cell_matches_ts() {
     let ws = widths(&f);
     let themes = themes();
     let mut total = 0;
-    for (ci, case) in f["rlm"].as_array().unwrap().iter().enumerate() {
-        for (ti, (theme, per_width)) in themes.iter().zip(case["outputs"].as_array().unwrap()).enumerate() {
-            let hl = case["hl"][ti].clone();
+    for (ci, case) in f.at("rlm").as_array().unwrap().iter().enumerate() {
+        for (ti, (theme, per_width)) in themes.iter().zip(case.at("outputs").as_array().unwrap()).enumerate() {
+            let hl = case.at("hl").idx(ti).clone();
             for (w, want) in ws.iter().zip(per_width.as_array().unwrap()) {
                 total += 1;
                 let hl = hl.clone();
                 let product = interactive::rlm_highlight::rlm_highlighter(theme);
                 let highlight: interactive::rlm_cell::Highlighter = Rc::new(move |code: &str| {
-                    assert_eq!(code, s(&hl["input"]), "rlm[{ci}] highlighter input");
+                    assert_eq!(code, s(hl.at("input")), "rlm[{ci}] highlighter input");
                     let lines = product(code);
-                    assert_eq!(lines, strings(&hl["lines"]), "rlm[{ci}] highlighted lines");
+                    assert_eq!(lines, strings(hl.at("lines")), "rlm[{ci}] highlighted lines");
                     lines
                 });
-                let result = tool_result(&case["result"]);
+                let result = tool_result(case.at("result"));
                 let mut t = ToolExecution {
                     theme: Rc::clone(theme),
                     tool_name: "rlm".into(),
-                    args: case["args"].clone(),
-                    is_partial: result.is_none() || case["partial"].as_bool().unwrap_or(false),
+                    args: case.at("args").clone(),
+                    is_partial: result.is_none() || case.at("partial").as_bool().unwrap_or(false),
                     result,
-                    expanded: case["expanded"].as_bool().unwrap_or(false),
+                    expanded: case.at("expanded").as_bool().unwrap_or(false),
                     show_images: true,
                     execution_started: false,
-                    args_complete: case["complete"].as_bool().unwrap_or(false),
+                    args_complete: case.at("complete").as_bool().unwrap_or(false),
                     renderers: Some(interactive::rlm_cell::rlm_renderers(theme, highlight, &expand_key())),
                     expand_key: expand_key(),
                     inline: None,

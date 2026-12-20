@@ -95,7 +95,7 @@ fn call(service: &str, args: Vec<Value>) -> Value {
 
 #[test]
 fn client_carries_handshake_and_requests_over_a_real_unix_socket() {
-    let temp = tempfile::tempdir().expect("temp");
+    let temp = crate::test_temp::tempdir().expect("temp");
     let socket = start(temp.path(), A);
 
     let mut client = Client::connect(UnixStream::connect(&socket).expect("connect"), A).expect("handshake");
@@ -118,7 +118,7 @@ fn client_carries_handshake_and_requests_over_a_real_unix_socket() {
 
 #[test]
 fn client_discovery_returns_reachable_servers_in_id_order_and_never_deletes() {
-    let temp = tempfile::tempdir().expect("temp");
+    let temp = crate::test_temp::tempdir().expect("temp");
     let dir = temp.path();
     assert_eq!(
         discover_unix_servers(&dir.join("missing"), Duration::from_secs(1)).expect("missing"),
@@ -146,7 +146,7 @@ fn client_discovery_returns_reachable_servers_in_id_order_and_never_deletes() {
 #[test]
 fn client_discovery_omits_a_silent_endpoint_after_the_probe_timeout() {
     // Alone in its directory, so the short probe timeout (the input) can only ever drop this endpoint.
-    let temp = tempfile::tempdir().expect("temp");
+    let temp = crate::test_temp::tempdir().expect("temp");
     // Accepts connections (backlog) but never answers: times out.
     let silent_path = socket(temp.path(), "00000000-0000-4000-8000-0000000000dd");
     let _silent = UnixListener::bind(&silent_path).expect("silent");
@@ -157,7 +157,7 @@ fn client_discovery_omits_a_silent_endpoint_after_the_probe_timeout() {
 
 #[test]
 fn client_sees_truncated_final_frames_as_protocol_errors() {
-    let temp = tempfile::tempdir().expect("temp");
+    let temp = crate::test_temp::tempdir().expect("temp");
     let path = temp.path().join("raw.sock");
     let listener = UnixListener::bind(&path).expect("bind");
     let peer = std::thread::spawn(move || {
@@ -187,7 +187,7 @@ fn client_sees_truncated_final_frames_as_protocol_errors() {
 
 #[test]
 fn client_discovery_propagates_non_version_handshake_errors() {
-    let temp = tempfile::tempdir().expect("temp");
+    let temp = crate::test_temp::tempdir().expect("temp");
     let path = socket(temp.path(), A);
     let listener = UnixListener::bind(&path).expect("bind");
     let peer = std::thread::spawn(move || {

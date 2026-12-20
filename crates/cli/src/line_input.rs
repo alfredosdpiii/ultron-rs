@@ -120,27 +120,35 @@ pub fn read_line(input: &mut dyn Input, echo: &mut dyn Write, stop: &dyn Fn() ->
 
 /// The process's terminal stdin in non-canonical mode, without echo or signals, until dropped.
 pub struct TerminalInput {
-    saved: rustix::termios::Termios,
+    saved: proc_shim::sys::Termios,
 }
+
+// Linux termios c_lflag bits and c_cc indices.
+const ICANON: u32 = 0o000_0002;
+const ECHO: u32 = 0o000_0010;
+const ISIG: u32 = 0o000_0001;
+const IEXTEN: u32 = 0o010_0000;
+const VTIME: usize = 5;
+const VMIN: usize = 6;
 
 impl TerminalInput {
     pub fn open() -> std::io::Result<TerminalInput> {
-        use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
-        let stdin = std::io::stdin();
-        let saved = tcgetattr(&stdin)?;
-        let mut raw = saved.clone();
-        raw.local_modes
-            .remove(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG | LocalModes::IEXTEN);
-        raw.special_codes[SpecialCodeIndex::VMIN] = 1;
-        raw.special_codes[SpecialCodeIndex::VTIME] = 0;
-        tcsetattr(&stdin, OptionalActions::Now, &raw)?;
+        use std::os::fd::AsRawFd;
+        let fd = std::io::stdin().as_raw_fd();
+        let saved = proc_shim::tcget(fd)?;
+        let mut raw = saved;
+        raw.c_lflag &= !(ICANON | ECHO | ISIG | IEXTEN);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        proc_shim::tcset(fd, &raw)?;
         Ok(TerminalInput { saved })
     }
 }
 
 impl Drop for TerminalInput {
     fn drop(&mut self) {
-        let _ = rustix::termios::tcsetattr(std::io::stdin(), rustix::termios::OptionalActions::Now, &self.saved);
+        use std::os::fd::AsRawFd;
+        let _ = proc_shim::tcset(std::io::stdin().as_raw_fd(), &self.saved);
     }
 }
 
@@ -153,22 +161,32 @@ impl Input for TerminalInput {
 /// Poll `fd` for up to `timeout`; read only what is there (straight from the descriptor, so no buffer keeps bytes a
 /// later reader should get).
 fn wait_fd(fd: &impl std::os::fd::AsFd, timeout: Duration) -> std::io::Result<Option<Vec<u8>>> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let timeout = Timespec {
-        tv_sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
-        tv_nsec: i64::from(timeout.subsec_nanos()),
+    use std::os::fd::AsRawFd;
+    let raw_fd = fd.as_fd().as_raw_fd();
+    let epoll = linux_shim::Epoll::new()?;
+    let interest = linux_shim::Interest {
+        readable: true,
+        writable: false,
     };
-    let mut fds = [PollFd::new(fd, PollFlags::IN)];
-    match poll(&mut fds, Some(&timeout)) {
-        Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(None),
-        Ok(_) => {}
-        Err(e) => return Err(e.into()),
+    match epoll.add(raw_fd, 1, interest) {
+        Ok(()) => {
+            let mut events = Vec::new();
+            match epoll.wait(&mut events, Some(timeout)) {
+                Ok(0) => return Ok(None),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        // Regular files (e.g. redirected stdin) are not epollable (EPERM) and are always readable.
+        Err(e) if e.raw_os_error() == Some(1) => {}
+        Err(e) => return Err(e),
     }
     let mut buf = [0u8; 1024];
-    match rustix::io::read(fd, &mut buf) {
+    match linux_shim::fd::read_bytes(raw_fd, &mut buf) {
         Ok(n) => Ok(Some(buf[..n].to_vec())),
-        Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

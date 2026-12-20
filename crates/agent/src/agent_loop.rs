@@ -1,35 +1,36 @@
 use std::future::poll_fn;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
-use ai::http::BoxFuture;
-use ai::transcript::{current_tools, normalize_context};
-use ai::{
-    AbortSignal, AssistantContent, AssistantMessage, AssistantMessageEvent, Context, Message, SimpleStreamOptions,
-    StopReason, StreamOptions, SystemContent, SystemMessage, Tool, ToolCall, ToolReference, ToolResultMessage,
+use ai_types::http::BoxFuture;
+use ai_types::transcript::{current_tools, normalize_context};
+use ai_types::{
+    AbortSignal, AssistantContent, AssistantMessage, AssistantMessageEvent, Context, Message,
+    SimpleStreamOptions, StopReason, StreamOptions, SystemContent, SystemMessage, Tool, ToolCall,
+    ToolReference, ToolResultMessage,
 };
-use serde_json::Value;
-
-use std::sync::Arc;
-
 use jsonschema::validate_tool_arguments;
+use ultron_json::{JsonValue, to_json_string};
 
 use crate::types::{
-    AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, AgentToolResult, BeforeToolCallContext,
-    StreamFn,
+    AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, AgentToolResult,
+    BeforeToolCallContext, StreamFn,
 };
 
 pub(crate) struct Emit<'a>(Mutex<&'a mut (dyn FnMut(AgentEvent) + Send)>);
 
 impl Emit<'_> {
     fn emit(&self, event: AgentEvent) {
-        let mut sink = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sink = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (*sink)(event);
     }
 }
 
-/// `runAgentLoop`: add `prompts` (after declaring tool changes) and run until the agent stops. Returns the new
-/// messages.
+/// `runAgentLoop`: add `prompts` (after declaring tool changes) and run until the agent stops.
+/// Returns the new messages.
 pub async fn agent_loop(
     prompts: Vec<AgentMessage>,
     context: AgentContext,
@@ -43,6 +44,7 @@ pub async fn agent_loop(
     let mut new_messages = initial.clone();
     let mut current = context;
     current.messages.extend(initial.iter().cloned());
+
     emit.emit(AgentEvent::AgentStart);
     emit.emit(AgentEvent::TurnStart);
     for message in initial {
@@ -51,12 +53,13 @@ pub async fn agent_loop(
         });
         emit.emit(AgentEvent::MessageEnd { message });
     }
+
     run_loop(current, &mut new_messages, config, signal, &emit, stream_fn).await;
     new_messages
 }
 
 fn poll_messages(source: &mut Option<crate::types::MessageSource>) -> Vec<AgentMessage> {
-    source.as_mut().map_or_default(|get| get())
+    source.as_mut().map_or_else(Vec::new, |get| get())
 }
 
 async fn run_loop(
@@ -70,12 +73,15 @@ async fn run_loop(
     let mut first_turn = true;
     let mut pending = poll_messages(&mut config.get_steering_messages);
     let mut has_more_tool_calls = true;
+
     while has_more_tool_calls || !pending.is_empty() {
         if !first_turn {
             emit.emit(AgentEvent::TurnStart);
         }
         first_turn = false;
-        for message in declare_tool_changes(&context, std::mem::take(&mut pending)) {
+
+        let queued = declare_tool_changes(&context, std::mem::take(&mut pending));
+        for message in queued {
             emit.emit(AgentEvent::MessageStart {
                 message: message.clone(),
             });
@@ -86,8 +92,10 @@ async fn run_loop(
             new_messages.push(message);
         }
 
-        let message = stream_assistant_response(&mut context, &config, signal, emit, stream_fn).await;
+        let message =
+            stream_assistant_response(&mut context, &config, signal, emit, stream_fn).await;
         new_messages.push(Message::Assistant(message.clone()));
+
         if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
             emit.emit(AgentEvent::TurnEnd {
                 message: Message::Assistant(message),
@@ -99,22 +107,13 @@ async fn run_loop(
             return;
         }
 
-        let tool_calls: Vec<ToolCall> = message
-            .content
-            .iter()
-            .filter_map(|c| match c {
-                AssistantContent::ToolCall(call) => Some(call.clone()),
-                _ => None,
-            })
-            .collect();
+        let tool_calls = extract_tool_calls(&message);
         has_more_tool_calls = false;
         let mut tool_results = Vec::new();
+
         if !tool_calls.is_empty() {
-            let batch = if message.stop_reason == StopReason::Length {
-                fail_truncated_tool_calls(&tool_calls, emit)
-            } else {
-                execute_tool_calls(&context, &message, &tool_calls, &config, signal, emit).await
-            };
+            let batch = run_tool_batch(&context, &message, &tool_calls, &config, signal, emit)
+                .await;
             has_more_tool_calls = !batch.terminate;
             for result in &batch.messages {
                 context.messages.push(Message::ToolResult(result.clone()));
@@ -122,34 +121,71 @@ async fn run_loop(
             }
             tool_results = batch.messages;
         }
+
         emit.emit(AgentEvent::TurnEnd {
             message: Message::Assistant(message),
             tool_results,
         });
         pending = poll_messages(&mut config.get_steering_messages);
     }
+
     emit.emit(AgentEvent::AgentEnd {
         messages: new_messages.clone(),
     });
 }
 
-/// `declareToolChanges`: make the transcript's declared tools equal `context.tools` by putting `toolsAdded` /
-/// `toolsRemoved` on the last pending system message, or on a new one before the first non-system pending message.
-pub(crate) fn declare_tool_changes(context: &AgentContext, pending: Vec<AgentMessage>) -> Vec<AgentMessage> {
-    let system_index = pending.iter().rposition(|m| matches!(m, Message::System(_)));
+fn extract_tool_calls(message: &AssistantMessage) -> Vec<ToolCall> {
+    message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            AssistantContent::ToolCall(call) => Some(call.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn run_tool_batch(
+    context: &AgentContext,
+    message: &AssistantMessage,
+    tool_calls: &[ToolCall],
+    config: &AgentLoopConfig,
+    signal: &AbortSignal,
+    emit: &Emit<'_>,
+) -> Batch {
+    if message.stop_reason == StopReason::Length {
+        fail_truncated_tool_calls(tool_calls, emit)
+    } else {
+        execute_tool_calls(context, message, tool_calls, config, signal, emit).await
+    }
+}
+
+/// `declareToolChanges`: make the transcript's declared tools equal `context.tools` by putting
+/// `toolsAdded` / `toolsRemoved` on the last pending system message, or on a new one before the
+/// first non-system pending message.
+pub(crate) fn declare_tool_changes(
+    context: &AgentContext,
+    pending: Vec<AgentMessage>,
+) -> Vec<AgentMessage> {
+    let system_index = pending
+        .iter()
+        .rposition(|msg| matches!(msg, Message::System(_)));
+
     let baseline: Vec<AgentMessage> = pending
         .iter()
         .enumerate()
-        .map(|(i, m)| match m {
-            Message::System(s) if Some(i) == system_index => {
-                Message::System(with_tool_changes(s, Vec::new(), Vec::new()))
+        .map(|(idx, msg)| match msg {
+            Message::System(sys) if Some(idx) == system_index => {
+                Message::System(with_tool_changes(sys, Vec::new(), Vec::new()))
             }
             other => other.clone(),
         })
         .collect();
+
     let mut transcript = context.messages.clone();
     transcript.extend(baseline.iter().cloned());
-    let executable: Vec<Tool> = context.tools.iter().map(|t| t.tool().clone()).collect();
+
+    let executable: Vec<Tool> = context.tools.iter().map(|tool| tool.tool().clone()).collect();
     let (added, removed) = tool_state_changes(&current_tools(&transcript), &executable);
     let unchanged = added.is_empty() && removed.is_empty();
 
@@ -157,8 +193,11 @@ pub(crate) fn declare_tool_changes(context: &AgentContext, pending: Vec<AgentMes
         let Message::System(system) = &pending[index] else {
             unreachable!()
         };
-        let declares = system.tools_added.as_ref().is_some_and(|t| !t.is_empty())
-            || system.tools_removed.as_ref().is_some_and(|t| !t.is_empty());
+        let declares = system.tools_added.as_ref().is_some_and(|list| !list.is_empty())
+            || system
+                .tools_removed
+                .as_ref()
+                .is_some_and(|list| !list.is_empty());
         if unchanged && !declares {
             return pending;
         }
@@ -167,9 +206,11 @@ pub(crate) fn declare_tool_changes(context: &AgentContext, pending: Vec<AgentMes
         out[index] = Message::System(update);
         return out;
     }
+
     if unchanged {
         return pending;
     }
+
     let empty = SystemMessage {
         content: SystemContent::Text(String::new()),
         sections: None,
@@ -178,16 +219,21 @@ pub(crate) fn declare_tool_changes(context: &AgentContext, pending: Vec<AgentMes
         timestamp: jsrt::date::now_ms(),
     };
     let update = Message::System(with_tool_changes(&empty, added, removed));
-    let index = pending
+    let insert_at = pending
         .iter()
-        .position(|m| !matches!(m, Message::System(_)))
+        .position(|msg| !matches!(msg, Message::System(_)))
         .unwrap_or(pending.len());
+
     let mut out = pending;
-    out.insert(index, update);
+    out.insert(insert_at, update);
     out
 }
 
-fn with_tool_changes(message: &SystemMessage, added: Vec<Tool>, removed: Vec<ToolReference>) -> SystemMessage {
+fn with_tool_changes(
+    message: &SystemMessage,
+    added: Vec<Tool>,
+    removed: Vec<ToolReference>,
+) -> SystemMessage {
     SystemMessage {
         tools_added: (!added.is_empty()).then_some(added),
         tools_removed: (!removed.is_empty()).then_some(removed),
@@ -195,23 +241,33 @@ fn with_tool_changes(message: &SystemMessage, added: Vec<Tool>, removed: Vec<Too
     }
 }
 
-/// `getToolStateChanges`: a changed definition is a removal plus an addition. Declarations compare by their JSON
-/// text, as upstream's `declarationsEqual`.
+/// `getToolStateChanges`: a changed definition is a removal plus an addition. Declarations
+/// compare by their JSON text, as upstream's `declarationsEqual`.
 fn tool_state_changes(previous: &[Tool], current: &[Tool]) -> (Vec<Tool>, Vec<ToolReference>) {
-    let json = |tool: &Tool| serde_json::to_string(tool).unwrap_or_default();
-    let same = |a: &Tool, b: &Tool| json(a) == json(b);
+    let same = |lhs: &Tool, rhs: &Tool| to_json_string(lhs) == to_json_string(rhs);
+
     let added = current
         .iter()
-        .filter(|tool| !previous.iter().any(|p| p.name == tool.name && same(p, tool)))
+        .filter(|tool| {
+            !previous
+                .iter()
+                .any(|prev| prev.name == tool.name && same(prev, tool))
+        })
         .cloned()
         .collect();
+
     let removed = previous
         .iter()
-        .filter(|tool| !current.iter().any(|c| c.name == tool.name && same(tool, c)))
+        .filter(|tool| {
+            !current
+                .iter()
+                .any(|curr| curr.name == tool.name && same(tool, curr))
+        })
         .map(|tool| ToolReference {
             name: tool.name.clone(),
         })
         .collect();
+
     (added, removed)
 }
 
@@ -238,33 +294,39 @@ async fn stream_assistant_response(
         reasoning: config.reasoning.clone(),
         ..Default::default()
     };
+
     let messages = &mut context.messages;
     let mut added_partial = false;
-    let mut sink = |event: &AssistantMessageEvent| match event {
-        AssistantMessageEvent::Start { partial } => {
+    let mut sink = |event: &AssistantMessageEvent| {
+        if let AssistantMessageEvent::Start { partial } = event {
             messages.push(Message::Assistant(partial.clone()));
             added_partial = true;
             emit.emit(AgentEvent::MessageStart {
                 message: Message::Assistant(partial.clone()),
             });
+            return;
         }
-        _ => {
-            if let Some(partial) = event.partial()
-                && added_partial
-            {
-                let message = Message::Assistant(partial.clone());
-                if let Some(last) = messages.last_mut() {
-                    *last = message.clone();
-                }
-                emit.emit(AgentEvent::MessageUpdate {
-                    message,
-                    assistant_message_event: event.clone(),
-                });
-            }
+        let Some(partial) = event.partial() else {
+            return;
+        };
+        if !added_partial {
+            return;
         }
+        let message = Message::Assistant(partial.clone());
+        if let Some(last) = messages.last_mut() {
+            *last = message.clone();
+        }
+        emit.emit(AgentEvent::MessageUpdate {
+            message,
+            assistant_message_event: event.clone(),
+        });
     };
-    let final_message = stream_fn.stream(&config.model, &llm_context, &options, &mut sink).await;
+
+    let final_message = stream_fn
+        .stream(&config.model, &llm_context, &options, &mut sink)
+        .await;
     let message = Message::Assistant(final_message.clone());
+
     if added_partial {
         if let Some(last) = context.messages.last_mut() {
             *last = message.clone();
@@ -295,19 +357,23 @@ fn fail_truncated_tool_calls(calls: &[ToolCall], emit: &Emit<'_>) -> Batch {
     let mut messages = Vec::new();
     for call in calls {
         emit_start(call, emit);
+        let reason = format!(
+            "Tool call \"{}\" was not executed: the response hit the output token limit, \
+             so its arguments may be truncated. Re-issue the tool call with complete arguments.",
+            call.name
+        );
         let finalized = Finalized {
             call: call.clone(),
-            result: AgentToolResult::error(format!(
-                "Tool call \"{}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
-                call.name
-            )),
+            result: AgentToolResult::error(reason),
             is_error: true,
         };
         emit_end(&finalized, emit);
+
         let message = tool_result_message(&finalized);
         emit_result_message(&message, emit);
         messages.push(message);
     }
+
     Batch {
         messages,
         terminate: false,
@@ -345,7 +411,7 @@ fn tool_result_message(finalized: &Finalized) -> ToolResultMessage {
         tool_call_id: finalized.call.id.clone(),
         tool_name: finalized.call.name.clone(),
         content: finalized.result.content.clone(),
-        details: Some(finalized.result.details.clone()).filter(|d| !d.is_null()),
+        details: Some(finalized.result.details.clone()).filter(|detail| !detail.is_null()),
         usage: finalized.result.usage.clone(),
         is_error: finalized.is_error,
         timestamp: jsrt::date::now_ms(),
@@ -353,7 +419,10 @@ fn tool_result_message(finalized: &Finalized) -> ToolResultMessage {
 }
 
 fn should_terminate(finalized: &[Finalized]) -> bool {
-    !finalized.is_empty() && finalized.iter().all(|f| f.result.terminate == Some(true))
+    !finalized.is_empty()
+        && finalized
+            .iter()
+            .all(|entry| entry.result.terminate == Some(true))
 }
 
 async fn execute_tool_calls(
@@ -366,6 +435,7 @@ async fn execute_tool_calls(
 ) -> Batch {
     let mut slots: Vec<Option<Finalized>> = Vec::new();
     let mut running: Vec<BoxFuture<'_, (usize, Finalized)>> = Vec::new();
+
     for call in calls {
         emit_start(call, emit);
         match prepare_tool_call(context, assistant, call, config, signal).await {
@@ -376,12 +446,7 @@ async fn execute_tool_calls(
             Prepared::Ready { tool, args } => {
                 let index = slots.len();
                 running.push(Box::pin(async move {
-                    let done = if signal.aborted() {
-                        immediate(call, "Operation aborted")
-                    } else {
-                        let executed = execute_prepared(call, tool, &args, signal, emit).await;
-                        finalize(call, executed)
-                    };
+                    let done = run_prepared_call(call, tool, &args, signal, emit).await;
                     emit_end(&done, emit);
                     (index, done)
                 }));
@@ -392,9 +457,11 @@ async fn execute_tool_calls(
             break;
         }
     }
+
     for (index, done) in join_all(running).await {
         slots[index] = Some(done);
     }
+
     let finalized: Vec<Finalized> = slots.into_iter().flatten().collect();
     let mut messages = Vec::new();
     for done in &finalized {
@@ -402,23 +469,38 @@ async fn execute_tool_calls(
         emit_result_message(&message, emit);
         messages.push(message);
     }
+
     Batch {
         terminate: should_terminate(&finalized),
         messages,
     }
 }
 
+async fn run_prepared_call(
+    call: &ToolCall,
+    tool: &Arc<dyn AgentTool>,
+    args: &JsonValue,
+    signal: &AbortSignal,
+    emit: &Emit<'_>,
+) -> Finalized {
+    if signal.aborted() {
+        return immediate(call, "Operation aborted");
+    }
+    let executed = execute_prepared(call, tool, args, signal, emit).await;
+    finalize(call, executed)
+}
+
 /// Polls every future until all finish, in completion order.
 async fn join_all<T>(mut futures: Vec<BoxFuture<'_, T>>) -> Vec<T> {
     let mut out = Vec::new();
     poll_fn(|cx| {
-        let mut i = 0;
-        while i < futures.len() {
-            if let Poll::Ready(value) = futures[i].as_mut().poll(cx) {
-                drop(futures.remove(i));
+        let mut idx = 0;
+        while idx < futures.len() {
+            if let Poll::Ready(value) = futures[idx].as_mut().poll(cx) {
+                drop(futures.remove(idx));
                 out.push(value);
             } else {
-                i += 1;
+                idx += 1;
             }
         }
         if futures.is_empty() {
@@ -433,7 +515,10 @@ async fn join_all<T>(mut futures: Vec<BoxFuture<'_, T>>) -> Vec<T> {
 
 enum Prepared<'c> {
     Immediate(Box<Finalized>),
-    Ready { tool: &'c Arc<dyn AgentTool>, args: Value },
+    Ready {
+        tool: &'c Arc<dyn AgentTool>,
+        args: JsonValue,
+    },
 }
 
 fn immediate(call: &ToolCall, message: impl Into<String>) -> Finalized {
@@ -445,8 +530,8 @@ fn immediate(call: &ToolCall, message: impl Into<String>) -> Finalized {
 }
 
 /// `prepareToolCall`: find the tool, validate and coerce the arguments against its
-/// schema (`validateToolArguments`, same error text), then ask `beforeToolCall`. Anything that fails or blocks is an
-/// immediate error result.
+/// schema (`validateToolArguments`, same error text), then ask `beforeToolCall`. Anything that
+/// fails or blocks is an immediate error result.
 async fn prepare_tool_call<'c>(
     context: &'c AgentContext,
     assistant: &AssistantMessage,
@@ -454,56 +539,71 @@ async fn prepare_tool_call<'c>(
     config: &AgentLoopConfig,
     signal: &AbortSignal,
 ) -> Prepared<'c> {
-    let Some(tool) = context.tools.iter().find(|t| t.tool().name == call.name) else {
-        return Prepared::Immediate(Box::new(immediate(call, format!("Tool {} not found", call.name))));
+    let Some(tool) = context.tools.iter().find(|entry| entry.tool().name == call.name) else {
+        let missing = format!("Tool {} not found", call.name);
+        return Prepared::Immediate(Box::new(immediate(call, missing)));
     };
+
     let args = match validate_tool_arguments(&call.name, &tool.tool().parameters, &call.arguments) {
         Ok(args) => args,
         Err(message) => return Prepared::Immediate(Box::new(immediate(call, message))),
     };
-    if let Some(before) = &config.before_tool_call {
-        let decision = before(
-            BeforeToolCallContext {
-                assistant_message: assistant,
-                tool_call: call,
-                args: &args,
-                context,
-            },
-            signal,
-        )
-        .await;
-        let decision = match decision {
-            Ok(decision) => decision,
-            Err(message) => return Prepared::Immediate(Box::new(immediate(call, message))),
-        };
-        if signal.aborted() {
-            return Prepared::Immediate(Box::new(immediate(call, "Operation aborted")));
-        }
-        if let Some(decision) = decision.filter(|d| d.block) {
-            let mut done = immediate(
-                call,
-                decision
-                    .reason
-                    .filter(|r| !r.is_empty())
-                    .unwrap_or_else(|| "Tool execution was blocked".into()),
-            );
-            if decision.terminate == Some(true) {
-                done.result.terminate = Some(true);
-            }
-            return Prepared::Immediate(Box::new(done));
-        }
+
+    if let Some(before) = &config.before_tool_call
+        && let Some(blocked) = run_before_hook(before, context, assistant, call, &args, signal).await
+    {
+        return Prepared::Immediate(Box::new(blocked));
     }
+
     if signal.aborted() {
         return Prepared::Immediate(Box::new(immediate(call, "Operation aborted")));
     }
+
     Prepared::Ready { tool, args }
 }
 
-/// `executePreparedToolCall`: run the tool with the validated arguments; a thrown error is an error result.
+async fn run_before_hook(
+    before: &crate::types::BeforeToolCall,
+    context: &AgentContext,
+    assistant: &AssistantMessage,
+    call: &ToolCall,
+    args: &JsonValue,
+    signal: &AbortSignal,
+) -> Option<Finalized> {
+    let hook_ctx = BeforeToolCallContext {
+        assistant_message: assistant,
+        tool_call: call,
+        args,
+        context,
+    };
+    let decision = match before(hook_ctx, signal).await {
+        Ok(decision) => decision,
+        Err(message) => return Some(immediate(call, message)),
+    };
+
+    if signal.aborted() {
+        return Some(immediate(call, "Operation aborted"));
+    }
+
+    let decision = decision.filter(|item| item.block)?;
+    let reason = decision
+        .reason
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "Tool execution was blocked".into());
+
+    let mut done = immediate(call, reason);
+    if decision.terminate == Some(true) {
+        done.result.terminate = Some(true);
+    }
+    Some(done)
+}
+
+/// `executePreparedToolCall`: run the tool with the validated arguments; a thrown error is an
+/// error result.
 async fn execute_prepared(
     call: &ToolCall,
     tool: &Arc<dyn AgentTool>,
-    args: &Value,
+    args: &JsonValue,
     signal: &AbortSignal,
     emit: &Emit<'_>,
 ) -> (AgentToolResult, bool) {

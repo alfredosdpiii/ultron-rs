@@ -2,8 +2,9 @@
 //! (no model call): a described level (what it is doing now, never a percentage) and forecasts of its time and cost
 //! from its timeout and its spend so far.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
 use std::sync::Arc;
+use ultron_json::JsonValue as Value;
 
 /// A running child's transcript (user, assistant and tool result messages, oldest first) by its lane name; `None`
 /// when the runtime has no conversation for it (yet).
@@ -71,10 +72,10 @@ impl Activity {
     }
 
     fn record_message(&mut self, message: &Value) {
-        if let Some(at) = message["timestamp"].as_f64().filter(|at| *at > 0.0) {
+        if let Some(at) = message.at("timestamp").as_f64().filter(|at| *at > 0.0) {
             self.last_at = Some(self.last_at.map_or(at, |last| last.max(at)));
         }
-        match message["role"].as_str() {
+        match message.at("role").as_str() {
             Some("assistant") => self.record_assistant(message),
             Some("toolResult") => self.record_tool_result(message),
             _ => {}
@@ -83,12 +84,23 @@ impl Activity {
 
     fn record_assistant(&mut self, message: &Value) {
         self.responses += 1;
-        self.cost_usd += message["usage"]["cost"]["total"].as_f64().unwrap_or(0.0);
-        for block in message["content"].as_array().into_iter().flatten() {
-            if block["type"] != "toolCall" {
+        self.cost_usd += message
+            .at("usage")
+            .at("cost")
+            .at("total")
+            .as_f64()
+            .unwrap_or(0.0);
+        for block in message.at("content").as_array().into_iter().flatten() {
+            if block.at("type").as_str() != Some("toolCall") {
                 continue;
             }
-            self.record_tool_call(block["arguments"]["code"].as_str().unwrap_or_default());
+            self.record_tool_call(
+                block
+                    .at("arguments")
+                    .at("code")
+                    .as_str()
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -107,7 +119,7 @@ impl Activity {
     }
 
     fn record_tool_result(&mut self, message: &Value) {
-        if message["isError"] == true {
+        if message.at("isError").as_bool() == Some(true) {
             self.failed_in_row += 1;
         } else {
             self.failed_in_row = 0;
@@ -122,22 +134,41 @@ impl Activity {
                 format!("Its last {} cells failed in a row.", self.failed_in_row),
             );
         }
-        if let Some(idle) = self.last_at.map(|at| now_ms - at).filter(|idle| *idle >= STALL_MS) {
-            return ("stalled", format!("No activity for {} min.", (idle / 60_000.0).floor()));
+        if let Some(idle) = self
+            .last_at
+            .map(|at| now_ms - at)
+            .filter(|idle| *idle >= STALL_MS)
+        {
+            return (
+                "stalled",
+                format!("No activity for {} min.", (idle / 60_000.0).floor()),
+            );
         }
         let level = if self.finished {
-            ("finishing", "Recorded its verdict (rlm.finish); writing its reply.")
+            (
+                "finishing",
+                "Recorded its verdict (rlm.finish); writing its reply.",
+            )
         } else if self.responses == 0 {
-            ("starting", "Its first model response has not come back yet.")
+            (
+                "starting",
+                "Its first model response has not come back yet.",
+            )
         } else if self.last_change.is_none() {
-            ("exploring", "Reading and searching; it has changed no files yet.")
+            (
+                "exploring",
+                "Reading and searching; it has changed no files yet.",
+            )
         } else if self.last_check > self.last_change {
             (
                 "checking",
                 "Checking its changes: a test, build or linter ran after its last edit.",
             )
         } else {
-            ("changing", "Editing files; nothing checked them since its last edit.")
+            (
+                "changing",
+                "Editing files; nothing checked them since its last edit.",
+            )
         };
         (level.0, level.1.to_string())
     }

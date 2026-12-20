@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ai_claude_sub",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-anthropic:ai_anthropic",
+        "//crates/ai-catalog:ai_catalog",
+        "//crates/ai-types:ai_types",
+        "//crates/config",
+        "//crates/jsrt",
+        "//crates/signals",
+        "//ffi/proc_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_encoding",
+        "//libs/ultron_hash",
+        "//libs/ultron_http",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+    ],
+)

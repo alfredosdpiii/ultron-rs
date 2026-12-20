@@ -13,7 +13,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap, JsonValue};
 
 use crate::accounts::{Account, account_key};
 
@@ -41,15 +41,15 @@ pub fn key_matches(key: &str, account: &Account) -> bool {
 
 impl BanList {
     /// From the settings value (an object of arrays of logins); anything else in it is ignored.
-    pub fn from_value(value: Option<&Value>) -> Self {
+    pub fn from_value(value: Option<&JsonValue>) -> Self {
         let mut list = BanList::default();
-        let Some(Value::Object(ban)) = value else {
+        let Some(JsonValue::Object(ban)) = value else {
             return list;
         };
         for (key, logins) in ban {
             let key = key.trim();
             let Some(logins) = logins.as_array() else { continue };
-            for login in logins.iter().filter_map(Value::as_str) {
+            for login in logins.iter().filter_map(JsonValue::as_str) {
                 list.add(key, login);
             }
         }
@@ -136,42 +136,43 @@ pub fn valid_account_key(key: &str) -> bool {
 
 /// Add `login` to `ban[key]` (an existing key matched case-insensitively). False when it was already banned there.
 /// A value of the wrong type under the key is replaced; other keys are kept as written.
-pub fn add_ban(ban: &mut Map<String, Value>, key: &str, login: &str) -> bool {
-    let known = ban.keys().find(|known| same_login(known, key)).cloned();
-    let entry = ban
-        .entry(known.unwrap_or_else(|| key.to_string()))
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !entry.is_array() {
-        *entry = Value::Array(Vec::new());
+pub fn add_ban(ban: &mut JsonMap, key: &str, login: &str) -> bool {
+    let target_key = ban
+        .keys()
+        .find(|known| same_login(known, key))
+        .cloned()
+        .unwrap_or_else(|| key.to_string());
+    if !ban.get(&target_key).is_some_and(JsonValue::is_array) {
+        ban.insert(target_key.clone(), JsonValue::Array(Vec::new()));
     }
-    let Value::Array(logins) = entry else {
+    let Some(JsonValue::Array(logins)) = ban.get_mut(&target_key) else {
         return false;
     };
     if logins
         .iter()
-        .filter_map(Value::as_str)
+        .filter_map(JsonValue::as_str)
         .any(|known| same_login(known, login))
     {
         return false;
     }
-    logins.push(Value::from(login));
+    logins.push(JsonValue::String(login.to_string()));
     true
 }
 
 /// Remove `login` from `ban[key]` (both matched case-insensitively); a key left with no login is removed. False
 /// when it was not banned there.
-pub fn remove_ban(ban: &mut Map<String, Value>, key: &str, login: &str) -> bool {
+pub fn remove_ban(ban: &mut JsonMap, key: &str, login: &str) -> bool {
     let Some(known) = ban.keys().find(|known| same_login(known, key)).cloned() else {
         return false;
     };
-    let Some(Value::Array(logins)) = ban.get_mut(&known) else {
+    let Some(JsonValue::Array(logins)) = ban.get_mut(&known) else {
         return false;
     };
     let before = logins.len();
     logins.retain(|item| !item.as_str().is_some_and(|item| same_login(item, login)));
     let removed = logins.len() != before;
     if logins.is_empty() {
-        ban.shift_remove(&known);
+        ban.remove(&known);
     }
     removed
 }

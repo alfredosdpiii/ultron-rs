@@ -1,7 +1,14 @@
 //! Shared test helpers: a scripted provider server and the format-4 journal normalization of
 //! `fixtures/print_mode.mjs` (`normalizeJournal`).
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+pub use crate::json_ext::JsonIndexExt;
+pub use crate::test_temp::{TempDir, tempdir};
+
+pub fn from_value<T: ultron_json::JsonDecode>(value: Value) -> Result<T, ultron_json::JsonDecodeError> {
+    T::from_json(&value)
+}
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Condvar, Mutex};
@@ -40,7 +47,7 @@ pub fn anthropic_text(text: &str) -> String {
     ];
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -48,7 +55,7 @@ pub fn completions_text(text: &str) -> String {
     let chunk = |delta: Value, finish: Value, usage: Option<Value>| {
         let mut c = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
         if let Some(u) = usage {
-            c["usage"] = u;
+            JsonExt::set(&mut c, "usage", u);
         }
         format!("data: {c}\n\n")
     };
@@ -95,7 +102,7 @@ pub fn mock_server(replies: Vec<String>, naming: Naming) -> (u16, Arc<Mutex<Seen
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap();
+            let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap();
             let record = json!({"method": method, "url": url, "body": body});
             let completions = url.ends_with("/chat/completions");
             if body.to_string().contains(NAMING_SYSTEM) {
@@ -227,7 +234,7 @@ pub fn zero_times(value: &Value) -> Value {
                     };
                     (k.clone(), v)
                 })
-                .collect::<Map<_, _>>(),
+                .collect::<Map>(),
         ),
         other => other.clone(),
     }
@@ -236,23 +243,23 @@ pub fn zero_times(value: &Value) -> Value {
 /// `normalizeJournal` of print_mode.mjs.
 pub fn normalize_journal(text: &str) -> Value {
     let mut lines = text.lines().filter(|l| !l.is_empty());
-    let mut header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let mut header: Value = ultron_json::from_json_str(lines.next().unwrap()).unwrap();
     let transactions: Vec<Vec<Value>> = lines
-        .map(|line| match serde_json::from_str::<Value>(line).unwrap() {
+        .map(|line| match ultron_json::parse(line).unwrap() {
             Value::Array(items) => items,
             one => vec![one],
         })
         .map(|records| {
             let auto = records
                 .iter()
-                .any(|r| r["namespace"] == "ultron.module" && r["key"] == "session-name");
+                .any(|r| r.at("namespace") == "ultron.module" && r.at("key") == "session-name");
             records
                 .into_iter()
                 .filter(|r| {
-                    r["namespace"] != "ultron.module"
-                        && r["namespace"] != "ultron.pending.assistant_frame"
-                        && !(auto && r["namespace"] == "ultron.session.name")
-                        && !(r["kind"] == "usage" && r["details"]["source"] == "session-naming")
+                    r.at("namespace") != "ultron.module"
+                        && r.at("namespace") != "ultron.pending.assistant_frame"
+                        && !(auto && r.at("namespace") == "ultron.session.name")
+                        && !(r.at("kind") == "usage" && r.at("details").at("source") == "session-naming")
                 })
                 .collect::<Vec<_>>()
         })
@@ -265,7 +272,7 @@ pub fn normalize_journal(text: &str) -> Value {
     for mut records in transactions {
         let failed = records
             .iter()
-            .position(|r| r["namespace"] == "ultron.op.state" && r["value"]["at"] == "assistant.failed");
+            .position(|r| r.at("namespace") == "ultron.op.state" && r.at("value").at("at") == "assistant.failed");
         if let Some(index) = failed {
             records.remove(index);
             held.append(&mut records);
@@ -282,18 +289,18 @@ pub fn normalize_journal(text: &str) -> Value {
     let seqs: Vec<i64> = transactions
         .iter()
         .flatten()
-        .map(|r| r["seq"].as_i64().unwrap())
+        .map(|r| r.at("seq").as_i64().unwrap())
         .collect();
     for record in transactions.iter_mut().flatten() {
-        let seq = record["seq"].as_i64().unwrap();
-        record["seq"] = json!(seqs.iter().position(|s| *s == seq).unwrap() + 1);
+        let seq = record.at("seq").as_i64().unwrap();
+        JsonExt::set(record, "seq", json!(seqs.iter().position(|s| *s == seq).unwrap() + 1));
     }
     if let Some(next) = header.get("nextSeq").and_then(Value::as_i64) {
-        header["nextSeq"] = json!(seqs.iter().filter(|s| **s < next).count() + 1);
+        JsonExt::set(&mut header, "nextSeq", json!(seqs.iter().filter(|s| **s < next).count() + 1));
     }
     let whole = json!({"header": header, "transactions": transactions});
     let renamed = rename_ids(&jsrt::json::stringify(&whole), &mut Vec::new());
-    zero_times(&serde_json::from_str(&renamed).unwrap())
+    zero_times(&ultron_json::from_json_str(&renamed).unwrap())
 }
 
 /// Rust stores the usage ledger in parts (`session_journal::ledger`); TypeScript wrote the whole document as one
@@ -308,24 +315,24 @@ fn whole_ledger(transactions: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
         let mut kept: Vec<Value> = Vec::new();
         let mut written: Option<usize> = None;
         for record in records {
-            if record["namespace"] != "ultron.usage" {
+            if record.at("namespace") != "ultron.usage" {
                 kept.push(record);
                 continue;
             }
-            let key = record["key"].as_str().unwrap();
-            let set = record["op"] != "delete";
+            let key = record.at("key").as_str().unwrap();
+            let set = record.at("op") != "delete";
             if let Some(id) = key.strip_prefix(CALLS_PREFIX) {
                 let list = calls.entry(id.to_string()).or_default();
                 if set {
-                    list.push(record["value"].clone());
+                    list.push(record.at("value").clone());
                 } else {
                     list.clear();
                 }
             } else if let Some(id) = key.strip_prefix(ROOT_PREFIX) {
                 roots.retain(|(stored, _)| stored != id);
-                roots.extend(set.then(|| (id.to_string(), record["value"].clone())));
+                roots.extend(set.then(|| (id.to_string(), record.at("value").clone())));
             } else if key == "root" {
-                head = set.then(|| record["value"].clone());
+                head = set.then(|| record.at("value").clone());
             }
             if written.is_none() {
                 written = Some(kept.len());
@@ -335,10 +342,10 @@ fn whole_ledger(transactions: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
         if let Some(at) = written {
             let keyed = roots.iter().map(|(id, stored)| (id.as_str(), stored));
             let document = assemble(head.as_ref(), keyed, |id| calls.get(id).cloned().unwrap_or_default());
-            kept[at]["kind"] = json!("value");
-            kept[at]["op"] = json!("set");
-            kept[at]["key"] = json!("root");
-            kept[at]["value"] = document.unwrap_or(Value::Null);
+            JsonExt::set(&mut kept[at], "kind", json!("value"));
+            JsonExt::set(&mut kept[at], "op", json!("set"));
+            JsonExt::set(&mut kept[at], "key", json!("root"));
+            JsonExt::set(&mut kept[at], "value", document.unwrap_or(Value::Null));
         }
         whole.push(kept);
     }
@@ -351,19 +358,19 @@ pub fn transcript(text: &str) -> (String, Vec<Value>) {
     let mut messages = Vec::new();
     let mut parent = Value::Null;
     for line in text.lines().filter(|l| !l.is_empty()) {
-        let records = match serde_json::from_str::<Value>(line).unwrap() {
+        let records = match ultron_json::parse(line).unwrap() {
             Value::Array(records) => records,
             record => vec![record],
         };
         for record in records {
-            if record["kind"] == "header" {
-                cwd = record["cwd"].as_str().unwrap().to_string();
+            if record.at("kind") == "header" {
+                cwd = record.at("cwd").as_str().unwrap().to_string();
             }
-            if record["kind"] == "entry" && record["type"] == "message" {
-                assert_eq!(record["parentId"], parent, "entry chain");
-                parent = record["id"].clone();
-                let mut message = record["message"].clone();
-                message["timestamp"] = Value::from(0);
+            if record.at("kind") == "entry" && record.at("type") == "message" {
+                assert_eq!(record.at("parentId"), parent, "entry chain");
+                parent = record.at("id").clone();
+                let mut message = record.at("message").clone();
+                JsonExt::set(&mut message, "timestamp", Value::from(0));
                 messages.push(message);
             }
         }
@@ -389,7 +396,7 @@ pub fn session_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 /// A private agent/server/cwd under one temp dir, with `models.json` pointing providers at `port`.
 pub struct Sandbox {
-    pub tmp: tempfile::TempDir,
+    pub tmp: crate::test_temp::TempDir,
     pub root: std::path::PathBuf,
     pub agent_dir: std::path::PathBuf,
     pub cwd: std::path::PathBuf,
@@ -397,7 +404,7 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(port: u16) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let (agent_dir, cwd) = (root.join("agent"), root.join("cwd"));
         std::fs::create_dir_all(&agent_dir).unwrap();
@@ -460,20 +467,20 @@ pub fn anthropic_tool(id: &str, code: &str) -> String {
     ];
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
 /// The text of the tool result `id` in a request body (Anthropic `tool_result` blocks).
 pub fn tool_result_text(body: &Value, id: &str) -> Option<String> {
-    for message in body["messages"].as_array()? {
-        for block in message["content"].as_array().into_iter().flatten() {
-            if block["type"] == "tool_result" && block["tool_use_id"] == id {
-                return Some(match &block["content"] {
+    for message in body.at("messages").as_array()? {
+        for block in message.at("content").as_array().into_iter().flatten() {
+            if block.at("type") == "tool_result" && block.at("tool_use_id") == id {
+                return Some(match block.at("content").as_value() {
                     Value::String(text) => text.clone(),
                     Value::Array(parts) => parts
                         .iter()
-                        .filter_map(|p| p["text"].as_str())
+                        .filter_map(|p| p.at("text").as_str())
                         .collect::<Vec<_>>()
                         .join(""),
                     other => other.to_string(),
@@ -544,12 +551,12 @@ pub fn routed_server_held(
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let first_user = body["messages"]
+            let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
+            let first_user = body.at("messages")
                 .as_array()
                 .and_then(|m| {
                     m.iter()
-                        .find(|m| m["role"] == "user" && !m.to_string().contains("[clock]"))
+                        .find(|m| m.at("role") == "user" && !m.to_string().contains("[clock]"))
                 })
                 .map_or_default(Value::to_string);
             let is_child = first_user.contains(&marker);

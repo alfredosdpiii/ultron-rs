@@ -1,15 +1,16 @@
-//! `jsonl/storage.ts`: one format-4 session file. Opening replays every complete transaction (a torn final line is
-//! dropped and cut off the file); each commit appends one line. A legacy v3 file is read through
-//! [`LegacyV3Source`] and rewritten as format 4 by its first non-empty commit, which also records the imported
-//! usage as one adjustment row (`details.source = "v3-import"`).
+//! `jsonl/storage.ts`: one format-4 session file. Opening replays every complete transaction (a
+//! torn final line is dropped and cut off the file); each commit appends one line. A legacy v3
+//! file is read through [`LegacyV3Source`] and rewritten as format 4 by its first non-empty
+//! commit, which also records the imported usage as one adjustment row
+//! (`details.source = "v3-import"`).
 
 use crate::Clock;
 use crate::codec::{self, JSONL_STORAGE_VERSION, ParsedHeader};
 use crate::io;
 use crate::legacy_v3::LegacyV3Source;
 use crate::state::{CommitResult, State, Write};
-use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 enum Backing {
     V4,
@@ -18,20 +19,20 @@ enum Backing {
 
 pub struct JsonlStorage {
     path: PathBuf,
-    header: Map<String, Value>,
+    header: Map,
     backing: Backing,
     state: State,
 }
 
-fn header_line(header: &Map<String, Value>) -> String {
+fn header_line(header: &Map) -> String {
     format!("{}\n", jsrt::json::stringify(&Value::Object(header.clone())))
 }
 
 impl JsonlStorage {
-    /// `JsonlStorage.create`: publish the header and the initial writes (one transaction when non-empty).
+    /// `JsonlStorage.create`: publish header and initial writes (one transaction when non-empty).
     pub fn create(
         path: &Path,
-        header: Map<String, Value>,
+        header: Map,
         initial: &[Write],
         clock: &mut dyn Clock,
     ) -> Result<Self, String> {
@@ -52,7 +53,7 @@ impl JsonlStorage {
         })
     }
 
-    fn replay_v4_lines(path: &Path, lines: &[&str], header: &Map<String, Value>) -> Result<State, String> {
+    fn replay_v4_lines(path: &Path, lines: &[&str], header: &Map) -> Result<State, String> {
         let mut state = State::default();
         for (index, line) in lines.iter().enumerate() {
             let replay = codec::parse_transaction(line).and_then(|writes| {
@@ -61,7 +62,11 @@ impl JsonlStorage {
                 Ok(())
             });
             if replay.is_err() {
-                return Err(format!("Invalid JSONL storage {}: line {}", path.display(), index + 2));
+                return Err(format!(
+                    "Invalid JSONL storage {}: line {}",
+                    path.display(),
+                    index + 2
+                ));
             }
         }
         if let Some(next) = codec::header_i64(header, "nextSeq") {
@@ -70,28 +75,36 @@ impl JsonlStorage {
         Ok(state)
     }
 
+    fn check_storage_version(header: &Map) -> Result<(), String> {
+        let id = codec::header_str(header, "id").unwrap_or("");
+        let version = codec::header_i64(header, "storageVersion").unwrap_or(0);
+        if version != JSONL_STORAGE_VERSION {
+            return Err(format!("Session {id} uses unsupported storage version {version}"));
+        }
+        Ok(())
+    }
+
     /// `JsonlStorage.open`: a format-4 file, or a legacy v3 file read as format-4 writes.
     pub fn open(path: &Path, clock: &mut dyn Clock) -> Result<Self, String> {
         let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read JSONL storage {}: {e}", path.display()))?;
-        let (lines, torn) = io::split_complete_lines(&content);
-        let Some(first) = lines.first().filter(|l| !l.is_empty()) else {
-            return Err(format!("Invalid JSONL storage {}: missing header", path.display()));
-        };
+            .map_err(|err| format!("Failed to read JSONL storage {}: {err}", path.display()))?;
+        let (lines, has_torn_tail) = io::split_complete_lines(&content);
+        let first = lines
+            .first()
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| format!("Invalid JSONL storage {}: missing header", path.display()))?;
+
         let header = match codec::parse_header(first) {
             Ok(ParsedHeader::V4(header)) => header,
             Ok(ParsedHeader::V3(_)) => return Self::open_legacy_v3(path, clock),
-            Err(_) => return Err(format!("Invalid JSONL storage {}: invalid header", path.display())),
+            Err(_) => {
+                return Err(format!("Invalid JSONL storage {}: invalid header", path.display()));
+            }
         };
-        let id = codec::header_str(&header, "id").unwrap_or("");
-        let storage_version = codec::header_i64(&header, "storageVersion").unwrap_or(0);
-        if storage_version != JSONL_STORAGE_VERSION {
-            return Err(format!(
-                "Session {id} uses unsupported storage version {storage_version}"
-            ));
-        }
+
+        Self::check_storage_version(&header)?;
         let state = Self::replay_v4_lines(path, &lines[1..], &header)?;
-        if torn {
+        if has_torn_tail {
             io::truncate(path, content.rfind('\n').map_or(0, |last| last + 1))?;
         }
         Ok(JsonlStorage {
@@ -122,7 +135,7 @@ impl JsonlStorage {
         &self.path
     }
 
-    pub fn header(&self) -> &Map<String, Value> {
+    pub fn header(&self) -> &Map {
         &self.header
     }
 
@@ -137,8 +150,10 @@ impl JsonlStorage {
     /// `getStats`: a legacy file reports its imported usage until it is upgraded.
     pub fn stats(&self) -> Value {
         let mut stats = self.state.stats();
-        if let Backing::V3(source) = &self.backing {
-            stats["usage"] = source.imported_usage.clone();
+        if let Backing::V3(source) = &self.backing
+            && let Some(obj) = stats.as_object_mut()
+        {
+            obj.insert("usage".into(), source.imported_usage.clone());
         }
         stats
     }
@@ -166,8 +181,8 @@ impl JsonlStorage {
         })
     }
 
-    /// `upgradeLegacyV3ToV4`: rewrite the file as format 4 with the usage adjustment and the caller's writes as
-    /// its last transaction.
+    /// `upgradeLegacyV3ToV4`: rewrite the file as format 4 with the usage adjustment and the
+    /// caller's writes as its last transaction.
     fn upgrade_legacy_v3(
         &mut self,
         source: &LegacyV3Source,
@@ -179,15 +194,15 @@ impl JsonlStorage {
         row.insert("id".into(), clock.uuidv7(timestamp).into());
         row.insert("usage".into(), source.imported_usage.clone());
         row.insert("adjustment".into(), true.into());
-        row.insert("details".into(), json!({"source": "v3-import"}));
+        row.insert("details".into(), json_object!("source" => "v3-import"));
         let mut all = vec![Write::Usage(row)];
         all.extend(writes.iter().cloned());
         let (committed, first_seq) = self.state.prepare(&all, timestamp)?;
+
         let mut header = self.header.clone();
-        header.insert(
-            "nextSeq".into(),
-            jsrt::json::number((first_seq + committed.len() as i64) as f64),
-        );
+        let next_seq = (first_seq + committed.len() as i64) as f64;
+        header.insert("nextSeq".into(), jsrt::json::number(next_seq));
+
         let mut content = header_line(&header);
         for write in source.writes(None)? {
             content.push_str(&codec::serialize_transaction(&[write]));
@@ -195,6 +210,7 @@ impl JsonlStorage {
         }
         content.push_str(&codec::serialize_transaction(&committed));
         content.push('\n');
+
         io::publish(&self.path, &content)?;
         let seqs = committed.iter().skip(1).map(crate::state::seq_of).collect();
         self.state.apply(committed);

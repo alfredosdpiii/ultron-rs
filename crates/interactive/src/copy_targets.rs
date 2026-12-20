@@ -5,9 +5,10 @@
 //! Ultron's model has one tool, `rlm`, whose `code` argument is Python; its cells count as commands next to omp's
 //! `bash` and `eval`.
 
-use serde_json::Value;
-use tui::Token;
-use tui::lex;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
+use tui::markdown::Token;
+use tui::marked::lex;
 
 /// A persisted transcript entry as the client receives it: id, ISO timestamp and the agent message.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +28,7 @@ impl TranscriptEntry {
     }
 
     pub fn role(&self) -> &str {
-        self.message["role"].as_str().unwrap_or("")
+        self.message.at("role").as_str().unwrap_or("")
     }
 }
 
@@ -184,7 +185,7 @@ pub struct LastCommand {
 }
 
 fn eval_code(args: &Value) -> Option<(String, String)> {
-    let cells: Vec<&Value> = match (&args["cells"], &args["code"]) {
+    let cells: Vec<&Value> = match (&args.at("cells"), &args.at("code")) {
         (Value::Array(cells), _) => cells.iter().collect(),
         (_, Value::String(_)) => vec![args],
         _ => return None,
@@ -192,12 +193,12 @@ fn eval_code(args: &Value) -> Option<(String, String)> {
     let mut blocks = Vec::new();
     let mut language: Option<&str> = None;
     for cell in cells {
-        let Some(code) = cell["code"].as_str().filter(|c| !c.is_empty()) else {
+        let Some(code) = cell.at("code").as_str().filter(|c| !c.is_empty()) else {
             continue;
         };
         blocks.push(code);
         if language.is_none() {
-            language = Some(if cell["language"] == "js" {
+            language = Some(if cell.at("language").as_str() == Some("js") {
                 "javascript"
             } else {
                 "python"
@@ -209,7 +210,7 @@ fn eval_code(args: &Value) -> Option<(String, String)> {
 
 pub fn command_from_tool_call(name: &str, args: &Value) -> Option<LastCommand> {
     match name {
-        "bash" => args["command"].as_str().map(|c| LastCommand {
+        "bash" => args.at("command").as_str().map(|c| LastCommand {
             kind: CommandKind::Bash,
             code: c.to_string(),
             language: "bash".into(),
@@ -219,7 +220,7 @@ pub fn command_from_tool_call(name: &str, args: &Value) -> Option<LastCommand> {
             code,
             language,
         }),
-        "rlm" => args["code"].as_str().filter(|c| !c.is_empty()).map(|c| LastCommand {
+        "rlm" => args.at("code").as_str().filter(|c| !c.is_empty()).map(|c| LastCommand {
             kind: CommandKind::Rlm,
             code: c.to_string(),
             language: "python".into(),
@@ -229,11 +230,11 @@ pub fn command_from_tool_call(name: &str, args: &Value) -> Option<LastCommand> {
 }
 
 fn tool_calls(message: &Value) -> impl Iterator<Item = &Value> {
-    message["content"]
+    message.at("content")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|b| b["type"] == "toolCall")
+        .filter(|b| b.at("type").as_str() == Some("toolCall"))
 }
 
 pub const SEP_DOT: &str = " · ";
@@ -262,13 +263,13 @@ pub struct CopyBlock {
 }
 
 fn assistant_visible(message: &Value) -> String {
-    protocol::pi_message::content_text(&message["content"], "")
+    protocol::pi_message::content_text(message.at("content"), "")
         .trim()
         .to_string()
 }
 
 fn tool_result_text(message: &Value) -> String {
-    protocol::pi_message::content_text(&message["content"], "\n")
+    protocol::pi_message::content_text(message.at("content"), "\n")
         .trim()
         .to_string()
 }
@@ -328,7 +329,7 @@ fn plain_block(label: &str, content: &str, entry: usize, language: Option<&str>)
 fn push_assistant_blocks(blocks: &mut Vec<CopyBlock>, message: &Value, index: usize) {
     push_markdown_blocks(blocks, &assistant_visible(message), index);
     for call in tool_calls(message) {
-        if let Some(command) = command_from_tool_call(call["name"].as_str().unwrap_or(""), &call["arguments"]) {
+        if let Some(command) = command_from_tool_call(call.at("name").as_str().unwrap_or(""), call.at("arguments")) {
             let label = match command.kind {
                 CommandKind::Bash => "bash command",
                 CommandKind::Eval => "eval code",
@@ -349,7 +350,7 @@ fn push_assistant_blocks(blocks: &mut Vec<CopyBlock>, message: &Value, index: us
 fn push_tool_result_block(blocks: &mut Vec<CopyBlock>, message: &Value, index: usize) {
     let text = tool_result_text(message);
     if !text.is_empty() {
-        let label = format!("{} result", message["toolName"].as_str().unwrap_or(""));
+        let label = format!("{} result", message.at("toolName").as_str().unwrap_or(""));
         blocks.push(plain_block(&label, &text, index, None));
     }
 }
@@ -364,11 +365,11 @@ fn push_execution_blocks(
 ) {
     blocks.push(plain_block(
         label,
-        message[code_key].as_str().unwrap_or(""),
+        message.at(code_key).as_str().unwrap_or(""),
         index,
         Some(language),
     ));
-    let output = message["output"].as_str().unwrap_or("");
+    let output = message.at("output").as_str().unwrap_or("");
     if !output.trim().is_empty() {
         blocks.push(plain_block("output", output, index, None));
     }
@@ -379,10 +380,10 @@ pub fn collect_blocks(entries: &[TranscriptEntry], indices: &[usize]) -> Vec<Cop
     let mut blocks = Vec::new();
     for &index in indices {
         let message = &entries[index].message;
-        match message["role"].as_str() {
+        match message.at("role").as_str() {
             Some("user") => push_markdown_blocks(
                 &mut blocks,
-                &protocol::pi_message::content_text(&message["content"], "\n"),
+                &protocol::pi_message::content_text(message.at("content"), "\n"),
                 index,
             ),
             Some("assistant") => push_assistant_blocks(&mut blocks, message, index),
@@ -413,10 +414,10 @@ fn non_empty_pair(text: String, label: String) -> Option<(String, String)> {
 /// `targetCopy`: the clipboard payload of a whole turn (opened by `entries[first]`), falling back to its blocks.
 pub fn target_copy(entries: &[TranscriptEntry], first: usize, blocks: &[CopyBlock]) -> (String, String) {
     let message = &entries[first].message;
-    let s = |k: &str| message[k].as_str().unwrap_or("");
-    let direct = match message["role"].as_str() {
+    let s = |k: &str| message.at(k).as_str().unwrap_or("");
+    let direct = match message.at("role").as_str() {
         Some("user") => Some((
-            protocol::pi_message::content_text(&message["content"], "\n"),
+            protocol::pi_message::content_text(message.at("content"), "\n"),
             "user message".into(),
         )),
         Some("assistant") => non_empty_pair(assistant_visible(message), "assistant message".into()),
@@ -425,7 +426,7 @@ pub fn target_copy(entries: &[TranscriptEntry], first: usize, blocks: &[CopyBloc
         Some("pythonExecution") => Some((join_non_empty(s("code"), s("output")), "eval execution".into())),
         Some("compactionSummary" | "branchSummary") => Some((s("summary").to_string(), "summary".into())),
         Some("custom" | "hookMessage") => {
-            let content = protocol::pi_message::content_text(&message["content"], "\n");
+            let content = protocol::pi_message::content_text(message.at("content"), "\n");
             (!content.trim().is_empty()).then(|| (content, "message".into()))
         }
         _ => None,
@@ -447,19 +448,19 @@ pub fn first_line(source: &str) -> String {
     source
         .split('\n')
         .find(|l| !l.trim().is_empty())
-        .map_or_default(jsrt::string::flatten)
+        .map_or_else(Default::default, jsrt::string::flatten)
 }
 
 /// A user message with prompt text (`userMessageHasText`): a turn rewind can re-edit.
 pub fn is_user_turn(message: &Value) -> bool {
-    if message["role"] != "user" {
+    if message.at("role").as_str() != Some("user") {
         return false;
     }
-    match &message["content"] {
+    match &message.at("content") {
         Value::String(s) => !s.trim().is_empty(),
         Value::Array(blocks) => blocks
             .iter()
-            .any(|b| b["type"] == "text" && !b["text"].as_str().unwrap_or("").trim().is_empty()),
+            .any(|b| b.at("type").as_str() == Some("text") && !b.at("text").as_str().unwrap_or("").trim().is_empty()),
         _ => false,
     }
 }
@@ -471,6 +472,6 @@ const TOOL_TARGET_KEYS: [&str; 7] = ["command", "pattern", "path", "file_path", 
 pub fn tool_call_label(name: &str, args: &Value) -> String {
     TOOL_TARGET_KEYS
         .iter()
-        .find_map(|k| args[*k].as_str().filter(|v| !v.trim().is_empty()))
+        .find_map(|k| args.at(k).as_str().filter(|v| !v.trim().is_empty()))
         .map_or_else(|| name.to_string(), |v| format!("{name} {}", first_line(v)))
 }

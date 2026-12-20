@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "compaction",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-types:ai_types",
+        "//crates/jsrt",
+        "//crates/protocol",
+        "//crates/session-file:session_file",
+        "//crates/session-journal:session_journal",
+        "//libs/ultron_json",
+    ],
+)

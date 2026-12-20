@@ -1,12 +1,13 @@
 //! Indexing one revision of a repository: list its tree, read only the blobs the store has not seen, record the
 //! tree. A second index of a nearby revision reads a handful of blobs.
 
+use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Instant;
 
-use crate::extract::{EXTRACTOR_VERSION, Extractor, MAX_BYTES, language};
+use crate::extract::{EXTRACTOR_VERSION, Extracted, Extractor, MAX_BYTES, language};
 use crate::relations::{Kind, Pruned, RELATIONS_VERSION, prune, scanned};
 use crate::store::{Error, Store};
 
@@ -49,8 +50,12 @@ fn blobs_at(repo_dir: &Path, rev: &str) -> Result<Vec<(String, String, u64)>, Er
             continue;
         };
         let fields: Vec<&str> = meta.split_whitespace().collect();
-        let [_mode, kind, oid, size] = fields[..] else { continue };
-        let Ok(size) = size.parse::<u64>() else { continue };
+        let [_mode, kind, oid, size] = fields[..] else {
+            continue;
+        };
+        let Ok(size) = size.parse::<u64>() else {
+            continue;
+        };
         if kind == "blob" {
             entries.push((path.to_string(), oid.to_string(), size));
         }
@@ -65,9 +70,7 @@ fn tree_entries(repo_dir: &Path, rev: &str) -> Result<Vec<(String, String, u64)>
     Ok(entries)
 }
 
-fn spawn_cat_file(
-    repo_dir: &Path,
-) -> Result<(std::process::Child, std::process::ChildStdin, std::process::ChildStdout), Error> {
+fn spawn_cat_file(repo_dir: &Path) -> Result<(Child, ChildStdin, ChildStdout), Error> {
     let mut child = Command::new("git")
         .arg("-C")
         .arg(repo_dir)
@@ -139,10 +142,10 @@ fn resolve_commit(repo_dir: &Path, rev: &str) -> Result<String, Error> {
 
 fn collect_unread<'a>(
     entries: impl IntoIterator<Item = (&'a str, &'a str)>,
-    known: &std::collections::HashSet<String>,
+    known: &HashSet<String>,
 ) -> Vec<(String, String)> {
     let mut unread = Vec::new();
-    let mut queued = std::collections::HashSet::new();
+    let mut queued = HashSet::new();
     for (path, oid) in entries {
         if !known.contains(oid) && queued.insert(oid.to_string()) {
             unread.push((path.to_string(), oid.to_string()));
@@ -154,15 +157,17 @@ fn collect_unread<'a>(
 fn extract_unread_blobs(
     repo_dir: &Path,
     unread: &[(String, String)],
-) -> Result<Vec<(String, String, crate::extract::Extracted)>, Error> {
+) -> Result<Vec<(String, String, Extracted)>, Error> {
     let mut extractor = Extractor::new().map_err(Error)?;
     let mut blobs = Vec::with_capacity(unread.len());
     let unread_oids: Vec<String> = unread.iter().map(|(_, oid)| oid.clone()).collect();
     for ((path, oid), body) in unread.iter().zip(read_blobs(repo_dir, &unread_oids)?) {
-        let Some(lang) = language(path) else { continue };
+        let Some(lang) = language(path) else {
+            continue;
+        };
         let extracted = match String::from_utf8(body) {
             Ok(text) => extractor.extract(lang, &text),
-            Err(_) => Default::default(),
+            Err(_) => Extracted::default(),
         };
         blobs.push((oid.clone(), lang.name().to_string(), extracted));
     }
@@ -215,13 +220,15 @@ pub struct Relations {
 /// Which files a task asked about: files and directories (`""` or `.` for all); everything when empty.
 struct Scope {
     all: bool,
-    names: std::collections::HashSet<String>,
+    names: HashSet<String>,
 }
 
 impl Scope {
     fn new(scope: &[String]) -> Scope {
-        let names: std::collections::HashSet<String> =
-            scope.iter().map(|name| name.trim_matches('/').to_string()).collect();
+        let names: HashSet<String> = scope
+            .iter()
+            .map(|name| name.trim_matches('/').to_string())
+            .collect();
         Scope {
             all: names.is_empty() || names.contains("") || names.contains("."),
             names,
@@ -230,7 +237,11 @@ impl Scope {
 
     /// The path itself, or one of its directories, was named.
     fn holds(&self, path: &str) -> bool {
-        self.all || self.names.contains(path) || path.match_indices('/').any(|(at, _)| self.names.contains(&path[..at]))
+        self.all
+            || self.names.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(at, _)| self.names.contains(&path[..at]))
     }
 }
 
@@ -253,11 +264,15 @@ fn scan_and_record_relations(
 ) -> Result<usize, Error> {
     let oids: Vec<&str> = files.iter().map(|(_, oid)| oid.as_str()).collect();
     let known = store.scanned_blobs(&oids, RELATIONS_VERSION)?;
-    let unread = collect_unread(files.iter().map(|(path, oid)| (path.as_str(), oid.as_str())), &known);
+    let unread = collect_unread(
+        files.iter().map(|(path, oid)| (path.as_str(), oid.as_str())),
+        &known,
+    );
     let unread_oids: Vec<String> = unread.iter().map(|(_, oid)| oid.clone()).collect();
     let mut read = Vec::with_capacity(unread.len());
     for ((path, oid), body) in unread.iter().zip(read_blobs(repo_dir, &unread_oids)?) {
-        let proposed = String::from_utf8(body).map_or_default(|text| crate::relations::propose(path, &text));
+        let proposed = String::from_utf8(body)
+            .map_or_else(|_| Vec::new(), |text| crate::relations::propose(path, &text));
         read.push((oid.clone(), proposed));
     }
     store.record_relations(tree, files, &read, RELATIONS_VERSION)?;
@@ -278,7 +293,7 @@ pub fn relations(
 ) -> Result<Relations, Error> {
     let indexed = index_tree(db, repo, repo_dir, rev)?;
     let all = blobs_at(repo_dir, &indexed.rev)?;
-    let paths: std::collections::BTreeSet<String> = all.iter().map(|(path, _, _)| path.clone()).collect();
+    let paths: BTreeSet<String> = all.iter().map(|(path, _, _)| path.clone()).collect();
     let (files, truncated) = scoped_relation_files(all, &Scope::new(scope));
     let mut store = Store::open(db)?;
     let tree = store

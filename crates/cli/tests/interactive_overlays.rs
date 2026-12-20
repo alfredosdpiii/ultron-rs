@@ -5,7 +5,7 @@
 
 use crate::tui_harness;
 
-use serde_json::json;
+
 use tui_harness::{Mock, QUIET, Reply, Tui, sse, text_reply};
 
 const MODEL: [&str; 2] = ["--model", "anthropic/claude-sonnet-4-5"];
@@ -158,8 +158,7 @@ fn cli_interactive_reattaches_after_the_session_worker_dies() {
             let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
             if cmdline.contains("__internal session-worker")
                 && cmdline.contains(&root)
-                && let Some(pid) = rustix::process::Pid::from_raw(pid)
-                && rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok()
+                && proc_shim::kill(pid, 9).is_ok()
             {
                 killed += 1;
             }

@@ -1,0 +1,61 @@
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+_TEST_DEPS = [
+    "//crates/ai:ai",
+    "//crates/cli:cli",
+    "//crates/config:config",
+    "//crates/daemon:daemon",
+    "//crates/delegation:delegation",
+    "//crates/hindsight:hindsight",
+    "//crates/host:host",
+    "//crates/inference:inference",
+    "//crates/interactive:interactive",
+    "//crates/jsrt:jsrt",
+    "//crates/kernel:kernel",
+    "//crates/kernel-apis:kernel_apis",
+    "//crates/lanes:lanes",
+    "//crates/memorantado:memorantado",
+    "//crates/protocol:protocol",
+    "//crates/session-core:session_core",
+    "//crates/session-file:session_file",
+    "//crates/session-journal:session_journal",
+    "//crates/signals:signals",
+    "//libs/ultron_async:ultron_async",
+    "//libs/ultron_json:ultron_json",
+]
+
+rust_test(
+    name = "acceptance_it",
+    srcs = glob(
+        ["tests/**/*.rs"],
+        exclude = ["tests/a23_durable_work.rs"],
+    ) + ["//crates/memorantado:tests/support/fake.rs"],
+    compile_data = [
+        "//crates/session-core:fixtures/migration/migration.json",
+    ],
+    crate_root = "tests/it.rs",
+    data = [
+        "//crates/cli:ultron",
+        "tests/common/fake_tools_extension.py",
+    ],
+    edition = "2024",
+    deps = _TEST_DEPS,
+)
+
+rust_test(
+    name = "acceptance_a23_durable_work",
+    srcs = [
+        "tests/a23_durable_work.rs",
+        "tests/agents_support/mod.rs",
+        "tests/common/json_ext.rs",
+        "tests/common/json_macro.rs",
+        "tests/common/mod.rs",
+        "tests/common/temp.rs",
+    ],
+    crate_root = "tests/a23_durable_work.rs",
+    data = [
+        "//crates/cli:ultron",
+    ],
+    edition = "2024",
+    deps = _TEST_DEPS,
+)

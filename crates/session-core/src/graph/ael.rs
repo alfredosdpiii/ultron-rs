@@ -1,11 +1,13 @@
 //! Read-only, exploration-safe `.ael/` visibility for `knowledge.contract` and `knowledge.check`.
 
-use serde_json::{Map, Value, json};
+#[cfg(test)]
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use proc_shim::command::{Command, Output, Stdio};
 
 pub const AEL_BIN_ENV: &str = "ULTRON_AEL_BIN";
 pub const AEL_AUTO_INIT_ENV: &str = "ULTRON_AEL_AUTO_INIT";
@@ -591,7 +593,7 @@ pub fn attach_rejected_alternatives(
 }
 
 pub fn parse_contract_batch(raw: &str) -> Result<(Vec<AelContractEntry>, Vec<Vec<String>>), String> {
-    let value: Value = serde_json::from_str(raw).map_err(|err| format!("parse ael contract JSON: {err}"))?;
+    let value: Value = ultron_json::from_json_str(raw).map_err(|err| format!("parse ael contract JSON: {err}"))?;
     let items = value
         .get("items")
         .and_then(Value::as_array)
@@ -610,7 +612,7 @@ pub fn parse_contract_batch(raw: &str) -> Result<(Vec<AelContractEntry>, Vec<Vec
     Ok((entries, decisions))
 }
 
-fn parse_contract_item(obj: &Map<String, Value>) -> Result<(AelContractEntry, Vec<String>), String> {
+fn parse_contract_item(obj: &Map) -> Result<(AelContractEntry, Vec<String>), String> {
     let file = obj.get("file").and_then(Value::as_str).unwrap_or("").to_string();
     if obj.get("status").and_then(Value::as_str) != Some("ok") {
         return Ok((error_contract_entry(file, extract_item_error(obj)), Vec::new()));
@@ -653,7 +655,7 @@ fn error_contract_entry(file: String, message: String) -> AelContractEntry {
     }
 }
 
-fn extract_item_error(obj: &Map<String, Value>) -> String {
+fn extract_item_error(obj: &Map) -> String {
     match obj.get("error") {
         Some(Value::String(text)) if !text.trim().is_empty() => text.clone(),
         Some(Value::Object(err)) => {
@@ -791,7 +793,7 @@ fn parse_locked_anchors(value: Option<&Value>) -> Vec<ContractLockedAnchor> {
 }
 
 pub fn parse_inspect_rejected_alternatives(raw: &str) -> HashMap<String, Vec<(String, String)>> {
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+    let Ok(value) = ultron_json::from_json_str::<Value>(raw) else {
         return HashMap::new();
     };
     let mut out = HashMap::new();
@@ -884,7 +886,7 @@ fn parse_check_report_with_stderr(
     stderr: &str,
 ) -> Result<AelCheckReport, String> {
     let readonly_exit = exit_code == Some(EXIT_READONLY_SPEC);
-    let parsed = serde_json::from_str::<Value>(raw);
+    let parsed = ultron_json::from_json_str::<Value>(raw);
     let obj = match parsed.as_ref().ok().and_then(Value::as_object) {
         Some(obj) => obj,
         None if readonly_exit => return Ok(readonly_spec_fallback(stderr)),
@@ -1002,7 +1004,7 @@ mod tests {
 
     #[test]
     fn availability_detects_no_spec_cli_missing_and_ready() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
 
@@ -1147,22 +1149,22 @@ mod tests {
 
         assert_eq!(entries.len(), 2);
         let owned = entries[0].to_json();
-        assert_eq!(owned["owned"], json!(true));
-        assert_eq!(owned["owners"], json!(["component.api_transport"]));
-        assert_eq!(owned["boundaries_enforced"], json!(true));
+        assert_eq!(*owned.at("owned"), json!(true));
+        assert_eq!(*owned.at("owners"), json!(["component.api_transport"]));
+        assert_eq!(*owned.at("boundaries_enforced"), json!(true));
         assert!(owned.get("invariants").is_none());
         assert!(owned.get("constraints").is_none());
         assert!(owned.get("uses").is_none());
         assert!(owned.get("also_in_scope").is_none());
         assert!(owned.get("error").is_none());
-        assert_eq!(owned["verifiers"].as_array().unwrap().len(), 2);
-        assert_eq!(owned["verifiers"][0]["scope"], json!("file"));
-        assert_eq!(owned["verifiers"][1]["scope"], json!("component"));
-        assert_eq!(owned["locked_anchors"].as_array().unwrap().len(), 2);
-        assert_eq!(owned["locked_anchors"][0]["symbol"], json!("apiMutation"));
-        assert_eq!(owned["locked_anchors"][1]["lock_state"], json!("signature_changed"));
+        assert_eq!(owned.at("verifiers").as_array().unwrap().len(), 2);
+        assert_eq!(*owned.at("verifiers").idx(0).at("scope"), json!("file"));
+        assert_eq!(*owned.at("verifiers").idx(1).at("scope"), json!("component"));
+        assert_eq!(owned.at("locked_anchors").as_array().unwrap().len(), 2);
+        assert_eq!(*owned.at("locked_anchors").idx(0).at("symbol"), json!("apiMutation"));
+        assert_eq!(*owned.at("locked_anchors").idx(1).at("lock_state"), json!("signature_changed"));
         assert_eq!(
-            owned["rejected_alternatives"],
+            *owned.at("rejected_alternatives"),
             json!([
                 {"decision": "decision.phoenix_api", "alternative": "hand_types", "reason": "Drifts from OpenAPI"},
                 {"decision": "decision.phoenix_api", "alternative": "supabase", "reason": "Bypasses backend tenancy"}
@@ -1170,10 +1172,10 @@ mod tests {
         );
 
         let unowned = entries[1].to_json();
-        assert_eq!(unowned["file"], json!("src/new-proto.ts"));
-        assert_eq!(unowned["owned"], json!(false));
-        assert_eq!(unowned["owners"], json!([]));
-        assert_eq!(unowned["forbids"], json!([]));
+        assert_eq!(*unowned.at("file"), json!("src/new-proto.ts"));
+        assert_eq!(*unowned.at("owned"), json!(false));
+        assert_eq!(*unowned.at("owners"), json!([]));
+        assert_eq!(*unowned.at("forbids"), json!([]));
         assert!(unowned.get("error").is_none());
     }
 
@@ -1451,7 +1453,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn ensure_initialized_is_idempotent_checks_cli_and_passes_exact_init_args() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
 
@@ -1516,7 +1518,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn ensure_initialized_for_cwd_detects_non_git_and_initializes_git_root() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         let fake_bin = dir.path().join("fake-ael");
@@ -1558,7 +1560,7 @@ esac
     fn empty_initialized_ael_reports_no_spec_keeps_init_idempotent_and_handles_exit_70() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path().join("repo");
         touch(&repo.join(".ael/kcl.mod"));
         touch(&repo.join(".ael/.gitignore"));

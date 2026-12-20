@@ -46,8 +46,11 @@ fn review_retrying_transport_passes_the_websocket_through() {
             policy: ai::retry::RetryPolicy::default(),
         };
         assert_eq!(ai::Transport::websocket_available(&retrying), available);
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let opened = runtime.block_on(ai::Transport::websocket(&retrying, "wss://x/y".into(), BTreeMap::new()));
+        let opened = ultron_async::block_on(ai::Transport::websocket(
+            &retrying,
+            "wss://x/y".into(),
+            BTreeMap::new(),
+        ));
         assert_eq!(opened.err().as_deref(), Some("inner opened wss://x/y"));
         assert_eq!(inner.opened.load(Ordering::SeqCst), 1);
     }

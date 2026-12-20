@@ -3,11 +3,12 @@
 //! provider and of its model read the stored credential's `env` before the environment, an empty stored value
 //! reading as unset. Requests go to an in-memory transport; private temp profiles and an injected environment.
 
+use crate::common::JsonExt;
 use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::types::{Message, TranscriptContext, UserMessage, UserMessageContent};
 use ai::{Body, HttpRequest, HttpResponse, SimpleStreamOptions, Transport};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::lane::{self, Provider};
 use session_core::{ModelFlags, RunEnv};
 use std::collections::HashMap;
@@ -44,17 +45,17 @@ impl Transport for Recorder {
 
 #[test]
 fn session_core_header_templates_see_the_stored_credential_env_like_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../../ai/fixtures/header-env.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/ai/header-env.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 4);
     for spec in cases {
-        let name = spec["name"].as_str().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let name = spec.at("name").as_str().unwrap();
+        let tmp = crate::common::tempdir().unwrap();
         let agent = tmp.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
-        std::fs::write(agent.join("models.json"), fixture["models"].to_string()).unwrap();
-        std::fs::write(agent.join("auth.json"), spec["auth"].to_string()).unwrap();
-        let mut map: HashMap<String, String> = spec["env"]
+        std::fs::write(agent.join("models.json"), fixture.at("models").to_string()).unwrap();
+        std::fs::write(agent.join("auth.json"), spec.at("auth").to_string()).unwrap();
+        let mut map: HashMap<String, String> = spec.at("env")
             .as_object()
             .unwrap()
             .iter()
@@ -82,20 +83,16 @@ fn session_core_header_templates_see_the_stored_credential_env_like_typescript()
         };
         let mut options = SimpleStreamOptions::default();
         options.base.api_key = lane::api_key(&ModelFlags::default(), &env, &model.provider);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         let mut sink = |_: &ai::AssistantMessageEvent| {};
-        runtime.block_on(provider.stream(&model, &context, &options, &mut sink));
+        ultron_async::block_on(provider.stream(&model, &context, &options, &mut sink));
         let request = transport.requests.lock().unwrap().last().cloned().expect(name);
-        let picked: Map<String, Value> = ["x-team", "x-both", "x-model", "authorization"]
+        let picked: Map = ["x-team", "x-both", "x-model", "authorization"]
             .into_iter()
             .filter_map(|header| {
                 let value = request.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(header))?.1;
                 Some((header.to_string(), json!(value)))
             })
             .collect();
-        assert_eq!(Value::Object(picked), spec["request"], "{name}");
+        assert_eq!(&Value::Object(picked), spec.at("request"), "{name}");
     }
 }

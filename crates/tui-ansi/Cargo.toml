@@ -1,0 +1,18 @@
+[package]
+name = "ultron-tui-ansi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tui_ansi"
+
+[dependencies]
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+proc_shim = { path = "../../ffi/proc_shim" }
+signals = { package = "ultron-signals", path = "../signals" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_unicode = { path = "../../libs/ultron_unicode" }
+
+[lints]
+workspace = true

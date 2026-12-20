@@ -15,6 +15,7 @@
 //! - [`observer`] sees each durable commit: a committed answer, the start of its tool round and each committed cell
 //!   result reach the actor as the agent loop's events, so the transcript commits only what the runtime committed.
 
+use crate::json_ext::JsonExt;
 use crate::durable_store::Observer;
 use agent::{AgentEvent, AgentTool, AgentToolResult};
 use ai::{AbortSignal, AssistantContent, AssistantMessage, AssistantMessageEvent, Message, Model, StopReason, Tool};
@@ -22,7 +23,7 @@ use durable::{ROOT_CONVERSATION_ID, StorageWrite};
 use harness::chat::{CellCall, CellExecutor, CellProgress, CellResult, Models, StreamRequest};
 use harness::scheduler::{Cancel, HarnessError};
 use jsrt::sync;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -227,7 +228,7 @@ impl Bridge {
                 .calls
                 .iter()
                 .find(|(each, _)| *each == id)
-                .map_or_default(|(_, name)| name.clone());
+                .map_or_else(String::new, |(_, name)| name.clone());
             round.done.insert(id, Reported { name, result, is_error });
         }
         *sync::lock(&self.round) = round;
@@ -236,16 +237,16 @@ impl Bridge {
     /// A cell result committed by the runtime: the agent loop's `tool_execution_end`, and once every call of the
     /// round has one, the result messages in call order.
     pub fn result_committed(&self, message: &Value) {
-        let call_id = message["toolCallId"].as_str().unwrap_or_default().to_string();
+        let call_id = message.at("toolCallId").as_str().unwrap_or_default().to_string();
         let reported = sync::lock(&self.results).remove(&call_id).unwrap_or_else(|| Reported {
-            name: message["toolName"].as_str().unwrap_or("rlm").to_string(),
+            name: message.at("toolName").as_str().unwrap_or("rlm").to_string(),
             result: AgentToolResult {
-                content: serde_json::from_value(message["content"].clone()).unwrap_or_default(),
+                content: ultron_json::JsonDecode::from_json(message.at("content")).unwrap_or_default(),
                 details: message.get("details").cloned().unwrap_or_else(|| json!({})),
-                usage: serde_json::from_value(message["usage"].clone()).ok(),
+                usage: ultron_json::JsonDecode::from_json(message.at("usage")).ok(),
                 terminate: None,
             },
-            is_error: message["isError"] == true,
+            is_error: message.at("isError").as_bool() == Some(true),
         });
         self.send(AgentEvent::ToolExecutionEnd {
             tool_call_id: call_id.clone(),
@@ -335,7 +336,7 @@ pub fn observer(bridge: Arc<Bridge>, committed: Committed) -> Observer {
             }
             match value.kind.as_str() {
                 harness::chat::entries::ASSISTANT => {
-                    if let Ok(message) = serde_json::from_value::<AssistantMessage>(message.clone()) {
+                    if let Ok(message) = <AssistantMessage as ultron_json::JsonDecode>::from_json(&message.clone()) {
                         bridge.answer_committed(message);
                     }
                 }
@@ -380,13 +381,6 @@ impl Drop for Bridged {
             let _ = watcher.join();
         }
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime, HarnessError> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| HarnessError::Error(e.to_string()))
 }
 
 /// Resolves a pinned model by provider and ID.
@@ -450,7 +444,7 @@ impl TurnModels {
                 &transformed
             }
         };
-        let message = runtime()?.block_on(self.provider.stream(model, context, &options, &mut sink));
+        let message = ultron_async::block_on(self.provider.stream(model, context, &options, &mut sink));
         drop(bridged);
         if let Some((trace, session)) = &self.trace {
             let lane = request
@@ -543,7 +537,7 @@ impl TurnModels {
             on_event(event);
             forward_root_event(&self.bridge, event, &mut started);
         };
-        let message = runtime()?.block_on(self.provider.stream(model, &llm, &options, &mut sink));
+        let message = ultron_async::block_on(self.provider.stream(model, &llm, &options, &mut sink));
         drop(bridged);
         self.finish_root_stream(model, &llm, message, started, signal)
     }
@@ -648,10 +642,33 @@ pub struct TurnCells {
     pub children: Arc<crate::subagents::DurableChildren>,
 }
 
+/// Polls a non-reactor future on the current thread using `thread::park` so blocking tool cells
+/// never hold `ultron_async`'s global executor lock while nested subagents stream model calls.
+fn park_block_on<F: std::future::Future>(future: F) -> F::Output {
+    struct ThreadWaker(std::thread::Thread);
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park();
+    }
+}
+
 /// Run one call of `tool`, as the agent loop does: a thrown error becomes an error result with its text.
 fn run_tool(tool: &dyn AgentTool, call: &CellCall, abort: &AbortSignal) -> Result<(AgentToolResult, bool), String> {
     let update = |_: AgentToolResult| {};
-    let executed = runtime().map_err(|e| e.to_string())?.block_on(tool.execute(
+    let executed = park_block_on(tool.execute(
         &call.call_id,
         call.arguments.clone(),
         abort,
@@ -677,12 +694,12 @@ fn cell_result(result: AgentToolResult, is_error: bool) -> CellResult {
             result
                 .content
                 .iter()
-                .filter_map(|c| serde_json::to_value(c).ok())
+                .map(|c| ultron_json::JsonEncode::to_json(&c))
                 .collect(),
         ),
         is_error,
         details: Some(result.details).filter(|d| !d.is_null()),
-        usage: result.usage.and_then(|u| serde_json::to_value(u).ok()),
+        usage: result.usage.map(|u| ultron_json::JsonEncode::to_json(&u)),
         diagnostics: Vec::new(),
         control: None,
     }

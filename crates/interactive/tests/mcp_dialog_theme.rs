@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneEvent, ModelInfo, SessionOpened};
-use serde_json::json;
+
 use theme::{ColorMode, Fg, Theme, builtin_theme_json, create_theme};
 
 fn theme(name: &str) -> Rc<Theme> {
@@ -47,7 +47,7 @@ fn app(theme: Rc<Theme>) -> App {
 fn row_with(app: &mut App, text: &str) -> String {
     app.render(80, 30)
         .into_iter()
-        .find(|l| tui::strip_terminal_sequences(l).contains(text))
+        .find(|l| tui::utils::strip_terminal_sequences(l).contains(text))
         .unwrap_or_else(|| panic!("{text}"))
 }
 

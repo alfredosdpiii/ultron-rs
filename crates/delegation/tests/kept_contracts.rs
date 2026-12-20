@@ -3,13 +3,14 @@
 //! reattached child to it; a kept contract it cannot read fails the child. The session-level behaviour across a
 //! restart is in session-core/tests/contract_restart.rs. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use delegation::host::{ChildRunner, Delegation, DelegationOptions, Reattached};
 use delegation::spawn_contract::SpawnContract;
 use kernel::Signal;
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::JsonValue as Value;
 
 const HANG: Duration = Duration::from_secs(120);
 
@@ -46,16 +47,23 @@ fn delegation_w17e_a_kept_contract_reads_back_as_the_spawn_wrote_it() {
         json!({"contract": {"checks": [{"run": "t"}]}, "hop": {"review": "look again"}}),
         json!({"role": "planner"}),
     ] {
-        let contract = SpawnContract::parse(spawn.as_object().unwrap()).unwrap().unwrap();
+        let contract = SpawnContract::parse(spawn.as_object().unwrap())
+            .unwrap()
+            .unwrap();
         let kept = contract.describe();
-        assert_eq!(SpawnContract::from_described(&kept).unwrap(), contract, "{kept}");
+        assert_eq!(
+            SpawnContract::from_described(&kept).unwrap(),
+            contract,
+            "{kept}"
+        );
     }
     assert_eq!(
         SpawnContract::from_described(&json!({"checks": [], "bogus": 1})).unwrap_err(),
         "Unknown kept contract field: bogus"
     );
     assert_eq!(
-        SpawnContract::from_described(&json!({"checks": [{"run": ""}], "hop": "report"})).unwrap_err(),
+        SpawnContract::from_described(&json!({"checks": [{"run": ""}], "hop": "report"}))
+            .unwrap_err(),
         "contract.checks[0].run must be a nonempty string of at most 4000 characters"
     );
 }
@@ -80,13 +88,20 @@ fn reattached(
         }),
     );
     let spawned = first
-        .handle("rlm.spawn", json!({"prompt": "fix it", "kwargs": options}), "main")
+        .handle(
+            "rlm.spawn",
+            json!({"prompt": "fix it", "kwargs": options}),
+            "main",
+        )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap().to_string();
+    let id = spawned.at("rlm_child_id").as_str().unwrap().to_string();
     let described = first.contract_of(&id);
     // The journal as the first worker left it: the child unfinished.
     let unfinished = vec![id.clone()];
-    let second = host(&store, Arc::new(|_| Err("no retry run in this test".into())));
+    let second = host(
+        &store,
+        Arc::new(|_| Err("no retry run in this test".into())),
+    );
     let reply = reply.to_string();
     let kept = kept(described.clone());
     let resumed = second
@@ -117,13 +132,26 @@ fn delegation_w17e_a_reattached_child_is_held_to_its_kept_contract() {
             json!({"role": "fixer", "checks": [{"files_exist": ["never-written.txt"]}], "returns": null, "hop": {"retry": 1}})
         )
     );
-    assert_eq!(result["status"], "failed", "{result}");
-    assert_eq!(result["check"]["contract"]["verdict"], "contract_failed", "{result}");
-    // No run to repeat: the failure is reported after the one attempt.
-    assert_eq!(result["check"]["contract"]["attempts"], 1, "{result}");
-    assert_eq!(result["check"]["contract"]["hop"], json!({"retry": 1}), "{result}");
+    assert_eq!(result.at("status").as_str(), Some("failed"), "{result}");
     assert_eq!(
-        result["error"], "Contract failed: files_exist [\"never-written.txt\"]: missing: never-written.txt",
+        result.at("check").at("contract").at("verdict").as_str(),
+        Some("contract_failed"),
+        "{result}"
+    );
+    // No run to repeat: the failure is reported after the one attempt.
+    assert_eq!(
+        result.at("check").at("contract").at("attempts").as_u64(),
+        Some(1),
+        "{result}"
+    );
+    assert_eq!(
+        result.at("check").at("contract").at("hop"),
+        &json!({"retry": 1}),
+        "{result}"
+    );
+    assert_eq!(
+        result.at("error").as_str(),
+        Some("Contract failed: files_exist [\"never-written.txt\"]: missing: never-written.txt"),
         "{result}"
     );
 }
@@ -132,17 +160,23 @@ fn delegation_w17e_a_reattached_child_is_held_to_its_kept_contract() {
 fn delegation_w17e_a_reattached_child_without_a_kept_contract_ends_unchecked() {
     let (result, described) = reattached(json!({"name": "c"}), |_| None, "done");
     assert_eq!(described, None);
-    assert_eq!(result["status"], "succeeded", "{result}");
-    assert_eq!(result["check"]["contract"], Value::Null, "{result}");
+    assert_eq!(result.at("status").as_str(), Some("succeeded"), "{result}");
+    assert_eq!(result.at("check").at("contract"), &Value::Null, "{result}");
 }
 
 #[test]
 fn delegation_w17e_an_unreadable_kept_contract_fails_the_reattached_child() {
-    let (result, _) = reattached(json!({"name": "c"}), |_| Some(json!({"checks": "nope"})), "done");
-    assert_eq!(result["status"], "failed", "{result}");
+    let (result, _) = reattached(
+        json!({"name": "c"}),
+        |_| Some(json!({"checks": "nope"})),
+        "done",
+    );
+    assert_eq!(result.at("status").as_str(), Some("failed"), "{result}");
     assert_eq!(
-        result["error"],
-        "Contract failed: the session's kept contract is unreadable: contract.checks must be a list of at most 16 checks",
+        result.at("error").as_str(),
+        Some(
+            "Contract failed: the session's kept contract is unreadable: contract.checks must be a list of at most 16 checks"
+        ),
         "{result}"
     );
 }

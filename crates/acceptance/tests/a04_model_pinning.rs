@@ -7,7 +7,7 @@
 use crate::agents_support;
 
 use agents_support::{Options, fixture, lock};
-use serde_json::json;
+use crate::common::JsonExt;
 use std::sync::Arc;
 
 #[test]
@@ -22,18 +22,18 @@ fn acceptance_a04_an_explicit_child_model_reaches_only_the_child_lane_the_root_l
             json!({ "definition": "rlm-child@1", "input": { "prompt": "explicit" }, "model": "cliproxyapi/gpt-5.6-sol" }),
         )
         .unwrap();
-    fixture.call("agents.result", json!({ "id": pinned["id"] })).unwrap();
+    fixture.call("agents.result", json!({ "id": pinned.at("id") })).unwrap();
     let inherited = fixture
         .call(
             "agents.spawn",
             json!({ "definition": "rlm-child@1", "input": { "prompt": "inherits" } }),
         )
         .unwrap();
-    fixture.call("agents.result", json!({ "id": inherited["id"] })).unwrap();
+    fixture.call("agents.result", json!({ "id": inherited.at("id") })).unwrap();
     assert_eq!(
         *lock(&fixture.models),
         vec![(
-            format!("ultron.rlm-child.{}", pinned["id"].as_str().unwrap()),
+            format!("ultron.rlm-child.{}", pinned.at("id").as_str().unwrap()),
             "cliproxyapi/gpt-5.6-sol".to_string()
         )]
     );

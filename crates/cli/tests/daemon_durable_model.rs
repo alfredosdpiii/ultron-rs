@@ -7,15 +7,21 @@
 //! `seal()`), with a FAKE `claude` (crates/ai/fixtures/claude-subscription/claude.py, answering offline) and a scripted
 //! Anthropic server on loopback standing in for the global default's provider.
 
+use crate::json_ext::JsonExt;
+#[macro_use]
+mod json_macro;
+mod json_ext;
+mod test_temp;
+
 #[path = "daemon_common/mod.rs"]
 mod common;
 mod executable_support;
-#[path = "../../ai/tests/claude_subscription_support/isolate.rs"]
+#[path = "../../session-core/tests/common/isolate.rs"]
 mod isolate;
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
 use common::{HANG_GUARD, Home, Provider, assert_none_mentioning, provider, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -47,7 +53,7 @@ impl Fixture {
         let home = Home::new(anthropic.port);
         std::fs::write(home.agent().join("settings.json"), GLOBAL).unwrap();
         let python = kernel::env::python(|name| std::env::var(name).ok());
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude.py");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../session-core/fixtures/ai/claude-subscription/claude.py");
         let fake = home.root.join("fake-bin/claude");
         std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
         executable_support::install(
@@ -124,10 +130,10 @@ impl Fixture {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|l| ultron_json::parse(l).unwrap())
             .filter(|r| r.get("kind").is_none())
             .map(|r| {
-                let argv: Vec<String> = serde_json::from_value(r["argv"].clone()).unwrap();
+                let argv: Vec<String> = ultron_json::JsonDecode::from_json(r.at("argv").as_value()).unwrap();
                 argv[argv.iter().position(|a| a == "--model").unwrap() + 1].clone()
             })
             .collect()
@@ -140,12 +146,12 @@ impl Fixture {
             .lock()
             .unwrap()
             .iter()
-            .map(|r| r["model"].as_str().unwrap_or_default().to_string())
+            .map(|r| r.at("model").as_str().unwrap_or_default().to_string())
             .collect()
     }
 
     fn settings(&self) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.home.agent().join("settings.json")).unwrap()).unwrap()
+        ultron_json::from_json_str(&std::fs::read_to_string(self.home.agent().join("settings.json")).unwrap()).unwrap()
     }
 
     fn rpc(&self, program_args: &[&str], args: &[&str]) -> RpcClient {
@@ -203,7 +209,7 @@ fn stored_model(home: &Home, id: &str) -> String {
     // The last lane configuration written for the main lane.
     text.lines()
         .rev()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| ultron_json::parse(l).ok())
         .find_map(|record| find_lane_model(&record))
         .unwrap_or_else(|| panic!("no lane model in {}", meta.path.display()))
 }
@@ -212,8 +218,8 @@ fn find_lane_model(value: &Value) -> Option<String> {
     match value {
         Value::Object(map) => {
             if let (Some(provider), Some(id)) = (
-                map.get("model").and_then(|m| m["provider"].as_str()),
-                map.get("model").and_then(|m| m["modelId"].as_str()),
+                map.get("model").and_then(|m| m.at("provider").as_str()),
+                map.get("model").and_then(|m| m.at("modelId").as_str()),
             ) && map.contains_key("thinkingLevel")
             {
                 return Some(format!("{provider}/{id}"));
@@ -234,19 +240,19 @@ fn cli_durable_new_sessions_start_on_the_subscription_and_explicit_flags_win() {
     // `ultron durable --mode json`: a new session, on `claude-code/claude-opus-5-5`.
     let (code, out, err) = fixture.ultron(&["durable", "--mode", "json", "second"]);
     assert_eq!(code, 0, "{err}");
-    let result: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(result["text"], SUBSCRIPTION_ANSWER);
-    let durable_id = result["sessionId"].as_str().unwrap().to_string();
+    let result: Value = ultron_json::from_json_str(out.trim()).unwrap();
+    assert_eq!(result.at("text"), SUBSCRIPTION_ANSWER);
+    let durable_id = result.at("sessionId").as_str().unwrap().to_string();
     assert_eq!(stored_model(&fixture.home, &durable_id), "claude-code/claude-opus-5-5");
     // `ultron-s -p` (the home session) and `ultron-s --new -p`.
     let (code, out, err) = fixture.ultron_s(&["-p", "third"]);
     assert_eq!((code, out.as_str()), (0, "from the subscription\n"), "{err}");
     let (code, out, err) = fixture.ultron_s(&["--new", "--mode", "json", "fourth"]);
     assert_eq!(code, 0, "{err}");
-    let fresh: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(fresh["text"], SUBSCRIPTION_ANSWER);
+    let fresh: Value = ultron_json::from_json_str(out.trim()).unwrap();
+    assert_eq!(fresh.at("text"), SUBSCRIPTION_ANSWER);
     assert_eq!(
-        stored_model(&fixture.home, fresh["sessionId"].as_str().unwrap()),
+        stored_model(&fixture.home, fresh.at("sessionId").as_str().unwrap()),
         "claude-code/claude-opus-5-5"
     );
     // Every one of them ran as Claude Opus on the subscription (a tool lane: `claude-subscription`).
@@ -264,11 +270,11 @@ fn cli_durable_new_sessions_start_on_the_subscription_and_explicit_flags_win() {
         "explicit",
     ]);
     assert_eq!(code, 0, "{err}");
-    let explicit: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(explicit["text"], "from anthropic 0");
+    let explicit: Value = ultron_json::from_json_str(out.trim()).unwrap();
+    assert_eq!(explicit.at("text"), "from anthropic 0");
     assert_eq!(fixture.anthropic_models(), ["claude-haiku-4-5"]);
     // A resumed session keeps its own model: the explicit one, and the subscription one.
-    let explicit_id = explicit["sessionId"].as_str().unwrap();
+    let explicit_id = explicit.at("sessionId").as_str().unwrap();
     let (code, out, err) = fixture.ultron(&["durable", "-p", "--session-id", explicit_id, "again"]);
     assert_eq!((code, out.as_str()), (0, "from anthropic 1\n"), "{err}");
     assert_eq!(fixture.anthropic_models(), ["claude-haiku-4-5", "claude-haiku-4-5"]);
@@ -280,7 +286,7 @@ fn cli_durable_new_sessions_start_on_the_subscription_and_explicit_flags_win() {
     assert_eq!((code, out.as_str()), (0, "from anthropic 2\n"), "{err}");
     assert_eq!(fixture.anthropic_models().len(), 3);
     // Nothing was saved: the global default is as it was, and no `durable.model` was written.
-    assert_eq!(fixture.settings(), serde_json::from_str::<Value>(GLOBAL).unwrap());
+    assert_eq!(fixture.settings(), ultron_json::parse(GLOBAL).unwrap());
     // A client with no model to start on of its own (no provider key, no `claude`): its own checks (a new session
     // needs a model with a key) follow `durable.model` too, while plain `ultron` has nothing to start on. The durable
     // server already runs with the fake.
@@ -319,8 +325,8 @@ fn cli_durable_model_changes_save_durable_model_and_plain_ultron_saves_the_globa
     let saved = |f: &Fixture| {
         let settings = f.settings();
         (
-            (settings["defaultProvider"].clone(), settings["defaultModel"].clone()),
-            settings["durable"]["model"].clone(),
+            (settings.at("defaultProvider").clone(), settings.at("defaultModel").clone()),
+            settings.at("durable").at("model").clone(),
         )
     };
     // `set_model` in a durable session (/model, /settings): saved as `durable.model`, the global keys untouched.
@@ -329,18 +335,18 @@ fn cli_durable_model_changes_save_durable_model_and_plain_ultron_saves_the_globa
         .send(json!({"type": "set_model", "provider": "anthropic", "modelId": "claude-haiku-4-5"}))
         .unwrap();
     assert_eq!(
-        RpcClient::data(&selected).unwrap()["id"],
+        RpcClient::data(&selected).unwrap().at("id"),
         "claude-haiku-4-5",
         "{selected}"
     );
     assert_eq!(saved(&fixture), (global.clone(), json!("anthropic/claude-haiku-4-5")));
     // `cycle_model` (Ctrl+P): the model it moves to, saved there too.
     let cycled = client.send(json!({"type": "cycle_model"})).unwrap();
-    let model = RpcClient::data(&cycled).unwrap()["model"].clone();
+    let model = RpcClient::data(&cycled).unwrap().at("model").clone();
     let cycled_ref = format!(
         "{}/{}",
-        model["provider"].as_str().unwrap(),
-        model["id"].as_str().unwrap()
+        model.at("provider").as_str().unwrap(),
+        model.at("id").as_str().unwrap()
     );
     assert_ne!(cycled_ref, "anthropic/claude-haiku-4-5");
     assert_eq!(saved(&fixture), (global, json!(cycled_ref)));

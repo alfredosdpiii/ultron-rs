@@ -12,7 +12,8 @@
 
 use claude_root::mcp_protocol::serve;
 use claude_root::mcp_server::{Running, start};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -28,16 +29,16 @@ fn python() -> String {
 }
 
 fn repo() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo")).unwrap()
 }
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
 }
 
 impl Root {
     fn new() -> Root {
-        let dir = tempfile::Builder::new().prefix("ucc-").tempdir_in("/tmp").unwrap();
+        let dir = crate::common::tempdir_in("/tmp", "ucc-").unwrap();
         for sub in ["h", "a", "s", "r", "w", "tmp"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
@@ -140,8 +141,8 @@ impl Server {
         loop {
             let mut text = String::new();
             assert!(self.stdout.read_line(&mut text).unwrap() > 0, "the server closed");
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::parse(&text).unwrap();
+            if message.at("id").as_u64() == Some(id) {
                 return message;
             }
         }
@@ -149,7 +150,7 @@ impl Server {
 
     fn cell(&mut self, code: &str) -> String {
         let reply = self.call("tools/call", json!({"name": "rlm", "arguments": {"code": code}}));
-        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+        reply.at("result").at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 
     fn close(mut self) {
@@ -207,7 +208,7 @@ fn fake_provider(script: Script) -> (u16, Requests) {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
                 seen.lock().unwrap().push(body.clone());
                 let chunk = |delta: Value, finish: Value| {
                     format!(
@@ -242,11 +243,11 @@ fn fake_provider(script: Script) -> (u16, Requests) {
 }
 
 fn has_tool_result(body: &Value) -> bool {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .any(|m| m["role"] == "tool")
+        .any(|m| m.at("role").as_str() == Some("tool"))
 }
 
 #[test]
@@ -272,7 +273,7 @@ fn claude_root_ultron_children_are_steered_by_the_agent_hub() {
     std::fs::write(&release, "").unwrap();
     // The child takes the steer before it ends: its next request carries the envelope from the root.
     wait_until("the steered child asks again", || requests.lock().unwrap().len() >= 2);
-    let steered = requests.lock().unwrap()[1]["messages"].to_string();
+    let steered = requests.lock().unwrap()[1].at("messages").to_string();
     assert!(
         steered.contains("Verified sender: the root agent (your parent)"),
         "{steered}"
@@ -307,12 +308,12 @@ fn claude_root_ultron_children_get_the_context_reminder() {
     wait_until("the child sends its cell result", || {
         requests.lock().unwrap().iter().any(has_tool_result)
     });
-    let result = requests.lock().unwrap().iter().find(|b| has_tool_result(b)).unwrap()["messages"]
+    let result = requests.lock().unwrap().iter().find(|b| has_tool_result(b)).unwrap().at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["role"] == "tool")
-        .unwrap()["content"]
+        .find(|m| m.at("role").as_str() == Some("tool"))
+        .unwrap().at("content")
         .to_string();
     assert!(result.contains("child cell"), "{result}");
     assert!(
@@ -381,9 +382,9 @@ fn claude_root_a_child_ending_while_claude_is_idle_wakes_it_through_the_wait_eve
 
 /// The first user message of a request (what tells the root's requests from a child's and a grandchild's).
 fn first_user(body: &Value) -> String {
-    body["messages"]
+    body.at("messages")
         .as_array()
-        .and_then(|m| m.iter().find(|m| m["role"] == "user"))
+        .and_then(|m| m.iter().find(|m| m.at("role").as_str() == Some("user")))
         .map_or_default(Value::to_string)
 }
 
@@ -449,17 +450,17 @@ fn claude_root_ultron_child_collect_waits_for_a_grandchild_and_its_guide_has_no_
         .iter()
         .filter(|b| first_user(b).contains("CHILD-BRIEF"))
         .collect();
-    let result = child.iter().find(|b| has_tool_result(b)).unwrap()["messages"]
+    let result = child.iter().find(|b| has_tool_result(b)).unwrap().at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["role"] == "tool")
-        .unwrap()["content"]
+        .find(|m| m.at("role").as_str() == Some("tool"))
+        .unwrap().at("content")
         .to_string();
     // The child's lane waited in its cell for the grandchild.
     assert!(result.contains("got grand answer"), "{result}");
     // An in-memory child is told to await before replying, without the APIs it cannot use here.
-    let system = child[0]["messages"][0].to_string();
+    let system = child[0].at("messages").idx(0).to_string();
     assert!(
         system.contains("Nothing needs polling, and nothing wakes you: your reply ends your run."),
         "{system}"

@@ -6,6 +6,7 @@
 //! The app only holds view state. Everything that touches the session is sent as a [`LaneCommand`] and comes back as
 //! [`LaneEvent`]s, so handling a key or painting a frame never waits on the network or the disk.
 
+use crate::json_ext::JsonExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -13,20 +14,20 @@ use std::time::{Duration, Instant};
 
 use crate::status_git::GitSnapshot;
 use crate::status_line::{StatusData, StreamState, ThemeStyle, Usage, VimDisplay, VimStatus, render_status_line};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Bg, Fg, Theme};
-use tui::Editor;
-use tui::KeybindingsManager;
-use tui::VimEditor;
-use tui::VimMode;
+use tui::editor::Editor;
+use tui::keybindings::KeybindingsManager;
+use tui::vim_editor::VimEditor;
+use tui::vim::VimMode;
 use tui::truncate_to_width;
-use tui::{Attachments, PASTE_END, PASTE_START, PasteAction, chip_band, classify_paste, draft_chips};
-use tui::{AutocompleteItem, SlashCommand};
-use tui::{ClipboardRead, ClipboardReply, ClipboardService};
+use tui::attachments::{Attachments, PASTE_END, PASTE_START, PasteAction, chip_band, classify_paste, draft_chips};
+use tui::autocomplete::{AutocompleteItem, SlashCommand};
+use tui::clipboard::{ClipboardRead, ClipboardReply, ClipboardService};
 use tui::{Component, Text};
-use tui::{FramePlan, HistoryBatch, HistoryKind};
-use tui::{SelectEvent, SelectItem, SelectList};
-use tui::{StackEntry, stack_lines};
+use tui::viewport::{FramePlan, HistoryBatch, HistoryKind};
+use tui::select::{SelectEvent, SelectItem, SelectList};
+use tui::screen::{StackEntry, stack_lines};
 
 use crate::agent_hub::{AgentHub, HubEvent};
 use crate::chat::{ChatStyle, ChatView};
@@ -214,7 +215,7 @@ enum Panel {
     LoginPrompt {
         provider: crate::selectors::AuthProvider,
         method: String,
-        input: Box<tui::Input>,
+        input: Box<tui::input::Input>,
     },
     /// A `/mcp` `input` dialog (`#showTextInput`): the request id.
     ExtensionInput {
@@ -406,7 +407,7 @@ pub struct App {
     /// The terminal appearance last told to the client ([`LaneCommand::TerminalTheme`]).
     told_terminal_theme: Option<&'static str>,
     /// Takes the OSC 11 background replies out of the input.
-    osc11: tui::Osc11Reader,
+    osc11: tui::terminal_colors::Osc11Reader,
     /// The terminal's color palette notifications are on (`CSI ? 2031 h` sent, not yet turned off).
     scheme_notifications: bool,
     /// `showHardwareCursor`: the painter shows the terminal's cursor at the editor's.
@@ -415,7 +416,7 @@ pub struct App {
     pub clear_on_shrink: bool,
     /// The terminal's image protocol on the alternate screen (`TuiAltScreen.imageProtocol`) and whether it is
     /// WezTerm; the painter places and clears images with them.
-    pub image_protocol: Option<tui::ImageProtocol>,
+    pub image_protocol: Option<tui::image::ImageProtocol>,
     pub wezterm: bool,
     /// `doubleEscapeAction`: `tree`, `fork` or `none`.
     double_escape_action: String,
@@ -431,11 +432,11 @@ pub struct App {
     /// Clipboard reads waiting for their answer, oldest first: true for a right-click paste, false for Ctrl+V.
     pending_reads: std::collections::VecDeque<bool>,
     /// The fullscreen transcript viewport (`TuiAltScreen`): scroll position, selection, scrollbar, flashes.
-    viewport: tui::FullscreenViewport,
+    viewport: tui::fullscreen::FullscreenViewport,
     /// The mouse tracking the alternate screen turns on (`None`: none, as in tests that paint frames).
     mouse_tracking: Option<&'static str>,
     /// The TUI debug outputs the environment turned on (`PI_TUI_WRITE_LOG`, `PI_TUI_DEBUG_REDRAW`, `PI_TUI_DEBUG`).
-    render_debug: Option<std::sync::Arc<tui::RenderDebug>>,
+    render_debug: Option<std::sync::Arc<tui::render_debug::RenderDebug>>,
     /// Running in Termux (`TERMUX_VERSION`): the split viewport diffs a height change.
     termux: bool,
     /// Where a pasted clipboard image is saved (`tmpdir()`).
@@ -480,7 +481,7 @@ pub(super) fn thinking_border(t: &Rc<Theme>, level: &str) -> Box<dyn Fn(&str) ->
 
 /// `calculateContextTokens`.
 pub(super) fn context_tokens(usage: &Value) -> u64 {
-    let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+    let n = |k: &str| usage.at(k).as_u64().unwrap_or(0);
     match n("totalTokens") {
         0 => n("input") + n("output") + n("cacheRead") + n("cacheWrite"),
         total => total,
@@ -494,28 +495,28 @@ pub(super) fn estimate_tokens(message: &Value) -> u64 {
             Value::String(s) => s.encode_utf16().count(),
             Value::Array(blocks) => blocks
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .map(|t| t.encode_utf16().count())
                 .sum(),
             _ => 0,
         }
     };
-    let chars = match message["role"].as_str() {
-        Some("assistant") => message["content"].as_array().map_or(0, |blocks| {
+    let chars = match message.at("role").as_str() {
+        Some("assistant") => message.at("content").as_array().map_or(0, |blocks| {
             blocks
                 .iter()
-                .map(|b| match b["type"].as_str() {
-                    Some("text") => b["text"].as_str().unwrap_or("").encode_utf16().count(),
-                    Some("thinking") => b["thinking"].as_str().unwrap_or("").encode_utf16().count(),
+                .map(|b| match b.at("type").as_str() {
+                    Some("text") => b.at("text").as_str().unwrap_or("").encode_utf16().count(),
+                    Some("thinking") => b.at("thinking").as_str().unwrap_or("").encode_utf16().count(),
                     Some("toolCall") => {
-                        b["name"].as_str().unwrap_or("").encode_utf16().count()
-                            + b["arguments"].to_string().encode_utf16().count()
+                        b.at("name").as_str().unwrap_or("").encode_utf16().count()
+                            + b.at("arguments").to_string().encode_utf16().count()
                     }
                     _ => 0,
                 })
                 .sum()
         }),
-        Some(_) => text_chars(&message["content"]),
+        Some(_) => text_chars(message.at("content")),
         None => 0,
     };
     (chars as u64).div_ceil(4)
@@ -528,14 +529,14 @@ pub fn context_usage(transcript: &[Value], window: u64) -> Option<(u64, f64)> {
         return None;
     }
     let last = transcript.iter().rposition(|m| {
-        m["role"] == "assistant"
-            && m["stopReason"] != "aborted"
-            && m["stopReason"] != "error"
-            && context_tokens(&m["usage"]) > 0
+        m.at("role").as_str() == Some("assistant")
+            && m.at("stopReason").as_str() != Some("aborted")
+            && m.at("stopReason").as_str() != Some("error")
+            && context_tokens(m.at("usage")) > 0
     });
     let tokens = match last {
         Some(i) => {
-            context_tokens(&transcript[i]["usage"]) + transcript[i + 1..].iter().map(estimate_tokens).sum::<u64>()
+            context_tokens(transcript[i].at("usage")) + transcript[i + 1..].iter().map(estimate_tokens).sum::<u64>()
         }
         None => transcript.iter().map(estimate_tokens).sum(),
     };
@@ -615,7 +616,7 @@ impl App {
         editor.set_select_list_theme(crate::components::select_theme(&theme, Fg::Muted, Fg::Muted));
         let qol = options.qol;
         let commands = slash_commands(&options.models, &qol);
-        editor.set_autocomplete_provider(crate::qol::autocomplete_provider(
+        editor.set_autocomplete(crate::qol::autocomplete_provider(
             commands,
             &options.cwd,
             options.fd_path.clone(),
@@ -721,7 +722,7 @@ impl App {
             clock: Box::new(Instant::now),
             theme_controller: None,
             told_terminal_theme: None,
-            osc11: tui::Osc11Reader::new(),
+            osc11: tui::terminal_colors::Osc11Reader::new(),
             scheme_notifications: false,
             show_hardware_cursor: false,
             image_protocol: None,
@@ -735,7 +736,7 @@ impl App {
             pending_copies: std::collections::VecDeque::new(),
             pending_reads: std::collections::VecDeque::new(),
             viewport: {
-                let mut viewport = tui::FullscreenViewport::default();
+                let mut viewport = tui::fullscreen::FullscreenViewport::default();
                 viewport.keep_zone_marks = true;
                 viewport
             },
@@ -776,7 +777,7 @@ impl App {
 
     /// `KeybindingsManager.setUserBindings`: the app's keys, the editor's and every component built from them
     /// afterwards resolve `user`.
-    pub fn set_user_keybindings(&mut self, user: tui::UserBindings) {
+    pub fn set_user_keybindings(&mut self, user: tui::keybindings::UserBindings) {
         self.keys.set_user_bindings(user.clone());
         self.editor.set_user_keybindings(user);
         self.chat.cancel_key = key_text(&self.keys, "tui.select.cancel");
@@ -944,7 +945,7 @@ impl App {
     fn update_title(&mut self) {
         let cwd = std::path::Path::new(&self.cwd)
             .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
+            .map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
         let title = match &self.session_name {
             Some(name) => format!("ultron - {name} - {cwd}"),
             None => format!("ultron - {cwd}"),
@@ -993,7 +994,7 @@ impl App {
         }
     }
 
-    pub fn set_image_protocol(&mut self, protocol: Option<tui::ImageProtocol>, wezterm: bool) {
+    pub fn set_image_protocol(&mut self, protocol: Option<tui::image::ImageProtocol>, wezterm: bool) {
         self.image_protocol = protocol;
         self.wezterm = wezterm;
         let mut images = self.chat.image_settings();

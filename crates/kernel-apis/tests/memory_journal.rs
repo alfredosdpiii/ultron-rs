@@ -4,16 +4,17 @@
 //! store holding the same document.
 
 use crate::common;
+use crate::common::JsonExt;
 
 use common::normalize;
 use kernel::Signal;
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::memory::{MemoryBackend, handle};
 use kernel_apis::{MemoryService, worker_gate};
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use ultron_json::{JsonMap, JsonValue};
 
 struct Bank;
 
@@ -21,47 +22,54 @@ impl MemoryBackend for Bank {
     fn namespace(&self) -> String {
         "fake://bank".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> JsonMap {
         json!({"session": ["ultron:session:s1"], "project": ["ultron:project:p1"]})
             .as_object()
             .unwrap()
             .clone()
     }
-    fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
+    fn recall(&self, _: &JsonValue, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn retain(&self, _: &Value, _: &Signal) -> Result<Value, String> {
+    fn retain(&self, _: &JsonValue, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn get(&self, _: &str, _: &Signal) -> Result<Value, String> {
+    fn get(&self, _: &str, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn delete(&self, _: &str, _: &Signal) -> Result<Value, String> {
+    fn delete(&self, _: &str, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn operation(&self, _: &str, _: &Signal) -> Result<Value, String> {
+    fn operation(&self, _: &str, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
 }
 
 #[test]
-fn kernel_apis_memory_journal_reopen_matches_typescript() {
+fn journal_reopen_matches_typescript() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/memory-journal.json");
-    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
-        let store = Arc::new(MemoryDocumentStore::new(Some(case["input"].clone())));
-        let service = MemoryService::new(store.clone(), Arc::new(Bank), worker_gate()).unwrap();
+    let fixture: JsonValue =
+        ultron_json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+
+    for case in fixture.at("cases").as_array().unwrap() {
+        let store = Arc::new(MemoryDocumentStore::new(Some(case.at("input").clone())));
+        let service =
+            MemoryService::new(store.clone(), Arc::new(Bank), worker_gate()).unwrap();
+
         let mut produced = match service.list() {
             Ok(list) => json!({"ok": list}),
             Err(error) => json!({"error": error.to_string()}),
         };
-        produced["stored"] = store.read().unwrap().unwrap_or(Value::Null);
-        let produced: Value = serde_json::from_str(&normalize(&jsrt::json::stringify(&produced), "\u{0}")).unwrap();
-        let mut actual = json!({"name": case["name"], "input": case["input"]});
+        produced.set("stored", store.read().unwrap().unwrap_or(JsonValue::Null));
+
+        let normalized = normalize(&jsrt::json::stringify(&produced), "\u{0}");
+        let produced: JsonValue = ultron_json::parse(&normalized).unwrap();
+
+        let mut actual = json!({"name": case.at("name"), "input": case.at("input")});
         for (key, value) in produced.as_object().unwrap() {
-            actual[key] = value.clone();
+            actual.set(key, value.clone());
         }
-        assert_eq!(actual, *case, "{}", case["name"]);
+        assert_eq!(actual, *case, "{}", case.at("name"));
     }
 }
 
@@ -72,28 +80,28 @@ impl MemoryBackend for Tagged {
     fn namespace(&self) -> String {
         self.0.into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> JsonMap {
         json!({"session": [self.1]}).as_object().unwrap().clone()
     }
-    fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
+    fn recall(&self, _: &JsonValue, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn retain(&self, _: &Value, _: &Signal) -> Result<Value, String> {
+    fn retain(&self, _: &JsonValue, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn get(&self, _: &str, _: &Signal) -> Result<Value, String> {
+    fn get(&self, _: &str, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn delete(&self, _: &str, _: &Signal) -> Result<Value, String> {
+    fn delete(&self, _: &str, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
-    fn operation(&self, _: &str, _: &Signal) -> Result<Value, String> {
+    fn operation(&self, _: &str, _: &Signal) -> Result<JsonValue, String> {
         Err("unused".into())
     }
 }
 
 #[test]
-fn kernel_apis_memory_scope_tags_and_namespace_use_javascript_whitespace() {
+fn scope_tags_use_js_whitespace() {
     // D-W1: JavaScript's `\s` and `trim` leave U+0085 alone (`/^session:[^\s:][^\s]*$/.test("session:s\u0085")` is
     // true and `"\u0085".trim()` is not blank in node).
     let open = |namespace, tag| {
@@ -108,27 +116,40 @@ fn kernel_apis_memory_scope_tags_and_namespace_use_javascript_whitespace() {
         open("fake://bank", "ultron:session:s\u{a0}1"),
         Some("UNSUPPORTED_SCOPE")
     );
-    assert_eq!(open(" \u{feff} ", "ultron:session:s1"), Some("INVALID_CONFIG"));
+    assert_eq!(
+        open(" \u{feff} ", "ultron:session:s1"),
+        Some("INVALID_CONFIG")
+    );
 }
 
 /// A session journal written under one backend, reopened under another: the old operations are settled (a started
 /// mutation becomes `unknown`, never replayed) and set aside; reopening under the first backend restores them.
 #[test]
-fn kernel_apis_memory_journal_follows_a_backend_switch_and_back() {
-    let fixture: Value = serde_json::from_str(
-        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/memory-journal.json")).unwrap(),
-    )
-    .unwrap();
-    let mut journal = fixture["cases"]
+fn journal_follows_backend_switch() {
+    let fixture_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/memory-journal.json");
+    let fixture: JsonValue =
+        ultron_json::parse(&std::fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let mut journal = fixture
+        .at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|case| case["name"] == "other namespace")
-        .unwrap()["input"]
+        .find(|case| case.at("name").as_str() == Some("other namespace"))
+        .unwrap()
+        .at("input")
         .clone();
-    let correct = &mut journal["operations"][2];
-    assert_eq!(correct["kind"], "correct");
-    correct["state"] = "started".into();
+
+    let correct = journal
+        .get_mut("operations")
+        .and_then(JsonValue::as_array_mut)
+        .unwrap()
+        .get_mut(2)
+        .unwrap();
+    assert_eq!(correct.at("kind").as_str(), Some("correct"));
+    correct.set("state", "started".into());
+
     let store = Arc::new(MemoryDocumentStore::new(Some(journal)));
     let open = |namespace| {
         MemoryService::new(
@@ -141,27 +162,30 @@ fn kernel_apis_memory_journal_follows_a_backend_switch_and_back() {
 
     assert_eq!(open("fake://bank").list().unwrap(), json!([]));
     let saved = store.read().unwrap().unwrap();
-    assert_eq!(saved["namespace"], "fake://bank");
-    let parked = &saved["previous"][0];
-    assert_eq!(parked["namespace"], "fake://other");
+    assert_eq!(saved.at("namespace").as_str(), Some("fake://bank"));
+    let parked = &saved.at("previous").idx(0);
+    assert_eq!(parked.at("namespace").as_str(), Some("fake://other"));
     assert_eq!(
-        (&parked["operations"][2]["state"], &parked["operations"][2]["error"]),
+        (
+            parked.at("operations").idx(2).at("state"),
+            parked.at("operations").idx(2).at("error")
+        ),
         (&json!("unknown"), &json!({"code": "OWNER_ENDED"}))
     );
 
     let back = open("fake://other").list().unwrap();
     assert_eq!(back.as_array().unwrap().len(), 6, "{back}");
-    assert_eq!(back[2]["state"], "unknown");
+    assert_eq!(back.idx(2).at("state").as_str(), Some("unknown"));
     let saved = store.read().unwrap().unwrap();
-    assert_eq!(saved["namespace"], "fake://other");
+    assert_eq!(saved.at("namespace").as_str(), Some("fake://other"));
     assert_eq!(
-        saved["previous"],
-        json!([{"namespace": "fake://bank", "operations": []}])
+        saved.at("previous"),
+        &json!([{"namespace": "fake://bank", "operations": []}])
     );
 }
 
 #[test]
-fn kernel_apis_memory_journal_refuses_a_corrupt_previous_journal() {
+fn journal_refuses_corrupt_previous() {
     let store = Arc::new(MemoryDocumentStore::new(Some(json!({
         "version": 1, "namespace": "fake://bank", "operations": [],
         "previous": [{"namespace": "fake://bank", "operations": []}],
@@ -193,25 +217,25 @@ impl MemoryBackend for Instant {
     fn namespace(&self) -> String {
         self.0.into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> JsonMap {
         json!({"session": ["ultron:session:s1"], "project": ["ultron:project:p1"]})
             .as_object()
             .unwrap()
             .clone()
     }
-    fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
+    fn recall(&self, _: &JsonValue, _: &Signal) -> Result<JsonValue, String> {
         Ok(json!({"results": []}))
     }
-    fn retain(&self, _: &Value, _: &Signal) -> Result<Value, String> {
+    fn retain(&self, _: &JsonValue, _: &Signal) -> Result<JsonValue, String> {
         Ok(json!({"success": true, "async": false}))
     }
-    fn get(&self, id: &str, _: &Signal) -> Result<Value, String> {
+    fn get(&self, id: &str, _: &Signal) -> Result<JsonValue, String> {
         Ok(json!({"id": id, "original_text": "kept", "tags": ["ultron:session:s1"]}))
     }
-    fn delete(&self, id: &str, _: &Signal) -> Result<Value, String> {
+    fn delete(&self, id: &str, _: &Signal) -> Result<JsonValue, String> {
         Ok(json!({"success": true, "document_id": id}))
     }
-    fn operation(&self, id: &str, _: &Signal) -> Result<Value, String> {
+    fn operation(&self, id: &str, _: &Signal) -> Result<JsonValue, String> {
         Ok(json!({"operation_id": id, "status": "completed"}))
     }
 }
@@ -221,7 +245,7 @@ const SEEDS: u64 = 50;
 const STEPS: usize = 200;
 const CORRUPT_CASES: u64 = 600;
 
-fn without_links(list: &Value) -> Vec<Value> {
+fn without_links(list: &JsonValue) -> Vec<JsonValue> {
     list.as_array()
         .unwrap()
         .iter()
@@ -233,37 +257,50 @@ fn without_links(list: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn owned_ids(list: &Value) -> Vec<String> {
+fn owned_ids(list: &JsonValue) -> Vec<String> {
     list.as_array()
         .unwrap()
         .iter()
-        .filter(|op| op["kind"] == "propose" && op["phase"] == "backend")
-        .map(|op| op["memoryId"].as_str().unwrap().to_string())
+        .filter(|op| {
+            op.at("kind").as_str() == Some("propose")
+                && op.at("phase").as_str() == Some("backend")
+        })
+        .map(|op| op.at("memoryId").as_str().unwrap().to_string())
         .collect()
 }
 
 /// Runs one seed: memory calls, backend switches (back to earlier namespaces too) and reopenings over one store.
 /// Returns the stored documents seen along the way and how many switches went back to a namespace's journal.
-fn journal_run(seed: u64) -> (Vec<Value>, usize) {
+fn journal_run(seed: u64) -> (Vec<JsonValue>, usize) {
     let mut rng = Rng(seed);
     let store = Arc::new(MemoryDocumentStore::new(None));
     let open = |namespace: &'static str| {
-        MemoryService::new(store.clone(), Arc::new(Instant(namespace)), worker_gate()).unwrap()
+        MemoryService::new(store.clone(), Arc::new(Instant(namespace)), worker_gate())
+            .unwrap()
     };
     let mut namespace = NAMESPACES[0];
     let mut service = open(namespace);
-    let mut journals: HashMap<&str, Value> = HashMap::new();
+    let mut journals: HashMap<&str, JsonValue> = HashMap::new();
     let (mut documents, mut returns) = (Vec::new(), 0);
+
     for step in 0..STEPS {
         let at = format!("seed {seed} step {step}");
         let before = service.list().unwrap();
         let owned = owned_ids(&before);
+
         let pick = |rng: &mut Rng| match owned.len() {
             0 => "missing".to_string(),
             n => owned[rng.below(n)].clone(),
         };
-        let call =
-            |kind: &str, payload: Value| handle(Some(&service), kind, payload.as_object().unwrap(), &Signal::new());
+        let call = |kind: &str, payload: JsonValue| {
+            handle(
+                Some(&service),
+                kind,
+                payload.as_object().unwrap(),
+                &Signal::new(),
+            )
+        };
+
         match rng.below(10) {
             0..=2 => {
                 let scope = ["session", "project"][rng.below(2)];
@@ -296,17 +333,13 @@ fn journal_run(seed: u64) -> (Vec<Value>, usize) {
             7 => service = open(namespace),
             _ => {
                 let next = NAMESPACES[rng.below(NAMESPACES.len())];
-                if next != namespace
-                    && journals
-                        .get(next)
-                        .is_some_and(|list| !list.as_array().unwrap().is_empty())
-                {
-                    returns += 1;
-                }
+                let returned = has_nonempty_journal(&journals, next) && next != namespace;
+                returns += usize::from(returned);
                 namespace = next;
                 service = open(namespace);
             }
         }
+
         let after = service.list().unwrap_or_else(|e| panic!("{at}: list: {e}"));
         let expected = journals.get(namespace).cloned().unwrap_or(json!([]));
         let (kept, now) = (without_links(&expected), without_links(&after));
@@ -318,6 +351,7 @@ fn journal_run(seed: u64) -> (Vec<Value>, usize) {
             assert_eq!(after, expected, "{at}: {namespace} came back different");
         }
         journals.insert(namespace, after);
+
         if let Some(saved) = store.read().unwrap() {
             assert_stored(&saved, namespace, &journals, &at);
             documents.push(saved);
@@ -326,24 +360,35 @@ fn journal_run(seed: u64) -> (Vec<Value>, usize) {
     (documents, returns)
 }
 
+fn has_nonempty_journal(journals: &HashMap<&str, JsonValue>, namespace: &str) -> bool {
+    journals
+        .get(namespace)
+        .is_some_and(|list| !list.as_array().unwrap().is_empty())
+}
+
 /// The stored document holds `namespace`'s journal as active and every other journal seen so far under `previous`.
-fn assert_stored(saved: &Value, namespace: &str, journals: &HashMap<&str, Value>, at: &str) {
-    assert_eq!(saved["namespace"], namespace, "{at}");
+fn assert_stored(
+    saved: &JsonValue,
+    namespace: &str,
+    journals: &HashMap<&str, JsonValue>,
+    at: &str,
+) {
+    assert_eq!(saved.at("namespace").as_str(), Some(namespace), "{at}");
     assert_eq!(
-        saved["operations"],
-        without_links(&journals[namespace]).into_iter().collect::<Value>(),
+        saved.at("operations"),
+        &JsonValue::Array(without_links(&journals[namespace])),
         "{at}"
     );
-    let parked: HashMap<&str, &Value> = saved
+    let parked: HashMap<&str, &JsonValue> = saved
         .get("previous")
-        .and_then(Value::as_array)
+        .and_then(JsonValue::as_array)
         .into_iter()
         .flatten()
-        .map(|j| (j["namespace"].as_str().unwrap(), &j["operations"]))
+        .map(|j| (j.at("namespace").as_str().unwrap(), j.at("operations")))
         .collect();
     for other in NAMESPACES.into_iter().filter(|other| *other != namespace) {
-        let want: Vec<Value> = journals.get(other).map_or_else(Vec::new, without_links);
-        let have: Vec<Value> = parked
+        let want: Vec<JsonValue> = journals.get(other).map_or_else(Vec::new, without_links);
+        let have: Vec<JsonValue> = parked
             .get(other)
             .map_or_else(Vec::new, |ops| ops.as_array().unwrap().clone());
         assert_eq!(have, want, "{at}: parked journal of {other}");
@@ -351,7 +396,7 @@ fn assert_stored(saved: &Value, namespace: &str, journals: &HashMap<&str, Value>
 }
 
 #[test]
-fn kernel_apis_memory_journal_survives_seeded_switches_and_reopens() {
+fn journal_survives_seeded_switches() {
     let (mut operations, mut returns) = (0, 0);
     for seed in 0..SEEDS {
         let (_, back) = journal_run(seed);
@@ -369,17 +414,24 @@ fn kernel_apis_memory_journal_survives_seeded_switches_and_reopens() {
 }
 
 /// Paths to the journals of `document`: the active one (the root) and each `previous` entry.
-fn journal_paths(document: &Value) -> Vec<Vec<Value>> {
+fn journal_paths(document: &JsonValue) -> Vec<Vec<JsonValue>> {
     std::iter::once(vec![])
-        .chain((0..document["previous"].as_array().map_or(0, Vec::len)).map(|i| vec![json!("previous"), json!(i)]))
+        .chain(
+            (0..document.at("previous").as_array().map_or(0, Vec::len))
+                .map(|i| vec![json!("previous"), json!(i)]),
+        )
         .collect()
 }
 
 /// Paths to every operation of every journal of `document`.
-fn operation_paths(document: &Value) -> Vec<Vec<Value>> {
+fn operation_paths(document: &JsonValue) -> Vec<Vec<JsonValue>> {
     let mut paths = Vec::new();
     for journal in journal_paths(document) {
-        let ops = pointer(document, &journal)["operations"].as_array().unwrap().len();
+        let ops = pointer(document, &journal)
+            .at("operations")
+            .as_array()
+            .unwrap()
+            .len();
         for i in 0..ops {
             let mut path = journal.clone();
             path.extend([json!("operations"), json!(i)]);
@@ -389,22 +441,26 @@ fn operation_paths(document: &Value) -> Vec<Vec<Value>> {
     paths
 }
 
-fn pointer<'a>(document: &'a Value, path: &[Value]) -> &'a Value {
+fn pointer<'a>(document: &'a JsonValue, path: &[JsonValue]) -> &'a JsonValue {
     path.iter().fold(document, |at, key| match key {
-        Value::String(key) => &at[key.as_str()],
-        _ => &at[key.as_u64().unwrap() as usize],
+        JsonValue::String(key) => at.at(key.as_str()),
+        _ => at.idx(key.as_u64().unwrap() as usize),
     })
 }
 
-fn pointer_mut<'a>(document: &'a mut Value, path: &[Value]) -> &'a mut Value {
+fn pointer_mut<'a>(document: &'a mut JsonValue, path: &[JsonValue]) -> &'a mut JsonValue {
     path.iter().fold(document, |at, key| match key {
-        Value::String(key) => &mut at[key.as_str()],
-        _ => &mut at[key.as_u64().unwrap() as usize],
+        JsonValue::String(key) => at.get_mut(key.as_str()).unwrap(),
+        _ => at
+            .as_array_mut()
+            .unwrap()
+            .get_mut(key.as_u64().unwrap() as usize)
+            .unwrap(),
     })
 }
 
 /// One mutation that makes a valid journal invalid, or `None` when `document` has nothing it applies to.
-fn corrupt(document: &Value, rng: &mut Rng) -> Option<(String, Value)> {
+fn corrupt(document: &JsonValue, rng: &mut Rng) -> Option<(String, JsonValue)> {
     let mut bad = document.clone();
     let ops = operation_paths(document);
     let journals = journal_paths(document);
@@ -413,20 +469,27 @@ fn corrupt(document: &Value, rng: &mut Rng) -> Option<(String, Value)> {
     let label = match rng.below(11) {
         0 => {
             let field = ["namespace", "operations"][rng.below(2)];
-            pointer_mut(&mut bad, &journal).as_object_mut().unwrap().remove(field);
+            pointer_mut(&mut bad, &journal)
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
             format!("truncated: {journal:?} without {field}")
         }
         1 => {
             let op = op?;
-            let field = ["id", "kind", "state", "phase", "createdAt", "updatedAt"][rng.below(6)];
-            pointer_mut(&mut bad, &op).as_object_mut().unwrap().remove(field);
+            let field =
+                ["id", "kind", "state", "phase", "createdAt", "updatedAt"][rng.below(6)];
+            pointer_mut(&mut bad, &op)
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
             format!("truncated: {op:?} without {field}")
         }
         2 => {
             let op = op?;
             let field = ["textHash", "queryHash"]
                 .into_iter()
-                .find(|field| pointer(document, &op).get(*field).is_some())?;
+                .find(|field| pointer(document, &op).get(field).is_some())?;
             let hash = pointer_mut(&mut bad, &op).get_mut(field).unwrap();
             let cut = rng.below(64);
             *hash = hash.as_str().unwrap()[..cut].into();
@@ -434,53 +497,56 @@ fn corrupt(document: &Value, rng: &mut Rng) -> Option<(String, Value)> {
         }
         3 => {
             let op = op?;
-            pointer_mut(&mut bad, &op)["id"] = "".into();
+            pointer_mut(&mut bad, &op).set("id", "".into());
             format!("truncated: {op:?} id emptied")
         }
         4 => {
             let target = op.filter(|_| rng.below(2) == 0).unwrap_or(journal);
-            pointer_mut(&mut bad, &target)["unexpected"] = json!(1);
+            pointer_mut(&mut bad, &target).set("unexpected", json!(1));
             format!("mutated: {target:?} gained an unknown field")
         }
         5 => {
             let op = op?;
             let field = ["kind", "state", "phase"][rng.below(3)];
-            pointer_mut(&mut bad, &op)[field] = "bogus".into();
+            pointer_mut(&mut bad, &op).set(field, "bogus".into());
             format!("mutated: {op:?} {field} unknown")
         }
         6 => {
             let op = op?;
-            let field = ["id", "kind", "state", "createdAt", "updatedAt", "scope"][rng.below(6)];
-            pointer_mut(&mut bad, &op)[field] = json!(rng.below(1000));
+            let field =
+                ["id", "kind", "state", "createdAt", "updatedAt", "scope"][rng.below(6)];
+            pointer_mut(&mut bad, &op).set(field, json!(rng.below(1000)));
             format!("mutated: {op:?} {field} a number")
         }
         7 => {
             let field = ["namespace", "operations", "previous"][rng.below(3)];
-            bad[field] = json!(rng.below(1000));
+            bad.set(field, json!(rng.below(1000)));
             format!("mutated: root {field} a number")
         }
         8 => {
             let first = op?;
-            let siblings: Vec<&Vec<Value>> = ops
+            let siblings: Vec<&Vec<JsonValue>> = ops
                 .iter()
-                .filter(|other| other[..other.len() - 1] == first[..first.len() - 1] && **other != first)
+                .filter(|other| {
+                    other[..other.len() - 1] == first[..first.len() - 1] && **other != first
+                })
                 .collect();
             let second = siblings.get(rng.below(siblings.len().max(1)))?.to_vec();
-            let id = pointer(document, &first)["id"].clone();
-            pointer_mut(&mut bad, &second)["id"] = id;
+            let id = pointer(document, &first).at("id").clone();
+            pointer_mut(&mut bad, &second).set("id", id);
             format!("mutated: {second:?} took the id of {first:?}")
         }
         9 => {
             let previous = bad.get_mut("previous")?.as_array_mut()?;
             let at = rng.below(previous.len());
-            previous[at]["namespace"] = document["namespace"].clone();
+            previous[at].set("namespace", document.at("namespace").clone());
             format!("mutated: previous {at} names the active namespace")
         }
         _ => {
             let op = op?;
             let target = pointer_mut(&mut bad, &op);
             let field = ["createdAt", "updatedAt"][rng.below(2)];
-            target[field] = "not a time".into();
+            target.set(field, "not a time".into());
             format!("mutated: {op:?} {field} not a time")
         }
     };
@@ -488,20 +554,29 @@ fn corrupt(document: &Value, rng: &mut Rng) -> Option<(String, Value)> {
 }
 
 #[test]
-fn kernel_apis_memory_journal_refuses_seeded_corrupt_documents_untouched() {
-    let documents: Vec<Value> = (0..5).flat_map(|seed| journal_run(1000 + seed).0).collect();
+fn journal_refuses_corrupt_documents() {
+    let documents: Vec<JsonValue> =
+        (0..5).flat_map(|seed| journal_run(1000 + seed).0).collect();
     let mut rng = Rng(7);
     let mut cases = 0;
+
     while cases < CORRUPT_CASES {
         let document = &documents[rng.below(documents.len())];
         let Some((label, bad)) = corrupt(document, &mut rng) else {
             continue;
         };
+
         cases += 1;
         let at = format!("case {cases} ({label})");
         let store = Arc::new(MemoryDocumentStore::new(Some(bad.clone())));
-        let namespace = NAMESPACES.into_iter().find(|n| document["namespace"] == *n).unwrap();
-        let service = MemoryService::new(store.clone(), Arc::new(Instant(namespace)), worker_gate()).unwrap();
+        let namespace = NAMESPACES
+            .into_iter()
+            .find(|n| document.at("namespace").as_str() == Some(*n))
+            .unwrap();
+        let service =
+            MemoryService::new(store.clone(), Arc::new(Instant(namespace)), worker_gate())
+                .unwrap();
+
         assert_eq!(
             service.list().map_err(|e| e.code.as_str()).err(),
             Some("INVALID_JOURNAL"),
@@ -515,12 +590,16 @@ fn kernel_apis_memory_journal_refuses_seeded_corrupt_documents_untouched() {
                 .unwrap(),
             &Signal::new(),
         );
-        assert!(refused.is_err_and(|e| e.contains("INVALID_JOURNAL")), "{at}");
+        assert!(
+            refused.is_err_and(|e| e.contains("INVALID_JOURNAL")),
+            "{at}"
+        );
         assert_eq!(
             store.read().unwrap(),
             Some(bad),
             "{at}: the corrupt journal was rewritten"
         );
     }
+
     assert!(cases >= 500, "{cases} corrupt cases");
 }

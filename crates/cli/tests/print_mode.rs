@@ -5,23 +5,23 @@
 //! progress frames, ids renamed, times zeroed). Cases with setup start from the session files a TypeScript run wrote
 //! (TypeScript writes, Rust reads: continue, resume, `--session`, `--fork`, v3 upgrade).
 
+use crate::json_ext::JsonExt;
 use crate::common;
 use crate::traceback_support::without_line_numbers;
 
 use common::{Naming, Sandbox, mock_server, normalize_journal, session_files, transcript};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 fn normalize(value: &Value, tmp: &str) -> Value {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .unwrap();
-    let text = serde_json::to_string(value)
-        .unwrap()
+    let text = ultron_json::to_json_string(value)
         .replace(tmp, "<TMP>")
         .replace(&root.display().to_string(), "<root>");
     let clock = without_line_numbers(&regex_free_clock(&text));
-    serde_json::from_str(&clock).unwrap()
+    ultron_json::from_json_str(&clock).unwrap()
 }
 
 /// Replace `[clock] YYYY-MM-DD HH:MM UTC+00:00[, N unit after the previous message]` and `"serverId"/"sessionId"`
@@ -54,10 +54,10 @@ fn regex_free_clock(text: &str) -> String {
 #[test]
 fn cli_print_mode_matches_typescript() {
     let fixture: Value =
-        serde_json::from_str(&without_line_numbers(include_str!("../fixtures/print_mode.json"))).unwrap();
+        ultron_json::from_json_str(&without_line_numbers(include_str!("../fixtures/print_mode.json"))).unwrap();
     for case in fixture.as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let replies = case["replies"]
+        let name = case.at("name").as_str().unwrap();
+        let replies = case.at("replies")
             .as_array()
             .unwrap()
             .iter()
@@ -69,10 +69,10 @@ fn cli_print_mode_matches_typescript() {
         let sessions_dir = sandbox.sessions_dir();
         // TypeScript-written session files (made deterministic), with their modification order.
         let mut setup = Vec::new();
-        for (rank, file) in case["setupFiles"].as_array().unwrap().iter().enumerate() {
-            let path = sessions_dir.join(file["path"].as_str().unwrap());
+        for (rank, file) in case.at("setupFiles").as_array().unwrap().iter().enumerate() {
+            let path = sessions_dir.join(file.at("path").as_str().unwrap());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, file["content"].as_str().unwrap().replace("<TMP>", &tmp_text)).unwrap();
+            std::fs::write(&path, file.at("content").as_str().unwrap().replace("<TMP>", &tmp_text)).unwrap();
             let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + rank as u64);
             std::fs::File::options()
                 .write(true)
@@ -80,9 +80,9 @@ fn cli_print_mode_matches_typescript() {
                 .unwrap()
                 .set_modified(mtime)
                 .unwrap();
-            setup.push((file["id"].as_str().unwrap().to_string(), path));
+            setup.push((file.at("id").as_str().unwrap().to_string(), path));
         }
-        let args: Vec<String> = case["args"]
+        let args: Vec<String> = case.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -97,30 +97,30 @@ fn cli_print_mode_matches_typescript() {
             })
             .collect();
         let mut command = sandbox.ultron();
-        for (key, value) in case["env"].as_object().unwrap() {
+        for (key, value) in case.at("env").as_object().unwrap() {
             command.env(key, value.as_str().unwrap());
         }
         let output = command.args(&args).output().unwrap();
         let output_stdout = output.stdout.clone();
         let stdout = normalize(&Value::String(String::from_utf8(output.stdout).unwrap()), &tmp_text);
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(stderr, case["stderr"].as_str().unwrap(), "{name} stderr");
-        assert_eq!(stdout, case["stdout"], "{name} stdout");
+        assert_eq!(stderr, case.at("stderr").as_str().unwrap(), "{name} stderr");
+        assert_eq!(stdout, case.at("stdout"), "{name} stdout");
         assert_eq!(
             output.status.code(),
-            case["code"].as_i64().map(|c| c as i32),
+            case.at("code").as_i64().map(|c| c as i32),
             "{name} exit code"
         );
         let got = normalize(&Value::Array(seen.lock().unwrap().requests.clone()), &tmp_text);
-        let want = &case["requests"];
+        let want = case.at("requests").as_value();
         for (i, (g, w)) in got.as_array().unwrap().iter().zip(want.as_array().unwrap()).enumerate() {
             for key in ["method", "url"] {
-                assert_eq!(g[key], w[key], "{name} request {i} {key}");
+                assert_eq!(g.at(key), w.at(key), "{name} request {i} {key}");
             }
-            for (field, value) in w["body"].as_object().unwrap() {
-                assert_eq!(&g["body"][field], value, "{name} request {i} body.{field}");
+            for (field, value) in w.at("body").as_object().unwrap() {
+                assert_eq!(g.at("body").at(field).as_value(), value, "{name} request {i} body.{field}");
             }
-            assert_eq!(g["body"], w["body"], "{name} request {i} body");
+            assert_eq!(g.at("body"), w.at("body"), "{name} request {i} body");
         }
         assert_eq!(
             got.as_array().unwrap().len(),
@@ -128,7 +128,7 @@ fn cli_print_mode_matches_typescript() {
             "{name} request count"
         );
         let files = session_files(&sessions_dir);
-        let want_sessions = case["sessions"].as_array().unwrap();
+        let want_sessions = case.at("sessions").as_array().unwrap();
         assert_eq!(files.len(), want_sessions.len(), "{name} session files");
         let mut wanted: Vec<&Value> = want_sessions.iter().collect();
         for file in &files {
@@ -144,16 +144,16 @@ fn cli_print_mode_matches_typescript() {
             );
             let journal = normalize_journal(&text);
             // Files are matched by content: names carry times and ids.
-            let position = wanted.iter().position(|w| w["journal"] == journal).unwrap_or_else(|| {
+            let position = wanted.iter().position(|w| w.at("journal") == journal).unwrap_or_else(|| {
                 let closest = wanted.iter().min_by_key(|w| {
-                    (w["journal"]["transactions"].as_array().map_or(0, Vec::len) as i64
-                        - journal["transactions"].as_array().map_or(0, Vec::len) as i64)
+                    (w.at("journal").at("transactions").as_array().map_or(0, Vec::len) as i64
+                        - journal.at("transactions").as_array().map_or(0, Vec::len) as i64)
                         .abs()
                 });
                 if let Some(w) = closest {
-                    let (g, w) = (&journal["transactions"], &w["journal"]["transactions"]);
+                    let (g, w) = (journal.at("transactions").as_value(), w.at("journal").at("transactions").as_value());
                     for i in 0..g.as_array().unwrap().len().max(w.as_array().unwrap().len()) {
-                        assert_eq!(g[i], w[i], "{name} {} journal transaction {i}", file.display());
+                        assert_eq!(g.idx(i), w.idx(i), "{name} {} journal transaction {i}", file.display());
                     }
                 }
                 panic!("{name}: no TypeScript journal equals {}:\n{journal:#}", file.display())
@@ -170,12 +170,12 @@ fn cli_print_mode_matches_typescript() {
                         .to_string()
                         .replace(&tmp_name, "<TMPNAME>")
                 ),
-                want["dir"],
+                want.at("dir"),
                 "{name} session directory"
             );
             let (cwd, messages) = transcript(&text);
-            assert_eq!(Value::from(cwd), want["cwd"], "{name} session cwd");
-            assert_eq!(Value::from(messages), want["messages"], "{name} transcript");
+            assert_eq!(Value::from(cwd), want.at("cwd"), "{name} session cwd");
+            assert_eq!(Value::from(messages), want.at("messages"), "{name} transcript");
             if name.starts_with("json")
                 && file.metadata().unwrap().modified().unwrap()
                     > std::time::UNIX_EPOCH + std::time::Duration::from_mins(28333335)
@@ -183,9 +183,9 @@ fn cli_print_mode_matches_typescript() {
                 let id = text
                     .lines()
                     .next()
-                    .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].clone());
-                let printed: Value = serde_json::from_str(&String::from_utf8_lossy(&output_stdout)).unwrap();
-                assert_eq!(Some(printed["sessionId"].clone()), id, "{name} prints its session id");
+                    .map(|l| ultron_json::parse(l).unwrap().at("id").clone());
+                let printed: Value = ultron_json::from_json_str(&String::from_utf8_lossy(&output_stdout)).unwrap();
+                assert_eq!(Some(printed.at("sessionId").clone()), id, "{name} prints its session id");
             }
         }
     }

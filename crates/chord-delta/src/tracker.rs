@@ -12,8 +12,8 @@
 //! - Revisions share no structure: a prepared value is the base with the ops applied to a copy.
 
 use crate::{DeltaError, Op, Path, RESERVED_SEGMENTS, Seg, apply_immutable};
-use indexmap::{IndexMap, IndexSet};
-use serde_json::{Map, Value};
+use crate::ordered::{OrderedMap as IndexMap, OrderedSet as IndexSet};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -87,7 +87,8 @@ impl Tracker {
 
     pub fn begin_change(&self) -> Result<Draft> {
         let root =
-            Node::new(&self.value).ok_or_else(|| DeltaError::Invalid("Tracked roots must be containers".into()))?;
+            Node::new(&self.value)
+                .ok_or_else(|| DeltaError::Invalid("Tracked roots must be containers".into()))?;
         Ok(Draft(Rc::new(RefCell::new(DraftState {
             open: true,
             base: self.value.clone(),
@@ -131,7 +132,7 @@ enum Node {
 /// Overlay of one base object: the writes, deletions and re-additions upstream records, in first-write order.
 #[derive(Debug)]
 struct ObjectNode {
-    base: Map<String, Value>,
+    base: Map,
     writes: IndexMap<String, Value>,
     deletes: IndexSet<String>,
     /// Base keys deleted and then written again; replay deletes them first so key order matches.
@@ -180,7 +181,10 @@ fn same_primitive(left: &Value, right: &Value) -> bool {
 
 fn equal_json(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        (Value::Array(l), Value::Array(r)) => l.len() == r.len() && l.iter().zip(r).all(|(l, r)| equal_json(l, r)),
+        (Value::Array(left_arr), Value::Array(right_arr)) => {
+            left_arr.len() == right_arr.len()
+                && left_arr.iter().zip(right_arr).all(|(a, b)| equal_json(a, b))
+        }
         (Value::Object(l), Value::Object(r)) => {
             l.len() == r.len()
                 && l.iter()
@@ -237,31 +241,8 @@ impl Node {
 
     fn materialize(&self) -> Value {
         match self {
-            Node::Object(node) => {
-                let mut result = Map::new();
-                for (key, value) in &node.base {
-                    if node.deletes.contains(key) || node.readded.contains(key) {
-                        continue;
-                    }
-                    let current = match (node.writes.get(key), node.children.get(key)) {
-                        (Some(written), _) => written.clone(),
-                        (None, Some(child)) => child.materialize(),
-                        (None, None) => value.clone(),
-                    };
-                    result.insert(key.clone(), current);
-                }
-                for (key, value) in &node.writes {
-                    if !result.contains_key(key) {
-                        result.insert(key.clone(), value.clone());
-                    }
-                }
-                Value::Object(result)
-            }
-            Node::Array(node) => Value::Array(
-                (0..node.elements.len())
-                    .map(|position| node.element_value(position))
-                    .collect(),
-            ),
+            Node::Object(node) => node.materialize(),
+            Node::Array(node) => node.materialize(),
         }
     }
 
@@ -276,30 +257,8 @@ impl Node {
     /// The current value one step down, without creating overlays.
     fn read(&self, segment: &Seg, rest: &[Seg]) -> Option<Value> {
         match self {
-            Node::Object(node) => {
-                let key = segment_key(segment);
-                if node.deletes.contains(key.as_str()) {
-                    return None;
-                }
-                if let Some(written) = node.writes.get(key.as_str()) {
-                    return read_value(written, rest);
-                }
-                if let Some(child) = node.children.get(key.as_str()) {
-                    return child.read_path(rest);
-                }
-                read_value(node.base.get(key.as_str())?, rest)
-            }
-            Node::Array(node) => {
-                let Seg::Index(position) = segment else { return None };
-                match node.elements.get(*position)? {
-                    Element::Inserted(value) => read_value(value, rest),
-                    Element::Base(index) => match (node.overrides.get(index), node.children.get(index)) {
-                        (Some(value), _) => read_value(value, rest),
-                        (None, Some(child)) => child.read_path(rest),
-                        (None, None) => read_value(&node.base[*index], rest),
-                    },
-                }
-            }
+            Node::Object(node) => node.read(segment, rest),
+            Node::Array(node) => node.read(segment, rest),
         }
     }
 
@@ -331,6 +290,42 @@ fn read_value(value: &Value, path: &[Seg]) -> Option<Value> {
 }
 
 impl ObjectNode {
+    fn materialize(&self) -> Value {
+        let mut result = Map::new();
+        for (key, value) in &self.base {
+            if self.deletes.contains(key) || self.readded.contains(key) {
+                continue;
+            }
+            let current = self
+                .writes
+                .get(key)
+                .cloned()
+                .or_else(|| self.children.get(key).map(Node::materialize))
+                .unwrap_or_else(|| value.clone());
+            result.insert(key.clone(), current);
+        }
+        for (key, value) in &self.writes {
+            if !result.contains_key(key) {
+                result.insert(key.clone(), value.clone());
+            }
+        }
+        Value::Object(result)
+    }
+
+    fn read(&self, segment: &Seg, rest: &[Seg]) -> Option<Value> {
+        let key = segment_key(segment);
+        if self.deletes.contains(key.as_str()) {
+            return None;
+        }
+        if let Some(written) = self.writes.get(key.as_str()) {
+            return read_value(written, rest);
+        }
+        if let Some(child) = self.children.get(key.as_str()) {
+            return child.read_path(rest);
+        }
+        read_value(self.base.get(key.as_str())?, rest)
+    }
+
     fn child(&mut self, segment: &Seg) -> Option<Place<'_>> {
         let key = segment_key(segment);
         if self.deletes.contains(key.as_str()) {
@@ -350,7 +345,8 @@ impl ObjectNode {
     fn set(&mut self, key: String, value: Value) -> bool {
         let was_deleted = self.deletes.contains(key.as_str());
         let current = self.writes.get(key.as_str()).or_else(|| self.base.get(key.as_str()));
-        if !was_deleted && !is_container(&value) && current.is_some_and(|current| same_primitive(current, &value)) {
+        let same_as_current = current.is_some_and(|cur| same_primitive(cur, &value));
+        if !was_deleted && !is_container(&value) && same_as_current {
             return false;
         }
         self.children.remove(key.as_str());
@@ -410,23 +406,54 @@ impl ObjectNode {
 }
 
 impl ArrayNode {
-    fn child(&mut self, segment: &Seg) -> Option<Place<'_>> {
-        let Seg::Index(position) = segment else { return None };
-        match self.elements.get_mut(*position)? {
-            Element::Inserted(value) => Some(Place::Placed(value)),
-            Element::Base(index) => {
-                let index = *index;
-                if self.overrides.contains_key(&index) {
-                    return self.overrides.get_mut(&index).map(Place::Placed);
-                }
-                let base = self.base.get(index).filter(|value| is_container(value))?;
-                let child = self
-                    .children
-                    .entry(index)
-                    .or_insert_with(|| Node::new(base).expect("container"));
-                Some(Place::Node(child))
-            }
+    fn materialize(&self) -> Value {
+        let items = (0..self.elements.len())
+            .map(|position| self.element_value(position))
+            .collect();
+        Value::Array(items)
+    }
+
+    fn read(&self, segment: &Seg, rest: &[Seg]) -> Option<Value> {
+        let Seg::Index(position) = segment else {
+            return None;
+        };
+        match self.elements.get(*position)? {
+            Element::Inserted(value) => read_value(value, rest),
+            Element::Base(index) => self.read_base(*index, rest),
         }
+    }
+
+    fn read_base(&self, index: usize, rest: &[Seg]) -> Option<Value> {
+        if let Some(value) = self.overrides.get(&index) {
+            return read_value(value, rest);
+        }
+        if let Some(child) = self.children.get(&index) {
+            return child.read_path(rest);
+        }
+        read_value(&self.base[index], rest)
+    }
+
+    fn base_child(&mut self, index: usize) -> Option<Place<'_>> {
+        if self.overrides.contains_key(&index) {
+            return self.overrides.get_mut(&index).map(Place::Placed);
+        }
+        let base = self.base.get(index).filter(|value| is_container(value))?;
+        let child = self
+            .children
+            .entry(index)
+            .or_insert_with(|| Node::new(base).expect("container"));
+        Some(Place::Node(child))
+    }
+
+    fn child(&mut self, segment: &Seg) -> Option<Place<'_>> {
+        let Seg::Index(position) = segment else {
+            return None;
+        };
+        let base_index = match self.elements.get_mut(*position)? {
+            Element::Inserted(value) => return Some(Place::Placed(value)),
+            Element::Base(index) => *index,
+        };
+        self.base_child(base_index)
     }
 
     fn element_value(&self, position: usize) -> Value {
@@ -452,31 +479,34 @@ impl ArrayNode {
         removed
     }
 
+    fn set_base(&mut self, index: usize, value: Value) -> bool {
+        let current = self.overrides.get(&index).unwrap_or(&self.base[index]);
+        if !is_container(&value) && same_primitive(current, &value) {
+            return false;
+        }
+        self.children.remove(&index);
+        if !is_container(&value) && same_primitive(&self.base[index], &value) {
+            self.overrides.shift_remove(&index);
+        } else if let Some(slot) = self.overrides.get_mut(&index) {
+            *slot = value;
+        } else {
+            self.overrides.insert(index, value);
+        }
+        true
+    }
+
     fn set(&mut self, position: usize, value: Value) -> bool {
-        match &mut self.elements[position] {
+        let base_index = match &mut self.elements[position] {
             Element::Inserted(current) => {
                 if !is_container(&value) && same_primitive(current, &value) {
                     return false;
                 }
                 *current = value;
+                return true;
             }
-            Element::Base(index) => {
-                let index = *index;
-                let current = self.overrides.get(&index).unwrap_or(&self.base[index]);
-                if !is_container(&value) && same_primitive(current, &value) {
-                    return false;
-                }
-                self.children.remove(&index);
-                if !is_container(&value) && same_primitive(&self.base[index], &value) {
-                    self.overrides.shift_remove(&index);
-                } else if let Some(slot) = self.overrides.get_mut(&index) {
-                    *slot = value;
-                } else {
-                    self.overrides.insert(index, value);
-                }
-            }
-        }
-        true
+            Element::Base(index) => *index,
+        };
+        self.set_base(base_index, value)
     }
 
     fn position_of(&self, index: usize) -> Option<usize> {
@@ -638,6 +668,17 @@ struct Emission<'a> {
     fold: bool,
 }
 
+fn collect_array<'a>(array: &'a ArrayNode, path: &Path, out: &mut Vec<Emission<'a>>) {
+    for (index, child) in &array.children {
+        if array.overrides.contains_key(index) {
+            continue;
+        }
+        if let Some(position) = array.position_of(*index) {
+            collect(child, join(path, Seg::Index(position)), out);
+        }
+    }
+}
+
 fn collect<'a>(node: &'a Node, path: Path, out: &mut Vec<Emission<'a>>) {
     if let Some(dirty) = node.dirty() {
         out.push(Emission {
@@ -653,16 +694,7 @@ fn collect<'a>(node: &'a Node, path: Path, out: &mut Vec<Emission<'a>>) {
                 collect(child, join(&path, Seg::Key(key.clone())), out);
             }
         }
-        Node::Array(array) => {
-            for (index, child) in &array.children {
-                if array.overrides.contains_key(index) {
-                    continue;
-                }
-                if let Some(position) = array.position_of(*index) {
-                    collect(child, join(&path, Seg::Index(position)), out);
-                }
-            }
-        }
+        Node::Array(array) => collect_array(array, &path, out),
     }
 }
 
@@ -685,21 +717,25 @@ fn is_reserved(segment: &Seg) -> bool {
     matches!(segment, Seg::Key(key) if RESERVED_SEGMENTS.contains(&key.as_str()))
 }
 
+fn push_unique_fold(folds: &mut Vec<Path>, path: Path) {
+    if !folds.contains(&path) {
+        folds.push(path);
+    }
+}
+
 fn collect_folds(emissions: &mut [Emission<'_>]) -> Vec<Path> {
     let mut folds: Vec<Path> = Vec::new();
     for emission in emissions {
-        let reserved_mutation = matches!(emission.node, Node::Object(object) if object.has_reserved_mutation());
-        if reserved_mutation {
+        let has_reserved = match emission.node {
+            Node::Object(object) => object.has_reserved_mutation(),
+            Node::Array(_) => false,
+        };
+        if has_reserved {
             emission.fold = true;
-            if !folds.contains(&emission.path) {
-                folds.push(emission.path.clone());
-            }
+            push_unique_fold(&mut folds, emission.path.clone());
         }
         if let Some(at) = emission.path.iter().position(is_reserved) {
-            let ancestor = emission.path[..at].to_vec();
-            if !folds.contains(&ancestor) {
-                folds.push(ancestor);
-            }
+            push_unique_fold(&mut folds, emission.path[..at].to_vec());
         }
     }
     folds
@@ -803,47 +839,8 @@ impl Draft {
             return Err(DeltaError::Invalid("A draft root cannot be assigned".into()));
         };
         self.edit(parent, |place, counter| match place {
-            Place::Node(node) => {
-                let changed = match node {
-                    Node::Object(object) => object.set(segment_key(last), value),
-                    Node::Array(array) => {
-                        let Seg::Index(position) = last else {
-                            return Err(DeltaError::Invalid(
-                                "Only array indices and length can be written".into(),
-                            ));
-                        };
-                        let length = array.elements.len();
-                        if *position > length {
-                            return Err(DeltaError::Invalid("Overlay arrays cannot contain holes".into()));
-                        }
-                        if *position == length {
-                            array.splice(length, 0, vec![value]);
-                            true
-                        } else {
-                            array.set(*position, value)
-                        }
-                    }
-                };
-                if changed {
-                    node.mark_dirty(counter);
-                }
-                Ok(())
-            }
-            Place::Placed(target) => match (target, last) {
-                (Value::Object(map), segment) => {
-                    map.insert(segment_key(segment), value);
-                    Ok(())
-                }
-                (Value::Array(items), Seg::Index(position)) if *position <= items.len() => {
-                    if *position == items.len() {
-                        items.push(value);
-                    } else {
-                        items[*position] = value;
-                    }
-                    Ok(())
-                }
-                _ => Err(unresolved(path)),
-            },
+            Place::Node(node) => set_in_node(node, last, value, counter),
+            Place::Placed(target) => set_in_placed(target, last, value, path),
         })
     }
 
@@ -865,7 +862,7 @@ impl Draft {
                 Ok(())
             }
             Place::Placed(Value::Object(map)) => {
-                map.shift_remove(segment_key(last).as_str());
+                map.remove(segment_key(last).as_str());
                 Ok(())
             }
             Place::Placed(_) => Err(unresolved(path)),
@@ -874,7 +871,13 @@ impl Draft {
 
     /// Array `splice(start, remove, ...items)` with `start` and `remove` clamped to the array; returns the removed
     /// values.
-    pub fn splice(&self, path: &[Seg], start: usize, remove: usize, items: Vec<Value>) -> Result<Vec<Value>> {
+    pub fn splice(
+        &self,
+        path: &[Seg],
+        start: usize,
+        remove: usize,
+        items: Vec<Value>,
+    ) -> Result<Vec<Value>> {
         self.edit(path, |place, counter| match place {
             Place::Node(node) => {
                 let Node::Array(array) = node else {
@@ -971,6 +974,52 @@ impl Draft {
     /// Revoke the draft without preparing it; idempotent.
     pub fn abort(&self) {
         self.0.borrow_mut().open = false;
+    }
+}
+
+fn set_in_array_node(array: &mut ArrayNode, last: &Seg, value: Value) -> Result<bool> {
+    let Seg::Index(position) = last else {
+        return Err(DeltaError::Invalid(
+            "Only array indices and length can be written".into(),
+        ));
+    };
+    let length = array.elements.len();
+    if *position > length {
+        return Err(DeltaError::Invalid("Overlay arrays cannot contain holes".into()));
+    }
+    if *position == length {
+        array.splice(length, 0, vec![value]);
+        return Ok(true);
+    }
+    Ok(array.set(*position, value))
+}
+
+fn set_in_node(node: &mut Node, last: &Seg, value: Value, counter: &mut u64) -> Result<()> {
+    let changed = match node {
+        Node::Object(object) => object.set(segment_key(last), value),
+        Node::Array(array) => set_in_array_node(array, last, value)?,
+    };
+    if changed {
+        node.mark_dirty(counter);
+    }
+    Ok(())
+}
+
+fn set_in_placed(target: &mut Value, last: &Seg, value: Value, path: &[Seg]) -> Result<()> {
+    match (target, last) {
+        (Value::Object(map), segment) => {
+            map.insert(segment_key(segment), value);
+            Ok(())
+        }
+        (Value::Array(items), Seg::Index(position)) if *position <= items.len() => {
+            if *position == items.len() {
+                items.push(value);
+            } else {
+                items[*position] = value;
+            }
+            Ok(())
+        }
+        _ => Err(unresolved(path)),
     }
 }
 

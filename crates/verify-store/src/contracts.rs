@@ -5,23 +5,63 @@
 //! - Custom contract/golden commands declared in `<store>/contracts/manifest.toml`
 
 use crate::repo_id::StorePaths;
+use crate::toml_parse::from_toml_str;
 use crate::tools::{OASDIFF, resolve_tool};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, optional_field_or,
+    require_field,
+};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct ContractsManifest {
-    #[serde(default)]
     pub check: Vec<ContractCheck>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+impl JsonEncode for ContractsManifest {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(1);
+        map.insert("check".to_string(), self.check.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for ContractsManifest {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            check: optional_field_or(obj, "check", Vec::new())?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ContractCheck {
     pub name: String,
     pub command: String,
-    #[serde(default)]
     pub watch_prefixes: Vec<String>,
+}
+
+impl JsonEncode for ContractCheck {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(3);
+        map.insert("name".to_string(), self.name.to_json());
+        map.insert("command".to_string(), self.command.to_json());
+        map.insert("watch_prefixes".to_string(), self.watch_prefixes.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for ContractCheck {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            name: require_field(obj, "name")?,
+            command: require_field(obj, "command")?,
+            watch_prefixes: optional_field_or(obj, "watch_prefixes", Vec::new())?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,7 +74,8 @@ pub struct ContractsOutcome {
 /// True when `path` looks like an OpenAPI/Swagger specification file.
 pub fn is_openapi_spec(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    let is_schema_ext = lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".json");
+    let is_schema_ext =
+        lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".json");
     is_schema_ext && (lower.contains("openapi") || lower.contains("swagger"))
 }
 
@@ -51,26 +92,30 @@ fn check_openapi_breaking(
         ));
         return;
     };
-    let base_show = Command::new("git")
+
+    let Ok(base_out) = Command::new("git")
         .args(["show", &format!("{base}:{rel_path}")])
         .current_dir(repo_root)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output();
-    let Ok(base_out) = base_show else {
+        .output()
+    else {
         return;
     };
+
     if !base_out.status.success() {
         return;
     }
+
     let ext = Path::new(rel_path)
         .extension()
-        .and_then(|e| e.to_str())
+        .and_then(|ext| ext.to_str())
         .unwrap_or("yaml");
     let base_file = paths.cache.join(format!("openapi-base.{ext}"));
     if std::fs::write(&base_file, &base_out.stdout).is_err() {
         return;
     }
+
     let head_file = repo_root.join(rel_path);
     let args = vec![
         "breaking".to_string(),
@@ -79,6 +124,7 @@ fn check_openapi_breaking(
         base_file.to_string_lossy().to_string(),
         head_file.to_string_lossy().to_string(),
     ];
+
     match cmd_spec.command(&args, repo_root).output() {
         Ok(out) if out.status.success() => outcome.passed.push(format!("openapi:{rel_path}")),
         Ok(out) => {
@@ -124,7 +170,7 @@ pub fn run_contracts_gate(
             .push("verify/contracts: cannot read contracts/manifest.toml".to_string());
         return outcome;
     };
-    let manifest: ContractsManifest = match toml::from_str(&text) {
+    let manifest: ContractsManifest = match from_toml_str(&text) {
         Ok(parsed) => parsed,
         Err(err) => {
             outcome

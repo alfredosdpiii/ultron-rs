@@ -3,11 +3,6 @@
 
 use std::path::PathBuf;
 
-/// Session workers run for days on many threads, where glibc's per-thread arenas hold on to freed memory (an idle
-/// worker reached 1.4 GB with a dozen 64 MB arenas); mimalloc returns freed pages to the system.
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 fn exit_err(message: impl std::fmt::Display) -> ! {
     eprintln!("{message}");
     std::process::exit(1);
@@ -59,7 +54,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     maybe_run_inert_mcp(&argv);
     cli::check_temp_dir().unwrap_or_else(|message| exit_err(message));
-    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
+    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let source = cli::assets::source(&|k| std::env::var(k).ok(), &home).unwrap_or_else(|message| exit_err(message));
     let env = cli::Env {
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),

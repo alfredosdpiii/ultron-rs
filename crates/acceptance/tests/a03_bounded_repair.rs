@@ -11,7 +11,8 @@ use crate::agents_support;
 use agents_support::{Options, adapter, definition, fixture, input_of, lock};
 use delegation::agents::{Complete, Completion, PredictCall, predict_adapter};
 use delegation::usage::{UsageLedger, UsageLimits};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, Mutex};
 
 /// `doubled` must be a nonnegative integer: -4 is well-typed but violates a declared constraint.
@@ -72,9 +73,9 @@ fn acceptance_a03_predict_repairs_a_semantically_invalid_result_within_max_repai
     );
     // Observable: one model call per attempt, all charged to the same root and settled.
     let status = run.usage.status(None).unwrap();
-    assert_eq!(status["usage"]["taskCalls"], 1);
-    assert_eq!(status["usage"]["modelCalls"], 2);
-    assert_eq!(status["activeReservations"], 0);
+    assert_eq!(status.at("usage").at("taskCalls"), 1);
+    assert_eq!(status.at("usage").at("modelCalls"), 2);
+    assert_eq!(status.at("activeReservations"), 0);
     run.fixture.agents.close();
 }
 
@@ -98,14 +99,14 @@ fn acceptance_a03_predict_stops_after_max_repairs_and_fails_typed_without_return
     assert_eq!(attempts, vec![json!(0), json!(1), json!(2)]);
     let journal = run.fixture.journal();
     assert_eq!(
-        (journal[0]["state"].clone(), journal[0]["result"].clone()),
+        (journal[0].at("state").clone(), journal[0].at("result").clone()),
         (json!("failed"), result)
     );
     let status = run.usage.status(None).unwrap();
     assert_eq!(
         (
-            status["usage"]["taskCalls"].clone(),
-            status["usage"]["modelCalls"].clone()
+            status.at("usage").at("taskCalls").clone(),
+            status.at("usage").at("modelCalls").clone()
         ),
         (json!(1), json!(3))
     );
@@ -119,8 +120,8 @@ fn acceptance_a03_max_repairs_0_makes_exactly_one_attempt_and_more_than_2_repair
         .fixture
         .call("agents.invoke", json!({ "definition": "judge@1", "input": { "n": 2 } }))
         .unwrap();
-    assert_eq!(result["status"], "failed");
-    assert_eq!(result["error"], "judge@1 output does not match its schema");
+    assert_eq!(result.at("status"), "failed");
+    assert_eq!(result.at("error"), "judge@1 output does not match its schema");
     assert_eq!(lock(&run.calls).len(), 1);
     let greedy = definition("greedy", "predict", json!({ "maxRepairs": 3 }));
     assert_eq!(
@@ -166,7 +167,7 @@ fn acceptance_a03_non_json_and_throwing_predict_adapters_fail_typed() {
         .call("agents.invoke", json!({ "definition": "judge@1", "input": { "n": 1 } }))
         .unwrap();
     assert_eq!(
-        (result["status"].clone(), result["verification"].clone()),
+        (result.at("status").clone(), result.at("verification").clone()),
         (json!("failed"), json!("unverified"))
     );
     assert_eq!(lock(&requests).len(), 2);
@@ -188,7 +189,7 @@ fn acceptance_a03_non_json_and_throwing_predict_adapters_fail_typed() {
 fn acceptance_a03_rlm_malformed_json_and_schema_invalid_output_fail_typed_after_one_bounded_attempt() {
     let fixture = fixture(Options {
         script: Some(Arc::new(|_, prompt, _, _| {
-            Ok(match input_of(prompt)["n"].as_i64().unwrap() {
+            Ok(match input_of(prompt).at("n").as_i64().unwrap() {
                 1 => "this is not json {".into(),
                 2 => r#"{"doubled":-4}"#.into(),
                 _ => "```json\n{\"doubled\":\"six\"}\n```".into(),
@@ -210,10 +211,10 @@ fn acceptance_a03_rlm_malformed_json_and_schema_invalid_output_fail_typed_after_
         )
         .unwrap();
     assert_eq!(
-        (malformed["status"].clone(), malformed["verification"].clone()),
+        (malformed.at("status").clone(), malformed.at("verification").clone()),
         (json!("failed"), json!("unverified"))
     );
-    assert!(malformed["error"].as_str().unwrap().contains("JSON"), "{malformed}");
+    assert!(malformed.at("error").as_str().unwrap().contains("JSON"), "{malformed}");
     assert!(malformed.get("value").is_none());
     for n in [2, 3] {
         assert_eq!(
@@ -228,7 +229,7 @@ fn acceptance_a03_rlm_malformed_json_and_schema_invalid_output_fail_typed_after_
         );
     }
     assert_eq!(fixture.prompt_count(), 3);
-    let states: Vec<Value> = fixture.journal().iter().map(|t| t["state"].clone()).collect();
+    let states: Vec<Value> = fixture.journal().iter().map(|t| t.at("state").clone()).collect();
     assert_eq!(states, vec![json!("failed"); 3]);
     fixture.agents.close();
 }
@@ -292,7 +293,7 @@ fn acceptance_a03_predict_adapter_exhausted_repairs_fail_typed_instead_of_claimi
         )
         .unwrap();
     assert_eq!(
-        (result["status"].clone(), result["verification"].clone()),
+        (result.at("status").clone(), result.at("verification").clone()),
         (json!("failed"), json!("unverified"))
     );
     // maxRepairs 1 bounds the attempts to two.

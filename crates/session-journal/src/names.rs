@@ -1,17 +1,16 @@
-//! Session names: the listing a picker shows (cwd-scoped, newest first, with name and first message), `--resume
-//! <name|id>` resolution, and automatic names.
+//! Session names: the listing a picker shows (cwd-scoped, newest first, with name and first
+//! message), `--resume <name|id>` resolution, and automatic names.
 //!
-//! A name is the session value `ultron.session.name` (what TypeScript's `setName` writes; a v3 file's `session_info`).
-//! An automatic name is also recorded in `ultron.module/session-name` as `{ version: 1, automatic: <name> }`; the
-//! name is automatic exactly while the two agree, so a name set later by any writer (`-n`, `/name`, the TypeScript
-//! product) is the user's and is never replaced.
+//! A name is the session value `ultron.session.name` (what TypeScript's `setName` writes; a v3
+//! file's `session_info`). An automatic name is also recorded in `ultron.module/session-name` as
+//! `{ version: 1, automatic: <name> }`; the name is automatic exactly while the two agree.
 
 use crate::ns::SESSION_NAME;
 use crate::repo::{Metadata, SessionRepo};
 use crate::session::Session;
 use crate::state::Write;
-use serde_json::{Value, json};
 use std::path::Path;
+use ultron_json::{JsonValue as Value, json_object};
 
 pub const AUTO_NAME_KEY: &str = "session-name";
 /// Longest automatic name from a prompt, in characters (before the ellipsis).
@@ -29,7 +28,7 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Cut `text` to at most `max` characters at a word boundary; `ellipsis` is appended when it was cut.
+/// Cut `text` to at most `max` characters at a word boundary; `ellipsis` is appended when cut.
 fn cut_at_word(text: &str, max: usize, ellipsis: bool) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -64,9 +63,9 @@ fn strip_markdown(line: &str) -> String {
     text.chars().filter(|c| !matches!(c, '*' | '_' | '`' | '~')).collect()
 }
 
-/// The deterministic automatic name of a first prompt: its first non-empty line without leading `/command` and
-/// `@file` tokens and markdown markers, whitespace collapsed, cut at a word boundary to 50 characters ("…" when
-/// cut), normalized. `None` when nothing is left.
+/// The deterministic automatic name of a first prompt: its first non-empty line without leading
+/// `/command` and `@file` tokens and markdown markers, whitespace collapsed, cut at a word
+/// boundary to 50 characters ("…" when cut), normalized. `None` when nothing is left.
 pub fn auto_name(prompt: &str) -> Option<String> {
     let line = prompt.lines().find(|l| !l.trim().is_empty())?;
     let text = strip_markdown(line);
@@ -79,8 +78,8 @@ pub fn auto_name(prompt: &str) -> Option<String> {
     normalize_session_name(&cut_at_word(&text, AUTO_NAME_MAX, true))
 }
 
-/// A model reply made into a title: its first non-empty line without markdown, quotes and trailing punctuation,
-/// whitespace collapsed, at most 60 characters (cut at a word boundary), normalized.
+/// A model reply made into a title: its first non-empty line without markdown, quotes and
+/// trailing punctuation, whitespace collapsed, at most 60 characters (word boundary), normalized.
 pub fn clean_title(reply: &str) -> Option<String> {
     let line = reply.lines().find(|l| !l.trim().is_empty())?;
     let mut text = collapse_whitespace(&strip_markdown(line));
@@ -95,7 +94,6 @@ pub fn clean_title(reply: &str) -> Option<String> {
     normalize_session_name(&cut_at_word(text, TITLE_MAX, false))
 }
 
-/// The automatic name currently recorded, if any.
 fn recorded_automatic(session: &Session) -> Option<String> {
     session
         .value(crate::ns::MODULE, AUTO_NAME_KEY)
@@ -110,8 +108,8 @@ pub fn is_automatic(session: &Session) -> bool {
     name.is_some() && name == recorded_automatic(session)
 }
 
-/// Rename the session (`-n`, `/name`): the user's name always replaces an automatic one. `None` or an empty name
-/// removes it.
+/// Rename the session (`-n`, `/name`): the user's name always replaces an automatic one. `None`
+/// or an empty name removes it.
 pub fn set_user_name(session: &mut Session, name: Option<&str>) -> Result<Option<String>, String> {
     let name = name.and_then(normalize_session_name);
     let mut writes = vec![match &name {
@@ -131,16 +129,21 @@ fn write_automatic(session: &mut Session, name: &str) -> Result<(), String> {
         Write::set(
             crate::ns::MODULE,
             AUTO_NAME_KEY,
-            json!({"version": 1, "automatic": name}),
+            json_object!("version" => 1, "automatic" => name),
         ),
     ])?;
     Ok(())
 }
 
-/// Name a session from its first prompt, before that prompt is committed: only a session with no name and no
-/// message yet is named. Returns the name given.
+/// Name a session from its first prompt, before that prompt is committed: only a session with no
+/// name and no message yet is named. Returns the name given.
 pub fn apply_auto_name(session: &mut Session, prompt: &str) -> Result<Option<String>, String> {
-    if session.name().is_some() || session.state().entries().iter().any(|e| e["type"] == "message") {
+    let has_message = session
+        .state()
+        .entries()
+        .iter()
+        .any(|e| e.get("type").and_then(Value::as_str) == Some("message"));
+    if session.name().is_some() || has_message {
         return Ok(None);
     }
     let Some(name) = auto_name(prompt) else {
@@ -150,7 +153,7 @@ pub fn apply_auto_name(session: &mut Session, prompt: &str) -> Result<Option<Str
     Ok(Some(name))
 }
 
-/// Replace an automatic name by a better one (the model's title); a name the user set meanwhile wins.
+/// Replace an automatic name by a better one (the model's title); a user-set name wins.
 pub fn replace_auto_name(session: &mut Session, title: &str) -> Result<bool, String> {
     let Some(title) = normalize_session_name(title) else {
         return Ok(false);
@@ -162,7 +165,7 @@ pub fn replace_auto_name(session: &mut Session, title: &str) -> Result<bool, Str
     Ok(true)
 }
 
-/// Compact session summary for CLI resume (`ultron -r`), pickers, and ACP listings (no full message bodies).
+/// Compact session summary for CLI resume (`ultron -r`), pickers, and ACP listings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionBrief {
     pub metadata: Metadata,
@@ -180,8 +183,7 @@ pub struct SessionListing {
     pub automatic_name: bool,
     /// Text of the first user message (text parts joined by spaces).
     pub first_message: String,
-    /// `SessionInfo.allMessagesText`: every user and assistant message's text, joined by spaces (what the
-    /// selector searches).
+    /// `SessionInfo.allMessagesText`: every user and assistant message's text, joined by spaces.
     pub all_messages_text: String,
     pub message_count: usize,
 }
@@ -197,15 +199,12 @@ pub struct SessionDetails {
     pub message_count: usize,
 }
 
-/// `extractTextContent` of session-manager.ts's `buildSessionInfo`: a string content, or an array's `text` blocks
-/// joined by spaces (a block's `text` as `Array.join` renders it). Content upstream would throw on (not a string
-/// or array, or an array holding `null`) contributes nothing; upstream drops the whole file from its list.
 fn search_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) if !blocks.iter().any(Value::is_null) => blocks
             .iter()
-            .filter(|b| b["type"] == "text")
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
             .map(|b| crate::context::join_string(b.get("text")))
             .collect::<Vec<_>>()
             .join(" "),
@@ -218,11 +217,11 @@ fn content_text(content: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts
             .iter()
-            .filter(|p| p["type"] == "text")
-            .map(|p| match &p["text"] {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => jsrt::json::stringify(other),
+            .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+            .map(|p| match p.get("text") {
+                Some(Value::String(s)) => s.clone(),
+                None | Some(Value::Null) => String::new(),
+                Some(other) => jsrt::json::stringify(other),
             })
             .collect::<Vec<_>>()
             .join(" "),
@@ -245,21 +244,30 @@ impl DetailsAcc {
     }
 
     fn apply_message(&mut self, m: &Value, summary_only: bool) {
-        let role = &m["message"]["role"];
+        let Some(message) = m.get("message") else {
+            return;
+        };
+        let role = message.get("role").and_then(Value::as_str);
         if summary_only {
-            if role == "user" && self.first.is_empty() {
-                self.first = content_text(&m["message"]["content"]);
+            if role == Some("user")
+                && self.first.is_empty()
+                && let Some(content) = message.get("content")
+            {
+                self.first = content_text(content);
             }
             return;
         }
-        if role != "user" && role != "assistant" {
+        if !matches!(role, Some("user" | "assistant")) {
             return;
         }
         self.count += 1;
-        if role == "user" && self.first.is_empty() {
-            self.first = content_text(&m["message"]["content"]);
+        if role == Some("user")
+            && self.first.is_empty()
+            && let Some(content) = message.get("content")
+        {
+            self.first = content_text(content);
         }
-        if let Some(content) = m["message"].get("content") {
+        if let Some(content) = message.get("content") {
             let text = search_text(content);
             if !text.is_empty() {
                 self.all.push(text);
@@ -268,16 +276,18 @@ impl DetailsAcc {
     }
 
     fn apply_value_mutation(&mut self, m: &Value) -> bool {
-        if m["namespace"] == SESSION_NAME {
-            self.name = (m["op"] == "set")
-                .then(|| m["value"].as_str().map(str::to_string))
+        let ns = m.get("namespace").and_then(Value::as_str);
+        let op = m.get("op").and_then(Value::as_str);
+        if ns == Some(SESSION_NAME) {
+            self.name = (op == Some("set"))
+                .then(|| m.get("value").and_then(Value::as_str).map(str::to_string))
                 .flatten();
             return true;
         }
-        if m["namespace"] == crate::ns::MODULE && m["key"] == AUTO_NAME_KEY {
-            self.automatic = (m["op"] == "set")
-                .then(|| m["value"]["automatic"].as_str().map(str::to_string))
-                .flatten();
+        let key = m.get("key").and_then(Value::as_str);
+        if ns == Some(crate::ns::MODULE) && key == Some(AUTO_NAME_KEY) {
+            let auto_val = m.get("value").and_then(|v| v.get("automatic")).and_then(Value::as_str);
+            self.automatic = (op == Some("set")).then(|| auto_val.map(str::to_string)).flatten();
             return true;
         }
         false
@@ -288,15 +298,17 @@ impl DetailsAcc {
         if kind == Some("value") && self.apply_value_mutation(m) {
             return;
         }
-        if m["type"] == "session_info" {
-            self.name = m["name"]
-                .as_str()
+        let entry_type = m.get("type").and_then(Value::as_str);
+        if entry_type == Some("session_info") {
+            self.name = m
+                .get("name")
+                .and_then(Value::as_str)
                 .map(jsrt::string::trim)
                 .filter(|n| !n.is_empty())
                 .map(str::to_string);
             return;
         }
-        if (kind == Some("entry") || kind.is_none()) && m["type"] == "message" {
+        if (kind == Some("entry") || kind.is_none()) && entry_type == Some("message") {
             self.apply_message(m, summary_only);
         }
     }
@@ -320,8 +332,8 @@ impl DetailsAcc {
     }
 }
 
-/// `nativeSessionDetails` of a file's text (format 4 or v3), plus whether the name is automatic and
-/// `allMessagesText`.
+/// `nativeSessionDetails` of a file's text (format 4 or v3), plus whether the name is automatic
+/// and `allMessagesText`.
 pub fn session_details(text: &str) -> SessionDetails {
     crate::scan::scan_text_details(text)
 }
@@ -340,12 +352,12 @@ pub fn listing(metadata: Metadata) -> SessionListing {
     }
 }
 
-/// Compact session summaries of `cwd` under `root`, most recently modified first (then newest created, then id).
+/// Compact session summaries of `cwd` under `root`, most recently modified first.
 pub fn list_briefs(root: &Path, cwd: &str) -> Vec<SessionBrief> {
     crate::index::list_briefs(root, cwd)
 }
 
-/// The sessions of `cwd` under `root`, most recently modified first (then newest created, then id).
+/// The sessions of `cwd` under `root`, most recently modified first.
 pub fn list_sessions(root: &Path, cwd: &str) -> Vec<SessionListing> {
     crate::index::list_details(root, Some(cwd))
 }
@@ -384,7 +396,10 @@ fn resolve_resume_by<'a, T>(
     }
     let matches: Vec<&T> = sessions
         .iter()
-        .filter(|s| id_of(s).starts_with(selector) || lower_name(s).is_some_and(|n| n.starts_with(&wanted)))
+        .filter(|s| {
+            id_of(s).starts_with(selector)
+                || lower_name(s).is_some_and(|n| n.starts_with(&wanted))
+        })
         .collect();
     match matches[..] {
         [one] => Ok(one),
@@ -411,14 +426,18 @@ fn resolve_resume_by<'a, T>(
     }
 }
 
-/// `--resume <selector>` among `sessions` (newest first): an exact id; else an exact name (case-insensitive; the
-/// most recent of several); else the one session whose id or name starts with the selector (names
-/// case-insensitively). Errors name the candidates.
-pub fn resolve_resume<'a>(sessions: &'a [SessionListing], selector: &str) -> Result<&'a SessionListing, String> {
+/// `--resume <selector>` among `sessions` (newest first).
+pub fn resolve_resume<'a>(
+    sessions: &'a [SessionListing],
+    selector: &str,
+) -> Result<&'a SessionListing, String> {
     resolve_resume_by(sessions, selector, |s| &s.metadata.id, |s| s.name.as_deref())
 }
 
 /// `--resume <selector>` among compact `SessionBrief` rows (newest first).
-pub fn resolve_resume_brief<'a>(sessions: &'a [SessionBrief], selector: &str) -> Result<&'a SessionBrief, String> {
+pub fn resolve_resume_brief<'a>(
+    sessions: &'a [SessionBrief],
+    selector: &str,
+) -> Result<&'a SessionBrief, String> {
     resolve_resume_by(sessions, selector, |s| &s.metadata.id, |s| s.name.as_deref())
 }

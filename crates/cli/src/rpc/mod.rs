@@ -6,13 +6,14 @@
 //! to a session goes through [`Remote`]. [`remote`] is the session as `rpc-native.ts` reaches it: through this
 //! process's server generation, attached to the session worker that runs it.
 
+use crate::json_ext::JsonExt;
 pub mod client;
 pub mod events;
 pub mod jsonl;
 pub mod remote;
 
 use protocol::watch::QueueKind;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::Write;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -317,7 +318,7 @@ fn run_session_mutate_command(
             .clone_session()
             .map(|()| Some(Some(json!({"cancelled": false})))),
         "set_session_name" => {
-            let name = str_field(command, "name").map_or_default(jsrt::string::trim);
+            let name = str_field(command, "name").map_or("", jsrt::string::trim);
             if name.is_empty() {
                 Err("Session name cannot be empty".into())
             } else {
@@ -379,7 +380,7 @@ fn run_command(session: &mut Remote, command: &Value, kind: &str, out: &Output) 
 /// `handleLine`: parse one record and answer it. Extension UI responses go to the session's worker (unknown ids are
 /// ignored there) and are not answered.
 pub fn handle_line(session: &mut Remote, line: &str, out: &Output) {
-    let command: Value = match serde_json::from_str(line) {
+    let command: Value = match ultron_json::from_json_str(line) {
         Ok(command) => command,
         Err(error) => {
             out.emit(&failure(
@@ -392,14 +393,14 @@ pub fn handle_line(session: &mut Remote, line: &str, out: &Output) {
     };
     let kind = command.get("type").and_then(Value::as_str);
     if kind == Some("extension_ui_response") {
-        let answer = if command["cancelled"] == true {
+        let answer = if command.at("cancelled").as_bool() == Some(true) {
             Some(json!({"cancelled": true}))
-        } else if let Some(confirmed) = command["confirmed"].as_bool() {
+        } else if let Some(confirmed) = command.at("confirmed").as_bool() {
             Some(json!({"confirmed": confirmed}))
         } else {
-            command["value"].as_str().map(|value| json!({"value": value}))
+            command.at("value").as_str().map(|value| json!({"value": value}))
         };
-        if let (Some(id), Some(answer)) = (command["id"].as_str(), answer) {
+        if let (Some(id), Some(answer)) = (command.at("id").as_str(), answer) {
             session.extension_ui_response(id, answer);
         }
         return;

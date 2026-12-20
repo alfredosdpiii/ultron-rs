@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ai_catalog",
+    srcs = glob(["src/**/*.rs", "src/**/*.json"]),
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-types:ai_types",
+        "//crates/config",
+        "//crates/jsrt",
+        "//crates/model-scope:model_scope",
+        "//libs/ultron_async",
+        "//libs/ultron_http",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+    ],
+)

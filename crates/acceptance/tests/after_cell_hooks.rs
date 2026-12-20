@@ -4,6 +4,7 @@
 //! lane's next cell result. Ported from ultron-loki.test.ts ("bash writes are caught after"). Under a turn cap the
 //! finding sits between the cell's text and the budget line (session-worker.ts `[withFindings(result), hint, line]`).
 
+use crate::common::JsonExt;
 use crate::common;
 
 use common::{Install, Provider, Reply, rpc_tool_results};
@@ -181,8 +182,8 @@ fn acceptance_after_cell_finding_of_a_turns_last_cell_continues_the_turn() {
     assert!(!results[0].contains("[Loki]"), "the writing cell returns as usual");
     let nudges: Vec<String> = messages
         .iter()
-        .filter(|m| m["details"]["guard"] == "findings after the last cell")
-        .map(|m| m["content"].to_string())
+        .filter(|m| m.at("details").at("guard") == "findings after the last cell")
+        .map(|m| m.at("content").to_string())
         .collect();
     assert_eq!(nudges.len(), 1, "{messages:?}");
     assert!(

@@ -7,7 +7,7 @@ use kernel::Signal;
 use kernel_apis::tool_calls::ToolUpdate;
 use kernel_apis::{ToolInfo, ToolRunner};
 use mcp::gateway::{Gateway, MCP_GATEWAY_TOOL};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ impl ToolRunner for SessionTools {
         &self,
         name: &str,
         call_id: &str,
-        params: &Map<String, Value>,
+        params: &Map,
         cancel: &Signal,
     ) -> Result<Value, String> {
         self.execute_with_updates(name, call_id, params, cancel, &|_: &Value| {})
@@ -44,7 +44,7 @@ impl ToolRunner for SessionTools {
         &self,
         name: &str,
         _call_id: &str,
-        params: &Map<String, Value>,
+        params: &Map,
         cancel: &Signal,
         _on_update: ToolUpdate<'_>,
     ) -> Result<Value, String> {

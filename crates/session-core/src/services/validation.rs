@@ -4,7 +4,7 @@
 //! refinement service itself.
 
 use crate::services::local::{Validator, frontmatter};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 
 const MAX_SKILL_BYTES: usize = 64 * 1024;

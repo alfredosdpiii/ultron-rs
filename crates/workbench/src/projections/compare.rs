@@ -22,33 +22,27 @@ impl<'a> ProjectionComparator<'a> {
     }
 
     fn match_exact_ids(&mut self) {
-        let base_map: BTreeMap<&str, &ProjectionEntity> =
-            self.base.entities.iter().map(|e| (e.id.as_str(), e)).collect();
-        let head_map: BTreeMap<&str, &ProjectionEntity> =
-            self.head.entities.iter().map(|e| (e.id.as_str(), e)).collect();
+        let base_map: BTreeMap<&str, &ProjectionEntity> = self
+            .base
+            .entities
+            .iter()
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        let head_map: BTreeMap<&str, &ProjectionEntity> = self
+            .head
+            .entities
+            .iter()
+            .map(|e| (e.id.as_str(), e))
+            .collect();
 
         for (id, b) in &base_map {
-            if let Some(h) = head_map.get(id) {
-                let what_changed = diff_entity_fields(b, h);
-                let status = if what_changed.is_empty() {
-                    DeltaStatus::Unchanged
-                } else {
-                    DeltaStatus::Modified
-                };
-                self.entities.push(ProjectionEntityDelta {
-                    id: h.id.clone(),
-                    kind: h.kind.clone(),
-                    label: h.label.clone(),
-                    group: h.group.clone(),
-                    status,
-                    before: Some((*b).clone()),
-                    after: Some((*h).clone()),
-                    what_changed,
-                });
-            } else {
+            let Some(h) = head_map.get(id) else {
                 self.unmatched_base.push(b);
-            }
+                continue;
+            };
+            self.record_exact_match(b, h);
         }
+
         for (id, h) in &head_map {
             if !base_map.contains_key(id) {
                 self.unmatched_head.push(h);
@@ -56,9 +50,32 @@ impl<'a> ProjectionComparator<'a> {
         }
     }
 
+    fn record_exact_match(&mut self, b: &ProjectionEntity, h: &ProjectionEntity) {
+        let what_changed = diff_entity_fields(b, h);
+        let status = if what_changed.is_empty() {
+            DeltaStatus::Unchanged
+        } else {
+            DeltaStatus::Modified
+        };
+        self.entities.push(ProjectionEntityDelta {
+            id: h.id.clone(),
+            kind: h.kind.clone(),
+            label: h.label.clone(),
+            group: h.group.clone(),
+            status,
+            before: Some(b.clone()),
+            after: Some(h.clone()),
+            what_changed,
+        });
+    }
+
     fn resolve_renames(&mut self) {
         let mut candidates = self.score_rename_candidates();
-        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+        candidates.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
 
         let mut used_base = BTreeSet::new();
         let mut used_head = BTreeSet::new();
@@ -90,16 +107,26 @@ impl<'a> ProjectionComparator<'a> {
     fn score_rename_candidates(&self) -> Vec<(usize, usize, usize)> {
         let mut out = Vec::new();
         for (bi, b) in self.unmatched_base.iter().enumerate() {
-            for (hi, h) in self.unmatched_head.iter().enumerate() {
-                if b.kind == h.kind {
-                    let score = rename_similarity_millis(b, h);
-                    if score >= 450 {
-                        out.push((score, bi, hi));
-                    }
-                }
-            }
+            self.score_base_candidates(bi, b, &mut out);
         }
         out
+    }
+
+    fn score_base_candidates(
+        &self,
+        bi: usize,
+        base: &ProjectionEntity,
+        out: &mut Vec<(usize, usize, usize)>,
+    ) {
+        for (hi, head) in self.unmatched_head.iter().enumerate() {
+            if base.kind != head.kind {
+                continue;
+            }
+            let score = rename_similarity_millis(base, head);
+            if score >= 450 {
+                out.push((score, bi, hi));
+            }
+        }
     }
 
     fn record_rename(&mut self, b: &ProjectionEntity, h: &ProjectionEntity) {
@@ -125,7 +152,12 @@ impl<'a> ProjectionComparator<'a> {
     }
 
     fn build_relation_deltas(&self) -> Vec<ProjectionRelationDelta> {
-        let remap = |id: &str| self.rename_map.get(id).cloned().unwrap_or_else(|| id.to_string());
+        let remap = |id: &str| {
+            self.rename_map
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.to_string())
+        };
         let base_map: BTreeMap<(String, String, String), &ProjectionRelation> = self
             .base
             .relations
@@ -142,7 +174,9 @@ impl<'a> ProjectionComparator<'a> {
         let mut out: Vec<ProjectionRelationDelta> = head_map
             .iter()
             .map(|(key, h)| match base_map.get(key) {
-                Some(b) => make_relation_delta(h, Some(b), Some(h), RelationDeltaStatus::Unchanged),
+                Some(b) => {
+                    make_relation_delta(h, Some(b), Some(h), RelationDeltaStatus::Unchanged)
+                }
                 None => make_relation_delta(h, None, Some(h), RelationDeltaStatus::Added),
             })
             .collect();
@@ -178,7 +212,10 @@ impl<'a> ProjectionComparator<'a> {
 /// Deterministically compares two extractions of the same projection, detecting renames, field-level diffs,
 /// relation changes, and rule verdicts.
 #[must_use]
-pub fn compare_extractions(base: &ProjectionExtraction, head: &ProjectionExtraction) -> ProjectionComparison {
+pub fn compare_extractions(
+    base: &ProjectionExtraction,
+    head: &ProjectionExtraction,
+) -> ProjectionComparison {
     ProjectionComparator::new(base, head).finish()
 }
 
@@ -212,8 +249,9 @@ pub(super) fn entity_context_tokens(ent: &ProjectionEntity) -> BTreeSet<String> 
         tokens.insert(format!("file:{base}"));
     }
     for (k, v) in &ent.properties {
-        let is_boilerplate = matches!(k.as_str(), "component" | "signature_kind" | "visibility" | "signature")
-            || (k == "parent" && v.is_empty());
+        let is_boilerplate =
+            matches!(k.as_str(), "component" | "signature_kind" | "visibility" | "signature")
+                || (k == "parent" && v.is_empty());
         if !is_boilerplate {
             tokens.insert(format!("prop:{k}={v}"));
         }
@@ -242,7 +280,10 @@ pub(super) fn split_ident_tokens(text: &str) -> Vec<String> {
     out
 }
 
-pub(super) fn diff_entity_fields(base: &ProjectionEntity, head: &ProjectionEntity) -> Vec<FieldDiff> {
+pub(super) fn diff_entity_fields(
+    base: &ProjectionEntity,
+    head: &ProjectionEntity,
+) -> Vec<FieldDiff> {
     let mut diffs = Vec::new();
     if base.label != head.label {
         diffs.push(FieldDiff {
@@ -326,7 +367,9 @@ pub(super) fn evaluate_projection_rules(
     }
 }
 
-pub(super) fn rule_no_breaking_api_removals(entities: &[ProjectionEntityDelta]) -> ProjectionRuleVerdict {
+pub(super) fn rule_no_breaking_api_removals(
+    entities: &[ProjectionEntityDelta],
+) -> ProjectionRuleVerdict {
     let affected: Vec<String> = entities
         .iter()
         .filter_map(|e| match &e.status {
@@ -353,7 +396,9 @@ pub(super) fn rule_no_breaking_api_removals(entities: &[ProjectionEntityDelta]) 
     }
 }
 
-pub(super) fn rule_no_unowned_files(entities: &[ProjectionEntityDelta]) -> ProjectionRuleVerdict {
+pub(super) fn rule_no_unowned_files(
+    entities: &[ProjectionEntityDelta],
+) -> ProjectionRuleVerdict {
     let affected: Vec<String> = entities
         .iter()
         .filter(|e| e.kind == "unowned_file" && e.status != DeltaStatus::Removed)
@@ -374,7 +419,9 @@ pub(super) fn rule_no_unowned_files(entities: &[ProjectionEntityDelta]) -> Proje
     }
 }
 
-pub(super) fn rule_no_new_forbid_violations(relations: &[ProjectionRelationDelta]) -> ProjectionRuleVerdict {
+pub(super) fn rule_no_new_forbid_violations(
+    relations: &[ProjectionRelationDelta],
+) -> ProjectionRuleVerdict {
     let affected: Vec<String> = relations
         .iter()
         .filter(|r| r.status == RelationDeltaStatus::Added && r.kind == "divergent")
@@ -395,7 +442,9 @@ pub(super) fn rule_no_new_forbid_violations(relations: &[ProjectionRelationDelta
     }
 }
 
-pub(super) fn rule_no_auth_downgrade(entities: &[ProjectionEntityDelta]) -> ProjectionRuleVerdict {
+pub(super) fn rule_no_auth_downgrade(
+    entities: &[ProjectionEntityDelta],
+) -> ProjectionRuleVerdict {
     let affected: Vec<String> = entities
         .iter()
         .filter(|e| {
@@ -432,7 +481,9 @@ pub(super) fn rule_no_auth_downgrade(entities: &[ProjectionEntityDelta]) -> Proj
     }
 }
 
-pub(super) fn rule_no_removed_verify_checks(entities: &[ProjectionEntityDelta]) -> ProjectionRuleVerdict {
+pub(super) fn rule_no_removed_verify_checks(
+    entities: &[ProjectionEntityDelta],
+) -> ProjectionRuleVerdict {
     let affected: Vec<String> = entities
         .iter()
         .filter(|e| e.status == DeltaStatus::Removed)
@@ -462,7 +513,10 @@ pub(super) fn edge_status_str(status: EdgeStatus) -> &'static str {
     }
 }
 
-pub(super) fn make_unmatched_delta(ent: &ProjectionEntity, status: DeltaStatus) -> ProjectionEntityDelta {
+pub(super) fn make_unmatched_delta(
+    ent: &ProjectionEntity,
+    status: DeltaStatus,
+) -> ProjectionEntityDelta {
     let (before, after) = match status {
         DeltaStatus::Removed => (Some(ent.clone()), None),
         _ => (None, Some(ent.clone())),

@@ -58,13 +58,15 @@ fn status_json(
     let listed: Vec<Value> = accounts
         .iter()
         .map(|account| {
-            let mut entry = serde_json::to_value(account).unwrap_or(Value::Null);
+            let mut entry = ultron_json::JsonEncode::to_json(account);
             if let (Some(entry), Some(saved)) = (
                 entry.as_object_mut(),
                 state.accounts.get(&review::accounts::account_key(account)),
-            ) && let Ok(Value::Object(saved)) = serde_json::to_value(saved)
+            ) && let Value::Object(saved) = ultron_json::JsonEncode::to_json(saved)
             {
-                entry.extend(saved);
+                for (k, v) in saved {
+                    entry.insert(k, v);
+                }
             }
             entry
         })
@@ -72,10 +74,10 @@ fn status_json(
     let json = json!({
         "accounts": listed,
         "queue": state.queue.clone().unwrap_or_default(),
-        "recent": serde_json::to_value(&state.recent).unwrap_or(Value::Null),
-        "daemon": state.daemon.as_ref().map_or(Value::Null, |d| serde_json::to_value(d).unwrap_or(Value::Null)),
+        "recent": ultron_json::JsonEncode::to_json(&state.recent),
+        "daemon": state.daemon.as_ref().map_or(Value::Null, ultron_json::JsonEncode::to_json),
         "dryRun": config.dry_run,
-        "ban": bans.rules().iter().map(|(key, logins)| (key.clone(), json!(logins))).collect::<Map<String, Value>>(),
+        "ban": bans.rules().iter().map(|(key, logins)| (key.clone(), json!(logins))).collect::<Map>(),
     });
     writeln!(out, "{}", review::state::to_json_1(&json)).map_err(io)?;
     Ok(0)
@@ -115,7 +117,7 @@ fn format_recent_line(record: &review::state::ReviewRecord) -> String {
         stages
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<Map<String, Value>>()
+            .collect::<Map>()
     });
     format!(
         "  {}  {} {} as {}: {}{}, {} findings, pipeline {} s, {}{}pickup to post {} s{}{}",
@@ -229,7 +231,7 @@ fn run_doctor_script(
             ..Default::default()
         },
     );
-    serde_json::from_str(&last_line(&result.stdout)).map_err(|_| {
+    ultron_json::from_json_str(&last_line(&result.stdout)).map_err(|_| {
         let shown = if result.stderr.is_empty() {
             &result.stdout
         } else {
@@ -258,7 +260,7 @@ fn inspect_lent_checkout(
         .map(|root| review::local::expand_path(root, home))
         .collect();
     let checkout = review::local::find_checkout(runner, &roots, &target);
-    let environments = checkout.as_deref().map_or_default(|dir| {
+    let environments = checkout.as_deref().map_or_else(Default::default, |dir| {
         let listed = runner.run(
             &[python.into(), script.into(), "environments".into(), dir.into()],
             &review::runner::RunOptions {
@@ -266,7 +268,7 @@ fn inspect_lent_checkout(
                 ..Default::default()
             },
         );
-        match serde_json::from_str::<Value>(&last_line(&listed.stdout)) {
+        match ultron_json::parse(&last_line(&listed.stdout)) {
             Ok(Value::Array(items)) => items,
             _ => Vec::new(),
         }
@@ -426,7 +428,7 @@ pub(super) fn doctor(
 /// The environment `prepareEnvironment` reads: PATH, where mise, uv and the toolchains are looked for (the
 /// processes it runs inherit the rest).
 pub(super) fn prepare_vars(env: &Env) -> HashMap<String, String> {
-    (env.var)("PATH").map_or_default(|path| HashMap::from([("PATH".to_string(), path)]))
+    (env.var)("PATH").map_or_else(HashMap::new, |path| HashMap::from([("PATH".to_string(), path)]))
 }
 
 /// `prepareEnvironment` of `repo_dir` as the command line runs it: log lines to stderr.
@@ -535,7 +537,9 @@ pub fn outcome_json(outcome: &review::reviewer::Outcome) -> Value {
             out.insert("sha".into(), reviewed.sha.clone().into());
             out.insert("event".into(), reviewed.plan.event.into());
             if let Ok(Value::Object(offline)) = offline_json(&reviewed.result, None, None, None) {
-                out.extend(offline);
+                for (k, v) in offline {
+                    out.insert(k, v);
+                }
             }
             out.insert("verdict".into(), reviewed.verdict.into());
             out.insert("inlineComments".into(), json!(reviewed.plan.comments.len()));
@@ -669,7 +673,9 @@ fn daemon_outcome_recorder(outcomes: Arc<std::sync::Mutex<Vec<Value>>>) -> revie
             review::daemon::Reported::Failed(error) => json!({"kind": "failed", "error": error}),
         };
         if let Value::Object(details) = details {
-            entry.extend(details);
+            for (k, v) in details {
+                entry.insert(k, v);
+            }
         }
         jsrt::sync::lock(&outcomes).push(Value::Object(entry));
     })

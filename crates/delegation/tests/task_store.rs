@@ -2,17 +2,18 @@
 //! operations on the Rust journal must return the same tasks and errors and leave the same stored document, byte for
 //! byte as JSON text (random task ids are numbered by first appearance on both sides).
 
+use crate::common::JsonExt;
 use delegation::task_store::TaskJournal;
 use harness::task_store::task_fingerprint;
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/task-store.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// A store whose n-th write (1-based) or every read fails; the stored value is shared with the test.
@@ -31,7 +32,10 @@ impl DocumentStore for Scripted {
         Ok(self.value.lock().unwrap().clone())
     }
     fn write(&self, document: &Value) -> Result<(), String> {
-        let writes = self.writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let writes = self
+            .writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
         if self.fail_write_at == Some(writes) {
             return Err("disk".into());
         }
@@ -72,32 +76,38 @@ fn ok(value: Value) -> Value {
 fn delegation_task_journal_replays_typescript_scenarios() {
     let fixture = fixture();
     let mut ids = Ids::default();
-    for scenario in fixture["scenarios"].as_array().unwrap() {
-        let name = scenario["name"].as_str().unwrap();
-        let value = Arc::new(Mutex::new(Some(scenario["initial"].clone()).filter(|v| !v.is_null())));
+    for scenario in fixture.at("scenarios").as_array().unwrap() {
+        let name = scenario.at("name").as_str().unwrap();
+        let value = Arc::new(Mutex::new(
+            Some(scenario.at("initial").clone()).filter(|v| !v.is_null()),
+        ));
         let mut journal = TaskJournal::new(Box::new(Scripted {
             value: value.clone(),
             writes: Default::default(),
-            fail_write_at: scenario["failWriteAt"].as_u64().map(|n| n as usize),
-            fail_read: scenario["failRead"] == true,
+            fail_write_at: scenario.at("failWriteAt").as_u64().map(|n| n as usize),
+            fail_read: scenario.at("failRead").as_bool() == Some(true),
         }));
         let fingerprint = "a".repeat(64);
-        for n in 0..scenario["bulk"].as_u64().unwrap() {
+        for n in 0..scenario.at("bulk").as_u64().unwrap() {
             let (task, _) = journal
                 .admit("identity@1", &fingerprint, &format!("request-{n}"), None)
                 .unwrap();
-            let id = task["id"].as_str().unwrap().to_string();
+            let id = task.at("id").as_str().unwrap().to_string();
             journal.transition(&id, "running", None).unwrap();
-            if n < scenario["bulk"].as_u64().unwrap() - 1 {
-                journal.transition(&id, "completed", Some(ok(json!(n)))).unwrap();
+            if n < scenario.at("bulk").as_u64().unwrap() - 1 {
+                journal
+                    .transition(&id, "completed", Some(ok(json!(n))))
+                    .unwrap();
             }
         }
         let mut admitted: Vec<String> = Vec::new();
-        for (index, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
-            let op = step["op"].as_array().unwrap();
+        for (index, step) in scenario.at("steps").as_array().unwrap().iter().enumerate() {
+            let op = step.at("op").as_array().unwrap();
             let arg = |n: usize| -> String {
                 match op.get(n).and_then(Value::as_str) {
-                    Some(text) if text.starts_with('$') => admitted[text[1..].parse::<usize>().unwrap()].clone(),
+                    Some(text) if text.starts_with('$') => {
+                        admitted[text[1..].parse::<usize>().unwrap()].clone()
+                    }
                     Some(text) => text.to_string(),
                     None => String::new(),
                 }
@@ -109,7 +119,7 @@ fn delegation_task_journal_replays_typescript_scenarios() {
                         .admit(&arg(1), &arg(2), &arg(3), parent.as_deref())
                         .map(|(task, created)| {
                             if created {
-                                admitted.push(task["id"].as_str().unwrap().to_string());
+                                admitted.push(task.at("id").as_str().unwrap().to_string());
                             }
                             json!({ "task": task, "created": created })
                         })
@@ -120,14 +130,18 @@ fn delegation_task_journal_replays_typescript_scenarios() {
             let at = format!("{name} step {index} {op:?}");
             match outcome {
                 Ok(result) => {
-                    assert_eq!(ids.normalize(&result.to_string()), step["result"].to_string(), "{at}");
+                    assert_eq!(
+                        ids.normalize(&result.to_string()),
+                        step.at("result").to_string(),
+                        "{at}"
+                    );
                 }
-                Err(error) => assert_eq!(Some(error.as_str()), step["error"].as_str(), "{at}"),
+                Err(error) => assert_eq!(Some(error.as_str()), step.at("error").as_str(), "{at}"),
             }
             let stored = value.lock().unwrap().clone().unwrap_or(Value::Null);
             assert_eq!(
                 ids.normalize(&stored.to_string()),
-                step["stored"].to_string(),
+                step.at("stored").to_string(),
                 "{at} stored"
             );
         }
@@ -136,12 +150,12 @@ fn delegation_task_journal_replays_typescript_scenarios() {
 
 #[test]
 fn delegation_task_fingerprint_matches_typescript_hashes() {
-    for case in fixture()["fingerprints"].as_array().unwrap() {
+    for case in fixture().at("fingerprints").as_array().unwrap() {
         assert_eq!(
-            task_fingerprint(&case["input"]),
-            case["hash"].as_str().unwrap(),
+            task_fingerprint(case.at("input")),
+            case.at("hash").as_str().unwrap(),
             "{}",
-            case["input"]
+            case.at("input")
         );
     }
 }

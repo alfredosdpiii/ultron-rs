@@ -5,9 +5,10 @@
 //! the UserPromptSubmit hook, one by the first cell of a turn, each closed by the next hook or by shutdown). A FAKE
 //! `claude` is first on PATH and is never needed; the kernel is the test's Python.
 
+use crate::json_ext::JsonExt;
 use crate::executable_support;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -49,7 +50,7 @@ fn find_stats(value: &Value, found: &mut Option<Value>) {
 
 #[test]
 fn cli_claude_root_mcp_counts_cells_and_turns_as_an_external_root() {
-    let root = tempfile::Builder::new().prefix("ucs-").tempdir_in("/tmp").unwrap();
+    let root = crate::test_temp::Builder::new().prefix("ucs-").tempdir_in("/tmp").unwrap();
     let p = |s: &str| root.path().join(s);
     for sub in ["h", "a", "s", "r", "w", "bin", "tmp"] {
         std::fs::create_dir(p(sub)).unwrap();
@@ -92,7 +93,7 @@ fn cli_claude_root_mcp_counts_cells_and_turns_as_an_external_root() {
     let stdout = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(message) = serde_json::from_str::<Value>(&line) {
+            if let Ok(message) = ultron_json::parse(&line) {
                 let _ = tx.send(message);
             }
         }
@@ -114,7 +115,7 @@ fn cli_claude_root_mcp_counts_cells_and_turns_as_an_external_root() {
             let message = responses
                 .recv_timeout(Duration::from_secs(120))
                 .expect("an answer from ultron mcp");
-            if let Some(got) = message["id"].as_i64() {
+            if let Some(got) = message.at("id").as_i64() {
                 answers.insert(got, message);
             }
         }
@@ -125,7 +126,7 @@ fn cli_claude_root_mcp_counts_cells_and_turns_as_an_external_root() {
     // A turn opened by the first cell.
     let first = request(2, "tools/call", cell(2, "x = 41"));
     assert!(
-        first["result"]["content"].is_array() && first["result"]["isError"] != json!(true),
+        first.at("result").at("content").is_array() && first.at("result").at("isError") != json!(true),
         "{first}"
     );
     request(3, "tools/call", cell(3, "x + 1"));
@@ -166,15 +167,15 @@ fn cli_claude_root_mcp_counts_cells_and_turns_as_an_external_root() {
     let mut stats = None;
     for file in &files {
         for line in std::fs::read_to_string(file).unwrap().lines() {
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
+            if let Ok(value) = ultron_json::parse(line) {
                 find_stats(&value, &mut stats);
             }
         }
     }
     let stats = stats.unwrap_or_else(|| panic!("no stats document in {files:?}"));
-    assert_eq!(stats["root"], json!("external"), "{stats}");
-    assert_eq!(stats["cells"]["root"]["count"], json!(4), "{stats}");
-    assert_eq!(stats["cells"]["root"]["failed"], json!(1), "{stats}");
-    assert_eq!(stats["externalTurns"]["count"], json!(3), "{stats}");
-    assert!(stats["externalTurns"]["wallMs"].as_f64().unwrap() >= 0.0);
+    assert_eq!(stats.at("root"), json!("external"), "{stats}");
+    assert_eq!(stats.at("cells").at("root").at("count"), json!(4), "{stats}");
+    assert_eq!(stats.at("cells").at("root").at("failed"), json!(1), "{stats}");
+    assert_eq!(stats.at("externalTurns").at("count"), json!(3), "{stats}");
+    assert!(stats.at("externalTurns").at("wallMs").as_f64().unwrap() >= 0.0);
 }

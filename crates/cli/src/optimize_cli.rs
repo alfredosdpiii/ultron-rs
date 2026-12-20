@@ -2,11 +2,12 @@
 //! frozen test set ([`optimize`]), each a versioned cost/quality point kept under `<agent dir>/optimize/`. Offline by
 //! default; `--live` (with `--budget`) is the only way it spends.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use crate::optimize::judge::{JudgeSet, Recorder, Recording, Replay};
 use crate::optimize::memory::{MemorySet, Reference};
 use crate::optimize::{Point, Store, frontier};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -142,14 +143,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
 /// A variants file: `[{name, config}]`.
 fn read_variants(path: &Path) -> Result<Vec<(String, Value)>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let list: Value = serde_json::from_str(&text).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
+    let list: Value = ultron_json::from_json_str(&text).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
     list.as_array()
         .filter(|l| !l.is_empty())
         .ok_or_else(|| format!("{}: must be a nonempty list of {{name, config}}", path.display()))?
         .iter()
         .enumerate()
-        .map(|(i, v)| match (v["name"].as_str(), v["config"].is_object()) {
-            (Some(name), true) => Ok((name.to_string(), v["config"].clone())),
+        .map(|(i, v)| match (v.at("name").as_str(), v.at("config").is_object()) {
+            (Some(name), true) => Ok((name.to_string(), v.at("config").clone())),
             _ => Err(format!("{}: [{i}] needs name and config", path.display())),
         })
         .collect()
@@ -177,7 +178,7 @@ fn live_judge_backends(variants: Option<&[(String, Value)]>) -> Vec<String> {
     };
     let mut names = Vec::new();
     for (_, config) in variants {
-        for name in config["provider"]
+        for name in config.at("provider")
             .as_array()
             .into_iter()
             .flatten()
@@ -305,20 +306,20 @@ fn open_memory_backend(
     name: &str,
     config: &Value,
 ) -> Result<(Arc<dyn kernel_apis::MemoryBackend>, bool), String> {
-    if config["backend"] == "reference" {
+    if config.at("backend").as_str() == Some("reference") {
         return Ok((Arc::new(Reference::default()), false));
     }
     if !run.options.live {
         return Err(format!(
             "variant {name}: the {} backend runs only with --live",
-            config["backend"]
+            config.at("backend")
         ));
     }
     let agent_dir = run.env.agent_dir();
     let endpoint = hindsight::Endpoint::from_env(&|key| (run.env.var)(key), &run.env.cwd, &agent_dir)
         .ok_or("Hindsight is not configured (hindsightUrl, ULTRON_HINDSIGHT_URL)")?;
     let bank = format!("ultron-optimize-{}", run.stamp);
-    let mut options = hindsight::HindsightOptions::new(&endpoint.url, &bank, serde_json::Map::new());
+    let mut options = hindsight::HindsightOptions::new(&endpoint.url, &bank, ultron_json::JsonMap::new());
     options.ensure_bank = true;
     let _ = writeln!(
         run.err,
@@ -421,7 +422,7 @@ fn write_points(options: &Options, env: &Env, points: &[Point], at: &str, out: &
             .zip(&on)
             .map(|(p, on)| {
                 let mut record = p.to_json(at);
-                record["frontier"] = json!(on);
+                record.set("frontier", json!(on));
                 record
             })
             .collect();

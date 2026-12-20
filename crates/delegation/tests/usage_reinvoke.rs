@@ -2,6 +2,7 @@
 //! turn/token/cost limit or a cost cap that is reached or cannot be
 //! enforced keeps the root quiet. The ledger's clock is injected: time moves only when the test moves it.
 
+use crate::common::JsonExt;
 use delegation::usage::{ReserveRequest, UsageLedger, UsageLimits, UsageOptions};
 use kernel::store::MemoryDocumentStore;
 use std::sync::{Arc, Mutex};
@@ -38,7 +39,14 @@ fn delegation_usage_reinvoke_is_allowed_after_the_wall_budget_is_used_up() {
     let ledger = ledger(limits, now.clone());
     reserve(&ledger, "turn:a", "k1");
     *now.lock().unwrap() = 1_500.0;
-    assert_eq!(ledger.status(Some("turn:a")).unwrap()["remainingWallMs"], 0);
+    assert_eq!(
+        ledger
+            .status(Some("turn:a"))
+            .unwrap()
+            .at("remainingWallMs")
+            .as_u64(),
+        Some(0)
+    );
     assert_eq!(ledger.reinvoke_refusal("turn:a").unwrap(), None);
     // The deadline still refuses new work.
     let refused = ledger.reserve(&ReserveRequest {
@@ -58,7 +66,9 @@ fn delegation_usage_reinvoke_reports_a_spent_tree_before_the_wall() {
     };
     let ledger = ledger(limits, now.clone());
     reserve(&ledger, "turn:a", "k1");
-    ledger.record_turn(Some("turn:a"), Some(5.0), Some(0.0)).unwrap();
+    ledger
+        .record_turn(Some("turn:a"), Some(5.0), Some(0.0))
+        .unwrap();
     *now.lock().unwrap() = 100.0;
     assert_eq!(
         ledger.reinvoke_refusal("turn:a").unwrap().as_deref(),
@@ -76,7 +86,9 @@ fn delegation_usage_reinvoke_is_refused_at_a_cost_cap_that_cannot_be_enforced() 
         ..UsageLimits::default()
     };
     let ledger = ledger(limits, now);
-    ledger.record_turn(Some("turn:a"), Some(5.0), Some(0.25)).unwrap();
+    ledger
+        .record_turn(Some("turn:a"), Some(5.0), Some(0.25))
+        .unwrap();
     assert_eq!(
         ledger.reinvoke_refusal("turn:a").unwrap(),
         None,

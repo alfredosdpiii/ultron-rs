@@ -3,21 +3,22 @@
 //! refused message as `invalid_message`), and a message queued with `nextRun` while the session is idle starts no
 //! run: the next prompt's run carries it before the prompt.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, SERVER_ID, assert_no_processes, provider, start_server, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::time::{Duration, Instant};
 
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
@@ -37,7 +38,7 @@ fn cli_daemon_next_run_waits_for_the_next_prompt_and_queue_members_answer_like_t
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -63,9 +64,9 @@ fn cli_daemon_next_run_waits_for_the_next_prompt_and_queue_members_answer_like_t
     };
 
     let queued = controller("nextRun", json!({"message": "later", "images": null}));
-    assert_eq!(queued["accepted"], true, "{queued}");
-    assert_eq!(queued["error"], Value::Null);
-    let entry = queued["entryId"].as_str().unwrap().to_string();
+    assert_eq!(queued.at("accepted"), true, "{queued}");
+    assert_eq!(queued.at("error"), Value::Null);
+    let entry = queued.at("entryId").as_str().unwrap().to_string();
     assert!(!entry.is_empty());
     for member in ["nextRun", "steer", "followUp"] {
         assert_eq!(
@@ -85,11 +86,11 @@ fn cli_daemon_next_run_waits_for_the_next_prompt_and_queue_members_answer_like_t
         )
         .unwrap()
         .unwrap();
-    assert_eq!(state["pendingMessageCount"], 1, "{state}");
+    assert_eq!(state.at("pendingMessageCount"), 1, "{state}");
     assert!(provider.requests.lock().unwrap().is_empty());
 
     let answered = controller("prompt", json!({"message": "now", "images": null}));
-    assert_eq!(answered["accepted"], true, "{answered}");
+    assert_eq!(answered.at("accepted"), true, "{answered}");
     let deadline = Instant::now() + HANG_GUARD;
     while provider.requests.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "no request");

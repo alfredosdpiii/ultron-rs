@@ -19,15 +19,18 @@
 
 use jsrt::utf16;
 use kernel::Signal;
-use regex::Regex;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, optional_field,
+    require_field,
+};
+use ultron_regex::Regex;
 
 /// Branches of subagent worktrees: `ultron/<session>/<name>`.
 pub const BRANCH_PREFIX: &str = "ultron";
@@ -106,10 +109,29 @@ pub struct WorktreeSetup {
     pub clove: Option<CloveMode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owner {
     pub pid: u32,
     pub host: String,
+}
+
+impl JsonEncode for Owner {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("pid".into(), self.pid.to_json());
+        map.insert("host".into(), self.host.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for Owner {
+    fn from_json(value: &JsonValue) -> std::result::Result<Self, JsonDecodeError> {
+        let map = expect_object(value)?;
+        Ok(Self {
+            pid: require_field(map, "pid")?,
+            host: require_field(map, "host")?,
+        })
+    }
 }
 
 impl Owner {
@@ -123,8 +145,7 @@ impl Owner {
 }
 
 /// A subagent worktree, as recorded next to it (`<common dir>/ultron-worktrees/<id>.json`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorktreeRecord {
     pub version: u32,
     pub id: String,
@@ -141,25 +162,100 @@ pub struct WorktreeRecord {
     pub dirty: bool,
     pub linked: Vec<String>,
     pub copied: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub command_timeout_ms: Option<u64>,
     pub created_at: f64,
     pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub task_id: Option<String>,
     /// The branch's final commit once committed: `Some(None)` when the child changed nothing.
-    #[serde(skip_serializing_if = "Option::is_none", default, deserialize_with = "present")]
     pub commit: Option<Option<String>>,
     /// When backed by a `clove` CoW clone, the clone name passed to `clove remove`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clove_name: Option<String>,
 }
 
-/// `commit` is three-state (absent, null, a commit), as in the TS record: a present null is `Some(None)`.
-fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Option<String>>, D::Error> {
-    Ok(Some(Option::deserialize(deserializer)?))
+impl JsonEncode for WorktreeRecord {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("version".into(), self.version.to_json());
+        map.insert("id".into(), self.id.to_json());
+        map.insert("sessionId".into(), self.session_id.to_json());
+        map.insert("name".into(), self.name.to_json());
+        map.insert("owner".into(), self.owner.to_json());
+
+        map.insert("repo".into(), self.repo.to_json());
+        map.insert("commonDir".into(), self.common_dir.to_json());
+        map.insert("path".into(), self.path.to_json());
+        map.insert("cwd".into(), self.cwd.to_json());
+
+        map.insert("branch".into(), self.branch.to_json());
+        map.insert("head".into(), self.head.to_json());
+        map.insert("base".into(), self.base.to_json());
+        map.insert("dirty".into(), self.dirty.to_json());
+
+        map.insert("linked".into(), self.linked.to_json());
+        map.insert("copied".into(), self.copied.to_json());
+        if let Some(command) = &self.command {
+            map.insert("command".into(), command.to_json());
+        }
+        if let Some(timeout) = self.command_timeout_ms {
+            map.insert("commandTimeoutMs".into(), timeout.to_json());
+        }
+
+        map.insert("createdAt".into(), self.created_at.to_json());
+        map.insert("state".into(), self.state.to_json());
+        if let Some(task_id) = &self.task_id {
+            map.insert("taskId".into(), task_id.to_json());
+        }
+        if let Some(commit) = &self.commit {
+            map.insert("commit".into(), commit.to_json());
+        }
+        if let Some(clove_name) = &self.clove_name {
+            map.insert("cloveName".into(), clove_name.to_json());
+        }
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for WorktreeRecord {
+    fn from_json(value: &JsonValue) -> std::result::Result<Self, JsonDecodeError> {
+        let map = expect_object(value)?;
+        let commit = match map.get("commit") {
+            None => None,
+            Some(JsonValue::Null) => Some(None),
+            Some(entry) => Some(Some(
+                String::from_json(entry).map_err(|err| err.at_field("commit"))?,
+            )),
+        };
+
+        Ok(Self {
+            version: require_field(map, "version")?,
+            id: require_field(map, "id")?,
+            session_id: require_field(map, "sessionId")?,
+            name: require_field(map, "name")?,
+            owner: require_field(map, "owner")?,
+
+            repo: require_field(map, "repo")?,
+            common_dir: require_field(map, "commonDir")?,
+            path: require_field(map, "path")?,
+            cwd: require_field(map, "cwd")?,
+
+            branch: require_field(map, "branch")?,
+            head: require_field(map, "head")?,
+            base: require_field(map, "base")?,
+            dirty: require_field(map, "dirty")?,
+
+            linked: require_field(map, "linked")?,
+            copied: require_field(map, "copied")?,
+            command: optional_field(map, "command")?,
+            command_timeout_ms: optional_field(map, "commandTimeoutMs")?,
+
+            created_at: require_field(map, "createdAt")?,
+            state: require_field(map, "state")?,
+            task_id: optional_field(map, "taskId")?,
+            commit,
+            clove_name: optional_field(map, "cloveName")?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -185,7 +281,10 @@ pub(crate) fn opts<'a>(env: &[(&'a str, &str)]) -> GitOptions<'a> {
 /// Runs `git` without a shell or terminal; stdout and stderr as text. Fails (fallback) when Git cannot start.
 fn git_with(cwd: &Path, args: &[&str], options: GitOptions<'_>) -> Result<GitResult> {
     let mut command = Command::new("git");
-    command.args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0");
     for (key, value) in &options.env {
         command.env(key, value);
     }
@@ -198,13 +297,16 @@ fn git_with(cwd: &Path, args: &[&str], options: GitOptions<'_>) -> Result<GitRes
         keep: None,
     };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let output = signals::child::run(&mut command, options.input.as_deref(), bound).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            WorktreeError::fallback("worktree=True needs Git, and `git` is not installed or not on PATH")
-        } else {
-            WorktreeError::new(error.to_string())
-        }
-    })?;
+    let output =
+        signals::child::run(&mut command, options.input.as_deref(), bound).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                WorktreeError::fallback(
+                    "worktree=True needs Git, and `git` is not installed or not on PATH",
+                )
+            } else {
+                WorktreeError::new(error.to_string())
+            }
+        })?;
     let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     stderr.truncate(stderr.floor_char_boundary(100_000.min(stderr.len())));
     Ok(GitResult {
@@ -249,7 +351,10 @@ pub(crate) fn git_ok_with(cwd: &Path, args: &[&str], options: GitOptions<'_>) ->
         } else {
             why
         };
-        return Err(WorktreeError::new(format!("git {} failed: {why}", shown.join(" "))));
+        return Err(WorktreeError::new(format!(
+            "git {} failed: {why}",
+            shown.join(" ")
+        )));
     }
     Ok(result.stdout)
 }
@@ -334,7 +439,11 @@ pub fn repo_info(cwd: &Path) -> Result<RepoInfo> {
         ],
     )?;
     if result.code != 0 {
-        if result.stderr.to_lowercase().contains("not a git repository") {
+        if result
+            .stderr
+            .to_lowercase()
+            .contains("not a git repository")
+        {
             return Err(WorktreeError::fallback(format!(
                 "worktree=True needs a Git repository, and {} is not inside one",
                 text(cwd)
@@ -393,21 +502,32 @@ impl Drop for TempIndex {
 pub(crate) fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to)?;
     let modified = std::fs::metadata(from)?.modified()?;
-    std::fs::File::options().write(true).open(to)?.set_modified(modified)
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(modified)
 }
 
 /// A commit of `top`'s working tree as it is now, made from a copy of its index (the working tree and the real index
 /// stay untouched); HEAD itself (`dirty: false`) when nothing differs from it.
 pub fn snapshot_working_tree(top: &Path, head: &str, message: &str) -> Result<(String, bool)> {
-    let index_path = git_ok(top, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+    let index_path = git_ok(
+        top,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )?;
     let temporary = TempIndex(temporary_index("index"));
     let index = text(&temporary.0);
-    let env = [("GIT_INDEX_FILE", index.as_str()), ("GIT_OPTIONAL_LOCKS", "0")];
+    let env = [
+        ("GIT_INDEX_FILE", index.as_str()),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+    ];
     if copy_index(Path::new(index_path.trim()), &temporary.0).is_err() {
         git_ok_with(top, &["read-tree", head], opts(&env))?;
     }
     git_ok_with(top, &quiet(&["add", "-A", "--", "."]), opts(&env))?;
-    let tree = git_ok_with(top, &["write-tree"], opts(&env))?.trim().to_string();
+    let tree = git_ok_with(top, &["write-tree"], opts(&env))?
+        .trim()
+        .to_string();
     let head_tree = git_ok(top, &["rev-parse", &format!("{head}^{{tree}}")])?
         .trim()
         .to_string();
@@ -438,18 +558,18 @@ fn record_path(record: &WorktreeRecord) -> PathBuf {
 
 /// The record as `JSON.stringify(record, null, "\t")` writes it.
 pub fn record_json(record: &WorktreeRecord) -> String {
-    let value = serde_json::to_value(record).unwrap_or_default();
-    let mut out = Vec::new();
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
-    let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
-    let _ = serde::Serialize::serialize(&jsrt::json::normalize_numbers(value), &mut serializer);
-    String::from_utf8_lossy(&out).into_owned()
+    let value = jsrt::json::normalize_numbers(record.to_json());
+    ultron_json::stringify_indented(&value, "\t")
 }
 
 /// Writes the record beside its final path and renames it there, so a crash never leaves a truncated record.
 pub fn save_record(record: &WorktreeRecord) -> Result<()> {
     let path = record_path(record);
-    jsrt::fs::atomic_write_mode(&path, format!("{}\n", record_json(record)).as_bytes(), 0o600)?;
+    jsrt::fs::atomic_write_mode(
+        &path,
+        format!("{}\n", record_json(record)).as_bytes(),
+        0o600,
+    )?;
     Ok(())
 }
 
@@ -467,7 +587,7 @@ pub fn list_records(cwd: &Path) -> Vec<WorktreeRecord> {
 
 fn read_records(common_dir: &Path) -> Vec<WorktreeRecord> {
     let dir = records_dir(common_dir);
-    let mut names: Vec<String> = std::fs::read_dir(&dir).map_or_default(|entries| {
+    let mut names: Vec<String> = std::fs::read_dir(&dir).map_or_else(|_| Default::default(), |entries| {
         entries
             .filter_map(std::result::Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -478,13 +598,18 @@ fn read_records(common_dir: &Path) -> Vec<WorktreeRecord> {
     names
         .iter()
         .filter_map(|name| std::fs::read_to_string(dir.join(name)).ok())
-        .filter_map(|text| serde_json::from_str::<WorktreeRecord>(&text).ok())
+        .filter_map(|text| ultron_json::from_json_str::<WorktreeRecord>(&text).ok())
         .filter(|record| record.version == 1)
         .collect()
 }
 
 pub fn hostname() -> String {
-    rustix::system::uname().nodename().to_string_lossy().into_owned()
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "localhost".to_string())
 }
 
 /// Whether a record's owning process still runs (on this machine).
@@ -514,14 +639,23 @@ pub fn slug(name: &str) -> String {
     let text = rules[2].replace_all(&text, "-");
     let text = rules[3].replace_all(&text, "");
     let text: String = text.chars().take(40).collect();
-    let text = rules[4].replace_all(&text, "").into_owned();
-    if text.is_empty() { "child".into() } else { text }
+    let text = rules[4].replace_all(&text, "");
+    if text.is_empty() {
+        "child".into()
+    } else {
+        text
+    }
 }
 
 fn branch_exists(top: &Path, branch: &str) -> Result<bool> {
     Ok(git(
         top,
-        &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")],
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
     )?
     .code
         == 0)
@@ -540,14 +674,16 @@ fn unique_branch(top: &Path, session_id: &str, name: &str) -> Result<String> {
         if git(top, &["check-ref-format", "--branch", &candidate])?.code != 0 {
             return Err(WorktreeError::new(format!(
                 "cannot make a branch name from {}",
-                serde_json::Value::from(name)
+                ultron_json::JsonValue::from(name)
             )));
         }
         if !branch_exists(top, &candidate)? {
             return Ok(candidate);
         }
     }
-    Err(WorktreeError::new(format!("no free branch name for {name}")))
+    Err(WorktreeError::new(format!(
+        "no free branch name for {name}"
+    )))
 }
 
 /// `path` relative to `root` with "/" separators, "" for the root itself, `None` outside it.
@@ -567,11 +703,13 @@ pub fn relative_inside(root: &Path, path: &Path) -> Option<String> {
 fn safe_relative(path: &str, what: &str) -> Result<String> {
     let normalized = path.replace('\\', "/");
     let normalized = normalized.trim_end_matches('/');
-    if normalized.is_empty() || normalized.starts_with('/') || normalized.split('/').any(|p| p == ".." || p.is_empty())
+    if normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.split('/').any(|p| p == ".." || p.is_empty())
     {
         return Err(WorktreeError::new(format!(
             "worktree setup {what} path {} must be relative to the repository root",
-            serde_json::Value::from(path)
+            ultron_json::JsonValue::from(path)
         )));
     }
     Ok(normalized.to_string())
@@ -604,7 +742,7 @@ fn ignored_entries(top: &Path) -> Result<Vec<String>> {
 }
 
 fn sorted_entries(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir).map_or_default(|entries| {
+    let mut names: Vec<String> = std::fs::read_dir(dir).map_or_else(|_| Default::default(), |entries| {
         entries
             .filter_map(std::result::Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -642,7 +780,10 @@ fn link_node_modules(source: &Path, target: &Path, repo: &Path, worktree: &Path)
 }
 
 fn is_env_name(name: &str) -> bool {
-    name == ".env" || name.strip_prefix(".env.").is_some_and(|rest| !rest.is_empty())
+    name == ".env"
+        || name
+            .strip_prefix(".env.")
+            .is_some_and(|rest| !rest.is_empty())
 }
 
 fn setup_path_depth(path: &str) -> usize {
@@ -662,7 +803,11 @@ fn resolve_setup_links(setup: &WorktreeSetup, ignored: &[String]) -> Result<Vec<
     }
 }
 
-fn resolve_setup_copies(setup: &WorktreeSetup, ignored: &[String], links: &[String]) -> Result<Vec<String>> {
+fn resolve_setup_copies(
+    setup: &WorktreeSetup,
+    ignored: &[String],
+    links: &[String],
+) -> Result<Vec<String>> {
     let in_linked = |path: &str| {
         links
             .iter()
@@ -684,7 +829,14 @@ fn resolve_setup_copies(setup: &WorktreeSetup, ignored: &[String], links: &[Stri
     }
 }
 
-fn link_source_entry(from: &Path, to: &Path, top: &Path, worktree: &Path, path: &str, is_dir: bool) -> Result<()> {
+fn link_source_entry(
+    from: &Path,
+    to: &Path,
+    top: &Path,
+    worktree: &Path,
+    path: &str,
+    is_dir: bool,
+) -> Result<()> {
     if path.rsplit('/').next() == Some("node_modules") && is_dir {
         link_node_modules(from, to, top, worktree)?;
     } else if is_dir {
@@ -721,7 +873,9 @@ fn apply_one_link(top: &Path, worktree: &Path, path: &str, explicit: bool) -> Re
 
 fn apply_one_copy(top: &Path, worktree: &Path, path: &str, explicit: bool) -> Result<bool> {
     let (from, to) = (top.join(path), worktree.join(path));
-    let source = std::fs::metadata(&from).ok().filter(std::fs::Metadata::is_file);
+    let source = std::fs::metadata(&from)
+        .ok()
+        .filter(std::fs::Metadata::is_file);
     let Some(source) = source else {
         if explicit {
             return Err(WorktreeError::new(format!(
@@ -757,7 +911,11 @@ fn apply_setup_entries(
     Ok(done)
 }
 
-fn apply_setup(top: &Path, worktree: &Path, setup: &WorktreeSetup) -> Result<(Vec<String>, Vec<String>)> {
+fn apply_setup(
+    top: &Path,
+    worktree: &Path,
+    setup: &WorktreeSetup,
+) -> Result<(Vec<String>, Vec<String>)> {
     let ignored = if setup.link.is_none() || setup.copy.is_none() {
         ignored_entries(top)?
     } else {
@@ -799,7 +957,10 @@ fn create_in(info: &RepoInfo, options: &CreateWorktreeOptions<'_>) -> Result<Wor
     let (base, dirty) = snapshot_working_tree(
         &info.top,
         &head,
-        &format!("ultron: snapshot of the working tree for sub-agent {}", options.name),
+        &format!(
+            "ultron: snapshot of the working tree for sub-agent {}",
+            options.name
+        ),
     )?;
     let branch = unique_branch(&info.top, options.session_id, options.name)?;
     let id = format!(
@@ -809,7 +970,8 @@ fn create_in(info: &RepoInfo, options: &CreateWorktreeOptions<'_>) -> Result<Wor
         jsrt::random::random_hex(3)
     );
     let path = records_dir(&info.common_dir).join(&id);
-    let real = std::fs::canonicalize(options.cwd).unwrap_or_else(|_| jsrt::path::absolute(options.cwd));
+    let real =
+        std::fs::canonicalize(options.cwd).unwrap_or_else(|_| jsrt::path::absolute(options.cwd));
     let at = relative_inside(&info.top, &real).unwrap_or_default();
     let setup = options.setup.cloned().unwrap_or_default();
     let mut record = WorktreeRecord {
@@ -867,7 +1029,15 @@ fn create_in(info: &RepoInfo, options: &CreateWorktreeOptions<'_>) -> Result<Wor
         } else {
             git_ok(
                 &info.top,
-                &quiet(&["worktree", "add", "--quiet", "-b", &branch, &record.path, &base]),
+                &quiet(&[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "-b",
+                    &branch,
+                    &record.path,
+                    &base,
+                ]),
             )?;
         }
         std::fs::create_dir_all(&record.cwd)?;
@@ -892,7 +1062,10 @@ pub fn worktree_env(record: &WorktreeRecord) -> Vec<(String, String)> {
     vec![
         (kernel::env::WORKTREE_ENV.into(), record.path.clone()),
         (kernel::env::PARENT_REPO_ENV.into(), record.repo.clone()),
-        (kernel::env::WORKTREE_BRANCH_ENV.into(), record.branch.clone()),
+        (
+            kernel::env::WORKTREE_BRANCH_ENV.into(),
+            record.branch.clone(),
+        ),
         ("PWD".into(), record.cwd.clone()),
     ]
 }
@@ -917,18 +1090,26 @@ fn spawn_setup_output_drain(
     })
 }
 
-fn setup_command_error(command: &str, output: &Mutex<String>, code: Option<i32>, timed_out: bool) -> WorktreeError {
+fn setup_command_error(
+    command: &str,
+    output: &Mutex<String>,
+    code: Option<i32>,
+    timed_out: bool,
+) -> WorktreeError {
     let output = jsrt::sync::lock(output).trim().to_string();
     let chars: Vec<char> = output.chars().collect();
     let tail: String = chars[chars.len().saturating_sub(1500)..].iter().collect();
     let how = if timed_out {
         "timed out".to_string()
     } else {
-        format!("failed (exit {})", code.map_or("?".to_string(), |c| c.to_string()))
+        format!(
+            "failed (exit {})",
+            code.map_or("?".to_string(), |c| c.to_string())
+        )
     };
     WorktreeError::new(format!(
         "worktree setup command {} {how}: {tail}",
-        serde_json::Value::from(command)
+        ultron_json::JsonValue::from(command)
     ))
 }
 
@@ -947,7 +1128,9 @@ pub fn run_setup_command(record: &WorktreeRecord, signal: Option<&Signal>) -> Re
         .stderr(writer);
     let bound = signals::child::Bound {
         timeout: Some(Duration::from_millis(
-            record.command_timeout_ms.unwrap_or(DEFAULT_SETUP_TIMEOUT_MS),
+            record
+                .command_timeout_ms
+                .unwrap_or(DEFAULT_SETUP_TIMEOUT_MS),
         )),
         stop: signals::child::Stop {
             group: true,
@@ -1098,7 +1281,10 @@ pub fn commit_child_worktree(
         Some(paths) => paths.to_vec(),
         None => list_dirty(root).unwrap_or_default(),
     };
-    let wanted: Vec<String> = candidates.into_iter().filter(|p| outside_setup(record, p)).collect();
+    let wanted: Vec<String> = candidates
+        .into_iter()
+        .filter(|p| outside_setup(record, p))
+        .collect();
     stage_and_commit_paths(root, &wanted, message)?;
     let head = git_ok(root, &["rev-parse", "HEAD"])?.trim().to_string();
     let same = git(root, &["diff", "--quiet", &record.base, &head])?;
@@ -1111,12 +1297,23 @@ pub fn commit_child_worktree(
     }
     let names = git_ok(
         root,
-        &["diff", "--name-only", "-z", "--no-renames", &record.base, &head],
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &record.base,
+            &head,
+        ],
     )?;
     let stat = git_ok(root, &["diff", "--shortstat", &record.base, &head])?;
     Ok(CommitOutcome {
         commit: Some(head),
-        changed_files: names.split('\0').filter(|s| !s.is_empty()).map(String::from).collect(),
+        changed_files: names
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
         diffstat: stat.trim().to_string(),
     })
 }
@@ -1159,6 +1356,7 @@ pub use clove::{CloveMode, CloveNewRequest, repo_fits_clove};
 
 mod merge_prune;
 pub use merge_prune::{
-    ConflictFile, ConflictHunk, MergeOutcome, MergeSource, PruneOptions, PruneReport, conflict_hunks,
-    merge_child_worktree, prune_orphan_worktrees, prune_worktrees, remove_child_worktree,
+    ConflictFile, ConflictHunk, MergeOutcome, MergeSource, PruneOptions, PruneReport,
+    conflict_hunks, merge_child_worktree, prune_orphan_worktrees, prune_worktrees,
+    remove_child_worktree,
 };

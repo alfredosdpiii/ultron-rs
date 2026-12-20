@@ -7,7 +7,8 @@ use crate::common;
 
 use common::{null_handler, runtime};
 use kernel::{ExecutionResult, Kernel, KernelOptions, Status, sign_snapshot};
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 
 /// The host-held signing key; every kernel here shares it, as kernels of one profile do.
@@ -138,17 +139,17 @@ def same(left, right):
     return left == right
 [name for name in {} if not same(globals()[name], globals()[\"expected_\" + name])] + ([] if state == {{\"counter\": 3}} else [\"state\"])
 ",
-        serde_json::to_string(&names).unwrap()
+        ultron_json::to_json_string(&names)
     )
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::temp::TempDir,
     path: PathBuf,
 }
 
 fn snapshot_file() -> Fixture {
-    let dir = tempfile::Builder::new().prefix("ultron-a08-").tempdir().unwrap();
+    let dir = crate::common::temp::Builder::new().prefix("ultron-a08-").tempdir().unwrap();
     let path = dir.path().join("kernel.snapshot");
     Fixture { _dir: dir, path }
 }
@@ -188,8 +189,8 @@ fn acceptance_a08_snapshot_type_matrix_reports_every_unsupported_name_with_a_rea
     }
     // Nothing was written for skipped names. Line 1 is the host signature, line 2 the digest header, line 3 the body.
     let text = std::fs::read_to_string(&file.path).unwrap();
-    let body: Value = serde_json::from_str(text.split('\n').nth(2).unwrap()).unwrap();
-    let mut names: Vec<&String> = body["names"].as_object().unwrap().keys().collect();
+    let body: Value = ultron_json::parse(text.split('\n').nth(2).unwrap()).unwrap();
+    let mut names: Vec<&String> = body.at("names").as_object().unwrap().keys().collect();
     names.sort();
     assert_eq!(names, RESTORED_NAMES);
 }
@@ -210,7 +211,7 @@ fn acceptance_a08_restore_brings_back_equal_typed_values_and_reports_non_restora
     // Non-restorable names are absent, not replaced by placeholders or stale copies.
     let absent = format!(
         "[name for name in {} if name in globals()]",
-        serde_json::to_string(&UNSUPPORTED_NAMES).unwrap()
+        ultron_json::to_json_string(&UNSUPPORTED_NAMES.to_vec())
     );
     assert_eq!(value(&target, &absent), "[]");
     // Restored values are live data: later cells compute with them.

@@ -9,9 +9,9 @@
 //! on the Claude subscription inside that conversation's transcript (ai::claude_subscription::claude_code_lane).
 
 use delegation::agents::{LaneReply, LaneRun, LaneRunner};
-use session_core::compose::{AgentLanes, Stack};
+use session_core::compose::{AgentLanes, StackRef};
 use session_core::subagents::DurableChildren;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 /// The model typed agents run on when neither the request nor the definition names one (`provider/model`), set once
 /// the server knows its settings.
@@ -20,7 +20,7 @@ pub type ChildModel = Arc<OnceLock<String>>;
 /// Run `run` on `children`'s runtime with the model chain above.
 pub fn run(
     children: &DurableChildren,
-    stack: &Weak<Stack>,
+    stack: &StackRef,
     mut run: LaneRun,
     child_model: &ChildModel,
 ) -> Result<LaneReply, String> {
@@ -36,7 +36,7 @@ pub fn run(
 
 /// The lane runner of a root server's typed agents.
 pub fn lanes(children: Arc<DurableChildren>, child_model: ChildModel) -> AgentLanes {
-    Arc::new(move |stack: Weak<Stack>| -> LaneRunner {
+    Arc::new(move |stack: StackRef| -> LaneRunner {
         let (children, child_model) = (children.clone(), child_model.clone());
         Arc::new(move |lane: LaneRun| run(&children, &stack, lane, &child_model))
     })

@@ -3,9 +3,9 @@
 use crate::detect::{Language, RepoProfile};
 use crate::repo_id::StorePaths;
 use crate::tools::{CARGO_MACHETE, GO_DEADCODE, KNIP, RUFF, SKYLOS, ToolSpec, resolve_tool};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
+use ultron_json::{JsonValue, from_json_str, to_json_string_pretty};
 
 #[derive(Debug, Clone, Default)]
 pub struct DeadcodeOutcome {
@@ -28,17 +28,23 @@ pub fn ratchet_symbols(
 
 fn read_baseline(path: &Path) -> Option<BTreeSet<String>> {
     let text = std::fs::read_to_string(path).ok()?;
-    let list: Vec<String> = serde_json::from_str(&text).ok()?;
+    let list: Vec<String> = from_json_str(&text).ok()?;
     Some(list.into_iter().collect())
 }
 
 fn write_baseline(path: &Path, symbols: &BTreeSet<String>) -> Result<(), String> {
-    let list: Vec<&String> = symbols.iter().collect();
-    let body = serde_json::to_string_pretty(&list).map_err(|err| format!("serialize baseline: {err}"))?;
-    std::fs::write(path, format!("{body}\n")).map_err(|err| format!("write baseline {}: {err}", path.display()))
+    let list: Vec<String> = symbols.iter().cloned().collect();
+    let body = to_json_string_pretty(&list);
+    std::fs::write(path, format!("{body}\n"))
+        .map_err(|err| format!("write baseline {}: {err}", path.display()))
 }
 
-fn apply_ratchet(tool_name: &str, paths: &StorePaths, current: BTreeSet<String>, outcome: &mut DeadcodeOutcome) {
+fn apply_ratchet(
+    tool_name: &str,
+    paths: &StorePaths,
+    current: BTreeSet<String>,
+    outcome: &mut DeadcodeOutcome,
+) {
     let baseline_path = paths.baselines.join(format!("deadcode.{tool_name}.json"));
     let Some(baseline) = read_baseline(&baseline_path) else {
         if let Err(err) = write_baseline(&baseline_path, &current) {
@@ -74,13 +80,19 @@ fn run_json_tool(spec: &ToolSpec, args: &[String], cwd: &Path) -> Result<String,
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-fn collect_knip_issue(issue: &Value, syms: &mut BTreeSet<String>) {
-    let file = issue["file"].as_str().unwrap_or("<unknown>");
+fn collect_knip_issue(issue: &JsonValue, syms: &mut BTreeSet<String>) {
+    let file = issue
+        .get("file")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("<unknown>");
     for field in ["exports", "types", "dependencies", "devDependencies"] {
-        let Some(items) = issue[field].as_array() else {
+        let Some(items) = issue.get(field).and_then(JsonValue::as_array) else {
             continue;
         };
-        for name in items.iter().filter_map(|entry| entry["name"].as_str()) {
+        for name in items
+            .iter()
+            .filter_map(|entry| entry.get("name").and_then(JsonValue::as_str))
+        {
             syms.insert(format!("knip:{field}:{file}:{name}"));
         }
     }
@@ -88,15 +100,15 @@ fn collect_knip_issue(issue: &Value, syms: &mut BTreeSet<String>) {
 
 fn parse_knip_symbols(stdout: &str) -> BTreeSet<String> {
     let mut syms = BTreeSet::new();
-    let Ok(doc) = serde_json::from_str::<Value>(stdout) else {
+    let Ok(doc) = ultron_json::parse(stdout) else {
         return syms;
     };
-    if let Some(files) = doc["files"].as_array() {
-        for path in files.iter().filter_map(Value::as_str) {
+    if let Some(files) = doc.get("files").and_then(JsonValue::as_array) {
+        for path in files.iter().filter_map(JsonValue::as_str) {
             syms.insert(format!("knip:file:{path}"));
         }
     }
-    if let Some(issues) = doc["issues"].as_array() {
+    if let Some(issues) = doc.get("issues").and_then(JsonValue::as_array) {
         for issue in issues {
             collect_knip_issue(issue, &mut syms);
         }
@@ -106,13 +118,14 @@ fn parse_knip_symbols(stdout: &str) -> BTreeSet<String> {
 
 fn parse_ruff_unused(stdout: &str) -> BTreeSet<String> {
     let mut syms = BTreeSet::new();
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(stdout) else {
+    let Ok(JsonValue::Array(items)) = ultron_json::parse(stdout) else {
         return syms;
     };
+
     for item in items {
-        let code = item["code"].as_str().unwrap_or("F401");
-        let file = item["filename"].as_str().unwrap_or("<unknown>");
-        let msg = item["message"].as_str().unwrap_or("");
+        let code = item.get("code").and_then(JsonValue::as_str).unwrap_or("F401");
+        let file = item.get("filename").and_then(JsonValue::as_str).unwrap_or("<unknown>");
+        let msg = item.get("message").and_then(JsonValue::as_str).unwrap_or("");
         syms.insert(format!("ruff:{code}:{file}:{msg}"));
     }
     syms
@@ -120,7 +133,7 @@ fn parse_ruff_unused(stdout: &str) -> BTreeSet<String> {
 
 fn parse_skylos_symbols(stdout: &str) -> BTreeSet<String> {
     let mut syms = BTreeSet::new();
-    let Ok(doc) = serde_json::from_str::<Value>(stdout) else {
+    let Ok(doc) = ultron_json::parse(stdout) else {
         return syms;
     };
     for section in [
@@ -129,12 +142,19 @@ fn parse_skylos_symbols(stdout: &str) -> BTreeSet<String> {
         "unused_imports",
         "unused_variables",
     ] {
-        if let Some(items) = doc[section].as_array() {
-            for item in items {
-                let file = item["file"].as_str().unwrap_or("<unknown>");
-                let name = item["name"].as_str().unwrap_or("<anon>");
-                syms.insert(format!("skylos:{section}:{file}:{name}"));
-            }
+        let Some(items) = doc.get(section).and_then(JsonValue::as_array) else {
+            continue;
+        };
+        for item in items {
+            let file = item
+                .get("file")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("<unknown>");
+            let name = item
+                .get("name")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("<anon>");
+            syms.insert(format!("skylos:{section}:{file}:{name}"));
         }
     }
     syms
@@ -156,16 +176,17 @@ fn parse_machete_symbols(stdout: &str) -> BTreeSet<String> {
 
 fn parse_go_deadcode(stdout: &str) -> BTreeSet<String> {
     let mut syms = BTreeSet::new();
-    let Ok(Value::Array(pkgs)) = serde_json::from_str::<Value>(stdout) else {
+    let Ok(JsonValue::Array(pkgs)) = ultron_json::parse(stdout) else {
         return syms;
     };
     for pkg in pkgs {
-        let pkg_path = pkg["Path"].as_str().unwrap_or("");
-        if let Some(funcs) = pkg["Funcs"].as_array() {
-            for func in funcs {
-                if let Some(name) = func["Name"].as_str() {
-                    syms.insert(format!("deadcode:func:{pkg_path}:{name}"));
-                }
+        let pkg_path = pkg.get("Path").and_then(JsonValue::as_str).unwrap_or("");
+        let Some(funcs) = pkg.get("Funcs").and_then(JsonValue::as_array) else {
+            continue;
+        };
+        for func in funcs {
+            if let Some(name) = func.get("Name").and_then(JsonValue::as_str) {
+                syms.insert(format!("deadcode:func:{pkg_path}:{name}"));
             }
         }
     }
@@ -197,81 +218,114 @@ fn run_elixir_deadcode(repo_root: &Path, paths: &StorePaths, outcome: &mut Deadc
             .push("verify/deadcode (elixir): mix not installed on PATH".to_string());
         return;
     };
-    let deps_out = std::process::Command::new(&mix)
+    let deps_out = proc_shim::command::Command::new(&mix)
         .args(["deps.unlock", "--check-unused"])
         .current_dir(repo_root)
-        .stdin(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
         .output()
-        .map_or_default(|out| {
-            format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-        });
-    let xref_out = std::process::Command::new(&mix)
+        .map_or_else(
+            |_| String::new(),
+            |out| {
+                format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            },
+        );
+    let xref_out = proc_shim::command::Command::new(&mix)
         .args(["xref", "unreachable"])
         .current_dir(repo_root)
-        .stdin(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
         .output()
-        .map_or_default(|out| String::from_utf8_lossy(&out.stdout).to_string());
-    apply_ratchet("elixir-mix", paths, parse_elixir_unused(&deps_out, &xref_out), outcome);
+        .map_or_else(
+            |_| String::new(),
+            |out| String::from_utf8_lossy(&out.stdout).to_string(),
+        );
+    apply_ratchet(
+        "elixir-mix",
+        paths,
+        parse_elixir_unused(&deps_out, &xref_out),
+        outcome,
+    );
+}
+
+fn run_deadcode_tool(
+    tool_name: &str,
+    spec: &ToolSpec,
+    args: &[&str],
+    parser: fn(&str) -> BTreeSet<String>,
+    repo_root: &Path,
+    paths: &StorePaths,
+    outcome: &mut DeadcodeOutcome,
+) {
+    let owned_args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    match run_json_tool(spec, &owned_args, repo_root) {
+        Ok(out) => apply_ratchet(tool_name, paths, parser(&out), outcome),
+        Err(msg) => outcome
+            .not_checked
+            .push(format!("verify/deadcode ({tool_name}): {msg}")),
+    }
+}
+
+fn run_python_deadcode(repo_root: &Path, paths: &StorePaths, outcome: &mut DeadcodeOutcome) {
+    run_deadcode_tool(
+        "ruff",
+        &RUFF,
+        &["check", "--select", "F401,F841,ARG", "--output-format", "json", "."],
+        parse_ruff_unused,
+        repo_root,
+        paths,
+        outcome,
+    );
+    run_deadcode_tool(
+        "skylos",
+        &SKYLOS,
+        &[".", "--json", "--confidence", "80"],
+        parse_skylos_symbols,
+        repo_root,
+        paths,
+        outcome,
+    );
 }
 
 /// Run full-repo dead-code & dead-export sweeps for every detected language in `profile`.
-pub fn run_deadcode_gate(repo_root: &Path, paths: &StorePaths, profile: &RepoProfile) -> DeadcodeOutcome {
+pub fn run_deadcode_gate(
+    repo_root: &Path,
+    paths: &StorePaths,
+    profile: &RepoProfile,
+) -> DeadcodeOutcome {
     let mut outcome = DeadcodeOutcome::default();
     for lang in &profile.languages {
         match lang {
-            Language::TypeScript => {
-                let args = vec!["--reporter".to_string(), "json".to_string()];
-                match run_json_tool(&KNIP, &args, repo_root) {
-                    Ok(out) => apply_ratchet("knip", paths, parse_knip_symbols(&out), &mut outcome),
-                    Err(msg) => outcome.not_checked.push(format!("verify/deadcode (knip): {msg}")),
-                }
-            }
-            Language::Python => {
-                let ruff_args = vec![
-                    "check".to_string(),
-                    "--select".to_string(),
-                    "F401,F841,ARG".to_string(),
-                    "--output-format".to_string(),
-                    "json".to_string(),
-                    ".".to_string(),
-                ];
-                match run_json_tool(&RUFF, &ruff_args, repo_root) {
-                    Ok(out) => apply_ratchet("ruff", paths, parse_ruff_unused(&out), &mut outcome),
-                    Err(msg) => outcome.not_checked.push(format!("verify/deadcode (ruff): {msg}")),
-                }
-                let skylos_args = vec![
-                    ".".to_string(),
-                    "--json".to_string(),
-                    "--confidence".to_string(),
-                    "80".to_string(),
-                ];
-                match run_json_tool(&SKYLOS, &skylos_args, repo_root) {
-                    Ok(out) => apply_ratchet("skylos", paths, parse_skylos_symbols(&out), &mut outcome),
-                    Err(msg) => outcome.not_checked.push(format!("verify/deadcode (skylos): {msg}")),
-                }
-            }
-            Language::Rust => {
-                let args = vec!["--with-metadata".to_string(), ".".to_string()];
-                match run_json_tool(&CARGO_MACHETE, &args, repo_root) {
-                    Ok(out) => apply_ratchet("cargo-machete", paths, parse_machete_symbols(&out), &mut outcome),
-                    Err(msg) => outcome
-                        .not_checked
-                        .push(format!("verify/deadcode (cargo-machete): {msg}")),
-                }
-            }
-            Language::Go => {
-                let args = vec!["-test".to_string(), "-json".to_string(), "./...".to_string()];
-                match run_json_tool(&GO_DEADCODE, &args, repo_root) {
-                    Ok(out) => apply_ratchet("go-deadcode", paths, parse_go_deadcode(&out), &mut outcome),
-                    Err(msg) => outcome
-                        .not_checked
-                        .push(format!("verify/deadcode (go-deadcode): {msg}")),
-                }
-            }
+            Language::TypeScript => run_deadcode_tool(
+                "knip",
+                &KNIP,
+                &["--reporter", "json"],
+                parse_knip_symbols,
+                repo_root,
+                paths,
+                &mut outcome,
+            ),
+            Language::Python => run_python_deadcode(repo_root, paths, &mut outcome),
+            Language::Rust => run_deadcode_tool(
+                "cargo-machete",
+                &CARGO_MACHETE,
+                &["--with-metadata", "."],
+                parse_machete_symbols,
+                repo_root,
+                paths,
+                &mut outcome,
+            ),
+            Language::Go => run_deadcode_tool(
+                "go-deadcode",
+                &GO_DEADCODE,
+                &["-test", "-json", "./..."],
+                parse_go_deadcode,
+                repo_root,
+                paths,
+                &mut outcome,
+            ),
             Language::Elixir => run_elixir_deadcode(repo_root, paths, &mut outcome),
         }
     }

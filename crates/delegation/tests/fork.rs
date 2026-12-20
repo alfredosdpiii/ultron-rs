@@ -2,10 +2,11 @@
 //! `forkPoint` with its literal cases, and the host's handling (the anchor reaches the runner and the reply, the
 //! brief leads with the fork note, refusals).
 
+use crate::common::JsonExt;
 use delegation::fork::{FORK_BRIEF_NOTE, fork_point};
 use delegation::host::{ChildRunner, Delegation, DelegationOptions};
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 fn assistant_calling(id: &str) -> Value {
     json!({ "role": "assistant", "content": [
@@ -39,7 +40,10 @@ fn delegation_fork_point_stops_before_a_call_still_waiting_for_its_result() {
     running.push(("a2", assistant_calling("c2")));
     assert_eq!(point(&running).as_deref(), Some("r1"));
     // An entry without messages (a reset, a system change) is a fork point when nothing waits.
-    let entries: Vec<(String, Vec<Value>)> = vec![("s".into(), vec![]), ("a".into(), vec![assistant_calling("c")])];
+    let entries: Vec<(String, Vec<Value>)> = vec![
+        ("s".into(), vec![]),
+        ("a".into(), vec![assistant_calling("c")]),
+    ];
     assert_eq!(
         fork_point(entries.iter().map(|(id, m)| (id.clone(), m.as_slice()))).as_deref(),
         Some("s")
@@ -68,7 +72,7 @@ fn host(with_hook: Option<Option<&'static str>>) -> (Delegation, Runs) {
 
 fn spawn(delegation: &Delegation, kwargs: Value) -> Result<Value, String> {
     let mut kwargs = kwargs;
-    kwargs["name"] = json!("helper");
+    kwargs.set("name", json!("helper"));
     delegation.handle(
         "rlm.spawn",
         json!({ "prompt": "Child brief CHILD_INPUT_12", "kwargs": kwargs }),
@@ -80,19 +84,34 @@ fn spawn(delegation: &Delegation, kwargs: Value) -> Result<Value, String> {
 fn delegation_forked_child_starts_at_its_callers_fork_point_with_the_fork_note() {
     let (delegation, runs) = host(Some(Some("root:entry-7")));
     let child = spawn(&delegation, json!({ "fork": true })).unwrap();
-    assert_eq!(child["parent_branch_anchor"], "root:entry-7");
-    let id = child["rlm_child_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        child.at("parent_branch_anchor").as_str(),
+        Some("root:entry-7")
+    );
+    let id = child.at("rlm_child_id").as_str().unwrap().to_string();
     let ended = delegation.wait(&[id], None);
-    assert_eq!(ended[0].1.as_ref().unwrap()["status"], "succeeded");
+    assert_eq!(
+        ended[0].1.as_ref().unwrap().at("status").as_str(),
+        Some("succeeded")
+    );
     let (prompt, fork_at) = runs.lock().unwrap()[0].clone();
-    assert_eq!(prompt, format!("{FORK_BRIEF_NOTE}\n\nChild brief CHILD_INPUT_12"));
+    assert_eq!(
+        prompt,
+        format!("{FORK_BRIEF_NOTE}\n\nChild brief CHILD_INPUT_12")
+    );
     assert_eq!(fork_at.as_deref(), Some("root:entry-7"));
     // Without fork the child gets only its brief.
     let plain = spawn(&delegation, json!({})).unwrap();
-    assert_eq!(plain["parent_branch_anchor"], "");
-    delegation.wait(&[plain["rlm_child_id"].as_str().unwrap().to_string()], None);
+    assert_eq!(plain.at("parent_branch_anchor").as_str(), Some(""));
+    delegation.wait(
+        &[plain.at("rlm_child_id").as_str().unwrap().to_string()],
+        None,
+    );
     let (prompt, fork_at) = runs.lock().unwrap()[1].clone();
-    assert_eq!((prompt.as_str(), fork_at), ("Child brief CHILD_INPUT_12", None));
+    assert_eq!(
+        (prompt.as_str(), fork_at),
+        ("Child brief CHILD_INPUT_12", None)
+    );
 }
 
 #[test]
@@ -113,5 +132,8 @@ fn delegation_fork_is_refused_on_an_empty_lane_and_must_be_a_boolean() {
         Err("rlm.spawn fork=True is not available when subagents run as external processes".into())
     );
     assert!(runs.lock().unwrap().is_empty());
-    assert!(delegation.tasks().unwrap().is_empty(), "a refused fork admits nothing");
+    assert!(
+        delegation.tasks().unwrap().is_empty(),
+        "a refused fork admits nothing"
+    );
 }

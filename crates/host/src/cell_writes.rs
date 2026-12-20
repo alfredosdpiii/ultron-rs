@@ -1,7 +1,5 @@
 //! The files a cell wrote through the checked `write()`/`edit()` (`files.before_write`), with their text before and
-//! after, so the cell's result can carry a diff of what it changed (the interactive mode's expanded rlm cell). The
-//! text before is read when the write is proposed, while the file still holds it; at the cell's end a write counts
-//! only when the file holds what was proposed. Files changed by other means (`bash`) are not seen here.
+//! after, so the cell's result can carry a diff of what it changed.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,17 +54,18 @@ impl CellWrites {
         self.lanes().remove(lane);
     }
 
-    /// `lane` proposed writing `content` to `path` (absolute) and no hook blocked it. A file written twice keeps its
-    /// first text before.
+    /// `lane` proposed writing `content` to `path` (absolute) and no hook blocked it.
     pub fn record(&self, lane: &str, path: &Path, content: &str) {
         if !self.enabled.load(Ordering::SeqCst) {
             return;
         }
         let mut lanes = self.lanes();
         let writes = lanes.entry(lane.to_string()).or_default();
-        if let Some(write) = writes.iter_mut().find(|w| w.path == path) {
+        if let Some(write) = writes.iter_mut().find(|entry| entry.path == path) {
             write.texts = match write.texts.take() {
-                Some((before, _)) if content.len() <= MAX_TEXT_BYTES => Some((before, content.to_string())),
+                Some((before, _)) if content.len() <= MAX_TEXT_BYTES => {
+                    Some((before, content.to_string()))
+                }
                 _ => None,
             };
             return;
@@ -77,7 +76,9 @@ impl CellWrites {
         let before = small_text(path);
         let created = matches!(before, Ok(None));
         let texts = match before {
-            Ok(before) if content.len() <= MAX_TEXT_BYTES => Some((before.unwrap_or_default(), content.to_string())),
+            Ok(before) if content.len() <= MAX_TEXT_BYTES => {
+                Some((before.unwrap_or_default(), content.to_string()))
+            }
             _ => None,
         };
         writes.push(CellWrite {

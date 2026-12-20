@@ -3,11 +3,12 @@
 //!
 //! `ultron mcp` with none of these subcommands is Ultron's own stdio MCP server for Claude Code, a different program.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use mcp::config::{LoadedConfig, Scope, ServerEntry, load_config, tool_exposure, validate_server_config};
 use mcp::runtime::{TransportSpec, transport_spec};
 use mcp::{Client, ClientOptions, ConnState, RequestOptions, Transport};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -303,7 +304,7 @@ pub fn run(argv: &[String], env: &Env, out: &mut dyn std::io::Write, err: &mut d
     }
 }
 
-fn parse_pairs(option: &str, pairs: Option<&Vec<String>>, io: &mut Io) -> Option<Map<String, Value>> {
+fn parse_pairs(option: &str, pairs: Option<&Vec<String>>, io: &mut Io) -> Option<Map> {
     let mut record = Map::new();
     for pair in pairs.into_iter().flatten() {
         match pair.find('=') {
@@ -350,7 +351,7 @@ fn check_misplaced_add_option(parsed: &Parsed, is_http: bool, io: &mut Io) -> bo
     false
 }
 
-fn build_http_server_config(url: &str, parsed: &Parsed, io: &mut Io) -> Option<Map<String, Value>> {
+fn build_http_server_config(url: &str, parsed: &Parsed, io: &mut Io) -> Option<Map> {
     let value = |k: &str| parsed.values.get(k).cloned().flatten();
     let mut headers = parse_pairs("header", parsed.lists.get("header"), io)?;
     if let Some(bearer) = value("bearer-token-env-var") {
@@ -379,12 +380,12 @@ fn build_http_server_config(url: &str, parsed: &Parsed, io: &mut Io) -> Option<M
     Some(config)
 }
 
-fn build_stdio_server_config(command: &[String], parsed: &Parsed, io: &mut Io) -> Option<Map<String, Value>> {
+fn build_stdio_server_config(command: &[String], parsed: &Parsed, io: &mut Io) -> Option<Map> {
     let env_pairs = parse_pairs("env", parsed.lists.get("env"), io)?;
     let mut config = Map::new();
     config.insert("command".into(), Value::String(command[0].clone()));
     if command.len() > 1 {
-        config.insert("args".into(), json!(command[1..]));
+        config.insert("args".into(), json!(command[1..].to_vec()));
     }
     if !env_pairs.is_empty() {
         config.insert("env".into(), Value::Object(env_pairs));
@@ -436,7 +437,7 @@ fn build_server_config(
     command: &[String],
     parsed: &Parsed,
     io: &mut Io,
-) -> Option<Map<String, Value>> {
+) -> Option<Map> {
     let mut config = match url {
         Some(url) => build_http_server_config(url, parsed, io)?,
         None => build_stdio_server_config(command, parsed, io)?,
@@ -449,7 +450,7 @@ fn build_server_config(
     Some(config)
 }
 
-fn server_may_need_sign_in(validated: &Map<String, Value>) -> bool {
+fn server_may_need_sign_in(validated: &Map) -> bool {
     validated.contains_key("url")
         && !validated
             .get("headers")
@@ -739,7 +740,7 @@ fn connect(entry: &ServerEntry, env: &Env) -> Connection {
         request_timeout: Some(Duration::from_secs_f64((timeout * 1000.0).max(0.0) / 1000.0)),
         roots: Some(vec![json!({
             "uri": file_url(&env.cwd),
-            "name": env.cwd.file_name().map_or_default(|n| n.to_string_lossy().into_owned()),
+            "name": env.cwd.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         })]),
         ..ClientOptions::default()
     });
@@ -756,11 +757,11 @@ fn connect(entry: &ServerEntry, env: &Env) -> Connection {
     }
 }
 
-fn describe_transport(config: &Map<String, Value>) -> String {
+fn describe_transport(config: &Map) -> String {
     if let Some(url) = config.get("url").and_then(Value::as_str) {
         return url.to_string();
     }
-    let mut parts = vec![config.get("command").map_or_default(|v| jsrt::value::string(Some(v)))];
+    let mut parts = vec![config.get("command").map_or_else(String::new, |v| jsrt::value::string(Some(v)))];
     parts.extend(
         config
             .get("args")
@@ -772,7 +773,7 @@ fn describe_transport(config: &Map<String, Value>) -> String {
     parts.join(" ")
 }
 
-fn build_server_report(entry: &ServerEntry, env: &Env) -> (Map<String, Value>, bool) {
+fn build_server_report(entry: &ServerEntry, env: &Env) -> (Map, bool) {
     let exposure = if entry.config.get("exposure").and_then(Value::as_str) == Some("hidden") {
         "hidden"
     } else {
@@ -793,7 +794,7 @@ fn build_server_report(entry: &ServerEntry, env: &Env) -> (Map<String, Value>, b
     let connection = connect(entry, env);
     report.insert("state".into(), connection.state.into());
     report.insert("tools".into(), json!(connection.tools));
-    let overrides: Map<String, Value> = connection
+    let overrides: Map = connection
         .tools
         .iter()
         .filter_map(|tool| {
@@ -819,13 +820,13 @@ fn build_server_report(entry: &ServerEntry, env: &Env) -> (Map<String, Value>, b
     (report, failed)
 }
 
-fn format_tool_list(report: &Map<String, Value>, tools: &[&str]) -> String {
+fn format_tool_list(report: &Map, tools: &[&str]) -> String {
     let shown: Vec<String> = tools
         .iter()
         .map(|t| {
             match report
                 .get("toolExposure")
-                .and_then(|e| e.get(*t))
+                .and_then(|e| e.get(t))
                 .and_then(Value::as_str)
             {
                 Some(e) => format!("{t} [{e}]"),
@@ -836,9 +837,9 @@ fn format_tool_list(report: &Map<String, Value>, tools: &[&str]) -> String {
     shown.join(", ")
 }
 
-fn log_server_report(report: &Map<String, Value>, io: &mut Io) {
+fn log_server_report(report: &Map, io: &mut Io) {
     let str_of = |k: &str| report.get(k).and_then(Value::as_str).unwrap_or_default();
-    let tools: Vec<&str> = report["tools"]
+    let tools: Vec<&str> = report.at("tools")
         .as_array()
         .into_iter()
         .flatten()
@@ -879,7 +880,7 @@ fn log_server_report(report: &Map<String, Value>, io: &mut Io) {
 }
 
 fn list(loaded: &LoadedConfig, as_json: bool, note: Option<String>, env: &Env, agent_dir: &Path, io: &mut Io) -> i32 {
-    let mut reports: Vec<Map<String, Value>> = Vec::new();
+    let mut reports: Vec<Map> = Vec::new();
     let mut failed = !loaded.errors.is_empty();
     for entry in &loaded.servers {
         let (report, server_failed) = build_server_report(entry, env);
@@ -889,7 +890,7 @@ fn list(loaded: &LoadedConfig, as_json: bool, note: Option<String>, env: &Env, a
     if as_json {
         let mut value = json!({"servers": reports, "errors": loaded.errors});
         if let Some(note) = &note {
-            value["note"] = Value::String(note.clone());
+            value.set("note", Value::String(note.clone()));
         }
         io.log(&jsrt::json::stringify_pretty(&value));
         return i32::from(failed);

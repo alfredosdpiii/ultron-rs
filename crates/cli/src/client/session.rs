@@ -8,9 +8,10 @@
 //! away (a new server generation is started, which brings up a new coordinator), the link re-attaches, subscribes
 //! again and reports `{"type": "connection", "state": "reconnecting" | "rejoined" | "lost"}` to its watcher.
 
+use crate::json_ext::JsonExt;
 use crate::client::radius::{ConnectionState, RadiusClientReconnect, ReconnectClient};
 use crate::client::runtime::{CallError, Connection};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use server::radius_relay::RelayAuthResolver;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -141,7 +142,7 @@ pub fn select_remote_session(
 }
 
 fn select_named_session(id: &str, name: Option<&String>, sessions: &[Value], radius: bool) -> Result<Selected, String> {
-    if sessions.iter().any(|s| s["sessionId"] == json!(id)) {
+    if sessions.iter().any(|s| s.at("sessionId").as_str() == Some(id)) {
         return Ok(Selected::Existing {
             session_id: id.to_string(),
             rename: name.cloned(),
@@ -152,15 +153,15 @@ fn select_named_session(id: &str, name: Option<&String>, sessions: &[Value], rad
     }
     let mut options = json!({"id": id});
     if let Some(name) = name {
-        options["name"] = json!(name);
+        options.set("name", json!(name));
     }
     Ok(Selected::Create(options))
 }
 
 fn newest_session_id(sessions: &[Value]) -> Option<String> {
-    let text = |s: &Value, key: &str| s[key].as_str().unwrap_or_default().to_string();
+    let text = |s: &Value, key: &str| s.at(key).as_str().unwrap_or_default().to_string();
     let newest = sessions.iter().min_by(|a, b| {
-        let modified = |s: &Value| s["modifiedAt"].as_f64().unwrap_or(0.0);
+        let modified = |s: &Value| s.at("modifiedAt").as_f64().unwrap_or(0.0);
         modified(b)
             .partial_cmp(&modified(a))
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -173,10 +174,10 @@ fn newest_session_id(sessions: &[Value]) -> Option<String> {
 fn build_create_options(selection: &RemoteSelection) -> Value {
     let mut options = json!({});
     if let Some(fork) = &selection.fork {
-        options["forkFromSessionId"] = json!(fork);
+        options.set("forkFromSessionId", json!(fork));
     }
     if let Some(name) = &selection.name {
-        options["name"] = json!(name);
+        options.set("name", json!(name));
     }
     options
 }
@@ -653,8 +654,8 @@ fn attach_ops_listener(connection: &Arc<Connection>, ops: &str, events: WatchSin
     connection.listen(
         ops,
         Box::new(move |member, value| match member {
-            "name" => events(json!({"type": "session_name", "name": value["name"]})),
-            "health" if value["stuck"] == true => events(json!({"type": "run_stuck", "health": value})),
+            "name" => events(json!({"type": "session_name", "name": value.at("name")})),
+            "health" if value.at("stuck").as_bool() == Some(true) => events(json!({"type": "run_stuck", "health": value})),
             _ => {}
         }),
     );
@@ -664,8 +665,8 @@ fn attach_transcript_listener(connection: &Arc<Connection>, transcript: &str, ev
     connection.listen(
         transcript,
         Box::new(move |_, value| {
-            if !value["event"].is_null() {
-                events(value["event"].clone());
+            if !value.at("event").is_null() {
+                events(value.at("event").clone());
             }
         }),
     );
@@ -867,7 +868,7 @@ impl SessionLink {
     /// Create a session (`ultron.session-management.create` options); returns its id.
     pub fn create(&mut self, options: Value) -> Result<String, String> {
         let summary = self.shared.management("create", json!([options]))?.unwrap_or_default();
-        let id = summary["sessionId"].as_str().unwrap_or_default().to_string();
+        let id = summary.at("sessionId").as_str().unwrap_or_default().to_string();
         self.created.push(id.clone());
         Ok(id)
     }
@@ -896,8 +897,8 @@ impl SessionLink {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|s| s["sessionId"] == id)
-            .and_then(|s| s["sessionFile"].as_str().map(str::to_string)))
+            .find(|s| s.at("sessionId").as_str() == Some(id))
+            .and_then(|s| s.at("sessionFile").as_str().map(str::to_string)))
     }
 
     /// Attach to session `id` (replacing the current one): its services subscribed, its transcript followed.
@@ -930,7 +931,7 @@ impl SessionLink {
             .transcript
             .as_ref()
             .and_then(|t| state.connection.state(t, "state"))
-            .map_or(Value::Null, |s| s["snapshot"].clone())
+            .map_or(Value::Null, |s| s.at("snapshot").clone())
     }
 
     /// Run a session operation (`session_core::core::Op` as JSON) on the attached session's worker.

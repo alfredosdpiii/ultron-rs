@@ -2,6 +2,7 @@
 
 mod dispatch;
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl App {
@@ -25,10 +26,10 @@ impl App {
         let prompts: Vec<TimedPrompt> = self
             .transcript
             .iter()
-            .filter(|m| m["role"] == "user")
+            .filter(|m| m.at("role").as_str() == Some("user"))
             .map(|m| TimedPrompt {
                 text: message_text(m).trim().to_string(),
-                timestamp: m["timestamp"].as_i64().unwrap_or(0),
+                timestamp: m.at("timestamp").as_i64().unwrap_or(0),
             })
             .filter(|p| !p.text.is_empty())
             .collect();
@@ -191,12 +192,12 @@ impl App {
     /// `#serveExtensionUI` for `/mcp` and the MCP gateway: dialogs open the selector or a text input (one at a
     /// time, in order), `notify` shows in the status line.
     pub(super) fn extension_ui(&mut self, request: Value) {
-        match request["method"].as_str().unwrap_or_default() {
+        match request.at("method").as_str().unwrap_or_default() {
             "select" | "input" => {
                 self.extension_dialogs.push_back(request);
                 self.next_extension_dialog();
             }
-            "notify" => self.show_status(request["message"].as_str().unwrap_or_default()),
+            "notify" => self.show_status(request.at("message").as_str().unwrap_or_default()),
             _ => {}
         }
     }
@@ -221,11 +222,11 @@ impl App {
         let Some(request) = self.extension_dialogs.pop_front() else {
             return;
         };
-        let id = request["id"].as_str().unwrap_or_default().to_string();
-        let title = request["title"].as_str().unwrap_or_default();
-        match request["method"].as_str().unwrap_or_default() {
+        let id = request.at("id").as_str().unwrap_or_default().to_string();
+        let title = request.at("title").as_str().unwrap_or_default();
+        match request.at("method").as_str().unwrap_or_default() {
             "select" => {
-                let items = request["options"]
+                let items = request.at("options")
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -243,7 +244,7 @@ impl App {
                     Rc::clone(&self.theme),
                     self.keys.clone(),
                     title,
-                    request["timeout"].as_u64(),
+                    request.at("timeout").as_u64(),
                     None,
                     self.now(),
                 );
@@ -264,7 +265,7 @@ impl App {
         {
             let id = id.clone();
             self.panel.take();
-            self.answer_extension_dialog(&id, serde_json::json!({ "cancelled": true }));
+            self.answer_extension_dialog(&id, json!({ "cancelled": true }));
         }
     }
 
@@ -286,7 +287,7 @@ impl App {
         match std::mem::replace(&mut self.panel, panel) {
             Some(Panel::ExtensionInput { id, .. }) => self.send(LaneCommand::ExtensionUiRespond {
                 id,
-                answer: serde_json::json!({ "cancelled": true }),
+                answer: json!({ "cancelled": true }),
             }),
             Some(Panel::OAuthLogin(_, LoginFlow::Client(id))) => {
                 self.send(LaneCommand::LoginReply { id, answer: None });
@@ -315,8 +316,8 @@ impl App {
                 .transcript
                 .iter()
                 .rev()
-                .find(|m| m["role"] == "assistant")
-                .is_some_and(|m| m["stopReason"] == "error");
+                .find(|m| m.at("role").as_str() == Some("assistant"))
+                .is_some_and(|m| m.at("stopReason").as_str() == Some("error"));
         let outcome = if errored {
             crate::notify::TurnOutcome::Error
         } else {
@@ -604,29 +605,29 @@ impl App {
         if entries.is_empty() {
             return;
         }
-        let start = entries.iter().rposition(|e| e["type"] == "compaction").unwrap_or(0);
+        let start = entries.iter().rposition(|e| e.at("type").as_str() == Some("compaction")).unwrap_or(0);
         let entries = &entries[start..];
         self.chat.clear();
         let mut messages = Vec::new();
         let mut compacted_at = None;
         self.path_usage = Value::Null;
-        let mut usage = serde_json::Map::new();
+        let mut usage = ultron_json::JsonMap::new();
         for entry in entries {
             self.chat.add_entry(entry);
-            match entry["type"].as_str() {
+            match entry.at("type").as_str() {
                 Some("compaction") => {
-                    messages.extend(entry["retainedTail"].as_array().cloned().unwrap_or_default());
+                    messages.extend(entry.at("retainedTail").as_array().cloned().unwrap_or_default());
                     compacted_at = Some(messages.len());
                 }
-                Some("message") => messages.push(entry["message"].clone()),
+                Some("message") => messages.push(entry.at("message").clone()),
                 Some("branch_summary") => {
                     for key in ["input", "output", "cacheRead", "cacheWrite"] {
-                        let add = entry["usage"][key].as_u64().unwrap_or(0);
+                        let add = entry.at("usage").at(key).as_u64().unwrap_or(0);
                         let sum = usage.get(key).and_then(Value::as_u64).unwrap_or(0) + add;
                         usage.insert(key.into(), sum.into());
                     }
                     let cost = usage.get("cost").and_then(Value::as_f64).unwrap_or(0.0)
-                        + entry["usage"]["cost"]["total"].as_f64().unwrap_or(0.0);
+                        + entry.at("usage").at("cost").at("total").as_f64().unwrap_or(0.0);
                     usage.insert("cost".into(), cost.into());
                 }
                 _ => {}

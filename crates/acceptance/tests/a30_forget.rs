@@ -11,7 +11,8 @@ use kernel::store::FileDocumentStore;
 use kernel::{HostHandler, Signal};
 use kernel_apis::memory::MemoryBackend;
 use kernel_apis::{KernelApis, MemoryApi, MemoryService, worker_gate};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +47,7 @@ impl MemoryBackend for Hindsight {
     fn namespace(&self) -> String {
         "fake://a30".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({"session": ["ultron:session:a30"], "project": ["ultron:project:a30"], "global": ["ultron:global:a30"]})
             .as_object()
             .unwrap()
@@ -64,7 +65,7 @@ impl MemoryBackend for Hindsight {
         }
         let results: Vec<Value> = visible
             .into_iter()
-            .filter(|(_, _, tags)| *tags == request["tags"])
+            .filter(|(_, _, tags)| *tags == request.at("tags"))
             .map(|(id, text, tags)| json!({"id": format!("unit-{id}"), "document_id": id, "text": text, "tags": tags}))
             .collect();
         Ok(json!({"results": results}))
@@ -72,12 +73,12 @@ impl MemoryBackend for Hindsight {
     fn retain(&self, request: &Value, _: &Signal) -> Result<Value, String> {
         let mut bank = self.bank();
         bank.retain += 1;
-        let item = &request["items"][0];
-        let id = item["document_id"].as_str().unwrap().to_string();
+        let item = &request.at("items").idx(0);
+        let id = item.at("document_id").as_str().unwrap().to_string();
         let document = (
             id.clone(),
-            item["content"].as_str().unwrap().to_string(),
-            item["tags"].clone(),
+            item.at("content").as_str().unwrap().to_string(),
+            item.at("tags").clone(),
         );
         match bank.documents.iter_mut().find(|d| d.0 == id) {
             Some(existing) => *existing = document,
@@ -116,7 +117,7 @@ fn services(store: &Path, bank: &Hindsight) -> impl Fn(&str, Value) -> Result<Va
     )
     .unwrap();
     let refuse: Arc<dyn HostHandler> =
-        Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Err(format!("Unknown host request: {kind}")));
+        Arc::new(|kind: &str, _: Map, _: &Signal| Err(format!("Unknown host request: {kind}")));
     let local = session_core::services::LocalServices::worker(Box::new(
         kernel_apis::artifacts::FileKeyedDocuments::new(store.with_file_name("local.json")),
     ));
@@ -138,19 +139,19 @@ fn latest(list: &Value, memory_id: &Value) -> Value {
     list.as_array()
         .unwrap()
         .iter()
-        .rfind(|op| op["memoryId"] == *memory_id && op["kind"] != "get" && op["phase"] == "backend")
+        .rfind(|op| op.at("memoryId") == *memory_id && op.at("kind") != "get" && op.at("phase") == "backend")
         .cloned()
         .unwrap_or(Value::Null)
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    _root: crate::common::temp::TempDir,
     cwd: PathBuf,
     store: PathBuf,
 }
 
 fn fixture() -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let cwd = root.path().join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::write(cwd.join("AGENTS.md"), AGENTS_MD).unwrap();
@@ -181,72 +182,72 @@ fn acceptance_a30_forgotten_and_corrected_memories_leave_every_view_agents_md_is
 
     let forget_me = call("memory.propose", json!({"text": FORGET_TEXT, "evidence": evidence()})).unwrap();
     let correct_me = call("memory.propose", json!({"text": OLD_CLAIM, "evidence": evidence()})).unwrap();
-    assert_eq!(forget_me["state"], "stored");
-    assert_eq!(correct_me["state"], "stored");
+    assert_eq!(forget_me.at("state"), "stored");
+    assert_eq!(correct_me.at("state"), "stored");
     let before = call("memory.prepare", json!({"query": "project facts", "taskId": "before"})).unwrap();
-    let context = before["context"].as_str().unwrap();
+    let context = before.at("context").as_str().unwrap();
     assert!(context.contains(FORGET_TEXT) && context.contains(OLD_CLAIM));
 
     // Forget: the backend delete runs and its completion is recorded, not merely requested.
-    let forgotten = call("memory.forget", json!({"id": forget_me["memoryId"]})).unwrap();
+    let forgotten = call("memory.forget", json!({"id": forget_me.at("memoryId")})).unwrap();
     assert_eq!(
-        (&forgotten["kind"], &forgotten["state"], &forgotten["memoryId"]),
-        (&json!("forget"), &json!("forgotten"), &forget_me["memoryId"])
+        (forgotten.at("kind").as_value(), forgotten.at("state").as_value(), forgotten.at("memoryId").as_value()),
+        (&json!("forget"), &json!("forgotten"), forget_me.at("memoryId").as_value())
     );
-    assert_eq!(bank.bank().delete, vec![forget_me["memoryId"].as_str().unwrap()]);
+    assert_eq!(bank.bank().delete, vec![forget_me.at("memoryId").as_str().unwrap()]);
     assert!(
         !bank
             .bank()
             .documents
             .iter()
-            .any(|d| forget_me["memoryId"] == d.0.as_str())
+            .any(|d| forget_me.at("memoryId") == d.0.as_str())
     );
 
     // Correct: the old claim is superseded in place; history links, it does not rewrite.
     let corrected = call(
         "memory.correct",
-        json!({"id": correct_me["memoryId"], "text": NEW_CLAIM, "evidence": [{"ref": "user:correction"}]}),
+        json!({"id": correct_me.at("memoryId"), "text": NEW_CLAIM, "evidence": [{"ref": "user:correction"}]}),
     )
     .unwrap();
     assert_eq!(
-        (&corrected["kind"], &corrected["state"], &corrected["memoryId"]),
-        (&json!("correct"), &json!("stored"), &correct_me["memoryId"])
+        (corrected.at("kind").as_value(), corrected.at("state").as_value(), corrected.at("memoryId").as_value()),
+        (&json!("correct"), &json!("stored"), correct_me.at("memoryId").as_value())
     );
-    assert_ne!(corrected["textHash"], correct_me["textHash"]);
+    assert_ne!(corrected.at("textHash"), correct_me.at("textHash"));
 
     // Later prepare results carry neither the forgotten text nor the superseded claim.
     let after = call("memory.prepare", json!({"query": "project facts", "taskId": "after"})).unwrap();
-    let context = after["context"].as_str().unwrap();
+    let context = after.at("context").as_str().unwrap();
     assert!(!context.contains(FORGET_TEXT) && !context.contains(OLD_CLAIM) && context.contains(NEW_CLAIM));
     let why = call("memory.why", json!({"taskId": "after"})).unwrap();
-    let ids: Vec<Value> = why[0]["references"]
+    let ids: Vec<Value> = why.idx(0).at("references")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["id"].clone())
+        .map(|r| r.at("id").clone())
         .collect();
     assert_eq!(
         ids,
-        vec![json!(format!("unit-{}", correct_me["memoryId"].as_str().unwrap()))]
+        vec![json!(format!("unit-{}", correct_me.at("memoryId").as_str().unwrap()))]
     );
 
     // get: forgotten is refused; corrected shows only the new content.
-    let error = call("memory.get", json!({"id": forget_me["memoryId"]})).unwrap_err();
+    let error = call("memory.get", json!({"id": forget_me.at("memoryId")})).unwrap_err();
     assert!(error.contains("FORGOTTEN"), "{error}");
-    let got = call("memory.get", json!({"id": correct_me["memoryId"]})).unwrap();
+    let got = call("memory.get", json!({"id": correct_me.at("memoryId")})).unwrap();
     assert_eq!(
-        (&got["state"], &got["content"], &got["operation"]["kind"]),
+        (got.at("state").as_value(), got.at("content").as_value(), got.at("operation").at("kind").as_value()),
         (&json!("stored"), &json!(NEW_CLAIM), &json!("correct"))
     );
 
     // list: forgotten is marked, content never appears.
     let list = call("memory.list", json!({})).unwrap();
-    let last = latest(&list, &forget_me["memoryId"]);
-    assert_eq!((&last["kind"], &last["state"]), (&json!("forget"), &json!("forgotten")));
-    let last = latest(&list, &correct_me["memoryId"]);
-    assert_eq!((&last["kind"], &last["state"]), (&json!("correct"), &json!("stored")));
+    let last = latest(&list, forget_me.at("memoryId").as_value());
+    assert_eq!((last.at("kind").as_value(), last.at("state").as_value()), (&json!("forget"), &json!("forgotten")));
+    let last = latest(&list, correct_me.at("memoryId").as_value());
+    assert_eq!((last.at("kind").as_value(), last.at("state").as_value()), (&json!("correct"), &json!("stored")));
     // The rendered `/memory list` view, as the TUI shows it: the inspector's answer, formatted.
-    let runtime = |kind: &str, payload: Map<String, Value>, _: &Signal| call(kind, Value::Object(payload));
+    let runtime = |kind: &str, payload: Map, _: &Signal| call(kind, Value::Object(payload));
     let runtime: &dyn HostHandler = &runtime;
     let inspected = session_core::inspect::inspect(Some(runtime), "memory.list", json!({}), &Signal::new()).unwrap();
     assert_eq!(inspected, list);
@@ -285,17 +286,17 @@ fn acceptance_a30_a_lagging_backend_index_cannot_reinject_a_forgotten_memory() {
     let call = services(&f.store, &bank);
     let secret = call("memory.propose", json!({"text": FORGET_TEXT, "evidence": evidence()})).unwrap();
     call("memory.propose", json!({"text": NEW_CLAIM, "evidence": evidence()})).unwrap();
-    call("memory.forget", json!({"id": secret["memoryId"]})).unwrap();
+    call("memory.forget", json!({"id": secret.at("memoryId")})).unwrap();
 
     bank.bank().stale_index = true;
     let prepared = call("memory.prepare", json!({"query": "facts", "taskId": "stale"})).unwrap();
     assert_eq!(bank.bank().recall, 1);
-    assert!(!prepared["context"].as_str().unwrap().contains(FORGET_TEXT));
-    let texts: Vec<Value> = prepared["results"]
+    assert!(!prepared.at("context").as_str().unwrap().contains(FORGET_TEXT));
+    let texts: Vec<Value> = prepared.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["text"].clone())
+        .map(|r| r.at("text").clone())
         .collect();
     assert_eq!(texts, vec![json!(NEW_CLAIM)]);
 }
@@ -307,29 +308,29 @@ fn acceptance_a30_forgetting_persists_across_a_new_service_instance_on_the_same_
     let bank = Hindsight::default();
     let first = services(&f.store, &bank);
     let secret = first("memory.propose", json!({"text": FORGET_TEXT, "evidence": evidence()})).unwrap();
-    first("memory.forget", json!({"id": secret["memoryId"]})).unwrap();
+    first("memory.forget", json!({"id": secret.at("memoryId")})).unwrap();
 
     // A fresh worker service (as after a restart) over the same session store and bank.
     bank.bank().stale_index = true;
     let second = services(&f.store, &bank);
     let list = second("memory.list", json!({})).unwrap();
-    let last = latest(&list, &secret["memoryId"]);
-    assert_eq!((&last["kind"], &last["state"]), (&json!("forget"), &json!("forgotten")));
+    let last = latest(&list, secret.at("memoryId").as_value());
+    assert_eq!((last.at("kind").as_value(), last.at("state").as_value()), (&json!("forget"), &json!("forgotten")));
     for (kind, payload) in [
-        ("memory.get", json!({"id": secret["memoryId"]})),
+        ("memory.get", json!({"id": secret.at("memoryId")})),
         (
             "memory.correct",
-            json!({"id": secret["memoryId"], "text": "resurrect", "evidence": [{"ref": "user:x"}]}),
+            json!({"id": secret.at("memoryId"), "text": "resurrect", "evidence": [{"ref": "user:x"}]}),
         ),
-        ("memory.forget", json!({"id": secret["memoryId"]})),
+        ("memory.forget", json!({"id": secret.at("memoryId")})),
     ] {
         let error = second(kind, payload).unwrap_err();
         assert!(error.contains("FORGOTTEN"), "{kind}: {error}");
     }
     let prepared = second("memory.prepare", json!({"query": "facts", "taskId": "restart"})).unwrap();
-    assert!(!prepared["context"].as_str().unwrap().contains(FORGET_TEXT));
+    assert!(!prepared.at("context").as_str().unwrap().contains(FORGET_TEXT));
     // Only the original delete reached the backend; refused retries do not re-dispatch.
-    assert_eq!(bank.bank().delete, vec![secret["memoryId"].as_str().unwrap()]);
+    assert_eq!(bank.bank().delete, vec![secret.at("memoryId").as_str().unwrap()]);
     assert_eq!(bank.bank().retain, 1);
     assert_eq!(std::fs::read(f.cwd.join("AGENTS.md")).unwrap(), agents_before);
 }

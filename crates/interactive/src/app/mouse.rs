@@ -6,17 +6,17 @@ use super::*;
 /// in its place, and the transcript with the rows of each item.
 #[derive(Clone, Debug, Default)]
 pub(super) struct MouseLayout {
-    pub(super) slot: Option<tui::Rect>,
-    pub(super) transcript: Option<tui::Rect>,
+    pub(super) slot: Option<tui::scroll_view::Rect>,
+    pub(super) transcript: Option<tui::scroll_view::Rect>,
     /// Header rows above the first transcript item.
     pub(super) header_rows: usize,
     pub(super) item_heights: Vec<usize>,
 }
 
-/// The dock slot's [`tui::MouseTarget`] id; transcript item `i` is `i + 1`.
+/// The dock slot's [`tui::fullscreen::MouseTarget`] id; transcript item `i` is `i + 1`.
 const SLOT_TARGET: usize = 0;
 
-/// The app's components for [`tui::FullscreenViewport::handle_input_with`]: they change themselves;
+/// The app's components for [`tui::fullscreen::FullscreenViewport::handle_input_with`]: they change themselves;
 /// what the app does about a selection or a settings change is collected and done after the gesture.
 pub(super) struct AppMouse<'a> {
     pub(super) layout: &'a MouseLayout,
@@ -35,10 +35,10 @@ pub(super) struct AppMouse<'a> {
 
 impl AppMouse<'_> {
     /// The dock slot's component (`event` in the slot's rows).
-    fn slot_mouse(&mut self, event: &tui::MouseEvent) -> Option<tui::MouseResult> {
+    fn slot_mouse(&mut self, event: &tui::mouse::MouseEvent) -> Option<tui::mouse::MouseResult> {
         if let Some(selection) = self.selection.as_mut() {
             let title = Text::new(&bold(&selection.title), 1, 1, None).render(event.width).len() as i64;
-            let local = tui::MouseEvent {
+            let local = tui::mouse::MouseEvent {
                 y: event.y - title,
                 ..*event
             };
@@ -58,13 +58,13 @@ impl AppMouse<'_> {
         }
     }
 
-    fn dispatch(&mut self, target: tui::MouseTarget, event: &tui::MouseEvent) -> Option<tui::MouseDispatch> {
+    fn dispatch(&mut self, target: tui::fullscreen::MouseTarget, event: &tui::mouse::MouseEvent) -> Option<tui::fullscreen::MouseDispatch> {
         let result = if target.id == SLOT_TARGET {
             self.slot_mouse(event)?
         } else {
             self.chat.handle_item_mouse(target.id - 1, event)?
         };
-        Some(tui::MouseDispatch { result, target })
+        Some(tui::fullscreen::MouseDispatch { result, target })
     }
 }
 
@@ -73,8 +73,8 @@ fn panel_mouse(
     theme: &Rc<Theme>,
     now: Instant,
     rows: usize,
-    event: &tui::MouseEvent,
-) -> Option<tui::MouseResult> {
+    event: &tui::mouse::MouseEvent,
+) -> Option<tui::mouse::MouseResult> {
     match panel {
         Panel::OAuthLogin(dialog, _) => dialog.handle_mouse(theme, event),
         Panel::LoginPrompt {
@@ -96,9 +96,9 @@ fn login_prompt_mouse(
     theme: &Theme,
     provider_name: &str,
     method: &str,
-    input: &mut tui::Input,
-    event: &tui::MouseEvent,
-) -> Option<tui::MouseResult> {
+    input: &mut tui::input::Input,
+    event: &tui::mouse::MouseEvent,
+) -> Option<tui::mouse::MouseResult> {
     let text = |s: &str| Text::new(s, 1, 0, None).render(event.width).len() as i64;
     let title = text(&theme.fg(Fg::Accent, &bold(&format!("Login to {provider_name}"))));
     let top = 1 + title + 1 + text(&theme.fg(Fg::Text, &format!("Enter {method}")));
@@ -106,15 +106,15 @@ fn login_prompt_mouse(
     if event.y < top || event.y >= top + rows {
         return None;
     }
-    input.handle_mouse(&tui::MouseEvent {
+    input.handle_mouse(&tui::mouse::MouseEvent {
         y: event.y - top,
         ..*event
     })
 }
 
-impl tui::MouseTargets for AppMouse<'_> {
-    fn dispatch_at(&mut self, event: &tui::MouseEvent) -> Option<tui::MouseDispatch> {
-        use tui::{MouseTarget, retarget_mouse_event};
+impl tui::fullscreen::MouseTargets for AppMouse<'_> {
+    fn dispatch_at(&mut self, event: &tui::mouse::MouseEvent) -> Option<tui::fullscreen::MouseDispatch> {
+        use tui::fullscreen::{MouseTarget, retarget_mouse_event};
         let (x, y) = (event.screen_x, event.screen_y);
         if let Some(rect) = self.layout.slot.filter(|r| r.contains(x, y)) {
             let target = MouseTarget {
@@ -146,7 +146,7 @@ impl tui::MouseTargets for AppMouse<'_> {
         None
     }
 
-    fn dispatch_to(&mut self, target: &tui::MouseTarget, event: &tui::MouseEvent) -> Option<tui::MouseDispatch> {
+    fn dispatch_to(&mut self, target: &tui::fullscreen::MouseTarget, event: &tui::mouse::MouseEvent) -> Option<tui::fullscreen::MouseDispatch> {
         self.dispatch(*target, event)
     }
 }

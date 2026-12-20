@@ -13,7 +13,8 @@ use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel::{Kernel, KernelOptions, Signal, Status};
 use kernel_apis::util::system_clock;
 use kernel_apis::{CodeSkillKind, CodeSkills, CodeSkillsOptions, KernelApis, SkillLoader, SkillsModule};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,7 +46,7 @@ const BROKEN_TEST: &str =
 /// The runtime guide's code-skills line (`CODE_SKILLS_PROMPT`).
 const CODE_SKILLS_PROMPT: &str = "- Save a working procedure that will recur as a tested code skill (`await skills.propose_code(...)`); reuse one with `from code_skills import <name>`. `help(skills)`.";
 
-fn payload(value: Value) -> Map<String, Value> {
+fn payload(value: Value) -> Map {
     value.as_object().unwrap().clone()
 }
 
@@ -100,11 +101,11 @@ fn run(kernel: &Kernel, code: &str) -> String {
 }
 
 fn states(skills: &CodeSkills, name: &str) -> Vec<Value> {
-    skills.history(Some(&json!(name))).unwrap()["versions"]
+    skills.history(Some(&json!(name))).unwrap().at("versions")
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| v["state"].clone())
+        .map(|v| v.at("state").clone())
         .collect()
 }
 
@@ -128,7 +129,7 @@ impl Profile {
     /// The system prompt of one `ultron -p` run in this profile.
     fn system_prompt(&self) -> String {
         let before = self.provider.requests().len();
-        common::stdout_of(&self.install.prompt("hi", &[]));
+        common::stdout_of(&self.install.prompt("hi", &[("ULTRON_BUNDLED_SKILLS", "off")]));
         self.provider.requests()[before].system()
     }
 }
@@ -156,10 +157,10 @@ fn acceptance_a53_a_proposed_skill_whose_test_fails_is_never_importable() {
     let dir = profile.dir();
     let skills = code_skills(&dir);
     let rejected = code(&skills, "slug", BROKEN, BROKEN_TEST, json!("first try"));
-    assert_eq!(rejected["status"], "rejected");
-    assert_eq!(rejected["test"]["passed"], false);
+    assert_eq!(rejected.at("status"), "rejected");
+    assert_eq!(rejected.at("test").at("passed"), false);
     assert!(
-        rejected["test"]["tests"][0]["error"]
+        rejected.at("test").at("tests").idx(0).at("error")
             .as_str()
             .unwrap()
             .contains("AssertionError")
@@ -173,20 +174,20 @@ fn acceptance_a53_a_proposed_skill_whose_test_fails_is_never_importable() {
     assert!(run(&fresh, "import code_skills.slug").starts_with("ERROR ModuleNotFoundError"));
     // A test with no test functions, and a skill that does not import, fail too.
     let empty = code(&skills, "slug", SLUG_V1, "x = 1\n", json!("no tests"));
-    assert_eq!(empty["status"], "rejected");
-    assert!(empty["test"]["error"].as_str().unwrap().contains("no test_* functions"));
+    assert_eq!(empty.at("status"), "rejected");
+    assert!(empty.at("test").at("error").as_str().unwrap().contains("no test_* functions"));
     let syntax = code(&skills, "slug", "def slugify(:\n", SLUG_TEST_V1, json!("typo"));
-    assert_eq!(syntax["status"], "rejected");
-    assert!(syntax["test"]["error"].as_str().unwrap().contains("SyntaxError"));
+    assert_eq!(syntax.at("status"), "rejected");
+    assert!(syntax.at("test").at("error").as_str().unwrap().contains("SyntaxError"));
     assert!(run(&fresh, "from code_skills import slug").starts_with("ERROR ImportError"));
 
     // Once a version is active, a failing successor never replaces it.
     assert_eq!(
-        code(&skills, "slug", SLUG_V1, SLUG_TEST_V1, json!("ok"))["status"],
+        code(&skills, "slug", SLUG_V1, SLUG_TEST_V1, json!("ok")).at("status"),
         "active"
     );
     let regression = code(&skills, "slug", BROKEN, BROKEN_TEST, json!("regression"));
-    assert_eq!(regression["status"], "rejected");
+    assert_eq!(regression.at("status"), "rejected");
     assert_eq!(
         run(
             &kernel(&dir, None),
@@ -208,7 +209,7 @@ fn acceptance_a53_a_proposed_skill_whose_test_fails_is_never_importable() {
 
 #[test]
 fn acceptance_a53_the_test_runs_in_a_fresh_isolated_kernel_without_host_capabilities() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let skills = code_skills(&root.path().join("skills"));
     let probe = code(
         &skills,
@@ -217,13 +218,13 @@ fn acceptance_a53_the_test_runs_in_a_fresh_isolated_kernel_without_host_capabili
         "import os\nfrom code_skills import probe\ndef test_fresh_kernel():\n    assert \"state\" not in globals() or globals()[\"state\"] == {}\n    assert os.path.basename(os.getcwd()).startswith(\"ultron-skill-test-\")\nasync def test_no_host():\n    import __main__\n    assert \"skills\" not in globals()\n    try:\n        await __main__._STATE.namespace[\"skills\"].list()\n    except RuntimeError as error:\n        assert \"unavailable\" in str(error)\n    else:\n        raise AssertionError(\"host request succeeded\")\n",
         json!({"ref": "isolation"}),
     );
-    assert_eq!(probe["status"], "active", "{probe}");
+    assert_eq!(probe.at("status"), "active", "{probe}");
     assert_eq!(
-        probe["test"]["tests"],
+        probe.at("test").at("tests"),
         json!([{"name": "test_fresh_kernel", "ok": true}, {"name": "test_no_host", "ok": true}])
     );
     // The proposal holds no secret, and the check that cleared it is recorded.
-    assert_eq!(probe["secretCheck"], json!({"status": "clean"}));
+    assert_eq!(probe.at("secretCheck"), json!({"status": "clean"}));
 }
 
 #[test]
@@ -237,8 +238,8 @@ fn acceptance_a53_a_passing_skill_is_importable_listed_and_survives_worker_resta
         &proposer,
         &format!(
             "r = await skills.propose_code(\"slug\", {}, {}, {{\"task\": \"slugs\", \"worked\": True}})\nprint(r[\"status\"], r[\"version\"], r[\"import\"])",
-            serde_json::to_string(SLUG_V1).unwrap(),
-            serde_json::to_string(SLUG_TEST_V1).unwrap()
+            ultron_json::to_json_string(&SLUG_V1),
+            ultron_json::to_json_string(&SLUG_TEST_V1)
         ),
     );
     assert_eq!(output, "active 1 from code_skills import slug");
@@ -249,20 +250,20 @@ fn acceptance_a53_a_passing_skill_is_importable_listed_and_survives_worker_resta
     );
     // The journal recorded the outcome.
     let journal = store.read().unwrap().unwrap();
-    let records = journal["code"].as_array().unwrap();
+    let records = journal.at("code").as_array().unwrap();
     assert_eq!(records.len(), 1);
     let record = &records[0];
     assert_eq!(
         (
-            &record["action"],
-            &record["name"],
-            &record["version"],
-            &record["status"]
+            record.at("action").as_value(),
+            record.at("name").as_value(),
+            record.at("version").as_value(),
+            record.at("status").as_value()
         ),
         (&json!("propose_code"), &json!("slug"), &json!(1), &json!("active"))
     );
     assert_eq!(
-        (&record["test"]["passed"], &record["test"]["tests"]),
+        (record.at("test").at("passed").as_value(), record.at("test").at("tests").as_value()),
         (&json!(true), &json!(1))
     );
     proposer.shutdown();
@@ -273,10 +274,10 @@ fn acceptance_a53_a_passing_skill_is_importable_listed_and_survives_worker_resta
     assert_eq!(listed.len(), 1);
     assert_eq!(
         (
-            &listed[0]["name"],
-            &listed[0]["version"],
-            &listed[0]["kind"],
-            &listed[0]["doc"]
+            listed[0].at("name").as_value(),
+            listed[0].at("version").as_value(),
+            listed[0].at("kind").as_value(),
+            listed[0].at("doc").as_value()
         ),
         (
             &json!("slug"),
@@ -285,10 +286,10 @@ fn acceptance_a53_a_passing_skill_is_importable_listed_and_survives_worker_resta
             &json!("Turn free text into URL slugs.")
         )
     );
-    let functions = listed[0]["functions"].as_array().unwrap();
+    let functions = listed[0].at("functions").as_array().unwrap();
     assert_eq!(functions.len(), 1);
     assert_eq!(
-        (&functions[0]["name"], &functions[0]["signature"]),
+        (functions[0].at("name").as_value(), functions[0].at("signature").as_value()),
         (&json!("slugify"), &json!("slugify(text: str) -> str"))
     );
     // The tool description's listing names the active skill.
@@ -328,14 +329,14 @@ fn acceptance_a53_rollback_follows_refinement_semantics_and_never_leaves_a_stale
     let dir = profile.dir();
     let skills = code_skills(&dir);
     assert_eq!(
-        code(&skills, "slug", SLUG_V1, SLUG_TEST_V1, json!("v1"))["status"],
+        code(&skills, "slug", SLUG_V1, SLUG_TEST_V1, json!("v1")).at("status"),
         "active"
     );
     let live = kernel(&dir, None);
     assert_eq!(run(&live, "from code_skills import slug\nslug.slugify('A b')"), "'a-b'");
     let second = code(&skills, "slug", SLUG_V2, SLUG_TEST_V2, json!("v2"));
     assert_eq!(
-        (&second["status"], &second["version"], &second["previous"]),
+        (second.at("status").as_value(), second.at("version").as_value(), second.at("previous").as_value()),
         (&json!("active"), &json!(2), &json!(1))
     );
     assert_eq!(run(&live, "from code_skills import slug\nslug.slugify('A b')"), "'a_b'");
@@ -358,11 +359,11 @@ fn acceptance_a53_rollback_follows_refinement_semantics_and_never_leaves_a_stale
         "1 a-b"
     );
     assert_eq!(std::fs::read_to_string(dir.join("slug/skill.py")).unwrap(), SLUG_V1);
-    let versions: Vec<(Value, Value)> = skills.history(Some(&json!("slug"))).unwrap()["versions"]
+    let versions: Vec<(Value, Value)> = skills.history(Some(&json!("slug"))).unwrap().at("versions")
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| (v["version"].clone(), v["state"].clone()))
+        .map(|v| (v.at("version").clone(), v.at("state").clone()))
         .collect();
     assert_eq!(
         versions,
@@ -386,7 +387,7 @@ fn acceptance_a53_rollback_follows_refinement_semantics_and_never_leaves_a_stale
     // A later passing proposal starts a fresh chain.
     let third = code(&skills, "slug", SLUG_V1, SLUG_TEST_V1, json!("v3"));
     assert_eq!(
-        (&third["status"], &third["version"], &third["previous"]),
+        (third.at("status").as_value(), third.at("version").as_value(), third.at("previous").as_value()),
         (&json!("active"), &json!(3), &Value::Null)
     );
     // A file tampered with after activation is refused rather than imported.
@@ -400,12 +401,12 @@ fn acceptance_a53_rollback_follows_refinement_semantics_and_never_leaves_a_stale
 
 #[test]
 fn acceptance_a53_a_proposal_holding_a_secret_is_refused_before_anything_is_written() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let dir = root.path().join("skills");
     let skills = code_skills(&dir);
     let clean = code(&skills, "slug", SLUG_V1, SLUG_TEST_V1, json!("slugs for the blog"));
     assert_eq!(
-        (&clean["status"], &clean["secretCheck"]),
+        (clean.at("status").as_value(), clean.at("secretCheck").as_value()),
         (&json!("active"), &json!({"status": "clean"}))
     );
     // A key in the source, the test or the evidence refuses the proposal; no version directory is created.
@@ -428,22 +429,22 @@ fn acceptance_a53_a_proposal_holding_a_secret_is_refused_before_anything_is_writ
         let refused = code(&skills, name, source, test, json!(evidence));
         assert_eq!(
             (
-                &refused["status"],
-                &refused["version"],
-                &refused["test"],
-                &refused["secretCheck"]["status"]
+                refused.at("status").as_value(),
+                refused.at("version").as_value(),
+                refused.at("test").as_value(),
+                refused.at("secretCheck").at("status").as_value()
             ),
             (&json!("refused"), &Value::Null, &Value::Null, &json!("sensitive")),
             "{name}: {refused}"
         );
-        assert!(refused["reason"].as_str().unwrap().contains("secret or credential"));
+        assert!(refused.at("reason").as_str().unwrap().contains("secret or credential"));
         assert!(!dir.join(name).join(".versions").exists(), "{name}");
     }
 }
 
 #[test]
 fn acceptance_a53_policy_skills_store_any_plan_function_with_a_test_filterable_by_family() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let dir = root.path().join("skills");
     let skills = code_skills(&dir);
     let plan = "\"\"\"Split a log into per-hour tasks.\"\"\"\ndef plan(handle, hours=24):\n    return [{\"task\": f\"summarize hour {h}\", \"slice\": [h * 100, (h + 1) * 100]} for h in range(hours)]\n";
@@ -455,20 +456,20 @@ fn acceptance_a53_policy_skills_store_any_plan_function_with_a_test_filterable_b
             "evidence": {"map": "8 frames, all complete"}, "family": "logs-forensics"}),
     );
     assert_eq!(
-        (&stored["status"], &stored["kind"], &stored["version"]),
+        (stored.at("status").as_value(), stored.at("kind").as_value(), stored.at("version").as_value()),
         (&json!("active"), &json!("policy"), &json!(1))
     );
-    let names: Vec<&Value> = stored["test"]["tests"]
+    let names: Vec<&Value> = stored.at("test").at("tests")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| &t["name"])
+        .map(|t| t.at("name").as_value())
         .collect();
     assert_eq!(names, [&json!("policy_defines_plan"), &json!("test_plan")]);
     let listed: Vec<Value> = skills
         .list(Some("policy"), Some("logs-forensics"))
         .iter()
-        .map(|s| s["name"].clone())
+        .map(|s| s.at("name").clone())
         .collect();
     assert_eq!(listed, [json!("hourly")]);
     assert_eq!(skills.list(None, Some("other")), Vec::<Value>::new());
@@ -484,9 +485,9 @@ fn acceptance_a53_policy_skills_store_any_plan_function_with_a_test_filterable_b
         json!({"name": "noplan", "source": "def split(x):\n    return [x]\n",
             "test_source": "def test_ok():\n    pass\n", "evidence": "x"}),
     );
-    assert_eq!(no_plan["status"], "rejected");
+    assert_eq!(no_plan.at("status"), "rejected");
     assert_eq!(
-        (&no_plan["test"]["tests"][0]["name"], &no_plan["test"]["tests"][0]["ok"]),
+        (no_plan.at("test").at("tests").idx(0).at("name").as_value(), no_plan.at("test").at("tests").idx(0).at("ok").as_value()),
         (&json!("policy_defines_plan"), &json!(false))
     );
 
@@ -519,11 +520,11 @@ print(h["versions"][0]["family"], [s["name"] for s in await skills.code_list(kin
         .unwrap_err();
     assert!(bogus.contains("Unknown payload field: bogus"), "{bogus}");
     let journal = store.read().unwrap().unwrap();
-    let actions: Vec<(Value, Value)> = journal["code"]
+    let actions: Vec<(Value, Value)> = journal.at("code")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r["action"].clone(), r["status"].clone()))
+        .map(|r| (r.at("action").clone(), r.at("status").clone()))
         .collect();
     assert_eq!(
         actions,

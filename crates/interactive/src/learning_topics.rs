@@ -1,6 +1,7 @@
 //! Reads and updates the dedicated `~/.ultron/learning/` topic store for the TUI `/learning` picker.
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 
 const ACTIVE_FILE: &str = "_active.json";
@@ -59,8 +60,8 @@ pub fn has_saved_topic(dir: &Path, topic: &str) -> bool {
 /// Reads the persisted active topic name from `_active.json`, if present.
 pub fn active_topic(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join(ACTIVE_FILE)).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    value["topic"]
+    let value = ultron_json::parse(&text).ok()?;
+    value.at("topic")
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -68,21 +69,21 @@ pub fn active_topic(dir: &Path) -> Option<String> {
 }
 
 fn mastery_and_due(value: &Value) -> (u64, usize) {
-    let Some(subskills) = value["subskills"].as_array() else {
+    let Some(subskills) = value.at("subskills").as_array() else {
         return (0, 0);
     };
     if subskills.is_empty() {
         return (0, 0);
     }
-    let target = value["target_level"].as_u64().unwrap_or(4).max(1);
-    let turn = value["turn"].as_i64().unwrap_or(0);
+    let target = value.at("target_level").as_u64().unwrap_or(4).max(1);
+    let turn = value.at("turn").as_i64().unwrap_or(0);
     let mut sum = 0u64;
     let mut due = 0usize;
     for item in subskills {
-        let lvl = item["level"].as_u64().unwrap_or(0);
+        let lvl = item.at("level").as_u64().unwrap_or(0);
         sum += lvl.min(target);
-        let last = item["last_turn"].as_i64().unwrap_or(0);
-        let interval = item["interval_turns"].as_i64().unwrap_or(3);
+        let last = item.at("last_turn").as_i64().unwrap_or(0);
+        let interval = item.at("interval_turns").as_i64().unwrap_or(3);
         if lvl > 0 && last > 0 && (turn - last) >= interval {
             due += 1;
         }
@@ -98,11 +99,11 @@ fn parse_topic_file(path: &Path, active: Option<&str>) -> Option<TopicSummary> {
     }
 
     let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let topic = value["topic"].as_str().map(str::trim).filter(|s| !s.is_empty())?;
+    let value = ultron_json::parse(&text).ok()?;
+    let topic = value.at("topic").as_str().map(str::trim).filter(|s| !s.is_empty())?;
     let slug = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let (mastery_pct, due_count) = mastery_and_due(&value);
-    let updated_at = value["updated_at"].as_str().unwrap_or("").to_string();
+    let updated_at = value.at("updated_at").as_str().unwrap_or("").to_string();
 
     Some(TopicSummary {
         topic: topic.to_string(),
@@ -132,7 +133,7 @@ pub fn list_topics(dir: &Path) -> Vec<TopicSummary> {
 #[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 mod tests {
     use super::*;
-    use serde_json::json;
+    
 
     #[test]
     fn lists_saved_topics_with_active_first() {

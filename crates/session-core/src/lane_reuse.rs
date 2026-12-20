@@ -5,12 +5,13 @@
 //! reset by the host before the run (`before_lane_reuse`) and its declared state kept. Earlier invocations' results
 //! are untouched: they are their own tasks' terminal records.
 
+use crate::json_ext::JsonExt;
 use delegation::agents::{LaneReply, LaneRun};
 use durable::{ConversationId, Cursor, SubmissionStatus, TaskQuery};
 use harness::chat::children::{CHILD_KIND, child_report};
 use harness::chat::{AgentChange, ChatHarness, ModelRef, SubmissionDraft, WhenBusy};
 use harness::scheduler::{Cancel, Ctx};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 /// The conversation a lane's newest child task holds, if the lane ever ran as a child conversation.
 pub fn lane_conversation(chat: &ChatHarness, lane: &str) -> Result<Option<ConversationId>, String> {
@@ -24,11 +25,11 @@ pub fn lane_conversation(chat: &ChatHarness, lane: &str) -> Result<Option<Conver
         loop {
             let page = tx.scan_tasks(&query, 256, cursor.as_ref())?;
             for task in page.items {
-                if task.input["name"].as_str() != Some(lane) {
+                if task.input.at("name").as_str() != Some(lane) {
                     continue;
                 }
                 let conversation = child_report(&task)
-                    .and_then(|report| report["conversation"].as_u64())
+                    .and_then(|report| report.at("conversation").as_u64())
                     .map(ConversationId);
                 if let Some(conversation) = conversation
                     && newest.is_none_or(|(id, _)| task.id.0 > id)
@@ -93,7 +94,7 @@ fn settled_lane_reply(
                 .commit(|tx| Ok(tx.entry(answer)?.and_then(|entry| entry.model)))
                 .map_err(|e| e.to_string())?
                 .and_then(|messages| messages.into_iter().next())
-                .map_or_default(|message| answer_text(&message));
+                .map_or_else(String::new, |message| answer_text(&message));
             Ok(LaneReply {
                 text,
                 ..LaneReply::default()
@@ -113,12 +114,12 @@ fn settled_lane_reply(
 }
 
 fn answer_text(message: &Value) -> String {
-    message["content"]
+    message.at("content")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str())
+        .filter(|block| block.at("type").as_str() == Some("text"))
+        .filter_map(|block| block.at("text").as_str())
         .collect::<Vec<_>>()
         .join("\n")
 }

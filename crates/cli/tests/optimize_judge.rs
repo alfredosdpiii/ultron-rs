@@ -1,6 +1,7 @@
 //! The judge pipeline offline: the real seat answered from the frozen judgebench recording, points per variant,
 //! threshold fitting and its proposal, escalation estimates, and a live run's recording replayed.
 
+use crate::json_ext::JsonExt;
 use blocking_http::{HttpRequest, HttpResponse, Transport, TransportError};
 use cli::optimize::Outcome;
 use cli::optimize::judge::{
@@ -9,7 +10,7 @@ use cli::optimize::judge::{
 };
 use judge::seat::{Seat, SeatDeps};
 use kernel::Signal;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,16 +54,16 @@ fn the_judge_set_and_its_recording_are_frozen() {
 fn judge_variants_replay_the_recording_through_the_real_seat() {
     let d1 = measure(json!({"provider": ["d1"]}));
     assert_eq!(d1.outcome, Outcome::Passed, "{:?}", d1.failures);
-    assert_eq!(d1.metrics["wrong"], 0);
+    assert_eq!(d1.metrics.at("wrong"), 0);
     let (correct, review) = (
-        d1.metrics["correct"].as_u64().unwrap(),
-        d1.metrics["review"].as_u64().unwrap(),
+        d1.metrics.at("correct").as_u64().unwrap(),
+        d1.metrics.at("review").as_u64().unwrap(),
     );
     assert_eq!(correct + review, 35);
     assert!((d1.quality - correct as f64 / 35.0).abs() < 1e-9);
     assert_eq!(d1.cost_usd, Some(0.0), "d1 is free");
     assert!(
-        d1.metrics["latencyMs"]["p50"].as_f64().unwrap() > 100.0,
+        d1.metrics.at("latencyMs").at("p50").as_f64().unwrap() > 100.0,
         "{}",
         d1.metrics
     );
@@ -70,7 +71,7 @@ fn judge_variants_replay_the_recording_through_the_real_seat() {
     let jev = measure(json!({"provider": ["jev"]}));
     assert_eq!(jev.outcome, Outcome::Passed, "{:?}", jev.failures);
     assert_eq!(jev.cost_usd, None, "Jev reports no cost");
-    assert!(jev.metrics["tokens"].as_u64().unwrap() > 10_000);
+    assert!(jev.metrics.at("tokens").as_u64().unwrap() > 10_000);
 }
 
 #[test]
@@ -78,11 +79,11 @@ fn a_threshold_that_accepts_wrong_answers_fails_and_keeps_them() {
     let point = measure(json!({"provider": ["jev"], "thresholds": {"jev": 0.0}}));
     assert_eq!(point.outcome, Outcome::Failed);
     assert_eq!(point.penalty, 0.0, "nothing left unsettled");
-    let wrong = point.metrics["wrong"].as_u64().unwrap();
+    let wrong = point.metrics.at("wrong").as_u64().unwrap();
     assert!(wrong >= 1);
     assert_eq!(point.failures.len() as u64, wrong);
-    assert_eq!(point.failures[0]["failure"], "accepted a wrong answer");
-    assert!(point.failures[0]["gold"] != point.failures[0]["got"]);
+    assert_eq!(point.failures[0].at("failure"), "accepted a wrong answer");
+    assert!(point.failures[0].at("gold") != point.failures[0].at("got"));
 }
 
 #[test]
@@ -106,10 +107,10 @@ fn fitted_thresholds_accept_no_recorded_wrong_answer_and_are_only_proposed() {
         }
     }
     let document = proposal(&set, &recording, &fits, "2026-11-08T00:00:00.000Z");
-    assert_eq!(document["proposal"], "judge.thresholds");
-    assert!(document["apply"].as_str().unwrap().contains("nothing was changed"));
-    assert_eq!(document["rows"].as_array().unwrap().len(), 6);
-    let thresholds = document["thresholds"].as_object().unwrap();
+    assert_eq!(document.at("proposal"), "judge.thresholds");
+    assert!(document.at("apply").as_str().unwrap().contains("nothing was changed"));
+    assert_eq!(document.at("rows").as_array().unwrap().len(), 6);
+    let thresholds = document.at("thresholds").as_object().unwrap();
     assert!(!thresholds.is_empty(), "the recording has wrong answers to fit around");
 
     // The built-in variants: each backend, and each with its fitted thresholds; the fitted ones pass.
@@ -138,13 +139,13 @@ fn too_few_answers_are_not_fitted() {
 #[test]
 fn an_escalation_model_is_estimated_from_the_catalog_not_replayed() {
     let point = measure(json!({"provider": ["d1"], "escalateModel": "anthropic/claude-haiku-5-5"}));
-    let review = point.metrics["review"].as_u64().unwrap();
+    let review = point.metrics.at("review").as_u64().unwrap();
     assert!(review > 0);
-    assert_eq!(point.metrics["escalation"]["wouldEscalate"], review);
-    let estimate = point.metrics["escalation"]["estimatedCostUsd"].as_f64().unwrap();
+    assert_eq!(point.metrics.at("escalation").at("wouldEscalate"), review);
+    let estimate = point.metrics.at("escalation").at("estimatedCostUsd").as_f64().unwrap();
     assert!(estimate > 0.0);
     assert_eq!(point.cost_usd, Some(estimate), "d1 is free; the cost is the estimate");
-    assert!(point.metrics["note"].as_str().unwrap().contains("would escalate"));
+    assert!(point.metrics.at("note").as_str().unwrap().contains("would escalate"));
 }
 
 #[test]
@@ -160,8 +161,8 @@ fn a_case_missing_from_the_recording_falls_back_or_abstains() {
     );
     let alone = point(&set, &json!({}), &alone, &[]);
     assert_eq!(alone.outcome, Outcome::Incomplete);
-    assert_eq!(alone.metrics["abstained"], 1);
-    assert_eq!(alone.failures[0]["failure"], "abstained");
+    assert_eq!(alone.metrics.at("abstained"), 1);
+    assert_eq!(alone.failures[0].at("failure"), "abstained");
     let both = decide_all(
         &replay_seat(&json!({"provider": ["jev", "d1"]}), replay),
         &set,
@@ -211,9 +212,9 @@ struct Live;
 
 impl Transport for Live {
     fn send(&self, request: HttpRequest, _: usize, _: Duration, _: &Signal) -> Result<HttpResponse, TransportError> {
-        let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
-        let (name, question) = body["questions"].as_object().unwrap().iter().next().unwrap();
-        let answer = match question["type"].as_str().unwrap() {
+        let body: Value = ultron_json::parse(&String::from_utf8_lossy(request.body.as_deref().unwrap())).unwrap();
+        let (name, question) = body.at("questions").as_object().unwrap().iter().next().unwrap();
+        let answer = match question.at("type").as_str().unwrap() {
             "noul" => json!({"noul": 0.9}),
             _ => json!({"choice": "supported", "confidence": 0.9}),
         };

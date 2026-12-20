@@ -1,24 +1,21 @@
 [package]
 name = "ultron-rlm-views"
 version.workspace = true
-description = "The live RLM views of the native TUI and `ultron watch` (run graph, docked panel, focus view, RLM pane, running work) and the one poll of the inspections they draw from"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "rlm_views"
 
 [dependencies]
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-theme = { package = "ultron-theme", path = "../theme", version = "=1.0.2" }
-tui = { package = "ultron-tui", path = "../tui", version = "=1.0.2" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+theme = { package = "ultron-theme", path = "../theme" }
+tui = { package = "ultron-tui", path = "../tui" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [dev-dependencies]
-interactive = { package = "ultron-interactive", path = "../interactive" }
-fancy-regex = "=0.19.2"
+ultron_regex = { path = "../../libs/ultron_regex" }
 
 [lints]
 workspace = true

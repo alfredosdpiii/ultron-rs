@@ -1,4 +1,4 @@
-//! Strict, definite-length RFC 8949 subset used on the wire (port of `src/cbor`).
+//! Strict, definite-length RFC 8949 subset used on the wire.
 //!
 //! Values mirror what JavaScript can hold: integers are limited to the safe range
 //! (`|n| <= 2^53 - 1`) and an integral float other than `-0` is the same value as the integer.
@@ -30,12 +30,20 @@ impl Value {
     }
 
     pub fn map<const N: usize>(entries: [(&str, Value); N]) -> Self {
-        Value::Map(entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        Value::Map(
+            entries
+                .into_iter()
+                .map(|(key, val)| (key.to_owned(), val))
+                .collect(),
+        )
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
-            Value::Map(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            Value::Map(entries) => entries
+                .iter()
+                .find(|(entry_key, _)| entry_key == key)
+                .map(|(_, val)| val),
             _ => None,
         }
     }
@@ -50,20 +58,23 @@ impl Value {
     /// The JavaScript number this value denotes, if it is one.
     fn number(&self) -> Option<f64> {
         match self {
-            Value::Int(n) => Some(*n as f64),
-            Value::Float(f) => Some(*f),
+            Value::Int(number) => Some(*number as f64),
+            Value::Float(number) => Some(*number),
             _ => None,
         }
     }
 }
 
-fn map_eq(a: &[(String, Value)], b: &[(String, Value)]) -> bool {
-    a.len() == b.len() && a.iter().all(|(k, v)| b.iter().any(|(bk, bv)| bk == k && bv == v))
+fn map_eq(left: &[(String, Value)], right: &[(String, Value)]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|(key, val)| right.iter().any(|(rk, rv)| rk == key && rv == val))
 }
 
-fn number_eq(a: &Value, b: &Value) -> bool {
-    match (a.number(), b.number()) {
-        (Some(a), Some(b)) => a == b && a.is_sign_negative() == b.is_sign_negative(),
+fn number_eq(left: &Value, right: &Value) -> bool {
+    match (left.number(), right.number()) {
+        (Some(lhs), Some(rhs)) => lhs == rhs && lhs.is_sign_negative() == rhs.is_sign_negative(),
         _ => false,
     }
 }
@@ -73,11 +84,11 @@ impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Value::Null, Value::Null) => true,
-            (Value::Bool(a), Value::Bool(b)) => a == b,
-            (Value::Text(a), Value::Text(b)) => a == b,
-            (Value::Bytes(a), Value::Bytes(b)) => a == b,
-            (Value::Array(a), Value::Array(b)) => a == b,
-            (Value::Map(a), Value::Map(b)) => map_eq(a, b),
+            (Value::Bool(lhs), Value::Bool(rhs)) => lhs == rhs,
+            (Value::Text(lhs), Value::Text(rhs)) => lhs == rhs,
+            (Value::Bytes(lhs), Value::Bytes(rhs)) => lhs == rhs,
+            (Value::Array(lhs), Value::Array(rhs)) => lhs == rhs,
+            (Value::Map(lhs), Value::Map(rhs)) => map_eq(lhs, rhs),
             _ => number_eq(self, other),
         }
     }
@@ -87,8 +98,8 @@ impl PartialEq for Value {
 pub struct CborError(pub String);
 
 impl fmt::Display for CborError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
@@ -110,9 +121,10 @@ pub struct CborOptions {
 
 impl Default for CborOptions {
     fn default() -> Self {
+        let max_items = DEFAULT_MAX_CBOR_CONTAINER_LENGTH;
         Self {
             max_byte_length: DEFAULT_MAX_CBOR_BYTE_LENGTH,
-            max_container_length: DEFAULT_MAX_CBOR_CONTAINER_LENGTH,
+            max_container_length: max_items,
             max_depth: DEFAULT_MAX_CBOR_DEPTH,
         }
     }
@@ -122,7 +134,11 @@ impl CborOptions {
     fn validate(&self) -> Result<(), CborError> {
         let limits = [
             ("maxByteLength", self.max_byte_length, MAX_UINT32 as usize),
-            ("maxContainerLength", self.max_container_length, MAX_UINT32 as usize),
+            (
+                "maxContainerLength",
+                self.max_container_length,
+                MAX_UINT32 as usize,
+            ),
             ("maxDepth", self.max_depth, MAX_CONFIGURED_DEPTH),
         ];
         for (name, value, maximum) in limits {
@@ -181,7 +197,8 @@ impl Writer<'_> {
     }
 
     fn integer(&mut self, value: i64) -> Result<(), CborError> {
-        if !(-jsrt::number::MAX_SAFE_INTEGER..=jsrt::number::MAX_SAFE_INTEGER).contains(&value) {
+        let max_safe = jsrt::number::MAX_SAFE_INTEGER;
+        if !(-max_safe..=max_safe).contains(&value) {
             return err("CBOR integers must be safe JavaScript integers");
         }
         if value >= 0 {
@@ -191,18 +208,18 @@ impl Writer<'_> {
         }
     }
 
-    fn float(&mut self, f: f64) -> Result<(), CborError> {
-        if !f.is_finite() {
+    fn float(&mut self, value: f64) -> Result<(), CborError> {
+        if !value.is_finite() {
             return err("CBOR numbers must be finite");
         }
-        if f.fract() == 0.0 && !(f == 0.0 && f.is_sign_negative()) {
-            if f.abs() > jsrt::number::MAX_SAFE_INTEGER as f64 {
+        if value.fract() == 0.0 && !(value == 0.0 && value.is_sign_negative()) {
+            if value.abs() > jsrt::number::MAX_SAFE_INTEGER as f64 {
                 return err("CBOR integers must be safe JavaScript integers");
             }
-            return self.integer(f as i64);
+            return self.integer(value as i64);
         }
         self.bytes(&[0xfb])?;
-        self.bytes(&f.to_be_bytes())
+        self.bytes(&value.to_be_bytes())
     }
 
     fn byte_string(&mut self, bytes: &[u8]) -> Result<(), CborError> {
@@ -247,8 +264,8 @@ impl Writer<'_> {
             Value::Null => self.bytes(&[0xf6]),
             Value::Bool(false) => self.bytes(&[0xf4]),
             Value::Bool(true) => self.bytes(&[0xf5]),
-            Value::Int(n) => self.integer(*n),
-            Value::Float(f) => self.float(*f),
+            Value::Int(number) => self.integer(*number),
+            Value::Float(number) => self.float(*number),
             Value::Text(text) => self.text(text),
             Value::Bytes(bytes) => self.byte_string(bytes),
             Value::Array(items) => self.array(items, depth),
@@ -302,15 +319,13 @@ impl Reader<'_> {
     }
 
     fn read_u16(&mut self) -> Result<u64, CborError> {
-        Ok(u64::from(u16::from_be_bytes(
-            self.take(2)?.try_into().unwrap_or_default(),
-        )))
+        let raw: [u8; 2] = self.take(2)?.try_into().unwrap_or_default();
+        Ok(u64::from(u16::from_be_bytes(raw)))
     }
 
     fn read_u32(&mut self) -> Result<u64, CborError> {
-        Ok(u64::from(u32::from_be_bytes(
-            self.take(4)?.try_into().unwrap_or_default(),
-        )))
+        let raw: [u8; 4] = self.take(4)?.try_into().unwrap_or_default();
+        Ok(u64::from(u32::from_be_bytes(raw)))
     }
 
     fn read_u64_safe(&mut self) -> Result<u64, CborError> {
@@ -346,7 +361,9 @@ impl Reader<'_> {
         }
         let length = self.argument(info)?;
         if length > limit as u64 {
-            return err(format!("CBOR {kind} length exceeds configured limit of {limit}"));
+            return err(format!(
+                "CBOR {kind} length exceeds configured limit of {limit}"
+            ));
         }
         Ok(length)
     }
@@ -388,7 +405,7 @@ impl Reader<'_> {
             let Value::Text(key) = self.item(depth + 1)? else {
                 return err("CBOR map keys must be strings");
             };
-            if entries.iter().any(|(k, _)| *k == key) {
+            if entries.iter().any(|(existing, _)| *existing == key) {
                 return err("CBOR map contains a duplicate key");
             }
             let value = self.item(depth + 1)?;
@@ -399,7 +416,7 @@ impl Reader<'_> {
 
     fn dispatch_item(&mut self, major: u8, info: u8, depth: usize) -> Result<Value, CborError> {
         match major {
-            0 => self.argument(info).map(|n| Value::Int(n as i64)),
+            0 => self.argument(info).map(|number| Value::Int(number as i64)),
             1 => self.negative_int(info),
             2 => self.byte_string(info),
             3 => self.text_string(info),
@@ -422,7 +439,8 @@ impl Reader<'_> {
     }
 
     fn float64(&mut self) -> Result<Value, CborError> {
-        let value = f64::from_be_bytes(self.take(8)?.try_into().unwrap_or_default());
+        let raw: [u8; 8] = self.take(8)?.try_into().unwrap_or_default();
+        let value = f64::from_be_bytes(raw);
         if !value.is_finite() {
             return err("Decoded CBOR number must be finite");
         }

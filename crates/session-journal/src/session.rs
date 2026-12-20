@@ -1,5 +1,5 @@
-//! `session.ts` (`StorageBackedSession`) over one [`JsonlStorage`]: values, names, labels, branches and appends.
-//! One process owns an open session; `&mut self` serializes its mutations (the TypeScript mutation line).
+//! `session.ts` (`StorageBackedSession`) over one [`JsonlStorage`]: values, names, labels,
+//! branches and appends. One process owns an open session; `&mut self` serializes its mutations.
 
 use crate::context;
 use crate::fork::{ForkInput, ForkOptions};
@@ -8,7 +8,7 @@ use crate::repo::{Metadata, SessionRepo};
 use crate::state::{CommitResult, State, Write};
 use crate::storage::JsonlStorage;
 use crate::{SharedClock, lock_clock};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 pub struct Session {
     metadata: Metadata,
@@ -49,13 +49,14 @@ impl Session {
         self.state().value(namespace, key).map(|v| &v.value)
     }
 
-    /// One transaction (a pending assistant message is refused, as `SessionPendingAssistantMessageError`).
+    /// One transaction (a pending assistant message is refused).
     pub fn commit(&mut self, writes: &[Write]) -> Result<CommitResult, String> {
         for write in writes {
             if let Write::Entry(entry) = write
                 && entry.get("type").and_then(Value::as_str) == Some("message")
-                && entry["message"]["role"] == "assistant"
-                && entry["message"]["stopReason"] == "pending"
+                && let Some(msg) = entry.get("message")
+                && msg.get("role").and_then(Value::as_str) == Some("assistant")
+                && msg.get("stopReason").and_then(Value::as_str) == Some("pending")
             {
                 return Err("Cannot persist a pending assistant message".into());
             }
@@ -95,7 +96,7 @@ impl Session {
         self.value(BRANCH_TIP, branch).map(|v| v.as_str().map(str::to_string))
     }
 
-    /// `appendToBranch` for a message: the entry and the new tip in one transaction; returns the entry id.
+    /// `appendToBranch` for a message: the entry and the new tip in one transaction; returns id.
     pub fn append_message(&mut self, branch: &str, message: Value) -> Result<String, String> {
         let tip = self
             .branch_tip(branch)
@@ -109,7 +110,12 @@ impl Session {
     }
 
     /// `appendCustomEntry`: a custom entry (with `data` when given) and the new tip.
-    pub fn append_custom(&mut self, branch: &str, custom_type: &str, data: Option<Value>) -> Result<String, String> {
+    pub fn append_custom(
+        &mut self,
+        branch: &str,
+        custom_type: &str,
+        data: Option<Value>,
+    ) -> Result<String, String> {
         let tip = self
             .branch_tip(branch)
             .ok_or_else(|| format!("Unknown branch: {branch}"))?;
@@ -133,15 +139,24 @@ impl Session {
         self.state().branch_path_refs(tip.as_deref())
     }
 
-    /// `buildSessionContext` of `branch`: the messages the model sees (no custom-entry projectors).
+    /// `buildSessionContext` of `branch`: the messages the model sees (no custom projectors).
     pub fn context_messages(&self, branch: &str) -> Result<Vec<Value>, String> {
         Ok(context::build_session_context(&self.branch_entry_refs(branch)?))
     }
 
     /// Fork this open session at its current sequence boundary.
-    pub fn fork_into(&self, repo: &SessionRepo, options: &ForkOptions, id: Option<&str>) -> Result<Session, String> {
+    pub fn fork_into(
+        &self,
+        repo: &SessionRepo,
+        options: &ForkOptions,
+        id: Option<&str>,
+    ) -> Result<Session, String> {
         if self.storage.is_legacy_v3() {
-            return Err("Cannot fork an open legacy v3 JSONL session; commit a non-empty transaction to upgrade it to format 4 first".into());
+            let msg = concat!(
+                "Cannot fork an open legacy v3 JSONL session; ",
+                "commit a non-empty transaction to upgrade it to format 4 first",
+            );
+            return Err(msg.into());
         }
         let input = ForkInput::V4 {
             path: &self.metadata.path,

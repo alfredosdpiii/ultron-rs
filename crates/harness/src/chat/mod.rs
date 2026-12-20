@@ -17,6 +17,7 @@ pub mod docs;
 pub mod entries;
 #[cfg(feature = "test-support")]
 pub mod faux;
+
 pub mod gate;
 pub mod generation;
 pub mod host_ops;
@@ -26,39 +27,45 @@ pub mod models;
 pub mod prompt;
 pub mod submissions;
 pub mod swarm;
-mod throttle;
 pub mod usage;
+
+mod throttle;
 mod util;
 
 use std::sync::Arc;
 
-use ai::{AssistantMessage, Message};
+use ai_types::OrderedMap as IndexMap;
+use ai_types::{AssistantMessage, Message};
 use durable::{
-    ConversationId, ConversationOwnership, ConversationQuery, Cursor, Doc, EntryDraft, EntryId, EntryQuery,
-    EntryRecord, Owner, ROOT_CONVERSATION_ID, ScanOrder, SessionEnd, Storage, SubmissionId, SubmissionRecord, TaskId,
-    TaskRecord, Tx, TxScope,
+    ConversationId, ConversationOwnership, ConversationQuery, Cursor, Doc, EntryDraft, EntryId,
+    EntryQuery, EntryRecord, Owner, ROOT_CONVERSATION_ID, ScanOrder, SessionEnd, Storage,
+    SubmissionId, SubmissionRecord, TaskId, TaskRecord, Tx, TxScope,
 };
-use indexmap::IndexMap;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 pub use cell::{CellCall, CellExecutor, CellProgress, CellResult, Replay};
 pub use context::ContextView;
 pub use generation::Control;
 pub use inbox::{QueueMode, QueueModes};
-pub use models::{CompactionPolicy, ModelRef, Models, Settings, SettingsSource, StreamRequest, ToolExecution};
+pub use models::{
+    CompactionPolicy, ModelRef, Models, Settings, SettingsSource, StreamRequest, ToolExecution,
+};
 use submissions::admit_run_with_steering;
 pub use submissions::{SubmissionAbort, SubmissionDraft, WhenBusy, admit_submission};
 
 use crate::scheduler::{
-    AbortResult, Clock, Ctx, Extension, FallibleClock, Harness, HarnessError, HarnessOptions, Inspection, Registry,
-    Report, Result, safe_now,
+    AbortResult, Clock, Ctx, Extension, FallibleClock, Harness, HarnessError, HarnessOptions,
+    Inspection, Registry, Report, Result, safe_now,
 };
 use submissions::Submissions;
 
 /// Renders the system prompt sections of a conversation (key → text), in order, under the invocation's signal. An
 /// error is reported and the sections already shown stay.
-pub type SectionSource =
-    Arc<dyn Fn(ConversationId, &crate::scheduler::Cancel) -> Result<IndexMap<String, String>> + Send + Sync>;
+pub type SectionSource = Arc<
+    dyn Fn(ConversationId, &crate::scheduler::Cancel) -> Result<IndexMap<String, String>>
+        + Send
+        + Sync,
+>;
 
 /// `onYield`: user content to continue the run with after a final answer.
 pub(crate) type OnYield = Arc<dyn Fn(&AssistantMessage) -> Option<Value> + Send + Sync>;
@@ -68,10 +75,12 @@ pub(crate) type BeforeRequest = Arc<dyn Fn(Vec<Message>) -> Vec<Message> + Send 
 pub(crate) type AfterResponse = Arc<dyn Fn(&AssistantMessage) + Send + Sync>;
 
 /// The compaction policy of one conversation, instead of the settings' (`None`: the settings').
-pub(crate) type CompactionFor = Arc<dyn Fn(ConversationId) -> Option<CompactionPolicy> + Send + Sync>;
+pub(crate) type CompactionFor =
+    Arc<dyn Fn(ConversationId) -> Option<CompactionPolicy> + Send + Sync>;
 /// `before_compaction` of a blocking threshold compaction: `(conversation, estimated context tokens, threshold)`;
 /// entries (`EntryDraft` JSON, as a write takes) to append instead of compacting, or none to compact.
-pub(crate) type BeforeCompaction = Arc<dyn Fn(ConversationId, u64, u64) -> Vec<Value> + Send + Sync>;
+pub(crate) type BeforeCompaction =
+    Arc<dyn Fn(ConversationId, u64, u64) -> Vec<Value> + Send + Sync>;
 
 /// Generation hooks (spec §7.2), as plain callbacks.
 #[derive(Clone, Default)]
@@ -104,7 +113,11 @@ pub(crate) struct Services {
 
 impl Services {
     /// The compaction policy of `conversation`: its own ([`Hooks::compaction`]), else the settings'.
-    pub(crate) fn compaction_policy(&self, conversation: ConversationId, settings: &Settings) -> CompactionPolicy {
+    pub(crate) fn compaction_policy(
+        &self,
+        conversation: ConversationId,
+        settings: &Settings,
+    ) -> CompactionPolicy {
         self.hooks
             .compaction
             .as_ref()
@@ -128,7 +141,11 @@ pub struct ChatOptions {
 }
 
 impl ChatOptions {
-    pub fn new(registry: Registry, models: Arc<dyn Models>, cells: Arc<dyn CellExecutor>) -> ChatOptions {
+    pub fn new(
+        registry: Registry,
+        models: Arc<dyn Models>,
+        cells: Arc<dyn CellExecutor>,
+    ) -> ChatOptions {
         ChatOptions {
             registry,
             models,
@@ -159,7 +176,11 @@ impl AgentChange {
 }
 
 /// Apply one change to `ultron.agent`.
-pub fn configure(tx: &mut Tx<'_>, conversation_id: ConversationId, change: &AgentChange) -> Result<()> {
+pub fn configure(
+    tx: &mut Tx<'_>,
+    conversation_id: ConversationId,
+    change: &AgentChange,
+) -> Result<()> {
     let state = tx.doc(&docs::AGENT, Owner::Conversation(conversation_id))?;
     match &change.model {
         None => {}
@@ -176,7 +197,11 @@ pub fn configure(tx: &mut Tx<'_>, conversation_id: ConversationId, change: &Agen
 
 /// The built-in creation hook: empty `ultron.live`, `ultron.inbox`, `ultron.usage`, a fresh `ultron.provider` and the conversation's
 /// `ultron.agent`, in the creating commit.
-pub(crate) fn create_documents(tx: &mut Tx<'_>, conversation_id: ConversationId, fork: bool) -> Result<()> {
+pub(crate) fn create_documents(
+    tx: &mut Tx<'_>,
+    conversation_id: ConversationId,
+    fork: bool,
+) -> Result<()> {
     let owner = Owner::Conversation(conversation_id);
     for doc in [&docs::LIVE, &docs::INBOX, &docs::USAGE, &docs::PROVIDER] {
         tx.doc(doc, owner)?;
@@ -199,17 +224,24 @@ pub struct ChatHarness {
 impl ChatHarness {
     /// Open over storage: install the built-in tasks, open the task Harness (live tasks reload; surviving `running`
     /// tasks become `pending`), and start serving submissions. Nothing runs until a submit, a wait, or `resume`.
-    pub fn open(storage: impl Storage + Send + 'static, options: ChatOptions) -> Result<ChatHarness> {
+    pub fn open(
+        storage: impl Storage + Send + 'static,
+        options: ChatOptions,
+    ) -> Result<ChatHarness> {
         let report: Report = {
             let on_report = options.on_report.clone();
             Arc::new(move |error| {
                 if let Some(on_report) = &on_report {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_report(error)));
+                    let _ =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_report(error)));
                 }
             })
         };
         let now = safe_now(options.now.clone(), report.clone());
-        let settings: SettingsSource = options.settings.clone().unwrap_or_else(|| Arc::new(Settings::default));
+        let settings: SettingsSource = options
+            .settings
+            .clone()
+            .unwrap_or_else(|| Arc::new(Settings::default));
         let services = Arc::new(Services {
             models: options.models.clone(),
             cells: options.cells.clone(),
@@ -267,7 +299,10 @@ impl ChatHarness {
     }
 
     fn handle(&self, id: ConversationId) -> Conversation {
-        Conversation { id, chat: self.clone() }
+        Conversation {
+            id,
+            chat: self.clone(),
+        }
     }
 
     /// The root conversation, created at its reserved ID with `agent` applied on first use.
@@ -309,10 +344,10 @@ impl ChatHarness {
 
     /// Handle for an existing submission.
     pub fn submission(&self, id: SubmissionId) -> Result<Option<Submission>> {
-        Ok(self
-            .submissions
-            .exists(id)?
-            .then(|| Submission { id, chat: self.clone() }))
+        Ok(self.submissions.exists(id)?.then(|| Submission {
+            id,
+            chat: self.clone(),
+        }))
     }
 
     /// Withdraw a queued submission (optionally only of `conversation_id`); placed and settled ones are reported.
@@ -360,13 +395,16 @@ impl ChatHarness {
     pub fn inbox(&self, conversation_id: ConversationId) -> Result<Vec<(SubmissionId, String)>> {
         let state = self.snapshot(&docs::INBOX, Owner::Conversation(conversation_id))?;
         Ok(state
-            .and_then(|state| state["items"].as_array().cloned())
+            .and_then(|state| state.get("items").and_then(Value::as_array).cloned())
             .unwrap_or_default()
             .iter()
             .map(|item| {
                 (
-                    SubmissionId(item["id"].as_u64().unwrap_or_default()),
-                    item["mode"].as_str().unwrap_or_default().to_owned(),
+                    SubmissionId(item.get("id").and_then(Value::as_u64).unwrap_or_default()),
+                    item.get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                 )
             })
             .collect())
@@ -378,7 +416,7 @@ impl ChatHarness {
         let mut ids = Vec::new();
         for id in self.conversation_ids()? {
             if let Some(state) = self.snapshot(&docs::PROVIDER, Owner::Conversation(id))?
-                && let Some(session) = state["sessionId"].as_str()
+                && let Some(session) = state.get("sessionId").and_then(Value::as_str)
             {
                 ids.push(session.to_owned());
             }
@@ -406,7 +444,7 @@ impl ChatHarness {
     /// Sum every conversation's committed `ultron.usage` (spec §8.6).
     pub fn usage(&self) -> Result<Value> {
         let conversations = self.conversation_ids()?;
-        let mut total = json!({ "models": {}, "tools": {} });
+        let mut total = docs::empty_usage();
         for id in conversations {
             if let Some(state) = self.snapshot(&docs::USAGE, Owner::Conversation(id))? {
                 usage::add_usage_state(&mut total, &state);
@@ -424,7 +462,11 @@ impl ChatHarness {
         self.harness.closed()
     }
 
-    fn submit(&self, conversation_id: ConversationId, draft: &SubmissionDraft) -> Result<Submission> {
+    fn submit(
+        &self,
+        conversation_id: ConversationId,
+        draft: &SubmissionDraft,
+    ) -> Result<Submission> {
         let _ = self.harness.resume();
         let id = self.harness.commit(|tx| {
             admit_submission(
@@ -435,7 +477,10 @@ impl ChatHarness {
                 (self.settings)().queue_modes(),
             )
         })?;
-        Ok(Submission { id, chat: self.clone() })
+        Ok(Submission {
+            id,
+            chat: self.clone(),
+        })
     }
 
     fn submit_run(
@@ -458,7 +503,10 @@ impl ChatHarness {
         match placed {
             Some(ids) => Ok(ids
                 .into_iter()
-                .map(|id| Submission { id, chat: self.clone() })
+                .map(|id| Submission {
+                    id,
+                    chat: self.clone(),
+                })
                 .collect()),
             None => std::iter::once(first)
                 .chain(steering)
@@ -488,7 +536,10 @@ impl Submission {
     /// Withdraw it while queued.
     pub fn abort(&self) -> Result<SubmissionAbort> {
         match self.chat.submissions.abort(self.id, None)? {
-            SubmissionAbort::NotFound => Err(HarnessError::Error(format!("Submission {} does not exist", self.id.0))),
+            SubmissionAbort::NotFound => Err(HarnessError::Error(format!(
+                "Submission {} does not exist",
+                self.id.0
+            ))),
             result => Ok(result),
         }
     }
@@ -513,7 +564,11 @@ impl Conversation {
     /// Admit input that starts a run with the steering its first request takes ([`admit_run_with_steering`]);
     /// when the conversation cannot start a run at once, each draft is admitted on its own. The submissions are in
     /// draft order.
-    pub fn submit_run(&self, first: SubmissionDraft, steering: Vec<SubmissionDraft>) -> Result<Vec<Submission>> {
+    pub fn submit_run(
+        &self,
+        first: SubmissionDraft,
+        steering: Vec<SubmissionDraft>,
+    ) -> Result<Vec<Submission>> {
         self.chat.submit_run(self.id, &first, &steering)
     }
 
@@ -521,8 +576,13 @@ impl Conversation {
     /// boundary.
     pub fn reset(&self, handoff: Option<&str>) -> Result<()> {
         let mut entry = json!({ "kind": entries::RESET, "head": "self" });
-        if let Some(text) = handoff {
-            entry["model"] = json!([{ "role": "user", "content": text, "timestamp": self.chat.now() }]);
+        if let Some(text) = handoff
+            && let Some(map) = entry.as_object_mut()
+        {
+            map.insert(
+                "model".to_owned(),
+                json!([{ "role": "user", "content": text, "timestamp": self.chat.now() }]),
+            );
         }
         self.submit(SubmissionDraft::write(entry))?;
         Ok(())
@@ -568,7 +628,8 @@ impl Conversation {
             let mut entries = Vec::new();
             let mut cursor: Option<Cursor> = None;
             loop {
-                let page = tx.committed(|storage| storage.scan_entries(&query, 256, cursor.as_ref()))?;
+                let page =
+                    tx.committed(|storage| storage.scan_entries(&query, 256, cursor.as_ref()))?;
                 entries.extend(page.items);
                 match page.next {
                     Some(next) => cursor = Some(next),

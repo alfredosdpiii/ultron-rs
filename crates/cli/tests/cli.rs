@@ -1,16 +1,17 @@
 //! Differential tests against crates/cli/fixtures/cli.json, recorded from the TypeScript CLI by
 //! crates/cli/fixtures/generate.mjs.
 
+use crate::json_ext::JsonExt;
 use crate::recorded_version;
 use cli::args::parse_args;
 use cli::list_models::format_token_count;
 use jsrt::collate::locale_compare;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/cli.json")).expect("fixture parses")
+    ultron_json::from_json_str(include_str!("../fixtures/cli.json")).expect("fixture parses")
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -28,22 +29,22 @@ fn repo() -> PathBuf {
 #[test]
 fn cli_parse_args_matches_typescript() {
     let fx = fixture();
-    let cases = fx["parse"].as_array().unwrap();
+    let cases = fx.at("parse").as_array().unwrap();
     assert!(cases.len() > 100);
     for case in cases {
-        let args = strings(&case["args"]);
-        assert_eq!(parse_args(&args).to_json(), case["result"], "parseArgs({args:?})");
+        let args = strings(case.at("args").as_value());
+        assert_eq!(parse_args(&args).to_json(), case.at("result"), "parseArgs({args:?})");
     }
 }
 
 #[test]
 fn cli_list_models_order_matches_typescript_locale_compare() {
     let fx = fixture();
-    let expected: Vec<(String, String)> = fx["sorted"]
+    let expected: Vec<(String, String)> = fx.at("sorted")
         .as_array()
         .unwrap()
         .iter()
-        .map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_str().unwrap().to_string()))
+        .map(|p| (p.idx(0).as_str().unwrap().to_string(), p.idx(1).as_str().unwrap().to_string()))
         .collect();
     let mut actual = expected.clone();
     actual.reverse();
@@ -205,7 +206,7 @@ fn with_rust_commands(stdout: &str) -> String {
 /// PI_EXPERIMENTAL=1); `schedule` was missing.
 #[test]
 fn cli_help_lists_every_dispatched_subcommand() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ultron"))
         .arg("--help")
         .current_dir(tmp.path())
@@ -308,8 +309,8 @@ fn cli_help_lists_every_dispatched_subcommand() {
 fn cli_binary_matches_typescript_cli() {
     let fx = fixture();
     let repo = repo().display().to_string();
-    for case in fx["process"].as_array().unwrap() {
-        let tmp = tempfile::tempdir().unwrap();
+    for case in fx.at("process").as_array().unwrap() {
+        let tmp = crate::test_temp::tempdir().unwrap();
         let tmp_path = tmp.path().canonicalize().unwrap();
         std::fs::create_dir(tmp_path.join("work")).unwrap();
         std::fs::create_dir(tmp_path.join("agent")).unwrap();
@@ -324,7 +325,7 @@ fn cli_binary_matches_typescript_cli() {
                 }
             }
         }
-        let args = strings(&case["args"]);
+        let args = strings(case.at("args").as_value());
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ultron"));
         cmd.args(&args)
             .current_dir(tmp_path.join("work"))
@@ -350,17 +351,17 @@ fn cli_binary_matches_typescript_cli() {
         };
         assert_eq!(
             sub(&output.stdout),
-            with_rust_commands(&recorded_version::current(case["stdout"].as_str().unwrap())),
+            with_rust_commands(&recorded_version::current(case.at("stdout").as_str().unwrap())),
             "stdout of {args:?}"
         );
         assert_eq!(
             sub(&output.stderr),
-            case["stderr"].as_str().unwrap(),
+            case.at("stderr").as_str().unwrap(),
             "stderr of {args:?}"
         );
         assert_eq!(
             output.status.code().map(i64::from),
-            case["status"].as_i64(),
+            case.at("status").as_i64(),
             "exit code of {args:?}"
         );
     }
@@ -370,7 +371,7 @@ fn cli_binary_matches_typescript_cli() {
 fn cli_bare_prompt_without_a_model_reports_the_setup_hint() {
     // `ultron "hello"` runs the prompt (native-command.ts); with no model set up it fails with `noModelHint`'s "none"
     // hint after the error.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ultron"))
         .arg("hello")
         .current_dir(tmp.path())
@@ -391,7 +392,7 @@ fn cli_bare_prompt_without_a_model_reports_the_setup_hint() {
 
 #[test]
 fn cli_session_selector_resolves_native_sessions() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let cwd = tmp.path().join("work");
     let dir = tmp.path().join("sessions");
     std::fs::create_dir_all(&cwd).unwrap();

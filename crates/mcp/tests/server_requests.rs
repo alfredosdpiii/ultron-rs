@@ -1,16 +1,17 @@
 //! Server-to-client requests over an in-memory transport (client.ts `handleRequest`).
 
+use crate::common::{json_obj, parse_json};
 use mcp::{CancelToken, Client, ClientOptions, Error, Incoming, Sink, Transport};
-use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 /// Answers `initialize` and passes everything else the client sends to `received`.
 struct Fake {
     sink: Mutex<Option<Sink>>,
-    sent: Mutex<Sender<Value>>,
-    received: Mutex<Receiver<Value>>,
+    sent: Mutex<Sender<JsonValue>>,
+    received: Mutex<Receiver<JsonValue>>,
 }
 
 impl Fake {
@@ -24,22 +25,34 @@ impl Fake {
     }
 }
 
+fn init_reply_message(id: JsonValue) -> JsonValue {
+    let info = json_obj([
+        ("name", JsonValue::from("s")),
+        ("version", JsonValue::from("1")),
+    ]);
+    let result = json_obj([
+        ("protocolVersion", JsonValue::from("2025-11-25")),
+        ("capabilities", JsonValue::Object(JsonMap::new())),
+        ("serverInfo", info),
+    ]);
+    json_obj([
+        ("jsonrpc", JsonValue::from("2.0")),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
 impl Transport for Fake {
     fn start(&self, sink: Sink) -> Result<(), Error> {
         *self.sink.lock().unwrap() = Some(sink);
         Ok(())
     }
 
-    fn send(&self, message: &Value) -> Result<(), Error> {
-        if message["method"] == "initialize" {
-            let result = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": { "name": "s", "version": "1" } });
+    fn send(&self, message: &JsonValue) -> Result<(), Error> {
+        if message.get("method").and_then(JsonValue::as_str) == Some("initialize") {
             let sink = self.sink.lock().unwrap().clone().unwrap();
-            let id = message["id"].clone();
-            std::thread::spawn(move || {
-                sink(Incoming::Message(
-                    json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                ));
-            });
+            let reply = init_reply_message(message.get("id").cloned().unwrap_or(JsonValue::Null));
+            std::thread::spawn(move || sink(Incoming::Message(reply)));
         } else {
             let _ = self.sent.lock().unwrap().send(message.clone());
         }
@@ -49,7 +62,7 @@ impl Transport for Fake {
     fn close(&self) {}
 }
 
-fn ask(fake: &Fake, request: Value, expected_id: &Value) -> Value {
+fn ask(fake: &Fake, request: JsonValue, expected_id: &JsonValue) -> JsonValue {
     let sink = fake.sink.lock().unwrap().clone().unwrap();
     sink(Incoming::Message(request));
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -59,14 +72,14 @@ fn ask(fake: &Fake, request: Value, expected_id: &Value) -> Value {
         let message = received
             .recv_timeout(wait)
             .unwrap_or_else(|_| panic!("no reply to {expected_id}"));
-        if &message["id"] == expected_id {
+        if message.get("id") == Some(expected_id) {
             return message;
         }
     }
 }
 
 #[test]
-fn mcp_client_answers_server_requests_with_handler_results_and_errors() {
+fn answers_server_requests() {
     let fake = Arc::new(Fake::new());
     let client = Client::new(ClientOptions {
         name: "c".into(),
@@ -74,10 +87,19 @@ fn mcp_client_answers_server_requests_with_handler_results_and_errors() {
         ..ClientOptions::default()
     });
     client.connect(fake.clone()).unwrap();
-    client.set_request_handler("x/null", Arc::new(|_, _: &CancelToken| Ok(Value::Null)));
+
+    client.set_request_handler(
+        "x/null",
+        Arc::new(|_, _: &CancelToken| Ok(JsonValue::Null)),
+    );
     client.set_request_handler(
         "x/echo",
-        Arc::new(|p: Option<&Value>, _: &CancelToken| Ok(json!({ "got": p }))),
+        Arc::new(|params: Option<&JsonValue>, _: &CancelToken| {
+            Ok(json_obj([(
+                "got",
+                params.cloned().unwrap_or(JsonValue::Null),
+            )]))
+        }),
     );
     client.set_request_handler(
         "x/mcp",
@@ -85,7 +107,7 @@ fn mcp_client_answers_server_requests_with_handler_results_and_errors() {
             Err(Error::Mcp {
                 code: 7,
                 message: "nope".into(),
-                data: Some(json!([1])),
+                data: Some(JsonValue::Array(vec![JsonValue::from(1)])),
             })
         }),
     );
@@ -93,35 +115,39 @@ fn mcp_client_answers_server_requests_with_handler_results_and_errors() {
         "x/other",
         Arc::new(|_, _: &CancelToken| Err(Error::Other("boom".into()))),
     );
+
     let cases = [
-        ("x/null", json!(1), json!({ "jsonrpc": "2.0", "id": 1, "result": {} })),
+        ("x/null", JsonValue::from(1), r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
         (
             "x/echo",
-            json!("e"),
-            json!({ "jsonrpc": "2.0", "id": "e", "result": { "got": null } }),
+            JsonValue::from("e"),
+            r#"{"jsonrpc":"2.0","id":"e","result":{"got":null}}"#,
         ),
         (
             "x/mcp",
-            json!(2),
-            json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": 7, "message": "nope", "data": [1] } }),
+            JsonValue::from(2),
+            r#"{"jsonrpc":"2.0","id":2,"error":{"code":7,"message":"nope","data":[1]}}"#,
         ),
         (
             "x/other",
-            json!(3),
-            json!({ "jsonrpc": "2.0", "id": 3, "error": { "code": -32603, "message": "boom" } }),
+            JsonValue::from(3),
+            r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"boom"}}"#,
         ),
         (
             "roots/list",
-            json!(4),
-            json!({ "jsonrpc": "2.0", "id": 4, "error": { "code": -32601, "message": "Method not found: roots/list" } }),
+            JsonValue::from(4),
+            r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found: roots/list"}}"#,
         ),
     ];
+
     for (method, id, expected) in cases {
-        let reply = ask(&fake, json!({ "jsonrpc": "2.0", "id": id, "method": method }), &id);
-        assert_eq!(
-            serde_json::to_string(&reply).unwrap(),
-            serde_json::to_string(&expected).unwrap()
-        );
+        let req = json_obj([
+            ("jsonrpc", JsonValue::from("2.0")),
+            ("id", id.clone()),
+            ("method", JsonValue::from(method)),
+        ]);
+        let reply = ask(&fake, req, &id);
+        assert_eq!(reply.to_string(), parse_json(expected).to_string());
     }
     client.close();
 }

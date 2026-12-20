@@ -7,12 +7,13 @@
 //! `(:Memory {source: "memorantado", project, id, key, kind, subject, status, content, tags})` with `SUPERSEDES` and
 //! `CONFLICTS_WITH {reason}` between them.
 
+use crate::json_ext::JsonExt;
 use blocking_http::{HttpRequest, Transport, TransportError};
 use config::keys::Neo4jSettings;
 use kernel::Signal;
 use knowledge::relations::{Kind, Relation};
 use memorantado::MemoryGraph;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -114,7 +115,7 @@ impl Neo4j {
             401 | 403 => return Err(format!("Neo4j refused the credentials of {}", self.settings.user)),
             status => return Err(format!("Neo4j answered HTTP {status}")),
         }
-        let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let parsed: Value = ultron_json::from_json_str(std::str::from_utf8(body).unwrap_or_default()).unwrap_or(Value::Null);
         match parsed
             .get("errors")
             .and_then(Value::as_array)
@@ -122,7 +123,7 @@ impl Neo4j {
         {
             Some(error) => Err(format!(
                 "Neo4j: {}",
-                error["message"].as_str().or(error["code"].as_str()).unwrap_or("error")
+                error.at("message").as_str().or(error.at("code").as_str()).unwrap_or("error")
             )),
             None => Ok(()),
         }
@@ -149,7 +150,7 @@ impl Neo4j {
                 edge = kind.edge(),
             );
             for chunk in rows.chunks(BATCH) {
-                self.run(&statement, json!({"repo": repo, "rev": rev, "rows": chunk}), signal)?;
+                self.run(&statement, json!({"repo": repo, "rev": rev, "rows": chunk.to_vec()}), signal)?;
             }
         }
         Ok(relations.len())
@@ -167,7 +168,7 @@ impl Neo4j {
                 edge = kind.edge(),
             );
             for chunk in rows.chunks(BATCH) {
-                self.run(&statement, json!({"repo": repo, "rows": chunk}), signal)?;
+                self.run(&statement, json!({"repo": repo, "rows": chunk.to_vec()}), signal)?;
             }
         }
         Ok(relations.len())
@@ -216,7 +217,7 @@ impl Neo4j {
                 "UNWIND $rows AS row CREATE (:Memory {source: 'memorantado', project: $project, id: row.id, \
                  key: row.key, kind: row.kind, subject: row.subject, status: row.status, content: row.content, \
                  tags: row.tags})",
-                json!({"project": project, "rows": chunk}),
+                json!({"project": project, "rows": chunk.to_vec()}),
                 signal,
             )?;
         }
@@ -231,7 +232,7 @@ impl Neo4j {
                  MATCH (a:Memory {source: 'memorantado', project: $project, id: row.from}), \
                        (b:Memory {source: 'memorantado', project: $project, id: row.to}) \
                  CREATE (a)-[:SUPERSEDES]->(b)",
-                json!({"project": project, "rows": chunk}),
+                json!({"project": project, "rows": chunk.to_vec()}),
                 signal,
             )?;
         }
@@ -246,7 +247,7 @@ impl Neo4j {
                  MATCH (a:Memory {source: 'memorantado', project: $project, id: row.from}), \
                        (b:Memory {source: 'memorantado', project: $project, id: row.to}) \
                  CREATE (a)-[:CONFLICTS_WITH {reason: row.reason}]->(b)",
-                json!({"project": project, "rows": chunk}),
+                json!({"project": project, "rows": chunk.to_vec()}),
                 signal,
             )?;
         }

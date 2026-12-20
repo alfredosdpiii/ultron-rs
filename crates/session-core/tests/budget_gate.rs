@@ -3,10 +3,11 @@
 //! each lane run still going gets one final request with tool choice "none" and the `[Ultron]` note, then nothing
 //! more; a cost cap allows nothing more at all. Requests are counted at a scripted provider.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool, tool_results, user_texts};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 
 const NOTE: &str =
@@ -14,7 +15,7 @@ const NOTE: &str =
 
 /// A request sent with tools off: a lane's one final request after its tree's limit.
 fn is_final(request: &Value) -> bool {
-    request["tool_choice"]["type"] == "none"
+    request.at("tool_choice").at("type").as_str() == Some("none")
 }
 
 /// The first user text of a request (clock lines skipped).
@@ -60,8 +61,8 @@ fn stored_stats(a: &p_session_support::Actor) -> Value {
     a.writes()
         .iter()
         .rev()
-        .find(|w| w["namespace"] == "ultron.module" && w["key"] == "stats" && w["op"] == "set")
-        .map(|w| w["value"].clone())
+        .find(|w| w.at("namespace").as_str() == Some("ultron.module") && w.at("key").as_str() == Some("stats") && w.at("op").as_str() == Some("set"))
+        .map(|w| w.at("value").clone())
         .expect("the counters are stored")
 }
 
@@ -122,7 +123,7 @@ fn session_core_budget_gate_turn_limit_grants_one_final_request_then_ends_the_ru
         "the note is not stored"
     );
     // Both refused cells are counted; the grant of the final request is not.
-    assert_eq!(stored_stats(&a)["usageLimitBlocks"], 2);
+    assert_eq!(stored_stats(&a).at("usageLimitBlocks").as_u64(), Some(2));
     // The next prompt is a root turn of its own, with a fresh budget.
     a.prompt("again");
     let requests = a.requests();
@@ -146,9 +147,9 @@ fn session_core_budget_gate_final_request_answer_ends_the_run_with_it() {
         },
     );
     let ended = a.prompt("go");
-    assert!(ended["error"].is_null(), "{ended}");
+    assert!(ended.at("error").is_null(), "{ended}");
     assert_eq!(shape(&a.requests()), "R R R*");
-    assert_eq!(a.last_text(), "ANSWERED");
+    assert_eq!(a.last_text().as_str(), Some("ANSWERED"));
 }
 
 #[test]
@@ -199,7 +200,7 @@ fn session_core_budget_gate_cost_cap_stops_at_once() {
     );
     assert!(!transcript.contains(NOTE), "no final answer at a cost cap");
     assert!(!transcript.contains("\\nran"), "the cell never ran");
-    assert_eq!(stored_stats(&a)["usageLimitBlocks"], 1);
+    assert_eq!(stored_stats(&a).at("usageLimitBlocks").as_u64(), Some(1));
 }
 
 /// Spawn a runaway child and wait in the cell until it ended (the host does not let `rlm.collect` wait, so the cell
@@ -241,14 +242,14 @@ fn session_core_budget_gate_counts_a_childs_turns_against_the_root() {
             && results.contains(" of 5 model turns used (max_total_turns, ULTRON_MAX_TOTAL_TURNS)."),
         "{results}"
     );
-    assert_eq!(a.last_text(), "ROOT ANSWERED");
+    assert_eq!(a.last_text().as_str(), Some("ROOT ANSWERED"));
 }
 
 /// The system prompt of a request (Anthropic's `system` blocks or string).
 fn system(request: &Value) -> String {
-    match &request["system"] {
+    match request.at("system") {
         Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b.at("text").as_str()).collect(),
         _ => String::new(),
     }
 }
@@ -285,14 +286,14 @@ fn session_core_budget_gate_a_frames_responses_count_once_in_the_tree() {
     let results = results_text(requests.last().unwrap());
     let start = results.find("SPEND ").expect("the cell printed the spend") + "SPEND ".len();
     let end = results[start..].find(" VALUE 42").expect("the frame answered") + start;
-    let spend: Value = serde_json::from_str(&results[start..end].replace("\\\"", "\"")).unwrap();
+    let spend: Value = ultron_json::from_json_str(&results[start..end].replace("\\\"", "\"")).unwrap();
     // Everything before the final answer: the root's first turn and the frame, each counted exactly once.
     let replies = replies.lock().unwrap();
     let before = &replies[..replies.len() - 1];
-    assert_eq!(spend["turns"], 2, "{spend}");
+    assert_eq!(spend.at("turns").as_u64(), Some(2), "{spend}");
     assert_eq!(
-        spend["tokens"],
-        before.iter().map(|r| reported(r)).sum::<u64>(),
+        spend.at("tokens").as_u64(),
+        Some(before.iter().map(|r| reported(r)).sum::<u64>()),
         "{spend}"
     );
 }

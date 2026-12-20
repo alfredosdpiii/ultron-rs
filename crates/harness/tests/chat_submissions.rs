@@ -6,20 +6,20 @@
 
 use crate::chat_support;
 use crate::support;
+use crate::support::JsonAt;
 
 use chat_support::*;
 use durable::{
-    ConversationOwnership, EntryDraft, SessionError, SubmissionCreate, SubmissionId, SubmissionSettlement,
-    SubmissionStatus, SubmissionType, TaskOptions, TaskQuery, TaskStatus,
+    ConversationOwnership, EntryDraft, SessionError, SubmissionCreate, SubmissionId,
+    SubmissionSettlement, SubmissionStatus, SubmissionType, TaskOptions, TaskQuery, TaskStatus,
 };
 use harness::chat::faux::{gated, text_message, unanswered};
 use harness::chat::{SubmissionAbort, SubmissionDraft, WhenBusy};
 use harness::scheduler::{Cancel, Ctx, HarnessError, RegistryReader};
-use serde_json::json;
 use support::*;
 
 #[test]
-fn harness_chat_submissions_appends_an_idle_write_and_settles_it_done_without_a_turn() {
+fn idle_write_settles_done_without_turn() {
     each_backend(|backend| {
         let (chat, root) = open_chat(Controlled::new(backend), &Setup::new());
         let submission = root
@@ -31,7 +31,13 @@ fn harness_chat_submissions_appends_an_idle_write_and_settles_it_done_without_a_
         let entry = settled.entry.expect("an entry").0;
         assert_eq!(
             record(&settled),
-            json!({ "id": submission.id.0, "conversationId": root.id.0, "type": "write", "status": "done", "entry": entry })
+            json!({
+                "id": submission.id.0,
+                "conversationId": root.id.0,
+                "type": "write",
+                "status": "done",
+                "entry": entry
+            })
         );
         let entries = root.entries().unwrap();
         assert_eq!(
@@ -39,19 +45,12 @@ fn harness_chat_submissions_appends_an_idle_write_and_settles_it_done_without_a_
             json!([{ "id": entry, "conversationId": root.id.0, "kind": "note", "data": { "text": "x" } }])
         );
         assert_eq!(live(&chat, root.id), json!({}));
+        let query = TaskQuery {
+            conversation_id: Some(root.id),
+            ..TaskQuery::default()
+        };
         let tasks = chat
-            .commit(|tx| {
-                Ok(tx
-                    .scan_tasks(
-                        &TaskQuery {
-                            conversation_id: Some(root.id),
-                            ..TaskQuery::default()
-                        },
-                        10,
-                        None,
-                    )?
-                    .items)
-            })
+            .commit(|tx| Ok(tx.scan_tasks(&query, 10, None)?.items))
             .unwrap();
         assert!(tasks.is_empty());
         chat.close().unwrap();
@@ -59,7 +58,7 @@ fn harness_chat_submissions_appends_an_idle_write_and_settles_it_done_without_a_
 }
 
 #[test]
-fn harness_chat_submissions_places_idle_input_and_rejects_busy_input_with_when_busy_reject_without_writing() {
+fn idle_input_placed_and_busy_rejected() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let setup = Setup::new();
@@ -80,9 +79,12 @@ fn harness_chat_submissions_places_idle_input_and_rejects_busy_input_with_when_b
             json!([{ "role": "user", "content": "hi", "timestamp": 42 }])
         );
         let state = live(&chat, root.id);
-        assert_eq!(state["run"]["inputs"], json!([submission.id.0]));
-        let run = durable::TaskId(state["run"]["taskId"].as_u64().unwrap());
-        assert_eq!(chat.get_task(run).unwrap().unwrap().kind, "ultron.generation");
+        assert_eq!(state.at("run").at("inputs"), &json!([submission.id.0]));
+        let run = durable::TaskId(state.at("run").at("taskId").as_u64().unwrap());
+        assert_eq!(
+            chat.get_task(run).unwrap().unwrap().kind,
+            "ultron.generation"
+        );
 
         let commits = storage.commit_count();
         let rejected = root.submit(SubmissionDraft::input("again").when_busy(WhenBusy::Reject));
@@ -100,20 +102,23 @@ fn harness_chat_submissions_places_idle_input_and_rejects_busy_input_with_when_b
 }
 
 #[test]
-fn harness_chat_submissions_deduplicates_request_ids_per_conversation_before_any_write() {
+fn deduplicates_request_ids() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let setup = Setup::new();
         let (busy, reached) = unanswered();
         setup.faux.set_responses(vec![busy]);
         let (chat, root) = open_chat(storage.clone(), &setup);
-        let first = root.submit(SubmissionDraft::input("hi").request_id("r1")).unwrap();
+        let first = root
+            .submit(SubmissionDraft::input("hi").request_id("r1"))
+            .unwrap();
         reached.wait();
+
         let commits = storage.commit_count();
-        // Deduplication runs before the busy check.
         let again = root
             .submit(SubmissionDraft::input("different").request_id("r1"))
             .unwrap();
+
         assert_eq!(again.id, first.id);
         assert_eq!(storage.commit_count(), commits);
         let error = root
@@ -124,7 +129,10 @@ fn harness_chat_submissions_deduplicates_request_ids_per_conversation_before_any
             error.message(),
             "Request r1 already identifies a submission of type input"
         );
-        assert_matches(&status(&first), json!({ "requestId": "r1", "status": "placed" }));
+        assert_matches(
+            &status(&first),
+            json!({ "requestId": "r1", "status": "placed" }),
+        );
 
         let other = chat
             .create_conversation(ConversationOwnership::Ownerless, None)
@@ -142,7 +150,7 @@ fn harness_chat_submissions_deduplicates_request_ids_per_conversation_before_any
 }
 
 #[test]
-fn harness_chat_submissions_reports_abort_results_and_looks_submissions_up_by_conversation() {
+fn abort_results_and_conversation_lookup() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (step, _reached, release) = gated(text_message("answer"));
@@ -158,7 +166,8 @@ fn harness_chat_submissions_reports_abort_results_and_looks_submissions_up_by_co
             .create_conversation(ConversationOwnership::Ownerless, None)
             .unwrap();
         assert_eq!(
-            chat.abort_submission(submission.id, Some(other.id)).unwrap(),
+            chat.abort_submission(submission.id, Some(other.id))
+                .unwrap(),
             SubmissionAbort::NotFound
         );
         assert_eq!(
@@ -179,7 +188,7 @@ fn harness_chat_submissions_reports_abort_results_and_looks_submissions_up_by_co
 }
 
 #[test]
-fn harness_chat_submissions_cancels_only_a_wait_and_rejects_pending_waits_on_close() {
+fn cancels_wait_and_rejects_on_close() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (busy, reached) = unanswered();
@@ -187,6 +196,7 @@ fn harness_chat_submissions_cancels_only_a_wait_and_rejects_pending_waits_on_clo
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
         let submission = root.submit(SubmissionDraft::input("hi")).unwrap();
         reached.wait();
+
         let controller = Cancel::new();
         let cancelled = {
             let submission = submission.clone();
@@ -197,18 +207,28 @@ fn harness_chat_submissions_cancels_only_a_wait_and_rejects_pending_waits_on_clo
             let submission = submission.clone();
             spawn(move || submission.wait(&bg()))
         };
+
         // Settle only: a wait that starts after its signal was cancelled, or after the close, ends the same way.
         flush();
         controller.cancel(HarnessError::msg("stop waiting"));
-        assert_eq!(cancelled.join().unwrap().err().unwrap().message(), "stop waiting");
-        assert_eq!(submission.status().unwrap().status, SubmissionStatus::Placed);
+        assert_eq!(
+            cancelled.join().unwrap().err().unwrap().message(),
+            "stop waiting"
+        );
+        assert_eq!(
+            submission.status().unwrap().status,
+            SubmissionStatus::Placed
+        );
         chat.close().unwrap();
-        assert_eq!(pending.join().unwrap().err().unwrap().message(), "Harness is closed");
+        assert_eq!(
+            pending.join().unwrap().err().unwrap().message(),
+            "Harness is closed"
+        );
     });
 }
 
 #[test]
-fn harness_chat_submissions_reacquires_a_submission_after_reopen_and_settles_it_durably() {
+fn reacquires_submission_after_reopen() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -228,7 +248,10 @@ fn harness_chat_submissions_reacquires_a_submission_after_reopen_and_settles_it_
 
         let (chat, _) = open_chat(storage.reopen(), &setup);
         let submission = chat.submission(id).unwrap().unwrap();
-        assert_eq!(submission.status().unwrap().status, SubmissionStatus::Placed);
+        assert_eq!(
+            submission.status().unwrap().status,
+            SubmissionStatus::Placed
+        );
         chat.resume().unwrap();
         let settled = submission.wait(&bg()).unwrap();
         assert_eq!(settled.status, SubmissionStatus::Done);
@@ -236,29 +259,43 @@ fn harness_chat_submissions_reacquires_a_submission_after_reopen_and_settles_it_
         chat.close().unwrap();
 
         let (chat, root) = open_chat(storage.reopen(), &setup);
-        assert_eq!(chat.submission(id).unwrap().unwrap().wait(&bg()).unwrap(), settled);
-        let again = root.submit(SubmissionDraft::input("hi").request_id("print")).unwrap();
+        let reacquired = chat.submission(id).unwrap().unwrap();
+        assert_eq!(reacquired.wait(&bg()).unwrap(), settled);
+        let again = root
+            .submit(SubmissionDraft::input("hi").request_id("print"))
+            .unwrap();
         assert_eq!(again.id, id);
         chat.close().unwrap();
     }
 }
 
 #[test]
-fn harness_chat_submissions_enables_scheduling_when_a_caller_submits_or_waits() {
+fn enables_scheduling_on_submit_or_wait() {
     each_backend(|backend| {
         let setup = Setup::new();
-        setup.faux.set_responses(vec![text_message("answer").into()]);
+        setup
+            .faux
+            .set_responses(vec![text_message("answer").into()]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        // No resume(): submitting asks for progress.
         let submission = root.submit(SubmissionDraft::input("hi")).unwrap();
-        assert_eq!(submission.wait(&bg()).unwrap().status, SubmissionStatus::Done);
+        assert_eq!(
+            submission.wait(&bg()).unwrap().status,
+            SubmissionStatus::Done
+        );
         chat.close().unwrap();
 
         let passive = Setup::new();
         let (chat, root) = open_chat(Controlled::new(backend), &passive);
-        let generation = passive.registry.snapshot().task("ultron.generation").unwrap().clone();
+        let generation = passive
+            .registry
+            .snapshot()
+            .task("ultron.generation")
+            .unwrap()
+            .clone();
         let task = root
-            .commit(|tx| Ok(tx.create_task(generation.definition(), json!({}), TaskOptions::default())?))
+            .commit(|tx| {
+                Ok(tx.create_task(generation.definition(), json!({}), TaskOptions::default())?)
+            })
             .unwrap();
         // A committed task alone does not start scheduling; waiting for it does. (A settle: a slow machine can only
         // let the check pass wrongly.)
@@ -276,7 +313,7 @@ fn harness_chat_submissions_enables_scheduling_when_a_caller_submits_or_waits() 
 }
 
 #[test]
-fn harness_chat_submissions_settles_submissions_by_their_current_record_in_the_transaction() {
+fn settles_submissions_by_tx_record() {
     each_backend(|backend| {
         let (chat, root) = open_chat(Controlled::new(backend), &Setup::new());
         let entry = root.append(EntryDraft::new("note")).unwrap().id;
@@ -290,7 +327,10 @@ fn harness_chat_submissions_settles_submissions_by_their_current_record_in_the_t
             reason: None,
             detail: None,
         };
-        let create = |record: SubmissionCreate| chat.commit(|tx| Ok(tx.create_submission(record)?.id)).unwrap();
+        let create = |record: SubmissionCreate| {
+            chat.commit(|tx| Ok(tx.create_submission(record)?.id))
+                .unwrap()
+        };
         let queued = create(raw(SubmissionType::Input, SubmissionStatus::Queued));
         let write = create(raw(SubmissionType::Write, SubmissionStatus::Queued));
         let answer = SubmissionSettlement::Done { answer: entry };

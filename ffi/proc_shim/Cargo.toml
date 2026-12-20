@@ -1,0 +1,9 @@
+[package]
+name = "proc_shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Audited FFI leaf: unsafe is confined to raw process/termios externs in `sys`.
+[lints.rust]
+unsafe_code = "allow"

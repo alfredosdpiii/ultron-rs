@@ -1,5 +1,6 @@
 //! Frame layout, header/dock/footer rendering, stats, and clipboard export for [`super::App`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl App {
@@ -7,8 +8,8 @@ impl App {
         self.transcript
             .iter()
             .rev()
-            .filter(|m| m["role"] == "assistant")
-            .find(|m| !(m["stopReason"] == "aborted" && m["content"].as_array().is_none_or(Vec::is_empty)))
+            .filter(|m| m.at("role").as_str() == Some("assistant"))
+            .find(|m| !(m.at("stopReason").as_str() == Some("aborted") && m.at("content").as_array().is_none_or(Vec::is_empty)))
             .map(protocol::pi_message::text)
     }
 
@@ -27,22 +28,22 @@ impl App {
             ..SessionStats::default()
         };
         for m in &self.transcript {
-            match m["role"].as_str() {
+            match m.at("role").as_str() {
                 Some("user") => s.user_messages += 1,
                 Some("assistant") => {
                     s.assistant_messages += 1;
-                    let u = &m["usage"];
-                    s.input += u["input"].as_u64().unwrap_or(0);
-                    s.output += u["output"].as_u64().unwrap_or(0);
-                    s.cache_read += u["cacheRead"].as_u64().unwrap_or(0);
-                    s.cache_write += u["cacheWrite"].as_u64().unwrap_or(0);
-                    s.cost += u["cost"]["total"].as_f64().unwrap_or(0.0);
-                    s.tool_calls += m["content"]
+                    let u = &m.at("usage");
+                    s.input += u.at("input").as_u64().unwrap_or(0);
+                    s.output += u.at("output").as_u64().unwrap_or(0);
+                    s.cache_read += u.at("cacheRead").as_u64().unwrap_or(0);
+                    s.cache_write += u.at("cacheWrite").as_u64().unwrap_or(0);
+                    s.cost += u.at("cost").at("total").as_f64().unwrap_or(0.0);
+                    s.tool_calls += m.at("content")
                         .as_array()
-                        .map_or(0, |b| b.iter().filter(|b| b["type"] == "toolCall").count());
+                        .map_or(0, |b| b.iter().filter(|b| b.at("type").as_str() == Some("toolCall")).count());
                 }
                 Some("toolResult") => s.tool_results += 1,
-                Some("custom") if m["customType"] == protocol::custom_types::NUDGE => s.auto_continues += 1,
+                Some("custom") if m.at("customType").as_str() == Some(protocol::custom_types::NUDGE) => s.auto_continues += 1,
                 _ => {}
             }
         }
@@ -77,24 +78,24 @@ impl App {
         providers.sort_unstable();
         providers.dedup();
         v.provider_count = providers.len();
-        for m in self.transcript.iter().filter(|m| m["role"] == "assistant") {
-            let u = &m["usage"];
-            v.input += u["input"].as_u64().unwrap_or(0);
-            v.output += u["output"].as_u64().unwrap_or(0);
-            v.cache_read += u["cacheRead"].as_u64().unwrap_or(0);
-            v.cache_write += u["cacheWrite"].as_u64().unwrap_or(0);
-            v.cost += u["cost"]["total"].as_f64().unwrap_or(0.0);
+        for m in self.transcript.iter().filter(|m| m.at("role").as_str() == Some("assistant")) {
+            let u = &m.at("usage");
+            v.input += u.at("input").as_u64().unwrap_or(0);
+            v.output += u.at("output").as_u64().unwrap_or(0);
+            v.cache_read += u.at("cacheRead").as_u64().unwrap_or(0);
+            v.cache_write += u.at("cacheWrite").as_u64().unwrap_or(0);
+            v.cost += u.at("cost").at("total").as_f64().unwrap_or(0.0);
         }
         let p = &self.path_usage;
-        v.input += p["input"].as_u64().unwrap_or(0);
-        v.output += p["output"].as_u64().unwrap_or(0);
-        v.cache_read += p["cacheRead"].as_u64().unwrap_or(0);
-        v.cache_write += p["cacheWrite"].as_u64().unwrap_or(0);
-        v.cost += p["cost"].as_f64().unwrap_or(0.0);
-        if let Some(last) = self.transcript.iter().rev().find(|m| m["role"] == "assistant") {
-            let u = &last["usage"];
-            let read = u["cacheRead"].as_f64().unwrap_or(0.0);
-            let prompt = u["input"].as_f64().unwrap_or(0.0) + read + u["cacheWrite"].as_f64().unwrap_or(0.0);
+        v.input += p.at("input").as_u64().unwrap_or(0);
+        v.output += p.at("output").as_u64().unwrap_or(0);
+        v.cache_read += p.at("cacheRead").as_u64().unwrap_or(0);
+        v.cache_write += p.at("cacheWrite").as_u64().unwrap_or(0);
+        v.cost += p.at("cost").as_f64().unwrap_or(0.0);
+        if let Some(last) = self.transcript.iter().rev().find(|m| m.at("role").as_str() == Some("assistant")) {
+            let u = &last.at("usage");
+            let read = u.at("cacheRead").as_f64().unwrap_or(0.0);
+            let prompt = u.at("input").as_f64().unwrap_or(0.0) + read + u.at("cacheWrite").as_f64().unwrap_or(0.0);
             if prompt > 0.0 {
                 v.latest_cache_hit_rate = Some(read / prompt * 100.0);
             }
@@ -294,7 +295,7 @@ impl App {
         keys: &KeybindingsManager,
         provider_name: &str,
         method: &str,
-        input: &mut tui::Input,
+        input: &mut tui::input::Input,
         width: usize,
     ) -> Vec<String> {
         let border = theme.fg(Fg::Border, &"─".repeat(width.max(1)));
@@ -344,7 +345,7 @@ impl App {
 
     /// The chat column and the RLM pane beside it.
     pub(super) fn render_columns(&mut self, width: usize, height: usize) -> Vec<String> {
-        let (main_width, side_width) = tui::split_widths(width, self.rlm_pane_shown(), rlm_pane_width(width));
+        let (main_width, side_width) = tui::overlay::split_widths(width, self.rlm_pane_shown(), rlm_pane_width(width));
         self.rlm_pane_left_col = if side_width > 0 { main_width + 1 } else { usize::MAX };
         let main = self.render_main(main_width, height);
         if side_width == 0 {
@@ -373,7 +374,7 @@ impl App {
         );
         let mut main = main;
         main.resize(height, String::new());
-        tui::render_split(&main, &side, main_width, side_width, &border)
+        tui::overlay::render_split(&main, &side, main_width, side_width, &border)
     }
 
     /// The chat column: transcript above the dock, `height` rows.
@@ -392,7 +393,7 @@ impl App {
             })
             .collect();
         let dock_intrinsic: Vec<usize> = dock.iter().map(Vec::len).collect();
-        let dock_height: usize = tui::allocate_stack_sizes(&dock_entries, &dock_intrinsic, None)
+        let dock_height: usize = tui::screen::allocate_stack_sizes(&dock_entries, &dock_intrinsic, None)
             .iter()
             .sum();
         let root = [
@@ -407,16 +408,16 @@ impl App {
                 ..StackEntry::default()
             },
         ];
-        let sizes = tui::allocate_stack_sizes(&root, &[document.len(), dock_height], Some(height));
+        let sizes = tui::screen::allocate_stack_sizes(&root, &[document.len(), dock_height], Some(height));
         let dock_lines = stack_lines(dock, &dock_entries, &[], sizes[1]);
-        let dock_sizes = tui::allocate_stack_sizes(&dock_entries, &dock_intrinsic, Some(sizes[1]));
-        self.mouse_layout.slot = Some(tui::Rect {
+        let dock_sizes = tui::screen::allocate_stack_sizes(&dock_entries, &dock_intrinsic, Some(sizes[1]));
+        self.mouse_layout.slot = Some(tui::scroll_view::Rect {
             x: 0,
             y: sizes[0] + dock_sizes[..editor].iter().sum::<usize>(),
             width,
             height: dock_sizes[editor],
         });
-        self.mouse_layout.transcript = Some(tui::Rect {
+        self.mouse_layout.transcript = Some(tui::scroll_view::Rect {
             x: 0,
             y: 0,
             width,
@@ -426,7 +427,7 @@ impl App {
         self.style_viewport();
         let mut lines = self.viewport.layout(
             document,
-            tui::Rect {
+            tui::scroll_view::Rect {
                 x: 0,
                 y: 0,
                 width,

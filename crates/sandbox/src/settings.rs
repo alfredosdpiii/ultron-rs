@@ -1,25 +1,24 @@
-//! `sandbox.*` settings: `mode` (`off` | `auto` | `required`, default `off`: commands run as TypeScript runs them),
-//! `writable` (extra writable paths), `readable` (extra read-only paths), `hidden` (paths replaced by empty ones),
-//! `network` (default true), `env` (extra environment variable names passed in), `image` (Docker image; Docker is
-//! used only with one).
+//! `sandbox.*` settings: `mode` (`off` | `auto` | `required`, default `off`),
+//! `writable` (extra writable paths), `readable` (extra read-only paths),
+//! `hidden` (paths replaced by empty ones), `network` (default true),
+//! `env` (extra environment variable names passed in), and `image` (Docker image).
 
-use serde_json::Value;
 use std::path::{Path, PathBuf};
+use ultron_json::JsonValue;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
-    /// Commands run as before: no isolation, the host's environment (the default: the user's own machine, keys and
-    /// agents, as the TypeScript product runs them).
+    /// Commands run without isolation using the host environment.
     #[default]
     Off,
-    /// The strongest mechanism that works; without one, commands run unisolated (reported as `none`).
+    /// Use the strongest working mechanism; fall back to unisolated (`none`).
     Auto,
-    /// The strongest mechanism that works; without one, commands are refused.
+    /// Use the strongest working mechanism; refuse commands if none works.
     Required,
 }
 
 impl Mode {
-    pub fn parse(value: &Value) -> Option<Mode> {
+    pub fn parse(value: &JsonValue) -> Option<Mode> {
         match value.as_str()?.trim().to_lowercase().as_str() {
             "off" => Some(Mode::Off),
             "auto" => Some(Mode::Auto),
@@ -27,6 +26,7 @@ impl Mode {
             _ => None,
         }
     }
+
     pub fn name(self) -> &'static str {
         match self {
             Mode::Off => "off",
@@ -105,9 +105,15 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             mode: Mode::Off,
-            writable: DEFAULT_HOME_WRITABLE.iter().map(|p| format!("~/{p}")).collect(),
+            writable: DEFAULT_HOME_WRITABLE
+                .iter()
+                .map(|entry| format!("~/{entry}"))
+                .collect(),
             readable: Vec::new(),
-            hidden: DEFAULT_HIDDEN.iter().map(|p| format!("~/{p}")).collect(),
+            hidden: DEFAULT_HIDDEN
+                .iter()
+                .map(|entry| format!("~/{entry}"))
+                .collect(),
             network: true,
             env: Vec::new(),
             image: None,
@@ -115,53 +121,57 @@ impl Default for Settings {
     }
 }
 
-fn strings(value: Option<&Value>) -> Option<Vec<String>> {
+fn non_empty_strings(value: Option<&JsonValue>) -> Option<Vec<String>> {
     let items = value?.as_array()?;
     Some(
         items
             .iter()
-            .filter_map(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
+            .filter_map(JsonValue::as_str)
+            .filter(|text| !text.trim().is_empty())
             .map(str::to_owned)
             .collect(),
     )
 }
 
 impl Settings {
-    /// From the merged settings object's `sandbox` key. `writable` and `hidden` replace the defaults when set.
-    pub fn from_settings(settings: &Value) -> Self {
+    /// Parses the merged settings object's `sandbox` key.
+    /// `writable` and `hidden` replace the defaults when set.
+    pub fn from_settings(settings: &JsonValue) -> Self {
         let mut out = Settings::default();
-        let Some(sandbox) = settings.get("sandbox").and_then(Value::as_object) else {
+        let Some(sandbox) = settings.get("sandbox").and_then(JsonValue::as_object) else {
             return out;
         };
+
         if let Some(mode) = sandbox.get("mode").and_then(Mode::parse) {
             out.mode = mode;
         }
-        if let Some(writable) = strings(sandbox.get("writable")) {
+        if let Some(writable) = non_empty_strings(sandbox.get("writable")) {
             out.writable = writable;
         }
-        if let Some(readable) = strings(sandbox.get("readable")) {
+        if let Some(readable) = non_empty_strings(sandbox.get("readable")) {
             out.readable = readable;
         }
-        if let Some(hidden) = strings(sandbox.get("hidden")) {
+        if let Some(hidden) = non_empty_strings(sandbox.get("hidden")) {
             out.hidden = hidden;
         }
-        if let Some(Value::Bool(network)) = sandbox.get("network") {
+        if let Some(JsonValue::Bool(network)) = sandbox.get("network") {
             out.network = *network;
         }
-        if let Some(env) = strings(sandbox.get("env")) {
+        if let Some(env) = non_empty_strings(sandbox.get("env")) {
             out.env = env;
         }
         out.image = sandbox
             .get("image")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .and_then(JsonValue::as_str)
+            .filter(|text| !text.is_empty())
             .map(str::to_owned);
+
         out
     }
 }
 
-/// `~` and `~/x` against `home`, relative paths against `cwd`, then `.`/`..` folded lexically.
+/// Expands `~` and `~/x` against `home`, relative paths against `cwd`,
+/// and folds `.`/`..` lexically.
 pub fn expand(path: &str, home: &Path, cwd: &Path) -> PathBuf {
     let joined = if path == "~" {
         home.to_path_buf()

@@ -4,6 +4,7 @@
 
 mod backend;
 pub mod graph;
+mod json_ext;
 pub mod resolve;
 
 pub use backend::{BRIEF_WRITER, MemorantadoBackend, MemorantadoOptions};

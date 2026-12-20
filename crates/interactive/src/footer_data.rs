@@ -6,10 +6,11 @@
 //! and reads it again after a change (TypeScript watches with `fs.watch` and a 500 ms debounce; here the files'
 //! metadata is compared every 500 ms). The footer reads the latest value without waiting.
 
+use crate::json_ext::JsonExt;
 use config::git::GitPaths;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -94,7 +95,7 @@ impl FooterBranch {
                 *current = next;
                 changed
             };
-            let files = paths.as_ref().map_or_default(watched);
+            let files = paths.as_ref().map_or_else(Default::default, watched);
             let mut last = stamp(&files);
             set(read_branch(paths.as_ref(), path_var.as_deref()));
             on_change();
@@ -162,17 +163,17 @@ fn percent(utilization: f64) -> String {
 /// 7d 62%", "(limit reached)" after a rejected one); `None` when no response reported any.
 pub fn claude_code_usage_text(messages: &[Value]) -> Option<String> {
     for message in messages.iter().rev() {
-        if message["role"] != "assistant"
-            || !message["provider"]
+        if message.at("role").as_str() != Some("assistant")
+            || !message.at("provider")
                 .as_str()
                 .is_some_and(config::providers::runs_claude_code)
         {
             continue;
         }
-        let diagnostic = message["diagnostics"]
+        let diagnostic = message.at("diagnostics")
             .as_array()
-            .and_then(|d| d.iter().find(|d| d["type"] == "claude_code_usage"));
-        let Some(windows) = diagnostic.and_then(|d| d["details"]["windows"].as_object()) else {
+            .and_then(|d| d.iter().find(|d| d.at("type").as_str() == Some("claude_code_usage")));
+        let Some(windows) = diagnostic.and_then(|d| d.at("details").at("windows").as_object()) else {
             continue;
         };
         let parts: Vec<String> = windows
@@ -182,7 +183,7 @@ pub fn claude_code_usage_text(messages: &[Value]) -> Option<String> {
                 Some(format!("{} {}%", window_label(name), percent(utilization)))
             })
             .collect();
-        let limited = diagnostic.is_some_and(|d| d["details"]["status"] == "rejected");
+        let limited = diagnostic.is_some_and(|d| d.at("details").at("status").as_str() == Some("rejected"));
         if parts.is_empty() {
             return None;
         }

@@ -12,7 +12,6 @@ use review::accounts::{Account, TokenStore, list_accounts, parse_auth_status};
 use review::github::{Error, GitHub, parse_api_output, parse_pull_target};
 use review::runner::{Env, MAX_OUTPUT_BYTES, ProcessRunner, RunOptions, Runner, argv};
 use review::state::{StateStore, acquire_daemon_lock, empty_state};
-use serde_json::json;
 
 fn account(login: &str, host: &str, active: bool) -> Account {
     Account {
@@ -203,7 +202,7 @@ fn review_github_retry_after_and_exhausted_limit_become_rate_limits() {
 
 #[test]
 fn review_github_state_writes_are_atomic_and_serialized() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let path = dir.path().join("autoreview/state.json").to_string_lossy().into_owned();
     let threads: Vec<_> = (0..20)
         .map(|index| {
@@ -245,7 +244,7 @@ fn review_github_state_writes_are_atomic_and_serialized() {
 
 #[test]
 fn review_github_state_keeps_recent_and_attempt_bounds() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let path = dir.path().join("state.json").to_string_lossy().into_owned();
     let store = StateStore::new(&path);
     store
@@ -269,7 +268,7 @@ fn review_github_state_keeps_recent_and_attempt_bounds() {
     assert_eq!(state.recent.len(), 50);
     assert_eq!(state.recent[0].pull, "p10");
     assert_eq!(
-        state.pulls["k"].attempts.keys().cloned().collect::<Vec<_>>(),
+        state.pulls.get("k").expect("k").attempts.keys().cloned().collect::<Vec<_>>(),
         (2..10).map(|i| format!("sha{i}")).collect::<Vec<_>>()
     );
     // Unknown fields survive a round trip; a wrongly typed pull entry or findings list is read leniently.
@@ -280,16 +279,17 @@ fn review_github_state_keeps_recent_and_attempt_bounds() {
     .expect("write");
     let state = store.read();
     assert_eq!(state.pulls.len(), 1);
-    assert!(state.pulls["k"].attempts.is_empty() && state.pulls["k"].findings.is_empty());
-    assert_eq!(state.pulls["k"].extra["note"], json!("kept"));
-    assert_eq!(state.accounts["a"].extra["x"], json!(1));
+    let pull_k = state.pulls.get("k").expect("k");
+    assert!(pull_k.attempts.is_empty() && pull_k.findings.is_empty());
+    assert_eq!(pull_k.extra.get("note"), Some(&json!("kept")));
+    assert_eq!(state.accounts.get("a").expect("a").extra.get("x"), Some(&json!(1)));
     assert_eq!(state.recent.len(), 1);
-    assert_eq!(state.lessons.as_ref().expect("lessons")["r"].len(), 1);
+    assert_eq!(state.lessons.as_ref().expect("lessons").get("r").expect("r").len(), 1);
 }
 
 #[test]
 fn review_github_only_one_daemon_holds_an_agent_directory() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let autoreview = dir.path().join("autoreview").to_string_lossy().into_owned();
     let lock = acquire_daemon_lock(&autoreview).expect("lock");
     match acquire_daemon_lock(&autoreview) {
@@ -313,7 +313,7 @@ fn review_github_only_one_daemon_holds_an_agent_directory() {
 
 #[test]
 fn review_github_a_stale_daemon_lock_is_taken_over() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let autoreview = dir.path().join("autoreview");
     std::fs::create_dir_all(autoreview.join("daemon.lock")).expect("lock dir");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
@@ -336,7 +336,7 @@ fn stub(dir: &std::path::Path, name: &str, script: &str) -> String {
 
 #[test]
 fn review_github_process_runner_env_stdin_cwd_and_exit_codes() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let echo = stub(
         dir.path(),
         "echo-env",
@@ -387,7 +387,7 @@ fn review_github_process_runner_times_out_with_124() {
 
 #[test]
 fn review_github_process_runner_caps_output_and_kills_the_child() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let flood = stub(dir.path(), "flood", "exec yes ultron");
     let result = ProcessRunner.run(&[flood], &RunOptions::default());
     assert_eq!(result.code, 1);

@@ -4,11 +4,12 @@
 //! CLI) and a fake Messages upstream on loopback: the request carries the model `--claude` selected and exactly the
 //! `rlm` tool.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 use crate::executable_support;
 
 use common::{Naming, Sandbox, assert_private_home, mock_server};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 
 fn text_reply(text: &str) -> String {
@@ -22,7 +23,7 @@ fn text_reply(text: &str) -> String {
         json!({"type": "message_stop"}),
     ]
     .iter()
-    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+    .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
     .collect()
 }
 
@@ -42,7 +43,7 @@ fn run(flags: &[&str], extra_env: &[(&str, &str)]) -> (Value, String) {
     )
     .unwrap();
     let python = kernel::env::python(|name| std::env::var(name).ok());
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude.py");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../session-core/fixtures/ai/claude-subscription/claude.py");
     let wrapper = sandbox.root.join("fake-bin/claude");
     std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
     // Executed by path (ULTRON_CLAUDE_COMMAND), so written without a write descriptor in this process.
@@ -69,15 +70,15 @@ fn run(flags: &[&str], extra_env: &[(&str, &str)]) -> (Value, String) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let requests = seen.lock().unwrap().requests.clone();
     assert_eq!(requests.len(), 1, "one model call: {stdout}{stderr}");
-    (requests[0]["body"].clone(), stdout)
+    (requests[0].at("body").clone(), stdout)
 }
 
 fn tool_names(body: &Value) -> Vec<String> {
-    body["tools"]
+    body.at("tools")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["name"].as_str().unwrap().to_string())
+        .map(|t| t.at("name").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -85,11 +86,11 @@ fn tool_names(body: &Value) -> Vec<String> {
 fn claude_root_claude_flag_runs_the_root_on_the_claude_subscription() {
     let (body, stdout) = run(&["--claude"], &[]);
     assert_eq!(stdout, "hi from claude\n");
-    assert_eq!(body["model"], "claude-opus-5-5[1m]", "the default root model");
+    assert_eq!(body.at("model"), "claude-opus-5-5[1m]", "the default root model");
     assert_eq!(tool_names(&body), ["mcp__ultron__rlm"], "the model's tool list");
     // --model and ULTRON_ROOT=claude: the same selection rules as TypeScript.
     let (body, _) = run(&["--model", "sonnet"], &[(session_core::core::ROOT_ENV, "claude")]);
-    assert_eq!(body["model"], "claude-sonnet-5-5[1m]");
+    assert_eq!(body.at("model"), "claude-sonnet-5-5[1m]");
     assert_eq!(tool_names(&body), ["mcp__ultron__rlm"]);
 }
 

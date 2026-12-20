@@ -14,7 +14,7 @@ use config::keys::{
 };
 use config::settings::SettingsManager;
 use model_scope::{DEFAULT_THINKING_LEVEL, THINKING_LEVELS};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::Path;
 
 /// The worker's environment, by variable name.
@@ -85,7 +85,7 @@ impl Change {
 fn get<'a>(settings: &'a SettingsManager, path: &[&str]) -> Option<&'a Value> {
     let mut value = settings.settings().get(path[0])?;
     for key in &path[1..] {
-        value = value.as_object()?.get(*key)?;
+        value = value.as_object()?.get(key)?;
     }
     (!value.is_null()).then_some(value)
 }
@@ -115,7 +115,7 @@ fn one_of_or(value: Option<&Value>, allowed: &[&str], default: &str) -> Value {
 }
 
 /// `autoreviewValues`: reviews on, the acknowledgement comment, its art.
-fn autoreview_values(settings: &SettingsManager, values: &mut Map<String, Value>) {
+fn autoreview_values(settings: &SettingsManager, values: &mut Map) {
     let saved = review::settings::saved(settings.global_settings());
     let art = match saved.get("ackArt") {
         None => "logo",
@@ -133,7 +133,7 @@ fn autoreview_values(settings: &SettingsManager, values: &mut Map<String, Value>
 }
 
 /// The effective values `/settings` shows, by setting key (`readWorkerSettings().values`), in TypeScript's order.
-pub fn values(settings: &SettingsManager, live: &Live, env: Env) -> Result<Map<String, Value>, String> {
+pub fn values(settings: &SettingsManager, live: &Live, env: Env) -> Result<Map, String> {
     let mut v = Map::new();
     let mut put = |key: &str, value: Value| {
         v.insert(key.into(), value);
@@ -299,7 +299,7 @@ pub fn values(settings: &SettingsManager, live: &Live, env: Env) -> Result<Map<S
 }
 
 /// `modelEnvOverrides` as `{setting: {name, value}}`.
-pub fn model_env_overrides(env: Env) -> Map<String, Value> {
+pub fn model_env_overrides(env: Env) -> Map {
     config::env::model_env_overrides(env)
         .into_iter()
         .map(|(key, name, value)| (key.to_string(), json!({"name": name, "value": value})))
@@ -353,7 +353,7 @@ fn one_of(key: &str, value: &Value, allowed: &[&str]) -> Result<String, String> 
     }
 }
 
-fn record<'a>(key: &str, value: &'a Value) -> Result<&'a Map<String, Value>, String> {
+fn record<'a>(key: &str, value: &'a Value) -> Result<&'a Map, String> {
     value.as_object().ok_or_else(|| format!("{key} must be an object"))
 }
 
@@ -476,7 +476,7 @@ fn set_nested_subkey(settings: &mut SettingsManager, section: &str, sub: &str, f
         .unwrap_or_default();
     match value {
         Some(value) => map.insert(field.into(), value),
-        None => map.shift_remove(field),
+        None => map.remove(field),
     };
     settings.set_global_nested(section, sub, (!map.is_empty()).then_some(Value::Object(map)));
 }
@@ -1053,7 +1053,7 @@ fn secret_name(name: &str) -> bool {
 
 /// `debugEnvironment`: `ULTRON_*` and `PI_*` variables for `/debug`, sorted as `localeCompare` sorts them, with the
 /// values of secret-looking names redacted.
-pub fn debug_environment(vars: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
+pub fn debug_environment(vars: impl IntoIterator<Item = (String, String)>) -> Map {
     let mut picked: Vec<(String, String)> = vars
         .into_iter()
         .filter(|(name, _)| name.starts_with("ULTRON_") || name.starts_with("PI_"))

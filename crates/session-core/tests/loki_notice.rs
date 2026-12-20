@@ -3,12 +3,13 @@
 //! turn as a displayed `loki` custom message (in the transcript and the model's request), once; a later session in
 //! the same repository has nothing to say.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{HANG, text, user_texts};
 use reopen_support::Home;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -73,8 +74,8 @@ fn prompt(w: &reopen_support::Worker, message: &str) {
 fn loki_messages(home: &Home) -> Vec<Value> {
     home.writes()
         .into_iter()
-        .filter(|w| w["type"] == "message" && w["message"]["customType"] == "loki")
-        .map(|w| w["message"].clone())
+        .filter(|w| w.at("type").as_str() == Some("message") && w.at("message").at("customType").as_str() == Some("loki"))
+        .map(|w| w.at("message").clone())
         .collect()
 }
 
@@ -83,7 +84,7 @@ fn session_core_loki_notice_opens_the_first_root_turn_once_like_typescript() {
     let home = repository_home();
     let w = home.open(Box::new(|_, _| text("done")), &IDENTITY, None);
     let sha = wait_for_commit(&home);
-    let note = format!("Loki set up and committed ({sha}): .loki/ holds the guardrail engine and policy.");
+    let note = format!("Initialized and committed .loki/loki.json in {}.", home.cwd.display());
     assert!(Path::new(&home.cwd).join(".loki/loki.json").is_file());
     prompt(&w, "first");
     prompt(&w, "second");
@@ -101,7 +102,7 @@ fn session_core_loki_notice_opens_the_first_root_turn_once_like_typescript() {
     let shown: Vec<Value> = w
         .events("message_end")
         .into_iter()
-        .filter(|e| e["message"]["customType"] == "loki")
+        .filter(|e| e.at("message").at("customType").as_str() == Some("loki"))
         .collect();
     assert_eq!(shown.len(), 1);
     w.close();
@@ -110,19 +111,19 @@ fn session_core_loki_notice_opens_the_first_root_turn_once_like_typescript() {
     let message = &stored[0];
     assert_eq!(
         (
-            &message["role"],
-            &message["content"],
-            &message["display"],
-            &message["details"]
+            message.at("role"),
+            message.at("content"),
+            message.at("display"),
+            message.at("details")
         ),
         (
             &Value::from("custom"),
             &Value::from(note),
             &Value::from(true),
-            &serde_json::json!({})
+            &json!({})
         )
     );
-    assert!(message["timestamp"].as_u64().is_some());
+    assert!(message.at("timestamp").as_u64().is_some());
     // A later session in the repository uses the committed .loki/: nothing to say, nothing committed.
     let again = home.open(Box::new(|_, _| text("done")), &IDENTITY, None);
     prompt(&again, "third");
@@ -142,12 +143,12 @@ fn session_core_loki_notice_says_why_it_did_not_commit_and_nothing_when_loki_is_
     assert_eq!(
         loki_messages(&home)
             .iter()
-            .map(|m| m["content"].clone())
+            .map(|m| m.at("content").clone())
             .collect::<Vec<_>>(),
-        vec![Value::from(
-            "Loki set up in .loki/ (not committed: auto-commit is off (ULTRON_LOKI_AUTOCOMMIT)). Commit it to enable \
-             post-write checks: git add .loki && git commit -m \"Add Loki guardrails\" -- .loki"
-        )]
+        vec![Value::from(format!(
+            "Created minimal .loki/loki.json in {} (auto-commit disabled).",
+            home.cwd.display()
+        ))]
     );
     assert_eq!(git(&home, &["log", "-1", "--format=%s"]), "init");
 

@@ -1,101 +1,82 @@
-//! A session's frames (`InferenceRuntime` of inference.ts): admission into the shared budget ledger, the frames
-//! still running, their traces, and how a frame runs.
-//!
-//! With a task host ([`FrameTasks`], the session's typed-agent host) a frame is admitted as an `rlm-frame@1` task
-//! under its caller: the calling thread waits for the task's terminal result (cancelling it when the calling cell is
-//! aborted) while the task host runs [`FrameSession::execute`] on the task's own thread, which reserves and settles
-//! each provider request in the usage ledger. A frame with `budget.depth > 1` runs its conversation as an agent on
-//! the task's lane with the `rlm` cell as its only tool; requests from that lane's kernel are nested frames, which
-//! draw on the frame's pool with one level less depth. Without a task host (module tests) frames run on the
-//! calling thread and cannot run code.
+//! A session's frames: admission into the shared budget ledger, live frames, traces,
+//! and execution (code-free conversations or agent-backed code frames).
 
 use super::{
-    Engine, Kind, LAST_OUTPUTS, Ledger, MAX_DEPTH, MIN_TRANCHE, OUTPUT_PREVIEW_CHARS, Options, Outcome,
-    REQUEST_OVERHEAD_TOKENS, View, bounded, charged_tokens, frame_prompt, frame_system, lock, parse_reply,
-    repair_prompt, trace,
+    Engine, Kind, LAST_OUTPUTS, Ledger, MAX_DEPTH, MIN_TRANCHE, OUTPUT_PREVIEW_CHARS, Options,
+    Outcome, REQUEST_OVERHEAD_TOKENS, View, bounded, charged_tokens, frame_prompt, frame_system,
+    json_obj, lock, parse_reply, repair_prompt, trace,
 };
 use crate::trace::{Budget, Frame, Spec, TraceStore, Traces};
 use agent::{Agent, AgentOptions, AgentTool, StreamFn};
 use ai::{AssistantContent, AssistantMessage, Message, StopReason};
 use kernel::Signal;
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+use ultron_json::{JsonEncode, JsonMap, JsonValue};
 
-const FOLLOW_UP_EXHAUSTED: &str = "budget exhausted before a follow-up request (a retry or tool round)";
+const FOLLOW_UP_EXHAUSTED: &str =
+    "budget exhausted before a follow-up request (a retry or tool round)";
 
-/// The task host frames are admitted through (`NativeHostApi`): `rlm-frame@1` tasks in the session's task journal,
-/// the usage ledger they charge, and the lanes that frames with depth run their `rlm` cells on.
+/// Task host frames are admitted through: `rlm-frame@1` tasks, usage ledger reservations,
+/// and lanes for frames with depth > 1.
 pub trait FrameTasks: Send + Sync {
-    /// The task `lane` acts for (`callerTaskId`); none for the root lane.
     fn caller_task(&self, lane: &str) -> Option<String>;
-    /// Admit an `rlm-frame@1` task with `input` (`{frame, task}`) for `lane`; returns its task id.
-    fn spawn(&self, lane: &str, input: Value, model: Option<&str>, timeout_ms: u64) -> Result<String, String>;
-    /// Wait for the task's terminal result (`{status, value?, error?}`); once `signal` aborts the task is cancelled
-    /// ("the calling cell was aborted") and its cancelled result returned.
-    fn result(&self, lane: &str, task_id: &str, signal: &Signal) -> Value;
-    /// Reserve one model request in the usage ledger (`{kind: "model", rootId?, taskId, parentTaskId, requestKey,
-    /// budgetId, timeoutMs | deadlineAt}`); `None` without a ledger.
-    fn reserve(&self, request: &Value) -> Result<Option<Value>, String>;
-    /// Settle a reservation with the request's status and provider-reported usage (`{inputTokens, outputTokens,
-    /// totalTokens, cost}`).
-    fn settle(&self, reservation: &Value, status: &str, usage: Option<&Value>);
-    /// The `rlm` tool on `lane` (its own kernel) for a frame that runs code.
+    fn spawn(
+        &self,
+        lane: &str,
+        input: JsonValue,
+        model: Option<&str>,
+        timeout_ms: u64,
+    ) -> Result<String, String>;
+    fn result(&self, lane: &str, task_id: &str, signal: &Signal) -> JsonValue;
+    fn reserve(&self, request: &JsonValue) -> Result<Option<JsonValue>, String>;
+    fn settle(&self, reservation: &JsonValue, status: &str, usage: Option<&JsonValue>);
     fn code_tool(&self, lane: &str) -> Result<Arc<dyn AgentTool>, String>;
-    /// Close `lane` once its frame ended.
     fn close_lane(&self, lane: &str);
-    /// The frame running code on `lane` talks to `model`; `meter` reads its conversation's context use (the
-    /// newest answer's usage plus estimates after it), for the context reminder of the lane's cells. Ends with
-    /// [`FrameTasks::close_lane`].
+
     fn frame_context(&self, lane: &str, model: &ai::Model, meter: FrameMeter) {
         let _ = (lane, model, meter);
     }
-    /// Count one model response of a frame toward its root's tree limits (`recordTurn(usageRootForLane(lane,
-    /// runId))` of every lane's `after_response`).
+
     fn charge_turn(&self, root: Option<&str>, reply: &AssistantMessage) {
         let _ = (root, reply);
     }
-    /// The tree-limit gate of a request of the frame running code on `lane` (`before_request`).
+
     fn gate_request(&self, lane: &str, root: Option<&str>) -> FrameGate {
         let _ = (lane, root);
         FrameGate::Allow
     }
-    /// The tree-limit gate of a cell of the frame running code on `lane` (`before_tool`): `(reason, terminate)`
-    /// refuses it.
+
     fn gate_tool(&self, lane: &str, root: Option<&str>) -> Option<(String, bool)> {
         let _ = (lane, root);
         None
     }
 }
 
-/// What the tree-limit gate decided for a frame's request.
+/// Tree-limit gate decision for a frame's request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameGate {
     Allow,
-    /// The run's final request: tool choice `none`, with the note appended to its context.
     Final(String),
-    /// Refused unsent with the reason.
     Block(String),
 }
 
-/// A frame conversation's context use, once it has one.
+/// Frame conversation context-use meter.
 pub type FrameMeter = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
-/// One `rlm-frame@1` task run, as the task host hands it over (`NativeFrameRun`).
+/// One `rlm-frame@1` task run handed over by the task host.
 pub struct FrameExecution {
     pub task_id: String,
-    pub input: Value,
+    pub input: JsonValue,
     pub lane: String,
     pub usage_root: Option<String>,
     pub deadline_at: Option<f64>,
     pub timeout_ms: u64,
-    /// Aborted when the task is cancelled or times out.
     pub signal: Signal,
 }
 
-/// Where a new call's budget sits: its depth, the frame it was made from, and its pool limits.
 pub(crate) struct Admission {
     pub depth: u64,
     parent: Option<Arc<Live>>,
@@ -105,14 +86,12 @@ pub(crate) struct Admission {
     default_tokens: bool,
 }
 
-/// A frame that has not finished: its state, the call it belongs to, and its outcome once known.
 pub(crate) struct Live {
     id: String,
     node: usize,
     frame: Mutex<Frame>,
     budget: Arc<Budget>,
     options: Arc<Options>,
-    /// The model the frame calls: the session's until admission resolves the model the frame names.
     engine: Mutex<Engine>,
     outcome: Mutex<Option<Outcome>>,
     finalized: AtomicBool,
@@ -141,14 +120,12 @@ impl Live {
     }
 }
 
-/// The frames of one session; clones of the `Arc` share them.
+/// Shared frames state for one session.
 pub struct FrameSession {
     ledger: Mutex<Ledger>,
     labels: Mutex<HashMap<String, String>>,
     traces: Mutex<Traces>,
-    /// Frames admitted and not yet finished, in admission order.
     live: Mutex<Vec<Arc<Live>>>,
-    /// The frame each running frame task's lane acts for.
     lanes: Mutex<HashMap<String, Arc<Live>>>,
     tasks: OnceLock<Arc<dyn FrameTasks>>,
 }
@@ -178,7 +155,6 @@ struct CodeConverseState<'a> {
     deadline: Instant,
     pending: PendingHold,
     agent: Agent,
-    runtime: tokio::runtime::Runtime,
     conversation_chars: u64,
 }
 
@@ -189,7 +165,7 @@ fn estimate_tokens(conversation_chars: u64, message: &str) -> u64 {
 fn request_settlement(
     response: &Result<Option<AssistantMessage>, String>,
     signal: &Signal,
-) -> (&'static str, Option<Value>) {
+) -> (&'static str, Option<JsonValue>) {
     match response {
         Ok(Some(reply)) => ("succeeded", measured(std::slice::from_ref(reply))),
         Ok(None) => ("cancelled", None),
@@ -208,7 +184,11 @@ fn assistant_replies(messages: &[Message]) -> Vec<AssistantMessage> {
         .collect()
 }
 
-fn loop_code_attempts(session: &FrameSession, state: &mut CodeConverseState<'_>, message: &mut String) -> Outcome {
+fn loop_code_attempts(
+    session: &FrameSession,
+    state: &mut CodeConverseState<'_>,
+    message: &mut String,
+) -> Outcome {
     for attempt in 0u64.. {
         match session.converse_with_code_turn(state, attempt, message) {
             TurnResult::Done(outcome) => return outcome,
@@ -218,8 +198,23 @@ fn loop_code_attempts(session: &FrameSession, state: &mut CodeConverseState<'_>,
     unreachable!("the attempt counter is unbounded")
 }
 
+fn run_threaded<T: Sync>(items: &[T], concurrency: usize, work: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        while let Some(item) = items.get(next.fetch_add(1, Ordering::SeqCst)) {
+            work(item);
+        }
+    };
+    let workers = concurrency.min(items.len());
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(worker);
+        }
+        worker();
+    });
+}
+
 impl FrameSession {
-    /// A session whose traces live in `store`; frames run on their callers' threads until [`Self::set_tasks`].
     pub fn new(store: Arc<dyn TraceStore>) -> Arc<Self> {
         Arc::new(FrameSession {
             ledger: Mutex::new(Ledger::default()),
@@ -231,7 +226,6 @@ impl FrameSession {
         })
     }
 
-    /// Admit every later frame through `tasks` (set once).
     pub fn set_tasks(&self, tasks: Arc<dyn FrameTasks>) {
         let _ = self.tasks.set(tasks);
     }
@@ -248,9 +242,6 @@ impl FrameSession {
         lock(&self.labels).insert(digest.to_string(), label);
     }
 
-    /// `options`' budget placement: a request from a running frame's lane is nested under that frame, with at
-    /// most one level less depth (default: all of it); a root request defaults to depth 1. A top-level map without
-    /// a token limit takes `default_tokens`.
     pub(crate) fn admission(
         &self,
         lane: &str,
@@ -271,6 +262,7 @@ impl FrameSession {
             None => self.tasks.get().and_then(|tasks| tasks.caller_task(lane)),
         };
         let use_default = tokens.is_none() && parent.is_none() && default_tokens.is_some();
+
         Admission {
             depth,
             calls,
@@ -281,7 +273,6 @@ impl FrameSession {
         }
     }
 
-    /// The call's budget node, under its parent frame's node when nested.
     pub(crate) fn budget(&self, admission: &Admission) -> Budget {
         let parent_node = admission.parent.as_ref().map(|frame| frame.node);
         let node = lock(&self.ledger).add(parent_node, admission.calls, admission.tokens);
@@ -294,8 +285,6 @@ impl FrameSession {
         }
     }
 
-    /// `newFrame`: a frame under `budget`. Its first request's call is claimed now, in admission order, so a shared
-    /// pool decides deterministically which frames run; without depth or a call it is already incomplete.
     #[expect(
         clippy::too_many_arguments,
         reason = "internal wiring helper; parameters match distinct caller inputs"
@@ -317,6 +306,7 @@ impl FrameSession {
         frame.batch = batch;
         frame.caller_task = admission.caller_task.clone();
         frame.parent_frame = admission.parent.as_ref().map(|frame| frame.id.clone());
+
         let mut outcome = None;
         if options.depth < 1 {
             outcome = Some(Outcome::Incomplete(
@@ -332,6 +322,7 @@ impl FrameSession {
             ));
         }
         drop(ledger);
+
         let live = Arc::new(Live {
             id: frame.id.clone(),
             node: frame.node,
@@ -346,7 +337,6 @@ impl FrameSession {
         live
     }
 
-    /// Release the call claimed at admission if no request used it.
     fn release_call(&self, live: &Live) {
         let mut ledger = lock(&self.ledger);
         let mut frame = lock(&live.frame);
@@ -356,8 +346,6 @@ impl FrameSession {
         }
     }
 
-    /// `runFrame`: admit the frame as an `rlm-frame@1` task under the caller, wait for its result, and cancel it with
-    /// the calling cell (without a task host: run it here). Always ends with the frame finalized.
     pub(crate) fn run_frame(&self, live: &Arc<Live>, lane: &str, cell: &Signal) {
         if live.outcome().is_none() {
             let outcome = self.start(live, lane, cell);
@@ -371,49 +359,134 @@ impl FrameSession {
         self.finalize(live);
     }
 
+    /// Runs a batch of frames up to `concurrency` at once. Without a task host, frames share
+    /// one `ultron_async` executor via `join_all` so concurrent requests overlap instead of
+    /// serializing on the global executor lock.
+    pub(crate) fn run_frames_concurrent(
+        self: &Arc<Self>,
+        frames: &[Arc<Live>],
+        lane: &str,
+        cell: &Signal,
+        concurrency: usize,
+    ) {
+        if frames.is_empty() {
+            return;
+        }
+        if self.has_tasks() || concurrency <= 1 || frames.len() <= 1 {
+            run_threaded(frames, concurrency, |frame| {
+                self.run_frame(frame, lane, cell);
+            });
+            return;
+        }
+
+        let shared_frames = Arc::new(frames.to_vec());
+        let next = Arc::new(AtomicUsize::new(0));
+        let worker_count = concurrency.min(frames.len());
+        let workers = (0..worker_count).map(|_| {
+            let session = self.clone();
+            let shared_frames = shared_frames.clone();
+            let next = next.clone();
+            let cell = cell.clone();
+            async move {
+                loop {
+                    let index = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(live) = shared_frames.get(index) else {
+                        break;
+                    };
+                    session.run_frame_direct_async(live, &cell).await;
+                }
+            }
+        });
+
+        ultron_async::block_on(ultron_async::join_all(workers));
+    }
+
+    async fn run_frame_direct_async(&self, live: &Arc<Live>, cell: &Signal) {
+        if live.outcome().is_none() {
+            let outcome = self.start_direct_async(live, cell).await;
+            if live.outcome().is_none() {
+                live.set_outcome(outcome);
+            }
+        }
+        self.release_call(live);
+        self.finalize(live);
+    }
+
+    async fn start_direct_async(&self, live: &Arc<Live>, cell: &Signal) -> Outcome {
+        if cell.is_aborted() {
+            return Outcome::Error("cancelled: the calling cell was aborted".into());
+        }
+        match live.engine().for_model(live.options.model.as_deref()) {
+            Ok(engine) => *lock(&live.engine) = engine,
+            Err(refused) => return Outcome::Error(refused),
+        }
+        self.converse_async(live, cell, None).await
+    }
+
     fn start(&self, live: &Arc<Live>, lane: &str, cell: &Signal) -> Option<Outcome> {
         if cell.is_aborted() {
-            return Some(Outcome::Error("cancelled: the calling cell was aborted".into()));
+            return Some(Outcome::Error(
+                "cancelled: the calling cell was aborted".into(),
+            ));
         }
+
         match live.engine().for_model(live.options.model.as_deref()) {
             Ok(engine) => *lock(&live.engine) = engine,
             Err(refused) => return Some(Outcome::Error(refused)),
         }
+
         let Some(tasks) = self.tasks.get() else {
             return Some(self.converse(live, cell, None));
         };
+
         let task = lock(&live.frame).task.clone();
-        let input = json!({"frame": live.id, "task": bounded(&task, 200)});
+        let input = json_obj([
+            ("frame", JsonValue::from(live.id.clone())),
+            ("task", JsonValue::from(bounded(&task, 200))),
+        ]);
         let timeout_ms = live.options.timeout.as_millis() as u64;
         let task_id = match tasks.spawn(lane, input, live.options.model.as_deref(), timeout_ms) {
             Ok(id) => id,
             Err(error) => return Some(Outcome::Error(format!("Admission refused: {error}"))),
         };
+
         lock(&live.frame).task_id = Some(task_id.clone());
         let result = tasks.result(lane, &task_id, cell);
-        Some(if result["status"] == "succeeded" {
-            Outcome::Complete(result.get("value").cloned().unwrap_or(Value::Null))
+        let status = result
+            .get("status")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("failed");
+
+        Some(if status == "succeeded" {
+            Outcome::Complete(result.get("value").cloned().unwrap_or(JsonValue::Null))
         } else {
-            let status = result["status"].as_str().unwrap_or("failed");
-            let error = result["error"].as_str().unwrap_or("frame did not finish");
+            let error = result
+                .get("error")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("frame did not finish");
             Outcome::Error(format!("{status}: {error}"))
         })
     }
 
-    /// The task host's frame runner (`execute`): run the frame task `run` on this thread. The frame's value
-    /// succeeds the task; an `Incomplete` or an error fails it, and an aborted run is cancelled.
-    pub fn execute(self: &Arc<Self>, run: FrameExecution) -> Result<Value, String> {
-        let id = run.input["frame"].as_str().unwrap_or_default();
+    /// Runs one `rlm-frame@1` task on the calling thread for the task host.
+    pub fn execute(self: &Arc<Self>, run: FrameExecution) -> Result<JsonValue, String> {
+        let id = run
+            .input
+            .get("frame")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
         let live = lock(&self.live).iter().find(|live| live.id == id).cloned();
         let Some(live) = live else {
             return Err("rlm-frame tasks are started only by rlm.infer and rlm.map".into());
         };
+
         {
             let mut frame = lock(&live.frame);
             frame.task_id = Some(run.task_id.clone());
             frame.lane = Some(run.lane.clone());
         }
         lock(&self.lanes).insert(run.lane.clone(), live.clone());
+
         let outcome = if live.options.depth > 1 {
             let outcome = self.converse_with_code(&live, &run);
             if let Some(tasks) = self.tasks.get() {
@@ -423,9 +496,11 @@ impl FrameSession {
         } else {
             self.converse(&live, &run.signal, Some(&run))
         };
+
         lock(&self.lanes).remove(&run.lane);
         self.release_call(&live);
         live.set_outcome(outcome.clone());
+
         match outcome {
             Outcome::Complete(value) => Ok(value),
             _ if run.signal.is_aborted() => Err("cancelled".into()),
@@ -434,29 +509,40 @@ impl FrameSession {
         }
     }
 
-    /// Reserve attempt `attempt` of a task-run frame in the usage ledger.
-    fn reserve(&self, live: &Live, run: Option<&FrameExecution>, attempt: u64) -> Result<Option<Value>, String> {
+    fn reserve(
+        &self,
+        live: &Live,
+        run: Option<&FrameExecution>,
+        attempt: u64,
+    ) -> Result<Option<JsonValue>, String> {
         let (Some(run), Some(tasks)) = (run, self.tasks.get()) else {
             return Ok(None);
         };
-        let mut request = json!({
-            "kind": "model",
-            "taskId": run.task_id,
-            "parentTaskId": run.task_id,
-            "requestKey": format!("{}:frame:{attempt}", run.task_id),
-            "budgetId": live.budget.id,
-        });
+
+        let mut map = JsonMap::new();
+        map.insert("kind".into(), JsonValue::from("model"));
+        map.insert("taskId".into(), JsonValue::from(run.task_id.clone()));
+        map.insert("parentTaskId".into(), JsonValue::from(run.task_id.clone()));
+        map.insert(
+            "requestKey".into(),
+            JsonValue::from(format!("{}:frame:{attempt}", run.task_id)),
+        );
+        map.insert("budgetId".into(), JsonValue::from(live.budget.id.clone()));
         if let Some(root) = &run.usage_root {
-            request["rootId"] = json!(root);
+            map.insert("rootId".into(), JsonValue::from(root.clone()));
         }
         match run.deadline_at {
-            Some(deadline) => request["deadlineAt"] = json!(deadline),
-            None => request["timeoutMs"] = json!(run.timeout_ms),
+            Some(deadline) => {
+                map.insert("deadlineAt".into(), jsrt::json::number(deadline));
+            }
+            None => {
+                map.insert("timeoutMs".into(), JsonValue::from(run.timeout_ms));
+            }
         }
-        tasks.reserve(&request)
+        tasks.reserve(&JsonValue::Object(map))
     }
 
-    fn settle(&self, reservation: Option<Value>, status: &str, usage: Option<Value>) {
+    fn settle(&self, reservation: Option<JsonValue>, status: &str, usage: Option<JsonValue>) {
         if let (Some(reservation), Some(tasks)) = (reservation, self.tasks.get()) {
             tasks.settle(&reservation, status, usage.as_ref());
         }
@@ -503,6 +589,7 @@ impl FrameSession {
         if let Some(outcome) = failed_reply(&reply) {
             return TurnResult::Done(outcome);
         }
+
         let text = reply_text(&reply);
         state.history.push(Message::Assistant(reply));
         state.conversation_chars += jsrt::utf16::len(&text) as u64;
@@ -512,7 +599,12 @@ impl FrameSession {
         }
     }
 
-    fn converse_turn(&self, state: &mut ConverseState<'_>, attempt: u64, message: &str) -> TurnResult {
+    async fn converse_turn_async(
+        &self,
+        state: &mut ConverseState<'_>,
+        attempt: u64,
+        message: &str,
+    ) -> TurnResult {
         let estimate = estimate_tokens(state.conversation_chars, message);
         let (held, tranche) = match self.prepare_attempt(
             state.live,
@@ -525,8 +617,10 @@ impl FrameSession {
             Ok(hold) => hold,
             Err(outcome) => return TurnResult::Done(outcome),
         };
+
         state.conversation_chars += jsrt::utf16::len(message) as u64;
         state.history.push(user_message(message));
+
         let reservation = match self.reserve(state.live, state.run, attempt) {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -534,14 +628,19 @@ impl FrameSession {
                 return TurnResult::Done(Outcome::Error(error));
             }
         };
-        let response = state.engine.request(
-            &state.system,
-            &state.history,
-            tranche,
-            &state.live.options,
-            state.deadline,
-            state.signal,
-        );
+
+        let response = state
+            .engine
+            .request_async(
+                &state.system,
+                &state.history,
+                tranche,
+                &state.live.options,
+                state.deadline,
+                state.signal,
+            )
+            .await;
+
         let charged = response
             .as_ref()
             .ok()
@@ -556,19 +655,23 @@ impl FrameSession {
         );
         let (status, usage) = request_settlement(&response, state.signal);
         self.settle(reservation, status, usage);
+
         match response {
             Ok(Some(reply)) => self.finish_converse_reply(state, attempt, reply),
             Ok(None) => TurnResult::Done(Outcome::Error("cancelled".into())),
             Err(error) => TurnResult::Done(Outcome::Error(format!(
                 "frame request failed: {}",
-                Value::String(error)
+                JsonValue::String(error)
             ))),
         }
     }
 
-    /// The frame's code-free conversation: the seeded prompt, then re-asks within budget until the contract holds.
-    /// A request the provider does not answer before the deadline (or before the frame is cancelled) is refunded.
-    fn converse(&self, live: &Live, signal: &Signal, run: Option<&FrameExecution>) -> Outcome {
+    async fn converse_async(
+        &self,
+        live: &Live,
+        signal: &Signal,
+        run: Option<&FrameExecution>,
+    ) -> Outcome {
         let engine = live.engine();
         let system = frame_system(&live.options);
         let mut message = Self::seed_prompt(live, &engine);
@@ -582,13 +685,18 @@ impl FrameSession {
             deadline: Instant::now() + live.options.timeout,
             history: Vec::new(),
         };
+
         for attempt in 0u64.. {
-            match self.converse_turn(&mut state, attempt, &message) {
+            match self.converse_turn_async(&mut state, attempt, &message).await {
                 TurnResult::Done(outcome) => return outcome,
                 TurnResult::Retry(next) => message = next,
             }
         }
         unreachable!("the attempt counter is unbounded")
+    }
+
+    fn converse(&self, live: &Live, signal: &Signal, run: Option<&FrameExecution>) -> Outcome {
+        ultron_async::block_on(self.converse_async(live, signal, run))
     }
 
     fn build_code_agent(
@@ -604,7 +712,12 @@ impl FrameSession {
         let pending: PendingHold = Arc::default();
         let context_use: Arc<Mutex<Option<u64>>> = Arc::default();
         let meter_use = context_use.clone();
-        tasks.frame_context(&run.lane, &engine.model, Arc::new(move || *lock(&meter_use)));
+        tasks.frame_context(
+            &run.lane,
+            &engine.model,
+            Arc::new(move || *lock(&meter_use)),
+        );
+
         let stream = BudgetedStream {
             session: self.clone(),
             live: live.clone(),
@@ -616,18 +729,22 @@ impl FrameSession {
             lane: run.lane.clone(),
             root: run.usage_root.clone(),
         };
+
         let mut agent_options = AgentOptions::new(engine.model.clone());
         agent_options.system_prompt = Some(system.to_string());
         agent_options.tools = vec![tool];
-        let (gate_tasks, gate_lane, gate_root) = (tasks.clone(), run.lane.clone(), run.usage_root.clone());
+        let (gate_tasks, gate_lane, gate_root) =
+            (tasks.clone(), run.lane.clone(), run.usage_root.clone());
         agent_options.before_tool_call = Some(Arc::new(move |_, _| {
             let decision = gate_tasks.gate_tool(&gate_lane, gate_root.as_deref());
             Box::pin(async move {
-                Ok(decision.map(|(reason, terminate)| agent::BeforeToolCallResult {
-                    block: true,
-                    reason: Some(reason),
-                    terminate: Some(terminate),
-                }))
+                Ok(
+                    decision.map(|(reason, terminate)| agent::BeforeToolCallResult {
+                        block: true,
+                        reason: Some(reason),
+                        terminate: Some(terminate),
+                    }),
+                )
             })
         }));
         agent_options.thinking_level = live
@@ -636,13 +753,14 @@ impl FrameSession {
             .clone()
             .filter(|_| engine.model.reasoning)
             .unwrap_or_else(|| "off".into());
+
         Ok((Agent::new(agent_options, Box::new(stream)), pending))
     }
 
     fn finish_code_attempt(
         &self,
         state: &mut CodeConverseState<'_>,
-        reservation: Option<Value>,
+        reservation: Option<JsonValue>,
         attempt: u64,
         replies: Vec<AssistantMessage>,
     ) -> TurnResult {
@@ -653,18 +771,21 @@ impl FrameSession {
         };
         self.settle(reservation, status, measured(&replies));
         add_measured(state.live, &replies);
+
         if state.run.signal.is_aborted() {
             return TurnResult::Done(Outcome::Error("cancelled".into()));
         }
         if let Some(exhausted) = lock(&state.live.frame).exhausted.clone() {
             return TurnResult::Done(Outcome::Incomplete("budget_exhausted", exhausted));
         }
+
         let Some(reply) = replies.last() else {
             return TurnResult::Done(Outcome::Error("frame run did not complete: failed".into()));
         };
         if let Some(outcome) = failed_reply(reply) {
             return TurnResult::Done(outcome);
         }
+
         let text = reply_text(reply);
         state.conversation_chars += jsrt::utf16::len(&text) as u64;
         match self.judge(state.live, attempt, text) {
@@ -673,7 +794,12 @@ impl FrameSession {
         }
     }
 
-    fn converse_with_code_turn(&self, state: &mut CodeConverseState<'_>, attempt: u64, message: &str) -> TurnResult {
+    fn converse_with_code_turn(
+        &self,
+        state: &mut CodeConverseState<'_>,
+        attempt: u64,
+        message: &str,
+    ) -> TurnResult {
         let estimate = estimate_tokens(state.conversation_chars, message);
         let hold = match self.prepare_attempt(
             state.live,
@@ -686,8 +812,10 @@ impl FrameSession {
             Ok(hold) => hold,
             Err(outcome) => return TurnResult::Done(outcome),
         };
+
         *lock(&state.pending) = Some(hold);
         state.conversation_chars += jsrt::utf16::len(message) as u64;
+
         let reservation = match self.reserve(state.live, Some(state.run), attempt) {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -697,34 +825,32 @@ impl FrameSession {
                 return TurnResult::Done(Outcome::Error(error));
             }
         };
+
         let before = state.agent.messages.len();
-        state.runtime.block_on(state.agent.prompt_text(message, Vec::new()));
+        ultron_async::block_on(state.agent.prompt_text(message, Vec::new()));
         if let Some((held, _)) = lock(&state.pending).take() {
             self.release(state.live, held);
         }
+
         let replies = assistant_replies(&state.agent.messages[before..]);
         self.finish_code_attempt(state, reservation, attempt, replies)
     }
 
-    /// A frame with depth: its conversation is an agent on the task's lane with the `rlm` cell as its only tool.
-    /// Each attempt is one prompt; its first request uses the hold claimed for it, every further request (a tool
-    /// round) claims its own or is refused unsent, and each response is charged as it arrives.
     fn converse_with_code(self: &Arc<Self>, live: &Arc<Live>, run: &FrameExecution) -> Outcome {
         let Some(tasks) = self.tasks.get() else {
             return Outcome::Error("frames that run code need a task host".into());
         };
+
         let engine = live.engine();
         let deadline = Instant::now() + live.options.timeout;
         let system = frame_system(&live.options);
         let mut message = Self::seed_prompt(live, &engine);
-        let (agent, pending) = match self.build_code_agent(live, run, tasks, &engine, &system, deadline) {
-            Ok(built) => built,
-            Err(error) => return Outcome::Error(error),
-        };
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime,
-            Err(error) => return Outcome::Error(error.to_string()),
-        };
+        let (agent, pending) =
+            match self.build_code_agent(live, run, tasks, &engine, &system, deadline) {
+                Ok(built) => built,
+                Err(error) => return Outcome::Error(error),
+            };
+
         let control = agent.control();
         let listener = run.signal.on_abort(move |_| control.abort());
         let mut state = CodeConverseState {
@@ -734,7 +860,6 @@ impl FrameSession {
             deadline,
             pending,
             agent,
-            runtime,
             conversation_chars: jsrt::utf16::len(&system) as u64,
         };
         let outcome = loop_code_attempts(self, &mut state, &mut message);
@@ -744,18 +869,21 @@ impl FrameSession {
         outcome
     }
 
-    /// The request's window check: an estimate the model's context window cannot hold is an error.
     fn window_error(&self, engine: &Engine, estimate: u64) -> Option<String> {
         let window = engine.model.context_window;
-        (window > 0 && estimate + MIN_TRANCHE > window).then(|| {
-            format!(
-                "context too large for {}/{}: about {estimate} tokens against a {window}-token window; pass smaller slices",
-                engine.model.provider, engine.model.id
+        if window == 0 || estimate + MIN_TRANCHE <= window {
+            return None;
+        }
+        let provider = &engine.model.provider;
+        let model_id = &engine.model.id;
+        Some(format!(
+            "context too large for {provider}/{model_id}: {}",
+            format_args!(
+                "about {estimate} tokens against a {window}-token window; pass smaller slices"
             )
-        })
+        ))
     }
 
-    /// Claim the next request's call (the admission call first) and tokens.
     fn claim(&self, live: &Live, estimate: u64) -> Option<(u64, u64)> {
         let mut ledger = lock(&self.ledger);
         let mut frame = lock(&live.frame);
@@ -765,16 +893,20 @@ impl FrameSession {
         ledger.claim(live.node, estimate, model_max, held)
     }
 
-    /// Release a hold no request used.
     fn release(&self, live: &Live, held: u64) {
         let mut ledger = lock(&self.ledger);
         ledger.release(live.node, Kind::Calls, 1);
         ledger.release(live.node, Kind::Tokens, held);
     }
 
-    /// Settle a sent request: release its hold and charge what the provider reported (a failed or timed-out request
-    /// is refunded). One lock, so a concurrent frame never sees the hold released before the charge lands.
-    fn settle_request(&self, live: &Live, held: u64, tranche: u64, reply: Option<&AssistantMessage>, charged: u64) {
+    fn settle_request(
+        &self,
+        live: &Live,
+        held: u64,
+        tranche: u64,
+        reply: Option<&AssistantMessage>,
+        charged: u64,
+    ) {
         let mut ledger = lock(&self.ledger);
         ledger.release(live.node, Kind::Calls, 1);
         ledger.release(live.node, Kind::Tokens, held);
@@ -783,18 +915,12 @@ impl FrameSession {
             ledger.charge(live.node, Kind::Tokens, charged);
         }
         drop(ledger);
+
         if let Some(reply) = reply {
-            let mut frame = lock(&live.frame);
-            if frame.requests.len() < trace::TRACE_REQUEST_LIMIT {
-                frame.requests.push(json!({
-                    "at": jsrt::date::now_ms() as u64, "tranche": tranche, "held": held, "charged": charged,
-                    "status": serde_json::to_value(reply.stop_reason).unwrap_or(Value::Null),
-                }));
-            }
+            record_request(live, tranche, held, charged, reply.stop_reason);
         }
     }
 
-    /// Record an answer and judge it against the contract: the outcome, or the re-ask message.
     fn judge(&self, live: &Live, attempt: u64, text: String) -> Result<Outcome, String> {
         let options = &live.options;
         let output = bounded(&text, OUTPUT_PREVIEW_CHARS);
@@ -803,40 +929,52 @@ impl FrameSession {
         if frame.outputs.len() > LAST_OUTPUTS {
             frame.outputs.remove(0);
         }
-        let record = |error: Option<&str>| {
-            let mut record = json!({"attempt": attempt, "at": jsrt::date::now_ms() as u64, "output": output});
+
+        let make_record = |error: Option<&str>| {
+            let mut record = JsonMap::new();
+            record.insert("attempt".into(), JsonValue::from(attempt));
+            record.insert("at".into(), JsonValue::from(jsrt::date::now_ms() as u64));
+            record.insert("output".into(), JsonValue::from(output.clone()));
             if let Some(error) = error {
-                record["error"] = error.into();
+                record.insert("error".into(), JsonValue::from(error));
             }
-            record
+            JsonValue::Object(record)
         };
+
         let error = if jsrt::string::trim(&text).is_empty() {
             "the reply is empty".to_string()
         } else {
             let parsed = match &options.contract {
-                None => Ok(Value::String(text)),
+                None => Ok(JsonValue::String(text)),
                 Some(contract) => parse_reply(&text, contract),
             };
             match parsed {
                 Ok(value) => {
-                    frame.attempts.push(record(None));
+                    frame.attempts.push(make_record(None));
                     return Ok(Outcome::Complete(value));
                 }
                 Err(error) => error,
             }
         };
-        frame.attempts.push(record(Some(&error)));
+
+        frame.attempts.push(make_record(Some(&error)));
         if attempt >= options.max_repairs {
             return Ok(Outcome::Incomplete(
                 "contract_unmet",
                 format!("no valid answer after {} attempt(s): {error}", attempt + 1),
             ));
         }
-        let fallback = json!({"type": "string", "minLength": 1});
-        Err(repair_prompt(&error, options.contract.as_ref().unwrap_or(&fallback)))
+
+        let fallback = json_obj([
+            ("type", JsonValue::from("string")),
+            ("minLength", JsonValue::from(1u64)),
+        ]);
+        Err(repair_prompt(
+            &error,
+            options.contract.as_ref().unwrap_or(&fallback),
+        ))
     }
 
-    /// `finalize`: the frame ends; its trace and summary are written and it leaves the running frames.
     fn finalize(&self, live: &Arc<Live>) {
         if live.finalized.swap(true, Ordering::SeqCst) {
             return;
@@ -852,6 +990,7 @@ impl FrameSession {
                 trace::summary(&ledger, &live.budget, &frame, outcome.as_ref()),
             )
         };
+
         lock(&self.traces).write(&live.id, &document, summary);
         lock(&self.live).retain(|other| !Arc::ptr_eq(other, live));
         for view in &mut lock(&live.frame).views {
@@ -859,59 +998,70 @@ impl FrameSession {
         }
     }
 
-    /// The frame's observation: its outcome, trace id, task id, what it spent and what remains.
-    pub(crate) fn observation(&self, live: &Live) -> Value {
+    pub(crate) fn observation(&self, live: &Live) -> JsonValue {
         let outcome = live
             .outcome()
             .unwrap_or_else(|| Outcome::Error("frame did not run".into()));
         let mut ledger = lock(&self.ledger);
         let frame = lock(&live.frame);
-        let mut out = Map::new();
+        let mut out = JsonMap::new();
         let complete = matches!(outcome, Outcome::Complete(_));
+
         match outcome {
             Outcome::Complete(value) => {
-                out.insert("status".into(), "complete".into());
+                out.insert("status".into(), JsonValue::from("complete"));
                 out.insert("value".into(), value);
             }
             Outcome::Incomplete(reason, detail) => {
-                out.insert("status".into(), "incomplete".into());
-                out.insert("reason".into(), reason.into());
-                let detail = if reason == "budget_exhausted" && live.budget.default_tokens {
-                    format!(
-                        "{detail} (rlm.map's default budget is {} tokens; pass budget=Budget(tokens=...) to allow more)",
-                        ledger.nodes[live.budget.node].tokens.limit.unwrap_or_default()
-                    )
-                } else {
-                    detail
-                };
-                out.insert("detail".into(), detail.into());
+                out.insert("status".into(), JsonValue::from("incomplete"));
+                out.insert("reason".into(), JsonValue::from(reason));
+                let detail = incomplete_detail(reason, detail, live, &ledger);
+                out.insert("detail".into(), JsonValue::from(detail));
             }
             Outcome::Error(error) => {
-                out.insert("status".into(), "error".into());
-                out.insert("error".into(), error.into());
+                out.insert("status".into(), JsonValue::from("error"));
+                out.insert("error".into(), JsonValue::from(error));
             }
         }
-        out.insert("trace_id".into(), frame.id.clone().into());
+
+        out.insert("trace_id".into(), JsonValue::from(frame.id.clone()));
         if let Some(task) = &frame.task_id {
-            out.insert("task_id".into(), task.clone().into());
+            out.insert("task_id".into(), JsonValue::from(task.clone()));
         }
         out.insert("spent".into(), frame.spent(&ledger));
-        out.insert("remaining".into(), frame.remaining(&mut ledger, live.options.depth));
+        out.insert(
+            "remaining".into(),
+            frame.remaining(&mut ledger, live.options.depth),
+        );
         if !complete {
-            out.insert("last_outputs".into(), frame.outputs.clone().into());
+            let outputs: Vec<JsonValue> = frame.outputs.iter().cloned().map(JsonValue::from).collect();
+            out.insert("last_outputs".into(), JsonValue::Array(outputs));
         }
-        Value::Object(out)
+
+        JsonValue::Object(out)
     }
 
-    /// The budget reply of an `rlm.map`: the shared node's snapshot and what remains of it.
-    pub(crate) fn budget_reply(&self, budget: &Budget) -> Value {
+    pub(crate) fn budget_reply(&self, budget: &Budget) -> JsonValue {
         let mut ledger = lock(&self.ledger);
         let mut reply = budget.snapshot(&ledger);
-        reply["remaining"] = json!({
-            "calls": ledger.available(budget.node, Kind::Calls),
-            "tokens": ledger.available(budget.node, Kind::Tokens),
-            "depth": budget.depth,
-        });
+        let remaining = json_obj([
+            (
+                "calls",
+                ledger
+                    .available(budget.node, Kind::Calls)
+                    .map_or(JsonValue::Null, JsonValue::from),
+            ),
+            (
+                "tokens",
+                ledger
+                    .available(budget.node, Kind::Tokens)
+                    .map_or(JsonValue::Null, JsonValue::from),
+            ),
+            ("depth", JsonValue::from(budget.depth)),
+        ]);
+        if let JsonValue::Object(map) = &mut reply {
+            map.insert("remaining".into(), remaining);
+        }
         reply
     }
 
@@ -919,10 +1069,9 @@ impl FrameSession {
         lock(&live.frame).measured
     }
 
-    /// `rlm.frames`: a trace by id or the newest summaries, running frames included.
-    pub(crate) fn list(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub(crate) fn list(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let live: Vec<Arc<Live>> = lock(&self.live).clone();
-        let view = |live: &Live, full: bool| {
+        let build_view = |live: &Live, full: bool| {
             let outcome = live.outcome();
             let mut ledger = lock(&self.ledger);
             let frame = lock(&live.frame);
@@ -932,10 +1081,47 @@ impl FrameSession {
                 trace::summary(&ledger, &live.budget, &frame, outcome.as_ref())
             }
         };
-        let summaries: Vec<Value> = live.iter().map(|frame| view(frame, false)).collect();
-        let by_id = |id: &str| live.iter().find(|frame| frame.id == id).map(|frame| view(frame, true));
+
+        let summaries: Vec<JsonValue> = live.iter().map(|frame| build_view(frame, false)).collect();
+        let by_id = |id: &str| {
+            live.iter()
+                .find(|frame| frame.id == id)
+                .map(|frame| build_view(frame, true))
+        };
         lock(&self.traces).list(payload, &by_id, &summaries)
     }
+}
+
+fn record_request(
+    live: &Live,
+    tranche: u64,
+    held: u64,
+    charged: u64,
+    stop_reason: StopReason,
+) {
+    let mut frame = lock(&live.frame);
+    if frame.requests.len() >= trace::TRACE_REQUEST_LIMIT {
+        return;
+    }
+    frame.requests.push(json_obj([
+        ("at", JsonValue::from(jsrt::date::now_ms() as u64)),
+        ("tranche", JsonValue::from(tranche)),
+        ("held", JsonValue::from(held)),
+        ("charged", JsonValue::from(charged)),
+        ("status", stop_reason.to_json()),
+    ]));
+}
+
+fn incomplete_detail(reason: &str, detail: String, live: &Live, ledger: &Ledger) -> String {
+    if reason != "budget_exhausted" || !live.budget.default_tokens {
+        return detail;
+    }
+    let limit = ledger.nodes[live.budget.node]
+        .tokens
+        .limit
+        .unwrap_or_default();
+    let hint = "pass budget=Budget(tokens=...) to allow more";
+    format!("{detail} (rlm.map's default budget is {limit} tokens; {hint})")
 }
 
 fn exhausted_detail(attempt: u64) -> String {
@@ -965,20 +1151,20 @@ fn reply_text(reply: &AssistantMessage) -> String {
         .join("\n")
 }
 
-/// A reply that ends the frame: the provider's usage limit (Incomplete), or a run that failed or was aborted.
 fn failed_reply(reply: &AssistantMessage) -> Option<Outcome> {
     let limited = reply
         .diagnostics
         .iter()
         .flatten()
-        .any(|d| d.kind == "provider_usage_limit");
+        .any(|diag| diag.kind == "provider_usage_limit");
     if limited {
         let detail = reply
             .error_message
             .clone()
-            .unwrap_or("the provider's usage limit is reached".into());
+            .unwrap_or_else(|| "the provider's usage limit is reached".into());
         return Some(Outcome::Incomplete("usage_limit", detail));
     }
+
     if matches!(reply.stop_reason, StopReason::Error | StopReason::Aborted) {
         let status = if reply.stop_reason == StopReason::Aborted {
             "aborted"
@@ -986,28 +1172,36 @@ fn failed_reply(reply: &AssistantMessage) -> Option<Outcome> {
             "failed"
         };
         let error = reply.error_message.clone().unwrap_or_default();
+        let detail = json_obj([("message", JsonValue::from(error))]);
         return Some(Outcome::Error(format!(
-            "frame run did not complete: {status} ({})",
-            json!({"message": error})
+            "frame run did not complete: {status} ({detail})"
         )));
     }
     None
 }
 
-/// `measurement`: the provider-reported usage of a prompt's replies (none when a reply carries none, e.g. a
-/// request that failed before any response).
-fn measured(replies: &[AssistantMessage]) -> Option<Value> {
-    if replies.is_empty() || replies.iter().any(|reply| reply.stop_reason == StopReason::Error) {
+fn measured(replies: &[AssistantMessage]) -> Option<JsonValue> {
+    if replies.is_empty()
+        || replies
+            .iter()
+            .any(|reply| reply.stop_reason == StopReason::Error)
+    {
         return None;
     }
-    let (mut input, mut output, mut total, mut cost) = (0u64, 0u64, 0u64, 0f64);
+
+    let (mut input, mut output, mut total, mut cost) = (0u64, 0u64, 0u64, 0.0_f64);
     for reply in replies {
         input += reply.usage.input;
         output += reply.usage.output;
         total += reply.usage.total_tokens;
         cost += reply.usage.cost.total;
     }
-    Some(json!({"inputTokens": input, "outputTokens": output, "totalTokens": total, "cost": cost}))
+    Some(json_obj([
+        ("inputTokens", JsonValue::from(input)),
+        ("outputTokens", JsonValue::from(output)),
+        ("totalTokens", JsonValue::from(total)),
+        ("cost", jsrt::json::number(cost)),
+    ]))
 }
 
 fn add_measured(live: &Live, replies: &[AssistantMessage]) {
@@ -1019,7 +1213,6 @@ fn add_measured(live: &Live, replies: &[AssistantMessage]) {
     }
 }
 
-/// An assistant message the run records without sending anything (a refused or cancelled request).
 fn unsent(engine: &Engine, stop_reason: StopReason, error: String) -> AssistantMessage {
     AssistantMessage {
         content: Vec::new(),
@@ -1041,21 +1234,92 @@ fn unsent(engine: &Engine, stop_reason: StopReason, error: String) -> AssistantM
     }
 }
 
-/// A code frame's model requests (`before_request`, `before_payload`, `after_response` of inference.ts): each one
-/// uses the prompt's pre-claimed hold or claims its own (refused unsent when the budget cannot cover it), is capped
-/// at its tranche, and is charged what the provider reports.
 struct BudgetedStream {
     session: Arc<FrameSession>,
     live: Arc<Live>,
-    pending: Arc<Mutex<Option<(u64, u64)>>>,
+    pending: PendingHold,
     deadline: Instant,
     signal: Signal,
-    /// The conversation's context use after the newest answer (`estimateContextTokens` over the request and it).
     context_use: Arc<Mutex<Option<u64>>>,
-    /// The tree-limit gate and turn charge of the frame's lane, under its usage root.
     tasks: Arc<dyn FrameTasks>,
     lane: String,
     root: Option<String>,
+}
+
+impl BudgetedStream {
+    async fn run_stream(
+        &self,
+        context: &ai::TranscriptContext,
+        options: &ai::SimpleStreamOptions,
+        sink: &mut ai::EventSink<'_>,
+    ) -> AssistantMessage {
+        let session = &self.session;
+        let live = &self.live;
+        let engine = &live.engine();
+        let mut options = options.clone();
+        let gated;
+
+        let context = match self.tasks.gate_request(&self.lane, self.root.as_deref()) {
+            FrameGate::Allow => context,
+            FrameGate::Block(reason) => {
+                if let Some((held, _)) = lock(&self.pending).take() {
+                    session.release(live, held);
+                }
+                return unsent(engine, StopReason::Error, reason);
+            }
+            FrameGate::Final(note) => {
+                options.tool_choice = Some("none".into());
+                let mut messages = context.messages.clone();
+                messages.push(user_message(&note));
+                gated = ai::TranscriptContext { messages };
+                &gated
+            }
+        };
+
+        let hold = lock(&self.pending).take().or_else(|| {
+            let encoded = ultron_json::to_json_string(context);
+            let estimate = (encoded.len() as u64).div_ceil(4) + REQUEST_OVERHEAD_TOKENS;
+            session.claim(live, estimate)
+        });
+        let Some((held, tranche)) = hold else {
+            lock(&live.frame).exhausted = Some(FOLLOW_UP_EXHAUSTED.into());
+            return unsent(
+                engine,
+                StopReason::Error,
+                format!("Inference frame {}: {FOLLOW_UP_EXHAUSTED}", live.id),
+            );
+        };
+
+        engine.prepare(&mut options, tranche, live.options.contract.as_ref());
+        let response = engine
+            .stream(context, &options, sink, self.deadline, &self.signal)
+            .await;
+        let charged = match &response {
+            Ok(Some(reply)) => charged_tokens(&reply.usage),
+            _ => 0,
+        };
+        session.settle_request(
+            live,
+            held,
+            tranche,
+            response.as_ref().ok().and_then(Option::as_ref),
+            charged,
+        );
+
+        if let Ok(Some(reply)) = &response {
+            self.tasks.charge_turn(self.root.as_deref(), reply);
+            let mut messages = context.messages.clone();
+            messages.push(Message::Assistant(reply.clone()));
+            *lock(&self.context_use) =
+                Some(ai::transcript::estimate_context_tokens(&messages).tokens);
+        }
+
+        match response {
+            Ok(Some(reply)) => reply,
+            Ok(None) => unsent(engine, StopReason::Aborted, "cancelled".into()),
+            Err(error) => unsent(engine, StopReason::Error, error),
+        }
+    }
 }
 
 impl StreamFn for BudgetedStream {
@@ -1066,69 +1330,6 @@ impl StreamFn for BudgetedStream {
         options: &'a ai::SimpleStreamOptions,
         sink: &'a mut ai::EventSink<'_>,
     ) -> ai::http::BoxFuture<'a, AssistantMessage> {
-        Box::pin(async move {
-            let session = &self.session;
-            let live = &self.live;
-            let engine = &live.engine();
-            let mut options = options.clone();
-            let gated;
-            let context = match self.tasks.gate_request(&self.lane, self.root.as_deref()) {
-                FrameGate::Allow => context,
-                FrameGate::Block(reason) => {
-                    if let Some((held, _)) = lock(&self.pending).take() {
-                        session.release(live, held);
-                    }
-                    return unsent(engine, StopReason::Error, reason);
-                }
-                FrameGate::Final(note) => {
-                    options.tool_choice = Some("none".into());
-                    let mut messages = context.messages.clone();
-                    messages.push(user_message(&note));
-                    gated = ai::TranscriptContext { messages };
-                    &gated
-                }
-            };
-            let hold = lock(&self.pending).take().or_else(|| {
-                let estimate = serde_json::to_string(context)
-                    .map_or(0, |text| text.len() as u64)
-                    .div_ceil(4)
-                    + REQUEST_OVERHEAD_TOKENS;
-                session.claim(live, estimate)
-            });
-            let Some((held, tranche)) = hold else {
-                lock(&live.frame).exhausted = Some(FOLLOW_UP_EXHAUSTED.into());
-                return unsent(
-                    engine,
-                    StopReason::Error,
-                    format!("Inference frame {}: {FOLLOW_UP_EXHAUSTED}", live.id),
-                );
-            };
-            engine.prepare(&mut options, tranche, live.options.contract.as_ref());
-            let response = engine
-                .stream(context, &options, sink, self.deadline, &self.signal)
-                .await;
-            let charged = match &response {
-                Ok(Some(reply)) => charged_tokens(&reply.usage),
-                _ => 0,
-            };
-            session.settle_request(
-                live,
-                held,
-                tranche,
-                response.as_ref().ok().and_then(Option::as_ref),
-                charged,
-            );
-            if let Ok(Some(reply)) = &response {
-                self.tasks.charge_turn(self.root.as_deref(), reply);
-                let mut messages = context.messages.clone();
-                messages.push(Message::Assistant(reply.clone()));
-                *lock(&self.context_use) = Some(ai::transcript::estimate_context_tokens(&messages).tokens);
-            }
-            match response {
-                Ok(Some(reply)) => reply,
-                Ok(None) => unsent(engine, StopReason::Aborted, "cancelled".into()),
-                Err(error) => unsent(engine, StopReason::Error, error),
-            }
-        })
+        Box::pin(self.run_stream(context, options, sink))
     }
 }

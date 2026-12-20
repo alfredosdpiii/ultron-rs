@@ -1,26 +1,27 @@
 //! Startup settings, theme controller, clipboard/git/viewport services, and frame planning for [`super::App`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl App {
     pub fn apply_startup_settings(&mut self, settings: &Value, var: &dyn Fn(&str) -> Option<String>) {
-        self.show_hardware_cursor = match &settings["showHardwareCursor"] {
+        self.show_hardware_cursor = match &settings.at("showHardwareCursor") {
             Value::Null => var(config::keys::HARDWARE_CURSOR_ENV).as_deref() == Some("1"),
             value => jsrt::value::truthy(Some(value)),
         };
-        self.clear_on_shrink = match settings["terminal"].get("clearOnShrink") {
+        self.clear_on_shrink = match settings.at("terminal").get("clearOnShrink") {
             None => var(config::keys::CLEAR_ON_SHRINK_ENV).as_deref() == Some("1"),
             Some(value) => jsrt::value::truthy(Some(value)),
         };
-        if let Some(action) = settings["doubleEscapeAction"].as_str() {
+        if let Some(action) = settings.at("doubleEscapeAction").as_str() {
             self.double_escape_action = action.to_string();
         }
-        self.header.splash = self.splash_allowed && settings["quietStartup"] != true;
-        self.rlm_pane_auto = settings["rlmPaneAutoOpen"] != false && !env_off(var(RLM_PANE_AUTO_ENV).as_deref());
-        if let Some(padding) = settings["editorPaddingX"].as_f64() {
+        self.header.splash = self.splash_allowed && settings.at("quietStartup").as_bool() != Some(true);
+        self.rlm_pane_auto = settings.at("rlmPaneAutoOpen").as_bool() != Some(false) && !env_off(var(RLM_PANE_AUTO_ENV).as_deref());
+        if let Some(padding) = settings.at("editorPaddingX").as_f64() {
             self.apply_local_setting("editorPaddingX", &Value::from(padding));
         }
-        if let Some(visible) = settings["autocompleteMaxVisible"].as_f64() {
+        if let Some(visible) = settings.at("autocompleteMaxVisible").as_f64() {
             self.apply_local_setting("autocompleteMaxVisible", &Value::from(visible));
         }
     }
@@ -41,12 +42,12 @@ impl App {
 
     fn apply_bool_setting(&mut self, key: &str, value: &Value) -> bool {
         match key {
-            "hideThinkingBlock" => self.chat.set_hide_thinking(*value == true),
-            "showHardwareCursor" => self.show_hardware_cursor = *value == true,
-            "terminal.clearOnShrink" => self.clear_on_shrink = *value == true,
-            "compaction.enabled" => self.auto_compact = *value != false,
-            "quietStartup" => self.header.splash = self.splash_allowed && *value != true,
-            "rlmPaneAutoOpen" => self.rlm_pane_auto = *value != false,
+            "hideThinkingBlock" => self.chat.set_hide_thinking(value.as_bool() == Some(true)),
+            "showHardwareCursor" => self.show_hardware_cursor = value.as_bool() == Some(true),
+            "terminal.clearOnShrink" => self.clear_on_shrink = value.as_bool() == Some(true),
+            "compaction.enabled" => self.auto_compact = value.as_bool() != Some(false),
+            "quietStartup" => self.header.splash = self.splash_allowed && value.as_bool() != Some(true),
+            "rlmPaneAutoOpen" => self.rlm_pane_auto = value.as_bool() != Some(false),
             _ => return false,
         }
         true
@@ -120,7 +121,7 @@ impl App {
     /// `queryTerminalBackgroundColor`: the OSC 11 query; the reply arrives as input ([`App::handle_input`]).
     pub(super) fn query_background(&mut self, query: bool) {
         if query {
-            self.terminal_writes.push(tui::OSC11_BACKGROUND_QUERY.to_string());
+            self.terminal_writes.push(tui::terminal_colors::OSC11_BACKGROUND_QUERY.to_string());
         }
     }
 
@@ -219,10 +220,10 @@ impl App {
         let window = self.model.context_window;
         let after = &self.transcript[self.context_from.min(self.transcript.len())..];
         let measured = after.iter().any(|m| {
-            m["role"] == "assistant"
-                && m["stopReason"] != "aborted"
-                && m["stopReason"] != "error"
-                && context_tokens(&m["usage"]) > 0
+            m.at("role").as_str() == Some("assistant")
+                && m.at("stopReason").as_str() != Some("aborted")
+                && m.at("stopReason").as_str() != Some("error")
+                && context_tokens(m.at("usage")) > 0
         });
         if window > 0 && self.compacted && !measured {
             return Some((None, None));
@@ -240,7 +241,7 @@ impl App {
 
     /// Opens hyperlinks: an OSC 8 link clicked in the fullscreen transcript (`openUrl`) and a link chosen in the copy
     /// picker. Without one, clicks select as usual and nothing opens.
-    pub fn set_url_opener(&mut self, opener: tui::UrlOpener) {
+    pub fn set_url_opener(&mut self, opener: tui::fullscreen::UrlOpener) {
         self.viewport.open_url = Some(opener);
     }
 
@@ -300,7 +301,7 @@ impl App {
         let replies: Vec<ClipboardReply> = self
             .clipboard
             .as_ref()
-            .map_or_default(|c| std::iter::from_fn(|| c.try_reply()).collect());
+            .map_or_else(Default::default, |c| std::iter::from_fn(|| c.try_reply()).collect());
         let changed = !replies.is_empty();
         for reply in replies {
             self.handle_clipboard_reply(reply);
@@ -403,7 +404,7 @@ impl App {
     /// (`extensionForImageMimeType`, else `png`); its path.
     pub(super) fn save_clipboard_image(&self, data: &str, mime_type: &str) -> Option<String> {
         let bytes = jsrt::base64::atob(data)?;
-        let extension = tui::extension_for_image_mime_type(mime_type).unwrap_or("png");
+        let extension = tui::clipboard_image::extension_for_image_mime_type(mime_type).unwrap_or("png");
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -446,7 +447,7 @@ impl App {
         }
     }
 
-    /// The mouse tracking the alternate screen turns on ([`tui::mouse_tracking`] of the terminal's
+    /// The mouse tracking the alternate screen turns on ([`tui::fullscreen::mouse_tracking`] of the terminal's
     /// environment); the product sets it, frames painted in tests leave the mouse alone.
     pub fn set_mouse_tracking(&mut self, mouse: Option<&'static str>) {
         self.mouse_tracking = mouse;
@@ -457,12 +458,12 @@ impl App {
     }
 
     /// The terminal environment's debug outputs and Termux flag ([`crate::run::terminal_debug`]).
-    pub fn set_terminal_debug(&mut self, debug: Option<std::sync::Arc<tui::RenderDebug>>, termux: bool) {
+    pub fn set_terminal_debug(&mut self, debug: Option<std::sync::Arc<tui::render_debug::RenderDebug>>, termux: bool) {
         self.render_debug = debug;
         self.termux = termux;
     }
 
-    pub fn render_debug(&self) -> Option<std::sync::Arc<tui::RenderDebug>> {
+    pub fn render_debug(&self) -> Option<std::sync::Arc<tui::render_debug::RenderDebug>> {
         self.render_debug.clone()
     }
 
@@ -470,19 +471,19 @@ impl App {
         self.termux
     }
 
-    /// Right-click paste in fullscreen ([`tui::right_click_paste_enabled`] of the terminal's
+    /// Right-click paste in fullscreen ([`tui::fullscreen::right_click_paste_enabled`] of the terminal's
     /// platform and environment; off unless the product turns it on).
     pub fn set_right_click_paste(&mut self, enabled: bool) {
         self.viewport.right_click_paste = enabled;
     }
 
-    /// The fullscreen link under the pointer is underlined ([`tui::LinkHover::mouse_tracking`] of the
+    /// The fullscreen link under the pointer is underlined ([`tui::fullscreen::LinkHover::mouse_tracking`] of the
     /// terminal's environment; off unless the product turns it on with the tracking it needs).
     pub fn set_link_hover(&mut self, enabled: bool) {
         self.viewport.link_hover = enabled;
     }
 
-    pub fn viewport(&self) -> &tui::FullscreenViewport {
+    pub fn viewport(&self) -> &tui::fullscreen::FullscreenViewport {
         &self.viewport
     }
 
@@ -505,13 +506,13 @@ impl App {
     /// `handleViewportInput` in fullscreen: focus reports are the viewport's; while a full-frame overlay shows it
     /// gets the keys and the mouse (`shouldDeferViewportInputToOverlay`; the search and the pickers read SGR
     /// reports, the others ignore them); otherwise the viewport takes the mouse and its scroll keys. `Some` when the
-    /// input was taken: `Some(false)` when the frame stays as it was ([`tui::ViewportInput::Unchanged`]).
+    /// input was taken: `Some(false)` when the frame stays as it was ([`tui::fullscreen::ViewportInput::Unchanged`]).
     fn rlm_pane_fullscreen_input(&mut self, data: &str) -> Option<Option<bool>> {
         if !self.rlm_pane_shown() {
             return None;
         }
-        let Some(mouse) = tui::parse_sgr_mouse(data) else {
-            return (self.rlm_pane_focused && !tui::is_focus_report(data)).then_some(None);
+        let Some(mouse) = tui::mouse::parse_sgr_mouse(data) else {
+            return (self.rlm_pane_focused && !tui::fullscreen::is_focus_report(data)).then_some(None);
         };
         if mouse.col < 0 || (mouse.col as usize) < self.rlm_pane_left_col {
             if mouse.left_click && self.rlm_pane_focused {
@@ -536,7 +537,7 @@ impl App {
             return None;
         }
         let modal_rlm = matches!(self.panel, Some(Panel::RlmFocus(_)));
-        if (self.overlay.is_some() || modal_rlm) && !tui::is_focus_report(data) {
+        if (self.overlay.is_some() || modal_rlm) && !tui::fullscreen::is_focus_report(data) {
             return None;
         }
         if let Some(handled) = self.rlm_pane_fullscreen_input(data) {
@@ -565,14 +566,14 @@ impl App {
             self.settings_event(Some(event));
         }
         match input {
-            tui::ViewportInput::Pass => None,
-            tui::ViewportInput::Unchanged => Some(false),
-            tui::ViewportInput::Consumed => Some(true),
-            tui::ViewportInput::Copy(text) => {
+            tui::fullscreen::ViewportInput::Pass => None,
+            tui::fullscreen::ViewportInput::Unchanged => Some(false),
+            tui::fullscreen::ViewportInput::Consumed => Some(true),
+            tui::fullscreen::ViewportInput::Copy(text) => {
                 self.copy_selection(&text);
                 Some(true)
             }
-            tui::ViewportInput::RightClickPaste => {
+            tui::fullscreen::ViewportInput::RightClickPaste => {
                 if let Some(clipboard) = &self.clipboard {
                     self.pending_reads.push_back(true);
                     clipboard.request(ClipboardRead::Text);

@@ -10,7 +10,6 @@ use common::{FIXED_NOW, Made, assert_area};
 use fake_tasks::FakeTasks;
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::{ApiModule, InstancesModule, KernelApis};
-use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,15 +25,18 @@ fn instances_host(_: &Path) -> Made {
         state: Box::new(move || {
             let document = store.read().unwrap();
             let restarted = FakeTasks::new(FIXED_NOW);
-            InstancesModule::new(Arc::new(MemoryDocumentStore::new(document.clone())), None)
-                .start(restarted.as_ref())
-                .unwrap();
+            InstancesModule::new(
+                Arc::new(MemoryDocumentStore::new(document.clone())),
+                None,
+            )
+            .start(restarted.as_ref())
+            .unwrap();
             json!({"document": document, "log": fake.log(), "restart": restarted.log()})
         }),
     }
 }
 
 #[test]
-fn kernel_apis_instances_cells_match_typescript_host() {
+fn instances_cells_match_typescript() {
     assert_area("instances", &instances_host);
 }

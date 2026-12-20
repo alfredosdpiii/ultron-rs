@@ -8,11 +8,12 @@
 //!
 //! Every process runs with private HOME, ULTRON_CODING_AGENT_DIR and ULTRON_SERVER_DIR; nothing contacts a provider.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
 use common::{HANG_GUARD, assert_no_processes};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -20,31 +21,31 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 fn registry_fixture() -> Value {
-    serde_json::from_str(include_str!("../../ai/fixtures/model-registry.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/external/model-registry.json")).unwrap()
 }
 
 fn docs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/coding-agent/docs")
+        .join("../../../repo/packages/coding-agent/docs")
         .canonicalize()
         .unwrap()
 }
 
 /// A private root with `agent/`, `cwd/` and `server/` and the given models.json.
 struct Root {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
     root: PathBuf,
 }
 
 impl Root {
     fn new(models: &Value) -> Root {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("agent")).unwrap();
         std::fs::create_dir_all(root.join("cwd")).unwrap();
         std::fs::write(
             root.join("agent/models.json"),
-            serde_json::to_string_pretty(models).unwrap(),
+            ultron_json::to_json_string_pretty(models),
         )
         .unwrap();
         Root { _tmp: tmp, root }
@@ -84,23 +85,23 @@ impl Drop for Root {
 #[test]
 fn cli_custom_providers_list_models_matches_typescript() {
     let docs = docs().display().to_string();
-    for case in registry_fixture()["cases"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let root = Root::new(&case["models"]);
-        let env: Vec<(String, String)> = case["env"]
+    for case in registry_fixture().at("cases").as_array().unwrap() {
+        let name = case.at("name").as_str().unwrap();
+        let root = Root::new(case.at("models").as_value());
+        let env: Vec<(String, String)> = case.at("env")
             .as_object()
             .unwrap()
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
             .collect();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let search = case["list"]["search"].as_str().unwrap();
+        let search = case.at("list").at("search").as_str().unwrap();
         let output = root.command(&["--list-models", search], &env).output().unwrap();
         let agent = root.root.join("agent").display().to_string();
         let stdout = String::from_utf8(output.stdout).unwrap().replace(&docs, "<docs>");
         let stderr = String::from_utf8(output.stderr).unwrap().replace(&agent, "<dir>");
-        assert_eq!(stdout, case["list"]["stdout"].as_str().unwrap(), "{name}: stdout");
-        assert_eq!(stderr, case["list"]["stderr"].as_str().unwrap(), "{name}: stderr");
+        assert_eq!(stdout, case.at("list").at("stdout").as_str().unwrap(), "{name}: stdout");
+        assert_eq!(stderr, case.at("list").at("stderr").as_str().unwrap(), "{name}: stderr");
         assert_eq!(output.status.code(), Some(0), "{name}: exit code");
     }
 }
@@ -126,7 +127,7 @@ fn completions_text(text: &str) -> String {
     let chunk = |delta: Value, finish: Value, usage: Option<Value>| {
         let mut c = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6.1-sol", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
         if let Some(u) = usage {
-            c["usage"] = u;
+            c.set("usage", u);
         }
         format!("data: {c}\n\n")
     };
@@ -174,7 +175,7 @@ fn stub(reply: String) -> (u16, Arc<Mutex<Vec<Seen>>>) {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let body = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
             shared.lock().unwrap().push(Seen { url, headers, body });
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -221,21 +222,21 @@ fn cli_custom_provider_print_mode_reaches_loopback_stub() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     let request = &seen[0];
     assert_eq!(request.url, "/v1/chat/completions");
-    assert_eq!(request.body["model"], "gpt-6.1-sol");
+    assert_eq!(request.body.at("model"), "gpt-6.1-sol");
     assert_eq!(request.header("authorization"), Some("Bearer stub-key-123"));
     assert_eq!(request.header("x-proxy-token"), Some("proxy-secret"));
     assert_eq!(request.header("x-static"), Some("static"));
     assert_eq!(request.header("x-model"), Some("sol"));
     // The model's tool list stays exactly [rlm].
-    let tools: Vec<&str> = request.body["tools"]
+    let tools: Vec<&str> = request.body.at("tools")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["function"]["name"].as_str().unwrap())
+        .map(|t| t.at("function").at("name").as_str().unwrap())
         .collect();
     assert_eq!(tools, ["rlm"]);
     // models.json's maxTokens reaches the request.
-    assert_eq!(request.body["max_completion_tokens"], 4096);
+    assert_eq!(request.body.at("max_completion_tokens"), 4096);
 }
 
 #[test]
@@ -295,15 +296,15 @@ fn cli_custom_provider_rpc_lists_and_selects_custom_models() {
     };
     let mut client = RpcClient::start(&options).unwrap();
     let available = client.send(json!({"type": "get_available_models"})).unwrap();
-    let models = RpcClient::data(&available).unwrap()["models"].clone();
+    let models = RpcClient::data(&available).unwrap().at("models").clone();
     let ids: Vec<String> = models
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| format!("{}/{}", m["provider"].as_str().unwrap(), m["id"].as_str().unwrap()))
+        .map(|m| format!("{}/{}", m.at("provider").as_str().unwrap(), m.at("id").as_str().unwrap()))
         .collect();
     assert_eq!(ids, ["stubproxy/gpt-6.1-sol", "stubproxy/plain"]);
-    assert_eq!(models[0]["maxTokens"], 4096);
+    assert_eq!(models.idx(0).at("maxTokens"), 4096);
     let listed = models.to_string();
     assert!(
         !listed.contains("proxy-secret") && !listed.contains("stub-key-123"),
@@ -312,26 +313,26 @@ fn cli_custom_provider_rpc_lists_and_selects_custom_models() {
     let selected = client
         .send(json!({"type": "set_model", "provider": "stubproxy", "modelId": "gpt-6.1-sol"}))
         .unwrap();
-    assert_eq!(RpcClient::data(&selected).unwrap()["id"], "gpt-6.1-sol");
+    assert_eq!(RpcClient::data(&selected).unwrap().at("id"), "gpt-6.1-sol");
     assert!(!selected.to_string().contains("proxy-secret"));
     // `setModel` (agent-session.ts, `Models.select` in models-provider.ts): the selection is the saved default, written
     // by the session worker for every client.
     let settings: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.root.join("agent/settings.json")).unwrap()).unwrap();
+        ultron_json::from_json_str(&std::fs::read_to_string(root.root.join("agent/settings.json")).unwrap()).unwrap();
     assert_eq!(
-        (&settings["defaultProvider"], &settings["defaultModel"]),
+        (settings.at("defaultProvider").as_value(), settings.at("defaultModel").as_value()),
         (&json!("stubproxy"), &json!("gpt-6.1-sol"))
     );
     // `cycle_model` (Ctrl+P: client-tui.ts `#cycleModel` selects through `Models.select`): the model it moves to is
     // the saved default too, written by the worker.
     let saved = || -> (Value, Value) {
         let settings: Value =
-            serde_json::from_str(&std::fs::read_to_string(root.root.join("agent/settings.json")).unwrap()).unwrap();
-        (settings["defaultProvider"].clone(), settings["defaultModel"].clone())
+            ultron_json::from_json_str(&std::fs::read_to_string(root.root.join("agent/settings.json")).unwrap()).unwrap();
+        (settings.at("defaultProvider").clone(), settings.at("defaultModel").clone())
     };
     for expected in ["plain", "gpt-6.1-sol"] {
         let cycled = client.send(json!({"type": "cycle_model"})).unwrap();
-        assert_eq!(RpcClient::data(&cycled).unwrap()["model"]["id"], expected, "{cycled}");
+        assert_eq!(RpcClient::data(&cycled).unwrap().at("model").at("id"), expected, "{cycled}");
         assert_eq!(saved(), (json!("stubproxy"), json!(expected)));
     }
     client.prompt_and_wait("say hi", HANG_GUARD).unwrap();
@@ -343,7 +344,7 @@ fn cli_custom_provider_rpc_lists_and_selects_custom_models() {
     assert_eq!(code, Some(0));
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");
-    assert_eq!(seen[0].body["model"], "gpt-6.1-sol");
+    assert_eq!(seen[0].body.at("model"), "gpt-6.1-sol");
     assert_eq!(seen[0].header("authorization"), Some("Bearer stub-key-123"));
     assert_eq!(seen[0].header("x-proxy-token"), Some("proxy-secret"));
     assert_eq!(seen[0].header("x-model"), Some("sol"));
@@ -402,7 +403,7 @@ fn messages_text(text: &str) -> String {
     ];
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 

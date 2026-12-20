@@ -2,10 +2,11 @@
 //! the threshold arithmetic, the environment's margin and off switch, once per approach with its re-arming, and
 //! sessions against a scripted provider whose usage crosses the trigger, on the root lane and on a subagent's.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool_results};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::context_reminder::{
     ContextReminders, Limit, Measure, ReminderSettings, format_tokens, lane_limit, margin, reminder_line,
 };
@@ -254,7 +255,7 @@ fn session_core_context_reminder_measures_a_frame_lane_by_its_own_meter_until_it
 
 #[test]
 fn session_core_context_reminder_skips_claude_code_lanes() {
-    let mut model: ai::Model = serde_json::from_value(json!({
+    let mut model: ai::Model = ultron_json::JsonDecode::from_json(&json!({
         "id": "m", "name": "m", "api": "anthropic-messages", "provider": "anthropic", "baseUrl": "",
         "reasoning": false, "input": ["text"], "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
         "contextWindow": 200000, "maxTokens": 8000
@@ -277,7 +278,7 @@ fn session_core_context_reminder_skips_claude_code_lanes() {
 fn sse(events: &[Value]) -> String {
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -315,7 +316,7 @@ fn texts(results: Vec<Value>) -> Vec<String> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect::<Vec<_>>()
                 .join(""),
         })
@@ -497,16 +498,16 @@ fn session_core_context_reminder_reaches_a_subagent_lane() {
 
 /// The first user text that is not a clock line (root and subagent lanes open with one, clock-context.ts).
 fn first_user_text(body: &Value) -> String {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .map(|m| match &m["content"] {
+        .filter(|m| m.at("role").as_str() == Some("user"))
+        .map(|m| match m.at("content") {
             Value::String(text) => text.clone(),
             Value::Array(blocks) => blocks
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect::<Vec<_>>()
                 .join(""),
             _ => String::new(),
@@ -566,16 +567,16 @@ fn text_at(answer: &str, input: u64) -> String {
 
 /// The texts of a request's user messages.
 fn user_messages(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .map(|m| match &m["content"] {
+        .filter(|m| m.at("role").as_str() == Some("user"))
+        .map(|m| match m.at("content") {
             Value::String(text) => text.clone(),
             Value::Array(blocks) => blocks
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect::<Vec<_>>()
                 .join(""),
             _ => String::new(),
@@ -588,7 +589,7 @@ fn session_core_context_reminder_ends_a_backgrounded_cells_completion() {
     // The root's cell waits on its child in the host (`rlm.merge`), so it is detached and its end arrives as a `cell_done`
     // event. The child's cell waits for `release`, which the script writes when the root answers after the detach
     // (with 95,000 input tokens: past the 90,000 trigger).
-    let gate = tempfile::tempdir().unwrap();
+    let gate = crate::common::tempdir().unwrap();
     let release = gate.path().join("release");
     let child_code = format!(
         "import os, time\nwhile not os.path.exists({:?}):\n    time.sleep(0.01)\nprint('c1')",
@@ -753,8 +754,8 @@ fn session_core_context_reminder_counts_an_attached_image() {
     let results = tool_results(requests.last().unwrap());
     assert_eq!(texts(vec![results[0].clone()]), ["plain"]);
     let blocks = results[1].as_array().unwrap();
-    assert_eq!(blocks[1]["type"], "image", "{blocks:?}");
-    let text = blocks[0]["text"].as_str().unwrap();
+    assert_eq!(blocks[1].at("type").as_str(), Some("image"), "{blocks:?}");
+    let text = blocks[0].at("text").as_str().unwrap();
     assert_eq!(
         text.lines().last().unwrap(),
         format!("[context: 90.1k of 100k tokens used before compaction{TAIL}"),
@@ -818,7 +819,7 @@ fn session_core_context_reminder_of_a_cell_end_is_decided_once_per_batch() {
     };
     dispatcher.publish(event("cell_done", "cell-1"));
     dispatcher.drain();
-    let content = |m: &Value| m["content"].as_str().unwrap().to_string();
+    let content = |m: &Value| m.at("content").as_str().unwrap().to_string();
     let line = "<runtime_event kind=\"cell_done\" id=\"cell-1\" status=\"completed\" summary=\"ok\" fetch=\"await rlm.cells()\" />";
     // The run it would have started and the steer it became carry the same note.
     let accepted: Vec<String> = lane.accepted.lock().unwrap().iter().map(content).collect();

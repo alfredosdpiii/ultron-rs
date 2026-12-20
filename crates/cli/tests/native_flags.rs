@@ -5,10 +5,11 @@
 //! `httpProxy` setting (HTTP_PROXY for the session's provider requests), `!command` keys in auth.json, and
 //! `--append-system-prompt` (the TS server never passed it to a worker).
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use common::{Naming, Sandbox, anthropic_text, completions_text, mock_server};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::process::Output;
 
 const MODEL: &str = "anthropic/claude-sonnet-4-5";
@@ -30,7 +31,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn system_of(request: &Value) -> String {
-    request["body"]["system"].to_string()
+    request.at("body").at("system").to_string()
 }
 
 #[test]
@@ -70,9 +71,9 @@ fn cli_native_extension_flags_and_settings_packages_are_warned_about_and_ignored
     let settings = sandbox.agent_dir.join("settings.json");
     let mut json: Value = std::fs::read_to_string(&settings)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    json["packages"] = serde_json::json!(["npm:pi-tools", "../exts/hello"]);
+        .and_then(|t| ultron_json::from_json_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    json.set("packages", json!(["npm:pi-tools", "../exts/hello"]));
     std::fs::write(&settings, json.to_string()).unwrap();
     let auto_ext = sandbox.agent_dir.join("extensions/prime-rlm/index.ts");
     std::fs::create_dir_all(auto_ext.parent().unwrap()).unwrap();
@@ -85,7 +86,7 @@ fn cli_native_extension_flags_and_settings_packages_are_warned_about_and_ignored
     for request in &requests {
         assert!(!system_of(request).contains("ext.hello"), "{}", system_of(request));
         assert!(
-            session_core::compose::only_rlm(request["body"]["tools"].as_array().unwrap()),
+            session_core::compose::only_rlm(request.at("body").at("tools").as_array().unwrap()),
             "{request}"
         );
     }
@@ -143,8 +144,8 @@ fn cli_native_models_flag_scopes_a_new_sessions_model() {
     );
     assert_eq!(text(&output.stdout), "from groq\n", "{}", text(&output.stderr));
     let requests = seen.lock().unwrap().requests.clone();
-    assert_eq!(requests[0]["url"], "/v1/chat/completions");
-    assert_eq!(requests[0]["body"]["model"], "llama-3.3-70b-versatile");
+    assert_eq!(requests[0].at("url"), "/v1/chat/completions");
+    assert_eq!(requests[0].at("body").at("model"), "llama-3.3-70b-versatile");
 }
 
 #[test]
@@ -165,7 +166,7 @@ fn cli_native_tool_flags_warn_and_keep_the_rlm_tool() {
     );
     for request in seen.lock().unwrap().requests.iter() {
         assert!(
-            session_core::compose::only_rlm(request["body"]["tools"].as_array().unwrap()),
+            session_core::compose::only_rlm(request.at("body").at("tools").as_array().unwrap()),
             "{request}"
         );
     }
@@ -190,12 +191,12 @@ fn cli_native_http_proxy_setting_routes_provider_requests() {
     assert_eq!(text(&output.stdout), "proxied\n", "{}", text(&output.stderr));
     let requests = seen.lock().unwrap().requests.clone();
     assert!(
-        requests[0]["url"]
+        requests[0].at("url")
             .as_str()
             .unwrap()
             .starts_with("http://provider.invalid/v1/messages"),
         "{}",
-        requests[0]["url"]
+        requests[0].at("url")
     );
 }
 

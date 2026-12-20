@@ -14,10 +14,10 @@ pub use files::{RESOURCE_TYPES, ResourceType};
 
 use ::resources::paths as resources_paths;
 use config::settings::SettingsManager;
-use indexmap::IndexMap;
+use ai::OrderedMap as IndexMap;
 use jsrt::path::dirname;
 use resources_paths::canonicalize;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -83,9 +83,11 @@ fn add(acc: &mut Accumulator, kind: ResourceType, path: &str, metadata: &PathMet
     if path.is_empty() {
         return;
     }
-    acc[slot(kind)]
-        .entry(path.to_string())
-        .or_insert_with(|| (metadata.clone(), enabled));
+    let bucket = &mut acc[slot(kind)];
+    let key = path.to_string();
+    if !bucket.contains_key(&key) {
+        bucket.insert(key, (metadata.clone(), enabled));
+    }
 }
 
 /// `resourcePrecedenceRank` of a top-level resource: project before user, a settings entry before an

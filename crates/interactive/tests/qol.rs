@@ -1,5 +1,6 @@
 //! The Rust-only additions of the interactive TUI (crate::qol): each one works when on and is absent in parity.
 
+use crate::support::JsonExt;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
@@ -18,14 +19,14 @@ use interactive::run::{UiEvent, paint_loop};
 use interactive::status_git::GitSnapshot;
 use interactive::status_line::{GitCounts, Preset, SegmentId, SeparatorStyle};
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
-use tui::VimMode;
-use tui::strip_terminal_sequences;
-use tui::{Clipboard, ClipboardService};
-use tui::{HistoryKind, ViewportRenderer};
-use tui::{MAX_PENDING_OUTPUT_BYTES, TtyWriter};
+use tui::keybindings::KeybindingsManager;
+use tui::vim::VimMode;
+use tui::utils::strip_terminal_sequences;
+use tui::clipboard::{Clipboard, ClipboardService};
+use tui::viewport::{HistoryKind, ViewportRenderer};
+use tui::tty_writer::{MAX_PENDING_OUTPUT_BYTES, TtyWriter};
 
 fn record(command: &LaneCommand) -> Option<String> {
     Some(match command {
@@ -350,11 +351,11 @@ impl Clipboard for FakeClipboard {
     fn set_text(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
+    fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
         if self.0.is_empty() {
             Err("no image".into())
         } else {
-            Ok(tui::ClipboardImage {
+            Ok(tui::clipboard::ClipboardImage {
                 bytes: self.0.clone(),
                 mime_type: "image/png".into(),
             })
@@ -442,7 +443,7 @@ fn interactive_qol_clipboard_paste_image_then_text_fallback() {
 }
 
 /// A clipboard holding one typed image (`readClipboardImage` returns JPEG, WebP and GIF as read).
-struct TypedClipboard(tui::ClipboardImage);
+struct TypedClipboard(tui::clipboard::ClipboardImage);
 
 impl Clipboard for TypedClipboard {
     fn get_text(&mut self) -> Result<String, String> {
@@ -451,7 +452,7 @@ impl Clipboard for TypedClipboard {
     fn set_text(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn get_image(&mut self) -> Result<tui::ClipboardImage, String> {
+    fn get_image(&mut self) -> Result<tui::clipboard::ClipboardImage, String> {
         Ok(self.0.clone())
     }
 }
@@ -460,10 +461,7 @@ impl Clipboard for TypedClipboard {
 /// (`extensionForImageMimeType`), bytes unchanged; with the attachments, an attachment of that type.
 #[test]
 fn interactive_qol_clipboard_paste_keeps_the_image_type_like_ts() {
-    let mut jpeg = Vec::new();
-    image::RgbImage::new(4, 2)
-        .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
-        .unwrap();
+    let jpeg = b"\xff\xd8\xff\xc0\x00\x0b\x08\x00\x02\x00\x04\x01\x01\x11\x00\xff\xd9".to_vec();
     let dir = std::env::temp_dir().join(format!("qol-typed-paste-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let cases = [
@@ -472,7 +470,7 @@ fn interactive_qol_clipboard_paste_keeps_the_image_type_like_ts() {
         ("image/gif", b"GIF89a".to_vec(), "gif"),
     ];
     for (mime_type, bytes, extension) in cases {
-        let image = tui::ClipboardImage {
+        let image = tui::clipboard::ClipboardImage {
             bytes: bytes.clone(),
             mime_type: mime_type.into(),
         };
@@ -491,7 +489,7 @@ fn interactive_qol_clipboard_paste_keeps_the_image_type_like_ts() {
     }
     let (mut app, _) = fresh(QolSettings::default());
     app.set_clipboard(
-        ClipboardService::spawn(TypedClipboard(tui::ClipboardImage {
+        ClipboardService::spawn(TypedClipboard(tui::clipboard::ClipboardImage {
             bytes: jpeg,
             mime_type: "image/jpeg".into(),
         }))
@@ -623,7 +621,7 @@ fn interactive_rlm_cell_shows_the_diff_of_written_files_only_when_expanded() {
     let silent = |expand: bool| {
         let (mut app, _) = fresh(QolSettings::parity());
         let mut messages = transcript(json!({"fileChanges": [{"path": "quiet.txt", "created": true, "diff": "+1 q"}]}));
-        messages[1]["content"] = json!([]);
+        messages[1].set("content", json!([]));
         app.apply(LaneEvent::Opened(SessionOpened {
             session_id: "s4".into(),
             session_file: None,

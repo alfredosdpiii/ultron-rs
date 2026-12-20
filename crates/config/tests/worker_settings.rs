@@ -1,165 +1,199 @@
-//! Replays crates/config/fixtures/worker-settings.json (settings-manager.ts getters, session-worker.ts
-//! `providerRequestOptions` and worker-settings.ts `workerProjectTrusted`, recorded by
-//! fixtures/generate-worker-settings.mjs) against `config::keys` and `config::trust`.
+//! Replays `crates/config/fixtures/worker-settings.json` against
+//! `config::keys` and `config::trust`.
 
 use std::fs;
 use std::path::Path;
 
-use config::keys::{self, ProviderRetrySettings, RlmModelSettings, WorktreeSettings};
+use config::keys;
 use config::settings::{Settings, SettingsManager, migrate};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap, JsonValue};
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/worker-settings.json")).expect("fixture parses")
+use crate::common::TempDir;
+
+fn fixture() -> JsonValue {
+    ultron_json::parse(include_str!("../fixtures/worker-settings.json")).expect("fixture parses")
 }
 
-fn ok(value: Value) -> Value {
-    json!({ "value": value })
+fn ok(value: JsonValue) -> JsonValue {
+    let mut map = JsonMap::new();
+    map.insert("value".into(), value);
+    JsonValue::Object(map)
 }
 
-fn result(value: Result<Value, String>) -> Value {
+fn result(value: Result<JsonValue, String>) -> JsonValue {
     match value {
-        Ok(v) => ok(v),
-        Err(e) => json!({ "error": e }),
-    }
-}
-
-fn rlm_json(s: RlmModelSettings) -> Value {
-    let mut out = Map::new();
-    for (key, value) in [
-        ("frameModel", s.frame_model),
-        ("childModel", s.child_model),
-        ("frameThinking", s.frame_thinking),
-    ] {
-        if let Some(v) = value {
-            out.insert(key.into(), v.into());
+        Ok(val) => ok(val),
+        Err(err) => {
+            let mut map = JsonMap::new();
+            map.insert("error".into(), JsonValue::from(err));
+            JsonValue::Object(map)
         }
     }
-    Value::Object(out)
 }
 
-fn worktree_json(s: WorktreeSettings) -> Value {
-    let mut out = Map::new();
-    if let Some(link) = s.link {
-        out.insert("link".into(), json!(link));
+fn rlm_json(settings: keys::RlmModelSettings) -> JsonValue {
+    let mut out = JsonMap::new();
+    for (key, value) in [
+        ("frameModel", settings.frame_model),
+        ("childModel", settings.child_model),
+        ("frameThinking", settings.frame_thinking),
+    ] {
+        if let Some(val) = value {
+            out.insert(key.into(), val.into());
+        }
     }
-    if let Some(copy) = s.copy {
-        out.insert("copy".into(), json!(copy));
+    JsonValue::Object(out)
+}
+
+fn str_array(items: Vec<String>) -> JsonValue {
+    JsonValue::Array(items.into_iter().map(JsonValue::from).collect())
+}
+
+fn worktree_json(settings: keys::WorktreeSettings) -> JsonValue {
+    let mut out = JsonMap::new();
+    if let Some(link) = settings.link {
+        out.insert("link".into(), str_array(link));
     }
-    if let Some(command) = s.command {
+    if let Some(copy) = settings.copy {
+        out.insert("copy".into(), str_array(copy));
+    }
+    if let Some(command) = settings.command {
         out.insert("command".into(), command.into());
     }
-    Value::Object(out)
+    JsonValue::Object(out)
 }
 
-fn retry_json(s: ProviderRetrySettings) -> Value {
-    let mut out = Map::new();
-    if let Some(t) = s.timeout_ms {
-        out.insert("timeoutMs".into(), t);
+fn retry_json(settings: keys::ProviderRetrySettings) -> JsonValue {
+    let mut out = JsonMap::new();
+    if let Some(timeout) = settings.timeout_ms {
+        out.insert("timeoutMs".into(), timeout);
     }
-    if let Some(r) = s.max_retries {
-        out.insert("maxRetries".into(), r);
+    if let Some(retries) = settings.max_retries {
+        out.insert("maxRetries".into(), retries);
     }
-    out.insert("maxRetryDelayMs".into(), s.max_retry_delay_ms);
-    Value::Object(out)
+    out.insert("maxRetryDelayMs".into(), settings.max_retry_delay_ms);
+    JsonValue::Object(out)
 }
 
-fn manager(dir: &Path, settings: &Value) -> SettingsManager {
+fn manager(dir: &Path, settings: &JsonValue) -> SettingsManager {
     let agent = dir.join("agent");
     fs::create_dir_all(&agent).unwrap();
     fs::write(agent.join("settings.json"), settings.to_string()).unwrap();
     SettingsManager::create(dir, &agent, false)
 }
 
+fn check_terminal_cases(mgr: &SettingsManager, case: &JsonValue, label: &str) {
+    for terminal in case.get("terminal").unwrap().as_array().unwrap() {
+        let env = terminal.get("env").unwrap().as_object().unwrap().clone();
+        let var = move |key: &str| env.get(key).and_then(JsonValue::as_str).map(str::to_string);
+        assert_eq!(
+            ok(keys::show_hardware_cursor(mgr.settings(), &var).into()),
+            *terminal.get("showHardwareCursor").unwrap(),
+            "{label} {terminal}"
+        );
+        assert_eq!(
+            ok(keys::clear_on_shrink(mgr.settings(), &var).into()),
+            *terminal.get("clearOnShrink").unwrap(),
+            "{label} {terminal}"
+        );
+    }
+}
+
 #[test]
-fn config_worker_settings_getters_match_ts() {
-    for case in fixture()["getters"].as_array().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
-        let label = case["settings"].to_string();
-        let m = manager(dir.path(), &case["settings"]);
-        let merged: Settings = migrate(case["settings"].as_object().unwrap().clone());
-        // Rust-only (wave 47): a claude-code child model is kept (its tool lanes run on the Claude subscription);
-        // TypeScript dropped it.
-        let mut expected = case["rlmModelSettings"].clone();
-        if let Some(child) = case["settings"]["rlm"]["childModel"]
-            .as_str()
-            .filter(|m| m.starts_with("claude-code/"))
+fn worker_settings_getters_match_ts() {
+    for case in fixture().get("getters").unwrap().as_array().unwrap() {
+        let dir = TempDir::new("worker-get");
+        let raw_settings = case.get("settings").unwrap();
+        let label = raw_settings.to_string();
+        let mgr = manager(dir.path(), raw_settings);
+        let merged: Settings = migrate(raw_settings.as_object().unwrap().clone());
+
+        let mut expected = case.get("rlmModelSettings").unwrap().clone();
+        if let Some(child) = raw_settings
+            .get("rlm")
+            .and_then(|rlm| rlm.get("childModel"))
+            .and_then(JsonValue::as_str)
+            .filter(|model| model.starts_with("claude-code/"))
+            && let Some(val) = expected.get_mut("value").and_then(JsonValue::as_object_mut)
         {
-            expected["value"]["childModel"] = json!(child);
+            val.insert("childModel".into(), JsonValue::from(child));
         }
+
+        assert_eq!(ok(rlm_json(keys::rlm_model_settings(mgr.global_settings()))), expected, "{label}");
         assert_eq!(
-            ok(rlm_json(keys::rlm_model_settings(m.global_settings()))),
-            expected,
+            ok(keys::review_model(mgr.global_settings()).map_or(JsonValue::Null, JsonValue::from)),
+            *case.get("reviewModel").unwrap(),
             "{label}"
         );
         assert_eq!(
-            ok(keys::review_model(m.global_settings()).map_or(Value::Null, Value::from)),
-            case["reviewModel"],
+            ok(worktree_json(keys::worktree_settings(mgr.settings()))),
+            *case.get("worktreeSettings").unwrap(),
             "{label}"
         );
         assert_eq!(
-            ok(worktree_json(keys::worktree_settings(m.settings()))),
-            case["worktreeSettings"],
+            ok(retry_json(keys::provider_retry_settings(mgr.settings()))),
+            *case.get("providerRetrySettings").unwrap(),
             "{label}"
         );
         assert_eq!(
-            ok(retry_json(keys::provider_retry_settings(m.settings()))),
-            case["providerRetrySettings"],
-            "{label}"
-        );
-        assert_eq!(
-            result(keys::http_idle_timeout_ms(m.settings()).map(Value::from)),
-            case["httpIdleTimeoutMs"],
+            result(keys::http_idle_timeout_ms(mgr.settings()).map(JsonValue::from)),
+            *case.get("httpIdleTimeoutMs").unwrap(),
             "{label}"
         );
         assert_eq!(
             result(keys::provider_request_options(&merged)),
-            case["providerRequestOptions"],
+            *case.get("providerRequestOptions").unwrap(),
             "{label}"
         );
         assert_eq!(
-            result(keys::provider_request_options(m.settings())),
-            case["providerRequestOptions"],
+            result(keys::provider_request_options(mgr.settings())),
+            *case.get("providerRequestOptions").unwrap(),
             "{label}"
         );
-        assert_eq!(ok(m.transport()), case["transport"], "{label}");
-        for terminal in case["terminal"].as_array().unwrap() {
-            let env = terminal["env"].as_object().unwrap().clone();
-            let var = move |key: &str| env.get(key).and_then(Value::as_str).map(str::to_string);
-            assert_eq!(
-                ok(keys::show_hardware_cursor(m.settings(), &var).into()),
-                terminal["showHardwareCursor"],
-                "{label} {terminal}"
-            );
-            assert_eq!(
-                ok(keys::clear_on_shrink(m.settings(), &var).into()),
-                terminal["clearOnShrink"],
-                "{label} {terminal}"
-            );
-        }
+        assert_eq!(ok(mgr.transport()), *case.get("transport").unwrap(), "{label}");
+        check_terminal_cases(&mgr, case, &label);
     }
 }
 
-/// Lays out one trust scenario: `<dir>/agent` (settings, trust.json) and `<dir>/work/proj` (with `.pi/settings.json`).
-pub fn layout(dir: &Path, fixture: &Value, scenario: &Value) -> (std::path::PathBuf, std::path::PathBuf) {
+pub fn layout(
+    dir: &Path,
+    fixture: &JsonValue,
+    scenario: &JsonValue,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let dir = fs::canonicalize(dir).unwrap();
     let agent = dir.join("agent");
     let cwd = dir.join("work").join("proj");
     fs::create_dir_all(&agent).unwrap();
     fs::create_dir_all(&cwd).unwrap();
-    let mut global = fixture["global"].clone();
-    if let Some(default) = scenario["defaultProjectTrust"].as_str() {
-        global["defaultProjectTrust"] = default.into();
+    let mut global = fixture.get("global").unwrap().clone();
+    if let Some(default) = scenario
+        .get("defaultProjectTrust")
+        .and_then(JsonValue::as_str)
+        && let Some(map) = global.as_object_mut()
+    {
+        map.insert("defaultProjectTrust".into(), default.into());
     }
     fs::write(agent.join("settings.json"), global.to_string()).unwrap();
-    if scenario["projectFiles"] == true {
+    if scenario.get("projectFiles") == Some(&JsonValue::Bool(true)) {
         fs::create_dir_all(cwd.join(".pi")).unwrap();
-        fs::write(cwd.join(".pi/settings.json"), fixture["project"].to_string()).unwrap();
+        fs::write(
+            cwd.join(".pi/settings.json"),
+            fixture.get("project").unwrap().to_string(),
+        )
+        .unwrap();
     }
-    let trust = match &scenario["trust"] {
-        Value::Null => None,
-        Value::String(s) if s == "parent-false" => Some(json!({ dir.join("work").display().to_string(): false })),
-        decision => Some(json!({ cwd.display().to_string(): decision })),
+    let trust = match scenario.get("trust").unwrap() {
+        JsonValue::Null => None,
+        JsonValue::String(val) if val == "parent-false" => {
+            let mut map = JsonMap::new();
+            map.insert(dir.join("work").display().to_string(), JsonValue::Bool(false));
+            Some(JsonValue::Object(map))
+        }
+        decision => {
+            let mut map = JsonMap::new();
+            map.insert(cwd.display().to_string(), decision.clone());
+            Some(JsonValue::Object(map))
+        }
     };
     if let Some(trust) = trust {
         fs::write(agent.join("trust.json"), trust.to_string()).unwrap();
@@ -167,136 +201,170 @@ pub fn layout(dir: &Path, fixture: &Value, scenario: &Value) -> (std::path::Path
     (cwd, agent)
 }
 
+fn compaction_json(mgr: &SettingsManager) -> JsonValue {
+    let comp = mgr.settings().get("compaction");
+    let mut out = JsonMap::new();
+    out.insert("enabled".into(), mgr.compaction_enabled());
+    out.insert(
+        "reserveTokens".into(),
+        comp.and_then(|obj| obj.get("reserveTokens"))
+            .cloned()
+            .unwrap_or_else(|| JsonValue::from(16_384)),
+    );
+    out.insert(
+        "keepRecentTokens".into(),
+        comp.and_then(|obj| obj.get("keepRecentTokens"))
+            .cloned()
+            .unwrap_or_else(|| JsonValue::from(20_000)),
+    );
+    JsonValue::Object(out)
+}
+
 #[test]
-fn config_worker_project_trust_decides_which_settings_apply_like_ts() {
+fn worker_project_trust_matches_ts() {
     let fixture = fixture();
-    for scenario in fixture["trust"].as_array().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
+    for scenario in fixture.get("trust").unwrap().as_array().unwrap() {
+        let dir = TempDir::new("worker-trust");
         let home = dir.path().join("fakehome");
         fs::create_dir_all(&home).unwrap();
         let (cwd, agent) = layout(dir.path(), &fixture, scenario);
-        let name = scenario["name"].as_str().unwrap();
+        let name = scenario.get("name").unwrap().as_str().unwrap();
+
         let trusted = config::trust::worker_project_trusted(&cwd, &agent, &home);
-        assert_eq!(Value::Bool(trusted), scenario["trusted"], "{name}");
-        let m = SettingsManager::for_worker(&cwd, &agent, &home);
-        assert_eq!(m.is_project_trusted(), trusted, "{name}");
-        let s = m.settings();
-        let compaction = json!({
-            "enabled": m.compaction_enabled(),
-            "reserveTokens": s["compaction"].get("reserveTokens").cloned().unwrap_or(json!(16384)),
-            "keepRecentTokens": s["compaction"].get("keepRecentTokens").cloned().unwrap_or(json!(20000)),
-        });
-        assert_eq!(ok(compaction), scenario["compaction"], "{name}");
-        assert_eq!(ok(m.retry_settings()), scenario["retry"], "{name}");
+        assert_eq!(JsonValue::Bool(trusted), *scenario.get("trusted").unwrap(), "{name}");
+
+        let mgr = SettingsManager::for_worker(&cwd, &agent, &home);
+        assert_eq!(mgr.is_project_trusted(), trusted, "{name}");
+
+        let settings = mgr.settings();
+        assert_eq!(ok(compaction_json(&mgr)), *scenario.get("compaction").unwrap(), "{name}");
+        assert_eq!(ok(mgr.retry_settings()), *scenario.get("retry").unwrap(), "{name}");
         assert_eq!(
-            ok(m.default_provider().unwrap_or(Value::Null)),
-            scenario["defaultProvider"],
+            ok(mgr.default_provider().unwrap_or(JsonValue::Null)),
+            *scenario.get("defaultProvider").unwrap(),
             "{name}"
         );
         assert_eq!(
-            ok(m.default_model().unwrap_or(Value::Null)),
-            scenario["defaultModel"],
+            ok(mgr.default_model().unwrap_or(JsonValue::Null)),
+            *scenario.get("defaultModel").unwrap(),
             "{name}"
         );
         assert_eq!(
-            ok(s.get("defaultThinkingLevel").cloned().unwrap_or(Value::Null)),
-            scenario["defaultThinkingLevel"],
+            ok(settings
+                .get("defaultThinkingLevel")
+                .cloned()
+                .unwrap_or(JsonValue::Null)),
+            *scenario.get("defaultThinkingLevel").unwrap(),
             "{name}"
         );
         assert_eq!(
-            result(keys::http_idle_timeout_ms(m.settings()).map(Value::from)),
-            scenario["httpIdleTimeoutMs"],
+            result(keys::http_idle_timeout_ms(mgr.settings()).map(JsonValue::from)),
+            *scenario.get("httpIdleTimeoutMs").unwrap(),
             "{name}"
         );
         assert_eq!(
-            ok(keys::thinking_budgets(m.settings()).cloned().unwrap_or(Value::Null)),
-            scenario["thinkingBudgets"],
+            ok(keys::thinking_budgets(mgr.settings())
+                .cloned()
+                .unwrap_or(JsonValue::Null)),
+            *scenario.get("thinkingBudgets").unwrap(),
             "{name}"
         );
-        assert_eq!(ok(m.transport()), scenario["transport"], "{name}");
+        assert_eq!(ok(mgr.transport()), *scenario.get("transport").unwrap(), "{name}");
         assert_eq!(
-            result(keys::provider_request_options(m.settings())),
-            scenario["providerRequestOptions"],
-            "{name}"
-        );
-        assert_eq!(
-            ok(rlm_json(keys::rlm_model_settings(m.global_settings()))),
-            scenario["rlmModelSettings"],
+            result(keys::provider_request_options(mgr.settings())),
+            *scenario.get("providerRequestOptions").unwrap(),
             "{name}"
         );
         assert_eq!(
-            ok(keys::review_model(m.global_settings()).map_or(Value::Null, Value::from)),
-            scenario["reviewModel"],
+            ok(rlm_json(keys::rlm_model_settings(mgr.global_settings()))),
+            *scenario.get("rlmModelSettings").unwrap(),
             "{name}"
         );
         assert_eq!(
-            ok(worktree_json(keys::worktree_settings(m.settings()))),
-            scenario["worktreeSettings"],
+            ok(keys::review_model(mgr.global_settings()).map_or(JsonValue::Null, JsonValue::from)),
+            *scenario.get("reviewModel").unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            ok(worktree_json(keys::worktree_settings(mgr.settings()))),
+            *scenario.get("worktreeSettings").unwrap(),
             "{name}"
         );
     }
 }
 
-/// `rlm.mapTokens`: a positive integer is the cap; unset, `"off"` and anything else is none.
 #[test]
-fn config_rlm_map_tokens_setting() {
-    let dir = tempfile::tempdir().unwrap();
-    let map_tokens = |value: Value| {
-        keys::rlm_model_settings(manager(dir.path(), &json!({"rlm": {"mapTokens": value}})).global_settings())
+fn rlm_map_tokens_setting() {
+    let dir = TempDir::new("rlm-map");
+    let map_tokens = |value: JsonValue| {
+        let mut rlm = JsonMap::new();
+        rlm.insert("mapTokens".into(), value);
+        let mut root = JsonMap::new();
+        root.insert("rlm".into(), JsonValue::Object(rlm));
+        keys::rlm_model_settings(manager(dir.path(), &JsonValue::Object(root)).global_settings())
             .map_tokens
     };
-    assert_eq!(map_tokens(json!(2_000_000)), Some(2_000_000));
+    assert_eq!(map_tokens(JsonValue::from(2_000_000)), Some(2_000_000));
     for none in [
-        json!("off"),
-        json!(0),
-        json!(1.5),
-        json!(-3),
-        json!("lots"),
-        json!(true),
+        JsonValue::from("off"),
+        JsonValue::from(0),
+        JsonValue::from(1.5),
+        JsonValue::from(-3),
+        JsonValue::from("lots"),
+        JsonValue::Bool(true),
     ] {
         assert_eq!(map_tokens(none.clone()), None, "{none}");
     }
+    let empty = JsonValue::Object(JsonMap::new());
     assert_eq!(
-        keys::rlm_model_settings(manager(dir.path(), &json!({})).global_settings()).map_tokens,
+        keys::rlm_model_settings(manager(dir.path(), &empty).global_settings()).map_tokens,
         None
     );
 }
 
-/// `rlm.raceModels`: an array of `provider/model` refs; invalid entries are dropped, anything else is none.
 #[test]
-fn config_rlm_race_models_setting() {
-    let dir = tempfile::tempdir().unwrap();
-    let race_models = |value: Value| {
-        keys::rlm_model_settings(manager(dir.path(), &json!({"rlm": {"raceModels": value}})).global_settings())
+fn rlm_race_models_setting() {
+    let dir = TempDir::new("rlm-race");
+    let race_models = |value: JsonValue| {
+        let mut rlm = JsonMap::new();
+        rlm.insert("raceModels".into(), value);
+        let mut root = JsonMap::new();
+        root.insert("rlm".into(), JsonValue::Object(rlm));
+        keys::rlm_model_settings(manager(dir.path(), &JsonValue::Object(root)).global_settings())
             .race_models
     };
+    let mixed =
+        ultron_json::parse(r#"["anthropic/claude-opus-5"," openai/gpt-5 ","bogus","",3,"a/b c"]"#)
+            .unwrap();
     assert_eq!(
-        race_models(json!([
-            "anthropic/claude-opus-5",
-            " openai/gpt-5 ",
-            "bogus",
-            "",
-            3,
-            "a/b c"
-        ])),
-        vec!["anthropic/claude-opus-5".to_string(), "openai/gpt-5".to_string()]
+        race_models(mixed),
+        vec![
+            "anthropic/claude-opus-5".to_string(),
+            "openai/gpt-5".to_string()
+        ]
     );
-    assert!(race_models(json!("anthropic/claude-opus-5")).is_empty());
+    assert!(race_models(JsonValue::from("anthropic/claude-opus-5")).is_empty());
+    let empty = JsonValue::Object(JsonMap::new());
     assert!(
-        keys::rlm_model_settings(manager(dir.path(), &json!({})).global_settings())
+        keys::rlm_model_settings(manager(dir.path(), &empty).global_settings())
             .race_models
             .is_empty()
     );
 }
 
 #[test]
-fn worktree_clove_setting_reads_plural_and_singular_keys() {
-    let plural = json!({ "worktrees": { "clove": "always" } })
+fn worktree_clove_plural_and_singular() {
+    let plural = ultron_json::parse(r#"{"worktrees":{"clove":"always"}}"#)
+        .unwrap()
         .as_object()
         .cloned()
         .unwrap();
     assert_eq!(keys::worktree_settings(&plural).clove.as_deref(), Some("always"));
 
-    let singular = json!({ "worktree": { "clove": "off" } }).as_object().cloned().unwrap();
+    let singular = ultron_json::parse(r#"{"worktree":{"clove":"off"}}"#)
+        .unwrap()
+        .as_object()
+        .cloned()
+        .unwrap();
     assert_eq!(keys::worktree_settings(&singular).clove.as_deref(), Some("off"));
 }

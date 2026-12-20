@@ -257,7 +257,10 @@ pub(super) fn expand_component_glob(
     vec![cleaned]
 }
 
-pub(super) fn root_level_files(comp: &DiscoveredComponent, indexed_files: Option<&BTreeSet<String>>) -> Vec<String> {
+pub(super) fn root_level_files(
+    comp: &DiscoveredComponent,
+    indexed_files: Option<&BTreeSet<String>>,
+) -> Vec<String> {
     if let Some(files) = indexed_files {
         return files.iter().filter(|f| !f.contains('/')).cloned().collect();
     }
@@ -402,6 +405,6 @@ pub(super) fn non_empty_or<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
     if trimmed.is_empty() { fallback } else { trimmed }
 }
 
-pub(super) fn str_field(val: &Value, key: &str) -> String {
-    val.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+pub(super) fn str_field(val: &JsonValue, key: &str) -> String {
+    val.get(key).and_then(JsonValue::as_str).unwrap_or("").to_string()
 }

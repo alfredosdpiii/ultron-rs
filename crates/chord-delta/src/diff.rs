@@ -9,7 +9,7 @@
 use crate::tracker::{MAX_DELTA_OPERATIONS, emit_string};
 use crate::{Op, Path, RESERVED_SEGMENTS, Seg};
 use jsrt::utf16;
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonNumber, JsonValue as Value};
 
 fn emit_set(path: &[Seg], value: &Value, ops: &mut Vec<Op>) {
     if path.is_empty() {
@@ -42,41 +42,43 @@ fn permutation(before: &[Value], after: &[Value]) -> Option<Vec<usize>> {
     Some(order)
 }
 
+fn find_shift_offset(first: &[Value], second: &[Value]) -> Option<usize> {
+    let length = first.len();
+    let mut candidates = 0;
+    for offset in 1..length {
+        if candidates >= 16 {
+            break;
+        }
+        if !same(&first[offset], &second[0]) {
+            continue;
+        }
+        candidates += 1;
+        if (offset..length).all(|idx| same(&first[idx], &second[idx - offset])) {
+            return Some(offset);
+        }
+    }
+    None
+}
+
 fn emit_same_length_shift(before: &[Value], after: &[Value], path: &[Seg], ops: &mut Vec<Op>) -> bool {
     let length = before.len();
     if length < 2 {
         return false;
     }
-    let mut candidates = 0;
-    let mut removed = 1;
-    while removed < length && candidates < 16 {
-        if same(&before[removed], &after[0]) {
-            candidates += 1;
-            if (removed..length).all(|i| same(&before[i], &after[i - removed])) {
-                ops.push(Op::Splice(path.to_vec(), 0, removed, Vec::new()));
-                ops.push(Op::Splice(
-                    path.to_vec(),
-                    length - removed,
-                    0,
-                    after[length - removed..].to_vec(),
-                ));
-                return true;
-            }
-        }
-        removed += 1;
+    if let Some(removed) = find_shift_offset(before, after) {
+        ops.push(Op::Splice(path.to_vec(), 0, removed, Vec::new()));
+        ops.push(Op::Splice(
+            path.to_vec(),
+            length - removed,
+            0,
+            after[length - removed..].to_vec(),
+        ));
+        return true;
     }
-    candidates = 0;
-    let mut inserted = 1;
-    while inserted < length && candidates < 16 {
-        if same(&after[inserted], &before[0]) {
-            candidates += 1;
-            if (inserted..length).all(|i| same(&after[i], &before[i - inserted])) {
-                ops.push(Op::Splice(path.to_vec(), 0, 0, after[..inserted].to_vec()));
-                ops.push(Op::Splice(path.to_vec(), length, inserted, Vec::new()));
-                return true;
-            }
-        }
-        inserted += 1;
+    if let Some(inserted) = find_shift_offset(after, before) {
+        ops.push(Op::Splice(path.to_vec(), 0, 0, after[..inserted].to_vec()));
+        ops.push(Op::Splice(path.to_vec(), length, inserted, Vec::new()));
+        return true;
     }
     false
 }
@@ -135,7 +137,7 @@ fn diff_array(before: &[Value], after: &[Value], path: &[Seg], ops: &mut Vec<Op>
     }
 }
 
-fn diff_object(before: &Map<String, Value>, after: &Map<String, Value>, path: &[Seg], ops: &mut Vec<Op>) {
+fn diff_object(before: &Map, after: &Map, path: &[Seg], ops: &mut Vec<Op>) {
     if before
         .keys()
         .chain(after.keys())
@@ -178,7 +180,7 @@ fn diff_value(before: &Value, after: &Value, path: &[Seg], ops: &mut Vec<Op>) {
     }
 }
 
-fn number_text(value: &serde_json::Number) -> usize {
+fn number_text(value: &JsonNumber) -> usize {
     value.to_string().len()
 }
 
@@ -194,9 +196,13 @@ fn json_cost(value: &Value) -> usize {
                 5
             }
         }
-        Value::Array(items) => 2 + items.iter().map(json_cost).sum::<usize>() + items.len().saturating_sub(1),
+        Value::Array(items) => {
+            let body: usize = items.iter().map(json_cost).sum();
+            2 + body + items.len().saturating_sub(1)
+        }
         Value::Object(map) => {
-            2 + map.iter().map(|(k, v)| utf16::len(k) + 3 + json_cost(v)).sum::<usize>() + map.len().saturating_sub(1)
+            let body: usize = map.iter().map(|(key, val)| utf16::len(key) + 3 + json_cost(val)).sum();
+            2 + body + map.len().saturating_sub(1)
         }
     }
 }
@@ -214,16 +220,18 @@ fn path_cost(path: &[Seg]) -> usize {
 
 fn op_cost(op: &Op) -> usize {
     match op {
-        Op::Replace(v) => 6 + json_cost(v),
-        Op::Set(p, v) => 7 + path_cost(p) + json_cost(v),
-        Op::Delete(p) => 6 + path_cost(p),
-        Op::Append(p, s) => 7 + path_cost(p) + utf16::len(s) + 2,
-        Op::Trim(p, n) => 7 + path_cost(p) + n.to_string().len(),
-        Op::Splice(p, i, r, items) => {
-            10 + path_cost(p) + i.to_string().len() + r.to_string().len() + json_cost(&Value::Array(items.clone()))
+        Op::Replace(value) => 6 + json_cost(value),
+        Op::Set(path, value) => 7 + path_cost(path) + json_cost(value),
+        Op::Delete(path) => 6 + path_cost(path),
+        Op::Append(path, text) => 7 + path_cost(path) + utf16::len(text) + 2,
+        Op::Trim(path, count) => 7 + path_cost(path) + count.to_string().len(),
+        Op::Splice(path, index, remove, items) => {
+            let items_cost = json_cost(&Value::Array(items.clone()));
+            10 + path_cost(path) + index.to_string().len() + remove.to_string().len() + items_cost
         }
-        Op::Move(p, order) => {
-            7 + path_cost(p) + json_cost(&Value::Array(order.iter().map(|&i| Value::from(i)).collect()))
+        Op::Move(path, order) => {
+            let perm = Value::Array(order.iter().map(|&idx| Value::from(idx)).collect());
+            7 + path_cost(path) + json_cost(&perm)
         }
     }
 }

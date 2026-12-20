@@ -4,9 +4,9 @@
 /// under any user but root) is running; it used to be dropped as dead.
 #[test]
 fn daemon_instance_generation_of_another_users_process_is_running() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let record = |pid: u32| {
-        serde_json::json!({"pid": pid, "serverId": format!("s{pid}"), "sessionDir": dir.path().join("sessions")})
+        json!({"pid": pid, "serverId": format!("s{pid}"), "sessionDir": dir.path().join("sessions").display().to_string()})
             .to_string()
     };
     std::fs::write(dir.path().join("generation-a.json"), record(1)).unwrap();
@@ -21,7 +21,7 @@ fn daemon_instance_generation_of_another_users_process_is_running() {
 /// `startForegroundServer` and `activateServer` resolve `ENV_SERVER_ID` only (print mode used to fall back to it).
 #[test]
 fn daemon_server_options_for_an_instance_are_built_once() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::common::tempdir().unwrap();
     let root = home.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let instance = daemon::instance::Instance {
@@ -53,10 +53,7 @@ fn daemon_server_options_for_an_instance_are_built_once() {
 /// `sockets_under` puts it.
 #[test]
 fn daemon_instance_sockets_bind_at_every_server_directory_length() {
-    let base = tempfile::Builder::new()
-        .prefix("us")
-        .tempdir_in(jsrt::fs::temp_dir())
-        .unwrap();
+    let base = crate::common::tempdir_with_prefix(jsrt::fs::temp_dir(), "us").unwrap();
     let agent = base.path().join("a");
     let id = "0b9e4f3c-0d7a-4c55-9a43-2d8f1b6f2a10";
     let shortest = base.path().as_os_str().len() + 2;

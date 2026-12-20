@@ -1,10 +1,10 @@
 //! Integration tests for STITCH++ diff-proving (checked-in and ephemeral Python harnesses).
 
+use crate::common::JsonIndexExt;
 use crate::static_stage::{engine, git};
-use serde_json::json;
 use std::path::Path;
 
-type RepoFixture = (tempfile::TempDir, String, String);
+type RepoFixture = (crate::common::TempDir, String, String);
 
 fn write_and_commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
     for (rel, content) in files {
@@ -20,7 +20,7 @@ fn write_and_commit(repo: &Path, files: &[(&str, &str)], message: &str) -> Strin
 }
 
 fn commit_repo(base_files: &[(&str, &str)], head_files: &[(&str, &str)]) -> RepoFixture {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     git(dir.path(), &["init", "-q", "-b", "main"]);
     let base = write_and_commit(dir.path(), base_files, "base");
     let head = write_and_commit(dir.path(), head_files, "head");
@@ -101,16 +101,16 @@ fn checked_in_stitch_proves_regression() {
     let body = stitch_script("", &exec_refs, out_expr);
 
     let got = engine(dir.path(), &base, &head, &body);
-    assert_eq!(got["status"], json!("findings"), "{got}");
-    assert_eq!(got["findings"].as_array().map(Vec::len), Some(1), "{got}");
-    assert_eq!(got["findings"][0][0], json!("crates/demo/src/lib.rs"), "{got}");
-    assert_eq!(got["findings"][0][2], json!("blocker"), "{got}");
-    assert_eq!(got["findings"][0][3], json!(true), "{got}");
+    assert_eq!(got.k("status"), json!("findings"), "{got}");
+    assert_eq!(got.k("findings").as_array().map(Vec::len), Some(1), "{got}");
+    assert_eq!(got.k("findings").i(0).i(0), json!("crates/demo/src/lib.rs"), "{got}");
+    assert_eq!(got.k("findings").i(0).i(2), json!("blocker"), "{got}");
+    assert_eq!(got.k("findings").i(0).i(3), json!(true), "{got}");
 }
 
 #[test]
 fn ephemeral_python_proves_regression() {
-    let eph_root = tempfile::tempdir().expect("ephemeral");
+    let eph_root = crate::common::tempdir().expect("ephemeral");
     let (dir, base, head) = commit_repo(
         &[
             ("pkg/__init__.py", ""),
@@ -146,18 +146,18 @@ fn ephemeral_python_proves_regression() {
     let body = stitch_script(&setup, &exec_refs, &out_expr);
 
     let got = engine(dir.path(), &base, &head, &body);
-    assert_eq!(got["status"], json!("findings"), "{got}");
-    assert_eq!(got["findings"].as_array().map(Vec::len), Some(1), "{got}");
-    assert_eq!(got["findings"][0][0], json!("pkg/parse.py"), "{got}");
-    assert_eq!(got["cwd_in_eph"], json!(true), "{got}");
-    assert_eq!(got["harness_ok"], json!(true), "{got}");
-    assert_eq!(got["toml_ok"], json!(true), "{got}");
-    assert_eq!(got["repo_untouched"], json!(true), "{got}");
+    assert_eq!(got.k("status"), json!("findings"), "{got}");
+    assert_eq!(got.k("findings").as_array().map(Vec::len), Some(1), "{got}");
+    assert_eq!(got.k("findings").i(0).i(0), json!("pkg/parse.py"), "{got}");
+    assert_eq!(got.k("cwd_in_eph"), json!(true), "{got}");
+    assert_eq!(got.k("harness_ok"), json!(true), "{got}");
+    assert_eq!(got.k("toml_ok"), json!(true), "{got}");
+    assert_eq!(got.k("repo_untouched"), json!(true), "{got}");
 }
 
 #[test]
 fn ephemeral_missing_deps_skips() {
-    let eph_root = tempfile::tempdir().expect("ephemeral");
+    let eph_root = crate::common::tempdir().expect("ephemeral");
     let (dir, base, head) = commit_repo(
         &[("pkg/mod.py", "def f(x: str) -> str:\n    return x\n")],
         &[(
@@ -180,6 +180,6 @@ fn ephemeral_missing_deps_skips() {
     let body = stitch_script(&setup, &exec_lines, out_expr);
 
     let got = engine(dir.path(), &base, &head, &body);
-    assert_eq!(got["status"], json!("skipped"), "{got}");
-    assert_eq!(got["cleaned_up"], json!(true), "{got}");
+    assert_eq!(got.k("status"), json!("skipped"), "{got}");
+    assert_eq!(got.k("cleaned_up"), json!(true), "{got}");
 }

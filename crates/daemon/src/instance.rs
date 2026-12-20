@@ -4,7 +4,7 @@
 //! instance `~/.ultron/server`. Each instance has its own server profile and sockets, workers and session store;
 //! `ULTRON_SERVER_DIR` names an instance directory directly. Auth, settings, skills, themes and models stay shared.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
 use std::path::{Path, PathBuf};
 
 use config::paths::{ENV_SERVER_DIR, LEGACY_ENV_SERVER_DIR};
@@ -46,11 +46,11 @@ pub fn ultron_home(home: &Path) -> PathBuf {
 
 /// The project root of `cwd`: `git rev-parse --show-toplevel`, else the canonical cwd.
 pub fn project_root(cwd: &Path) -> PathBuf {
-    let git = std::process::Command::new("git")
+    let git = proc_shim::command::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
+        .stderr(proc_shim::command::Stdio::null())
         .output();
     if let Ok(output) = git
         && output.status.success()
@@ -82,7 +82,7 @@ fn sanitize(name: &str) -> String {
 /// `~/.ultron/projects/<sanitized basename>-<first 12 hex of sha256(root)>`.
 pub fn project_dir(home: &Path, root: &Path) -> PathBuf {
     let hex = &jsrt::hash::sha256_hex(root.as_os_str().as_encoded_bytes())[..12];
-    let name = root.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+    let name = root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     ultron_home(home)
         .join("projects")
         .join(format!("{}-{hex}", sanitize(&name)))
@@ -174,7 +174,7 @@ fn dir_hex(server_dir: &Path) -> String {
 /// client computes the same place whatever its environment, and `/tmp` (a `tmpfs` shared by every user) is never it.
 pub fn sockets(server_dir: &Path) -> Sockets {
     let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
-    let home = var("HOME").map_or_default(PathBuf::from);
+    let home = var("HOME").map_or_else(PathBuf::new, PathBuf::from);
     sockets_under(server_dir, &config::paths::agent_dir(var, &home))
 }
 
@@ -205,7 +205,7 @@ pub fn legacy_sockets(server_dir: &Path) -> Vec<Sockets> {
     if sockets(server_dir).naming == Naming::Long {
         return Vec::new();
     }
-    let user = format!("ultron-{}", rustix::process::getuid().as_raw());
+    let user = format!("ultron-{}", proc_shim::getuid());
     let hex = dir_hex(server_dir);
     let system_temp = std::env::var_os("TMPDIR")
         .filter(|dir| !dir.is_empty())
@@ -228,7 +228,7 @@ pub fn legacy_sockets(server_dir: &Path) -> Vec<Sockets> {
 fn private(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(dir)
-        .is_ok_and(|meta| meta.is_dir() && meta.uid() == rustix::process::getuid().as_raw() && meta.mode() & 0o077 == 0)
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == proc_shim::getuid() && meta.mode() & 0o077 == 0)
 }
 
 /// [`sockets`], its directory created owner-only, or an error naming the limit when the path does not fit.
@@ -269,28 +269,28 @@ fn read_records(dir: &Path, kind: &'static str, out: &mut Vec<Running>) {
     let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     names.sort();
     for path in names {
-        let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         if !(name.starts_with("generation-") && name.ends_with(".json")) {
             continue;
         }
         let Some(record) = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|t| ultron_json::parse(&t).ok())
         else {
             continue;
         };
-        let pid = record["pid"].as_u64().unwrap_or(0) as u32;
+        let pid = record.at("pid").as_u64().unwrap_or(0) as u32;
         if !signals::pid_alive(pid) {
             continue;
         }
-        let session_dir = PathBuf::from(record["sessionDir"].as_str().unwrap_or_default());
-        let server_id = record["serverId"].as_str().unwrap_or_default().to_string();
+        let session_dir = PathBuf::from(record.at("sessionDir").as_str().unwrap_or_default());
+        let server_id = record.at("serverId").as_str().unwrap_or_default().to_string();
         out.push(Running {
             dir: dir.to_path_buf(),
             kind,
-            root: record["root"].as_str().map(str::to_string),
+            root: record.at("root").as_str().map(str::to_string),
             pid,
-            socket: record["socket"]
+            socket: record.at("socket")
                 .as_str()
                 .map_or_else(|| socket_path(dir, &server_id), PathBuf::from),
             server_id,
@@ -315,7 +315,7 @@ pub fn running(home: &Path, explicit: Option<&Path>) -> Vec<Running> {
     }
     read_records(&ultron_home(home).join("server"), "durable", &mut out);
     let mut projects: Vec<PathBuf> = std::fs::read_dir(ultron_home(home).join("projects"))
-        .map_or_default(|entries| entries.flatten().map(|e| e.path()).collect());
+        .map_or_else(|_| Vec::new(), |entries| entries.flatten().map(|e| e.path()).collect());
     projects.sort();
     for dir in projects {
         read_records(&dir, "project", &mut out);
@@ -384,7 +384,7 @@ mod tests {
     fn a_legacy_directory_open_to_others_or_owned_by_someone_else_is_not_trusted() {
         use std::os::unix::fs::PermissionsExt;
         let base = jsrt::fs::temp_dir();
-        let scratch = tempfile::Builder::new().prefix("legacy").tempdir_in(base).unwrap();
+        let scratch = crate::test_tmp::tempdir_with_prefix(base, "legacy").unwrap();
         let dir = scratch.path().join("d");
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

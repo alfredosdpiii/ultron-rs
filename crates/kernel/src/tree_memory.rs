@@ -1,25 +1,19 @@
-//! Whole-tree memory cap for a kernel: the kernel plus every process its cells spawn (tree-memory.ts).
+//! Whole-tree memory cap for a kernel: the kernel plus every process its cells spawn.
 //!
-//! - `Cgroup`: the kernel starts inside a transient systemd user scope (`systemd-run --user --scope -p MemoryMax=…
-//!   -p MemorySwapMax=0`), so the kernel's memory controller enforces the cap; the host reads the scope's
-//!   `memory.events` to report an OOM kill clearly. Needs no root, only a user manager with the memory controller
-//!   delegated (probed once per launcher program by starting a tiny scope and reading back its `memory.max`).
-//! - `Watchdog`: the host sums the proportional anonymous and shared memory of the kernel's descendant tree from
-//!   /proc (Pss_Anon + Pss_Shmem + SwapPss; RssAnon + RssShmem + VmSwap where PSS is unavailable) and kills the tree
-//!   when it is over the cap, polling every 500 ms, 250 ms above 40% of the cap and 100 ms above 70%.
-//! - `Off`: no tree cap (the cap is 0, or not Linux).
-//!
-//! RLIMIT_DATA per process stays in force in every mode.
+//! - `Cgroup`: transient systemd user scope (`MemoryMax`, `MemorySwapMax=0`).
+//! - `Watchdog`: sums proportional memory of the descendant tree from `/proc` and kills the
+//!   tree when it exceeds the cap.
+//! - `Off`: no tree cap (cap is 0, or non-Linux).
 
-use crate::KernelError;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-/// The memory cap of the probe scope (64 MiB), read back from its `memory.max`.
+use crate::KernelError;
+
 const PROBE_BYTES: u64 = 64 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -40,8 +34,8 @@ impl TreeMemoryBackend {
     }
 }
 
-/// `kernelTreeMemoryLimit`: the override, else `ULTRON_RLM_MAX_TREE_MEMORY_MB` when it is all digits, else twice the
-/// per-process limit; 0 disables. A value past 2^53 - 1 is an error, as in TypeScript.
+/// Resolves the tree memory cap in MiB from `override_mb`, else `ULTRON_RLM_MAX_TREE_MEMORY_MB`,
+/// else twice `per_process_mb`; 0 disables. Values past `2^53 - 1` fail.
 pub fn kernel_tree_memory_limit(
     env_value: Option<&str>,
     per_process_mb: u64,
@@ -64,9 +58,7 @@ pub fn kernel_tree_memory_limit(
     Ok(value)
 }
 
-/// `treeMemoryBackend`: `requested` (ULTRON_RLM_TREE_MEMORY_BACKEND: auto|cgroup|watchdog|off) for a cap; "cgroup",
-/// "auto" and anything unrecognized take a capped scope when `cgroup_available` says this system allows one, else
-/// the watchdog.
+/// Selects the tree memory backend from `requested` (`auto|cgroup|watchdog|off`).
 pub fn tree_memory_backend(
     cap_mb: u64,
     requested: Option<&str>,
@@ -75,7 +67,7 @@ pub fn tree_memory_backend(
     if cap_mb == 0 || !cfg!(target_os = "linux") {
         return TreeMemoryBackend::Off;
     }
-    let choice = requested.map_or_default(|text| jsrt::string::trim(text).to_lowercase());
+    let choice = requested.map_or_else(String::new, |text| jsrt::string::trim(text).to_lowercase());
     match choice.as_str() {
         "off" => TreeMemoryBackend::Off,
         "watchdog" => TreeMemoryBackend::Watchdog,
@@ -86,9 +78,8 @@ pub fn tree_memory_backend(
 
 static PROBES: LazyLock<Mutex<HashMap<OsString, bool>>> = LazyLock::new(Mutex::default);
 
-/// `cgroupScopeAvailable`: whether `program` (systemd-run) can start a transient user scope with a memory cap here.
-/// Probed once per program by starting a tiny scope and reading back its `memory.max`, which checks the launcher,
-/// the user manager and memory-controller delegation together.
+/// Probes once per launcher program whether `program` (`systemd-run`) can start a capped
+/// transient user scope on this machine.
 pub fn cgroup_scope_available(program: &OsStr) -> bool {
     if !cfg!(target_os = "linux") {
         return false;
@@ -116,12 +107,13 @@ fn probe(program: &OsStr) -> bool {
     let mut command = Command::new(program);
     command.args(&args).stdout(Stdio::piped()).stderr(Stdio::null());
     signals::child::run(&mut command, None, bound).is_ok_and(|out| {
-        out.success() && jsrt::string::trim(&String::from_utf8_lossy(&out.stdout)) == PROBE_BYTES.to_string()
+        let text = String::from_utf8_lossy(&out.stdout);
+        let trimmed = jsrt::string::trim(&text);
+        out.success() && trimmed == PROBE_BYTES.to_string()
     })
 }
 
-/// `cgroupScopeCommand`: the command prefix that starts the kernel inside a capped transient scope; the first item
-/// is the launcher (`systemd-run`), which execs the command after `--` itself.
+/// Command prefix that runs the kernel inside a capped transient scope.
 pub fn cgroup_scope_command(cap_mb: u64) -> Vec<String> {
     [
         "systemd-run",
@@ -141,7 +133,7 @@ pub fn cgroup_scope_command(cap_mb: u64) -> Vec<String> {
     .to_vec()
 }
 
-/// `treeMemoryLimitMessage`: the error a kernel stopped by the tree cap reports.
+/// Error message reported when the tree memory limit stops a kernel.
 pub fn tree_memory_limit_message(cap_mb: u64, backend: TreeMemoryBackend) -> String {
     let how = if backend == TreeMemoryBackend::Cgroup {
         "cgroup MemoryMax"
@@ -149,20 +141,25 @@ pub fn tree_memory_limit_message(cap_mb: u64, backend: TreeMemoryBackend) -> Str
         "host watchdog"
     };
     format!(
-        "RLM kernel process tree exceeded its memory limit ({cap_mb} MiB total across the kernel and every process its cells started, ULTRON_RLM_MAX_TREE_MEMORY_MB, enforced by {how}) and was stopped; the next cell starts a fresh kernel without earlier Python state"
+        concat!(
+            "RLM kernel process tree exceeded its memory limit ({cap_mb} MiB total across ",
+            "the kernel and every process its cells started, ULTRON_RLM_MAX_TREE_MEMORY_MB, ",
+            "enforced by {how}) and was stopped; the next cell starts a fresh kernel ",
+            "without earlier Python state"
+        ),
+        cap_mb = cap_mb,
+        how = how,
     )
 }
 
-/// `processCgroupDir`: the cgroup v2 directory of `pid` (from its `0::` line), or none.
+/// Cgroup v2 directory of `pid` from `/proc/<pid>/cgroup`, or `None`.
 pub fn process_cgroup_dir(pid: i32) -> Option<PathBuf> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
     cgroup_dir_of(&text)
 }
 
-/// Whether `dir` may be treated as the kernel's own scope: it is not this host process's cgroup nor one of its
-/// ancestors. A kernel that was never moved into a scope of its own (a launcher that only execs, or the moment before
-/// systemd-run moves it) still sits in the host's cgroup, and killing "every process in it" would kill the host and
-/// the terminal it runs in (on 2026-10-15 a test under a fake systemd-run killed the user's Ghostty surface this way).
+/// Returns whether `dir` is a `.scope` cgroup that is neither this host process's cgroup nor
+/// one of its ancestors.
 pub fn is_foreign_scope(dir: &Path) -> bool {
     let Some(own) = process_cgroup_dir(std::process::id() as i32) else {
         return false;
@@ -170,31 +167,25 @@ pub fn is_foreign_scope(dir: &Path) -> bool {
     dir.to_string_lossy().ends_with(".scope") && !own.starts_with(dir)
 }
 
-/// The cgroup v2 directory named by a `/proc/<pid>/cgroup` text.
+/// Extracts the cgroup v2 directory from `/proc/<pid>/cgroup` content.
 pub fn cgroup_dir_of(text: &str) -> Option<PathBuf> {
     let line = text.split('\n').find(|line| line.starts_with("0::"))?;
     Some(PathBuf::from(format!("/sys/fs/cgroup{}", &line[3..])))
 }
 
-/// `cgroupOomKills`: OOM kills recorded in a cgroup's `memory.events` (0 without the line), or none when the cgroup
-/// is gone.
+/// Reads `oom_kill` count from `dir/memory.events`, or `None` when the cgroup is gone.
 pub fn cgroup_oom_kills(dir: &Path) -> Option<u64> {
     let text = std::fs::read_to_string(dir.join("memory.events")).ok()?;
-    Some(
-        text.lines()
-            .find_map(|line| line.strip_prefix("oom_kill "))
-            .and_then(|count| {
-                count
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit())
-                    .then(|| count.parse().ok())
-                    .flatten()
-            })
-            .unwrap_or(0),
-    )
+    let count = text
+        .lines()
+        .find_map(|line| line.strip_prefix("oom_kill "))
+        .filter(|raw| raw.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some(count)
 }
 
-/// `cgroupPids`: pids listed in a cgroup's `cgroup.procs` and its child cgroups, or none when it is gone.
+/// Lists pids in `dir/cgroup.procs` and its child cgroups.
 pub fn cgroup_pids(dir: &Path) -> Vec<i32> {
     let mut pids = Vec::new();
     collect_cgroup_pids(dir, &mut pids);
@@ -220,34 +211,35 @@ fn collect_cgroup_pids(dir: &Path, pids: &mut Vec<i32>) {
     }
 }
 
-/// Sum of the `kB` values of `fields` in a /proc status or smaps_rollup text, in bytes.
+fn parse_kib_line(line: &str, fields: &[&str]) -> Option<u64> {
+    let (name, rest) = line.split_once(':')?;
+    if !fields.contains(&name) {
+        return None;
+    }
+    let value = rest
+        .strip_prefix([' ', '\t'])?
+        .trim_start_matches([' ', '\t'])
+        .strip_suffix(" kB")?;
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u64>().ok()
+}
+
 fn sum_kib(text: &str, fields: &[&str]) -> u64 {
     let kib: u64 = text
         .lines()
-        .filter_map(|line| {
-            let (name, rest) = line.split_once(':')?;
-            if !fields.contains(&name) {
-                return None;
-            }
-            let value = rest
-                .strip_prefix([' ', '\t'])?
-                .trim_start_matches([' ', '\t'])
-                .strip_suffix(" kB")?;
-            (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-                .then(|| value.parse::<u64>().ok())
-                .flatten()
-        })
+        .filter_map(|line| parse_kib_line(line, fields))
         .sum();
     kib * 1024
 }
 
-/// `processPrivateRssBytes` of a `/proc/<pid>/status` text: RssAnon + RssShmem + VmSwap.
+/// Computes `RssAnon + RssShmem + VmSwap` in bytes from `/proc/<pid>/status`.
 pub fn private_rss_bytes(status: &str) -> u64 {
     sum_kib(status, &["RssAnon", "RssShmem", "VmSwap"])
 }
 
-/// `processMemoryBytes` of a `/proc/<pid>/smaps_rollup` text: Pss_Anon + Pss_Shmem + SwapPss, where a page shared by
-/// N processes counts 1/N in each; none when the rollup has no Pss_Anon (before Linux 5.9: fall back to the status).
+/// Computes `Pss_Anon + Pss_Shmem + SwapPss` in bytes from `/proc/<pid>/smaps_rollup`.
 pub fn proportional_bytes(rollup: &str) -> Option<u64> {
     if !rollup.lines().any(|line| line.starts_with("Pss_Anon:")) {
         return None;
@@ -255,27 +247,33 @@ pub fn proportional_bytes(rollup: &str) -> Option<u64> {
     Some(sum_kib(rollup, &["Pss_Anon", "Pss_Shmem", "SwapPss"]))
 }
 
-/// `processMemoryBytes`: one process's proportional memory in bytes; 0 when it is gone or a kernel thread.
+/// Proportional memory of one process in bytes; 0 when gone or a kernel thread.
 pub fn process_memory_bytes(pid: i32) -> u64 {
-    let status = || std::fs::read_to_string(format!("/proc/{pid}/status")).map_or(0, |text| private_rss_bytes(&text));
+    let fallback = || {
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .map_or(0, |text| private_rss_bytes(&text))
+    };
     match std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) {
-        Err(_) => status(),
+        Err(_) => fallback(),
         Ok(rollup) => match proportional_bytes(&rollup) {
             Some(bytes) => bytes,
             None if rollup.trim().is_empty() => 0,
-            None => status(),
+            None => fallback(),
         },
     }
 }
 
-/// `treeMemoryUsage`: memory of `root` and its live descendant tree, with the descendants seen.
+/// Memory of `root` and its live descendant tree in bytes, alongside the descendant pids.
 pub fn tree_memory_usage(root: i32) -> (u64, Vec<i32>) {
     let descendants = crate::process::descendant_pids(root);
-    let bytes = process_memory_bytes(root) + descendants.iter().map(|pid| process_memory_bytes(*pid)).sum::<u64>();
-    (bytes, descendants)
+    let desc_bytes: u64 = descendants
+        .iter()
+        .map(|pid| process_memory_bytes(*pid))
+        .sum();
+    (process_memory_bytes(root) + desc_bytes, descendants)
 }
 
-/// `watchdogPollMs`: the watchdog's next poll for a tree at `bytes` of a `cap_bytes` cap, faster near the cap.
+/// Next watchdog poll interval in milliseconds for `bytes` against `cap_bytes`.
 pub fn watchdog_poll_ms(bytes: u64, cap_bytes: u64) -> u64 {
     let (bytes, cap) = (bytes as f64, cap_bytes as f64);
     if bytes >= cap * 0.7 {
@@ -291,12 +289,8 @@ pub fn watchdog_poll_ms(bytes: u64, cap_bytes: u64) -> u64 {
 mod tests {
     use super::*;
 
-    /// The host's own cgroup (where a kernel that was never moved into its own scope sits) and its ancestors are
-    /// never treated as the kernel's scope, so a tree kill skips them; a sibling scope is. Regression for 2026-10-15,
-    /// when a kernel under a fake systemd-run killed the user's Ghostty surface. Deliberately signals nothing: a
-    /// regressed guard must fail this assertion, not kill the desktop.
     #[test]
-    fn kernel_tree_memory_never_treats_the_hosts_cgroup_as_the_kernels() {
+    fn host_cgroup_never_treated_as_foreign() {
         let Some(own) = process_cgroup_dir(std::process::id() as i32) else {
             return;
         };
@@ -309,11 +303,13 @@ mod tests {
     }
 
     #[test]
-    fn kernel_tree_memory_text_parsers() {
-        let rollup = "Rss:  9000 kB\nPss_Anon:   100 kB\nPss_File: 7 kB\nPss_Shmem: 20 kB\nSwapPss:  3 kB\n";
+    fn tree_memory_text_parsers_work() {
+        let rollup = "Rss:  9000 kB\nPss_Anon:   100 kB\nPss_File: 7 kB\n\
+                      Pss_Shmem: 20 kB\nSwapPss:  3 kB\n";
         assert_eq!(proportional_bytes(rollup), Some(123 * 1024));
         assert_eq!(proportional_bytes("Rss: 10 kB\n"), None);
-        let status = "Name:\tpython3\nRssAnon:\t   40 kB\nRssFile:\t 99 kB\nRssShmem:\t 2 kB\nVmSwap:\t 1 kB\n";
+        let status = "Name:\tpython3\nRssAnon:\t   40 kB\nRssFile:\t 99 kB\n\
+                      RssShmem:\t 2 kB\nVmSwap:\t 1 kB\n";
         assert_eq!(private_rss_bytes(status), 43 * 1024);
         assert_eq!(
             cgroup_dir_of("1:name=x:/a\n0::/user.slice/run-u1.scope\n"),

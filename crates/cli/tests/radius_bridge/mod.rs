@@ -7,7 +7,8 @@
 //! accepted, refused (`401`), or accepted with the first one closed at once ([`HostMode`]). Waits are on
 //! condition variables with a 120 s hang guard; nothing sleeps.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use server::radius_relay::{encode_relay_data_frame, parse_relay_data_frame};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -308,9 +309,9 @@ fn host_loop(
         for message in messages {
             match message {
                 Message::Text(text) => {
-                    let control: Value = serde_json::from_str(&text).unwrap_or_default();
-                    if control["type"] == "connection_close" {
-                        let id = control["connection_id"].as_str().unwrap_or_default();
+                    let control: Value = ultron_json::from_json_str(&text).unwrap_or_default();
+                    if control.at("type") == "connection_close" {
+                        let id = control.at("connection_id").as_str().unwrap_or_default();
                         let client = shared.lock().clients.remove(id);
                         if let Some((_, client)) = client {
                             send(&client, &Message::Close(Some(1000), String::new()));

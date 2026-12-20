@@ -1,25 +1,26 @@
-//! Themes (port of packages/coding-agent/src/modes/interactive/theme/theme.ts): built-in dark/light documents, var
-//! resolution, truecolor/256-color ANSI palettes, HTML export colors, theme-setting parsing, terminal background
-//! detection and [`resolve_theme`], which picks the document a theme setting names. Process globals (current theme,
-//! watcher) stay with the caller; everything here is a function of its inputs.
+//! Themes: built-in dark/light documents, var resolution, truecolor/256-color ANSI palettes,
+//! HTML export colors, theme-setting parsing, terminal background detection, and [`resolve_theme`].
 
 pub mod registry;
 mod schema;
 pub mod styles;
 
+use std::cell::RefCell;
 use std::path::Path;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
-pub use schema::{ColorValue, ThemeExport, ThemeJson, assert_theme_name_is_valid, validate_theme_json};
+pub use schema::{
+    ColorValue, ThemeExport, ThemeJson, assert_theme_name_is_valid, validate_theme_json,
+};
 
 pub const DARK_JSON: &str = include_str!("dark.json");
 pub const LIGHT_JSON: &str = include_str!("light.json");
 
-/// The theme every failed theme load falls back to (`initTheme` / `setTheme`).
+/// The theme every failed theme load falls back to.
 pub const FALLBACK_THEME: &str = "dark";
 
-/// The page and text colors of a theme that leaves them to the terminal: `""` text and no export page color.
+/// The page and text colors of a theme that leaves them to the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DefaultColors {
     pub page: &'static str,
@@ -60,10 +61,7 @@ macro_rules! tokens {
             }
 
             pub fn from_name(name: &str) -> Option<Self> {
-                match name {
-                    $($name => Some($ty::$variant),)*
-                    _ => None,
-                }
+                Self::ALL.iter().copied().find(|token| token.name() == name)
             }
         }
     };
@@ -83,6 +81,7 @@ tokens! {
         Dim = "dim",
         Text = "text",
         ThinkingText = "thinkingText",
+
         ScrollbarTrack = "scrollbarTrack",
         ScrollbarThumb = "scrollbarThumb",
         SearchMatchText = "searchMatchText",
@@ -91,6 +90,7 @@ tokens! {
         CustomMessageLabel = "customMessageLabel",
         ToolTitle = "toolTitle",
         ToolOutput = "toolOutput",
+
         MdHeading = "mdHeading",
         MdLink = "mdLink",
         MdLinkUrl = "mdLinkUrl",
@@ -101,9 +101,11 @@ tokens! {
         MdQuoteBorder = "mdQuoteBorder",
         MdHr = "mdHr",
         MdListBullet = "mdListBullet",
+
         ToolDiffAdded = "toolDiffAdded",
         ToolDiffRemoved = "toolDiffRemoved",
         ToolDiffContext = "toolDiffContext",
+
         SyntaxComment = "syntaxComment",
         SyntaxKeyword = "syntaxKeyword",
         SyntaxFunction = "syntaxFunction",
@@ -113,6 +115,7 @@ tokens! {
         SyntaxType = "syntaxType",
         SyntaxOperator = "syntaxOperator",
         SyntaxPunctuation = "syntaxPunctuation",
+
         ThinkingOff = "thinkingOff",
         ThinkingMinimal = "thinkingMinimal",
         ThinkingLow = "thinkingLow",
@@ -137,7 +140,7 @@ tokens! {
     }
 }
 
-/// The optional tokens a theme document may leave out (`withThemeColorFallbacks`), and the token each one takes.
+/// Optional tokens a theme document may omit, and the token each falls back to.
 const OPTIONAL_TOKENS: [(&str, &str); 5] = [
     ("scrollbarTrack", "muted"),
     ("scrollbarThumb", "text"),
@@ -149,7 +152,7 @@ const OPTIONAL_TOKENS: [(&str, &str); 5] = [
 fn optional_fallback(key: &str) -> Option<&'static str> {
     OPTIONAL_TOKENS
         .iter()
-        .find(|(k, _)| *k == key)
+        .find(|(token, _)| *token == key)
         .map(|(_, fallback)| *fallback)
 }
 
@@ -166,46 +169,52 @@ pub fn hex_to_rgb(hex: &str) -> Result<(u8, u8, u8), String> {
     if cleaned.chars().count() != 6 {
         return Err(invalid());
     }
-    let channel = |i: usize| -> Result<u8, String> {
-        let pair: Vec<char> = cleaned.chars().skip(i).take(2).collect();
-        let digits: String = pair.iter().take_while(|c| c.is_ascii_hexdigit()).collect();
+    let channel = |offset: usize| -> Result<u8, String> {
+        let pair: Vec<char> = cleaned.chars().skip(offset).take(2).collect();
+        let digits: String = pair.iter().take_while(|ch| ch.is_ascii_hexdigit()).collect();
         u8::from_str_radix(&digits, 16).map_err(|_| invalid())
     };
-    Ok((channel(0)?, channel(2)?, channel(4)?))
+    let red = channel(0)?;
+    let green = channel(2)?;
+    let blue = channel(4)?;
+    Ok((red, green, blue))
 }
 
 const CUBE_VALUES: [i32; 6] = [0, 95, 135, 175, 215, 255];
 
 fn closest(values: impl Iterator<Item = i32>, target: i32) -> usize {
     let mut best = (i32::MAX, 0);
-    for (i, v) in values.enumerate() {
-        let dist = (target - v).abs();
+    for (idx, val) in values.enumerate() {
+        let dist = (target - val).abs();
         if dist < best.0 {
-            best = (dist, i);
+            best = (dist, idx);
         }
     }
     best.1
 }
 
-fn color_distance(a: (i32, i32, i32), b: (i32, i32, i32)) -> f64 {
-    let (dr, dg, db) = (f64::from(a.0 - b.0), f64::from(a.1 - b.1), f64::from(a.2 - b.2));
+fn color_distance(left: (i32, i32, i32), right: (i32, i32, i32)) -> f64 {
+    let dr = f64::from(left.0 - right.0);
+    let dg = f64::from(left.1 - right.1);
+    let db = f64::from(left.2 - right.2);
     dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114
 }
 
-/// `rgbTo256`: nearest 6x6x6 cube entry, or the grayscale ramp for nearly neutral colors when it is closer.
-pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
-    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
-    let (ri, gi, bi) = (
-        closest(CUBE_VALUES.into_iter(), r),
-        closest(CUBE_VALUES.into_iter(), g),
-        closest(CUBE_VALUES.into_iter(), b),
-    );
-    let cube_dist = color_distance((r, g, b), (CUBE_VALUES[ri], CUBE_VALUES[gi], CUBE_VALUES[bi]));
-    let gray = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b) + 0.5).floor() as i32;
-    let gray_idx = closest((0..24).map(|i| 8 + i * 10), gray);
-    let gray_value = 8 + gray_idx as i32 * 10;
-    let gray_dist = color_distance((r, g, b), (gray_value, gray_value, gray_value));
-    let spread = r.max(g).max(b) - r.min(g).min(b);
+/// Nearest 6x6x6 cube entry, or the grayscale ramp for nearly neutral colors when closer.
+pub fn rgb_to_256(red: u8, green: u8, blue: u8) -> u8 {
+    let (red, green, blue) = (i32::from(red), i32::from(green), i32::from(blue));
+    let ri = closest(CUBE_VALUES.into_iter(), red);
+    let gi = closest(CUBE_VALUES.into_iter(), green);
+    let bi = closest(CUBE_VALUES.into_iter(), blue);
+    let cube = (CUBE_VALUES[ri], CUBE_VALUES[gi], CUBE_VALUES[bi]);
+    let cube_dist = color_distance((red, green, blue), cube);
+
+    let luma = 0.299 * f64::from(red) + 0.587 * f64::from(green) + 0.114 * f64::from(blue) + 0.5;
+    let gray_idx = closest((0..24).map(|idx| 8 + idx * 10), luma.floor() as i32);
+    let gray_val = 8 + gray_idx as i32 * 10;
+    let gray_dist = color_distance((red, green, blue), (gray_val, gray_val, gray_val));
+
+    let spread = red.max(green).max(blue) - red.min(green).min(blue);
     if spread < 10 && gray_dist < cube_dist {
         return 232 + gray_idx as u8;
     }
@@ -214,16 +223,18 @@ pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
 
 fn ansi(color: &Resolved, mode: ColorMode, layer: u8) -> Result<String, String> {
     match color {
-        Resolved::Str(s) if s.is_empty() => Ok(format!("\x1b[{layer}9m")),
-        Resolved::Index(i) => Ok(format!("\x1b[{layer}8;5;{i}m")),
-        Resolved::Str(s) if s.starts_with('#') => {
-            let (r, g, b) = hex_to_rgb(s)?;
+        Resolved::Str(text) if text.is_empty() => Ok(format!("\x1b[{layer}9m")),
+        Resolved::Index(idx) => Ok(format!("\x1b[{layer}8;5;{idx}m")),
+        Resolved::Str(text) if text.starts_with('#') => {
+            let (red, green, blue) = hex_to_rgb(text)?;
             Ok(match mode {
-                ColorMode::Truecolor => format!("\x1b[{layer}8;2;{r};{g};{b}m"),
-                ColorMode::Ansi256 => format!("\x1b[{layer}8;5;{}m", rgb_to_256(r, g, b)),
+                ColorMode::Truecolor => format!("\x1b[{layer}8;2;{red};{green};{blue}m"),
+                ColorMode::Ansi256 => {
+                    format!("\x1b[{layer}8;5;{}m", rgb_to_256(red, green, blue))
+                }
             })
         }
-        Resolved::Str(s) => Err(format!("Invalid color value: {s}")),
+        Resolved::Str(text) => Err(format!("Invalid color value: {text}")),
     }
 }
 
@@ -235,60 +246,66 @@ pub fn bg_ansi(color: &Resolved, mode: ColorMode) -> Result<String, String> {
     ansi(color, mode, 4)
 }
 
-/// `resolveVarRefs`: follow variable names until a hex, `""` or index, rejecting cycles and unknown names.
-pub fn resolve_var_refs(value: &ColorValue, vars: &[(String, ColorValue)]) -> Result<Resolved, String> {
+/// Follow variable names until a hex, `""` or index, rejecting cycles and unknown names.
+pub fn resolve_var_refs(
+    value: &ColorValue,
+    vars: &[(String, ColorValue)],
+) -> Result<Resolved, String> {
     let mut visited: Vec<&str> = Vec::new();
-    let mut value = value;
+    let mut current = value;
     loop {
-        let name = match value {
-            ColorValue::Index(i) => return Ok(Resolved::Index(*i)),
-            ColorValue::Str(s) if s.is_empty() || s.starts_with('#') => return Ok(Resolved::Str(s.clone())),
-            ColorValue::Str(s) => s.as_str(),
+        let name = match current {
+            ColorValue::Index(idx) => return Ok(Resolved::Index(*idx)),
+            ColorValue::Str(text) if text.is_empty() || text.starts_with('#') => {
+                return Ok(Resolved::Str(text.clone()));
+            }
+            ColorValue::Str(text) => text.as_str(),
         };
         if visited.contains(&name) {
             return Err(format!("Circular variable reference detected: {name}"));
         }
-        let Some((_, next)) = vars.iter().find(|(k, _)| k == name) else {
+        let Some((_, next)) = vars.iter().find(|(key, _)| key == name) else {
             return Err(format!("Variable reference not found: {name}"));
         };
         visited.push(name);
-        value = next;
+        current = next;
     }
 }
 
 fn json_color(value: &Value) -> Result<ColorValue, String> {
     match value {
-        Value::String(s) => Ok(ColorValue::Str(s.clone())),
-        Value::Number(n) if n.as_u64().is_some_and(|n| n <= 255) => {
-            Ok(ColorValue::Index(n.as_u64().unwrap_or(0) as u8))
+        Value::String(text) => Ok(ColorValue::Str(text.clone())),
+        Value::Number(num) if num.as_u64().is_some_and(|idx| idx <= 255) => {
+            Ok(ColorValue::Index(num.as_u64().unwrap_or(0) as u8))
         }
         other => Err(format!("Invalid color value: {other}")),
     }
 }
 
-/// `resolveThemeColors(withThemeColorFallbacks(colors), vars)`: every color key in document order, then the optional
-/// tokens a document left out, filled from their fallbacks.
+/// Every color key in document order, then optional tokens omitted by the document filled from
+/// their fallbacks.
 pub fn resolve_theme_colors(json: &ThemeJson) -> Result<Vec<(String, Resolved)>, String> {
     let mut entries: Vec<(String, ColorValue)> = Vec::new();
-    for (k, v) in &json.colors {
-        entries.push((k.clone(), json_color(v)?));
+    for (key, val) in &json.colors {
+        entries.push((key.clone(), json_color(val)?));
     }
     for (key, fallback) in OPTIONAL_TOKENS {
-        if !entries.iter().any(|(k, _)| k == key) {
-            let value = entries.iter().find(|(k, _)| k == fallback).map(|(_, v)| v.clone());
-            entries.push((
-                key.to_string(),
-                value.ok_or_else(|| format!("Missing theme color: {fallback}"))?,
-            ));
+        if entries.iter().any(|(existing, _)| existing == key) {
+            continue;
         }
+        let value = entries
+            .iter()
+            .find(|(existing, _)| existing == fallback)
+            .map(|(_, val)| val.clone())
+            .ok_or_else(|| format!("Missing theme color: {fallback}"))?;
+        entries.push((key.to_string(), value));
     }
     entries
         .into_iter()
-        .map(|(k, v)| Ok((k, resolve_var_refs(&v, &json.vars)?)))
+        .map(|(key, val)| Ok((key, resolve_var_refs(&val, &json.vars)?)))
         .collect()
 }
 
-/// The colors of a theme: one ANSI sequence per foreground and background token, indexed by the token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Palette {
     mode: ColorMode,
@@ -297,21 +314,14 @@ struct Palette {
 }
 
 /// A resolved palette: one ANSI sequence per foreground and background token.
-///
-/// TypeScript keeps the active theme in one module global that every component reads when it renders, so a theme
-/// change (`/settings`, a preview while browsing, the terminal turning light) recolors everything at once. Here the
-/// views share one `Rc<Theme>`; [`Theme::adopt`] swaps its palette in place, which every holder of the `Rc` sees on
-/// its next render.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub name: Option<String>,
     pub source_path: Option<String>,
-    palette: std::cell::RefCell<Palette>,
+    palette: RefCell<Palette>,
 }
 
 impl Theme {
-    /// `new Theme(fgColors, bgColors, mode)`: `lookup` returns the resolved color of a token, `None` for the optional
-    /// tokens (scrollbarTrack, scrollbarThumb, thinkingMax, searchMatchText, searchMatchBg), which then fall back.
     pub fn new(lookup: &dyn Fn(&str) -> Option<Resolved>, mode: ColorMode) -> Result<Self, String> {
         let get = |key: &str| -> Result<Resolved, String> {
             lookup(key)
@@ -320,21 +330,20 @@ impl Theme {
         };
         let fg = Fg::ALL
             .iter()
-            .map(|k| fg_ansi(&get(k.name())?, mode))
+            .map(|token| fg_ansi(&get(token.name())?, mode))
             .collect::<Result<_, _>>()?;
         let bg = Bg::ALL
             .iter()
-            .map(|k| bg_ansi(&get(k.name())?, mode))
+            .map(|token| bg_ansi(&get(token.name())?, mode))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             name: None,
             source_path: None,
-            palette: std::cell::RefCell::new(Palette { mode, fg, bg }),
+            palette: RefCell::new(Palette { mode, fg, bg }),
         })
     }
 
-    /// Take `other`'s colors (`setTheme` on the global theme): every view sharing this theme draws with them from its
-    /// next render on. The name and source path stay this theme's.
+    /// Take `other`'s colors in place; the name and source path stay this theme's.
     pub fn adopt(&self, other: &Theme) {
         let palette = other.palette.borrow().clone();
         *self.palette.borrow_mut() = palette;
@@ -348,12 +357,12 @@ impl Theme {
         self.palette.borrow().bg[color as usize].clone()
     }
 
-    /// `fg`: color `text`, resetting only the foreground.
+    /// Color `text`, resetting only the foreground.
     pub fn fg(&self, color: Fg, text: &str) -> String {
         format!("{}{text}\x1b[39m", self.palette.borrow().fg[color as usize])
     }
 
-    /// `bg`: color the background of `text`, resetting only the background.
+    /// Color the background of `text`, resetting only the background.
     pub fn bg(&self, color: Bg, text: &str) -> String {
         format!("{}{text}\x1b[49m", self.palette.borrow().bg[color as usize])
     }
@@ -362,7 +371,7 @@ impl Theme {
         self.palette.borrow().mode
     }
 
-    /// `getThinkingBorderColor(level)(text)`; unknown levels use `thinkingOff`.
+    /// Unknown thinking levels use `thinkingOff`.
     pub fn thinking_border(&self, level: &str, text: &str) -> String {
         let token = match level {
             "minimal" => Fg::ThinkingMinimal,
@@ -377,29 +386,39 @@ impl Theme {
     }
 }
 
-/// `createTheme`: resolve a validated document into a palette. Every color key is converted, extra keys included, so an
-/// invalid hex anywhere fails the theme as in TypeScript.
-pub fn create_theme(json: &ThemeJson, mode: ColorMode, source_path: Option<&str>) -> Result<Theme, String> {
+/// Resolve a validated document into a palette.
+pub fn create_theme(
+    json: &ThemeJson,
+    mode: ColorMode,
+    source_path: Option<&str>,
+) -> Result<Theme, String> {
     let resolved = resolve_theme_colors(json)?;
-    let (bgs, fgs): (Vec<_>, Vec<_>) = resolved.iter().partition(|(k, _)| Bg::from_name(k).is_some());
-    for (_, v) in &fgs {
-        fg_ansi(v, mode)?;
+    let (bgs, fgs): (Vec<_>, Vec<_>) = resolved
+        .iter()
+        .partition(|(key, _)| Bg::from_name(key).is_some());
+    for (_, val) in &fgs {
+        fg_ansi(val, mode)?;
     }
-    for (_, v) in &bgs {
-        bg_ansi(v, mode)?;
+    for (_, val) in &bgs {
+        bg_ansi(val, mode)?;
     }
-    let lookup = |key: &str| resolved.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let lookup = |key: &str| {
+        resolved
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, val)| val.clone())
+    };
     let mut theme = Theme::new(&lookup, mode)?;
     theme.name = Some(json.name.clone());
     theme.source_path = source_path.map(str::to_string);
     Ok(theme)
 }
 
-/// `parseThemeJsonContent` with the full validator installed: strip a BOM, parse, validate.
+/// Strip a BOM, parse, and validate a theme JSON document.
 pub fn parse_theme_json_content(label: &str, content: &str) -> Result<ThemeJson, String> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let json: Value =
-        serde_json::from_str(content).map_err(|e| format!("Failed to parse theme {label}: SyntaxError: {e}"))?;
+    let json = ultron_json::parse(content)
+        .map_err(|err| format!("Failed to parse theme {label}: SyntaxError: {err}"))?;
     validate_theme_json(label, &json)
 }
 
@@ -410,40 +429,44 @@ pub fn builtin_theme_json(name: &str) -> Option<ThemeJson> {
         "light" => LIGHT_JSON,
         _ => return None,
     };
-    Some(parse_theme_json_content(name, content).expect("the built-in themes are valid"))
+    Some(parse_theme_json_content(name, content).expect("built-in themes are valid"))
 }
 
-/// The theme a failed load falls back to ([`FALLBACK_THEME`]).
+/// The theme a failed load falls back to.
 pub fn fallback_theme(mode: ColorMode) -> Theme {
-    let json = builtin_theme_json(FALLBACK_THEME).expect("the fallback theme is built in");
-    create_theme(&json, mode, None).expect("the built-in themes resolve")
+    let json = builtin_theme_json(FALLBACK_THEME).expect("fallback theme is built in");
+    create_theme(&json, mode, None).expect("built-in themes resolve")
 }
 
-/// The theme document a `theme` setting picks (`initTheme(resolveThemeSetting(setting, terminal) ?? terminal)`): an
-/// automatic `light/dark` pair takes the terminal's side, a name loads as a built-in or `<custom_dir>/<name>.json`,
-/// no setting takes the built-in of the terminal's side, and a theme that does not load or resolve falls back to
-/// [`FALLBACK_THEME`]. Returns the theme's name with its document, which [`create_theme`] accepts.
-pub fn resolve_theme(setting: Option<&str>, terminal: TerminalTheme, custom_dir: &Path) -> (String, ThemeJson) {
-    let name = resolve_theme_setting(setting.filter(|s| !s.trim().is_empty()), terminal)
+/// Pick the theme document a `theme` setting names, falling back to [`FALLBACK_THEME`].
+pub fn resolve_theme(
+    setting: Option<&str>,
+    terminal: TerminalTheme,
+    custom_dir: &Path,
+) -> (String, ThemeJson) {
+    let trimmed = setting.filter(|text| !text.trim().is_empty());
+    let name = resolve_theme_setting(trimmed, terminal)
         .unwrap_or_else(|| terminal.name().to_string());
-    match load_theme_json(&name, custom_dir)
-        .and_then(|json| create_theme(&json, ColorMode::Truecolor, None).map(|_| json))
-    {
+    let loaded = load_theme_json(&name, custom_dir)
+        .and_then(|json| create_theme(&json, ColorMode::Truecolor, None).map(|_| json));
+    match loaded {
         Ok(json) => (name, json),
         Err(_) => (
             FALLBACK_THEME.to_string(),
-            builtin_theme_json(FALLBACK_THEME).expect("the fallback theme is built in"),
+            builtin_theme_json(FALLBACK_THEME).expect("fallback theme is built in"),
         ),
     }
 }
 
 pub fn load_theme_from_path(path: &Path, mode: ColorMode) -> Result<Theme, String> {
     let label = path.display().to_string();
-    let content = std::fs::read_to_string(path).map_err(|e| format!("Failed to read theme {label}: {e}"))?;
-    create_theme(&parse_theme_json_content(&label, &content)?, mode, Some(&label))
+    let content = std::fs::read_to_string(path)
+        .map_err(|err| format!("Failed to read theme {label}: {err}"))?;
+    let json = parse_theme_json_content(&label, &content)?;
+    create_theme(&json, mode, Some(&label))
 }
 
-/// `loadThemeJson` without the registry: a built-in name, else `<custom_dir>/<name>.json`.
+/// Load a built-in theme name or `<custom_themes_dir>/<name>.json`.
 pub fn load_theme_json(name: &str, custom_themes_dir: &Path) -> Result<ThemeJson, String> {
     if let Some(json) = builtin_theme_json(name) {
         return Ok(json);
@@ -452,15 +475,16 @@ pub fn load_theme_json(name: &str, custom_themes_dir: &Path) -> Result<ThemeJson
     if !path.exists() {
         return Err(format!("Theme not found: {name}"));
     }
-    let content = std::fs::read_to_string(&path).map_err(|e| format!("Failed to read theme {name}: {e}"))?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|err| format!("Failed to read theme {name}: {err}"))?;
     parse_theme_json_content(name, &content)
 }
 
-/// `ansi256ToHex`: basic 16 colors (approximate), the 6x6x6 cube, then the grayscale ramp.
+/// Convert an ANSI 256-color index into a `#rrggbb` hex string.
 pub fn ansi256_to_hex(index: u8) -> String {
     const BASIC: [&str; 16] = [
-        "#000000", "#800000", "#008000", "#808000", "#000080", "#800080", "#008080", "#c0c0c0", "#808080", "#ff0000",
-        "#00ff00", "#ffff00", "#0000ff", "#ff00ff", "#00ffff", "#ffffff",
+        "#000000", "#800000", "#008000", "#808000", "#000080", "#800080", "#008080", "#c0c0c0",
+        "#808080", "#ff0000", "#00ff00", "#ffff00", "#0000ff", "#ff00ff", "#00ffff", "#ffffff",
     ];
     let index = usize::from(index);
     if index < 16 {
@@ -468,7 +492,7 @@ pub fn ansi256_to_hex(index: u8) -> String {
     }
     if index < 232 {
         let cube = index - 16;
-        let level = |n: usize| if n == 0 { 0 } else { 55 + n * 40 };
+        let level = |slot: usize| if slot == 0 { 0 } else { 55 + slot * 40 };
         return format!(
             "#{:02x}{:02x}{:02x}",
             level(cube / 36),
@@ -480,23 +504,24 @@ pub fn ansi256_to_hex(index: u8) -> String {
     format!("#{gray:02x}{gray:02x}{gray:02x}")
 }
 
-/// `getResolvedThemeColors`: every resolved color as CSS hex; `""` becomes the default text color of the theme.
-pub fn resolved_css_colors(json: &ThemeJson, theme_name: &str) -> Result<Vec<(String, String)>, String> {
+/// Every resolved color as CSS hex; `""` becomes the default text color of the theme.
+pub fn resolved_css_colors(
+    json: &ThemeJson,
+    theme_name: &str,
+) -> Result<Vec<(String, String)>, String> {
     let default_text = if is_light_theme(theme_name) {
         LIGHT_DEFAULTS.text
     } else {
         DARK_DEFAULTS.text
     };
+    let to_css = |value: Resolved| match value {
+        Resolved::Index(idx) => ansi256_to_hex(idx),
+        Resolved::Str(text) if text.is_empty() => default_text.to_string(),
+        Resolved::Str(text) => text,
+    };
     Ok(resolve_theme_colors(json)?
         .into_iter()
-        .map(|(k, v)| {
-            let css = match v {
-                Resolved::Index(i) => ansi256_to_hex(i),
-                Resolved::Str(s) if s.is_empty() => default_text.to_string(),
-                Resolved::Str(s) => s,
-            };
-            (k, css)
-        })
+        .map(|(key, val)| (key, to_css(val)))
         .collect())
 }
 
@@ -504,8 +529,7 @@ pub fn is_light_theme(theme_name: &str) -> bool {
     theme_name == "light"
 }
 
-/// Explicit HTML export colors (`getThemeExportColors`). Unset or `""` entries are `None`; any resolution error
-/// yields all `None`, as the TypeScript version swallows it.
+/// Explicit HTML export colors; unset or `""` entries are `None`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExportColors {
     pub page_bg: Option<String>,
@@ -513,17 +537,27 @@ pub struct ExportColors {
     pub info_bg: Option<String>,
 }
 
-pub fn theme_export_colors(json: &ThemeJson) -> ExportColors {
-    let resolve = |value: &Option<ColorValue>| -> Result<Option<String>, String> {
-        let Some(value) = value else { return Ok(None) };
-        Ok(match resolve_var_refs(value, &json.vars)? {
-            Resolved::Index(i) => Some(ansi256_to_hex(i)),
-            Resolved::Str(s) if s.is_empty() => None,
-            Resolved::Str(s) => Some(s),
-        })
+fn resolve_export_color(
+    value: &Option<ColorValue>,
+    vars: &[(String, ColorValue)],
+) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
     };
-    let e = &json.export;
-    match (resolve(&e.page_bg), resolve(&e.card_bg), resolve(&e.info_bg)) {
+    let css = match resolve_var_refs(value, vars)? {
+        Resolved::Index(idx) => Some(ansi256_to_hex(idx)),
+        Resolved::Str(text) if text.is_empty() => None,
+        Resolved::Str(text) => Some(text),
+    };
+    Ok(css)
+}
+
+pub fn theme_export_colors(json: &ThemeJson) -> ExportColors {
+    let export = &json.export;
+    let page = resolve_export_color(&export.page_bg, &json.vars);
+    let card = resolve_export_color(&export.card_bg, &json.vars);
+    let info = resolve_export_color(&export.info_bg, &json.vars);
+    match (page, card, info) {
         (Ok(page_bg), Ok(card_bg), Ok(info_bg)) => ExportColors {
             page_bg,
             card_bg,
@@ -540,7 +574,6 @@ pub enum TerminalTheme {
 }
 
 impl TerminalTheme {
-    /// The built-in theme of this side, `"dark"` or `"light"`.
     pub fn name(self) -> &'static str {
         match self {
             TerminalTheme::Dark => "dark",
@@ -556,9 +589,9 @@ impl TerminalTheme {
     }
 }
 
-/// `parseAutoThemeSetting`: `"light/dark"` with exactly one slash and both sides non-empty after trimming.
+/// `"light/dark"` with exactly one slash and both sides non-empty after trimming.
 pub fn parse_auto_theme_setting(setting: Option<&str>) -> Option<(String, String)> {
-    let setting = setting.filter(|s| !s.is_empty())?;
+    let setting = setting.filter(|text| !text.is_empty())?;
     let (light, dark) = setting.split_once('/')?;
     if dark.contains('/') {
         return None;
@@ -570,96 +603,97 @@ pub fn parse_auto_theme_setting(setting: Option<&str>) -> Option<(String, String
     Some((light.to_string(), dark.to_string()))
 }
 
-/// `resolveThemeSetting`: pick the side of an automatic setting; a malformed one with a slash is `None`.
+/// Pick the side of an automatic setting; a malformed one with a slash is `None`.
 pub fn resolve_theme_setting(setting: Option<&str>, terminal: TerminalTheme) -> Option<String> {
     if let Some((light, dark)) = parse_auto_theme_setting(setting) {
-        return Some(if terminal == TerminalTheme::Light { light } else { dark });
+        return Some(if terminal == TerminalTheme::Light {
+            light
+        } else {
+            dark
+        });
     }
-    setting.filter(|s| !s.contains('/')).map(str::to_string)
+    setting.filter(|text| !text.contains('/')).map(str::to_string)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalThemeDetection {
     pub theme: TerminalTheme,
-    /// "terminal background", "COLORFGBG" or "fallback".
+    /// `"terminal background"`, `"COLORFGBG"`, or `"fallback"`.
     pub source: &'static str,
     pub detail: String,
-    /// "high" or "low".
+    /// `"high"` or `"low"`.
     pub confidence: &'static str,
 }
 
-/// JavaScript `parseInt(s, 10)` for the integer range we care about.
-fn parse_int(s: &str) -> Option<i64> {
-    let s = s.trim_start();
-    let (neg, rest) = match s.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
+fn parse_int(text: &str) -> Option<i64> {
+    let trimmed = text.trim_start();
+    let (negative, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
     };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let n: i64 = digits.chars().take(18).collect::<String>().parse().ok()?;
-    Some(if neg { -n } else { n })
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).take(18).collect();
+    let number: i64 = digits.parse().ok()?;
+    Some(if negative { -number } else { number })
 }
 
 /// WCAG relative luminance of an sRGB color, 0 (black) to 1 (white).
-pub fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
-    let linear = |c: u8| {
-        let v = f64::from(c) / 255.0;
-        if v <= 0.03928 {
-            v / 12.92
+pub fn luminance((red, green, blue): (u8, u8, u8)) -> f64 {
+    let linear = |channel: u8| {
+        let ratio = f64::from(channel) / 255.0;
+        if ratio <= 0.03928 {
+            ratio / 12.92
         } else {
-            ((v + 0.055) / 1.055).powf(2.4)
+            ((ratio + 0.055) / 1.055).powf(2.4)
         }
     };
-    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
 }
 
-pub fn theme_for_rgb(r: u8, g: u8, b: u8) -> TerminalTheme {
-    if luminance((r, g, b)) >= 0.5 {
+pub fn theme_for_rgb(red: u8, green: u8, blue: u8) -> TerminalTheme {
+    if luminance((red, green, blue)) >= 0.5 {
         TerminalTheme::Light
     } else {
         TerminalTheme::Dark
     }
 }
 
-/// `detectTerminalBackgroundFromEnv`, given the `COLORFGBG` value: the last numeric field in 0..=255 is the
-/// background color index.
-pub fn detect_terminal_background_from_env(colorfgbg: Option<&str>) -> TerminalThemeDetection {
-    let bg = colorfgbg
+/// Detect terminal background from `COLORFGBG`: the last numeric field in `0..=255`.
+pub fn detect_terminal_background_from_env(
+    color_fg_bg: Option<&str>,
+) -> TerminalThemeDetection {
+    let bg = color_fg_bg
         .unwrap_or("")
         .split(';')
         .rev()
         .filter_map(parse_int)
-        .find(|n| (0..=255).contains(n));
-    match bg {
-        Some(bg) => {
-            let (r, g, b) = hex_to_rgb(&ansi256_to_hex(bg as u8)).unwrap_or((0, 0, 0));
-            TerminalThemeDetection {
-                theme: theme_for_rgb(r, g, b),
-                source: "COLORFGBG",
-                detail: format!("background color index {bg}"),
-                confidence: "high",
-            }
-        }
-        None => TerminalThemeDetection {
+        .find(|idx| (0..=255).contains(idx));
+    let Some(bg) = bg else {
+        return TerminalThemeDetection {
             theme: TerminalTheme::Dark,
             source: "fallback",
             detail: "no terminal background hint found".to_string(),
             confidence: "low",
-        },
+        };
+    };
+    let (red, green, blue) = hex_to_rgb(&ansi256_to_hex(bg as u8)).unwrap_or((0, 0, 0));
+    TerminalThemeDetection {
+        theme: theme_for_rgb(red, green, blue),
+        source: "COLORFGBG",
+        detail: format!("background color index {bg}"),
+        confidence: "high",
     }
 }
 
-/// `detectTerminalBackgroundTheme` once the OSC 11 query has answered (or not): the reported background wins, else
-/// `COLORFGBG`.
+/// Detect terminal theme from OSC 11 RGB when available, else `COLORFGBG`.
 pub fn detect_terminal_background_theme(
     osc11: Option<(u8, u8, u8)>,
     colorfgbg: Option<&str>,
 ) -> TerminalThemeDetection {
     match osc11 {
-        Some((r, g, b)) => TerminalThemeDetection {
-            theme: theme_for_rgb(r, g, b),
+        Some((red, green, blue)) => TerminalThemeDetection {
+            theme: theme_for_rgb(red, green, blue),
             source: "terminal background",
-            detail: format!("OSC 11 background rgb({r}, {g}, {b})"),
+            detail: format!("OSC 11 background rgb({red}, {green}, {blue})"),
             confidence: "high",
         },
         None => detect_terminal_background_from_env(colorfgbg),

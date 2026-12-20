@@ -4,14 +4,15 @@
 //! `seq_*` tools are sequential. Where TypeScript sleeps 30 ms before checking that a call has not started, these
 //! tests check the call's queued preview and the start log once the preceding call has started.
 
+use crate::common::JsonExt;
 use kernel::Signal;
 use kernel::store::MemoryDocumentStore;
 use kernel_apis::tool_calls::{QUEUED_PREVIEW, ToolUpdate};
 use kernel_apis::{ToolCalls, ToolInfo, ToolRunner};
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 const HANG: Duration = Duration::from_secs(120);
 
@@ -30,7 +31,12 @@ struct Gated {
 
 impl Gated {
     fn open(&self, name: &str) {
-        *self.open.lock().unwrap().entry(name.to_string()).or_default() += 1;
+        *self
+            .open
+            .lock()
+            .unwrap()
+            .entry(name.to_string())
+            .or_default() += 1;
         self.changed.notify_all();
     }
 
@@ -69,18 +75,24 @@ impl ToolRunner for Gated {
             .collect()
     }
 
-    fn execute(&self, name: &str, id: &str, params: &Map<String, Value>, cancel: &Signal) -> Result<Value, String> {
-        self.execute_with_updates(name, id, params, cancel, &|_: &Value| {})
+    fn execute(
+        &self,
+        name: &str,
+        id: &str,
+        params: &JsonMap,
+        cancel: &Signal,
+    ) -> Result<JsonValue, String> {
+        self.execute_with_updates(name, id, params, cancel, &|_: &JsonValue| {})
     }
 
     fn execute_with_updates(
         &self,
         name: &str,
         _id: &str,
-        _params: &Map<String, Value>,
+        _params: &JsonMap,
         cancel: &Signal,
         on_update: ToolUpdate<'_>,
-    ) -> Result<Value, String> {
+    ) -> Result<JsonValue, String> {
         self.log.lock().unwrap().push(format!("start {name}"));
         for text in &self.updates {
             on_update(&json!({"content": [{"type": "text", "text": text}]}));
@@ -95,7 +107,11 @@ impl ToolRunner for Gated {
             if cancel.is_aborted() {
                 return Err("aborted".into());
             }
-            open = self.changed.wait_timeout(open, Duration::from_millis(20)).unwrap().0;
+            open = self
+                .changed
+                .wait_timeout(open, Duration::from_millis(20))
+                .unwrap()
+                .0;
         }
         drop(open);
         self.log.lock().unwrap().push(format!("end {name}"));
@@ -103,8 +119,12 @@ impl ToolRunner for Gated {
     }
 }
 
-fn record(calls: &ToolCalls, id: &str) -> Value {
-    calls.list().into_iter().find(|r| r["id"] == id).unwrap()
+fn record(calls: &ToolCalls, id: &str) -> JsonValue {
+    calls
+        .list()
+        .into_iter()
+        .find(|r| r.at("id").as_str() == Some(id))
+        .unwrap()
 }
 
 fn setup(updates: Vec<String>) -> (Arc<Gated>, ToolCalls) {
@@ -122,50 +142,69 @@ fn setup(updates: Vec<String>) -> (Arc<Gated>, ToolCalls) {
 }
 
 #[test]
-fn kernel_apis_sequential_tool_waits_for_lane_calls_and_runs_alone() {
+fn sequential_tool_runs_alone() {
     let (runner, calls) = setup(Vec::new());
-    let par_a = calls.start("main", None, "par_a", Map::new()).unwrap();
-    let seq_a = calls.start("main", None, "seq_a", Map::new()).unwrap();
-    let seq_b = calls.start("main", None, "seq_b", Map::new()).unwrap();
-    let par_b = calls.start("main", None, "par_b", Map::new()).unwrap();
+    let par_a = calls.start("main", None, "par_a", JsonMap::new()).unwrap();
+    let seq_a = calls.start("main", None, "seq_a", JsonMap::new()).unwrap();
+    let seq_b = calls.start("main", None, "seq_b", JsonMap::new()).unwrap();
+    let par_b = calls.start("main", None, "par_b", JsonMap::new()).unwrap();
+
     // Another lane is not held up by this lane's sequential call.
-    let other = calls.start("child", None, "par_b", Map::new()).unwrap();
+    let other = calls.start("child", None, "par_b", JsonMap::new()).unwrap();
     runner.until("two calls started", || runner.log().len() == 2);
     let mut started = runner.log();
     started.sort();
     assert_eq!(started, ["start par_a", "start par_b"]);
-    assert_eq!(record(&calls, &seq_a)["preview"], QUEUED_PREVIEW);
+    assert_eq!(
+        record(&calls, &seq_a).at("preview").as_str(),
+        Some(QUEUED_PREVIEW)
+    );
+
     runner.open("par_b"); // the other lane's call
     runner.until("the other lane's call ended", || {
-        record(&calls, &other)["status"] == "completed"
+        record(&calls, &other).at("status").as_str() == Some("completed")
     });
     assert!(!runner.log().iter().any(|i: &String| i == "start seq_a"));
+
     runner.open("par_a");
     runner.until("seq_a started", || {
         runner.log().iter().any(|i: &String| i == "start seq_a")
     });
     assert!(!runner.log().iter().any(|i: &String| i == "start seq_b"));
-    assert_eq!(record(&calls, &seq_b)["preview"], QUEUED_PREVIEW);
+    assert_eq!(
+        record(&calls, &seq_b).at("preview").as_str(),
+        Some(QUEUED_PREVIEW)
+    );
     assert!(record(&calls, &seq_a).get("preview").is_none());
+
     runner.open("seq_a");
     runner.until("seq_b started", || {
         runner.log().iter().any(|i: &String| i == "start seq_b")
     });
-    assert_eq!(runner.log().iter().filter(|l| *l == "start par_b").count(), 1);
+    assert_eq!(
+        runner.log().iter().filter(|l| *l == "start par_b").count(),
+        1
+    );
+
     runner.open("seq_b");
     runner.until("par_b started", || {
         runner.log().iter().filter(|l| *l == "start par_b").count() == 2
     });
+
     runner.open("par_b");
     for id in [&par_a, &seq_a, &seq_b, &par_b, &other] {
-        runner.until("every call ended", || record(&calls, id)["status"] != "running");
+        runner.until("every call ended", || {
+            record(&calls, id).at("status").as_str() != Some("running")
+        });
     }
-    let statuses: Vec<Value> = [&par_a, &seq_a, &seq_b, &par_b, &other]
+
+    let statuses: Vec<JsonValue> = [&par_a, &seq_a, &seq_b, &par_b, &other]
         .iter()
-        .map(|id| record(&calls, id)["status"].clone())
+        .map(|id| record(&calls, id).at("status").clone())
         .collect();
     assert_eq!(statuses, vec![json!("completed"); 5]);
-    assert_eq!(record(&calls, &seq_a)["preview"], "seq_a");
+    assert_eq!(record(&calls, &seq_a).at("preview").as_str(), Some("seq_a"));
+
     // The order the lane ran its calls in: par_a alone (par_b waits behind seq_a), seq_a, seq_b, then par_b.
     let main: Vec<String> = runner
         .log()
@@ -178,15 +217,18 @@ fn kernel_apis_sequential_tool_waits_for_lane_calls_and_runs_alone() {
 }
 
 #[test]
-fn kernel_apis_call_cancelled_while_queued_never_starts() {
+fn queued_cancel_never_starts() {
     let (runner, calls) = setup(Vec::new());
-    let seq_a = calls.start("main", None, "seq_a", Map::new()).unwrap();
-    let seq_b = calls.start("main", None, "seq_b", Map::new()).unwrap();
-    let par_a = calls.start("main", None, "par_a", Map::new()).unwrap();
+    let seq_a = calls.start("main", None, "seq_a", JsonMap::new()).unwrap();
+    let seq_b = calls.start("main", None, "seq_b", JsonMap::new()).unwrap();
+    let par_a = calls.start("main", None, "par_a", JsonMap::new()).unwrap();
     runner.until("seq_a started", || runner.log().len() == 1);
     assert_eq!(runner.log(), ["start seq_a"]);
     calls.cancel(&seq_b, "cancelled");
-    assert_eq!(record(&calls, &seq_b)["status"], "cancelled");
+    assert_eq!(
+        record(&calls, &seq_b).at("status").as_str(),
+        Some("cancelled")
+    );
     assert!(record(&calls, &seq_b).get("preview").is_none());
     runner.open("seq_a");
     runner.until("par_a started", || {
@@ -194,7 +236,9 @@ fn kernel_apis_call_cancelled_while_queued_never_starts() {
     });
     runner.open("par_a");
     for id in [&seq_a, &par_a] {
-        runner.until("the calls ended", || record(&calls, id)["status"] == "completed");
+        runner.until("the calls ended", || {
+            record(&calls, id).at("status").as_str() == Some("completed")
+        });
     }
     assert!(!runner.log().iter().any(|i: &String| i == "start seq_b"));
     calls.close();
@@ -203,15 +247,17 @@ fn kernel_apis_call_cancelled_while_queued_never_starts() {
 /// `onUpdate(partial)`: the running call's latest progress text is its preview (`resultText`, previewed); the
 /// result replaces it at the end.
 #[test]
-fn kernel_apis_tool_progress_becomes_the_running_preview() {
+fn tool_progress_updates_preview() {
     let (runner, calls) = setup(vec!["step 1".into(), "step  2\n of 3".into()]);
-    let id = calls.start("main", None, "par_a", Map::new()).unwrap();
+    let id = calls.start("main", None, "par_a", JsonMap::new()).unwrap();
     runner.until("the progress arrived", || {
-        record(&calls, &id)["preview"] == "step 2 of 3"
+        record(&calls, &id).at("preview").as_str() == Some("step 2 of 3")
     });
-    assert_eq!(record(&calls, &id)["status"], "running");
+    assert_eq!(record(&calls, &id).at("status").as_str(), Some("running"));
     runner.open("par_a");
-    runner.until("the call ended", || record(&calls, &id)["status"] == "completed");
-    assert_eq!(record(&calls, &id)["preview"], "par_a");
+    runner.until("the call ended", || {
+        record(&calls, &id).at("status").as_str() == Some("completed")
+    });
+    assert_eq!(record(&calls, &id).at("preview").as_str(), Some("par_a"));
     calls.close();
 }

@@ -12,7 +12,7 @@
 
 use agent::AgentTool;
 use ai::AbortSignal;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::lane::Lane;
 use session_core::nudge::{SkillExtractionNudger, ToolRoundNudger};
 use session_core::session_stats::SessionStats;
@@ -185,20 +185,15 @@ impl ExternalRoot {
         });
         let events: EventSource = Arc::new(move || sink.take());
         let runner: CellRunner = Arc::new(move |code: &str, signal: &AbortSignal| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
             let update = |_| {};
-            let result =
-                runtime.block_on(
-                    lane.tool
-                        .execute("external-root", json!({"code": code}), signal, &update),
-                )?;
+            let result = park_block_on(
+                lane.tool
+                    .execute("external-root", json!({"code": code}), signal, &update),
+            )?;
             Ok(result
                 .content
                 .iter()
-                .filter_map(|part| serde_json::to_value(part).ok())
+                .map(ultron_json::JsonEncode::to_json)
                 .collect())
         });
         ExternalRoot::new(events, runner, loki_context)
@@ -351,7 +346,7 @@ impl ExternalRoot {
     /// turn whose budget is spent refuses the cell.
     pub fn run_cell(&self, code: &str, signal: &AbortSignal) -> CellResult {
         let turn = self.ensure_cell_turn();
-        let lead = self.take_events().map_or_default(|e| format!("{e}\n"));
+        let lead = self.take_events().map_or_else(String::new, |e| format!("{e}\n"));
         if let Some(exhausted) = self.host.turn_budget_exhausted(&self.host.root_id_of_run(&turn)) {
             if let Some(stats) = &self.stats {
                 stats.usage_limit_block();
@@ -371,10 +366,11 @@ impl ExternalRoot {
             self.host.root_aborted(&self.host.root_id_of_run(&turn));
         }
         let notes = self.collect_cell_nudges(&turn, is_error);
+        use crate::json_ext::JsonExt;
         let first = content
             .iter()
-            .find(|part| part["type"] == "text")
-            .and_then(|part| part["text"].as_str())
+            .find(|part| part.at("type").as_str() == Some("text"))
+            .and_then(|part| part.at("text").as_str())
             .unwrap_or("(no result)");
         let tail = if notes.is_empty() {
             String::new()
@@ -385,12 +381,39 @@ impl ExternalRoot {
         parts.extend(
             content
                 .iter()
-                .filter(|part| part["type"] == "image" && part["data"].is_string() && part["mimeType"].is_string())
+                .filter(|part| {
+                    part.at("type").as_str() == Some("image")
+                        && part.at("data").is_string()
+                        && part.at("mimeType").is_string()
+                })
                 .cloned(),
         );
         CellResult {
             content: parts,
             is_error,
         }
+    }
+}
+
+/// Polls a non-reactor future on the current thread using `thread::park` so blocking tool cells
+/// never hold `ultron_async`'s global executor lock while nested subagents stream model calls.
+fn park_block_on<F: std::future::Future>(future: F) -> F::Output {
+    struct ThreadWaker(std::thread::Thread);
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park();
     }
 }

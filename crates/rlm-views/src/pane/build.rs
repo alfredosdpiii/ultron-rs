@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::flat;
 use crate::graph::{
-    GraphKind, GraphNode, GraphProgress, GraphStatus, build_rlm_graph, count, is_finished, rollup, task_status,
+    GraphKind, GraphNode, GraphProgress, GraphStatus, build_rlm_graph, count, is_finished, rollup,
+    task_status,
 };
 use crate::visualizer::{RlmSnapshot, RlmTask, RlmWorkflowRun, short_id};
 
@@ -54,11 +55,14 @@ pub fn prompt_of(input: Option<&str>) -> Option<String> {
     if input.trim().is_empty() {
         return None;
     }
-    match serde_json::from_str::<serde_json::Value>(input) {
-        Ok(serde_json::Value::String(s)) => return Some(flat(&s, 200)),
-        Ok(serde_json::Value::Object(map)) => {
-            let prompt = map.get("prompt").filter(|v| !v.is_null()).or_else(|| map.get("task"));
-            if let Some(serde_json::Value::String(p)) = prompt {
+    match ultron_json::parse(input) {
+        Ok(ultron_json::JsonValue::String(s)) => return Some(flat(&s, 200)),
+        Ok(ultron_json::JsonValue::Object(map)) => {
+            let prompt = map
+                .get("prompt")
+                .filter(|v| !v.is_null())
+                .or_else(|| map.get("task"));
+            if let Some(ultron_json::JsonValue::String(p)) = prompt {
                 return Some(flat(p, 200));
             }
         }
@@ -131,24 +135,27 @@ fn task_fields(task: Option<&RlmTask>, node: &mut DagNode) {
     node.tool_calls = task.tool_call_count;
 }
 
+fn strip_version_suffix(definition: &str) -> &str {
+    let Some(at) = definition.rfind('@') else {
+        return definition;
+    };
+    let tail = &definition[at + 1..];
+    if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+        &definition[..at]
+    } else {
+        definition
+    }
+}
+
 fn task_name(task: Option<&RlmTask>, node: &GraphNode) -> String {
-    let Some(task) = task else { return node.label.clone() };
+    let Some(task) = task else {
+        return node.label.clone();
+    };
     let id = short_id(&task.id);
     match node.kind {
         GraphKind::Child => format!("child {id}"),
         GraphKind::Background => format!("background {id}"),
-        _ => {
-            let def = match task.definition.rfind('@') {
-                Some(at)
-                    if task.definition[at + 1..].chars().all(|c| c.is_ascii_digit())
-                        && at + 1 < task.definition.len() =>
-                {
-                    &task.definition[..at]
-                }
-                _ => task.definition.as_str(),
-            };
-            format!("{def} {id}")
-        }
+        _ => format!("{} {id}", strip_version_suffix(&task.definition)),
     }
 }
 
@@ -166,8 +173,16 @@ fn strip_nodes_suffix(label: &str) -> String {
     }
 }
 
-fn from_graph(node: &GraphNode, tasks: &HashMap<String, &RlmTask>, depends_on: Vec<String>, origin: &str) -> DagNode {
-    let task = node.key.strip_prefix("task:").and_then(|id| tasks.get(id).copied());
+fn from_graph(
+    node: &GraphNode,
+    tasks: &HashMap<String, &RlmTask>,
+    depends_on: Vec<String>,
+    origin: &str,
+) -> DagNode {
+    let task = node
+        .key
+        .strip_prefix("task:")
+        .and_then(|id| tasks.get(id).copied());
     let mut dag = DagNode {
         key: node.key.clone(),
         kind: Some(node.kind),
@@ -201,7 +216,12 @@ fn from_graph(node: &GraphNode, tasks: &HashMap<String, &RlmTask>, depends_on: V
         GraphKind::Job => {
             dag.name = node.label.clone();
             dag.category = "job".into();
-            dag.prompt = Some(node.label.strip_prefix("bash ").unwrap_or(&node.label).to_string());
+            dag.prompt = Some(
+                node.label
+                    .strip_prefix("bash ")
+                    .unwrap_or(&node.label)
+                    .to_string(),
+            );
         }
         GraphKind::Workflow => {
             dag.name = strip_nodes_suffix(&node.label);
@@ -235,7 +255,11 @@ fn tools_node(key: &str, tools: &[&GraphNode], origin: &str) -> DagNode {
     let ends: Vec<f64> = tools.iter().filter_map(|t| t.ended_at).collect();
     DagNode {
         key: key.to_string(),
-        name: format!("{} tool call{}", tools.len(), if tools.len() == 1 { "" } else { "s" }),
+        name: format!(
+            "{} tool call{}",
+            tools.len(),
+            if tools.len() == 1 { "" } else { "s" }
+        ),
         kind: Some(GraphKind::Tools),
         status: Some(status),
         origin: origin.to_string(),
@@ -272,10 +296,11 @@ impl TurnAccumulator {
             if parent.kind == GraphKind::Workflow {
                 continue;
             }
-            for child in &parent.children {
-                if child.kind == GraphKind::Tool || child.kind == GraphKind::Earlier {
-                    continue;
-                }
+            let visible_children = parent
+                .children
+                .iter()
+                .filter(|child| child.kind != GraphKind::Tool && child.kind != GraphKind::Earlier);
+            for child in visible_children {
                 let dag = from_graph(child, tasks, vec![parent_dag.key.clone()], origin);
                 self.edges.push((parent_dag.key.clone(), dag.key.clone()));
                 next.push((child, dag));
@@ -284,8 +309,18 @@ impl TurnAccumulator {
         next
     }
 
-    fn add_group(&mut self, children: &[&GraphNode], tasks: &HashMap<String, &RlmTask>, origin: &str, group_key: &str) {
-        let tools: Vec<&GraphNode> = children.iter().copied().filter(|c| c.kind == GraphKind::Tool).collect();
+    fn add_group(
+        &mut self,
+        children: &[&GraphNode],
+        tasks: &HashMap<String, &RlmTask>,
+        origin: &str,
+        group_key: &str,
+    ) {
+        let tools: Vec<&GraphNode> = children
+            .iter()
+            .copied()
+            .filter(|c| c.kind == GraphKind::Tool)
+            .collect();
         let mut level: Vec<(&GraphNode, DagNode)> = children
             .iter()
             .copied()
@@ -310,19 +345,28 @@ impl TurnAccumulator {
                 break;
             }
             self.nodes.extend(next.iter().map(|(_, d)| d.clone()));
-            self.waves.push(next.iter().map(|(_, d)| d.key.clone()).collect());
+            self.waves
+                .push(next.iter().map(|(_, d)| d.key.clone()).collect());
             level = next;
         }
     }
 }
 
-fn turn_run(snapshot: &RlmSnapshot, graph: &GraphNode, tasks: &HashMap<String, &RlmTask>) -> Option<DagRun> {
+fn turn_run(
+    snapshot: &RlmSnapshot,
+    graph: &GraphNode,
+    tasks: &HashMap<String, &RlmTask>,
+) -> Option<DagRun> {
     let mut acc = TurnAccumulator {
         nodes: Vec::new(),
         waves: Vec::new(),
         edges: Vec::new(),
     };
-    let cells: Vec<&GraphNode> = graph.children.iter().filter(|c| c.kind == GraphKind::Cell).collect();
+    let cells: Vec<&GraphNode> = graph
+        .children
+        .iter()
+        .filter(|c| c.kind == GraphKind::Cell)
+        .collect();
     for (index, cell) in cells.iter().enumerate() {
         let children: Vec<&GraphNode> = cell.children.iter().collect();
         acc.add_group(&children, tasks, &format!("cell {}", index + 1), &cell.key);
@@ -401,7 +445,11 @@ fn collect_workflow_members(snapshot: &RlmSnapshot) -> WorkflowMembers<'_> {
         }
         run.insert(w.node.clone(), task);
     }
-    WorkflowMembers { order, by_run, nodes }
+    WorkflowMembers {
+        order,
+        by_run,
+        nodes,
+    }
 }
 
 fn planned_nodes_for(
@@ -431,18 +479,34 @@ fn planned_nodes_for(
             .filter_map(|node| {
                 let t = tasks.get(node)?;
                 let w = t.workflow.as_ref()?;
-                Some((w.node.clone(), t.definition.clone(), w.depends_on.clone(), None, None))
+                Some((
+                    w.node.clone(),
+                    t.definition.clone(),
+                    w.depends_on.clone(),
+                    None,
+                    None,
+                ))
             })
             .collect(),
     }
 }
 
-fn workflow_node_note(task: Option<&RlmTask>, ended: Option<&str>, reason: Option<&String>) -> Option<String> {
-    if let Some(error) = task.and_then(|t| t.result.as_ref()).and_then(|r| r.error.as_deref()) {
+fn workflow_node_note(
+    task: Option<&RlmTask>,
+    ended: Option<&str>,
+    reason: Option<&String>,
+) -> Option<String> {
+    if let Some(error) = task
+        .and_then(|t| t.result.as_ref())
+        .and_then(|r| r.error.as_deref())
+    {
         return Some(flat(error, 160));
     }
     if task.is_none() && ended == Some("skipped") {
-        return Some(format!("skipped{}", reason.map_or_default(|r| format!(": {r}"))));
+        return Some(format!(
+            "skipped{}",
+            reason.map_or_else(String::new, |r| format!(": {r}"))
+        ));
     }
     if task.is_none()
         && let Some(r) = reason
@@ -480,8 +544,12 @@ fn build_workflow_node(
             .collect(),
         origin: "Start node".into(),
         category: task.map_or(definition.clone(), |t| t.definition.clone()),
-        started_at: task.and_then(|t| t.started_at).or(timing.and_then(|t| t.started_at)),
-        ended_at: task.and_then(|t| t.ended_at).or(timing.and_then(|t| t.ended_at)),
+        started_at: task
+            .and_then(|t| t.started_at)
+            .or(timing.and_then(|t| t.started_at)),
+        ended_at: task
+            .and_then(|t| t.ended_at)
+            .or(timing.and_then(|t| t.ended_at)),
         ..DagNode::default()
     };
     task_fields(task, &mut dag);
@@ -505,7 +573,11 @@ fn build_workflow_run(
         .collect();
     let edges: Vec<(String, String)> = nodes
         .iter()
-        .flat_map(|n| n.depends_on.iter().map(move |dep| (dep.clone(), n.key.clone())))
+        .flat_map(|n| {
+            n.depends_on
+                .iter()
+                .map(move |dep| (dep.clone(), n.key.clone()))
+        })
         .collect();
     let started = plan
         .and_then(|p| p.started_at)
@@ -517,7 +589,10 @@ fn build_workflow_run(
         .and_then(|t| t.prompt.as_deref())
         .filter(|p| !p.is_empty());
     let statuses: Vec<GraphStatus> = nodes.iter().map(DagNode::status).collect();
-    let wave_input: Vec<(String, Vec<String>)> = nodes.iter().map(|n| (n.key.clone(), n.depends_on.clone())).collect();
+    let wave_input: Vec<(String, Vec<String>)> = nodes
+        .iter()
+        .map(|n| (n.key.clone(), n.depends_on.clone()))
+        .collect();
     DagRun {
         key: format!("workflow:{run}"),
         kind: RunKind::Workflow,
@@ -536,7 +611,11 @@ fn build_workflow_run(
 
 fn workflow_runs(snapshot: &RlmSnapshot) -> Vec<DagRun> {
     let members = collect_workflow_members(snapshot);
-    let plans: HashMap<&str, &RlmWorkflowRun> = snapshot.workflows.iter().map(|p| (p.run.as_str(), p)).collect();
+    let plans: HashMap<&str, &RlmWorkflowRun> = snapshot
+        .workflows
+        .iter()
+        .map(|p| (p.run.as_str(), p))
+        .collect();
     let mut plan_order: Vec<String> = Vec::new();
     for p in &snapshot.workflows {
         if !plan_order.contains(&p.run) {
@@ -574,7 +653,8 @@ fn workflow_runs(snapshot: &RlmSnapshot) -> Vec<DagRun> {
 /// Every run the pane can show: the current turn (when it started work), then each workflow run, oldest first.
 pub fn build_dag_runs(snapshot: &RlmSnapshot) -> Vec<DagRun> {
     let graph = build_rlm_graph(snapshot);
-    let tasks: HashMap<String, &RlmTask> = snapshot.tasks.iter().map(|t| (t.id.clone(), t)).collect();
+    let tasks: HashMap<String, &RlmTask> =
+        snapshot.tasks.iter().map(|t| (t.id.clone(), t)).collect();
     let mut runs: Vec<DagRun> = turn_run(snapshot, &graph, &tasks).into_iter().collect();
     runs.extend(workflow_runs(snapshot));
     runs

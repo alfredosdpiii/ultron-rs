@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "knowledge",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/jsrt",
+        "//ffi/proc_shim",
+        "//libs/ultron_regex",
+        "//libs/ultron_sqlite",
+    ],
+)

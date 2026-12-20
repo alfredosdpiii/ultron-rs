@@ -1,13 +1,11 @@
-//! The host requests runtime.py's clients (`packages/coding-agent/src/ultron/rlm/*.py`) send, one row per op: the
-//! module that serves it, the payload keys it takes and the reply keys the clients read. `tests/ops.rs` checks the
-//! Python clients against this table (every op they send is a row, every row is sent, no key outside its row),
-//! and handlers refuse other payload keys with [`fields`].
+//! Host requests sent by `runtime.py`'s Python clients, one row per op: owner module, allowed
+//! payload keys, and reply keys read by clients.
 
-use serde_json::{Map, Value};
+use ultron_json::JsonMap;
 
 pub struct Op {
     pub name: &'static str,
-    /// The module (or modules, comma-separated) whose handler serves the op.
+    /// Module (or comma-separated modules) whose handler serves the op.
     pub owner: &'static str,
     pub payload: &'static [&'static str],
     pub reply: &'static [&'static str],
@@ -669,7 +667,7 @@ pub const OPS: &[Op] = &[
     op("web.status", "session_core::session_web", &[], &[]),
 ];
 
-/// The TS host's refusal of a request kind it does not serve, which the model sees.
+/// Refusal message for an unwired host request kind.
 pub fn not_wired(kind: &str) -> String {
     format!("Ultron RLM host request is not wired: {kind}")
 }
@@ -678,11 +676,11 @@ pub fn find(name: &str) -> Option<&'static Op> {
     OPS.iter().find(|op| op.name == name)
 }
 
-/// Refuses a payload key that op `name` does not take: "Unknown payload field: <key>".
+/// Refuses any payload key outside op `name`'s declared fields.
 ///
 /// # Panics
-/// When `name` is no row of [`OPS`].
-pub fn fields(name: &str, payload: &Map<String, Value>) -> Result<(), String> {
+/// When `name` is not in [`OPS`].
+pub fn fields(name: &str, payload: &JsonMap) -> Result<(), String> {
     let op = find(name).unwrap_or_else(|| panic!("{name} is not in kernel::ops::OPS"));
     jsrt::payload::fields(payload, op.payload)
 }

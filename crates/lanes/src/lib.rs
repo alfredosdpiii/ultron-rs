@@ -1,47 +1,52 @@
-//! A root's REPL lanes: named kernels, each running one cell at a time on a thread of its own, so a cell that
-//! outlives its tool call never blocks the turn. New versus `native-host.ts`, where the root has one lane and a
-//! waiting cell holds it:
+//! A root's REPL lanes: named kernels, each running one cell at a time on a thread of its own, so a
+//! cell that outlives its tool call never blocks the turn.
 //!
-//! - A root opens more lanes ([`Lanes::open`], or `rlm.lane.open` from a cell); each has its own Python state.
-//! - [`Lanes::run`] returns when the cell ends, when its tool-call budget passes ([`CellOutcome::Running`]: the
-//!   caller then [`Lanes::detach`]es or [`Lanes::cancel`]s it), or as soon as the cell parks on a host-side wait
-//!   (`rlm.collect` / `rlm.merge` waiting on children): such a cell is detached at once, so the wait happens in the
-//!   host, not in the turn.
+//! - A root opens more lanes ([`Lanes::open`], or `rlm.lane.open` from a cell); each has its own
+//!   Python state.
+//! - [`Lanes::run`] returns when the cell ends, when its tool-call budget passes
+//!   ([`CellOutcome::Running`]: the caller then [`Lanes::detach`]es or [`Lanes::cancel`]s it), or
+//!   as soon as the cell parks on a host-side wait (`rlm.collect` / `rlm.merge` waiting on
+//!   children): such a cell is detached at once, so the wait happens in the host, not in the turn.
 //! - A detached cell's end is pushed to the [`CellEnd`] channel (no polling).
-//! - A busy lane never refuses the `rlm` tool ([`Lanes::start_routed`]): the next cell runs in a side lane of it
-//!   (`<lane>-side-<n>`, its own kernel, host requests answered as the lane's), the busy cell is detached (its end
-//!   arrives as the lane's [`CellEnd`]), and the cell's result starts with a note naming the busy cell and how to
-//!   stop it (`rlm.cancel(id)`). A cell being cancelled is waited for instead; once the lane is free its idle side
-//!   lanes close.
-//! - Cancelling a cell first aborts its host waits (a parked `rlm.collect` raises in Python and the cell ends with
-//!   its kernel and variables intact); only a cell still running after the grace period has its kernel killed (its
-//!   Python state is lost and the lane's next cell starts a fresh kernel).
-//! - Live kernels are bounded by a [`KernelPool`] (`kernel-pool.ts`, as the TS session's rlm tool uses it): a cell
-//!   leases its lane's kernel, an idle unpinned kernel is snapshotted and evicted to make room (or after its idle
-//!   TTL), and the lane's next cell starts a kernel that restores that snapshot. When every live kernel is running or
-//!   pinned, opening or running another lane is refused with the pool's capacity error. `rlm.pool` reports it.
+//! - A busy lane never refuses the `rlm` tool ([`Lanes::start_routed`]): the next cell runs in a
+//!   side lane of it (`<lane>-side-<n>`, its own kernel, host requests answered as the lane's), the
+//!   busy cell is detached (its end arrives as the lane's [`CellEnd`]), and the cell's result
+//!   starts with a note naming the busy cell and how to stop it (`rlm.cancel(id)`). A cell being
+//!   cancelled is waited for instead; once the lane is free its idle side lanes close.
+//! - Cancelling a cell first aborts its host waits (a parked `rlm.collect` raises in Python and the
+//!   cell ends with its kernel and variables intact); only a cell still running after the grace
+//!   period has its kernel killed (its Python state is lost and the lane's next cell starts a fresh
+//!   kernel).
+//! - Live kernels are bounded by a [`KernelPool`]: a cell leases its lane's kernel, an idle
+//!   unpinned kernel is snapshotted and evicted to make room (or after its idle TTL), and the
+//!   lane's next cell starts a kernel that restores that snapshot. When every live kernel is
+//!   running or pinned, opening or running another lane is refused with the pool's capacity error.
+//!   `rlm.pool` reports it.
 
 pub mod kernel_pool;
 pub mod lane_names;
 
-use crate::kernel_pool::{KernelPool, KernelPoolOptions, Lease, PoolableKernel};
-use jsrt::sync;
-use kernel::{ExecutionResult, HostHandler, Kernel, Signal};
-use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use jsrt::sync;
+use kernel::{ExecutionResult, HostHandler, Kernel, Signal};
+use ultron_json::{JsonEncode, JsonMap, JsonValue};
+
+use crate::kernel_pool::{KernelPool, KernelPoolOptions, Lease, PoolableKernel};
+
 /// Creates a lane's kernel (not yet started) for a lane name.
 pub type LaneFactory = Arc<dyn Fn(&str) -> Result<Kernel, String> + Send + Sync>;
-/// Called with `true` when a request starts waiting host-side on children and `false` when that wait ends: how a
-/// lane learns its cell is parked.
+
+/// Called with `true` when a request starts waiting host-side on children and `false` when that
+/// wait ends: how a lane learns its cell is parked.
 pub type Park = Arc<dyn Fn(bool) + Send + Sync>;
 
-/// Makes the handler for one cell's host requests other than the lane API (normally
-/// `Delegation::cell_handler(lane, signal, park)`): `signal` is aborted when the cell ends or is cancelled, and the
-/// handler calls `park(true)` / `park(false)` around a host-side wait.
+/// Makes the handler for one cell's host requests other than the lane API: `signal` is aborted when
+/// the cell ends or is cancelled, and the handler calls `park(true)` / `park(false)` around a
+/// host-side wait.
 pub type LaneHandlers = Arc<dyn Fn(&str, Signal, Park) -> Arc<dyn HostHandler> + Send + Sync>;
 
 pub struct LanesOptions {
@@ -49,17 +54,19 @@ pub struct LanesOptions {
     pub handlers: LaneHandlers,
     /// Most lanes open at once (the root's "main" included).
     pub max_lanes: usize,
-    /// How long a cancelled cell may take to end after its host waits are aborted before its kernel is killed.
+    /// How long a cancelled cell may take to end after its host waits are aborted before its kernel
+    /// is killed.
     pub cancel_grace: Duration,
-    /// Bounds on live kernels; `None`: every open lane keeps its kernel (at most `max_lanes`), none is evicted.
+    /// Bounds on live kernels; `None` means every open lane keeps its kernel up to `max_lanes`.
     pub pool: Option<PoolLimits>,
 }
 
-/// Where a lane's snapshot goes before its kernel is evicted (the lane kernel's own snapshot path, so the next
-/// kernel restores it at startup); `None` evicts without one.
+/// Where a lane's snapshot goes before its kernel is evicted (the lane kernel's own snapshot path,
+/// so the next kernel restores it at startup); `None` evicts without one.
 pub type SnapshotPathFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// The session's kernel pool (`createUltronRlmTool`: `maxLive` 16, `maxPinned` half of it, 30 min idle TTL).
+/// The session's kernel pool (`createUltronRlmTool`: `maxLive` 16, `maxPinned` half of it, 30 min
+/// idle TTL).
 #[derive(Clone)]
 pub struct PoolLimits {
     pub max_live: usize,
@@ -73,21 +80,26 @@ pub struct PoolLimits {
 /// How often the session sweeps idle kernels (`setInterval(() => kernels.sweep(), 60_000)`).
 pub const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
+const DEFAULT_IDLE_TTL_SECS: u64 = 30 * 60;
+const CANCEL_WAIT_SLACK_SECS: u64 = 15;
+const KILL_AWAIT_SECS: u64 = 10;
+const MAX_WAIT_GRACE_MS: u64 = 250;
+
 impl PoolLimits {
     /// The TS defaults for `max_live` kernels: half of them pinnable, a 30 minute idle TTL.
-    pub fn new(max_live: usize, snapshot_path: Option<SnapshotPathFn>) -> PoolLimits {
-        PoolLimits {
+    pub fn new(max_live: usize, snapshot_path: Option<SnapshotPathFn>) -> Self {
+        Self {
             max_live,
             max_pinned: Some(max_live / 2),
-            idle_ttl: Duration::from_mins(30),
+            idle_ttl: Duration::from_secs(DEFAULT_IDLE_TTL_SECS),
             snapshot_path,
             now: None,
         }
     }
 }
 
-/// A lane's kernel in the pool. A kernel that never started has nothing to save: its eviction leaves the lane's
-/// snapshot as it is (writing one would replace the state the kernel would have restored with an empty namespace).
+/// A lane's kernel in the pool. A kernel that never started has nothing to save: its eviction
+/// leaves the lane's snapshot as it is (writing one would overwrite restored state with empty).
 struct LaneKernel(Arc<Kernel>);
 
 impl PoolableKernel for LaneKernel {
@@ -99,7 +111,7 @@ impl PoolableKernel for LaneKernel {
             .0
             .snapshot(Some(std::path::Path::new(path)))
             .map_err(|error| error.to_string())?;
-        crate::kernel_pool::snapshot_outcome(&serde_json::to_value(&reply).map_err(|error| error.to_string())?)
+        crate::kernel_pool::snapshot_outcome(&reply.to_json())
     }
 
     fn shutdown(&mut self) {
@@ -112,8 +124,8 @@ impl PoolableKernel for LaneKernel {
 pub enum CellOutcome {
     /// The cell ended within its budget (or its kernel failed: the error text).
     Done(Result<ExecutionResult, String>),
-    /// The cell still runs. `parked`: it waits on the host and was detached already; otherwise its budget passed
-    /// and the caller decides ([`Lanes::detach`] or [`Lanes::cancel`]).
+    /// The cell still runs. `parked`: it waits on the host and was detached already; otherwise its
+    /// budget passed and the caller decides ([`Lanes::detach`] or [`Lanes::cancel`]).
     Running { cell: String, parked: bool },
 }
 
@@ -127,7 +139,7 @@ pub struct CellEnd {
 
 struct Cell {
     lane: String,
-    /// The lane kernel running this cell, used to send an in-band interrupt before falling back to killing it.
+    /// The lane kernel running this cell, used to send an in-band interrupt before killing it.
     kernel: Arc<Kernel>,
     /// The lane kernel's lease, released when the cell ends.
     lease: Option<Lease>,
@@ -138,8 +150,8 @@ struct Cell {
     parked: usize,
     detached: bool,
     cancelled: bool,
-    /// A caller is in [`Lanes::wait`] for this cell, and how many [`Lanes::cancel`]s are: the last of them to see
-    /// the cell's outcome removes its record.
+    /// A caller is in [`Lanes::wait`] for this cell, and how many [`Lanes::cancel`]s are: the last
+    /// of them to see the cell's outcome removes its record.
     waiting: bool,
     cancellers: usize,
     started: Instant,
@@ -148,8 +160,8 @@ struct Cell {
 
 struct Lane {
     busy: Option<String>,
-    /// A side lane [`Lanes::start_routed`] opened for this lane while it was busy: its cells' host requests are
-    /// this lane's, and its detached cells' ends are reported as this lane's.
+    /// A side lane [`Lanes::start_routed`] opened for this lane while it was busy: its cells' host
+    /// requests are this lane's, and its detached cells' ends are reported as this lane's.
     serves: Option<String>,
 }
 
@@ -163,11 +175,11 @@ pub struct Started {
     pub note: Option<String>,
 }
 
-/// The note a cell run in side lane `side` starts its result with, `lane` still running `cell` for `secs` seconds.
+/// The note a cell run in side lane `side` starts its result with, `lane` still running `cell` for
+/// `secs` seconds.
 pub fn side_lane_note(lane: &str, cell: &str, secs: u64, side: &str) -> String {
-    format!(
-        "[lane {lane} is still running {cell} (started {secs}s ago); this ran in lane {side}; await rlm.cancel(\"{cell}\") stops it]"
-    )
+    let prefix = format!("[lane {lane} is still running {cell} (started {secs}s ago);");
+    format!("{prefix} this ran in lane {side}; await rlm.cancel(\"{cell}\") stops it]")
 }
 
 #[derive(Default)]
@@ -180,12 +192,18 @@ struct State {
 
 impl State {
     /// The detached cells of `lane` (its own or its side lanes') still running.
-    fn detached_of<'a>(&'a self, lane: &'a str) -> impl Iterator<Item = (&'a String, &'a Cell)> + 'a {
+    fn detached_of<'a>(
+        &'a self,
+        lane: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a Cell)> + 'a {
         self.cells
             .iter()
             .filter(|(_, cell)| cell.detached && cell.outcome.is_none())
             .filter(move |(_, cell)| {
-                let owner = self.lanes.get(&cell.lane).and_then(|l| l.serves.as_deref());
+                let owner = self
+                    .lanes
+                    .get(&cell.lane)
+                    .and_then(|entry| entry.serves.as_deref());
                 owner.unwrap_or(&cell.lane) == lane
             })
     }
@@ -207,7 +225,7 @@ struct Inner {
 /// Sees the type of each host request a cell makes, before it is answered.
 pub type RequestObserver = Arc<dyn Fn(&str) + Send + Sync>;
 /// Completes an `rlm.pool` report.
-pub type PoolExtra = Arc<dyn Fn(&mut Value) + Send + Sync>;
+pub type PoolExtra = Arc<dyn Fn(&mut JsonValue) + Send + Sync>;
 
 /// A root's lanes; clones share them.
 #[derive(Clone)]
@@ -223,21 +241,29 @@ struct CellHandler {
 }
 
 impl HostHandler for CellHandler {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
-        let observer = jsrt::sync::lock(&self.lanes.inner.observer).clone();
+    fn handle(
+        &self,
+        kind: &str,
+        payload: JsonMap,
+        signal: &Signal,
+    ) -> Result<JsonValue, String> {
+        let observer = sync::lock(&self.lanes.inner.observer).clone();
         if let Some(observer) = observer {
             observer(kind);
         }
-        if kind.starts_with("rlm.lane")
-            || kind.starts_with("rlm.cell")
-            || kind == "rlm.cancel"
-            || kind == "rlm.recovery"
-            || kind == "rlm.pool"
-        {
+        if is_lane_request(kind) {
             return self.lanes.request(kind, payload, Some(&self.cell));
         }
         self.inner.handle(kind, payload, signal)
     }
+}
+
+fn is_lane_request(kind: &str) -> bool {
+    kind.starts_with("rlm.lane")
+        || kind.starts_with("rlm.cell")
+        || kind == "rlm.cancel"
+        || kind == "rlm.recovery"
+        || kind == "rlm.pool"
 }
 
 impl Lanes {
@@ -245,56 +271,74 @@ impl Lanes {
         if options.max_lanes < 1 {
             return Err("max_lanes must be a positive integer".into());
         }
+
         let limits = options.pool.clone();
-        let snapshot_path = limits.as_ref().and_then(|l| l.snapshot_path.clone());
+        let snapshot_path = limits
+            .as_ref()
+            .and_then(|limit| limit.snapshot_path.clone());
+        let max_live = limits
+            .as_ref()
+            .map_or(options.max_lanes, |limit| limit.max_live);
+        let idle_ttl_ms = limits
+            .as_ref()
+            .map_or(f64::MAX, |limit| limit.idle_ttl.as_secs_f64() * 1000.0);
+        let max_pinned = limits.as_ref().and_then(|limit| limit.max_pinned);
+        let now: Box<dyn Fn() -> f64 + Send> = match limits.as_ref().and_then(|l| l.now.clone()) {
+            Some(clock) => Box::new(move || clock()),
+            None => Box::new(|| jsrt::date::now_ms() as f64),
+        };
+
         let pool = KernelPool::new(KernelPoolOptions {
-            create: Box::new(|lane: &str| -> LaneKernel { unreachable!("lane {lane} kernels are created by Lanes") }),
-            max_live: limits.as_ref().map_or(options.max_lanes, |l| l.max_live),
-            idle_ttl_ms: limits.as_ref().map_or(f64::MAX, |l| l.idle_ttl.as_secs_f64() * 1000.0),
-            max_pinned: limits.as_ref().and_then(|l| l.max_pinned),
-            snapshot_path: snapshot_path
-                .map(|path| Box::new(move |lane: &str| path(lane)) as crate::kernel_pool::SnapshotPath),
-            now: match limits.as_ref().and_then(|l| l.now.clone()) {
-                Some(now) => Box::new(move || now()),
-                None => Box::new(|| jsrt::date::now_ms() as f64),
-            },
+            create: Box::new(|lane: &str| -> LaneKernel {
+                unreachable!("lane {lane} kernels are created by Lanes")
+            }),
+            max_live,
+            idle_ttl_ms,
+            max_pinned,
+            snapshot_path: snapshot_path.map(|path| {
+                Box::new(move |lane: &str| path(lane)) as crate::kernel_pool::SnapshotPath
+            }),
+            now,
         })?;
+
         let (sender, receiver) = channel();
+        let inner = Inner {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            events: Mutex::new(sender),
+            pool: Mutex::new(pool),
+            options,
+            observer: Mutex::new(None),
+            pool_extra: Mutex::new(None),
+        };
         Ok((
-            Lanes {
-                inner: Arc::new(Inner {
-                    state: Mutex::new(State::default()),
-                    changed: Condvar::new(),
-                    events: Mutex::new(sender),
-                    pool: Mutex::new(pool),
-                    options,
-                    observer: Mutex::new(None),
-                    pool_extra: Mutex::new(None),
-                }),
+            Self {
+                inner: Arc::new(inner),
             },
             receiver,
         ))
     }
 
     fn pool(&self) -> MutexGuard<'_, KernelPool<LaneKernel>> {
-        jsrt::sync::lock(&self.inner.pool)
+        sync::lock(&self.inner.pool)
     }
 
-    /// Lease `lane`'s kernel, starting a new one (which restores the lane's snapshot) when it has none live. Idle
-    /// kernels past their TTL go first.
+    /// Lease `lane`'s kernel, starting a new one (which restores the lane's snapshot) when it has
+    /// none live. Idle kernels past their TTL go first.
     fn lease(&self, lane: &str) -> Result<(Lease, Arc<Kernel>), String> {
         let mut pool = self.pool();
         pool.sweep();
         let create = self.inner.options.create.clone();
-        let lease = pool.acquire_with(lane, || create(lane).map(|kernel| LaneKernel(Arc::new(kernel))))?;
+        let lease = pool.acquire_with(lane, || create(lane).map(|k| LaneKernel(Arc::new(k))))?;
         let kernel = pool
             .kernel(lease)
-            .map(|k| k.0.clone())
+            .map(|entry| entry.0.clone())
             .ok_or("leased kernel vanished")?;
         Ok((lease, kernel))
     }
 
-    /// `kernels.sweep()`: snapshot and evict every idle unpinned kernel past its TTL; the lanes it evicted.
+    /// `kernels.sweep()`: snapshot and evict every idle unpinned kernel past its TTL; returns the
+    /// lanes it evicted.
     pub fn sweep(&self) -> Vec<String> {
         if sync::lock(&self.inner.state).closed {
             return Vec::new();
@@ -302,14 +346,23 @@ impl Lanes {
         self.pool()
             .sweep()
             .iter()
-            .filter(|record| record["evicted"] == true)
-            .filter_map(|record| record["lane"].as_str().map(str::to_string))
+            .filter(|record| record.get("evicted").and_then(JsonValue::as_bool) == Some(true))
+            .filter_map(|record| {
+                record
+                    .get("lane")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string)
+            })
             .collect()
     }
 
-    /// Sweep idle kernels on every tick until `ticks` closes (the session's sweeper: [`Lanes::sweep_every`]).
+    /// Sweep idle kernels on every tick until `ticks` closes (the session's sweeper).
     /// Each sweep's evicted lanes go to `swept`, when given.
-    pub fn sweep_on(&self, ticks: Receiver<()>, swept: Option<Sender<Vec<String>>>) -> std::thread::JoinHandle<()> {
+    pub fn sweep_on(
+        &self,
+        ticks: Receiver<()>,
+        swept: Option<Sender<Vec<String>>>,
+    ) -> std::thread::JoinHandle<()> {
         let lanes = self.clone();
         std::thread::spawn(move || {
             while ticks.recv().is_ok() {
@@ -321,9 +374,13 @@ impl Lanes {
         })
     }
 
-    /// Sweep idle kernels every `interval` until the session stops (the TS session's 60 s `kernels.sweep()`):
-    /// `stopped(interval)` waits up to `interval` and says whether the session stopped.
-    pub fn sweep_every(&self, interval: Duration, stopped: impl Fn(Duration) -> bool + Send + 'static) {
+    /// Sweep idle kernels every `interval` until the session stops: `stopped(interval)` waits up to
+    /// `interval` and says whether the session stopped.
+    pub fn sweep_every(
+        &self,
+        interval: Duration,
+        stopped: impl Fn(Duration) -> bool + Send + 'static,
+    ) {
         let (tick, ticks) = channel();
         let _ = self.sweep_on(ticks, None);
         std::thread::spawn(move || {
@@ -335,29 +392,46 @@ impl Lanes {
         });
     }
 
-    /// Whether a kernel for `lane` could be admitted now: it has one, there is room, or an idle unpinned kernel
-    /// can make room. Expired idle kernels go first, as with a lease.
+    /// Whether a kernel for `lane` could be admitted now: it has one, there is room, or an idle
+    /// unpinned kernel can make room. Expired idle kernels go first, as with a lease.
     fn check_room(&self, lane: &str) -> Result<(), String> {
         let mut pool = self.pool();
         pool.sweep();
         let stats = pool.stats();
-        let lanes = stats["lanes"].as_array().cloned().unwrap_or_default();
-        let live = stats["live"].as_u64().unwrap_or(0) as usize;
-        let max = stats["maxLive"].as_u64().unwrap_or(0) as usize;
-        let has = lanes.iter().any(|l| l["lane"] == lane);
-        let evictable = lanes
+        let lanes = stats
+            .get("lanes")
+            .and_then(JsonValue::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let live = stats.get("live").and_then(JsonValue::as_u64).unwrap_or(0) as usize;
+        let max = stats
+            .get("maxLive")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0) as usize;
+
+        let has_lane = lanes
             .iter()
-            .any(|l| l["running"].as_u64() == Some(0) && l["pinnedBy"].as_array().is_none_or(Vec::is_empty));
-        if has || live < max || evictable {
+            .any(|item| item.get("lane").and_then(JsonValue::as_str) == Some(lane));
+        let evictable = lanes.iter().any(|item| {
+            let idle = item.get("running").and_then(JsonValue::as_u64) == Some(0);
+            let unpinned = item
+                .get("pinnedBy")
+                .and_then(JsonValue::as_array)
+                .is_none_or(Vec::is_empty);
+            idle && unpinned
+        });
+
+        if has_lane || live < max || evictable {
             Ok(())
         } else {
             Err(crate::kernel_pool::capacity_error(live, max))
         }
     }
 
-    /// Keeps `lane`'s kernel live for `holder` (a retained instance); false when the pool has no pin left.
+    /// Keeps `lane`'s kernel live for `holder` (a retained instance); false when the pool has no
+    /// pin left.
     pub fn pin(&self, lane: &str, holder: &str) -> bool {
-        sync::lock(&self.inner.state).closed.then_some(()).is_none() && self.pool().pin(lane, holder).is_ok()
+        !sync::lock(&self.inner.state).closed && self.pool().pin(lane, holder).is_ok()
     }
 
     pub fn unpin(&self, lane: &str, holder: &str) {
@@ -366,47 +440,43 @@ impl Lanes {
 
     /// Every host request a cell makes is shown to `observer` first.
     pub fn observe_requests(&self, observer: RequestObserver) {
-        *jsrt::sync::lock(&self.inner.observer) = Some(observer);
+        *sync::lock(&self.inner.observer) = Some(observer);
     }
 
     /// `rlm.pool` reports, inspected or asked by a cell, are completed by `extra`.
     pub fn extend_pool_stats(&self, extra: PoolExtra) {
-        *jsrt::sync::lock(&self.inner.pool_extra) = Some(extra);
+        *sync::lock(&self.inner.pool_extra) = Some(extra);
     }
 
-    /// `rlm.pool`: live kernels, their leases, pins and idle time, and how many evictions happened, plus what
-    /// [`Lanes::extend_pool_stats`] adds.
-    pub fn pool_stats(&self) -> Value {
+    /// `rlm.pool`: live kernels, their leases, pins and idle time, and how many evictions happened,
+    /// plus what [`Lanes::extend_pool_stats`] adds.
+    pub fn pool_stats(&self) -> JsonValue {
         let mut stats = self.kernel_pool_stats();
-        let extra = jsrt::sync::lock(&self.inner.pool_extra).clone();
+        let extra = sync::lock(&self.inner.pool_extra).clone();
         if let Some(extra) = extra {
             extra(&mut stats);
         }
         stats
     }
 
-    fn kernel_pool_stats(&self) -> Value {
+    fn kernel_pool_stats(&self) -> JsonValue {
         let mut pool = self.pool();
         let mut stats = pool.stats();
-        stats["evictions"] = json!(pool.evictions().iter().filter(|r| r["evicted"] == true).count());
-        let (mut total, mut measured, mut cap) = (0u64, false, None);
-        if let Some(lanes) = stats["lanes"].as_array_mut() {
-            for lane in lanes {
-                let name = lane["lane"].as_str().unwrap_or_default().to_string();
-                let usage = pool.live(&name).and_then(|kernel| kernel.0.memory_usage());
-                if let Some((bytes, lane_cap)) = usage {
-                    lane["memoryBytes"] = json!(bytes);
-                    total += bytes;
-                    measured = true;
-                    cap = lane_cap.or(cap);
-                }
+        let evicted_count = pool
+            .evictions()
+            .iter()
+            .filter(|rec| rec.get("evicted").and_then(JsonValue::as_bool) == Some(true))
+            .count();
+
+        let (total, measured, cap) = collect_lane_memory(&mut pool, &mut stats);
+        if let Some(map) = stats.as_object_mut() {
+            map.insert("evictions".into(), JsonValue::from(evicted_count));
+            if measured {
+                map.insert("memoryBytes".into(), JsonValue::from(total));
             }
-        }
-        if measured {
-            stats["memoryBytes"] = json!(total);
-        }
-        if let Some(cap) = cap {
-            stats["memoryCapBytes"] = json!(cap);
+            if let Some(limit) = cap {
+                map.insert("memoryCapBytes".into(), JsonValue::from(limit));
+            }
         }
         stats
     }
@@ -430,6 +500,7 @@ impl Lanes {
                 self.inner.options.max_lanes
             ));
         }
+
         self.check_room(lane)?;
         state.lanes.insert(
             lane.to_string(),
@@ -446,8 +517,12 @@ impl Lanes {
         let mut state = sync::lock(&self.inner.state);
         match state.lanes.get(lane) {
             None => return Err(format!("Unknown REPL lane: {lane}")),
-            Some(Lane { busy: Some(cell), .. }) => {
-                return Err(format!("REPL lane {lane} is running {cell}; cancel it first"));
+            Some(Lane {
+                busy: Some(cell), ..
+            }) => {
+                return Err(format!(
+                    "REPL lane {lane} is running {cell}; cancel it first"
+                ));
             }
             Some(_) => state.lanes.remove(lane),
         };
@@ -456,32 +531,31 @@ impl Lanes {
     }
 
     /// Open lanes: name, running cell (or null) and kernel pid (or null before its first cell).
-    pub fn list(&self) -> Value {
+    pub fn list(&self) -> JsonValue {
         let state = sync::lock(&self.inner.state);
         let mut pool = self.pool();
-        Value::from(
-            state
-                .lanes
-                .iter()
-                .map(|(name, lane)| {
-                    let pid = pool.live(name).and_then(|kernel| kernel.0.pid());
-                    json!({ "lane": name, "cell": lane.busy, "pid": pid })
-                })
-                .collect::<Vec<_>>(),
-        )
+        let items: Vec<JsonValue> = state
+            .lanes
+            .iter()
+            .map(|(name, lane)| {
+                let pid = pool.live(name).and_then(|kernel| kernel.0.pid());
+                lane_list_entry(name, lane, pid)
+            })
+            .collect();
+        JsonValue::Array(items)
     }
 
-    /// Detached cells of `lane` (its own or its side lanes') still running: each one's end arrives as a
-    /// [`CellEnd`] of `lane`.
+    /// Detached cells of `lane` (its own or its side lanes') still running: each one's end arrives
+    /// as a [`CellEnd`] of `lane`.
     pub fn detached_running(&self, lane: &str) -> usize {
         let state = sync::lock(&self.inner.state);
         state.detached_of(lane).count()
     }
 
-    /// The detached cells [`Lanes::detached_running`] counts, oldest first, for the TUI's running-work views
-    /// (never given to a cell): `{cell, lane, parked, startedAt}` (`startedAt` in ms since the epoch), and
-    /// `cancelling` for one being cancelled.
-    pub fn detached_cells(&self, lane: &str) -> Vec<Value> {
+    /// The detached cells [`Lanes::detached_running`] counts, oldest first, for the TUI's
+    /// running-work views (never given to a cell): `{cell, lane, parked, startedAt}` (`startedAt`
+    /// in ms since the epoch), and `cancelling` for one being cancelled.
+    pub fn detached_cells(&self, lane: &str) -> Vec<JsonValue> {
         let now = jsrt::date::now_ms() as u64;
         let state = sync::lock(&self.inner.state);
         let mut cells: Vec<(&String, &Cell)> = state.detached_of(lane).collect();
@@ -490,12 +564,15 @@ impl Lanes {
             .into_iter()
             .map(|(id, cell)| {
                 let started = now.saturating_sub(cell.started.elapsed().as_millis() as u64);
-                let mut view =
-                    json!({ "cell": id, "lane": cell.lane, "parked": cell.parked > 0, "startedAt": started });
+                let mut view = JsonMap::new();
+                view.insert("cell".into(), JsonValue::from(id.clone()));
+                view.insert("lane".into(), JsonValue::from(cell.lane.clone()));
+                view.insert("parked".into(), JsonValue::from(cell.parked > 0));
+                view.insert("startedAt".into(), JsonValue::from(started));
                 if cell.cancelled {
-                    view["cancelling"] = json!(true);
+                    view.insert("cancelling".into(), JsonValue::from(true));
                 }
-                view
+                JsonValue::Object(view)
             })
             .collect()
     }
@@ -508,7 +585,8 @@ impl Lanes {
         self.pool().live(lane).map(|kernel| kernel.0.clone())
     }
 
-    /// Runs a cell in `lane`, returning within `budget` (see [`CellOutcome`]). A lane still running a cell refuses.
+    /// Runs a cell in `lane`, returning within `budget` (see [`CellOutcome`]). A lane still running
+    /// a cell refuses.
     pub fn run(&self, lane: &str, code: &str, budget: Duration) -> Result<CellOutcome, String> {
         let cell = {
             let mut state = sync::lock(&self.inner.state);
@@ -517,16 +595,21 @@ impl Lanes {
         self.wait(&cell, budget)
     }
 
-    /// Starts a cell in `lane`, never refused because the lane is busy: a lane whose cell is being cancelled is
-    /// waited for (its kernel is killed within the cancel grace), and a lane still running a cell runs this one in a
-    /// side lane of its own (its own kernel; host requests answered as `lane`'s), the busy cell detached so its end
-    /// arrives as a [`CellEnd`] of `lane`. Once `lane` is free again its idle side lanes are closed. Wait for the
-    /// cell with [`Lanes::wait`].
+    /// Starts a cell in `lane`, never refused because the lane is busy: a lane whose cell is being
+    /// cancelled is waited for, and a lane still running a cell runs this one in a side lane of its
+    /// own (its own kernel; host requests answered as `lane`'s), the busy cell detached so its end
+    /// arrives as a [`CellEnd`] of `lane`. Once `lane` is free again its idle side lanes are
+    /// closed. Wait for the cell with [`Lanes::wait`].
     pub fn start_routed(&self, lane: &str, code: &str) -> Result<Started, String> {
         let mut state = sync::lock(&self.inner.state);
-        let deadline = Instant::now() + self.inner.options.cancel_grace + Duration::from_secs(15);
+        let deadline = Instant::now()
+            + self.inner.options.cancel_grace
+            + Duration::from_secs(CANCEL_WAIT_SLACK_SECS);
         loop {
-            let busy = state.lanes.get(lane).and_then(|l| l.busy.clone());
+            let busy = state
+                .lanes
+                .get(lane)
+                .and_then(|entry| entry.busy.clone());
             let Some(busy) = busy else {
                 self.close_idle_sides(&mut state, lane);
                 let cell = self.start_in(&mut state, lane, code)?;
@@ -536,44 +619,55 @@ impl Lanes {
                     note: None,
                 });
             };
+
             let left = deadline.saturating_duration_since(Instant::now());
-            let cancelling = state.cells.get(&busy).is_some_and(|c| c.cancelled);
+            let cancelling = state.cells.get(&busy).is_some_and(|cell| cell.cancelled);
             if !cancelling || left.is_zero() {
-                let secs = state.cells.get(&busy).map_or(0, |c| c.started.elapsed().as_secs());
-                let side = self.side_lane(&mut state, lane).map_err(|error| {
-                    format!(
-                        "REPL lane {lane} is still running {busy} and no side lane could open ({error}): await rlm.cancel(\"{busy}\") stops it"
-                    )
-                })?;
-                let cell = self.start_in(&mut state, &side, code)?;
-                if let Some(cell) = state.cells.get_mut(&busy)
-                    && !cell.cancelled
-                {
-                    cell.detached = true;
-                }
-                self.inner.changed.notify_all();
-                return Ok(Started {
-                    cell,
-                    note: Some(side_lane_note(lane, &busy, secs, &side)),
-                    lane: side,
-                });
+                return self.start_in_side_lane(&mut state, lane, &busy, code);
             }
-            state = self
-                .inner
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+
+            state = self.wait_changed(state, left);
         }
+    }
+
+    fn start_in_side_lane(
+        &self,
+        state: &mut State,
+        lane: &str,
+        busy: &str,
+        code: &str,
+    ) -> Result<Started, String> {
+        let secs = state
+            .cells
+            .get(busy)
+            .map_or(0, |cell| cell.started.elapsed().as_secs());
+        let side = self.side_lane(state, lane).map_err(|error| {
+            let prefix = format!(
+                "REPL lane {lane} is still running {busy} and no side lane could open ({error}):"
+            );
+            format!("{prefix} await rlm.cancel(\"{busy}\") stops it")
+        })?;
+        let cell = self.start_in(state, &side, code)?;
+        if let Some(busy_cell) = state.cells.get_mut(busy)
+            && !busy_cell.cancelled
+        {
+            busy_cell.detached = true;
+        }
+        self.inner.changed.notify_all();
+        Ok(Started {
+            cell,
+            note: Some(side_lane_note(lane, busy, secs, &side)),
+            lane: side,
+        })
     }
 
     /// An idle side lane of `lane`, or a new one (`<lane>-side-<n>`).
     fn side_lane(&self, state: &mut State, lane: &str) -> Result<String, String> {
-        if let Some((name, _)) = state
+        let reusable = state
             .lanes
             .iter()
-            .find(|(_, l)| l.serves.as_deref() == Some(lane) && l.busy.is_none())
-        {
+            .find(|(_, entry)| entry.serves.as_deref() == Some(lane) && entry.busy.is_none());
+        if let Some((name, _)) = reusable {
             return Ok(name.clone());
         }
         if state.lanes.len() >= self.inner.options.max_lanes {
@@ -584,8 +678,8 @@ impl Lanes {
             ));
         }
         let name = (1..)
-            .map(|n| format!("{lane}-side-{n}"))
-            .find(|name| !state.lanes.contains_key(name))
+            .map(|num| format!("{lane}-side-{num}"))
+            .find(|candidate| !state.lanes.contains_key(candidate))
             .unwrap_or_default();
         self.check_room(&name)?;
         state.lanes.insert(
@@ -603,7 +697,7 @@ impl Lanes {
         let idle: Vec<String> = state
             .lanes
             .iter()
-            .filter(|(_, l)| l.serves.as_deref() == Some(lane) && l.busy.is_none())
+            .filter(|(_, entry)| entry.serves.as_deref() == Some(lane) && entry.busy.is_none())
             .map(|(name, _)| name.clone())
             .collect();
         for name in idle {
@@ -612,7 +706,7 @@ impl Lanes {
         }
     }
 
-    /// Starts a cell in `lane` (refused while it is busy); its id.
+    /// Starts a cell in `lane` (refused while it is busy); returns its id.
     fn start_in(&self, state: &mut State, lane: &str, code: &str) -> Result<String, String> {
         if state.closed {
             return Err("REPL lanes are closed".into());
@@ -625,14 +719,17 @@ impl Lanes {
             .ok_or_else(|| format!("Unknown REPL lane: {lane}"))?;
         if let Some(cell) = &entry.busy {
             return Err(format!(
-                "REPL lane {lane} is still running {cell}: cancel it, wait for its end, or run in another lane"
+                "REPL lane {lane} is still running {cell}: \
+                 cancel it, wait for its end, or run in another lane"
             ));
         }
+
         let owner = entry.serves.clone().unwrap_or_else(|| lane.to_string());
         let (lease, kernel) = self.lease(lane)?;
         if let Some(entry) = state.lanes.get_mut(lane) {
             entry.busy = Some(id.clone());
         }
+
         let (waits, kill) = (Signal::new(), Signal::new());
         state.cells.insert(
             id.clone(),
@@ -651,79 +748,60 @@ impl Lanes {
                 outcome: None,
             },
         );
+
+        let park_lanes = self.clone();
+        let park_cell = id.clone();
+        let park: Park = Arc::new(move |active| {
+            park_lanes.park(&park_cell, if active { 1 } else { -1 });
+        });
         let handler: Arc<dyn HostHandler> = Arc::new(CellHandler {
             lanes: self.clone(),
             cell: id.clone(),
-            inner: (self.inner.options.handlers)(&owner, waits, {
-                let (lanes, cell) = (self.clone(), id.clone());
-                Arc::new(move |on| lanes.park(&cell, if on { 1 } else { -1 }))
-            }),
+            inner: (self.inner.options.handlers)(&owner, waits, park),
         });
-        let (lanes, code, cell) = (self.clone(), code.to_string(), id.clone());
+
+        let runner_lanes = self.clone();
+        let source = code.to_string();
+        let cell_id = id.clone();
         std::thread::spawn(move || {
             let outcome = kernel
-                .execute(&code, Some(&kill), Some(handler))
-                .map_err(|e| e.message().to_string());
-            lanes.ended(&cell, outcome);
+                .execute(&source, Some(&kill), Some(handler))
+                .map_err(|error| error.message().to_string());
+            runner_lanes.ended(&cell_id, outcome);
         });
         Ok(id)
     }
 
-    /// Waits for a started cell, returning within `budget` (see [`CellOutcome`]). A cell detached meanwhile (a call
-    /// routed past it, see [`Lanes::start_routed`]) returns as running and parked: its end arrives as a [`CellEnd`].
+    /// Waits for a started cell, returning within `budget` (see [`CellOutcome`]). A cell detached
+    /// meanwhile (a call routed past it) returns as running and parked: its end arrives as a
+    /// [`CellEnd`].
     pub fn wait(&self, id: &str, budget: Duration) -> Result<CellOutcome, String> {
         let deadline = Instant::now() + budget;
         let mut state = sync::lock(&self.inner.state);
         loop {
-            let cell = state.cells.get_mut(id).ok_or_else(|| format!("Unknown cell: {id}"))?;
-            cell.waiting = true;
-            if cell.detached {
-                cell.waiting = false;
-                if cell.outcome.is_some() && cell.cancellers == 0 {
-                    state.cells.remove(id);
-                }
-                return Ok(CellOutcome::Running {
-                    cell: id.to_string(),
-                    parked: true,
-                });
+            match poll_cell_wait(&mut state, id, deadline)? {
+                WaitStep::Ready(outcome) => return Ok(outcome),
+                WaitStep::Sleep(left) => state = self.wait_changed(state, left),
             }
-            if let Some(outcome) = &cell.outcome {
-                let outcome = outcome.clone();
-                cell.waiting = false;
-                if cell.cancellers == 0 {
-                    state.cells.remove(id);
-                }
-                return Ok(CellOutcome::Done(outcome));
-            }
-            if cell.parked > 0 {
-                cell.detached = true;
-                cell.waiting = false;
-                return Ok(CellOutcome::Running {
-                    cell: id.to_string(),
-                    parked: true,
-                });
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                cell.waiting = false;
-                return Ok(CellOutcome::Running {
-                    cell: id.to_string(),
-                    parked: false,
-                });
-            }
-            state = self
-                .inner
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
         }
+    }
+
+    fn wait_changed<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        timeout: Duration,
+    ) -> MutexGuard<'a, State> {
+        self.inner
+            .changed
+            .wait_timeout(state, timeout)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
     }
 
     fn park(&self, cell: &str, delta: isize) {
         let mut state = sync::lock(&self.inner.state);
-        if let Some(cell) = state.cells.get_mut(cell) {
-            cell.parked = cell.parked.saturating_add_signed(delta);
+        if let Some(entry) = state.cells.get_mut(cell) {
+            entry.parked = entry.parked.saturating_add_signed(delta);
         }
         drop(state);
         self.inner.changed.notify_all();
@@ -740,19 +818,21 @@ impl Lanes {
             if let Some(lease) = cell.lease.take() {
                 self.pool().release(lease);
             }
+
             let lane = cell.lane.clone();
             let waiting = cell.waiting;
             let detached = cell.detached && !cell.cancelled;
             let owner = state
                 .lanes
                 .get(&lane)
-                .and_then(|l| l.serves.clone())
+                .and_then(|entry| entry.serves.clone())
                 .unwrap_or_else(|| lane.clone());
             let event = detached.then(|| CellEnd {
                 cell: id.to_string(),
                 lane: owner,
                 outcome,
             });
+
             if event.is_some() && !waiting {
                 state.cells.remove(id);
             }
@@ -763,17 +843,21 @@ impl Lanes {
             }
             event
         };
+
         self.inner.changed.notify_all();
         if let Some(event) = event {
-            let _ = jsrt::sync::lock(&self.inner.events).send(event);
+            let _ = sync::lock(&self.inner.events).send(event);
         }
     }
 
-    /// Detaches a running cell: its end arrives on the [`CellEnd`] channel. A cell that already ended returns its
-    /// outcome instead.
+    /// Detaches a running cell: its end arrives on the [`CellEnd`] channel. A cell that already
+    /// ended returns its outcome instead.
     pub fn detach(&self, id: &str) -> Result<Option<Result<ExecutionResult, String>>, String> {
         let mut state = sync::lock(&self.inner.state);
-        let cell = state.cells.get_mut(id).ok_or_else(|| format!("Unknown cell: {id}"))?;
+        let cell = state
+            .cells
+            .get_mut(id)
+            .ok_or_else(|| format!("Unknown cell: {id}"))?;
         if let Some(outcome) = cell.outcome.clone() {
             state.cells.remove(id);
             return Ok(Some(outcome));
@@ -782,14 +866,17 @@ impl Lanes {
         Ok(None)
     }
 
-    /// Cancels a running cell and returns its outcome: its host waits end first (so a parked host call raises its
-    /// structured cancellation error), then an active Python cell is interrupted in-band (`interrupt` frame + `SIGINT`)
-    /// so awaiting or looping cells unwind while keeping the kernel alive; a cell still running after the grace period
-    /// has its kernel killed.
+    /// Cancels a running cell and returns its outcome: its host waits end first, then an active
+    /// Python cell is interrupted in-band (`interrupt` frame + `SIGINT`) so awaiting or looping
+    /// cells unwind while keeping the kernel alive; a cell still running after the grace period has
+    /// its kernel killed.
     pub fn cancel(&self, id: &str, reason: &str) -> Result<Result<ExecutionResult, String>, String> {
         let (kernel, waits, kill) = {
             let mut state = sync::lock(&self.inner.state);
-            let cell = state.cells.get_mut(id).ok_or_else(|| format!("Unknown cell: {id}"))?;
+            let cell = state
+                .cells
+                .get_mut(id)
+                .ok_or_else(|| format!("Unknown cell: {id}"))?;
             cell.cancelled = true;
             cell.cancellers += 1;
             (cell.kernel.clone(), cell.waits.clone(), cell.kill.clone())
@@ -808,20 +895,21 @@ impl Lanes {
         kill: &Signal,
     ) -> Result<Result<ExecutionResult, String>, String> {
         let grace = self.inner.options.cancel_grace;
-        let wait_grace = Duration::from_millis(250).min(grace / 2);
+        let wait_grace = Duration::from_millis(MAX_WAIT_GRACE_MS).min(grace / 2);
         if let Some(outcome) = (!wait_grace.is_zero())
             .then(|| self.await_end(id, wait_grace))
             .flatten()
         {
             return Ok(outcome);
         }
+
         let _ = kernel.interrupt_active();
         let remaining = grace.saturating_sub(wait_grace);
         match self.await_end(id, remaining) {
             Some(outcome) => Ok(outcome),
             None => {
                 kill.abort(reason);
-                self.await_end(id, Duration::from_secs(10))
+                self.await_end(id, Duration::from_secs(KILL_AWAIT_SECS))
                     .ok_or_else(|| format!("cell {id} did not end after its kernel was killed"))
             }
         }
@@ -848,21 +936,20 @@ impl Lanes {
             if left.is_zero() {
                 return None;
             }
-            state = self
-                .inner
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            state = self.wait_changed(state, left);
         }
     }
 
-    /// The lane API a cell reaches through `rlm.host_request` (and the runtime's `rlm.lanes()`, `rlm.lane.open()`,
-    /// `rlm.lane.close()`, `rlm.cells()`, `rlm.cell.cancel()`, `rlm.recovery()`), plus `rlm.pool`: `rlm.lanes`,
-    /// `rlm.lane.open {lane}`, `rlm.lane.close {lane}`, `rlm.cells`, `rlm.cell.cancel {cell}` and `rlm.recovery`
-    /// (the requesting cell's lane kernel's latest [`kernel::ContinuityReport`], or null). `own` is the requesting
-    /// cell, which cannot cancel itself.
-    pub fn request(&self, kind: &str, payload: Map<String, Value>, own: Option<&str>) -> Result<Value, String> {
+    /// The lane API a cell reaches through `rlm.host_request`, plus `rlm.pool`: `rlm.lanes`,
+    /// `rlm.lane.open {lane}`, `rlm.lane.close {lane}`, `rlm.cells`, `rlm.cell.cancel {cell}` and
+    /// `rlm.recovery` (the requesting cell's lane kernel's latest [`kernel::ContinuityReport`], or
+    /// null). `own` is the requesting cell, which cannot cancel itself.
+    pub fn request(
+        &self,
+        kind: &str,
+        payload: JsonMap,
+        own: Option<&str>,
+    ) -> Result<JsonValue, String> {
         match kind {
             "rlm.lanes" => self.request_lanes(&payload),
             "rlm.lane.open" => self.request_lane_open(&payload),
@@ -875,67 +962,96 @@ impl Lanes {
         }
     }
 
-    fn request_lanes(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn request_lanes(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &[])?;
-        Ok(json!({ "lanes": self.list() }))
+        let mut reply = JsonMap::new();
+        reply.insert("lanes".into(), self.list());
+        Ok(JsonValue::Object(reply))
     }
 
-    fn request_lane_open(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn request_lane_open(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &["lane"])?;
         self.open(&nonempty_field(payload, "lane")?)?;
-        Ok(json!({ "opened": true }))
+        let mut reply = JsonMap::new();
+        reply.insert("opened".into(), JsonValue::from(true));
+        Ok(JsonValue::Object(reply))
     }
 
-    fn request_lane_close(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn request_lane_close(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &["lane"])?;
         self.close_lane(&nonempty_field(payload, "lane")?)?;
-        Ok(json!({ "closed": true }))
+        let mut reply = JsonMap::new();
+        reply.insert("closed".into(), JsonValue::from(true));
+        Ok(JsonValue::Object(reply))
     }
 
-    fn request_cells(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn request_cells(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &[])?;
         let state = sync::lock(&self.inner.state);
-        let mut cells: Vec<Value> = state
+        let mut cells: Vec<JsonValue> = state
             .cells
             .iter()
-            .filter(|(_, c)| c.outcome.is_none())
-            .map(|(id, c)| {
-                let mut cell = json!({ "cell": id, "lane": c.lane, "parked": c.parked > 0, "detached": c.detached });
-                if c.cancelled {
-                    cell["cancelling"] = json!(true);
+            .filter(|(_, cell)| cell.outcome.is_none())
+            .map(|(id, cell)| {
+                let mut entry = JsonMap::new();
+                entry.insert("cell".into(), JsonValue::from(id.clone()));
+                entry.insert("lane".into(), JsonValue::from(cell.lane.clone()));
+                entry.insert("parked".into(), JsonValue::from(cell.parked > 0));
+                entry.insert("detached".into(), JsonValue::from(cell.detached));
+                if cell.cancelled {
+                    entry.insert("cancelling".into(), JsonValue::from(true));
                 }
-                cell
+                JsonValue::Object(entry)
             })
             .collect();
-        cells.sort_by(|a, b| a["cell"].as_str().cmp(&b["cell"].as_str()));
-        Ok(json!({ "cells": cells }))
+        cells.sort_by(|lhs, rhs| {
+            let lhs_id = lhs.get("cell").and_then(JsonValue::as_str);
+            let rhs_id = rhs.get("cell").and_then(JsonValue::as_str);
+            lhs_id.cmp(&rhs_id)
+        });
+        let mut reply = JsonMap::new();
+        reply.insert("cells".into(), JsonValue::Array(cells));
+        Ok(JsonValue::Object(reply))
     }
 
-    fn request_cancel(&self, payload: &Map<String, Value>, own: Option<&str>) -> Result<Value, String> {
+    fn request_cancel(&self, payload: &JsonMap, own: Option<&str>) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &["cell"])?;
         let cell = nonempty_field(payload, "cell")?;
         if own == Some(cell.as_str()) {
             return Err("a cell cannot cancel itself".into());
         }
         let outcome = self.cancel(&cell, "cancelled from another cell")?;
-        Ok(match outcome {
-            Ok(result) => json!({ "cancelled": true, "status": result.status }),
-            Err(error) => json!({ "cancelled": true, "status": "error", "error": error }),
-        })
+        let mut reply = JsonMap::new();
+        reply.insert("cancelled".into(), JsonValue::from(true));
+        match outcome {
+            Ok(result) => {
+                reply.insert("status".into(), result.status.to_json());
+            }
+            Err(error) => {
+                reply.insert("status".into(), JsonValue::from("error"));
+                reply.insert("error".into(), JsonValue::from(error));
+            }
+        }
+        Ok(JsonValue::Object(reply))
     }
 
-    fn request_pool(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn request_pool(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &[])?;
         Ok(self.pool_stats())
     }
 
-    fn request_recovery(&self, payload: &Map<String, Value>, own: Option<&str>) -> Result<Value, String> {
+    fn request_recovery(&self, payload: &JsonMap, own: Option<&str>) -> Result<JsonValue, String> {
         jsrt::payload::fields(payload, &[])?;
         let lane = own
-            .and_then(|cell| sync::lock(&self.inner.state).cells.get(cell).map(|c| c.lane.clone()))
+            .and_then(|cell| {
+                sync::lock(&self.inner.state)
+                    .cells
+                    .get(cell)
+                    .map(|entry| entry.lane.clone())
+            })
             .ok_or("rlm.recovery: the request is not from a running cell")?;
         let report = self.kernel(&lane).and_then(|kernel| kernel.last_recovery());
-        serde_json::to_value(report).map_err(|e| e.to_string())
+        Ok(report.map_or(JsonValue::Null, |item| item.to_json()))
     }
 
     /// Cancels every running cell and shuts every lane down.
@@ -946,7 +1062,7 @@ impl Lanes {
             state
                 .cells
                 .iter()
-                .filter(|(_, c)| c.outcome.is_none())
+                .filter(|(_, cell)| cell.outcome.is_none())
                 .map(|(id, _)| id.clone())
                 .collect()
         };
@@ -957,9 +1073,109 @@ impl Lanes {
     }
 }
 
-fn nonempty_field(payload: &Map<String, Value>, name: &str) -> Result<String, String> {
-    match payload.get(name).and_then(Value::as_str) {
+fn collect_lane_memory(
+    pool: &mut KernelPool<LaneKernel>,
+    stats: &mut JsonValue,
+) -> (u64, bool, Option<u64>) {
+    let mut total = 0u64;
+    let mut measured = false;
+    let mut cap = None;
+    let Some(lanes) = stats.get_mut("lanes").and_then(JsonValue::as_array_mut) else {
+        return (total, measured, cap);
+    };
+
+    for lane in lanes {
+        let name = lane
+            .get("lane")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let Some((bytes, lane_cap)) = pool.live(&name).and_then(|kernel| kernel.0.memory_usage())
+        else {
+            continue;
+        };
+        if let Some(map) = lane.as_object_mut() {
+            map.insert("memoryBytes".into(), JsonValue::from(bytes));
+        }
+        total += bytes;
+        measured = true;
+        cap = lane_cap.or(cap);
+    }
+
+    (total, measured, cap)
+}
+
+fn nonempty_field(payload: &JsonMap, name: &str) -> Result<String, String> {
+    match payload.get(name).and_then(JsonValue::as_str) {
         Some(text) if !text.trim().is_empty() => Ok(text.to_string()),
         _ => Err(format!("{name} must be a nonempty string")),
     }
+}
+
+fn lane_list_entry(name: &str, lane: &Lane, pid: Option<u32>) -> JsonValue {
+    let busy = lane
+        .busy
+        .as_ref()
+        .map_or(JsonValue::Null, |cell| JsonValue::from(cell.clone()));
+    let pid_val = pid.map_or(JsonValue::Null, JsonValue::from);
+
+    let mut entry = JsonMap::new();
+    entry.insert("lane".into(), JsonValue::from(name));
+    entry.insert("cell".into(), busy);
+    entry.insert("pid".into(), pid_val);
+    JsonValue::Object(entry)
+}
+
+enum WaitStep {
+    Ready(CellOutcome),
+    Sleep(Duration),
+}
+
+fn poll_cell_wait(state: &mut State, id: &str, deadline: Instant) -> Result<WaitStep, String> {
+    let cell = state
+        .cells
+        .get_mut(id)
+        .ok_or_else(|| format!("Unknown cell: {id}"))?;
+    cell.waiting = true;
+
+    if cell.detached {
+        cell.waiting = false;
+        let removable = cell.outcome.is_some() && cell.cancellers == 0;
+        if removable {
+            state.cells.remove(id);
+        }
+        return Ok(WaitStep::Ready(CellOutcome::Running {
+            cell: id.to_string(),
+            parked: true,
+        }));
+    }
+
+    if let Some(outcome) = cell.outcome.clone() {
+        cell.waiting = false;
+        let removable = cell.cancellers == 0;
+        if removable {
+            state.cells.remove(id);
+        }
+        return Ok(WaitStep::Ready(CellOutcome::Done(outcome)));
+    }
+
+    if cell.parked > 0 {
+        cell.detached = true;
+        cell.waiting = false;
+        return Ok(WaitStep::Ready(CellOutcome::Running {
+            cell: id.to_string(),
+            parked: true,
+        }));
+    }
+
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        cell.waiting = false;
+        return Ok(WaitStep::Ready(CellOutcome::Running {
+            cell: id.to_string(),
+            parked: false,
+        }));
+    }
+
+    Ok(WaitStep::Sleep(left))
 }

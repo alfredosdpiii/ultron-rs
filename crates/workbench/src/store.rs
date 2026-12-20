@@ -1,9 +1,9 @@
 //! SQLite persistence (`workbench.db`) for snapshots, pinned rules, and git-blob-keyed overlay manifests.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use ultron_json::{from_json_str, impl_json_struct, to_json_string};
+use ultron_sqlite::{Connection, Value};
 
 use crate::model::{CaptureMode, Error, OverlayEntry, OverlayKind, Provenance, WorkbenchSnapshot};
 
@@ -48,6 +48,75 @@ CREATE TABLE IF NOT EXISTS review_checkpoints (
     PRIMARY KEY (repo_key, scope_key)
 );
 ";
+
+const BUSY_TIMEOUT_MS: usize = 30_000;
+
+const SAVE_SNAPSHOT_SQL: &str = concat!(
+    "INSERT INTO snapshots (repo, rev, captured_at, payload_json) ",
+    "VALUES (?1, ?2, ?3, ?4) ",
+    "ON CONFLICT(repo, rev) DO UPDATE SET ",
+    "captured_at = excluded.captured_at, ",
+    "payload_json = excluded.payload_json",
+);
+
+const LATEST_SNAPSHOT_SQL: &str = concat!(
+    "SELECT payload_json FROM snapshots ",
+    "WHERE repo = ?1 ORDER BY captured_at DESC LIMIT 1",
+);
+
+const UPSERT_OVERLAY_SQL: &str = concat!(
+    "INSERT INTO overlays (",
+    "id, repo, component_id, symbol_id, blob_sha, kind, title, ",
+    "route_or_command, asset_path, meta_json, captured_at",
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ",
+    "ON CONFLICT(id) DO UPDATE SET ",
+    "component_id = excluded.component_id, ",
+    "symbol_id = excluded.symbol_id, ",
+    "blob_sha = excluded.blob_sha, ",
+    "kind = excluded.kind, ",
+    "title = excluded.title, ",
+    "route_or_command = excluded.route_or_command, ",
+    "asset_path = excluded.asset_path, ",
+    "meta_json = excluded.meta_json, ",
+    "captured_at = excluded.captured_at",
+);
+
+const LOAD_OVERLAYS_SQL: &str = concat!(
+    "SELECT id, component_id, symbol_id, blob_sha, kind, title, ",
+    "route_or_command, asset_path, meta_json ",
+    "FROM overlays WHERE repo = ?1 ORDER BY component_id, title",
+);
+
+const LOAD_REVIEW_PROGRESS_SQL: &str = concat!(
+    "SELECT item_kind, item_id, reviewed, note, updated_at ",
+    "FROM review_progress WHERE progress_key = ?1 ",
+    "ORDER BY updated_at ASC, item_id ASC",
+);
+
+const UPSERT_REVIEW_PROGRESS_SQL: &str = concat!(
+    "INSERT INTO review_progress (",
+    "progress_key, item_kind, item_id, reviewed, note, updated_at",
+    ") VALUES (?1, ?2, ?3, ?4, ?5, ?6) ",
+    "ON CONFLICT(progress_key, item_kind, item_id) DO UPDATE SET ",
+    "reviewed = excluded.reviewed, ",
+    "note = COALESCE(excluded.note, review_progress.note), ",
+    "updated_at = excluded.updated_at",
+);
+
+const UPSERT_REVIEW_CHECKPOINT_SQL: &str = concat!(
+    "INSERT INTO review_checkpoints (",
+    "repo_key, scope_key, base_sha, head_sha, updated_at",
+    ") VALUES (?1, ?2, ?3, ?4, ?5) ",
+    "ON CONFLICT(repo_key, scope_key) DO UPDATE SET ",
+    "base_sha = excluded.base_sha, ",
+    "head_sha = excluded.head_sha, ",
+    "updated_at = excluded.updated_at",
+);
+
+const LATEST_REVIEW_CHECKPOINT_SQL: &str = concat!(
+    "SELECT base_sha, head_sha, updated_at ",
+    "FROM review_checkpoints WHERE repo_key = ?1 AND scope_key = ?2",
+);
 
 /// Stored progress row for a single reviewed story or file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,85 +168,86 @@ impl WorkbenchStore {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(30))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.busy_timeout(BUSY_TIMEOUT_MS)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         conn.execute_batch(WORKBENCH_SCHEMA)?;
         Ok(Self { conn })
     }
 
     /// Saves a full snapshot for `(repo, rev)`.
     pub fn save_snapshot(&self, snapshot: &WorkbenchSnapshot, now_unix: i64) -> Result<(), Error> {
-        let payload = serde_json::to_string(snapshot)?;
+        let payload = to_json_string(snapshot);
         self.conn.execute(
-            "INSERT INTO snapshots (repo, rev, captured_at, payload_json)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(repo, rev) DO UPDATE SET captured_at = excluded.captured_at, payload_json = excluded.payload_json",
-            params![snapshot.repo_name, snapshot.revision, now_unix, payload],
+            SAVE_SNAPSHOT_SQL,
+            &[
+                Value::from(snapshot.repo_name.as_str()),
+                Value::from(snapshot.revision.as_str()),
+                Value::from(now_unix),
+                Value::from(payload.as_str()),
+            ],
         )?;
         Ok(())
     }
 
     /// Loads the most recently stored snapshot for `repo`.
     pub fn latest_snapshot(&self, repo: &str) -> Result<Option<WorkbenchSnapshot>, Error> {
-        let raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT payload_json FROM snapshots WHERE repo = ?1 ORDER BY captured_at DESC LIMIT 1",
-                params![repo],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let raw: Option<String> = self.conn.query_row(
+            LATEST_SNAPSHOT_SQL,
+            &[Value::from(repo)],
+            |row| row.get::<String>(0),
+        )?;
         match raw {
-            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            Some(json) => Ok(Some(from_json_str(&json)?)),
             None => Ok(None),
         }
     }
 
     /// Upserts a batch of code-to-reality overlay entries for `repo`.
-    pub fn upsert_overlays(&mut self, repo: &str, entries: &[OverlayEntry], now_unix: i64) -> Result<(), Error> {
+    pub fn upsert_overlays(
+        &mut self,
+        repo: &str,
+        entries: &[OverlayEntry],
+        now_unix: i64,
+    ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO overlays (id, repo, component_id, symbol_id, blob_sha, kind, title, route_or_command, asset_path, meta_json, captured_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(id) DO UPDATE SET
-                   component_id = excluded.component_id,
-                   symbol_id = excluded.symbol_id,
-                   blob_sha = excluded.blob_sha,
-                   kind = excluded.kind,
-                   title = excluded.title,
-                   route_or_command = excluded.route_or_command,
-                   asset_path = excluded.asset_path,
-                   meta_json = excluded.meta_json,
-                   captured_at = excluded.captured_at",
-            )?;
-            for entry in entries {
-                let kind_str = overlay_kind_str(entry.kind);
-                let meta_json = serde_json::to_string(&OverlayMeta {
-                    bboxes: entry.bboxes.clone(),
-                    flow_steps: entry.flow_steps.clone(),
-                    cli_flags: entry.cli_flags.clone(),
-                    provenance: Some(entry.provenance),
-                    capture_mode: entry.capture_mode,
-                    stubbed_deps: entry.stubbed_deps.clone(),
-                })?;
-                stmt.execute(params![
-                    entry.id,
-                    repo,
-                    entry.component_id,
-                    entry.symbol_id,
-                    entry.blob_sha,
-                    kind_str,
-                    entry.title,
-                    entry.route_or_command,
-                    entry.asset_path,
-                    meta_json,
-                    now_unix
-                ])?;
-            }
+        for entry in entries {
+            self.upsert_single_overlay(repo, entry, now_unix)?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    fn upsert_single_overlay(
+        &self,
+        repo: &str,
+        entry: &OverlayEntry,
+        now_unix: i64,
+    ) -> Result<(), Error> {
+        let kind_str = overlay_kind_str(entry.kind);
+        let meta = OverlayMeta {
+            bboxes: entry.bboxes.clone(),
+            flow_steps: entry.flow_steps.clone(),
+            cli_flags: entry.cli_flags.clone(),
+            provenance: Some(entry.provenance),
+            capture_mode: entry.capture_mode,
+            stubbed_deps: entry.stubbed_deps.clone(),
+        };
+        let meta_json = to_json_string(&meta);
+
+        let params = [
+            Value::from(entry.id.as_str()),
+            Value::from(repo),
+            Value::from(entry.component_id.as_str()),
+            Value::from(entry.symbol_id.as_deref()),
+            Value::from(entry.blob_sha.as_str()),
+            Value::from(kind_str),
+            Value::from(entry.title.as_str()),
+            Value::from(entry.route_or_command.as_str()),
+            Value::from(entry.asset_path.as_deref()),
+            Value::from(meta_json.as_str()),
+            Value::from(now_unix),
+        ];
+        self.conn.execute(UPSERT_OVERLAY_SQL, &params)?;
         Ok(())
     }
 
@@ -187,28 +257,22 @@ impl WorkbenchStore {
         repo: &str,
         current_blobs: &std::collections::HashMap<String, String>,
     ) -> Result<Vec<OverlayEntry>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, component_id, symbol_id, blob_sha, kind, title, route_or_command, asset_path, meta_json
-             FROM overlays WHERE repo = ?1 ORDER BY component_id, title",
-        )?;
-        let rows = stmt.query_map(params![repo], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, String>(8)?,
-            ))
-        })?;
+        let stmt = self.conn.prepare(LOAD_OVERLAYS_SQL)?;
+        let rows = stmt.query(&[Value::from(repo)])?;
         let mut out = Vec::new();
-        for row in rows {
-            let (id, component_id, symbol_id, blob_sha, kind_raw, title, route_or_command, asset_path, meta_json) =
-                row?;
-            let meta: OverlayMeta = serde_json::from_str(&meta_json).unwrap_or_default();
+        for row_res in rows {
+            let row = row_res?;
+            let id: String = row.get(0)?;
+            let component_id: String = row.get(1)?;
+            let symbol_id: Option<String> = row.get(2)?;
+            let blob_sha: String = row.get(3)?;
+            let kind_raw: String = row.get(4)?;
+            let title: String = row.get(5)?;
+            let route_or_command: String = row.get(6)?;
+            let asset_path: Option<String> = row.get(7)?;
+            let meta_json: String = row.get(8)?;
+
+            let meta: OverlayMeta = from_json_str(&meta_json).unwrap_or_default();
             let stale = symbol_id
                 .as_deref()
                 .and_then(|sym| current_blobs.get(sym))
@@ -236,58 +300,46 @@ impl WorkbenchStore {
 
     /// Loads persisted review progress items for a revision-keyed `progress_key`.
     pub fn load_review_progress(&self, progress_key: &str) -> Result<Vec<StoredProgressRow>, Error> {
-        let mut stmt = self.conn.prepare(
-            "SELECT item_kind, item_id, reviewed, note, updated_at
-             FROM review_progress WHERE progress_key = ?1 ORDER BY updated_at ASC, item_id ASC",
-        )?;
-        let rows = stmt.query_map(params![progress_key], |row| {
-            Ok(StoredProgressRow {
+        let stmt = self.conn.prepare(LOAD_REVIEW_PROGRESS_SQL)?;
+        let rows = stmt.query(&[Value::from(progress_key)])?;
+        let mut out = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            out.push(StoredProgressRow {
                 item_kind: row.get(0)?,
                 item_id: row.get(1)?,
-                reviewed: row.get::<_, i64>(2)? != 0,
+                reviewed: row.get::<i64>(2)? != 0,
                 note: row.get(3)?,
                 updated_at: row.get(4)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            });
+        }
+        Ok(out)
     }
 
     /// Upserts one reviewed story or file state and updates the revision checkpoint when reviewed.
     pub fn save_review_progress_item(&self, item: &ReviewProgressWrite<'_>) -> Result<(), Error> {
-        self.conn.execute(
-            "INSERT INTO review_progress (progress_key, item_kind, item_id, reviewed, note, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(progress_key, item_kind, item_id) DO UPDATE SET
-               reviewed = excluded.reviewed,
-               note = COALESCE(excluded.note, review_progress.note),
-               updated_at = excluded.updated_at",
-            params![
-                item.progress_key,
-                item.item_kind,
-                item.item_id,
-                i64::from(item.reviewed),
-                item.note,
-                item.now_unix,
-            ],
-        )?;
+        let progress_params = [
+            Value::from(item.progress_key),
+            Value::from(item.item_kind),
+            Value::from(item.item_id),
+            Value::from(i64::from(item.reviewed)),
+            Value::from(item.note),
+            Value::from(item.now_unix),
+        ];
+        self.conn.execute(UPSERT_REVIEW_PROGRESS_SQL, &progress_params)?;
+
         if !item.reviewed || item.head_sha.is_empty() || item.head_sha == "WORKING_TREE" {
             return Ok(());
         }
-        self.conn.execute(
-            "INSERT INTO review_checkpoints (repo_key, scope_key, base_sha, head_sha, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(repo_key, scope_key) DO UPDATE SET
-               base_sha = excluded.base_sha,
-               head_sha = excluded.head_sha,
-               updated_at = excluded.updated_at",
-            params![
-                item.repo_key,
-                item.scope_key,
-                item.base_sha,
-                item.head_sha,
-                item.now_unix,
-            ],
-        )?;
+
+        let checkpoint_params = [
+            Value::from(item.repo_key),
+            Value::from(item.scope_key),
+            Value::from(item.base_sha),
+            Value::from(item.head_sha),
+            Value::from(item.now_unix),
+        ];
+        self.conn.execute(UPSERT_REVIEW_CHECKPOINT_SQL, &checkpoint_params)?;
         Ok(())
     }
 
@@ -297,39 +349,39 @@ impl WorkbenchStore {
         repo_key: &str,
         scope_key: &str,
     ) -> Result<Option<StoredReviewCheckpoint>, Error> {
-        self.conn
-            .query_row(
-                "SELECT base_sha, head_sha, updated_at
-                 FROM review_checkpoints WHERE repo_key = ?1 AND scope_key = ?2",
-                params![repo_key, scope_key],
-                |row| {
-                    Ok(StoredReviewCheckpoint {
-                        base_sha: row.get(0)?,
-                        head_sha: row.get(1)?,
-                        updated_at: row.get(2)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
+        let row = self.conn.query_row(
+            LATEST_REVIEW_CHECKPOINT_SQL,
+            &[Value::from(repo_key), Value::from(scope_key)],
+            |row| {
+                Ok(StoredReviewCheckpoint {
+                    base_sha: row.get(0)?,
+                    head_sha: row.get(1)?,
+                    updated_at: row.get(2)?,
+                })
+            },
+        )?;
+        Ok(row)
     }
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 struct OverlayMeta {
-    #[serde(default)]
     bboxes: Vec<crate::model::UiBoundingBox>,
-    #[serde(default)]
     flow_steps: Vec<crate::model::FlowStep>,
-    #[serde(default)]
     cli_flags: Vec<String>,
-    #[serde(default)]
     provenance: Option<Provenance>,
-    #[serde(default)]
     capture_mode: Option<CaptureMode>,
-    #[serde(default)]
     stubbed_deps: Vec<String>,
 }
+
+impl_json_struct!(OverlayMeta {
+    default bboxes: "bboxes" = Vec::new(),
+    default flow_steps: "flow_steps" = Vec::new(),
+    default cli_flags: "cli_flags" = Vec::new(),
+    default provenance: "provenance" = None,
+    default capture_mode: "capture_mode" = None,
+    default stubbed_deps: "stubbed_deps" = Vec::new(),
+});
 
 fn overlay_kind_str(kind: OverlayKind) -> &'static str {
     match kind {

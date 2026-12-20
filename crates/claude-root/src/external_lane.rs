@@ -12,7 +12,7 @@
 use jsrt::sync;
 use kernel_apis::TaskHost;
 use kernel_apis::context_control::ContextBranches;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::async_events::{RuntimeEvent, runtime_event_text};
 use session_core::compose::Stack;
 use session_core::durable_store::SharedSession;
@@ -104,13 +104,14 @@ impl crate::external_root::RootHost for LaneRootHost {
 
 /// `pendingRootNotifications`: subagents and root-level tasks the root started that have not ended.
 pub fn pending_root_notifications(stack: &Stack) -> u64 {
+    use crate::json_ext::JsonExt;
     let subagents = stack.delegation.running(MAIN_LANE).len();
     let tasks = stack
         .agents
         .tasks()
         .unwrap_or_default()
         .iter()
-        .filter(|task| task["parentId"].is_null() && task["result"].is_null())
+        .filter(|task| task.at("parentId").is_null() && task.at("result").is_null())
         .count();
     (subagents + tasks) as u64
 }
@@ -185,14 +186,15 @@ pub fn wire(lane: &Lane, session: SharedSession, host: &LaneRootHost, sink: Arc<
         if end.record.lane != MAIN_LANE {
             return;
         }
+        use crate::json_ext::JsonExt;
         let Some(event) = end.event() else { return };
         jobs.publish(runtime_event_text(
             &[RuntimeEvent {
-                kind: event["kind"].as_str().unwrap_or("job_done").into(),
+                kind: event.at("kind").as_str().unwrap_or("job_done").into(),
                 id: end.record.id.clone(),
                 status: end.record.status.as_str().into(),
-                summary: event["summary"].as_str().unwrap_or_default().into(),
-                fetch: event["fetch"].as_str().unwrap_or_default().into(),
+                summary: event.at("summary").as_str().unwrap_or_default().into(),
+                fetch: event.at("fetch").as_str().unwrap_or_default().into(),
                 lane: end.record.lane.clone(),
                 root_id: end.record.root_id,
             }],
@@ -203,7 +205,8 @@ pub fn wire(lane: &Lane, session: SharedSession, host: &LaneRootHost, sink: Arc<
     stack
         .tool_calls()
         .on_end(Arc::new(move |end: kernel_apis::ToolCallEnd| {
-            if end.call["lane"].as_str().unwrap_or(MAIN_LANE) != MAIN_LANE {
+            use crate::json_ext::JsonExt;
+            if end.call.at("lane").as_str().unwrap_or(MAIN_LANE) != MAIN_LANE {
                 return;
             }
             let Some((id, status, summary, fetch)) = kernel_apis::tool_calls::tool_event(&end) else {
@@ -217,7 +220,7 @@ pub fn wire(lane: &Lane, session: SharedSession, host: &LaneRootHost, sink: Arc<
                     summary,
                     fetch,
                     lane: MAIN_LANE.into(),
-                    root_id: end.call["rootId"].as_str().map(str::to_string),
+                    root_id: end.call.at("rootId").as_str().map(str::to_string),
                 }],
                 &tool_mask,
             ));

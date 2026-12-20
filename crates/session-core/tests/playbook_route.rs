@@ -1,6 +1,7 @@
 //! Playbook routing tests (session_core::playbook_route).
 
-use serde_json::json;
+
+use crate::common::JsonExt;
 use session_core::playbook_route::{MAX_PLAYBOOK_CHARS, playbook_message, route, shown};
 use std::path::Path;
 
@@ -120,7 +121,7 @@ fn playbook_route_reads_only_the_ends_of_a_long_message() {
 
 #[test]
 fn playbook_route_opens_once_with_the_playbook_text() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("playbooks")).unwrap();
     std::fs::write(
         dir.path().join("playbooks/refactoring.md"),
@@ -129,7 +130,7 @@ fn playbook_route_opens_once_with_the_playbook_text() {
     .unwrap();
     let text = "Rename formatMessageTime to formatTimestamp in lib/date-utils.ts";
     let message = playbook_message(text, dir.path(), &[], 7).unwrap();
-    let content = message["content"].as_str().unwrap();
+    let content = message.at("content").as_str().unwrap();
     assert!(
         content.starts_with("[playbook] This request reads as a Refactoring."),
         "{content}"
@@ -145,7 +146,7 @@ fn playbook_route_opens_once_with_the_playbook_text() {
     std::fs::write(dir.path().join("playbooks/investigation.md"), "### Investigation\n").unwrap();
     let reading = playbook_message("how does the session worker start up", dir.path(), &[], 7).unwrap();
     assert!(
-        !reading["content"].as_str().unwrap().contains("spec_api"),
+        !reading.at("content").as_str().unwrap().contains("spec_api"),
         "reading changes nothing: {reading}"
     );
     let entries = [json!({"type": "message", "message": message})];
@@ -187,8 +188,8 @@ fn playbook_route_covers_specialized_playbooks() {
     );
 }
 
-fn rigor_fixture_with_skill(skill_md: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn rigor_fixture_with_skill(skill_md: &str) -> crate::common::TempDir {
+    let dir = crate::common::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("playbooks")).unwrap();
     std::fs::write(dir.path().join("SKILL.md"), skill_md).unwrap();
     std::fs::write(dir.path().join("playbooks/bug-fix.md"), "### Bug fix\n1. Repro.\n").unwrap();
@@ -200,7 +201,7 @@ fn rigor_fixture_with_skill(skill_md: &str) -> tempfile::TempDir {
     dir
 }
 
-fn rigor_fixture() -> tempfile::TempDir {
+fn rigor_fixture() -> crate::common::TempDir {
     rigor_fixture_with_skill(concat!(
         "---\nname: rigor\n---\n\n# Rigor\n\n",
         "## Non-negotiables\n\n- Keep diffs small.\n\n",
@@ -214,7 +215,7 @@ fn playbook_route_attaches_rigor_core_only_on_first_playbook() {
     let dir = rigor_fixture();
 
     let first = playbook_message("fix the crash in parser", dir.path(), &[], 1).unwrap();
-    let first_text = first["content"].as_str().unwrap();
+    let first_text = first.at("content").as_str().unwrap();
     assert!(first_text.contains("## Non-negotiables"), "{first_text}");
     assert!(first_text.contains("## Principles"), "{first_text}");
     assert!(!first_text.contains("## Playbooks"), "{first_text}");
@@ -226,13 +227,13 @@ fn playbook_route_attaches_rigor_core_only_on_first_playbook() {
         2,
     )
     .unwrap();
-    let second_text = second["content"].as_str().unwrap();
+    let second_text = second.at("content").as_str().unwrap();
     assert!(!second_text.contains("## Non-negotiables"), "{second_text}");
 }
 
 #[test]
 fn playbook_route_every_bundled_playbook_fits_within_max_playbook_chars() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills/pstack/rigor/playbooks");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/skills/pstack/rigor/playbooks");
     let mut checked = 0usize;
     for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
         let path = entry.unwrap().path();
@@ -324,7 +325,7 @@ fn playbook_route_reminds_principles_and_reply_items_on_every_routed_playbook() 
     let dir = rigor_fixture();
 
     let first = playbook_message("fix the crash in parser", dir.path(), &[], 1).unwrap();
-    let first_text = first["content"].as_str().unwrap();
+    let first_text = first.at("content").as_str().unwrap();
     let first_head = first_text.split("\n\n### Bug fix").next().unwrap();
     assert!(
         first_head.contains("principles that shaped decisions") && first_head.contains("Reply items"),
@@ -339,7 +340,7 @@ fn playbook_route_reminds_principles_and_reply_items_on_every_routed_playbook() 
         2,
     )
     .unwrap();
-    let second_text = second["content"].as_str().unwrap();
+    let second_text = second.at("content").as_str().unwrap();
     let second_head = second_text.split("\n\n### Refactoring").next().unwrap();
     assert!(
         second_head.contains("principles that shaped decisions") && second_head.contains("Reply items"),
@@ -471,7 +472,7 @@ fn playbook_route_property_fuzz_invariants() {
         "naïve",
     ];
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("playbooks")).unwrap();
     for (stem, _, _) in session_core::playbook_route::ROUTES {
         std::fs::write(
@@ -512,7 +513,7 @@ fn playbook_route_attaches_tier_routing_and_falls_back_to_non_negotiables() {
     ));
 
     let first = playbook_message("fix the crash in parser", full.path(), &[], 1).unwrap();
-    let first_text = first["content"].as_str().unwrap();
+    let first_text = first.at("content").as_str().unwrap();
     assert!(
         first_text.contains("## Automatic Tier Routing"),
         "first routed playbook must include Automatic Tier Routing: {first_text}"
@@ -533,7 +534,7 @@ fn playbook_route_attaches_tier_routing_and_falls_back_to_non_negotiables() {
         2,
     )
     .unwrap();
-    let second_text = second["content"].as_str().unwrap();
+    let second_text = second.at("content").as_str().unwrap();
     assert!(
         !second_text.contains("## Automatic Tier Routing"),
         "second routed playbook must not repeat Automatic Tier Routing: {second_text}"
@@ -545,7 +546,7 @@ fn playbook_route_attaches_tier_routing_and_falls_back_to_non_negotiables() {
 
     let fallback = rigor_fixture();
     let fb_first = playbook_message("fix the crash in parser", fallback.path(), &[], 3).unwrap();
-    let fb_text = fb_first["content"].as_str().unwrap();
+    let fb_text = fb_first.at("content").as_str().unwrap();
     assert!(
         fb_text.contains("## Non-negotiables"),
         "fallback fixture without Automatic Tier Routing must still attach Non-negotiables: {fb_text}"
@@ -558,7 +559,7 @@ fn playbook_route_attaches_tier_routing_and_falls_back_to_non_negotiables() {
 
 #[test]
 fn bundled_rigor_and_core_playbooks_wire_all_verification_gates() {
-    let rigor_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills/pstack/rigor");
+    let rigor_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/skills/pstack/rigor");
     let targets = [
         ("SKILL.md", rigor_dir.join("SKILL.md"), false),
         ("feature.md", rigor_dir.join("playbooks/feature.md"), true),

@@ -12,8 +12,9 @@
 //! provider lists its models when Claude Code resolves; every run points `ULTRON_CLAUDE_COMMAND` at a missing file
 //! so that only the TypeScript providers are listed. Private HOME, agent and server dirs; nothing leaves the machine.
 
+use crate::json_ext::JsonExt;
 use cli::Env;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,12 +22,12 @@ use std::process::Command;
 use std::sync::Arc;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../ai/fixtures/claude-code-provider.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/external/claude-code-provider.json")).unwrap()
 }
 
 fn docs() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/coding-agent/docs")
+        .join("../../../repo/packages/coding-agent/docs")
         .canonicalize()
         .unwrap()
         .display()
@@ -58,7 +59,7 @@ struct Case {
 fn cases(root: &Path) -> Vec<Case> {
     layout(root);
     let expand = |text: &str| text.replace("<root>", &root.display().to_string());
-    fixture()["cases"]
+    fixture().at("cases")
         .as_array()
         .unwrap()
         .iter()
@@ -66,8 +67,8 @@ fn cases(root: &Path) -> Vec<Case> {
         .map(|(i, spec)| {
             let agent = root.join(format!("case-{i}/agent"));
             std::fs::create_dir_all(&agent).unwrap();
-            if !spec["models"].is_null() {
-                std::fs::write(agent.join("models.json"), spec["models"].to_string()).unwrap();
+            if !spec.at("models").is_null() {
+                std::fs::write(agent.join("models.json"), spec.at("models").to_string()).unwrap();
             }
             let mut vars: HashMap<String, String> = [
                 ("HOME", expand("<root>/home")),
@@ -85,7 +86,7 @@ fn cases(root: &Path) -> Vec<Case> {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-            for (k, v) in spec["env"].as_object().unwrap() {
+            for (k, v) in spec.at("env").as_object().unwrap() {
                 vars.insert(k.clone(), expand(v.as_str().unwrap()));
             }
             Case {
@@ -99,7 +100,7 @@ fn cases(root: &Path) -> Vec<Case> {
 
 impl Case {
     fn name(&self) -> &str {
-        self.spec["name"].as_str().unwrap()
+        self.spec.at("name").as_str().unwrap()
     }
 
     fn env(&self, root: &Path) -> Env {
@@ -117,19 +118,19 @@ impl Case {
 /// recording (cc8501ec) with the fixture's `catalogModels` and each case's models, but not its `list` output.
 fn added_after_recording() -> Vec<String> {
     let fixture = fixture();
-    let listed: Vec<&str> = fixture["cases"]
+    let listed: Vec<&str> = fixture.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|case| case["list"].as_array().unwrap())
-        .flat_map(|listing| listing["stdout"].as_str().unwrap().lines())
+        .flat_map(|case| case.at("list").as_array().unwrap())
+        .flat_map(|listing| listing.at("stdout").as_str().unwrap().lines())
         .filter_map(|line| line.split_whitespace().nth(1))
         .collect();
-    fixture["catalogModels"]
+    fixture.at("catalogModels")
         .as_array()
         .unwrap()
         .iter()
-        .map(|model| model["id"].as_str().unwrap().to_string())
+        .map(|model| model.at("id").as_str().unwrap().to_string())
         .filter(|id| !listed.contains(&id.as_str()))
         .collect()
 }
@@ -148,7 +149,7 @@ fn with_added_models(case: &Value, stdout: &str, added: &[String]) -> String {
         .filter(|line| line.starts_with("claude-code "))
         .map(|line| id_of(line))
         .collect();
-    let available: Vec<&str> = case["available"]
+    let available: Vec<&str> = case.at("available")
         .as_array()
         .unwrap()
         .iter()
@@ -165,13 +166,13 @@ fn with_added_models(case: &Value, stdout: &str, added: &[String]) -> String {
         return stdout.to_string();
     }
     let columns = |id: &str| {
-        let model = case["providerModels"]
+        let model = case.at("providerModels")
             .as_array()
             .unwrap()
             .iter()
-            .find(|model| model["id"] == id)
+            .find(|model| model.at("id") == id)
             .unwrap();
-        ["contextWindow", "maxTokens", "reasoning", "input"].map(|key| model[key].clone())
+        ["contextWindow", "maxTokens", "reasoning", "input"].map(|key| model.at(key).clone())
     };
     for id in added.iter().filter(|id| available.contains(&id.as_str())) {
         let twin = listed
@@ -236,16 +237,16 @@ fn with_rust_limits(want: &str) -> String {
 
 #[test]
 fn cli_claude_code_list_models_matches_typescript() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let docs = docs();
     let added = added_after_recording();
     assert_eq!(added, ["claude-fable-5-1"]);
     for case in cases(&root) {
-        for listing in case.spec["list"].as_array().unwrap() {
+        for listing in case.spec.at("list").as_array().unwrap() {
             let mut command = Command::new(env!("CARGO_BIN_EXE_ultron"));
             command.arg("--list-models");
-            if let Some(search) = listing["search"].as_str() {
+            if let Some(search) = listing.at("search").as_str() {
                 command.arg(search);
             }
             let output = command
@@ -258,63 +259,63 @@ fn cli_claude_code_list_models_matches_typescript() {
                 .current_dir(&root)
                 .output()
                 .unwrap();
-            let label = format!("{}: {}", case.name(), listing["search"]);
+            let label = format!("{}: {}", case.name(), listing.at("search"));
             assert!(output.status.success(), "{label}: {output:?}");
             let stdout = String::from_utf8(output.stdout).unwrap().replace(&docs, "<docs>");
-            let want = with_added_models(&case.spec, listing["stdout"].as_str().unwrap(), &added);
+            let want = with_added_models(&case.spec, listing.at("stdout").as_str().unwrap(), &added);
             assert_eq!(stdout, with_rust_limits(&with_rust_only_model(&want)), "{label}");
             let stderr = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(stderr, listing["stderr"].as_str().unwrap(), "{label}");
+            assert_eq!(stderr, listing.at("stderr").as_str().unwrap(), "{label}");
         }
     }
 }
 
 #[test]
 fn cli_claude_code_login_status_matches_typescript() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     for case in cases(&root) {
         // A models.json entry for a built-in provider (any provider's) recomposes its `/login` method (a savable
         // key, the configured key's status) in TypeScript; the Rust `/login` lists the built-in method.
-        if !case.spec["models"]["providers"]["claude-code"].is_null() {
+        if !case.spec.at("models").at("providers").at("claude-code").is_null() {
             continue;
         }
         let env = case.env(&root);
         let options = cli::interactive::login_options(&env, &case.agent.join("auth.json"));
         let rows: Vec<_> = options.iter().filter(|o| o.id == "claude-code").collect();
-        let want = case.spec["login"].as_array().unwrap();
+        let want = case.spec.at("login").as_array().unwrap();
         assert_eq!(rows.len(), want.len(), "{}", case.name());
         for (row, want) in rows.iter().zip(want) {
-            assert_eq!(row.name, want["name"].as_str().unwrap());
-            assert_eq!(row.auth_type, want["authType"].as_str().unwrap());
+            assert_eq!(row.name, want.at("name").as_str().unwrap());
+            assert_eq!(row.auth_type, want.at("authType").as_str().unwrap());
             let (method, can_login) = row.api_key_method.clone().unwrap();
-            assert_eq!(method, want["method"].as_str().unwrap());
-            assert_eq!(can_login, want["canLogin"].as_bool().unwrap());
+            assert_eq!(method, want.at("method").as_str().unwrap());
+            assert_eq!(can_login, want.at("canLogin").as_bool().unwrap());
             let status = row
                 .status
                 .as_ref()
-                .map(|(kind, source)| serde_json::json!({"type": kind, "source": source}));
-            assert_eq!(status.unwrap_or(Value::Null), want["status"], "{}", case.name());
+                .map(|(kind, source)| json!({"type": kind, "source": source}));
+            assert_eq!(status.unwrap_or(Value::Null), want.at("status"), "{}", case.name());
         }
     }
 }
 
 #[test]
 fn cli_claude_code_model_flags_resolve_for_sessions_like_typescript() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     for case in cases(&root) {
         let env = case.env(&root);
-        for expected in case.spec["resolve"].as_array().unwrap() {
+        for expected in case.spec.at("resolve").as_array().unwrap() {
             let flags = session_core::ModelFlags {
-                provider: expected["provider"].as_str().map(str::to_string),
-                model: expected["model"].as_str().map(str::to_string),
+                provider: expected.at("provider").as_str().map(str::to_string),
+                model: expected.at("model").as_str().map(str::to_string),
                 ..session_core::ModelFlags::default()
             };
             let label = format!("{}: {flags:?}", case.name());
             match (
                 session_core::lane::resolve_choice(&flags, &env, false),
-                expected["result"].as_str(),
+                expected.at("result").as_str(),
             ) {
                 (Ok(choice), Some(reference)) => {
                     assert_eq!(
@@ -322,8 +323,8 @@ fn cli_claude_code_model_flags_resolve_for_sessions_like_typescript() {
                         reference,
                         "{label}"
                     );
-                    assert_eq!(choice.thinking.as_deref(), expected["thinking"].as_str(), "{label}");
-                    assert_eq!(choice.warning.as_deref(), expected["warning"].as_str(), "{label}");
+                    assert_eq!(choice.thinking.as_deref(), expected.at("thinking").as_str(), "{label}");
+                    assert_eq!(choice.warning.as_deref(), expected.at("warning").as_str(), "{label}");
                     // `getAuth` resolves for every claude-code model, with or without the CLI.
                     if choice.model.provider == "claude-code" {
                         assert!(
@@ -334,7 +335,7 @@ fn cli_claude_code_model_flags_resolve_for_sessions_like_typescript() {
                         );
                     }
                 }
-                (Err(error), None) => assert_eq!(Some(error.as_str()), expected["error"].as_str(), "{label}"),
+                (Err(error), None) => assert_eq!(Some(error.as_str()), expected.at("error").as_str(), "{label}"),
                 (got, want) => panic!("{label}: got {:?}, TypeScript {want:?}", got.map(|c| c.model.id)),
             }
         }

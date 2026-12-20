@@ -7,27 +7,28 @@
 //! - transcript: the child conversation's messages;
 //! - revive: a subagent left `interrupted` runs again from its brief as a new subagent; anything else is refused.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{HANG, text, tool};
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 /// A request of the child: its conversation starts with the brief (the root's only mentions it in its code).
 fn is_child(body: &Value) -> bool {
-    body["messages"].as_array().into_iter().flatten().any(|m| {
-        m["role"] == "user"
-            && match &m["content"] {
+    body.at("messages").as_array().into_iter().flatten().any(|m| {
+        m.at("role").as_str() == Some("user")
+            && match m.at("content") {
                 Value::String(text) => text.starts_with("CHILD-BRIEF"),
                 blocks => blocks
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("CHILD-BRIEF"))),
+                    .any(|b| b.at("text").as_str().is_some_and(|t| t.starts_with("CHILD-BRIEF"))),
             }
     })
 }
@@ -46,7 +47,7 @@ fn poll_until(what: &str, mut done: impl FnMut() -> bool) {
 /// The root spawns one child; with `release`, the child's first answer waits for the test to send on it.
 fn script(release: Option<Receiver<()>>) -> p_session_support::Script {
     Box::new(move |body: &Value, _| {
-        let messages = body["messages"].to_string();
+        let messages = body.at("messages").to_string();
         if is_child(body) {
             if messages.contains("Untrusted family message") {
                 return text("child steered");
@@ -76,7 +77,7 @@ fn wait_child_requests(w: &reopen_support::Worker, n: usize) {
 }
 
 fn subagents(w: &reopen_support::Worker) -> Vec<Value> {
-    w.call(Op::Agents).unwrap().unwrap()["subagents"]
+    w.call(Op::Agents).unwrap().unwrap().at("subagents")
         .as_array()
         .unwrap()
         .clone()
@@ -100,14 +101,14 @@ fn session_core_agent_hub_steers_a_running_subagent_and_reads_its_transcript() {
     wait_child_requests(&w, 1);
     let listed = subagents(&w);
     assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(listed[0]["state"], "running");
+    assert_eq!(listed[0].at("state").as_str(), Some("running"));
     // What the TUI's views show besides the cell API's listing: the spawn name and the start (ms since the epoch).
-    assert_eq!(listed[0]["name"], "auditor");
+    assert_eq!(listed[0].at("name").as_str(), Some("auditor"));
     assert!(
-        listed[0]["startedAt"].as_f64().is_some_and(|at| at > 1e12),
+        listed[0].at("startedAt").as_f64().is_some_and(|at| at > 1e12),
         "{listed:?}"
     );
-    let id = listed[0]["id"].as_str().unwrap().to_string();
+    let id = listed[0].at("id").as_str().unwrap().to_string();
 
     let sent = w
         .call(Op::SteerAgent {
@@ -117,16 +118,16 @@ fn session_core_agent_hub_steers_a_running_subagent_and_reads_its_transcript() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (&sent["state"], &sent["steered"]),
+        (sent.at("state"), sent.at("steered")),
         (&json!("delivered"), &json!(true)),
         "{sent}"
     );
-    assert_eq!(sent["duplicate"], false);
+    assert_eq!(sent.at("duplicate").as_bool(), Some(false));
     release.send(()).unwrap();
 
     // The child's next request carries the envelope, from the root, with the text JSON-encoded.
     wait_child_requests(&w, 2);
-    let steered = child_requests(&w)[1]["messages"].to_string();
+    let steered = child_requests(&w)[1].at("messages").to_string();
     assert!(
         steered.contains("Verified sender: the root agent (your parent)"),
         "{steered}"
@@ -135,7 +136,7 @@ fn session_core_agent_hub_steers_a_running_subagent_and_reads_its_transcript() {
         steered.contains(r#"Content (JSON string): \"Stop auditing tests; focus on src/\""#),
         "{steered}"
     );
-    poll_until("the child ends", || subagents(&w)[0]["state"] == "completed");
+    poll_until("the child ends", || subagents(&w)[0].at("state").as_str() == Some("completed"));
     // The running-work panel's detached cells: none left.
     let detached = Op::Inspect {
         request: "rlm.detached".into(),
@@ -143,28 +144,28 @@ fn session_core_agent_hub_steers_a_running_subagent_and_reads_its_transcript() {
     };
     assert_eq!(w.call(detached).unwrap().unwrap(), json!({"cells": []}));
     // Its result is its answer after the steering, as an agent loop takes steering before it ends.
-    assert_eq!(subagents(&w)[0]["result"]["value"], "child steered");
+    assert_eq!(subagents(&w)[0].at("result").at("value").as_str(), Some("child steered"));
 
     let transcript = w.call(Op::AgentTranscript { id: id.clone() }).unwrap().unwrap();
-    assert_eq!(transcript["id"], json!(id));
-    assert_eq!(transcript["busy"], false);
-    let lines: Vec<String> = transcript["messages"]
+    assert_eq!(*(transcript.at("id")), json!(id));
+    assert_eq!(transcript.at("busy").as_bool(), Some(false));
+    let lines: Vec<String> = transcript.at("messages")
         .as_array()
         .unwrap()
         .iter()
         .map(|m| {
-            let text = match &m["content"] {
+            let text = match m.at("content") {
                 Value::String(text) => text.clone(),
                 blocks => blocks
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|b| b["text"].as_str())
+                    .filter_map(|b| b.at("text").as_str())
                     .collect(),
             };
             format!(
                 "{}: {}",
-                m["role"].as_str().unwrap(),
+                m.at("role").as_str().unwrap(),
                 text.lines().next().unwrap_or_default()
             )
         })
@@ -202,9 +203,9 @@ fn session_core_agent_hub_revives_an_interrupted_subagent_from_its_brief() {
     })
     .unwrap();
     poll_until("the child ends", || {
-        subagents(&w).first().is_some_and(|s| s["state"] == "completed")
+        subagents(&w).first().is_some_and(|s| s.at("state").as_str() == Some("completed"))
     });
-    let id = subagents(&w)[0]["id"].as_str().unwrap().to_string();
+    let id = subagents(&w)[0].at("id").as_str().unwrap().to_string();
     w.close();
 
     // As a worker that died while the child ran leaves it: its task journal says `interrupted`.
@@ -214,11 +215,11 @@ fn session_core_agent_hub_revives_an_interrupted_subagent_from_its_brief() {
         let metadata = repo.list(None).into_iter().next().unwrap();
         let mut session = repo.open(&metadata).unwrap();
         let mut journal = session.value("ultron.tasks", "root").cloned().unwrap();
-        for task in journal["tasks"].as_array_mut().unwrap() {
-            if task["id"] == json!(id) {
-                task["state"] = json!("interrupted");
-                task["result"] = json!({"status": "interrupted", "verification": "unverified",
-                    "error": "Ultron task interrupted"});
+        for task in journal.get_mut("tasks").and_then(Value::as_array_mut).unwrap() {
+            if *task.at("id") == json!(id) {
+                task.set("state", json!("interrupted"));
+                task.set("result", json!({"status": "interrupted", "verification": "unverified",
+                    "error": "Ultron task interrupted"}));
             }
         }
         session
@@ -228,27 +229,27 @@ fn session_core_agent_hub_revives_an_interrupted_subagent_from_its_brief() {
 
     let w = home.open(script(None), &[], None);
     let revived = w.call(Op::ReviveAgent { id: id.clone() }).unwrap().unwrap();
-    assert_eq!(revived["revived"], json!(id), "{revived}");
-    let new_id = revived["id"].as_str().unwrap().to_string();
+    assert_eq!(*(revived.at("revived")), json!(id), "{revived}");
+    let new_id = revived.at("id").as_str().unwrap().to_string();
     assert_ne!(new_id, id);
     // It keeps the name it was spawned with, recorded with its task (and so with the revived one's, once it runs).
-    assert_eq!(revived["name"], "auditor", "{revived}");
+    assert_eq!(revived.at("name").as_str(), Some("auditor"), "{revived}");
     wait_child_requests(&w, 1);
     assert!(
-        child_requests(&w)[0]["messages"]
+        child_requests(&w)[0].at("messages")
             .to_string()
             .contains("CHILD-BRIEF: audit the tests")
     );
     poll_until("the revived child ends", || {
         subagents(&w)
             .iter()
-            .any(|s| s["id"] == json!(new_id) && s["state"] == "completed")
+            .any(|s| *s.at("id") == json!(new_id) && s.at("state").as_str() == Some("completed"))
     });
     let names: Vec<Value> = home
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == session_core::subagents::NAMES_NAMESPACE && w["op"] == "set")
-        .map(|w| json!([w["key"], w["value"]]))
+        .filter(|w| w.at("namespace").as_str() == Some(session_core::subagents::NAMES_NAMESPACE) && w.at("op").as_str() == Some("set"))
+        .map(|w| json!([w.at("key"), w.at("value")]))
         .collect();
     assert_eq!(names, [json!([id, "auditor"]), json!([new_id, "auditor"])]);
 }

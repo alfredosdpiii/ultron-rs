@@ -1,28 +1,33 @@
-//! Where the three former ports (delegation, inference, mcp) disagreed, the merged checker keeps typebox's behavior.
-//! The TypeScript-recorded fixtures stay with their crates (agent, delegation, inference, mcp).
+//! Unified TypeBox behavior tests for `ultron-jsonschema`.
 
-use serde_json::json;
+use ultron_json::{JsonMap, JsonValue as Value, json_object, parse};
 
 #[test]
-fn jsonschema_tool_errors_stop_at_typebox_max_errors() {
-    let properties: serde_json::Map<String, serde_json::Value> = (0..10)
-        .map(|i| (format!("p{i}"), json!({ "type": "string", "minLength": 3 })))
-        .collect();
-    let schema = json!({ "type": "object", "properties": properties });
-    let args: serde_json::Map<String, serde_json::Value> = (0..10).map(|i| (format!("p{i}"), json!("x"))).collect();
+fn tool_errors_cap_at_eight() {
+    let mut properties = JsonMap::new();
+    let mut args = JsonMap::new();
+    for idx in 0..10 {
+        let key = format!("p{idx}");
+        properties.insert(key.clone(), json_object!("type" => "string", "minLength" => 3));
+        args.insert(key, Value::from("x"));
+    }
+    let schema = json_object!("type" => "object", "properties" => Value::Object(properties));
     let error = jsonschema::prepare_tool_arguments("t", &schema, &args).unwrap_err();
-    let lines = error.lines().filter(|l| l.starts_with("  - ")).count();
+    let lines = error.lines().filter(|line| line.starts_with("  - ")).count();
     assert_eq!(lines, 8, "{error}");
 }
 
 #[test]
-fn jsonschema_tool_arguments_check_one_of_like_typebox() {
-    let schema = json!({
-        "type": "object",
-        "properties": { "v": { "oneOf": [{ "type": "string" }, { "type": "string", "minLength": 1 }] } }
-    });
-    let args = json!({ "v": "ab" });
-    let error = jsonschema::prepare_tool_arguments("t", &schema, args.as_object().unwrap()).unwrap_err();
+fn tool_arguments_check_one_of() {
+    let schema = parse(concat!(
+        r#"{"type": "object", "properties": {"v": {"oneOf": ["#,
+        r#"{"type": "string"}, {"type": "string", "minLength": 1}"#,
+        r#"]}}}"#,
+    ))
+    .unwrap();
+    let args = json_object!("v" => "ab");
+    let error = jsonschema::prepare_tool_arguments("t", &schema, args.as_object().unwrap())
+        .unwrap_err();
     assert!(
         error.contains("  - v: must match exactly one schema in oneOf"),
         "{error}"
@@ -30,46 +35,59 @@ fn jsonschema_tool_arguments_check_one_of_like_typebox() {
 }
 
 #[test]
-fn jsonschema_required_error_names_the_first_missing_property() {
-    let schema = json!({
-        "type": "object",
-        "properties": { "o": { "type": "object", "required": ["a", "b"] } },
-        "required": ["o"]
-    });
-    let args = json!({ "o": {} });
-    let error = jsonschema::prepare_tool_arguments("t", &schema, args.as_object().unwrap()).unwrap_err();
-    assert!(error.contains("  - o.a: must have required properties a, b"), "{error}");
-}
-
-#[test]
-fn jsonschema_time_format_rejects_a_multibyte_seconds_field() {
-    assert!(!jsonschema::formats::matches("time", "00:00:0\u{e9}Z"));
-    assert!(jsonschema::formats::matches("time", "00:00:00Z"));
-    let schema = json!({ "type": "string", "format": "date-time" });
-    assert!(!jsonschema::check(&schema, &json!("2024-01-01T00:00:0\u{e9}")));
-}
-
-#[test]
-fn jsonschema_meta_check_refuses_default_like_definition_registry() {
-    assert_eq!(
-        jsonschema::validate_json_schema(&json!({ "default": 1 }), "$.contract"),
-        Err("Invalid JSON schema at $.contract.default: is not a supported JSON Schema keyword".into())
+fn required_error_names_first_missing() {
+    let schema = parse(concat!(
+        r#"{"type": "object", "required": ["o"], "#,
+        r#""properties": {"o": {"type": "object", "required": ["a", "b"]}}}"#,
+    ))
+    .unwrap();
+    let args = json_object!("o" => json_object!());
+    let error = jsonschema::prepare_tool_arguments("t", &schema, args.as_object().unwrap())
+        .unwrap_err();
+    assert!(
+        error.contains("  - o.a: must have required properties a, b"),
+        "{error}"
     );
 }
 
 #[test]
-fn jsonschema_formats_and_patterns_are_checked_not_refused() {
-    let schema =
-        json!({ "type": "object", "properties": { "h": { "type": "string", "format": "hostname", "pattern": "^a" } } });
+fn time_format_rejects_multibyte_seconds() {
+    assert!(!jsonschema::formats::matches("time", "00:00:0\u{e9}Z"));
+    assert!(jsonschema::formats::matches("time", "00:00:00Z"));
+    let schema = json_object!("type" => "string", "format" => "date-time");
+    assert!(!jsonschema::check(&schema, &Value::from("2024-01-01T00:00:0\u{e9}")));
+}
+
+#[test]
+fn meta_check_refuses_default() {
+    assert_eq!(
+        jsonschema::validate_json_schema(&json_object!("default" => 1), "$.contract"),
+        Err(
+            "Invalid JSON schema at $.contract.default: is not a supported JSON Schema keyword"
+                .into()
+        )
+    );
+}
+
+#[test]
+fn formats_and_patterns_are_checked() {
+    let schema = parse(concat!(
+        r#"{"type": "object", "properties": {"h": {"#,
+        r#""type": "string", "format": "hostname", "pattern": "^a"}}}"#,
+    ))
+    .unwrap();
     assert_eq!(jsonschema::unchecked_keyword(&schema, "$"), None);
-    assert!(jsonschema::check(&schema, &json!({ "h": "a.example" })));
-    let errors = jsonschema::errors(&schema, &json!({ "h": "b_" }));
-    let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+    assert!(jsonschema::check(&schema, &json_object!("h" => "a.example")));
+
+    let errs = jsonschema::errors(&schema, &json_object!("h" => "b_"));
+    let messages: Vec<&str> = errs.iter().map(|err| err.message.as_str()).collect();
     assert_eq!(
         messages,
         ["must match format \"hostname\"", "must match pattern \"^a\""]
     );
-    let unevaluated = json!({ "properties": { "a": { "unevaluatedProperties": false } } });
+
+    let unevaluated =
+        parse(r#"{"properties": {"a": {"unevaluatedProperties": false}}}"#).unwrap();
     assert_eq!(
         jsonschema::unchecked_keyword(&unevaluated, "$").as_deref(),
         Some("$.properties.a.unevaluatedProperties")
@@ -77,13 +95,13 @@ fn jsonschema_formats_and_patterns_are_checked_not_refused() {
 }
 
 #[test]
-fn jsonschema_string_lengths_count_graphemes() {
-    let schema = json!({ "type": "string", "maxLength": 1 });
-    assert!(jsonschema::check(&schema, &json!("e\u{301}")));
+fn string_lengths_count_graphemes() {
+    let schema = json_object!("type" => "string", "maxLength" => 1);
+    assert!(jsonschema::check(&schema, &Value::from("e\u{301}")));
 }
 
 #[test]
-fn jsonschema_limits_print_as_javascript_numbers() {
-    let errors = jsonschema::errors(&json!({ "minimum": 1e-7 }), &json!(0));
-    assert_eq!(errors[0].message, "must be >= 1e-7");
+fn limits_print_as_js_numbers() {
+    let errs = jsonschema::errors(&json_object!("minimum" => 1e-7), &Value::from(0));
+    assert_eq!(errs[0].message, "must be >= 1e-7");
 }

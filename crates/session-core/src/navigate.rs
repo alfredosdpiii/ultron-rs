@@ -14,13 +14,14 @@
 //! and `abort` cancels the navigation (AgentSession `abortBranchSummary`). (Pi extensions' `session_before_tree`
 //! and `session_tree` hooks are not supported by ultron-rs.)
 
+use crate::json_ext::JsonExt;
 use super::Core;
 use super::compacting::{AttemptFn, RetryStep, Summarizer};
 use crate::compaction_op::CompactionOp;
 use crate::durable_store::lock as lock_session;
 use jsrt::date::now_ms;
 use protocol::watch::{Ended, Failure, WatchEvent};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::Write;
 use session_journal::ns::ENTRY_LABEL;
 use session_journal::run::MAIN_LANE;
@@ -69,11 +70,11 @@ struct Request {
 /// AgentSession's new leaf for a selected entry: before a user or custom message (whose text goes back to the
 /// editor), else the entry itself.
 fn resolve(entry: &Value) -> (Option<String>, Option<String>) {
-    let parent = entry["parentId"].as_str().map(str::to_string);
-    match entry["type"].as_str() {
-        Some("message") if entry["message"]["role"] == "user" => (parent, Some(text_of(&entry["message"]["content"]))),
-        Some("custom_message") => (parent, Some(text_of(&entry["content"]))),
-        _ => (entry["id"].as_str().map(str::to_string), None),
+    let parent = entry.at("parentId").as_str().map(str::to_string);
+    match entry.at("type").as_str() {
+        Some("message") if entry.at("message").at("role").as_str() == Some("user") => (parent, Some(text_of(entry.at("message").at("content")))),
+        Some("custom_message") => (parent, Some(text_of(entry.at("content")))),
+        _ => (entry.at("id").as_str().map(str::to_string), None),
     }
 }
 
@@ -83,8 +84,8 @@ fn text_of(content: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
             .iter()
-            .filter(|p| p["type"] == "text")
-            .filter_map(|p| p["text"].as_str())
+            .filter(|p| p.at("type").as_str() == Some("text"))
+            .filter_map(|p| p.at("text").as_str())
             .collect(),
         _ => String::new(),
     }
@@ -137,7 +138,7 @@ impl Core {
         self.compacting = None;
         let mut answer = json!({"tipId": result?});
         if let Some(text) = editor_text {
-            answer["editorText"] = json!(text);
+            answer.set("editorText", json!(text));
         }
         Ok(answer)
     }
@@ -264,7 +265,7 @@ impl Core {
             json!({"readFiles": summary.read_files, "modifiedFiles": summary.modified_files}),
         );
         if let Some(usage) = summary.usage {
-            let usage = serde_json::to_value(&usage).unwrap_or(Value::Null);
+            let usage = ultron_json::JsonEncode::to_json(&usage);
             if let Err(error) = op.record_usage(&mut lock_session(session), &usage) {
                 return Err((Stopped::Failed(error), Some(Box::new(op))));
             }
@@ -319,7 +320,7 @@ impl Core {
         let mut tree = crate::view::tree(&pi);
         let mut stack: Vec<&mut Value> = tree.as_array_mut().into_iter().flatten().collect();
         while let Some(node) = stack.pop() {
-            let id = node["entry"]["id"].as_str().unwrap_or("").to_string();
+            let id = node.at("entry").at("id").as_str().unwrap_or("").to_string();
             if let Some(map) = node.as_object_mut() {
                 match labels.get(&id) {
                     None => {

@@ -5,13 +5,14 @@
 //! (`--connect radius://<server id>`, `client-runtime.ts` `openClientRuntime`): the interactive TUI on a terminal
 //! (`runClientTui`), else a listing, an attachment or one prompted turn (`runClient`).
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use crate::client::runtime::ClientResult;
 use crate::client::session::{RemoteRoute, RemoteSelection};
 use daemon::server::{ServerOptions, activate_server, start_foreground_server};
 use daemon::workers::WorkerModel;
 use protocol::Route;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use server::radius_relay::AuthInput;
 use server::radius_relay::{RelayHostStatus, StatusSink, relay_status_line};
 use std::collections::HashMap;
@@ -66,7 +67,7 @@ fn auth_json(auth: &AuthInput) -> Value {
     }
 }
 
-fn put_opt_str(map: &mut serde_json::Map<String, Value>, key: &str, value: &Option<String>) {
+fn put_opt_str(map: &mut ultron_json::JsonMap, key: &str, value: &Option<String>) {
     if let Some(value) = value {
         map.insert(key.to_string(), json!(value));
     }
@@ -81,7 +82,7 @@ fn connect_json(connect: &Option<TransportAddress>) -> Option<Value> {
 }
 
 fn server_to_json(c: &ServerCommand) -> Value {
-    let mut map = serde_json::Map::new();
+    let mut map = ultron_json::JsonMap::new();
     map.insert("command".into(), json!("server"));
     if let Some(auth) = &c.auth {
         map.insert("auth".into(), auth_json(auth));
@@ -97,7 +98,7 @@ fn server_to_json(c: &ServerCommand) -> Value {
 }
 
 fn client_to_json(c: &ClientCommand) -> Value {
-    let mut map = serde_json::Map::new();
+    let mut map = ultron_json::JsonMap::new();
     map.insert("command".into(), json!("client"));
     if let Some(auth) = &c.auth {
         map.insert("auth".into(), auth_json(auth));
@@ -474,34 +475,38 @@ fn invalid_connect_address(value: &str) -> String {
     format!("Invalid --connect address \"{value}\"")
 }
 
-fn has_url_authority_extras(url: &url::Url) -> bool {
+fn has_url_authority_extras(url: &ultron_encoding::Url) -> bool {
     !url.username().is_empty() || url.password().is_some_and(|p| !p.is_empty()) || url.port().is_some()
 }
 
-fn parse_radius_address(value: &str, url: &url::Url, host: &str) -> Result<TransportAddress, String> {
+fn parse_radius_address(value: &str, url: &ultron_encoding::Url, host: &str) -> Result<TransportAddress, String> {
     let path = url.path();
     let has_extra = has_url_authority_extras(url)
         || (!path.is_empty() && path != "/")
         || url.query().is_some_and(|q| !q.is_empty())
         || url.fragment().is_some_and(|f| !f.is_empty());
-    if has_extra || value != format!("radius://{host}{path}") {
+    if has_extra || !value.eq_ignore_ascii_case(&format!("radius://{host}{path}")) {
         return Err(invalid_connect_address(value));
     }
-    if !protocol::is_server_id(host) {
+    let raw_host = value
+        .strip_prefix("radius://")
+        .and_then(|rest| rest.strip_suffix(path))
+        .unwrap_or(host);
+    if !protocol::is_server_id(raw_host) {
         return Err("Radius transport address requires a lowercase UUIDv4 server ID".into());
     }
-    Ok(TransportAddress::Radius(host.to_string()))
+    Ok(TransportAddress::Radius(raw_host.to_string()))
 }
 
-fn has_invalid_unix_syntax(value: &str, url: &url::Url) -> bool {
+fn has_invalid_unix_syntax(value: &str, url: &ultron_encoding::Url) -> bool {
     !value.starts_with("unix:///")
         || value.starts_with("unix:////")
         || value.contains('?')
         || value.contains('#')
-        || url.as_str() != value
+        || url.to_string() != value
 }
 
-fn parse_unix_address(value: &str, url: &url::Url, host: &str) -> Result<TransportAddress, String> {
+fn parse_unix_address(value: &str, url: &ultron_encoding::Url, host: &str) -> Result<TransportAddress, String> {
     if !host.is_empty() || has_url_authority_extras(url) {
         return Err("Unix transport address must not include an authority".into());
     }
@@ -520,7 +525,7 @@ fn parse_unix_address(value: &str, url: &url::Url, host: &str) -> Result<Transpo
 
 /// `parseTransportAddress`: `radius://<lowercase UUIDv4 server id>` or `unix:///<absolute path>`.
 pub fn parse_transport_address(value: &str) -> Result<TransportAddress, String> {
-    let url = url::Url::parse(value).map_err(|_| invalid_connect_address(value))?;
+    let url = ultron_encoding::Url::parse(value).map_err(|_| invalid_connect_address(value))?;
     let host = url.host_str().unwrap_or_default();
     match url.scheme() {
         "radius" => parse_radius_address(value, &url, host),
@@ -680,7 +685,7 @@ pub fn pending_relay_status(statuses: Vec<RelayHostStatus>) -> Option<RelayHostS
 }
 
 fn route_from_explicit_path(path: &Path) -> Result<Route, String> {
-    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let Some(server_id) = protocol::sockets::server_id_of(&name) else {
         return Err("--connect path must end with <uuidv4-server-id>.sock".into());
     };
@@ -776,7 +781,7 @@ pub enum ServerChoice {
 }
 
 fn summary_session_id(summary: &Value) -> String {
-    summary["sessionId"].as_str().unwrap_or_default().to_string()
+    summary.at("sessionId").as_str().unwrap_or_default().to_string()
 }
 
 fn single_server_error(tui: bool) -> String {
@@ -788,7 +793,7 @@ fn single_server_error(tui: bool) -> String {
 }
 
 fn newest_session(servers: &[(String, Vec<Value>)]) -> Option<(usize, String)> {
-    let modified = |s: &Value| s["modifiedAt"].as_f64().unwrap_or(0.0);
+    let modified = |s: &Value| s.at("modifiedAt").as_f64().unwrap_or(0.0);
     servers
         .iter()
         .enumerate()
@@ -865,7 +870,7 @@ fn server_sessions(route: &Route) -> Result<Vec<Value>, String> {
         .map(|subscription| {
             connection
                 .state(&subscription, "state")
-                .and_then(|state| state["sessions"].as_array().cloned())
+                .and_then(|state| state.at("sessions").as_array().cloned())
                 .unwrap_or_default()
         })
         .map_err(crate::client::lost::message);
@@ -904,12 +909,12 @@ fn resolve_client_route(
 fn stream_event_listener(streamed: Arc<std::sync::Mutex<Option<String>>>) -> crate::client::runtime::EventListener {
     Arc::new(move |event: &Value| {
         let mut current = jsrt::sync::lock(&streamed);
-        if event["type"] == "message_start" && current.is_some() {
+        if event.at("type").as_str() == Some("message_start") && current.is_some() {
             *current = Some(String::new());
         }
-        if event["type"] == "message_update"
-            && event["frame"]["type"] == "text_delta"
-            && let Some(delta) = event["frame"]["delta"].as_str()
+        if event.at("type").as_str() == Some("message_update")
+            && event.at("frame").at("type").as_str() == Some("text_delta")
+            && let Some(delta) = event.at("frame").at("delta").as_str()
         {
             current.get_or_insert_with(String::new).push_str(delta);
             let mut stdout = std::io::stdout();

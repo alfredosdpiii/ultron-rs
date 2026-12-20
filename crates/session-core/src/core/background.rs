@@ -1,5 +1,6 @@
 //! Background memory, playbook routing, refinement and procedure-mining helpers for [`super::Core`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl Core {
@@ -50,10 +51,10 @@ impl Core {
         let recent_turns: Vec<String> = entries
             .iter()
             .rev()
-            .filter(|entry| entry["type"] == "message")
+            .filter(|entry| entry.at("type").as_str() == Some("message"))
             .filter_map(|entry| {
-                let message = &entry["message"];
-                let role = message["role"].as_str()?;
+                let message = &entry.at("message");
+                let role = message.at("role").as_str()?;
                 if role != "user" && role != "assistant" {
                     return None;
                 }
@@ -89,21 +90,21 @@ impl Core {
             if let Some(last_proc_id) = entries
                 .iter()
                 .rev()
-                .take_while(|entry| entry["type"] != "message" || entry["message"]["role"] != "user")
+                .take_while(|entry| entry.at("type").as_str() != Some("message") || entry.at("message").at("role").as_str() != Some("user"))
                 .chain(
                     entries
                         .iter()
                         .rev()
-                        .skip_while(|entry| entry["type"] != "message" || entry["message"]["role"] != "user")
+                        .skip_while(|entry| entry.at("type").as_str() != Some("message") || entry.at("message").at("role").as_str() != Some("user"))
                         .skip(1)
                         .take(3),
                 )
                 .find(|entry| {
-                    entry["type"] == "message"
-                        && entry["message"]["role"] == "custom"
-                        && entry["message"]["customType"] == protocol::custom_types::PROCEDURE
+                    entry.at("type").as_str() == Some("message")
+                        && entry.at("message").at("role").as_str() == Some("custom")
+                        && entry.at("message").at("customType").as_str() == Some(protocol::custom_types::PROCEDURE)
                 })
-                .and_then(|entry| entry["message"]["details"]["procedureId"].as_str())
+                .and_then(|entry| entry.at("message").at("details").at("procedureId").as_str())
             {
                 let (requests, tokens) = traces
                     .last()
@@ -127,11 +128,11 @@ impl Core {
             entries
                 .iter()
                 .rev()
-                .find(|entry| entry["type"] == "compaction")
+                .find(|entry| entry.at("type").as_str() == Some("compaction"))
                 .and_then(|entry| {
                     Some((
-                        entry["id"].as_str()?.to_string(),
-                        entry["summary"].as_str()?.to_string(),
+                        entry.at("id").as_str()?.to_string(),
+                        entry.at("summary").as_str()?.to_string(),
                     ))
                 })
         };

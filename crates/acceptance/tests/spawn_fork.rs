@@ -3,6 +3,7 @@
 //! its parent's finished conversation (without the cell still running, which spawned it) and its brief says its
 //! kernel is new; without fork the child sees only its brief; fork is refused when it must be a boolean.
 
+use crate::common::JsonExt;
 use crate::common;
 
 use common::{Install, Provider, Reply, Request, rpc_tool_results};
@@ -26,8 +27,8 @@ fn spawn(kwargs: &str) -> (Request, String) {
         }
         let last = request.users().last().cloned().unwrap_or_default();
         if last.ends_with("Spawn the helper") {
-            let last_role = request.body["messages"].as_array().unwrap().last().unwrap()["role"].clone();
-            if last_role == "tool" {
+            let last_role = request.body.at("messages").as_array().unwrap().last().unwrap().at("role").clone();
+            if last_role.as_str() == Some("tool") {
                 return Reply::Text("DELEGATED".into());
             }
             return Reply::Rlm(cell.clone());
@@ -61,9 +62,9 @@ fn acceptance_spawn_fork_child_starts_on_the_parents_finished_conversation() {
     assert!(raw.contains("Your REPL kernel is new"));
     // The cell that spawned it is still running: its call is not in the child's conversation.
     assert!(!raw.contains("fork=True"), "{raw}");
-    let messages = child.body["messages"].as_array().unwrap();
+    let messages = child.body.at("messages").as_array().unwrap();
     assert!(
-        !messages.iter().any(|m| m["role"] == "tool"),
+        !messages.iter().any(|m| m.at("role") == "tool"),
         "no tool result without its call: {messages:?}"
     );
 }
@@ -80,8 +81,8 @@ fn acceptance_spawn_without_fork_the_child_sees_only_its_brief() {
 #[test]
 fn acceptance_spawn_fork_must_be_a_boolean() {
     let provider = Provider::start(|request| {
-        let last_role = request.body["messages"].as_array().unwrap().last().unwrap()["role"].clone();
-        if last_role == "tool" {
+        let last_role = request.body.at("messages").as_array().unwrap().last().unwrap().at("role").clone();
+        if last_role.as_str() == Some("tool") {
             return Reply::Text("done".into());
         }
         Reply::Rlm(

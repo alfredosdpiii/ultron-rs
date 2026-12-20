@@ -7,7 +7,7 @@ use crate::components::{bold, format_key_text, strikethrough};
 use crate::lane::ModelInfo;
 use std::rc::Rc;
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 use tui::{Component, Text};
 
 type EnabledIds = Option<Vec<String>>;
@@ -115,7 +115,7 @@ pub struct ScopedModelsSelector {
     enabled: EnabledIds,
     filtered: Vec<Item>,
     selected: usize,
-    search: tui::Input,
+    search: tui::input::Input,
     dirty: bool,
     /// The catalog refresh's line and its color.
     refresh: Option<(String, Fg)>,
@@ -131,7 +131,7 @@ impl ScopedModelsSelector {
         enabled: Option<Vec<String>>,
         refresh_status: Option<&str>,
     ) -> Self {
-        let mut search = tui::Input::new(keys.clone());
+        let mut search = tui::input::Input::new(keys.clone());
         search.focused = true;
         let mut selector = ScopedModelsSelector {
             theme,
@@ -196,7 +196,7 @@ impl ScopedModelsSelector {
         self.filtered = if query.is_empty() {
             items
         } else {
-            tui::fuzzy_filter(&items, &query, |item| match &item.model {
+            tui::fuzzy::fuzzy_filter(&items, &query, |item| match &item.model {
                 Some(model) => search_text(model),
                 None => item.full_id.clone(),
             })
@@ -395,7 +395,7 @@ impl ScopedModelsSelector {
 
     /// `ScopedModelsSelectorComponent.handleMouse` (a `Container`): a press on the search `Input` moves its cursor;
     /// the model rows are text.
-    pub fn handle_mouse(&mut self, event: &tui::MouseEvent) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, event: &tui::mouse::MouseEvent) -> Option<tui::mouse::MouseResult> {
         let t = Rc::clone(&self.theme);
         let width = event.width;
         let text = |s: &str| Text::new(s, 0, 0, None).render(width).len() as i64;
@@ -405,7 +405,7 @@ impl ScopedModelsSelector {
         if event.y < top || event.y >= top + rows {
             return None;
         }
-        let local = tui::MouseEvent {
+        let local = tui::mouse::MouseEvent {
             y: event.y - top,
             ..*event
         };

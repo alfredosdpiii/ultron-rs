@@ -5,34 +5,35 @@
 //! `toolchain.json` text, the environment directory's files and the cache lookup compared exactly. Plus the daemon
 //! side: a review whose checkout has a lockfile gets the prepared environment as its test checkout.
 
+use crate::common::JsonIndexExt;
 use crate::github_common;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use regex::Regex;
+use ultron_regex::Regex;
 use review::prepare::environment_hash;
 use review::prepare_env::{PrepareOptions, RunnerPreparer, cached_environment, prepare_environment};
 use review::runner::{RunOptions, RunResult, Runner};
 use review::settings::Mise;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/prepare_env.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("prepare_env.json")).expect("json")
+    ultron_json::parse(&std::fs::read_to_string(path).expect("prepare_env.json")).expect("json")
 }
 
 fn build(base: &str, tree: &Value) {
     for entry in tree.as_array().expect("tree") {
-        let path = Path::new(base).join(entry["path"].as_str().expect("path"));
+        let path = Path::new(base).join(entry.k("path").as_str().expect("path"));
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         if entry.get("dir").is_some() {
             std::fs::create_dir_all(&path).expect("dir");
         } else if let Some(target) = entry.get("link").and_then(Value::as_str) {
             std::os::unix::fs::symlink(target.replace("<root>", base), &path).expect("symlink");
         } else {
-            std::fs::write(&path, entry["content"].as_str().expect("content")).expect("write");
+            std::fs::write(&path, entry.k("content").as_str().expect("content")).expect("write");
         }
     }
 }
@@ -57,7 +58,7 @@ impl Scripted {
 impl Runner for Scripted {
     fn run(&self, argv: &[String], options: &RunOptions) -> RunResult {
         let joined = self.norm(&argv.join(" "));
-        let env: serde_json::Map<String, Value> = options
+        let env: ultron_json::JsonMap = options
             .env
             .iter()
             .map(|(key, value)| (key.clone(), Value::String(self.norm(value))))
@@ -71,7 +72,7 @@ impl Runner for Scripted {
         let Some(index) = self
             .rules
             .iter()
-            .position(|rule| joined.starts_with(rule["match"].as_str().expect("match")))
+            .position(|rule| joined.starts_with(rule.k("match").as_str().expect("match")))
         else {
             return RunResult {
                 code: 127,
@@ -79,7 +80,7 @@ impl Runner for Scripted {
                 stderr: format!("{}: not scripted", argv[0]),
             };
         };
-        let results = self.rules[index]["results"].as_array().expect("results");
+        let results = self.rules[index].k("results").as_array().expect("results");
         let count = {
             let mut used = self.used.lock().unwrap();
             let count = used.entry(index).or_insert(0);
@@ -90,9 +91,9 @@ impl Runner for Scripted {
         for made in result.get("mkdirs").and_then(Value::as_array).into_iter().flatten() {
             std::fs::create_dir_all(made.as_str().expect("mkdir").replace("<root>", &self.base)).expect("mkdirs");
         }
-        let text = |key: &str| result[key].as_str().expect("text").replace("<root>", &self.base);
+        let text = |key: &str| result.k(key).as_str().expect("text").replace("<root>", &self.base);
         RunResult {
-            code: result["code"].as_i64().expect("code") as i32,
+            code: result.k("code").as_i64().expect("code") as i32,
             stdout: text("stdout"),
             stderr: text("stderr"),
         }
@@ -109,7 +110,7 @@ fn zero(value: &Value, norm: &dyn Fn(&str) -> String) -> Value {
             object.insert("at".into(), json!("<at>"));
         }
     }
-    serde_json::from_str(&norm(&serde_json::to_string(&value).expect("json"))).expect("json")
+    ultron_json::parse(&norm(&ultron_json::stringify_exact(&value))).expect("json")
 }
 
 fn files_of(dir: &str) -> Vec<String> {
@@ -141,21 +142,21 @@ fn review_prepare_env_scenarios_match_typescript() {
         text = text.replace(&format!("{short}\""), &format!("{full}\""));
         text = text.replace(&format!("{short}\\\""), &format!("{full}\\\""));
     }
-    let recorded: Value = serde_json::from_str(&text).unwrap();
+    let recorded: Value = ultron_json::parse(&text).unwrap();
     let ms = Regex::new(r#""ms": \d+"#).unwrap();
     let at = Regex::new(r#""at": "[^"]*""#).unwrap();
-    for scenario in recorded["scenarios"].as_array().expect("scenarios") {
-        let name = scenario["name"].as_str().expect("name");
-        let temp = tempfile::tempdir().expect("tempdir");
+    for scenario in recorded.k("scenarios").as_array().expect("scenarios") {
+        let name = scenario.k("name").as_str().expect("name");
+        let temp = crate::common::tempdir().expect("tempdir");
         let base = std::fs::canonicalize(temp.path())
             .expect("canonical")
             .to_string_lossy()
             .into_owned();
-        build(&base, &scenario["tree"]);
+        build(&base, &scenario.k("tree"));
         let repo = format!("{base}/repo");
         std::fs::create_dir_all(&repo).expect("repo");
         let cache = format!("{base}/cache");
-        let env: HashMap<String, String> = scenario["env"]
+        let env: HashMap<String, String> = scenario.k("env")
             .as_object()
             .expect("env")
             .iter()
@@ -163,24 +164,24 @@ fn review_prepare_env_scenarios_match_typescript() {
             .collect();
         let runner = Scripted {
             base: base.clone(),
-            rules: scenario["rules"].as_array().expect("rules").clone(),
+            rules: scenario.k("rules").as_array().expect("rules").clone(),
             used: Mutex::default(),
             calls: Mutex::default(),
             hash: Mutex::default(),
         };
-        for (index, run) in scenario["runs"].as_array().expect("runs").iter().enumerate() {
+        for (index, run) in scenario.k("runs").as_array().expect("runs").iter().enumerate() {
             let label = format!("{name} run {index}");
-            let options = &run["options"];
+            let options = &run.k("options");
             let python = options.get("python").and_then(Value::as_str).map(String::from);
             let hash = environment_hash(Path::new(&repo), python.as_deref());
             *runner.hash.lock().unwrap() = hash.clone();
             let norm = |text: &str| text.replace(&base, "<root>").replace(&hash, "<hash>");
             let env_dir = format!("{cache}/envs/{hash}");
-            for step in run["before"].as_array().expect("before") {
+            for step in run.k("before").as_array().expect("before") {
                 std::fs::create_dir_all(&env_dir).expect("env dir");
                 std::fs::write(
                     format!("{env_dir}/toolchain.json"),
-                    step["record"].as_str().expect("record"),
+                    step.k("record").as_str().expect("record"),
                 )
                 .expect("record");
             }
@@ -210,26 +211,26 @@ fn review_prepare_env_scenarios_match_typescript() {
                 Ok(prepared) => (zero(&prepared.json, &norm), Value::Null),
                 Err(error) => (Value::Null, json!(error)),
             };
-            assert_eq!(result, run["result"], "{label}: result");
-            assert_eq!(error, run["error"], "{label}: error");
+            assert_eq!(result, run.k("result"), "{label}: result");
+            assert_eq!(error, run.k("error"), "{label}: error");
             assert_eq!(
                 Value::Array(runner.calls.lock().unwrap().clone()),
-                run["calls"],
+                run.k("calls"),
                 "{label}: calls"
             );
-            assert_eq!(json!(*logs.lock().unwrap()), run["logs"], "{label}: logs");
+            assert_eq!(json!(*logs.lock().unwrap()), run.k("logs"), "{label}: logs");
             let record = std::fs::read_to_string(format!("{env_dir}/toolchain.json"))
                 .ok()
                 .map(|text| {
                     let text = norm(&text);
-                    let text = ms.replace(&text, r#""ms": 0"#).into_owned();
-                    at.replace(&text, r#""at": "<at>""#).into_owned()
+                    let text = ms.replace_all(&text, r#""ms": 0"#);
+                    at.replace_all(&text, r#""at": "<at>""#)
                 });
-            assert_eq!(json!(record), run["record"], "{label}: toolchain.json");
-            assert_eq!(json!(files_of(&env_dir)), run["files"], "{label}: files");
+            assert_eq!(json!(record), run.k("record"), "{label}: toolchain.json");
+            assert_eq!(json!(files_of(&env_dir)), run.k("files"), "{label}: files");
             let cached = cached_environment(&repo, &cache, python.as_deref())
                 .map_or(Value::Null, |prepared| zero(&prepared.json, &norm));
-            assert_eq!(cached, run["cached"], "{label}: cachedEnvironment");
+            assert_eq!(cached, run.k("cached"), "{label}: cachedEnvironment");
         }
     }
 }
@@ -237,7 +238,7 @@ fn review_prepare_env_scenarios_match_typescript() {
 /// The typed view the reviewer gets matches the record: the toolchain as its install paths.
 #[test]
 fn review_prepare_env_summary_is_what_the_reviewer_binds() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = crate::common::tempdir().expect("tempdir");
     let base = std::fs::canonicalize(temp.path())
         .unwrap()
         .to_string_lossy()
@@ -294,7 +295,7 @@ fn review_prepare_env_summary_is_what_the_reviewer_binds() {
 /// environment is done with it: before, it removed the directory under that review's tests.
 #[test]
 fn review_prepare_env_is_not_rebuilt_while_a_review_uses_it() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = crate::common::tempdir().expect("tempdir");
     let base = std::fs::canonicalize(temp.path())
         .unwrap()
         .to_string_lossy()
@@ -352,7 +353,7 @@ fn review_prepare_env_is_not_rebuilt_while_a_review_uses_it() {
 #[test]
 fn review_prepare_env_daemon_review_uses_the_prepared_environment() {
     use github_common::{BOT, FakePull, setup};
-    let tools = tempfile::tempdir().expect("tools");
+    let tools = crate::common::tempdir().expect("tools");
     let tools_dir = std::fs::canonicalize(tools.path())
         .unwrap()
         .to_string_lossy()
@@ -393,12 +394,12 @@ fn review_prepare_env_daemon_review_uses_the_prepared_environment() {
         let outcome = review::reviewer::review_pull(&context.deps, &candidate, Default::default());
         assert!(outcome.is_ok(), "{:?}", outcome.err());
         let spec = context.engine.specs()[0].clone();
-        assert_eq!(spec["runTests"], json!(true));
+        assert_eq!(spec.k("runTests"), json!(true));
         if expect_prepared {
-            let dir = spec["testCheckout"].as_str().expect("testCheckout").to_string();
+            let dir = spec.k("testCheckout").as_str().expect("testCheckout").to_string();
             assert!(dir.starts_with(&format!("{}/envs/", context.deps.paths.cache)), "{dir}");
-            assert_eq!(spec["testEnvKind"], json!("prepared"));
-            assert_eq!(spec["testToolchain"], json!(["/usr"]));
+            assert_eq!(spec.k("testEnvKind"), json!("prepared"));
+            assert_eq!(spec.k("testToolchain"), json!(["/usr"]));
             assert!(Path::new(&format!("{dir}/toolchain.json")).exists());
             let logs = context.logs();
             assert!(
@@ -444,7 +445,7 @@ impl Runner for WithTools {
 #[test]
 fn review_prepare_env_app_without_a_package_layout_installs_its_declared_dependencies() {
     // attic-proving-ground: a flat layout of several top-level directories, which setuptools refuses to build.
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::common::tempdir().unwrap();
     let base = temp.path().to_str().unwrap();
     let repo = format!("{base}/repo");
     build(
@@ -494,7 +495,7 @@ fn review_prepare_env_app_without_a_package_layout_installs_its_declared_depende
 #[test]
 fn review_prepare_env_poetry_apps_use_declared_python_and_install_dependencies_without_building_root() {
     for nested in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::common::tempdir().unwrap();
         let base = temp.path().to_str().unwrap();
         let repo = format!("{base}/repo");
         let project = if nested { "ml/app/" } else { "" };
@@ -565,20 +566,26 @@ fn review_prepare_env_poetry_apps_use_declared_python_and_install_dependencies_w
         let calls = runner.calls.lock().unwrap();
         let call = calls
             .iter()
-            .find(|call| call["argv"].as_array().unwrap().iter().any(|arg| arg == "--no-root"))
+            .find(|call| {
+                call.k("argv")
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg.as_str() == Some("--no-root"))
+            })
             .unwrap();
-        assert_eq!(call["env"]["POETRY_VIRTUALENVS_CREATE"], "false");
-        assert!(call["env"]["VIRTUAL_ENV"].as_str().unwrap().ends_with("/.venv"));
+        assert_eq!(call.k("env").k("POETRY_VIRTUALENVS_CREATE"), "false");
+        assert!(call.k("env").k("VIRTUAL_ENV").as_str().unwrap().ends_with("/.venv"));
         assert!(calls.iter().any(|call| {
-            call["argv"]
+            call.k("argv")
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|arg| arg == "<root>/opt/python/bin/python3")
+                .any(|arg| arg.as_str() == Some("<root>/opt/python/bin/python3"))
         }));
         assert!(!calls.iter().any(|call| {
-            let args = call["argv"].as_array().unwrap();
-            args.iter().any(|arg| arg == "-e")
+            let args = call.k("argv").as_array().unwrap();
+            args.iter().any(|arg| arg.as_str() == Some("-e"))
                 && args.iter().any(|arg| {
                     arg.as_str().is_some_and(|s| {
                         s.starts_with(&format!("<root>/repo/{}", project.trim_end_matches('/')))
@@ -591,7 +598,7 @@ fn review_prepare_env_poetry_apps_use_declared_python_and_install_dependencies_w
 
 #[test]
 fn review_prepare_env_prepares_nested_node_packages_independently() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let base = dir.path().to_string_lossy().into_owned();
     let repo = format!("{base}/repo");
     build(
@@ -663,9 +670,9 @@ fn review_prepare_env_prepares_nested_node_packages_independently() {
     assert!(!Path::new(&format!("{}/orphan", prepared.dir)).exists());
     assert!(!Path::new(&format!("{}/scripts", prepared.dir)).exists());
     assert_eq!(calls.len(), 3);
-    assert_eq!(calls[0]["cwd"], "<root>/cache-ok/envs/<hash>/backend");
-    assert_eq!(calls[1]["cwd"], "<root>/cache-ok/envs/<hash>/frontend");
-    assert_eq!(calls[2]["cwd"], "<root>/cache-ok/envs/<hash>/mobile");
+    assert_eq!(calls[0].k("cwd"), "<root>/cache-ok/envs/<hash>/backend");
+    assert_eq!(calls[1].k("cwd"), "<root>/cache-ok/envs/<hash>/frontend");
+    assert_eq!(calls[2].k("cwd"), "<root>/cache-ok/envs/<hash>/mobile");
 
     let (partial, _) = run_case("cache-partial", 1, "npm err");
     assert_eq!(

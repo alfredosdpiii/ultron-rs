@@ -6,6 +6,7 @@
 //!   with no setting, records nothing: see [`startup_changelog`]);
 //! - `maybeWarnAboutAnthropicSubscriptionAuth`'s credential lookup.
 
+use crate::json_ext::JsonExt;
 use interactive::lane::StartupNotice;
 
 use crate::Env;
@@ -62,7 +63,7 @@ pub fn startup_changelog(env: &Env) -> Option<StartupNotice> {
     let collapse = settings
         .settings()
         .get("collapseChangelog")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(ultron_json::JsonValue::as_bool)
         == Some(true);
     shown.markdown.map(|markdown| StartupNotice::WhatsNew {
         markdown,
@@ -85,7 +86,7 @@ pub fn subscription_auth_warns(env: &Env, provider: &str) -> bool {
         .unwrap_or_default()
         .into_iter()
         .find(|(id, _)| id == provider)
-        .and_then(|(_, credential)| credential["type"].as_str().map(str::to_string));
+        .and_then(|(_, credential)| credential.at("type").as_str().map(str::to_string));
     if stored_type.as_deref() == Some("oauth") {
         return true;
     }

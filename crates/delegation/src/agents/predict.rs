@@ -1,7 +1,7 @@
 use super::{Adapter, AdapterRequest, json_from};
+use crate::json_ext::JsonExt;
 use jsrt::{json, string};
 use kernel::Signal;
-use serde_json::json;
 use std::sync::Arc;
 
 /// One predict model call: the system and user prompts of `createPredictAdapter`.
@@ -33,17 +33,20 @@ pub fn predict_adapter(complete: Complete) -> Adapter {
             None => String::new(),
             Some(repair) => format!(
                 "\n\nYour previous answer was rejected (attempt {}): {}\nPrevious answer: {}",
-                json::stringify(&repair["attempt"]),
-                repair["error"].as_str().unwrap_or_default(),
-                json::stringify(&repair["previous"])
+                json::stringify(repair.at("attempt")),
+                repair.at("error").as_str().unwrap_or_default(),
+                json::stringify(repair.at("previous"))
             ),
         };
         let user = format!(
             "{}\n\nInput:\n{}\n\nOutput schema:\n{}\n\nOutput contract:\n{}{repair}",
-            definition["instructions"].as_str().unwrap_or_default(),
+            definition.at("instructions").as_str().unwrap_or_default(),
             json::stringify(request.input),
-            json::stringify(&definition["outputSchema"]),
-            definition["outputDescription"].as_str().unwrap_or_default(),
+            json::stringify(definition.at("outputSchema")),
+            definition
+                .at("outputDescription")
+                .as_str()
+                .unwrap_or_default(),
         );
         let reply = complete(PredictCall {
             system: PREDICT_SYSTEM_PROMPT,

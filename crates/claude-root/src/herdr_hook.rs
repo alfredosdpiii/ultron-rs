@@ -9,7 +9,7 @@
 
 use crate::hooks::HookEvent;
 use herdr::{Metadata, Reporter, Session, State};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::RunEnv;
 use std::sync::Mutex;
 
@@ -18,7 +18,7 @@ pub const DISPLAY_AGENT: &str = "Ultron (Claude)";
 /// Notification types that wait for the user.
 const BLOCKING_NOTIFICATIONS: [&str; 3] = ["permission_prompt", "idle_prompt", "elicitation_dialog"];
 
-fn text(input: &Map<String, Value>, key: &str) -> Option<String> {
+fn text(input: &Map, key: &str) -> Option<String> {
     input
         .get(key)
         .and_then(Value::as_str)
@@ -71,7 +71,7 @@ impl HerdrHook {
 
     /// A hook event before the server answers it: `Some(answer)` for the events only herdr uses (answered here),
     /// `None` for the others (answered by the server as before).
-    pub fn before(&self, event: HookEvent, input: &Map<String, Value>) -> Option<Value> {
+    pub fn before(&self, event: HookEvent, input: &Map) -> Option<Value> {
         match event {
             HookEvent::SessionStart => self.with(true, |reporter| {
                 if let Some(id) = text(input, "session_id") {
@@ -107,8 +107,9 @@ impl HerdrHook {
     }
 
     /// The Stop hook's answer is `answer`: a turn the persona continues stays `working`.
-    pub fn stopped(&self, input: &Map<String, Value>, answer: &Value) {
-        if self.pane.is_none() || answer["decision"] == "block" {
+    pub fn stopped(&self, input: &Map, answer: &Value) {
+        use crate::json_ext::JsonExt;
+        if self.pane.is_none() || answer.at("decision").as_str() == Some("block") {
             return;
         }
         let final_text = text(input, "last_assistant_message")

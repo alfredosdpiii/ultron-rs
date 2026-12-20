@@ -42,7 +42,7 @@ fn hex(key: &[u8]) -> String {
 
 #[test]
 fn session_core_snapshot_key_auto_store_uses_the_session_path_keyring() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let vault = fake_secret_tool(&bin);
@@ -65,7 +65,7 @@ fn session_core_snapshot_key_auto_store_uses_the_session_path_keyring() {
 
 #[test]
 fn session_core_snapshot_key_defaults_to_the_profile_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let vault = fake_secret_tool(&bin);

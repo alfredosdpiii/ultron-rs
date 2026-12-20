@@ -1,13 +1,13 @@
 //! Retry (`app.retry`, F5): the retryable-tail rule of omp turn-recovery.ts.
 
 use interactive::retry::failed_turn_tail;
-use serde_json::json;
 
-fn assistant(stop: &str) -> serde_json::Value {
+
+fn assistant(stop: &str) -> ultron_json::JsonValue {
     json!({"role": "assistant", "content": [], "stopReason": stop})
 }
 
-fn result(error: bool) -> serde_json::Value {
+fn result(error: bool) -> ultron_json::JsonValue {
     json!({"role": "toolResult", "toolName": "rlm", "content": [], "isError": error})
 }
 

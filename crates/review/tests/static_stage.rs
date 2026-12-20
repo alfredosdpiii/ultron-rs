@@ -2,9 +2,10 @@
 //! confirmed findings (`autoreview_blind.py`: the judge seat over the claim and the code only), through the engine
 //! Python over a fake `rlm`; `review.loki` as the engine serves it. No tool is required: ruff and mypy are scripted.
 
+use crate::common::JsonIndexExt;
 use kernel::{HostHandler, Signal};
 use review::loki_scan::LokiScan;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -34,8 +35,8 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
 
 /// A repository whose head commit breaks calc.py's syntax on line 2, adds `count` (undefined) on line 5 and a new
 /// lib.py; config.json was already broken at the base. (dir, base, head)
-fn repository() -> (tempfile::TempDir, String, String) {
-    let dir = tempfile::tempdir().expect("dir");
+fn repository() -> (crate::common::TempDir, String, String) {
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("calc.py"), "def total(items):\n    return sum(items)\n").expect("calc");
@@ -59,7 +60,7 @@ fn repository() -> (tempfile::TempDir, String, String) {
 /// Runs `body` (Python; `a` is the engine module, `st` the stage's, with `repo`, `base`, `head` set and every
 /// external tool scripted by `FAKE_TOOLS`) and parses what it prints.
 pub(crate) fn engine(repo: &Path, base: &str, head: &str, body: &str) -> Value {
-    let rlm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm");
+    let rlm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm");
     let script = format!(
         "import sys, json, asyncio\nsys.path.insert(0, {rlm:?})\nimport autoreview_api as a\nimport autoreview_static as st\n\
          repo, base, head = {repo:?}, {base:?}, {head:?}\n{FAKE_TOOLS}\n{body}",
@@ -77,7 +78,7 @@ pub(crate) fn engine(repo: &Path, base: &str, head: &str, body: &str) -> Value {
         .output()
         .expect("python runs");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice(&output.stdout).expect("json")
+    ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).expect("json")
 }
 
 /// ruff finds `undefined_thing` in lib.py (line 2) and, on a line the change did not add, one in calc.py; mypy is
@@ -105,7 +106,7 @@ fn review_static_stage_confirms_what_the_tools_find_on_added_lines_and_degrades_
                 \x20                 'clean': out['clean'], 'ran': [argv[0] for argv in RAN]}))\n";
     let got = engine(dir.path(), &base, &head, body);
     assert_eq!(
-        got["stages"],
+        got.k("stages"),
         json!({
             "compile": ["findings", null, ["calc.py", "config.json", "lib.py"]],
             "lint": ["findings", null, ["lib.py"]],
@@ -115,7 +116,7 @@ fn review_static_stage_confirms_what_the_tools_find_on_added_lines_and_degrades_
     );
     // config.json was broken at the base too: not this change's. ruff's line 9 is not an added line.
     assert_eq!(
-        got["findings"],
+        got.k("findings"),
         json!([
             [
                 "calc.py",
@@ -135,8 +136,8 @@ fn review_static_stage_confirms_what_the_tools_find_on_added_lines_and_degrades_
     );
     // Only lib.py compiled, and ruff flagged it: clean for compile alone. A file a tool found anything in (config.json
     // at the base too, calc.py) is clean for nothing, so it contradicts no claim.
-    assert_eq!(got["clean"], json!({"lib.py": ["compile"]}));
-    assert_eq!(got["ran"], json!(["/fake/ruff"]));
+    assert_eq!(got.k("clean"), json!({"lib.py": ["compile"]}));
+    assert_eq!(got.k("ran"), json!(["/fake/ruff"]));
 }
 
 /// A fake `rlm`: the correctness finder raises a syntax error in lib.py (it compiles) and an undefined name in
@@ -191,43 +192,43 @@ fn review_static_stage_drops_contradicted_findings_and_the_blind_check_refutes_a
     let got = engine(dir.path(), &base, &head, &format!("{RLM}{judge}{RUN}"));
     // The syntax-error claim is contradicted by the compiler (lib.py compiles): dropped before the verifier.
     assert_eq!(
-        got["contradicted"],
+        got.k("contradicted"),
         json!([{"file": "lib.py", "line": 1, "claim": "ok() has a syntax error: the definition does not parse.",
             "source": "fast", "by": "compile ran clean on lib.py"}])
     );
-    assert_eq!(got["dropped"], 1);
-    let findings = got["findings"].as_array().unwrap();
+    assert_eq!(got.k("dropped"), 1);
+    let findings = got.k("findings").as_array().unwrap();
     let place = |file: &str, line: i64, source: &str| {
         findings
             .iter()
-            .find(|f| f[0] == file && f[1] == line && f[2] == source)
+            .find(|f| f.i(0) == file && f.i(1) == line && f.i(2) == source)
             .unwrap_or_else(|| panic!("{file}:{line} {source} in {findings:?}"))
     };
-    assert_eq!(place("calc.py", 2, "static:compile")[3], "confirmed");
-    assert_eq!(place("lib.py", 2, "static:lint")[3], "confirmed");
+    assert_eq!(place("calc.py", 2, "static:compile").i(3), "confirmed");
+    assert_eq!(place("lib.py", 2, "static:lint").i(3), "confirmed");
     // Loki findings now require a second-pass verifier (not host_confirmed), so the blind judge checks them too.
     let loki_refuted = place("lib.py", 1, "static:loki");
     assert_eq!(
-        (loki_refuted[3].clone(), loki_refuted[4].clone()),
+        (loki_refuted.i(3).clone(), loki_refuted.i(4).clone()),
         (json!("uncertain"), json!("refuted"))
     );
     // The verifier confirmed the model finding; the blind check (escalated) refuted it: uncertain.
     let refuted = place("calc.py", 5, "fast");
     assert_eq!(
-        (refuted[3].clone(), refuted[4].clone()),
+        (refuted.i(3).clone(), refuted.i(4).clone()),
         (json!("uncertain"), json!("refuted"))
     );
-    assert!(refuted[5].as_str().unwrap().starts_with("the blind check refuted it"));
+    assert!(refuted.i(5).as_str().unwrap().starts_with("the blind check refuted it"));
     // Asked twice (calc.py fast finding + lib.py Loki finding), blind: never the finder's reasoning.
-    let asked = got["asked"].as_array().unwrap();
+    let asked = got.k("asked").as_array().unwrap();
     assert_eq!(asked.len(), 2);
     let calc_asked = asked
         .iter()
-        .find(|item| item["state"].as_str().unwrap_or("").contains("calc.py line 5"))
+        .find(|item| item.k("state").as_str().unwrap_or("").contains("calc.py line 5"))
         .expect("calc.py asked");
-    assert_eq!(calc_asked["expect"], json!({"shown": true}));
-    assert_eq!(calc_asked["kind"], "review.finding");
-    let state = calc_asked["state"].as_str().unwrap();
+    assert_eq!(calc_asked.k("expect"), json!({"shown": true}));
+    assert_eq!(calc_asked.k("kind"), "review.finding");
+    let state = calc_asked.k("state").as_str().unwrap();
     assert!(
         state.contains("CLAIM about calc.py line 5: mean() divides by count"),
         "{state}"
@@ -235,13 +236,13 @@ fn review_static_stage_drops_contradicted_findings_and_the_blind_check_refutes_a
     assert!(state.contains("return total(items) / count"), "{state}");
     assert!(!state.contains("SECRET-REASONING"), "{state}");
     assert_eq!(
-        got["blind"],
+        got.k("blind"),
         json!({"asked": 2, "supported": 0, "refuted": 2, "review": 0, "calls": 4, "costUsd": 0.004,
             "unpricedCalls": 2, "unavailable": null})
     );
     // Its spend is the review's: in costUsd, with the unpriced call named.
     assert_eq!(
-        got["usage"],
+        got.k("usage"),
         json!([0.004, {"calls": 4, "costUsd": 0.004, "unpricedCalls": 2}])
     );
 }
@@ -252,16 +253,16 @@ fn review_blind_check_without_a_judge_leaves_the_verdicts_and_says_why() {
     let judge = "JUDGE = {'rung': 'abstained', 'settled': False, 'reason': 'no judge backend is configured (judge.provider, judge.fallbackModel)',\n\
                  \x20        'answers': {}, 'receipts': []}\n";
     let got = engine(dir.path(), &base, &head, &format!("{RLM}{judge}{RUN}"));
-    let findings = got["findings"].as_array().unwrap();
-    let model = findings.iter().find(|f| f[2] == "fast").expect("the model finding");
-    assert_eq!((model[3].clone(), model[4].clone()), (json!("confirmed"), Value::Null));
-    assert_eq!(got["blind"]["asked"], 0);
+    let findings = got.k("findings").as_array().unwrap();
+    let model = findings.iter().find(|f| f.i(2) == "fast").expect("the model finding");
+    assert_eq!((model.i(3).clone(), model.i(4).clone()), (json!("confirmed"), Value::Null));
+    assert_eq!(got.k("blind").k("asked"), 0);
     assert_eq!(
-        got["blind"]["unavailable"],
+        got.k("blind").k("unavailable"),
         "no judge backend is configured (judge.provider, judge.fallbackModel)"
     );
     assert_eq!(
-        got["usage"],
+        got.k("usage"),
         json!([0.0, {"calls": 0, "costUsd": 0.0, "unpricedCalls": 0}])
     );
 }
@@ -269,7 +270,7 @@ fn review_blind_check_without_a_judge_leaves_the_verdicts_and_says_why() {
 struct Refuse;
 
 impl HostHandler for Refuse {
-    fn handle(&self, kind: &str, _payload: Map<String, Value>, _signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _payload: Map, _signal: &Signal) -> Result<Value, String> {
         Err(format!("{kind} is not available"))
     }
 }
@@ -284,7 +285,7 @@ fn review_loki_scan_reports_net_new_findings_only() {
     let got = handler
         .handle("review.loki", payload.as_object().unwrap().clone(), &Signal::new())
         .expect("scanned");
-    let violations: Vec<&str> = got["violations"]
+    let violations: Vec<&str> = got.k("violations")
         .as_array()
         .unwrap()
         .iter()
@@ -292,7 +293,10 @@ fn review_loki_scan_reports_net_new_findings_only() {
         .collect();
     assert_eq!(violations.len(), 3, "{violations:?}");
     // One more credential than the base had, and two conflict markers.
-    let secrets: Vec<&&str> = violations.iter().filter(|v| v.contains(": loki/secret: ")).collect();
+    let secrets: Vec<&&str> = violations
+        .iter()
+        .filter(|v| v.contains(": loki/secret: ") || v.contains(": loki/aws-access-key: "))
+        .collect();
     assert_eq!(secrets.len(), 1, "{violations:?}");
     assert!(secrets[0].starts_with("cfg.txt:"), "{violations:?}");
     let markers = violations.iter().filter(|v| v.contains("loki/conflict-marker")).count();
@@ -316,8 +320,8 @@ fn review_loki_scan_reports_net_new_findings_only() {
 
 /// A head commit where `_close_record` catches every exception (line 9), so `abandon_start` always releases the claim,
 /// and `_write_run` treats any OSError as a missing record (line 18). (dir, base, head)
-fn rechunk_repository() -> (tempfile::TempDir, String, String) {
-    let dir = tempfile::tempdir().expect("dir");
+fn rechunk_repository() -> (crate::common::TempDir, String, String) {
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("rechunk.py"), RECHUNK_BASE).expect("base");
@@ -446,7 +450,7 @@ fn review_drops_a_lead_the_deep_pass_refuted_and_keeps_a_different_failure() {
     let (dir, base, head) = rechunk_repository();
     let got = engine(dir.path(), &base, &head, RECHUNK_RLM);
     assert_eq!(
-        got["findings"],
+        got.k("findings"),
         json!([
             [6, "_close_record truncates the record file "],
             [18, "_write_run treats any OSError reading ru"]
@@ -454,7 +458,7 @@ fn review_drops_a_lead_the_deep_pass_refuted_and_keeps_a_different_failure() {
         "{got}"
     );
     assert_eq!(
-        got["refuted"],
+        got.k("refuted"),
         json!([{"file": "rechunk.py", "line": 27, "by": "claims",
             "claim": "abandon_start releases the project claim only after _close_record returns, so a failure in \
                       _close_record leaves the claim held.",
@@ -463,14 +467,14 @@ fn review_drops_a_lead_the_deep_pass_refuted_and_keeps_a_different_failure() {
     );
     // The investigators saw each lead with the id a refutation names.
     assert!(
-        got["leads"].as_array().unwrap().iter().all(serde_json::Value::is_i64),
+        got.k("leads").as_array().unwrap().iter().all(|v| v.as_i64().is_some()),
         "{got}"
     );
 }
 
 #[test]
 fn review_static_stage_emits_loki_and_ruff_nits_without_breaking_contradictions() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("mod.py"), "def run(x):\n    return x\n").expect("py base");
@@ -502,7 +506,7 @@ fn review_static_stage_emits_loki_and_ruff_nits_without_breaking_contradictions(
     let reply = handler
         .handle("review.loki", payload.as_object().unwrap().clone(), &Signal::new())
         .expect("loki fallback");
-    let violations: Vec<String> = reply["violations"]
+    let violations: Vec<String> = reply.k("violations")
         .as_array()
         .unwrap()
         .iter()
@@ -543,9 +547,9 @@ print(json.dumps({
 }))
 ";
     let got = engine(dir.path(), &base, &head, body);
-    assert_eq!(got["lint_clean_for_mod"], true, "{got}");
+    assert_eq!(got.k("lint_clean_for_mod"), true, "{got}");
     assert_eq!(
-        got["findings"],
+        got.k("findings"),
         json!([
             ["mod.py", 1, "nit", "nit", "maintainability", "static:lint"],
             ["mod.py", 4, "nit", "nit", "maintainability", "static:lint"],
@@ -558,7 +562,7 @@ print(json.dumps({
 
 #[test]
 fn review_static_orphaned_private_helpers_flags_dead_helper_only() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(
@@ -612,7 +616,7 @@ print(json.dumps([[f['file'], f['line'], f['level'], f['severity'], f['source'],
 
 #[test]
 fn review_static_stage_checks_shell_and_go_syntax_net_new() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("run.sh"), "#!/usr/bin/env bash\necho ok\n").expect("sh base");
@@ -660,7 +664,7 @@ print(json.dumps([[f['file'], f['line'], f['level'], f['source']] for f in out['
 
 #[test]
 fn review_static_compile_preserves_unicode_line_separators() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("oracle.py"), "TOKENS = []\n").expect("base");
@@ -683,9 +687,9 @@ compile_stage = next(s for s in out['stages'] if s['name'] == 'compile')
 print(json.dumps({'status': compile_stage['status'], 'findings': out['findings'], 'clean': out['clean']}))
 ";
     let got = engine(dir.path(), &base, &head, body);
-    assert_eq!(got["status"], json!("clean"), "{got}");
-    assert_eq!(got["findings"], json!([]), "{got}");
-    assert_eq!(got["clean"], json!({"oracle.py": ["compile"]}), "{got}");
+    assert_eq!(got.k("status"), json!("clean"), "{got}");
+    assert_eq!(got.k("findings"), json!([]), "{got}");
+    assert_eq!(got.k("clean"), json!({"oracle.py": ["compile"]}), "{got}");
 }
 
 #[test]
@@ -715,6 +719,6 @@ loki_findings = [f for f in res['findings'] if f.get('source') == 'static:loki']
 print(json.dumps({'verify_models': rlm.verify_models, 'loki_kept': len(loki_findings)}))
 ";
     let got = engine(dir.path(), &base, &head, body);
-    assert_eq!(got["verify_models"], json!(["claude-code/haiku"]), "{got}");
-    assert_eq!(got["loki_kept"], json!(0), "{got}");
+    assert_eq!(got.k("verify_models"), json!(["claude-code/haiku"]), "{got}");
+    assert_eq!(got.k("loki_kept"), json!(0), "{got}");
 }

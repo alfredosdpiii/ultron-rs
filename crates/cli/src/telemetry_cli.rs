@@ -2,14 +2,14 @@
 //! query it for repeated work, tool friction, timelines, cost and frozen scopes.
 
 use crate::Env;
-use agent_telemetry::query::{self, CostGroupBy, QueryFilter};
-use agent_telemetry::{
+use telemetry::query::{self, CostGroupBy, QueryFilter};
+use telemetry::{
     ActionRow, CostReport, ExportReport, PatternRow, ScopeRow, SessionRow, SummaryReport, SyncReport,
 };
-use rusqlite::Connection;
-use serde::Serialize;
 use std::io::Write;
 use std::path::PathBuf;
+use ultron_json::JsonEncode;
+use ultron_sqlite::Connection;
 
 const USAGE: &str = "Usage: ultron telemetry <command> [options]
 
@@ -233,7 +233,7 @@ impl Store {
             .clone()
             .unwrap_or_else(|| env.agent_dir().join("telemetry.sqlite"));
         Ok(Store {
-            conn: agent_telemetry::open(&db)?,
+            conn: telemetry::open(&db)?,
             now: jsrt::date::now_ms(),
             cwd: (!options.all).then(|| env.cwd.to_string_lossy().into_owned()),
         })
@@ -243,7 +243,7 @@ impl Store {
         let agent_dir = env.agent_dir();
         let session_dir = crate::instance(env, false).default_session_dir(&agent_dir);
         let roots = session_core::compose::store_roots(&agent_dir, &env.home, session_dir.parent());
-        agent_telemetry::sync(&mut self.conn, &roots, self.cwd.as_deref(), None, self.now)
+        telemetry::sync(&mut self.conn, &roots, self.cwd.as_deref(), None, self.now)
     }
 
     fn filter(&self, options: &Options) -> QueryFilter {
@@ -309,7 +309,7 @@ fn query_command(options: &Options, store: &Store, out: &mut dyn Write) -> Resul
             emit(out, json, &Deleted { deleted: name.clone() })
         }
         Sub::ScopeDelete(name) => Err(format!("No scope {name}")),
-        Sub::Export(path) => emit(out, json, &agent_telemetry::export_atel(conn, path, &filter)?),
+        Sub::Export(path) => emit(out, json, &telemetry::export_atel(conn, path, &filter)?),
         Sub::Help | Sub::Sync => unreachable!("answered before querying"),
     }
 }
@@ -319,9 +319,9 @@ trait Human {
     fn human(&self, w: &mut dyn Write) -> std::io::Result<()>;
 }
 
-fn emit<T: Serialize + Human>(out: &mut dyn Write, json: bool, value: &T) -> Result<i32, String> {
+fn emit<T: JsonEncode + Human>(out: &mut dyn Write, json: bool, value: &T) -> Result<i32, String> {
     if json {
-        let text = serde_json::to_string_pretty(value).map_err(io)?;
+        let text = ultron_json::to_json_string_pretty(value);
         writeln!(out, "{text}").map_err(io)?;
     } else {
         value.human(out).map_err(io)?;
@@ -329,9 +329,14 @@ fn emit<T: Serialize + Human>(out: &mut dyn Write, json: bool, value: &T) -> Res
     Ok(0)
 }
 
-#[derive(Serialize)]
 struct Deleted {
     deleted: String,
+}
+
+impl JsonEncode for Deleted {
+    fn to_json(&self) -> ultron_json::JsonValue {
+        json!({ "deleted": self.deleted })
+    }
 }
 
 impl Human for Deleted {
@@ -447,8 +452,8 @@ impl Human for Vec<ActionRow> {
                 a.id.clone(),
                 a.tool_name.clone(),
                 a.status.clone(),
-                a.exit_code.map_or_default(|c| c.to_string()),
-                a.duration_ms.map_or_default(|d| format!("{d}ms")),
+                a.exit_code.map_or_else(String::new, |c| c.to_string()),
+                a.duration_ms.map_or_else(String::new, |d| format!("{d}ms")),
                 cell(a.command.as_deref().or(a.input_preview.as_deref()).unwrap_or("")),
             ]
         })
@@ -493,7 +498,7 @@ impl Human for Vec<PatternRow> {
             vec![
                 p.count.to_string(),
                 p.error_count.to_string(),
-                p.avg_duration_ms.map_or_default(|d| format!("{d:.0}ms")),
+                p.avg_duration_ms.map_or_else(String::new, |d| format!("{d:.0}ms")),
                 p.tool_name.clone(),
                 cell(&p.normalized_command),
             ]
@@ -545,7 +550,7 @@ fn table_of<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use ultron_json::JsonValue as Value;
     use session_journal::{SessionRepo, TestClock};
     use std::path::Path;
 
@@ -617,7 +622,7 @@ mod tests {
     fn json_of(env: &Env, line: &str) -> Value {
         let (code, out, err) = run_line(env, line);
         assert_eq!(code, Some(0), "{line}: {err}");
-        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{line}: {e}: {out}"))
+        ultron_json::from_json_str(&out).unwrap_or_else(|e| panic!("{line}: {e}: {out}"))
     }
 
     fn call(id: &str, command: &str) -> Value {
@@ -654,7 +659,7 @@ mod tests {
 
     #[test]
     fn telemetry_cli_syncs_queries_scopes_and_exports() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_temp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let (home, project) = (dir.path().join("home"), dir.path().join("project"));
         std::fs::create_dir_all(&project).unwrap();
         let agent_dir = dir.path().join("agent");
@@ -671,29 +676,30 @@ mod tests {
         let db = dir.path().join("t.sqlite");
         let db = db.display();
 
+        use crate::json_ext::JsonExt;
         let sync = json_of(&env, &format!("sync --json --db {db}"));
         assert_eq!(
-            (sync["scanned"].as_i64(), sync["ingested"].as_i64()),
+            (sync.at("scanned").as_i64(), sync.at("ingested").as_i64()),
             (Some(1), Some(1)),
             "{sync}"
         );
         let again = json_of(&env, &format!("sync --json --all --db {db}"));
         assert_eq!(
-            (again["ingested"].as_i64(), again["skipped"].as_i64()),
+            (again.at("ingested").as_i64(), again.at("skipped").as_i64()),
             (Some(1), Some(1)),
             "{again}"
         );
 
         let summary = json_of(&env, &format!("summary --json --no-sync --db {db}"));
         assert_eq!(
-            (summary["sessions"].as_i64(), summary["actions"].as_i64()),
+            (summary.at("sessions").as_i64(), summary.at("actions").as_i64()),
             (Some(1), Some(4)),
             "{summary}"
         );
-        assert_eq!(summary["errors"].as_i64(), Some(1), "{summary}");
+        assert_eq!(summary.at("errors").as_i64(), Some(1), "{summary}");
         let everywhere = json_of(&env, &format!("summary --json --all --db {db}"));
         assert_eq!(
-            everywhere["sessions"].as_i64(),
+            everywhere.at("sessions").as_i64(),
             Some(2),
             "--all spans projects: {everywhere}"
         );
@@ -701,12 +707,12 @@ mod tests {
         let failed = json_of(&env, &format!("actions --failed --json --db {db}"));
         let failed = failed.as_array().unwrap();
         assert_eq!(failed.len(), 1, "{failed:?}");
-        assert_eq!(failed[0]["id"], "s1:t");
-        assert_eq!(failed[0]["exit_code"], 101);
+        assert_eq!(failed[0].at("id").as_str(), Some("s1:t"));
+        assert_eq!(failed[0].at("exit_code").as_i64(), Some(101));
 
         let patterns = json_of(&env, &format!("patterns --json --db {db}"));
-        assert_eq!(patterns[0]["normalized_command"], "git show <hex> --stat", "{patterns}");
-        assert_eq!(patterns[0]["count"], 3);
+        assert_eq!(patterns.idx(0).at("normalized_command").as_str(), Some("git show <hex> --stat"), "{patterns}");
+        assert_eq!(patterns.idx(0).at("count").as_i64(), Some(3));
         let rare = json_of(&env, &format!("patterns --json --min-count 4 --db {db}"));
         assert_eq!(rare, json!([]));
 
@@ -721,13 +727,13 @@ mod tests {
         );
 
         let frozen = json_of(&env, &format!("scope freeze q1 --json --db {db}"));
-        assert_eq!(frozen["session_ids"], json!(["s1"]), "{frozen}");
+        assert_eq!(frozen.at("session_ids"), &json!(["s1"]), "{frozen}");
         let listed = json_of(&env, &format!("scope list --json --db {db}"));
-        assert_eq!(listed[0]["name"], "q1");
+        assert_eq!(listed.idx(0).at("name").as_str(), Some("q1"));
         let shown = json_of(&env, &format!("scope show q1 --json --db {db}"));
         assert_eq!(shown, frozen);
         let scoped = json_of(&env, &format!("summary --json --all --scope q1 --db {db}"));
-        assert_eq!(scoped["sessions"].as_i64(), Some(1), "{scoped}");
+        assert_eq!(scoped.at("sessions").as_i64(), Some(1), "{scoped}");
         let (code, text, _) = run_line(&env, &format!("scope delete q1 --db {db}"));
         assert_eq!((code, text.as_str()), (Some(0), "Deleted scope q1\n"));
         assert_eq!(json_of(&env, &format!("scope list --json --db {db}")), json!([]));
@@ -737,17 +743,18 @@ mod tests {
 
         let atel = dir.path().join("out/atel.sqlite");
         let export = json_of(&env, &format!("export --atel {} --json --db {db}", atel.display()));
-        assert_eq!(export["exported_events"], 4, "{export}");
+        assert_eq!(export.at("exported_events").as_i64(), Some(4), "{export}");
         let events: i64 = Connection::open(&atel)
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
-            .unwrap();
+            .query_row("SELECT COUNT(*) FROM events", &[], |row| row.get(0))
+            .unwrap()
+            .expect("count row");
         assert_eq!(events, 4);
     }
 
     #[test]
     fn telemetry_cli_help_and_foreign_lines() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_temp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let env = Env {
             cwd: dir.path().to_path_buf(),
             home: dir.path().to_path_buf(),

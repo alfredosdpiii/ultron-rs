@@ -8,8 +8,8 @@
 
 use crate::backend::{HindsightBackend, HindsightOptions};
 use kernel_apis::MemoryError;
-use serde_json::Value;
 use std::path::Path;
+use ultron_json::JsonValue;
 
 pub const HINDSIGHT_BANK_ENV: &str = "ULTRON_HINDSIGHT_BANK";
 pub const HINDSIGHT_URL_ENV: &str = "ULTRON_HINDSIGHT_URL";
@@ -19,7 +19,9 @@ pub const DEFAULT_HINDSIGHT_URL: &str = "http://localhost:8888";
 const DEFAULT_BANK: &str = "ultron";
 
 fn trimmed(value: Option<&str>) -> Option<&str> {
-    value.map(jsrt::string::trim).filter(|v| !v.is_empty())
+    value
+        .map(jsrt::string::trim)
+        .filter(|text| !text.is_empty())
 }
 
 /// `hindsightUrl(configured, setting)` of session-worker.ts, also `hindsightUrlFrom(env, setting, DEFAULT)` of
@@ -56,6 +58,7 @@ pub fn resolve(env: Option<&str>, setting: Option<&str>) -> (Option<String>, Sou
     } else {
         Source::Default
     };
+
     (hindsight_url(env, setting), source)
 }
 
@@ -64,7 +67,10 @@ pub fn resolve_in(
     var: &dyn Fn(&str) -> Option<String>,
     manager: &config::settings::SettingsManager,
 ) -> (Option<String>, Source) {
-    resolve(var(HINDSIGHT_URL_ENV).as_deref(), setting_url(manager).as_deref())
+    resolve(
+        var(HINDSIGHT_URL_ENV).as_deref(),
+        setting_url(manager).as_deref(),
+    )
 }
 
 /// `SettingsManager.getHindsightUrl()`: the global `hindsightUrl` setting, trimmed, when a non-blank string.
@@ -72,15 +78,17 @@ pub fn setting_url(manager: &config::settings::SettingsManager) -> Option<String
     manager
         .global_settings()
         .get("hindsightUrl")
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
         .map(jsrt::string::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|text| !text.is_empty())
         .map(String::from)
 }
 
 /// `process.env.ULTRON_HINDSIGHT_BANK || "ultron"`.
 pub fn bank(env: Option<&str>) -> String {
-    env.filter(|v| !v.is_empty()).unwrap_or(DEFAULT_BANK).to_string()
+    env.filter(|text| !text.is_empty())
+        .unwrap_or(DEFAULT_BANK)
+        .to_string()
 }
 
 pub use kernel_apis::memory::{directory_identity, worker_scope_tags};
@@ -102,15 +110,28 @@ impl Endpoint {
     }
 
     /// From `ULTRON_HINDSIGHT_URL`, the global `hindsightUrl` setting under `agent_dir`, and `ULTRON_HINDSIGHT_BANK`.
-    pub fn from_env(var: &dyn Fn(&str) -> Option<String>, cwd: &Path, agent_dir: &Path) -> Option<Endpoint> {
+    pub fn from_env(
+        var: &dyn Fn(&str) -> Option<String>,
+        cwd: &Path,
+        agent_dir: &Path,
+    ) -> Option<Endpoint> {
         let manager = config::settings::SettingsManager::create(cwd, agent_dir, false);
         Self::at(resolve_in(var, &manager).0, var)
     }
 
     /// The session worker's backend (`createWorkerServices`): this bank, created on first use, tagged for the
     /// session, its project directory and the home directory.
-    pub fn session_backend(&self, session_id: &str, cwd: &str, home: &str) -> Result<HindsightBackend, MemoryError> {
-        let mut options = HindsightOptions::new(&self.url, &self.bank, worker_scope_tags(session_id, cwd, home));
+    pub fn session_backend(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        home: &str,
+    ) -> Result<HindsightBackend, MemoryError> {
+        let mut options = HindsightOptions::new(
+            &self.url,
+            &self.bank,
+            worker_scope_tags(session_id, cwd, home),
+        );
         options.ensure_bank = true;
         HindsightBackend::new(options)
     }

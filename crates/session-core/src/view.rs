@@ -1,7 +1,8 @@
 //! `experimental/pi-session-view.ts`: Pi's read-side views (tree, context messages, last assistant text, stats)
 //! over a format-4 session converted to Pi entries ([`super::pi_view`]), with the shapes and numbers Pi reports.
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_file::SessionManager;
 
 fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -45,13 +46,13 @@ pub fn last_assistant_text(manager: &SessionManager) -> Option<String> {
     let messages = messages(manager);
     let last = messages.iter().rev().find(|m| {
         str_of(m, "role") == Some("assistant")
-            && !(str_of(m, "stopReason") == Some("aborted") && m["content"].as_array().is_none_or(Vec::is_empty))
+            && !(str_of(m, "stopReason") == Some("aborted") && m.at("content").as_array().is_none_or(Vec::is_empty))
     })?;
-    Some(last["content"].as_array().map_or_default(|blocks| {
+    Some(last.at("content").as_array().map_or_else(Default::default, |blocks| {
         blocks
             .iter()
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str())
+            .filter(|b| b.at("type").as_str() == Some("text"))
+            .filter_map(|b| b.at("text").as_str())
             .collect()
     }))
 }
@@ -61,10 +62,10 @@ pub fn fork_messages(manager: &SessionManager) -> Vec<Value> {
     manager
         .entries()
         .into_iter()
-        .filter(|e| str_of(e, "type") == Some("message") && str_of(&e["message"], "role") == Some("user"))
+        .filter(|e| str_of(e, "type") == Some("message") && str_of(e.at("message"), "role") == Some("user"))
         .filter_map(|e| {
-            let text = protocol::pi_message::text(&e["message"]);
-            (!text.is_empty()).then(|| json!({"entryId": e["id"], "text": text}))
+            let text = protocol::pi_message::text(e.at("message"));
+            (!text.is_empty()).then(|| json!({"entryId": e.at("id"), "text": text}))
         })
         .collect()
 }
@@ -82,11 +83,11 @@ impl Totals {
     /// `addUsageToTotals`.
     fn add(&mut self, usage: &Value) {
         let n = |v: &Value| v.as_f64().unwrap_or(0.0);
-        self.input += n(&usage["input"]);
-        self.output += n(&usage["output"]);
-        self.cache_read += n(&usage["cacheRead"]);
-        self.cache_write += n(&usage["cacheWrite"]);
-        self.cost += n(&usage["cost"]["total"]);
+        self.input += n(usage.at("input"));
+        self.output += n(usage.at("output"));
+        self.cache_read += n(usage.at("cacheRead"));
+        self.cache_write += n(usage.at("cacheWrite"));
+        self.cost += n(usage.at("cost").at("total"));
     }
 }
 
@@ -102,11 +103,11 @@ struct MessageCounts {
 impl MessageCounts {
     fn observe_entry(&mut self, entry: &Value, totals: &mut Totals) {
         match str_of(entry, "type") {
-            Some("usage") => totals.add(&entry["usage"]),
+            Some("usage") => totals.add(entry.at("usage")),
             Some("branch_summary" | "compaction") if entry.get("usage").is_some_and(|u| !u.is_null()) => {
-                totals.add(&entry["usage"]);
+                totals.add(entry.at("usage"));
             }
-            Some("message") => self.observe_message(&entry["message"], totals),
+            Some("message") => self.observe_message(entry.at("message"), totals),
             _ => {}
         }
     }
@@ -123,10 +124,10 @@ impl MessageCounts {
             }
             Some("assistant") => {
                 self.assistants += 1;
-                self.tool_calls += message["content"]
+                self.tool_calls += message.at("content")
                     .as_array()
-                    .map_or(0, |c| c.iter().filter(|b| b["type"] == "toolCall").count());
-                totals.add(&message["usage"]);
+                    .map_or(0, |c| c.iter().filter(|b| b.at("type").as_str() == Some("toolCall")).count());
+                totals.add(message.at("usage"));
             }
             _ => {}
         }
@@ -180,7 +181,7 @@ fn context_usage(manager: &SessionManager, context_window: u64) -> Option<Value>
                 entry.messages.iter().any(|m| {
                     str_of(m, "role") == Some("assistant")
                         && !matches!(str_of(m, "stopReason"), Some("aborted" | "error"))
-                        && compaction::calculate_context_tokens(&m["usage"]) > 0
+                        && compaction::calculate_context_tokens(m.at("usage")) > 0
                 })
             })
             .filter_map(|entry| entry.source.get("id"))

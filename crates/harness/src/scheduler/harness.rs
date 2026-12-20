@@ -5,16 +5,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use durable::{
-    ConversationId, ConversationOwnership, Doc, Owner, ROOT_CONVERSATION_ID, Session, SessionEnd, SessionError,
-    Storage, SubmissionId, SubmissionQuery, SubmissionRecord, SubmissionStatus, TaskId, TaskRecord, Tx, TxScope,
+    ConversationId, ConversationOwnership, Doc, Owner, ROOT_CONVERSATION_ID, Session, SessionEnd,
+    SessionError, Storage, SubmissionId, SubmissionQuery, SubmissionRecord, SubmissionStatus,
+    TaskId, TaskRecord, Tx, TxScope,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use super::cancel::Ctx;
 use super::registry::RegistryReader;
 use super::{
-    BlockedReason, Clock, HarnessError, Report, Result, Scheduler, SchedulerOptions, SettleOutcome, WithdrawInputs,
-    commit_on,
+    BlockedReason, Clock, HarnessError, Report, Result, Scheduler, SchedulerOptions, SettleOutcome,
+    WithdrawInputs, commit_on,
 };
 use crate::chat::inbox::withdraw_queued_inputs;
 
@@ -63,7 +64,8 @@ pub struct Inspection {
     pub submissions: Vec<SubmissionRecord>,
 }
 
-pub(crate) type FallibleClock = Arc<dyn Fn() -> std::result::Result<u64, HarnessError> + Send + Sync>;
+pub(crate) type FallibleClock =
+    Arc<dyn Fn() -> std::result::Result<u64, HarnessError> + Send + Sync>;
 
 /// Harness options. `registry` may keep changing while the Harness runs.
 #[derive(Clone)]
@@ -92,6 +94,29 @@ impl HarnessOptions {
     }
 }
 
+fn scan_submissions_by_status(
+    tx: &mut Tx<'_>,
+    status: SubmissionStatus,
+) -> Result<Vec<SubmissionRecord>> {
+    let query = SubmissionQuery {
+        status: Some(status),
+        ..SubmissionQuery::default()
+    };
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = tx.committed(|storage| {
+            storage.scan_submissions(&query, super::SCAN_PAGE_SIZE, cursor.as_ref())
+        })?;
+        items.extend(page.items);
+        let Some(next) = page.next else {
+            break;
+        };
+        cursor = Some(next);
+    }
+    Ok(items)
+}
+
 fn wall_clock() -> u64 {
     jsrt::date::now_ms() as u64
 }
@@ -113,8 +138,8 @@ pub fn safe_now(now: Option<FallibleClock>, report: Report) -> Clock {
     };
     let reported = AtomicBool::new(false);
     Arc::new(move || {
-        let read =
-            catch_unwind(AssertUnwindSafe(|| now())).unwrap_or_else(|_| Err(HarnessError::msg("clock panicked")));
+        let read = catch_unwind(AssertUnwindSafe(|| now()))
+            .unwrap_or_else(|_| Err(HarnessError::msg("clock panicked")));
         match read {
             Ok(value) => value,
             Err(error) => {
@@ -137,7 +162,10 @@ pub struct Harness {
 impl Harness {
     /// Open a Harness over storage: load live tasks, reconcile surviving `running` tasks to `pending`, and derive
     /// what a crash left unapplied. Nothing runs until [`Harness::resume`] (or a wait) enables scheduling.
-    pub fn open(storage: impl Storage + Send + 'static, options: HarnessOptions) -> Result<Harness> {
+    pub fn open(
+        storage: impl Storage + Send + 'static,
+        options: HarnessOptions,
+    ) -> Result<Harness> {
         let report = safe_report(options.on_report);
         let now = safe_now(options.now, report.clone());
         let clock = now.clone();
@@ -147,7 +175,9 @@ impl Harness {
             registry: options.registry,
             now,
             report,
-            settle_outcome: options.settle_outcome.unwrap_or_else(|| Arc::new(|_, _, _| Ok(()))),
+            settle_outcome: options
+                .settle_outcome
+                .unwrap_or_else(|| Arc::new(|_, _, _| Ok(()))),
             withdraw_inputs: options
                 .withdraw_inputs
                 .unwrap_or_else(|| Arc::new(withdraw_queued_inputs)),
@@ -162,7 +192,11 @@ impl Harness {
 
     /// Close this Harness, then open a fresh one over `storage` (typically the same database reopened): the
     /// recovery path after a failure.
-    pub fn reopen(&self, storage: impl Storage + Send + 'static, options: HarnessOptions) -> Result<Harness> {
+    pub fn reopen(
+        &self,
+        storage: impl Storage + Send + 'static,
+        options: HarnessOptions,
+    ) -> Result<Harness> {
         let _ = self.close();
         Harness::open(storage, options)
     }
@@ -173,7 +207,9 @@ impl Harness {
 
     fn assert_usable(&self) -> Result<()> {
         if let Some(failure) = self.session.failure() {
-            return Err(HarnessError::Session(SessionError::Failed(Box::new(failure))));
+            return Err(HarnessError::Session(SessionError::Failed(Box::new(
+                failure,
+            ))));
         }
         if self.scheduler.is_closing() {
             return Err(HarnessError::Session(SessionError::Closed));
@@ -257,21 +293,7 @@ impl Harness {
             let (scheduling, tasks) = self.scheduler.inspect(tx, &snapshot)?;
             let mut submissions = Vec::new();
             for status in [SubmissionStatus::Queued, SubmissionStatus::Placed] {
-                let query = SubmissionQuery {
-                    status: Some(status),
-                    ..SubmissionQuery::default()
-                };
-                let mut cursor = None;
-                loop {
-                    let page = tx.committed(|storage| {
-                        storage.scan_submissions(&query, super::SCAN_PAGE_SIZE, cursor.as_ref())
-                    })?;
-                    submissions.extend(page.items);
-                    match page.next {
-                        Some(next) => cursor = Some(next),
-                        None => break,
-                    }
-                }
+                submissions.extend(scan_submissions_by_status(tx, status)?);
             }
             submissions.sort_by_key(|submission| submission.id);
             Ok(Inspection {
@@ -330,7 +352,9 @@ impl Conversation {
     /// `background`, across background boundaries); returns once the scope is idle.
     pub fn abort(&self, background: bool, ctx: &Ctx) -> Result<()> {
         self.harness.scheduler.resume();
-        self.harness.scheduler.abort_conversation(self.id, background, ctx)
+        self.harness
+            .scheduler
+            .abort_conversation(self.id, background, ctx)
     }
 
     pub fn wait_for_idle(&self, ctx: &Ctx) -> Result<()> {

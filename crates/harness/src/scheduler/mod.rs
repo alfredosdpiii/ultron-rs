@@ -32,17 +32,20 @@ mod state;
 pub use cancel::{Cancel, Ctx};
 pub(crate) use harness::FallibleClock;
 pub use harness::{
-    AbortResult, Conversation, Harness, HarnessOptions, Inspection, Scheduling, TaskInspection, TaskInspectionState,
-    safe_now,
+    AbortResult, Conversation, Harness, HarnessOptions, Inspection, Scheduling, TaskInspection,
+    TaskInspectionState, safe_now,
 };
 pub use registry::{Extension, Migrate, Registry, RegistryReader, RegistrySnapshot, Task};
 pub use runtime::{NextState, TaskRuntime, aborted_with, completed};
 pub use state::{BlockedReason, Clock, Report, SchedulerOutcome};
 use state::{
-    Decision, Fit, Overlay, PhaseResult, Reservation, Resolution, Scope, State, Step, Up, can_reserve, checkpoint_of,
-    missing_migration, overlay_of, record_parent, status_name, with_abort_mark,
+    Decision, Fit, Overlay, PhaseResult, Reservation, Resolution, Scope, State, Step, Up,
+    can_reserve, checkpoint_of, missing_migration, overlay_of, record_parent, status_name,
+    with_abort_mark,
 };
-pub(crate) use state::{Invocation, Mode, PhaseState, SettleOutcome, WithdrawInputs, json_equal, with_state};
+pub(crate) use state::{
+    Invocation, Mode, PhaseState, SettleOutcome, WithdrawInputs, json_equal, with_state,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -51,10 +54,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 
 use durable::{
-    AbortReason, ConversationId, JoinPolicy, Session, SessionError, TaskId, TaskQuery, TaskRecord, TaskState,
-    TaskStatus, Tx, TxScope,
+    AbortReason, ConversationId, JoinPolicy, Session, SessionError, TaskId, TaskQuery, TaskRecord,
+    TaskState, TaskStatus, Tx, TxScope,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use cancel::{Waiters, lock, wait_any};
 use registry::phase_of;
@@ -117,7 +120,9 @@ impl fmt::Display for HarnessError {
         match self {
             HarnessError::Session(error) => error.fmt(f),
             HarnessError::Aborted => f.write_str("This operation was aborted"),
-            HarnessError::Error(message) | HarnessError::Caused { message, .. } => f.write_str(message),
+            HarnessError::Error(message) | HarnessError::Caused { message, .. } => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -201,12 +206,12 @@ pub(crate) struct Scheduler {
     unsubscribe_registry: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Whether the Session's failure has been reported (upstream `SessionImpl.fail` reports it once).
     failure_reported: AtomicBool,
-    this: Weak<Scheduler>,
+    this: std::sync::OnceLock<Weak<Scheduler>>,
 }
 
 impl Scheduler {
     pub(crate) fn new(options: SchedulerOptions) -> Arc<Scheduler> {
-        Arc::new_cyclic(|this| Scheduler {
+        let scheduler = Arc::new(Scheduler {
             session: options.session,
             registry: options.registry,
             now: options.now,
@@ -220,16 +225,22 @@ impl Scheduler {
             failed: Cancel::new(),
             unsubscribe_registry: Mutex::new(None),
             failure_reported: AtomicBool::new(false),
-            this: this.clone(),
-        })
+            this: std::sync::OnceLock::new(),
+        });
+        let _ = scheduler.this.set(Arc::downgrade(&scheduler));
+        scheduler
     }
 
     fn st(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
 
+    fn weak(&self) -> Weak<Scheduler> {
+        self.this.get().expect("scheduler is initialized").clone()
+    }
+
     fn arc(&self) -> Arc<Scheduler> {
-        self.this.upgrade().expect("scheduler is alive while used")
+        self.weak().upgrade().expect("scheduler is alive while used")
     }
 
     pub(crate) fn is_closing(&self) -> bool {
@@ -241,19 +252,19 @@ impl Scheduler {
     }
 
     fn subscribe_scheduler(&self) -> Result<()> {
-        let weak = self.this.clone();
+        let weak = self.weak();
         self.session.subscribe_commits(move |publication| {
             if let Some(scheduler) = weak.upgrade() {
                 scheduler.observe(publication);
             }
         })?;
-        let weak = self.this.clone();
+        let weak = self.weak();
         self.session.subscribe_close(move || {
             if let Some(scheduler) = weak.upgrade() {
                 scheduler.seal();
             }
         })?;
-        let weak = self.this.clone();
+        let weak = self.weak();
         let unsubscribe = self.registry.subscribe(Box::new(move || {
             if let Some(scheduler) = weak.upgrade() {
                 scheduler.kick();
@@ -288,27 +299,32 @@ impl Scheduler {
         Ok(scans)
     }
 
+    fn pending_from_running(record: &TaskRecord) -> Option<TaskRecord> {
+        let TaskState::Running { checkpoint } = &record.state else {
+            return None;
+        };
+        let pending = TaskState::Pending {
+            checkpoint: checkpoint.clone(),
+        };
+        Some(with_state(record, pending))
+    }
+
     fn register_loaded_tasks(&self, scans: Vec<TaskRecord>) -> Vec<TaskRecord> {
         let mut writes = Vec::new();
         let mut st = self.st();
         for record in scans {
             if record.abandon_on_restart {
-                st.abandoned.insert(record.id);
+                st.abandoned.insert(record.id, ());
             }
-            if let TaskState::Running { checkpoint } = &record.state {
-                writes.push(with_state(
-                    &record,
-                    TaskState::Pending {
-                        checkpoint: checkpoint.clone(),
-                    },
-                ));
+            if let Some(pending) = Self::pending_from_running(&record) {
+                writes.push(pending);
             }
             if let TaskState::Waiting {
                 policy: JoinPolicy::FailFast,
                 ..
             } = &record.state
             {
-                st.fail_fast_checks.insert(record.id);
+                st.fail_fast_checks.insert(record.id, ());
             }
             st.live.insert(record.id, record);
         }
@@ -442,7 +458,11 @@ impl Scheduler {
 
     /// Resolve when ordinary traversal from the conversation, or from every ownerless conversation, reaches no live
     /// non-background task.
-    pub(crate) fn wait_for_idle(&self, conversation_id: Option<ConversationId>, ctx: &Ctx) -> Result<()> {
+    pub(crate) fn wait_for_idle(
+        &self,
+        conversation_id: Option<ConversationId>,
+        ctx: &Ctx,
+    ) -> Result<()> {
         let slot = {
             let mut st = self.st();
             if st.closing {
@@ -469,7 +489,8 @@ impl Scheduler {
         let mut reached = Vec::new();
         let mut marks = Vec::new();
         for record in st.live.values() {
-            if (record.background && !background) || st.in_scope(record_parent(record), scope, background) != Some(true)
+            if (record.background && !background)
+                || st.in_scope(record_parent(record), scope, background) != Some(true)
             {
                 continue;
             }
@@ -495,7 +516,8 @@ impl Scheduler {
         ctx.check()?;
         let queued = self.load_scopes(tx, true)?;
         let scope = Scope::Conversation(conversation_id);
-        let (reached, marks, withdraw) = self.collect_conversation_aborts(scope, background, queued);
+        let (reached, marks, withdraw) =
+            self.collect_conversation_aborts(scope, background, queued);
         for mark in marks {
             tx.set_task(mark)?;
         }
@@ -514,7 +536,8 @@ impl Scheduler {
         background: bool,
         ctx: &Ctx,
     ) -> Result<()> {
-        let reached = self.commit(|tx| self.abort_conversation_in_tx(tx, conversation_id, background, ctx))?;
+        let reached =
+            self.commit(|tx| self.abort_conversation_in_tx(tx, conversation_id, background, ctx))?;
         if background {
             for id in reached {
                 self.wait_for_task(id, ctx)?;
@@ -557,28 +580,30 @@ impl Scheduler {
         snapshot: &RegistrySnapshot,
         owned: &HashMap<TaskId, Vec<TaskId>>,
     ) -> TaskInspectionState {
-        if st.invocations.contains_key(&record.id) {
-            return TaskInspectionState::Running;
+        match (
+            st.invocations.contains_key(&record.id),
+            record.state.status(),
+        ) {
+            (true, _) => return TaskInspectionState::Running,
+            (false, TaskStatus::Completing) => return TaskInspectionState::Completing,
+            _ => {}
         }
-        if record.state.status() == TaskStatus::Completing {
-            return TaskInspectionState::Completing;
+
+        let waiting = st.waiting_on(record, owned);
+        if !waiting.is_empty() {
+            return TaskInspectionState::Waiting { on: waiting };
         }
-        let on = st.waiting_on(record, owned);
-        if !on.is_empty() {
-            return TaskInspectionState::Waiting { on };
-        }
+
         match st.fit(record, snapshot.task(&record.kind)) {
             Fit::Blocked { reason, error } => TaskInspectionState::Blocked { reason, error },
-            Fit::Ready { task, migrates } => {
-                if migrates && task.migration().is_none() {
-                    TaskInspectionState::Blocked {
-                        reason: BlockedReason::MigrationFailed,
-                        error: Some(missing_migration(record, &task)),
-                    }
-                } else {
-                    TaskInspectionState::Ready { migrates }
-                }
-            }
+            Fit::Ready {
+                task,
+                migrates: true,
+            } if task.migration().is_none() => TaskInspectionState::Blocked {
+                reason: BlockedReason::MigrationFailed,
+                error: Some(missing_migration(record, &task)),
+            },
+            Fit::Ready { migrates, .. } => TaskInspectionState::Ready { migrates },
         }
     }
 
@@ -604,9 +629,11 @@ impl Scheduler {
                 Mode::Run => scheduler.run(reservation),
                 Mode::Abort => scheduler.run_abort(reservation),
             };
+
             if let Err(error) = result {
                 (scheduler.report)(&error);
             }
+
             scheduler.end(&invocation);
             invocation.done.abort();
             scheduler.kick();
@@ -630,10 +657,13 @@ impl Scheduler {
             let current = self.step(&invocation, |tx, current| {
                 self.decide(tx, current, previous.as_ref(), &phase)
             });
-            let Some(current) = current else { return Ok(()) };
+            let Some(current) = current else {
+                return Ok(());
+            };
             if self.is_closing() {
                 return Ok(());
             }
+
             let checkpoint = checkpoint_of(&current).cloned().unwrap_or(Value::Null);
             let task = lock(&phase).task.clone();
             let name = phase_of(&current).unwrap_or_default().to_owned();
@@ -644,6 +674,7 @@ impl Scheduler {
                     current.kind, name
                 ))),
             };
+
             previous = Some(PhaseResult {
                 checkpoint,
                 failure: result.err(),
@@ -663,12 +694,19 @@ impl Scheduler {
         false
     }
 
-    fn replacement_report(phase: &mut PhaseState, current: &TaskRecord, next: &Option<Task>) -> Option<HarnessError> {
-        let already = phase.reported.as_ref().is_some_and(|reported| match (reported, next) {
-            (None, None) => true,
-            (Some(reported), Some(next)) => reported.same(next),
-            _ => false,
-        });
+    fn replacement_report(
+        phase: &mut PhaseState,
+        current: &TaskRecord,
+        next: &Option<Task>,
+    ) -> Option<HarnessError> {
+        let already = phase
+            .reported
+            .as_ref()
+            .is_some_and(|reported| match (reported, next) {
+                (None, None) => true,
+                (Some(reported), Some(next)) => reported.same(next),
+                _ => false,
+            });
         if already {
             return None;
         }
@@ -753,7 +791,9 @@ impl Scheduler {
     fn run_abort(&self, reservation: Reservation) -> Result<()> {
         let invocation = reservation.invocation;
         let current = self.st().live.get(&invocation.task_id).cloned();
-        let Some(current) = current else { return Ok(()) };
+        let Some(current) = current else {
+            return Ok(());
+        };
         if self.is_closing() {
             return Ok(());
         }
@@ -774,6 +814,15 @@ impl Scheduler {
         Ok(())
     }
 
+    fn running_record(&self, task_id: TaskId) -> Option<TaskRecord> {
+        let st = self.st();
+        if st.closing {
+            return None;
+        }
+        let found = st.live.get(&task_id)?;
+        (found.state.status() == TaskStatus::Running).then(|| found.clone())
+    }
+
     /// One decision on the Session line. A task that is no longer running or a closing Harness ends the invocation
     /// without a write; otherwise `decide` may stage a write and returns whether the invocation continues. A rejected
     /// step, such as admission after close, also ends the invocation.
@@ -783,13 +832,7 @@ impl Scheduler {
         decide: impl FnOnce(&mut Tx<'_>, &TaskRecord) -> Result<Decision>,
     ) -> Option<TaskRecord> {
         let result = self.commit(|tx| {
-            let current = {
-                let st = self.st();
-                match st.live.get(&invocation.task_id) {
-                    Some(found) if found.state.status() == TaskStatus::Running && !st.closing => Some(found.clone()),
-                    _ => None,
-                }
-            };
+            let current = self.running_record(invocation.task_id);
             let decision = match &current {
                 Some(current) => decide(tx, current)?,
                 None => Decision::End,
@@ -818,10 +861,18 @@ impl Scheduler {
 
     /// Write an outcome the scheduler decided. While the task's ordinary owned work is live it holds as `completing`
     /// and its Harness cleanup waits for the final commit; otherwise it is terminal with its cleanup.
-    fn terminate(&self, tx: &mut Tx<'_>, record: &TaskRecord, outcome: &SchedulerOutcome) -> Result<()> {
+    fn terminate(
+        &self,
+        tx: &mut Tx<'_>,
+        record: &TaskRecord,
+        outcome: &SchedulerOutcome,
+    ) -> Result<()> {
         self.load_scopes(tx, false)?;
         let overlay = overlay_of(tx);
-        let held = self.st().owned_live(Some(&overlay)).contains_key(&record.id);
+        let held = self
+            .st()
+            .owned_live(Some(&overlay))
+            .contains_key(&record.id);
         if held {
             tx.set_task(with_state(
                 record,
@@ -840,6 +891,28 @@ impl Scheduler {
         (self.settle_outcome)(tx, record, outcome)
     }
 
+    fn resolve_terminal_state(
+        &self,
+        tx: &mut Tx<'_>,
+        current: &TaskRecord,
+        outcome: durable::TaskOutcome,
+    ) -> Result<TaskState> {
+        let overlay = overlay_of(tx);
+        self.load_scopes(tx, false)?;
+        for record in overlay.tasks.values() {
+            self.load_chain(tx, record_parent(record), Some(&overlay))?;
+        }
+        let has_owned = self
+            .st()
+            .owned_live(Some(&overlay))
+            .contains_key(&current.id);
+        if has_owned {
+            Ok(TaskState::Completing { outcome })
+        } else {
+            Ok(TaskState::Terminal { outcome })
+        }
+    }
+
     /// Replace a running task's state with what it committed. A terminal state holds as `completing` while ordinary
     /// owned work is live, judged on the commit's candidates. A wait is validated first.
     pub(crate) fn commit_state(
@@ -851,21 +924,20 @@ impl Scheduler {
     ) -> Result<()> {
         let state = match next {
             NextState::Running { checkpoint } => TaskState::Running { checkpoint },
-            NextState::Waiting { checkpoint, on, policy } => {
+            NextState::Waiting {
+                checkpoint,
+                on,
+                policy,
+            } => {
                 self.validate_wait(tx, invocation, current, &on, policy)?;
-                TaskState::Waiting { checkpoint, on, policy }
+                TaskState::Waiting {
+                    checkpoint,
+                    on,
+                    policy,
+                }
             }
             NextState::Terminal { outcome } => {
-                let overlay = overlay_of(tx);
-                self.load_scopes(tx, false)?;
-                for record in overlay.tasks.values() {
-                    self.load_chain(tx, record_parent(record), Some(&overlay))?;
-                }
-                if self.st().owned_live(Some(&overlay)).contains_key(&current.id) {
-                    tx.set_task(with_state(current, TaskState::Completing { outcome }))?;
-                    return Ok(());
-                }
-                TaskState::Terminal { outcome }
+                self.resolve_terminal_state(tx, current, outcome)?
             }
         };
         tx.set_task(with_state(current, state))?;

@@ -1,12 +1,14 @@
 //! Tool execution view models and rendering.
 
+use crate::json_ext::JsonExt;
 use std::rc::Rc;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Bg, Fg, Theme};
-use tui::StyleFn;
+use tui::select::StyleFn;
 use tui::{Component, Container, Panel, Text};
-use tui::{image_dimensions, image_fallback, strip_terminal_sequences};
+use tui::image::{image_dimensions, image_fallback};
+use tui::utils::strip_terminal_sequences;
 
 use super::{bg_fn, bold, fg_fn, key_hint};
 
@@ -38,16 +40,16 @@ pub struct FileChange {
 impl FileChange {
     /// `details.fileChanges` of a tool result message (nothing for anything malformed).
     pub fn from_details(details: &Value) -> Vec<FileChange> {
-        details["fileChanges"]
+        details.at("fileChanges")
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|change| {
                 Some(FileChange {
-                    path: change["path"].as_str()?.to_string(),
-                    created: change["created"] == true,
-                    diff: change["diff"].as_str().map(str::to_string),
-                    omitted: change["omitted"].as_u64().unwrap_or(0) as usize,
+                    path: change.at("path").as_str()?.to_string(),
+                    created: change.at("created").as_bool() == Some(true),
+                    diff: change.at("diff").as_str().map(str::to_string),
+                    omitted: change.at("omitted").as_u64().unwrap_or(0) as usize,
                 })
             })
             .collect()
@@ -89,9 +91,9 @@ pub struct InlineImage {
 /// How tool images are drawn: the terminal's protocol, `terminal.imageWidthCells`, the cell size, and the images.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineImages {
-    pub protocol: tui::ImageProtocol,
+    pub protocol: tui::image::ImageProtocol,
     pub width_cells: u32,
-    pub cell: tui::Dimensions,
+    pub cell: tui::image::Dimensions,
     pub images: Vec<InlineImage>,
 }
 
@@ -186,14 +188,14 @@ impl ToolExecution {
         let Some(inline) = self.inline.as_ref().filter(|_| self.show_images) else {
             return Vec::new();
         };
-        let caps = tui::Capabilities {
+        let caps = tui::image::Capabilities {
             images: Some(inline.protocol),
             true_color: true,
             hyperlinks: false,
         };
         let mut lines = Vec::new();
         for image in &inline.images {
-            let mut component = tui::Image::new(&image.data, &image.mime, fg_fn(&self.theme, Fg::ToolOutput), caps);
+            let mut component = tui::image::Image::new(&image.data, &image.mime, fg_fn(&self.theme, Fg::ToolOutput), caps);
             component.max_width_cells = Some(inline.width_cells);
             component.cell = inline.cell;
             component.image_id = image.image_id;
@@ -249,9 +251,8 @@ impl ToolExecution {
 
     fn format_generic(&self) -> String {
         let mut text = self.title();
-        if let Ok(args) = serde_json::to_string_pretty(&self.args) {
-            text.push_str(&format!("\n\n{args}"));
-        }
+        let args = ultron_json::stringify_pretty(&self.args);
+        text.push_str(&format!("\n\n{args}"));
         let output = tool_text_output_with(self.result.as_ref(), self.inline_images());
         if !output.is_empty() {
             text.push_str(&format!("\n{output}"));

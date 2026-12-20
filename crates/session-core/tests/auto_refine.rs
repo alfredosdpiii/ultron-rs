@@ -3,10 +3,11 @@
 //! the summary is activated in the session's refinements ledger and opens the next user run as an
 //! `ultron.refinements` message; one whose quote is not is never stored; with `refine.auto` off neither happens.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{HANG, Setup, actor, text, user_texts};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ const REAL: &str = "Run tests with scripts/nextest.sh only.";
 const FAKE: &str = "Never touch the database migrations.";
 
 fn system(body: &Value) -> String {
-    body["system"].to_string()
+    body.at("system").to_string()
 }
 
 /// Summary requests get [`SUMMARY`]; the refinement request gets one proposal quoting it and one inventing a quote.
@@ -45,8 +46,8 @@ fn script() -> p_session_support::Script {
 fn ledger_events(a: &p_session_support::Actor) -> Vec<Value> {
     a.writes()
         .into_iter()
-        .rfind(|w| w["op"] == "set" && w["value"]["formatVersion"] == 1 && w["value"]["events"].is_array())
-        .map_or_default(|w| w["value"]["events"].as_array().unwrap().clone())
+        .rfind(|w| w.at("op").as_str() == Some("set") && w.at("value").at("formatVersion").as_u64() == Some(1) && w.at("value").at("events").is_array())
+        .map_or_default(|w| w.at("value").at("events").as_array().unwrap().clone())
 }
 
 fn compact_then_prompt(settings: Option<Value>, wait_for_activation: bool) -> (p_session_support::Actor, Vec<Value>) {
@@ -58,17 +59,17 @@ fn compact_then_prompt(settings: Option<Value>, wait_for_activation: bool) -> (p
             ..Setup::default()
         },
     );
-    assert_eq!(a.prompt("start the parser work")["error"], Value::Null);
+    assert_eq!(a.prompt("start the parser work").at("error"), &Value::Null);
     a.call(Op::Compact { instructions: None }).unwrap();
     if wait_for_activation {
         // The pass runs in the background: wait for its activation (a hang guard, never a pass condition).
         let end = Instant::now() + HANG;
-        while !ledger_events(&a).iter().any(|e| e["action"] == "activate") {
+        while !ledger_events(&a).iter().any(|e| e.at("action").as_str() == Some("activate")) {
             assert!(Instant::now() < end, "no refinement was activated");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    assert_eq!(a.prompt("now finish the parser please")["error"], Value::Null);
+    assert_eq!(a.prompt("now finish the parser please").at("error"), &Value::Null);
     let requests = a.requests();
     (a, requests)
 }
@@ -84,24 +85,22 @@ fn conversation(requests: &[Value]) -> Vec<&Value> {
 fn session_core_auto_refine_activates_a_quoted_proposal_and_delivers_it_to_the_main_lane() {
     let (a, requests) = compact_then_prompt(None, true);
     let events = ledger_events(&a);
-    let proposed: Vec<&Value> = events.iter().filter(|e| e["action"] == "propose").collect();
+    let proposed: Vec<&Value> = events.iter().filter(|e| e.at("action").as_str() == Some("propose")).collect();
     assert_eq!(proposed.len(), 1, "the invented quote is not stored: {events:#?}");
-    let proposal = &proposed[0]["proposal"];
-    assert_eq!(proposal["kind"], "instruction");
-    assert!(proposal["target"].as_str().unwrap().starts_with("instruction:main."));
-    assert_eq!(proposal["content"], REAL);
-    assert_eq!(
-        proposal["evidence"][0]["quote"],
-        "always run scripts/nextest.sh, never cargo test"
+    let proposal = &proposed[0].at("proposal");
+    assert_eq!(proposal.at("kind").as_str(), Some("instruction"));
+    assert!(proposal.at("target").as_str().unwrap().starts_with("instruction:main."));
+    assert_eq!(proposal.at("content").as_str(), Some(REAL));
+    assert_eq!(proposal.at("evidence").idx(0).at("quote").as_str(), Some("always run scripts/nextest.sh, never cargo test")
     );
     assert!(
-        proposal["evidence"][0]["ref"]
+        proposal.at("evidence").idx(0).at("ref")
             .as_str()
             .unwrap()
             .starts_with("compaction:")
     );
-    let id = proposed[0]["id"].clone();
-    assert!(events.iter().any(|e| e["action"] == "activate" && e["id"] == id));
+    let id = proposed[0].at("id").clone();
+    assert!(events.iter().any(|e| e.at("action").as_str() == Some("activate") && *e.at("id") == id));
     let last = conversation(&requests).last().copied().unwrap().clone();
     let texts: Vec<String> = user_texts(&last)
         .iter()
@@ -116,7 +115,7 @@ fn session_core_auto_refine_activates_a_quoted_proposal_and_delivers_it_to_the_m
     assert!(!texts.iter().any(|t| t.contains(FAKE)));
     // The first run had nothing to show.
     let first = conversation(&requests)[0].clone();
-    assert!(!first["messages"].to_string().contains("[refinements]"));
+    assert!(!first.at("messages").to_string().contains("[refinements]"));
 }
 
 #[test]
@@ -130,6 +129,6 @@ fn session_core_auto_refine_off_runs_the_unmodified_harness() {
     assert!(
         !requests
             .iter()
-            .any(|r| r["messages"].to_string().contains("[refinements]"))
+            .any(|r| r.at("messages").to_string().contains("[refinements]"))
     );
 }

@@ -15,8 +15,9 @@
 //! is opened for appending (several sessions may share one) with mode 0600; a failed write disables the trace
 //! without touching the request.
 
+use crate::json_ext::JsonExt;
 use ai::{AssistantMessage, Model, TranscriptContext};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::context::{BRANCH_SUMMARY_PREFIX, COMPACTION_SUMMARY_PREFIX, CONTEXT_OMITTED_TOOL_RESULT_TEXT};
 use std::collections::HashMap;
 use std::io::Write;
@@ -35,15 +36,15 @@ pub enum Delta {
 
 /// One message's user text (string content or text blocks), for the summary markers.
 fn user_text(message: &Value) -> Option<String> {
-    if message["role"] != "user" {
+    if message.at("role").as_str() != Some("user") {
         return None;
     }
-    match &message["content"] {
+    match &message.at("content") {
         Value::String(text) => Some(text.clone()),
         Value::Array(blocks) => Some(
             blocks
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect::<Vec<_>>()
                 .join(""),
         ),
@@ -96,7 +97,7 @@ pub fn delta(previous: Option<(&str, &[Value])>, model: &str, current: &[Value])
 
 fn classify_reset_reason(previous: &[Value], current: &[Value], at: usize) -> &'static str {
     let (p, c) = (&previous[at], &current[at]);
-    if p["role"] == "system" && c["role"] == "system" {
+    if p.at("role").as_str() == Some("system") && c.at("role").as_str() == Some("system") {
         return if without_tools(p) == without_tools(c) {
             "tools"
         } else {
@@ -116,7 +117,7 @@ fn classify_reset_reason(previous: &[Value], current: &[Value], at: usize) -> &'
 }
 
 fn is_context_edit_change(previous: &[Value], at: usize, p: &Value, c: &Value) -> bool {
-    (p["role"] == c["role"] && p["timestamp"] == c["timestamp"])
+    (p.at("role") == c.at("role") && p.at("timestamp") == c.at("timestamp"))
         || previous[at + 1..].contains(c)
         || mentions_omission(c)
 }
@@ -177,7 +178,7 @@ impl RequestTrace {
         let messages: Vec<Value> = context
             .messages
             .iter()
-            .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
+            .map(|m| ultron_json::JsonEncode::to_json(&m))
             .collect();
         let model_key = format!("{}/{}", model.provider, model.id);
         let mut state = jsrt::sync::lock(&self.state);
@@ -209,14 +210,14 @@ impl RequestTrace {
             }
         };
         line.insert("model".into(), json!(model_key));
-        line.insert("messages".into(), json!(shown));
+        line.insert("messages".into(), json!(shown.to_vec()));
         line.insert(
             "usage".into(),
-            serde_json::to_value(&response.usage).unwrap_or(Value::Null),
+            ultron_json::JsonEncode::to_json(&response.usage),
         );
         line.insert(
             "stopReason".into(),
-            serde_json::to_value(response.stop_reason).unwrap_or(Value::Null),
+            ultron_json::JsonEncode::to_json(&response.stop_reason),
         );
         line.insert("timestamp".into(), json!(jsrt::date::now_ms()));
         lane_state.model = model_key;
@@ -262,11 +263,11 @@ pub fn check(text: &str) -> Result<Report, String> {
             continue;
         }
         let value: Value =
-            serde_json::from_str(line).map_err(|e| format!("line {}: not a trace record ({e})", index + 1))?;
-        let (Some(kind), Some(lane)) = (value["kind"].as_str(), value["lane"].as_str()) else {
+            ultron_json::from_json_str(line).map_err(|e| format!("line {}: not a trace record ({e})", index + 1))?;
+        let (Some(kind), Some(lane)) = (value.at("kind").as_str(), value.at("lane").as_str()) else {
             return Err(format!("line {}: not a trace record (no kind or lane)", index + 1));
         };
-        let session = value["session"].as_str().unwrap_or("").to_string();
+        let session = value.at("session").as_str().unwrap_or("").to_string();
         lanes.insert((session.clone(), lane.to_string()));
         report.requests += 1;
         if kind == "reset" {
@@ -274,9 +275,9 @@ pub fn check(text: &str) -> Result<Report, String> {
                 line: index + 1,
                 session,
                 lane: lane.to_string(),
-                request: value["request"].as_u64().unwrap_or(0),
-                reason: value["reason"].as_str().unwrap_or("unknown").to_string(),
-                at: value["at"].as_u64().unwrap_or(0),
+                request: value.at("request").as_u64().unwrap_or(0),
+                reason: value.at("reason").as_str().unwrap_or("unknown").to_string(),
+                at: value.at("at").as_u64().unwrap_or(0),
             });
         }
     }
@@ -290,7 +291,7 @@ mod tests {
     use super::*;
 
     fn system(prompt: &str, tools: &[&str]) -> Value {
-        json!({"role": "system", "content": prompt, "toolsAdded": tools, "timestamp": 1})
+        json!({"role": "system", "content": prompt, "toolsAdded": tools.to_vec(), "timestamp": 1})
     }
     fn user(text: &str, at: i64) -> Value {
         json!({"role": "user", "content": text, "timestamp": at})
@@ -425,7 +426,7 @@ mod tests {
     fn session_core_request_trace_opens_only_when_named() {
         assert!(RequestTrace::from_env(&|_| None).is_none());
         assert!(RequestTrace::from_env(&|_| Some("  ".into())).is_none());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         let wanted = path.display().to_string();
         assert!(RequestTrace::from_env(&|k| (k == TRACE_ENV).then(|| wanted.clone())).is_some());

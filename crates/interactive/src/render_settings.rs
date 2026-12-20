@@ -15,7 +15,7 @@ pub struct RenderSettings {
     /// one under the pointer.
     pub plain_links: bool,
     /// Every markdown link carries its URL for the fullscreen viewport, also without `hyperlinks`
-    /// ([`tui::MarkdownTheme::link_targets`]; the paint loop keeps the targets from the terminal), so a link wrapped
+    /// ([`tui::markdown::MarkdownTheme::link_targets`]; the paint loop keeps the targets from the terminal), so a link wrapped
     /// onto several rows opens whole from any of them.
     pub link_targets: bool,
 }

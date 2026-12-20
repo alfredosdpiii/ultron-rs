@@ -1,14 +1,20 @@
-//! `config::env`: the offline flag and the model settings environment variables override.
+//! `config::env`: the offline flag and the model settings env overrides.
 
-use config::env::*;
+use config::env::{
+    CLAUDE_CHILD_MODEL_ENV, CLAUDE_FRAME_MODEL_ENV, CLAUDE_MODEL_ENV, OFFLINE_ENV,
+    REVIEW_MODEL_ENV, RLM_FRAME_MODEL_ENV, env_model, model_env_overrides, offline,
+};
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-    let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    let pairs: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(key, val)| ((*key).to_string(), (*val).to_string()))
+        .collect();
+    move |key| pairs.iter().find(|(name, _)| name == key).map(|(_, val)| val.clone())
 }
 
 #[test]
-fn config_env_offline_is_a_truthy_flag() {
+fn env_offline_is_truthy_flag() {
     for (value, expected) in [
         ("1", true),
         ("true", true),
@@ -27,7 +33,7 @@ fn config_env_offline_is_a_truthy_flag() {
 }
 
 #[test]
-fn config_env_model_overrides_need_well_formed_refs_and_non_blank_aliases() {
+fn env_model_overrides_validate_refs() {
     let var = env(&[
         (RLM_FRAME_MODEL_ENV, " groq/llama "),
         (REVIEW_MODEL_ENV, "a//b"),
@@ -42,6 +48,12 @@ fn config_env_model_overrides_need_well_formed_refs_and_non_blank_aliases() {
             ("claudeCode.childModel", CLAUDE_CHILD_MODEL_ENV, "haiku".to_string()),
         ]
     );
-    assert_eq!(env_model(&env(&[(REVIEW_MODEL_ENV, "a/b/")]), REVIEW_MODEL_ENV), None);
-    assert_eq!(env_model(&env(&[(REVIEW_MODEL_ENV, "a/b c")]), REVIEW_MODEL_ENV), None);
+    assert_eq!(
+        env_model(&env(&[(REVIEW_MODEL_ENV, "a/b/")]), REVIEW_MODEL_ENV),
+        None
+    );
+    assert_eq!(
+        env_model(&env(&[(REVIEW_MODEL_ENV, "a/b c")]), REVIEW_MODEL_ENV),
+        None
+    );
 }

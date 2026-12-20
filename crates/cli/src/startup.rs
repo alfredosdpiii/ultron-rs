@@ -60,7 +60,7 @@ pub fn proxy_env(env: &Env) -> Env {
     let proxy = settings
         .global_settings()
         .get("httpProxy")
-        .and_then(serde_json::Value::as_str)
+        .and_then(ultron_json::JsonValue::as_str)
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(str::to_string);
@@ -234,7 +234,7 @@ pub fn tool_env_warnings(env: &Env) -> Vec<String> {
     let configured = settings.settings().get("extensionTools");
     if configured
         .and_then(|c| c.get("mode"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(ultron_json::JsonValue::as_str)
         == Some("native")
     {
         warnings.push(format!(
@@ -243,11 +243,11 @@ pub fn tool_env_warnings(env: &Env) -> Vec<String> {
     }
     let native: Vec<&str> = configured
         .and_then(|c| c.get("native"))
-        .and_then(serde_json::Value::as_array)
-        .map_or_default(|names| {
+        .and_then(ultron_json::JsonValue::as_array)
+        .map_or_else(Default::default, |names| {
             names
                 .iter()
-                .filter_map(serde_json::Value::as_str)
+                .filter_map(ultron_json::JsonValue::as_str)
                 .filter(|name| !name.trim().is_empty())
                 .collect()
         });
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn cli_startup_http_proxy_setting_fills_only_unset_proxy_variables() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
         std::fs::write(

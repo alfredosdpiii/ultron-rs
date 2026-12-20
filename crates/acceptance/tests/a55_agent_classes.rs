@@ -11,7 +11,8 @@ use crate::common;
 
 use common::{null_handler, runtime};
 use kernel::{Kernel, KernelOptions, Status};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 
 fn kernel() -> Kernel {
     Kernel::new(
@@ -86,7 +87,7 @@ cases = {
 }
 print(json.dumps({name: agent.schema(tp) for name, tp in cases.items()}))"##,
     );
-    let schemas: Value = serde_json::from_str(&out).unwrap();
+    let schemas: Value = ultron_json::parse(&out).unwrap();
     let want = json!({
         "str": {"type": "string"},
         "int": {"type": "integer"},
@@ -118,7 +119,7 @@ print(json.dumps({name: agent.schema(tp) for name, tp in cases.items()}))"##,
     });
     assert!(matches(&schemas, &want), "{schemas:#}");
     // Keywords the registry refuses are dropped, and references are inlined.
-    let pydantic = schemas["pydantic"].to_string();
+    let pydantic = schemas.at("pydantic").to_string();
     assert!(!pydantic.contains("$ref") && !pydantic.contains("$defs") && !pydantic.contains("default"));
 }
 

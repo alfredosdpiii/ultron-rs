@@ -6,10 +6,11 @@
 //! Every process runs with private HOME, ULTRON_CODING_AGENT_DIR and ULTRON_SERVER_DIR; any non-loopback host goes
 //! to a closed loopback proxy port; nothing contacts a provider.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use common::{HANG_GUARD, assert_no_processes};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -18,19 +19,19 @@ use std::sync::{Arc, Mutex};
 
 /// A private root with `agent/`, `cwd/` and `server/` and the given models.json.
 struct Root {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
     root: PathBuf,
 }
 
 impl Root {
     fn new(models: &Value) -> Root {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("agent")).unwrap();
         std::fs::create_dir_all(root.join("cwd")).unwrap();
         std::fs::write(
             root.join("agent/models.json"),
-            serde_json::to_string_pretty(models).unwrap(),
+            ultron_json::to_json_string_pretty(models),
         )
         .unwrap();
         Root { _tmp: tmp, root }
@@ -90,7 +91,7 @@ fn completions_text(text: &str) -> String {
     let chunk = |delta: Value, finish: Value, usage: Option<Value>| {
         let mut c = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6.1-sol", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
         if let Some(u) = usage {
-            c["usage"] = u;
+            c.set("usage", u);
         }
         format!("data: {c}\n\n")
     };
@@ -143,7 +144,7 @@ fn stub_with(status: &'static str, content_type: &'static str, reply: String) ->
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let body = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
             shared.lock().unwrap().push(Seen { url, headers, body });
             let head = format!(
                 "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -168,7 +169,7 @@ fn messages_text(text: &str) -> String {
     ];
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -270,11 +271,11 @@ fn cli_cloudflare_workers_ai_env_account_fills_the_base_url() {
 /// models.json header, which the SDK also sends over its own.
 #[test]
 fn cli_openai_organization_and_project_headers_match_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../../ai/fixtures/provider-headers.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/external/provider-headers.json")).unwrap();
     let mut replayed = 0;
-    for spec in fixture["cases"].as_array().unwrap() {
-        let name = spec["name"].as_str().unwrap();
-        let vars = spec["env"].as_object().unwrap();
+    for spec in fixture.at("cases").as_array().unwrap() {
+        let name = spec.at("name").as_str().unwrap();
+        let vars = spec.at("env").as_object().unwrap();
         if !vars.contains_key("OPENAI_ORG_ID") {
             continue;
         }
@@ -285,14 +286,14 @@ fn cli_openai_organization_and_project_headers_match_typescript() {
             "application/json",
             json!({"error": {"message": "recorded"}}).to_string(),
         );
-        let (provider, _) = spec["model"].as_str().unwrap().split_once('/').unwrap();
+        let (provider, _) = spec.at("model").as_str().unwrap().split_once('/').unwrap();
         let base = match provider {
             "anthropic" => format!("http://127.0.0.1:{port}"),
             _ => format!("http://127.0.0.1:{port}/v1"),
         };
         let mut config = json!({"baseUrl": base});
-        if let Some(headers) = spec["options"]["headers"].as_object() {
-            config["headers"] = Value::Object(headers.clone());
+        if let Some(headers) = spec.at("options").at("headers").as_object() {
+            config.set("headers", Value::Object(headers.clone()));
         }
         let models = match provider {
             "azure-openai-responses" => json!({}),
@@ -312,7 +313,7 @@ fn cli_openai_organization_and_project_headers_match_typescript() {
         }
         let mut env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         env.extend_from_slice(&OFFLINE);
-        let model = spec["model"].as_str().unwrap();
+        let model = spec.at("model").as_str().unwrap();
         let output = root
             .command(&["-p", "--no-session", "--model", model, "say hi"], &env)
             .output()
@@ -323,11 +324,11 @@ fn cli_openai_organization_and_project_headers_match_typescript() {
             .unwrap_or_else(|| panic!("{name}: no request; {}", String::from_utf8_lossy(&output.stderr)));
         // The recording is a direct `completeSimple` call without a session id; a session's request carries its
         // provider session id (generation.ts `sessionId`), so OpenCode's routing header goes out with it.
-        let headers: serde_json::Map<String, Value> = ["openai-organization", "openai-project"]
+        let headers: ultron_json::JsonMap = ["openai-organization", "openai-project"]
             .into_iter()
             .filter_map(|n| Some((n.to_string(), json!(first.header(n)?))))
             .collect();
-        let mut expected = spec["request"]["headers"].as_object().cloned().unwrap_or_default();
+        let mut expected = spec.at("request").at("headers").as_object().cloned().unwrap_or_default();
         expected.remove("x-opencode-session");
         assert_eq!(headers, expected, "{name}");
         if provider.starts_with("opencode") {
@@ -336,7 +337,7 @@ fn cli_openai_organization_and_project_headers_match_typescript() {
                 "{name}"
             );
         }
-        let path = spec["request"]["url"].as_str().unwrap().split_once("/v1").unwrap().1;
+        let path = spec.at("request").at("url").as_str().unwrap().split_once("/v1").unwrap().1;
         assert!(first.url.ends_with(path), "{name}: {} vs {path}", first.url);
     }
     assert_eq!(replayed, 6);
@@ -349,33 +350,33 @@ fn cli_openai_organization_and_project_headers_match_typescript() {
 /// endpoint. Loopback endpoints reach the stub directly; an AWS endpoint reaches it as the HTTPS proxy's `CONNECT`.
 #[test]
 fn cli_bedrock_configured_endpoint_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../../ai/fixtures/bedrock-endpoint.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/external/bedrock-endpoint.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 17);
     for spec in cases {
-        let name = spec["name"].as_str().unwrap();
+        let name = spec.at("name").as_str().unwrap();
         let (port, seen) = stub_with(
             "400 Bad Request",
             "application/json",
             json!({"message": "recorded"}).to_string(),
         );
         let fill = |text: &str| text.replace("<port>", &port.to_string());
-        let base = fill(spec["baseUrl"].as_str().unwrap());
+        let base = fill(spec.at("baseUrl").as_str().unwrap());
         let root = Root::new(&json!({"providers": {"amazon-bedrock": {"baseUrl": base}}}));
         std::fs::write(
             root.root.join("aws-config"),
-            fill(spec["config"].as_str().unwrap_or("")),
+            fill(spec.at("config").as_str().unwrap_or("")),
         )
         .unwrap();
         std::fs::write(
             root.root.join("aws-credentials"),
-            fill(spec["credentials"].as_str().unwrap_or("")),
+            fill(spec.at("credentials").as_str().unwrap_or("")),
         )
         .unwrap();
         let config = root.root.join("aws-config").display().to_string();
         let credentials = root.root.join("aws-credentials").display().to_string();
         let proxy = format!("http://127.0.0.1:{port}");
-        let mut env: Vec<(String, String)> = spec["env"]
+        let mut env: Vec<(String, String)> = spec.at("env")
             .as_object()
             .unwrap()
             .iter()
@@ -413,7 +414,7 @@ fn cli_bedrock_configured_endpoint_matches_typescript() {
         let first = seen
             .first()
             .unwrap_or_else(|| panic!("{name}: no request; {}", String::from_utf8_lossy(&output.stderr)));
-        let url = spec["request"]["url"].as_str().unwrap();
+        let url = spec.at("request").at("url").as_str().unwrap();
         let expected = match url.strip_prefix("https://") {
             Some(rest) => format!("{}:443", rest.split('/').next().unwrap()),
             None => url.strip_prefix("http://127.0.0.1:<port>").unwrap().to_string(),

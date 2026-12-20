@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "host",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/assets:ultron_assets",
+        "//crates/jsrt:jsrt",
+        "//crates/kernel:kernel",
+        "//crates/sandbox:sandbox",
+        "//ffi/proc_shim:proc_shim",
+        "//libs/ultron_encoding:ultron_encoding",
+        "//libs/ultron_json:ultron_json",
+        "//libs/ultron_loki:loki",
+        "//libs/ultron_regex:ultron_regex",
+    ],
+)

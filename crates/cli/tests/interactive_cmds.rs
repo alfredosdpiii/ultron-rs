@@ -5,15 +5,16 @@
 //! ULTRON_CODING_AGENT_DIR / ULTRON_SERVER_DIR), and every stable screen (and file the scenario names) must equal
 //! the TypeScript one after the same normalization.
 
+use crate::json_ext::JsonExt;
 use crate::recorded_version;
 use crate::tui_harness;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use tui_harness::{Mock, TempDir, Tui, normalize, replies};
 
 fn fixture() -> &'static Value {
     static FIXTURE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/interactive_cmds.json")).unwrap())
+    FIXTURE.get_or_init(|| ultron_json::from_json_str(include_str!("../fixtures/interactive_cmds.json")).unwrap())
 }
 
 /// `normalizeArtifact` of the generator: the screen normalization, then entry times and short entry ids.
@@ -69,7 +70,7 @@ fn normalize_artifact(content: &str, tmp: &str) -> String {
 
 /// JSONL compared by value: each line's JSON (the Rust session keeps message fields in its own key order).
 fn jsonl_values(text: &str) -> Vec<Value> {
-    text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    text.lines().map(|l| ultron_json::from_json_str(l).unwrap()).collect()
 }
 
 fn replay(name: &str) {
@@ -101,11 +102,11 @@ fn replay_full(
     compare: Option<&Compare<'_>>,
     extra_env: &[(&str, &str)],
 ) {
-    let scenario = fixture()["scenarios"]
+    let scenario = fixture().at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap_or_else(|| panic!("scenario {name} is not in the fixture"));
     let mock = Mock::start(replies(scenario), None);
     let mut env = vec![
@@ -115,13 +116,13 @@ fn replay_full(
         (interactive::qol::PARITY_ENV, "1"),
         (cli::interactive::SPLASH_ENV, "off"),
     ];
-    for (k, v) in scenario["env"].as_object().into_iter().flatten() {
+    for (k, v) in scenario.at("env").as_object().into_iter().flatten() {
         env.push((k.as_str(), v.as_str().unwrap()));
     }
     env.extend_from_slice(extra_env);
     // Files the scenario starts with (its `files`, relative to the temp root).
     let tmp = TempDir::new();
-    for (path, content) in scenario["files"].as_object().into_iter().flatten() {
+    for (path, content) in scenario.at("files").as_object().into_iter().flatten() {
         let file = tmp.0.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, content.as_str().unwrap()).unwrap();
@@ -129,24 +130,24 @@ fn replay_full(
     let tui = Tui::start_at(
         &tmp.0,
         mock.port,
-        scenario["cols"].as_u64().unwrap(),
-        scenario["rows"].as_u64().unwrap(),
+        scenario.at("cols").as_u64().unwrap(),
+        scenario.at("rows").as_u64().unwrap(),
         &["--model", "anthropic/claude-sonnet-4-5"],
         &env,
     );
-    let captures = scenario["captures"].as_array().unwrap();
-    let steps = scenario["steps"].as_array().unwrap();
+    let captures = scenario.at("captures").as_array().unwrap();
+    let steps = scenario.at("steps").as_array().unwrap();
     for (i, (step, want)) in steps.iter().zip(captures).enumerate() {
-        if step["release"] == true {
+        if step.at("release") == true {
             mock.release();
         }
-        if let Some(text) = step["type"].as_str() {
+        if let Some(text) = step.at("type").as_str() {
             tui.send_text(text);
         }
-        if let Some(keys) = step["keys"].as_array() {
+        if let Some(keys) = step.at("keys").as_array() {
             tui.send_keys(&keys.iter().map(|k| k.as_str().unwrap()).collect::<Vec<_>>());
         }
-        let got = tui.wait(step["wait"].as_str().unwrap());
+        let got = tui.wait(step.at("wait").as_str().unwrap());
         if let Some(check) = last
             && i + 1 == steps.len()
         {
@@ -185,7 +186,7 @@ fn replay_full(
         }
     }
     let root = tui.root().display().to_string();
-    for (path, want) in scenario["artifacts"].as_object().into_iter().flatten() {
+    for (path, want) in scenario.at("artifacts").as_object().into_iter().flatten() {
         let got = std::fs::read_to_string(tui.root().join(path))
             .ok()
             .map(|c| normalize_artifact(&c, &root));
@@ -225,8 +226,8 @@ macro_rules! parity {
                 "settings-thinking",
                 "changelog",
             ];
-            for scenario in fixture()["scenarios"].as_array().unwrap() {
-                let name = scenario["name"].as_str().unwrap();
+            for scenario in fixture().at("scenarios").as_array().unwrap() {
+                let name = scenario.at("name").as_str().unwrap();
                 assert!(tested.contains(&name), "scenario {name} has no parity test");
             }
         }
@@ -398,7 +399,7 @@ fn cli_interactive_usage_matches_ts() {
 /// crates/interactive/tests/changelog.rs.
 #[test]
 fn cli_interactive_changelog_like_ts() {
-    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent");
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent");
     let package = TempDir::new();
     for dir in ["docs", "skills", "src"] {
         std::os::unix::fs::symlink(checkout.join(dir), package.0.join(dir)).unwrap();

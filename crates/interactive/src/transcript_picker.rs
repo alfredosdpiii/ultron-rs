@@ -9,6 +9,7 @@
 //!
 //! The picker owns no session: it returns [`PickerEvent`]s and the app copies, opens or rewinds.
 
+use crate::json_ext::JsonExt;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -17,14 +18,14 @@ use crate::outline::{
     OutlineTarget, append_outline_entries, compose_outline_column, key_glyph, nearest_visible_target, outline_rows,
     outline_visibility, strip_prompt_zones,
 };
-use fancy_regex::Regex;
+use ultron_regex::Regex;
 use theme::{Fg, Theme};
-use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::parse_sgr_mouse;
-use tui::{HighlightColors, highlight_lines, supports_language, warmed};
-use tui::{strip_terminal_sequences, truncate_to_width, visible_width};
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::mouse::parse_sgr_mouse;
+use tui::highlight::{HighlightColors, highlight_lines, supports_language, warmed};
+use tui::{truncate_to_width, visible_width};
+use tui::utils::strip_terminal_sequences;
 
 use crate::chat::{ChatStyle, ChatView};
 use crate::components::bold;
@@ -86,7 +87,7 @@ struct Replay<'a> {
 /// executions, summaries, custom notices) become notices; empty ones render nothing and are skipped.
 fn replay_entry(chat: &mut ChatView, entry: &TranscriptEntry) {
     let m = &entry.message;
-    let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
+    let s = |k: &str| m.at(k).as_str().unwrap_or("").to_string();
     match entry.role() {
         "user" | "assistant" | "toolResult" => chat.add_message(m),
         "bashExecution" => {
@@ -579,16 +580,16 @@ impl TranscriptPicker {
     /// Visible targets whose rendered rows contain every query word: Latin words match whole words
     /// (case-insensitive: `ls` matches `ls -la`, not `tools`), other scripts match substrings.
     pub fn filter_matches(&self) -> Vec<usize> {
-        let query = self.filter.as_ref().map_or_default(|f| f.value().to_lowercase());
+        let query = self.filter.as_ref().map_or_else(Default::default, |f| f.value().to_lowercase());
         let patterns: Vec<Regex> = query
             .split_whitespace()
             .filter_map(|word| {
-                let escaped = fancy_regex::escape(word);
+                let escaped = ultron_regex::escape(word);
                 let latin = word.chars().all(|c| c == '_' || c.is_numeric() || is_latin(c));
                 let source = if latin {
                     format!(r"(?<![\p{{L}}\p{{N}}_]){escaped}(?![\p{{L}}\p{{N}}_])")
                 } else {
-                    escaped.into_owned()
+                    escaped
                 };
                 Regex::new(&source).ok()
             })
@@ -601,7 +602,6 @@ impl TranscriptPicker {
                     (t.start..t.end).any(|c| {
                         self.child_rows.get(c).is_some_and(|rows| {
                             p.is_match(&strip_terminal_sequences(&rows.join("\n")).to_lowercase())
-                                .unwrap_or(false)
                         })
                     })
                 })
@@ -615,7 +615,7 @@ impl TranscriptPicker {
     }
 
     fn first_key(&self, id: &str) -> String {
-        self.keys.get_keys(id).first().map_or_default(|k| key_glyph(k))
+        self.keys.get_keys(id).first().map_or_else(Default::default, |k| key_glyph(k))
     }
 
     fn keys_pair(&self, a: &str, b: &str) -> String {
@@ -745,7 +745,7 @@ impl TranscriptPicker {
                     None,
                     &style,
                 );
-                let id = target.as_ref().map_or_default(|t| format!("copy:{}", t.turn_id));
+                let id = target.as_ref().map_or_else(Default::default, |t| format!("copy:{}", t.turn_id));
                 (column, id)
             }
         };
@@ -757,7 +757,7 @@ impl TranscriptPicker {
                 let open = stack
                     .get(self.block_selected)
                     .filter(|b| b.href.is_some())
-                    .map_or_default(|_| format!("  {} open", self.first_key("app.copy.open")));
+                    .map_or_else(Default::default, |_| format!("  {} open", self.first_key("app.copy.open")));
                 format!(
                     "{}/{}  {up_down} block  {}/{cancel} back  {enter} {}{open}  click ⧉/↗",
                     self.block_selected + 1,
@@ -953,7 +953,7 @@ impl TranscriptPicker {
             });
         }
         let selected = matches.iter().position(|&i| i == self.selected);
-        let query = self.filter.as_ref().map_or_default(|f| f.value().to_string());
+        let query = self.filter.as_ref().map_or_else(Default::default, |f| f.value().to_string());
         let fg_fn = self.painter();
         let bold_fn = |s: &str| bold(s);
         let paint = OutlinePaint {
@@ -1000,7 +1000,7 @@ impl TranscriptPicker {
         let field = self
             .filter
             .as_mut()
-            .map_or_default(|f| f.render(input_width).into_iter().next().unwrap_or_default());
+            .map_or_else(Default::default, |f| f.render(input_width).into_iter().next().unwrap_or_default());
         let id = format!(
             "rewind:filter:{query}:{}",
             self.targets

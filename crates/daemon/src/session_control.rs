@@ -4,10 +4,11 @@
 //! `/trust`'s `setProjectTrust`, `reloadAuth` and `debugInfo`. They reach the session through [`CoreCall`] (session-core operations), so a test
 //! drives them with a recording core.
 
+use crate::json_ext::JsonExt;
 use crate::chord::{Service, ServiceError, ServiceResult};
 use crate::worker_settings::{self, Change, Live};
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::{Op, OpResult};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -58,9 +59,9 @@ fn get_settings(core: &CoreCall, context: &ControlContext) -> ServiceResult {
     let state = state(core)?;
     Ok(Some(json!({
         "name": state.get("sessionName").cloned().unwrap_or(Value::Null),
-        "steeringMode": mode_of(&state["steeringMode"]),
-        "followUpMode": mode_of(&state["followUpMode"]),
-        "autoCompaction": state["autoCompactionEnabled"] != false,
+        "steeringMode": mode_of(state.at("steeringMode")),
+        "followUpMode": mode_of(state.at("followUpMode")),
+        "autoCompaction": state.at("autoCompactionEnabled").as_bool() != Some(false),
         "autoRetry": context.auto_retry.load(Ordering::SeqCst),
     })))
 }
@@ -68,10 +69,10 @@ fn get_settings(core: &CoreCall, context: &ControlContext) -> ServiceResult {
 fn live(core: &CoreCall, context: &ControlContext) -> Result<Live, ServiceError> {
     let state = state(core)?;
     Ok(Live {
-        compaction: state["autoCompactionEnabled"] != false,
+        compaction: state.at("autoCompactionEnabled").as_bool() != Some(false),
         retry: context.auto_retry.load(Ordering::SeqCst),
-        steering_mode: mode_of(&state["steeringMode"]),
-        follow_up_mode: mode_of(&state["followUpMode"]),
+        steering_mode: mode_of(state.at("steeringMode")),
+        follow_up_mode: mode_of(state.at("followUpMode")),
     })
 }
 
@@ -105,8 +106,8 @@ fn apply_change(core: &CoreCall, context: &ControlContext, change: Change) -> Re
 
 /// `setSetting`: persist one setting and apply it where Pi applies it live; `{applied}`.
 fn set_setting(core: &CoreCall, context: &ControlContext, key: &str, value: &Value) -> ServiceResult {
-    let model = state(core)?["model"].clone();
-    let current = model["provider"].as_str().zip(model["id"].as_str());
+    let model = state(core)?.at("model").clone();
+    let current = model.at("provider").as_str().zip(model.at("id").as_str());
     let mut settings = context.settings();
     let (applied, changes) = worker_settings::apply(&mut settings, key, value, current).map_err(internal)?;
     for change in changes {
@@ -119,11 +120,11 @@ fn set_setting(core: &CoreCall, context: &ControlContext, key: &str, value: &Val
 fn set_project_trust(context: &ControlContext, updates: &Value) -> ServiceResult {
     let updates: Vec<config::trust::TrustUpdate> = updates
         .as_array()
-        .map_or_default(Vec::as_slice)
+        .map_or(&[][..], Vec::as_slice)
         .iter()
         .map(|u| config::trust::TrustUpdate {
-            path: PathBuf::from(u["path"].as_str().unwrap_or_default()),
-            decision: u["decision"].as_bool(),
+            path: PathBuf::from(u.at("path").as_str().unwrap_or_default()),
+            decision: u.at("decision").as_bool(),
         })
         .collect();
     config::trust::ProjectTrustStore::new(&context.agent_dir)
@@ -154,8 +155,8 @@ fn rss_bytes() -> u64 {
 /// the build instead.
 fn debug_info(core: &CoreCall, context: &ControlContext) -> ServiceResult {
     let state = state(core)?;
-    let model = &state["model"];
-    let model = match (model["provider"].as_str(), model["id"].as_str()) {
+    let model = &state.at("model");
+    let model = match (model.at("provider").as_str(), model.at("id").as_str()) {
         (Some(provider), Some(id)) => json!(format!("{provider}/{id}")),
         _ => Value::Null,
     };
@@ -168,7 +169,7 @@ fn debug_info(core: &CoreCall, context: &ControlContext) -> ServiceResult {
     };
     Ok(Some(json!({
         "pid": std::process::id(),
-        "parentPid": std::os::unix::process::parent_id(),
+        "parentPid": parent_pid(),
         "nodeVersion": "none (Rust build)",
         "version": config::version(),
         "platform": platform(),
@@ -178,10 +179,18 @@ fn debug_info(core: &CoreCall, context: &ControlContext) -> ServiceResult {
         "uptimeMs": context.started.elapsed().as_millis() as u64,
         "rssBytes": rss_bytes(),
         "model": model,
-        "thinkingLevel": state["thinkingLevel"].as_str().unwrap_or("off"),
+        "thinkingLevel": state.at("thinkingLevel").as_str().unwrap_or("off"),
         "kernelPool": kernel_pool,
         "environment": worker_settings::debug_environment((context.vars)()),
     })))
+}
+
+fn parent_pid() -> u32 {
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.to_string()))
+        .and_then(|rest| rest.split_whitespace().nth(1)?.parse().ok())
+        .unwrap_or(0)
 }
 
 fn text(args: &[Value], index: usize) -> String {
@@ -282,13 +291,16 @@ pub fn members(service: Service, core: CoreCall, context: Arc<ControlContext>) -
 /// progress: the resumed (or running) run's `{accepted, operationId, error}`, else `nothing_to_resume` with the
 /// lane's message.
 pub fn resume_response(recovered: &Value, running: Option<String>) -> Value {
-    let run = recovered["runId"].as_str().map(str::to_string).or_else(|| {
-        (recovered["reason"] == "a run is in progress")
+    let run = recovered.at("runId").as_str().map(str::to_string).or_else(|| {
+        (recovered.at("reason").as_str() == Some("a run is in progress"))
             .then_some(running)
             .flatten()
     });
     match run {
-        Some(run) if recovered["resumed"] == true || recovered["reason"] == "a run is in progress" => {
+        Some(run)
+            if recovered.at("resumed").as_bool() == Some(true)
+                || recovered.at("reason").as_str() == Some("a run is in progress") =>
+        {
             json!({"accepted": true, "operationId": run, "error": null})
         }
         _ => json!({"accepted": false, "operationId": null, "error": {
@@ -300,8 +312,8 @@ pub fn resume_response(recovered: &Value, running: Option<String>) -> Value {
 
 /// The models service's catalogue entry for a model (`{provider, modelId, name, reasoning, model}`).
 fn catalog_entry(model: &Value) -> Value {
-    json!({"provider": model["provider"], "modelId": model["id"], "name": model["name"],
-        "reasoning": model["reasoning"], "model": model})
+    json!({"provider": model.at("provider"), "modelId": model.at("id"), "name": model.at("name"),
+        "reasoning": model.at("reasoning"), "model": model})
 }
 
 /// `Models.refresh` (models-provider.ts) on the models state: `refresh.status` is `refreshing` while `refresh`
@@ -314,33 +326,33 @@ pub fn refresh_models(
     available: impl FnOnce() -> Vec<Value>,
     session: &Value,
 ) -> ServiceResult {
-    models.change(|state| state["refresh"] = json!({"status": "refreshing"}));
+    models.change(|state| state.set("refresh", json!({"status": "refreshing"})));
     let errors = refresh().map_err(internal)?;
-    let selected = &session["model"];
+    let selected = session.at("model");
     let mut catalog = available();
     if selected.is_object()
         && !catalog
             .iter()
-            .any(|m| m["provider"] == selected["provider"] && m["id"] == selected["id"])
+            .any(|m| m.at("provider") == selected.at("provider") && m.at("id") == selected.at("id"))
     {
         catalog.push(selected.clone());
     }
     let configuration = json!({
-        "model": if selected.is_object() { json!({"provider": selected["provider"], "modelId": selected["id"]}) } else { Value::Null },
-        "thinkingLevel": session["thinkingLevel"].as_str().unwrap_or("off"),
+        "model": if selected.is_object() { json!({"provider": selected.at("provider"), "modelId": selected.at("id")}) } else { Value::Null },
+        "thinkingLevel": session.at("thinkingLevel").as_str().unwrap_or("off"),
     });
     models.change(|state| {
-        let revision = state["catalog"]["revision"].as_u64().unwrap_or(0) + 1;
-        state["catalog"] =
-            json!({"revision": revision, "availableModels": catalog.iter().map(catalog_entry).collect::<Vec<_>>()});
-        state["configuration"] = configuration;
-        state["refresh"] = if errors.is_empty() {
+        let revision = state.at("catalog").at("revision").as_u64().unwrap_or(0) + 1;
+        state.set("catalog", json!({"revision": revision, "availableModels": catalog.iter().map(catalog_entry).collect::<Vec<_>>()}));
+        state.set("configuration", configuration);
+        let refresh_val = if errors.is_empty() {
             json!({"status": "done"})
         } else {
-            let errors: serde_json::Map<String, Value> =
+            let errors: ultron_json::JsonMap =
                 errors.into_iter().map(|(p, e)| (p, Value::String(e))).collect();
             json!({"status": "warning", "errors": errors})
         };
+        state.set("refresh", refresh_val);
     });
     Ok(None)
 }

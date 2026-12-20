@@ -4,7 +4,7 @@
 //! counts only after it has caught a planted bug and stayed quiet on the same result without it
 //! ([`crate::eval::prove`], the playbook's eighth rule).
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 pub struct Check {
     pub id: &'static str,
@@ -72,7 +72,7 @@ fn unsummed(result: &Value) -> Vec<String> {
     let phases: Vec<&Value> = usage
         .get("byPhase")
         .and_then(Value::as_object)
-        .map_or_default(|phases| phases.values().collect());
+        .map_or_else(Default::default, |phases| phases.values().collect());
     if phases.is_empty() {
         return Vec::new();
     }
@@ -131,7 +131,7 @@ fn spent_early(result: &Value) -> Vec<String> {
 
 /// 7. A suggested replacement that silences a test instead of fixing the code.
 fn shortcut(result: &Value) -> Vec<String> {
-    let skip = regex::Regex::new(
+    let skip = ultron_regex::Regex::new(
         r"@pytest\.mark\.(skip|xfail)|#\[ignore\]|\b(it|test|describe)\.skip\(|\bxit\(|unittest\.skip|\bt\.Skip\(",
     )
     .expect("static pattern");

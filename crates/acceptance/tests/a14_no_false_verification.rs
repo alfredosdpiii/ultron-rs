@@ -11,7 +11,8 @@ use crate::services_support;
 use agents_support::{Memory, aborted, adapter, definition, input_of};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::{ProgressModule, SchedulesModule};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use services_support::{Host, Setup, build, rejects};
 use session_core::services::ReleaseGateModule;
 use std::sync::Arc;
@@ -24,7 +25,7 @@ fn verification_host(store: Memory) -> Host {
         tasks: Box::new(store),
         // Reviewer lanes answer with the JSON text given in their request.
         script: Some(Arc::new(|_, prompt, signal| {
-            let request = input_of(prompt)["request"].as_str().unwrap_or_default().to_string();
+            let request = input_of(prompt).at("request").as_str().unwrap_or_default().to_string();
             if request == "hang" {
                 return aborted(signal);
             }
@@ -67,7 +68,7 @@ fn review(request: &str) -> Value {
 }
 
 fn with(mut base: Value, key: &str, value: Value) -> Value {
-    base[key] = value;
+    base.set(key, value);
     base
 }
 
@@ -88,7 +89,7 @@ fn acceptance_a14_every_task_result_path_is_unverified_and_a_stored_verified_res
         invoke(with(review(NO_FINDINGS), "key", json!("k"))),
         invoke(with(review(NO_FINDINGS), "key", json!("k"))),
     ];
-    let statuses: Vec<&str> = results.iter().map(|r| r["status"].as_str().unwrap()).collect();
+    let statuses: Vec<&str> = results.iter().map(|r| r.at("status").as_str().unwrap()).collect();
     assert_eq!(
         statuses,
         [
@@ -103,12 +104,12 @@ fn acceptance_a14_every_task_result_path_is_unverified_and_a_stored_verified_res
         ]
     );
     for result in &results {
-        assert_eq!(result["verification"], "unverified", "{result}");
+        assert_eq!(result.at("verification"), "unverified", "{result}");
     }
     let reader = store;
     let document = reader.read().unwrap().unwrap();
-    for task in document["tasks"].as_array().unwrap() {
-        assert_eq!(task["result"]["verification"], "unverified", "{task}");
+    for task in document.at("tasks").as_array().unwrap() {
+        assert_eq!(task.at("result").at("verification"), "unverified", "{task}");
     }
     host.close();
 
@@ -137,8 +138,8 @@ fn acceptance_a14_every_task_result_path_is_unverified_and_a_stored_verified_res
     // A journal claiming verified completion is rejected outright.
     let forged = Memory::default();
     let mut completed = running;
-    completed["state"] = json!("completed");
-    completed["result"] = json!({ "status": "succeeded", "value": "done", "verification": "verified" });
+    completed.set("state", json!("completed"));
+    completed.set("result", json!({ "status": "succeeded", "value": "done", "verification": "verified" }));
     forged.write(&json!({ "version": 1, "tasks": [completed] })).unwrap();
     let refused = build(Setup {
         tasks: Box::new(forged),
@@ -171,7 +172,7 @@ fn acceptance_a14_reviewer_output_missing_required_fields_fails_an_incomplete_re
         .call("agents.spawn", review(r#"{"outcome":"incomplete","findings":[]}"#))
         .unwrap();
     assert_eq!(
-        host.call("agents.result", json!({ "id": incomplete["id"] })).unwrap(),
+        host.call("agents.result", json!({ "id": incomplete.at("id") })).unwrap(),
         json!({
             "status": "succeeded",
             "value": { "outcome": "incomplete", "findings": [] },
@@ -184,28 +185,28 @@ fn acceptance_a14_reviewer_output_missing_required_fields_fails_an_incomplete_re
         .call(
             "progress.reassess",
             json!({
-                "task_id": incomplete["id"], "claim": "complete", "verifier": "correctness-reviewer@1",
+                "task_id": incomplete.at("id"), "claim": "complete", "verifier": "correctness-reviewer@1",
                 "verifier_input": { "request": NO_FINDINGS },
             }),
         )
         .unwrap();
-    assert_eq!(decision["claim"]["decision"], "unverified");
+    assert_eq!(decision.at("claim").at("decision"), "unverified");
     assert_eq!(
-        decision["claim"]["reason"],
+        decision.at("claim").at("reason"),
         "Verifier output has no boolean passed field"
     );
     // A failed review cannot even be claimed complete.
     let failed = host
         .call("agents.spawn", review(r#"{"outcome":"no_findings"}"#))
         .unwrap();
-    host.call("agents.result", json!({ "id": failed["id"] })).unwrap();
+    host.call("agents.result", json!({ "id": failed.at("id") })).unwrap();
     let rejected = host
         .call(
             "progress.reassess",
-            json!({ "task_id": failed["id"], "claim": "complete" }),
+            json!({ "task_id": failed.at("id"), "claim": "complete" }),
         )
         .unwrap();
-    assert_eq!(rejected["claim"]["decision"], "rejected");
+    assert_eq!(rejected.at("claim").at("decision"), "rejected");
     host.close();
 }
 
@@ -218,18 +219,18 @@ fn acceptance_a14_a_progress_completion_claim_is_verified_only_by_a_host_run_ver
             json!({ "definition": "check@1", "input": { "work": 1 } }),
         )
         .unwrap();
-    host.call("agents.result", json!({ "id": task["id"] })).unwrap();
+    host.call("agents.result", json!({ "id": task.at("id") })).unwrap();
     let claim = |extra: Value| -> Value {
-        let mut payload = json!({ "task_id": task["id"], "claim": "complete" });
+        let mut payload = json!({ "task_id": task.at("id"), "claim": "complete" });
         for (key, value) in extra.as_object().unwrap() {
-            payload[key] = value.clone();
+            payload.set(key, value.clone());
         }
-        host.call("progress.reassess", payload).unwrap()["claim"].clone()
+        host.call("progress.reassess", payload).unwrap().at("claim").clone()
     };
     let none = claim(json!({}));
-    assert_eq!(none["decision"], "unverified");
+    assert_eq!(none.at("decision"), "unverified");
     assert_eq!(
-        none["reason"],
+        none.at("reason"),
         "No verifier was named; a task result alone is not verification"
     );
     for input in [
@@ -238,14 +239,14 @@ fn acceptance_a14_a_progress_completion_claim_is_verified_only_by_a_host_run_ver
         json!({ "fail": true }),
     ] {
         assert_eq!(
-            claim(json!({ "verifier": "check@1", "verifier_input": input }))["decision"],
+            claim(json!({ "verifier": "check@1", "verifier_input": input })).at("decision"),
             "unverified"
         );
     }
-    assert_eq!(claim(json!({ "verifier": "missing@1" }))["decision"], "unverified");
+    assert_eq!(claim(json!({ "verifier": "missing@1" })).at("decision"), "unverified");
     // Positive control: the verified path exists and needs an explicit pass.
     assert_eq!(
-        claim(json!({ "verifier": "check@1", "verifier_input": { "verdict": { "passed": true } } }))["decision"],
+        claim(json!({ "verifier": "check@1", "verifier_input": { "verdict": { "passed": true } } })).at("decision"),
         "verified"
     );
     host.close();
@@ -257,11 +258,11 @@ fn acceptance_a14_a_goal_with_no_required_checks_or_a_check_without_an_explicit_
     let empty = host
         .call("goals.create", json!({ "title": "no checks", "required_checks": [] }))
         .unwrap();
-    let unchecked = host.call("goals.verify", json!({ "id": empty["id"] })).unwrap();
-    assert_eq!(unchecked["state"], "active");
-    assert_eq!(unchecked["verification"]["status"], "unverified");
+    let unchecked = host.call("goals.verify", json!({ "id": empty.at("id") })).unwrap();
+    assert_eq!(unchecked.at("state"), "active");
+    assert_eq!(unchecked.at("verification").at("status"), "unverified");
     assert_eq!(
-        unchecked["verification"]["reasons"],
+        unchecked.at("verification").at("reasons"),
         json!(["Goal has no required checks"])
     );
 
@@ -277,19 +278,19 @@ fn acceptance_a14_a_goal_with_no_required_checks_or_a_check_without_an_explicit_
         json!({ "fail": true }),
     ] {
         let result = host
-            .call("goals.verify", json!({ "id": goal["id"], "input": input }))
+            .call("goals.verify", json!({ "id": goal.at("id"), "input": input }))
             .unwrap();
-        assert_eq!(result["state"], "active");
-        assert_eq!(result["verification"]["status"], "unachieved");
+        assert_eq!(result.at("state"), "active");
+        assert_eq!(result.at("verification").at("status"), "unachieved");
     }
     let achieved = host
         .call(
             "goals.verify",
-            json!({ "id": goal["id"], "input": { "verdict": { "passed": true } } }),
+            json!({ "id": goal.at("id"), "input": { "verdict": { "passed": true } } }),
         )
         .unwrap();
-    assert_eq!(achieved["state"], "achieved");
-    assert_eq!(achieved["verification"]["status"], "achieved");
+    assert_eq!(achieved.at("state"), "achieved");
+    assert_eq!(achieved.at("verification").at("status"), "achieved");
     host.close();
 }
 
@@ -317,20 +318,20 @@ fn acceptance_a14_a_release_gate_blocks_on_a_missing_required_check_or_a_stale_f
         .unwrap()
     };
     let missing = compare(run("branch", json!({ "lint": "passed" }), FIXTURE_A));
-    assert_eq!(missing["decision"], "blocked");
-    assert!(missing["reasons"].as_array().unwrap().contains(&json!(
+    assert_eq!(missing.at("decision"), "blocked");
+    assert!(missing.at("reasons").as_array().unwrap().contains(&json!(
         "Required check unit regressed: passed in baseline, missing in candidate"
     )));
     let stale = compare(run("branch", json!({ "unit": "passed", "lint": "passed" }), FIXTURE_B));
-    assert_eq!(stale["decision"], "blocked");
+    assert_eq!(stale.at("decision"), "blocked");
     assert!(
-        stale["reasons"][0]
+        stale.at("reasons").idx(0)
             .as_str()
             .unwrap()
             .starts_with("Fixture mismatch: candidate branch ran against")
     );
     assert_eq!(
-        compare(run("branch", json!({ "unit": "passed" }), FIXTURE_A))["decision"],
+        compare(run("branch", json!({ "unit": "passed" }), FIXTURE_A)).at("decision"),
         "passed"
     );
     host.close();

@@ -4,11 +4,12 @@
 //! images as image blocks after its text. The image budget (`ultron/image-budget.ts`, `ULTRON_CONTEXT_IMAGES`) keeps
 //! the oldest tool-result images of a request out of it as a note.
 
+use crate::json_ext::JsonExt;
 use ai::Model;
 use host::view_image::{CellImages, ImageModel, ResizeLimits, VIEW_IMAGE_REQUEST, ViewImageOptions};
 use jsrt::sync;
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ pub fn image_model(model: &Model) -> ImageModel {
     let resize = model
         .input_limits
         .as_ref()
-        .and_then(|limits| limits["images"]["resize"].as_object().cloned());
+        .and_then(|limits| limits.at("images").at("resize").as_object().cloned());
     ImageModel {
         provider: model.provider.clone(),
         id: model.id.clone(),
@@ -110,7 +111,7 @@ impl ViewImages {
     }
 
     /// One `rlm.view_image` request of `lane`'s running cell.
-    pub fn attach(&self, lane: &str, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub fn attach(&self, lane: &str, payload: &Map) -> Result<Value, String> {
         if !sync::lock(&self.cells).contains_key(lane) {
             self.begin(lane);
         }
@@ -148,7 +149,7 @@ pub fn with_display_details(mut details: Value, shown: &[DisplayImage]) -> Value
         .iter()
         .filter(|image| image.png.len() <= MAX_DISPLAY_IMAGE_BYTES)
         .map(|image| {
-            serde_json::json!({
+            json!({
                 "type": "image",
                 "data": jsrt::base64::encode(&image.png),
                 "mimeType": "image/png",
@@ -159,9 +160,9 @@ pub fn with_display_details(mut details: Value, shown: &[DisplayImage]) -> Value
         return details;
     }
     if !details.is_object() {
-        details = serde_json::json!({});
+        details = json!({});
     }
-    details["displayImages"] = Value::Array(blocks);
+    details.set("displayImages", Value::Array(blocks));
     details
 }
 
@@ -189,7 +190,7 @@ pub struct ViewImageLayer {
 }
 
 impl HostHandler for ViewImageLayer {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         if kind == VIEW_IMAGE_REQUEST {
             return self.images.attach(&self.lane, &payload);
         }
@@ -203,7 +204,7 @@ pub const OFFLOADED_IMAGE_TEXT: &str =
 
 /// `contextImageBudget`: `ULTRON_CONTEXT_IMAGES`, default 8; 0 disables the budget.
 pub fn context_image_budget(value: Option<&str>) -> usize {
-    let raw = value.map_or_default(jsrt::string::trim);
+    let raw = value.map_or("", jsrt::string::trim);
     if raw.is_empty() {
         return DEFAULT_CONTEXT_IMAGES;
     }

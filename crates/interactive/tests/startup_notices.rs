@@ -3,18 +3,19 @@
 //! `maybeWarnAboutAnthropicSubscriptionAuth`, the real methods over a bare host) by
 //! fixtures/generate-startup-notices.mjs.
 
+use crate::support::JsonExt;
 use std::rc::Rc;
 
 use interactive::startup_notices::{
     ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, NewVersionNotice, WhatsNewNotice, changelog_for_display, warning_text,
     warns_about_subscription_auth,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{ColorMode, Theme, builtin_theme_json, create_theme};
 use tui::{Component, Text};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/startup-notices.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/startup-notices.json")).unwrap()
 }
 
 /// The fixture's sample CHANGELOG.md (generate-startup-notices.mjs `CHANGELOG`).
@@ -31,7 +32,7 @@ fn theme(name: &str) -> Rc<Theme> {
 }
 
 fn lines(case: &Value) -> Vec<String> {
-    case["lines"]
+    case.at("lines")
         .as_array()
         .unwrap()
         .iter()
@@ -41,38 +42,38 @@ fn lines(case: &Value) -> Vec<String> {
 
 #[test]
 fn interactive_startup_changelog_selection_matches_ts() {
-    for case in fixture()["changelog"].as_array().unwrap() {
-        let last = case["last"].as_str();
-        let shown = changelog_for_display(Some(CHANGELOG), last, "1.4.0", case["messages"].as_u64().unwrap() > 0);
-        assert_eq!(shown.markdown.as_deref(), case["markdown"].as_str(), "{case}");
+    for case in fixture().at("changelog").as_array().unwrap() {
+        let last = case.at("last").as_str();
+        let shown = changelog_for_display(Some(CHANGELOG), last, "1.4.0", case.at("messages").as_u64().unwrap() > 0);
+        assert_eq!(shown.markdown.as_deref(), case.at("markdown").as_str(), "{case}");
         // What the settings hold afterwards: the saved version, else what was there.
         let saved = shown.save.as_deref().or(last);
-        assert_eq!(saved, case["saved"].as_str(), "{case}");
+        assert_eq!(saved, case.at("saved").as_str(), "{case}");
     }
 }
 
 #[test]
 fn interactive_startup_notices_render_like_ts() {
     let fixture = fixture();
-    let markdown = fixture["changelog"]
+    let markdown = fixture.at("changelog")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["last"] == "1.3.0" && c["messages"] == 0)
-        .unwrap()["markdown"]
+        .find(|c| c.at("last").as_str() == Some("1.3.0") && c.at("messages").as_u64() == Some(0))
+        .unwrap().at("markdown")
         .as_str()
         .unwrap()
         .to_string();
-    for case in fixture["render"].as_array().unwrap() {
-        let t = theme(case["theme"].as_str().unwrap());
-        let width = case["width"].as_u64().unwrap() as usize;
-        let got = match case["kind"].as_str().unwrap() {
+    for case in fixture.at("render").as_array().unwrap() {
+        let t = theme(case.at("theme").as_str().unwrap());
+        let width = case.at("width").as_u64().unwrap() as usize;
+        let got = match case.at("kind").as_str().unwrap() {
             "whats_new" => WhatsNewNotice {
                 theme: t,
                 markdown: markdown.clone(),
-                collapse: case["collapse"] == true,
+                collapse: case.at("collapse").as_bool() == Some(true),
                 version: "1.4.0".into(),
-                code_block_indent: case["codeBlockIndent"].as_str().map(str::to_string),
+                code_block_indent: case.at("codeBlockIndent").as_str().map(str::to_string),
                 hyperlinks: false,
             }
             .render(width),
@@ -82,8 +83,8 @@ fn interactive_startup_notices_render_like_ts() {
                 out.extend(
                     NewVersionNotice {
                         theme: t,
-                        version: case["version"].as_str().unwrap().into(),
-                        hyperlinks: case["hyperlinks"] == true,
+                        version: case.at("version").as_str().unwrap().into(),
+                        hyperlinks: case.at("hyperlinks").as_bool() == Some(true),
                     }
                     .render(width),
                 );
@@ -96,22 +97,22 @@ fn interactive_startup_notices_render_like_ts() {
             }
             other => panic!("{other}"),
         };
-        assert_eq!(got, lines(case), "{} {} at {width}", case["kind"], case["theme"]);
+        assert_eq!(got, lines(case), "{} {} at {width}", case.at("kind"), case.at("theme"));
     }
-    assert_eq!(fixture["warning"], ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
+    assert_eq!(fixture.at("warning").as_str(), Some(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING));
 }
 
 #[test]
 fn interactive_subscription_auth_warning_decision_matches_ts() {
-    for case in fixture()["warnings"].as_array().unwrap() {
-        let enabled = case["settings"]["warnings"]["anthropicExtraUsage"] != false;
+    for case in fixture().at("warnings").as_array().unwrap() {
+        let enabled = case.at("settings").at("warnings").at("anthropicExtraUsage").as_bool() != Some(false);
         let warns = warns_about_subscription_auth(
-            case["provider"].as_str().unwrap(),
+            case.at("provider").as_str().unwrap(),
             enabled,
-            case["authType"].as_str(),
-            case["apiKey"].as_str(),
+            case.at("authType").as_str(),
+            case.at("apiKey").as_str(),
         );
         // TypeScript warns once however often it is asked.
-        assert_eq!(case["shown"].as_array().unwrap().len(), usize::from(warns), "{case}");
+        assert_eq!(case.at("shown").as_array().unwrap().len(), usize::from(warns), "{case}");
     }
 }

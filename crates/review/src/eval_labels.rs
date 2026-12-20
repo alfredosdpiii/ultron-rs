@@ -15,36 +15,41 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use serde::Deserialize;
-use serde_json::{Value, json};
+use ultron_json::{JsonEncode, JsonMap, JsonNumber, JsonValue, impl_json_struct};
 
 use crate::plan::{EngineFinding, EngineResult};
 use crate::runner::{Env, RunOptions, Runner, argv};
 use crate::state::claim_hash;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Labels {
     pub cases: Vec<LabelCase>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(Labels {
+    required cases: "cases",
+});
+
+#[derive(Debug, Clone)]
 pub struct LabelCase {
     /// The full head commit the review read.
     pub head: String,
     /// The review record's path, relative to the labels file.
     pub record: String,
-    #[serde(default)]
     pub defects: Vec<Defect>,
     /// Verdicts by blinded finding id ([`packet`]).
-    #[serde(default)]
     pub findings: BTreeMap<String, FindingLabel>,
 }
 
+impl_json_struct!(LabelCase {
+    required head: "head",
+    required record: "record",
+    default defects: "defects" = Vec::new(),
+    default findings: "findings" = BTreeMap::new(),
+});
+
 /// A defect the head carried, as a later fix shows it.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Defect {
     pub id: String,
     pub trigger: String,
@@ -53,21 +58,33 @@ pub struct Defect {
     pub fixed_by: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(Defect {
+    required id: "id",
+    required trigger: "trigger",
+    required consequence: "consequence",
+    required fixed_by: "fixedBy",
+});
+
+#[derive(Debug, Clone)]
 pub struct FindingLabel {
     /// `defect` (it is about one of the case's defects), `novel` (a real problem the defects do not hold) or
     /// `unsupported`.
     pub verdict: String,
     /// `defect`: which one, and whether the finding names its trigger and its consequence.
     pub defect: Option<String>,
-    #[serde(default)]
     pub trigger: bool,
-    #[serde(default)]
     pub consequence: bool,
     /// `correct`, `partial` or `wrong`; absent when the finding offered no fix or it was not judged.
     pub fix: Option<String>,
 }
+
+impl_json_struct!(FindingLabel {
+    required verdict: "verdict",
+    optional defect: "defect",
+    default trigger: "trigger" = false,
+    default consequence: "consequence" = false,
+    optional fix: "fix",
+});
 
 const VERDICTS: [&str; 3] = ["defect", "novel", "unsupported"];
 const FIXES: [&str; 3] = ["correct", "partial", "wrong"];
@@ -80,17 +97,19 @@ pub struct Recorded {
 }
 
 /// A review record (`reviews/*.json`): `sha`, `result` and `posted[].claimHash`.
-pub fn parse_record(record: &Value) -> Result<Recorded, String> {
-    let sha = record["sha"]
-        .as_str()
+pub fn parse_record(record: &JsonValue) -> Result<Recorded, String> {
+    let sha = record
+        .get("sha")
+        .and_then(JsonValue::as_str)
         .ok_or("the record names no head (sha)")?
         .to_string();
-    let result = EngineResult::parse(&record["result"])?;
-    let posted = record["posted"]
-        .as_array()
+    let result = EngineResult::parse(record.get("result").unwrap_or(&JsonValue::Null))?;
+    let posted = record
+        .get("posted")
+        .and_then(JsonValue::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|item| item["claimHash"].as_str().map(str::to_string))
+        .filter_map(|item| item.get("claimHash").and_then(JsonValue::as_str).map(str::to_string))
         .collect();
     Ok(Recorded { sha, result, posted })
 }
@@ -110,20 +129,31 @@ pub fn blind_ids(head: &str, findings: &[EngineFinding]) -> Vec<String> {
 }
 
 /// What the adjudicator sees of one case: its head and each finding's place, claim and fix, in blinded-id order.
-pub fn packet(recorded: &Recorded) -> Value {
+pub fn packet(recorded: &Recorded) -> JsonValue {
     let ids = blind_ids(&recorded.sha, &recorded.result.findings);
-    let mut items: Vec<(String, Value)> = ids
+    let mut items: Vec<(String, JsonValue)> = ids
         .into_iter()
         .zip(&recorded.result.findings)
         .map(|(id, finding)| {
             let fix = finding.replacement.clone().or_else(|| finding.suggested_fix.clone());
-            let item = json!({"id": id, "file": finding.file, "line": finding.line, "endLine": finding.end_line,
-                "claim": finding.claim, "fix": fix});
-            (id, item)
+            let mut item = JsonMap::new();
+            item.insert("id".into(), id.to_json());
+            item.insert("file".into(), finding.file.to_json());
+            item.insert("line".into(), finding.line.to_json());
+            item.insert("endLine".into(), finding.end_line.to_json());
+            item.insert("claim".into(), finding.claim.to_json());
+            item.insert("fix".into(), fix.to_json());
+            (id, JsonValue::Object(item))
         })
         .collect();
     items.sort_by(|a, b| a.0.cmp(&b.0));
-    json!({"head": recorded.sha, "findings": items.into_iter().map(|(_, item)| item).collect::<Vec<_>>()})
+    let mut out = JsonMap::new();
+    out.insert("head".into(), recorded.sha.to_json());
+    out.insert(
+        "findings".into(),
+        JsonValue::Array(items.into_iter().map(|(_, item)| item).collect()),
+    );
+    JsonValue::Object(out)
 }
 
 /// The labels' own mistakes: an unknown verdict or fix, a match with no known defect, a label for no finding.
@@ -216,26 +246,35 @@ impl Tally {
         }
     }
 
-    fn json(&self, defects: usize) -> Value {
+    fn json(&self, defects: usize) -> JsonValue {
         let valid = self.matched + self.novel;
-        json!({"findings": self.findings, "labelled": self.labelled, "matched": self.matched,
-            "partial": self.partial, "novel": self.novel, "unsupported": self.unsupported,
-            "defectsCaught": self.caught.len(), "defects": defects,
-            "recall": share(self.caught.len(), defects), "validShare": share(valid, self.labelled)})
+        let mut map = JsonMap::new();
+        map.insert("findings".into(), self.findings.to_json());
+        map.insert("labelled".into(), self.labelled.to_json());
+        map.insert("matched".into(), self.matched.to_json());
+        map.insert("partial".into(), self.partial.to_json());
+        map.insert("novel".into(), self.novel.to_json());
+        map.insert("unsupported".into(), self.unsupported.to_json());
+        map.insert("defectsCaught".into(), self.caught.len().to_json());
+        map.insert("defects".into(), defects.to_json());
+        map.insert("recall".into(), share(self.caught.len(), defects));
+        map.insert("validShare".into(), share(valid, self.labelled));
+        JsonValue::Object(map)
     }
 }
 
-fn share(part: usize, whole: usize) -> Value {
+fn share(part: usize, whole: usize) -> JsonValue {
     if whole == 0 {
-        Value::Null
+        JsonValue::Null
     } else {
-        json!(((part as f64 / whole as f64) * 1000.0).round() / 1000.0)
+        let rounded = ((part as f64 / whole as f64) * 1000.0).round() / 1000.0;
+        JsonNumber::from_f64(rounded).map_or(JsonValue::Null, JsonValue::Number)
     }
 }
 
 /// Scores every case: discovery (every finding) and posting (the posted ones) apart, fixes on their own.
 /// `cases` pairs each labelled case with its record; any problem with the pin or the labels is an error.
-pub fn score(cases: &[(LabelCase, Recorded)], repo: Option<(&dyn Runner, &str)>) -> Result<Value, Vec<String>> {
+pub fn score(cases: &[(LabelCase, Recorded)], repo: Option<(&dyn Runner, &str)>) -> Result<JsonValue, Vec<String>> {
     let mut problems = Vec::new();
     let (mut discovery, mut posting) = (Tally::default(), Tally::default());
     let mut fixes: BTreeMap<&str, usize> = BTreeMap::new();
@@ -264,22 +303,32 @@ pub fn score(cases: &[(LabelCase, Recorded)], repo: Option<(&dyn Runner, &str)>)
                 *fixes.entry(fix).or_default() += 1;
             }
         }
-        rows.push(json!({"head": case.head, "record": case.record,
-            "discovery": found.json(case.defects.len()), "posting": sent.json(case.defects.len())}));
+        let mut row = JsonMap::new();
+        row.insert("head".into(), case.head.to_json());
+        row.insert("record".into(), case.record.to_json());
+        row.insert("discovery".into(), found.json(case.defects.len()));
+        row.insert("posting".into(), sent.json(case.defects.len()));
+        rows.push(JsonValue::Object(row));
     }
     if !problems.is_empty() {
         return Err(problems);
     }
-    Ok(
-        json!({"cases": rows, "discovery": discovery.json(defects), "posting": posting.json(defects),
-        "fixes": {"correct": fixes.get("correct").copied().unwrap_or(0),
-            "partial": fixes.get("partial").copied().unwrap_or(0), "wrong": fixes.get("wrong").copied().unwrap_or(0)}}),
-    )
+    let mut fixes_map = JsonMap::new();
+    fixes_map.insert("correct".into(), fixes.get("correct").copied().unwrap_or(0).to_json());
+    fixes_map.insert("partial".into(), fixes.get("partial").copied().unwrap_or(0).to_json());
+    fixes_map.insert("wrong".into(), fixes.get("wrong").copied().unwrap_or(0).to_json());
+
+    let mut out = JsonMap::new();
+    out.insert("cases".into(), JsonValue::Array(rows));
+    out.insert("discovery".into(), discovery.json(defects));
+    out.insert("posting".into(), posting.json(defects));
+    out.insert("fixes".into(), JsonValue::Object(fixes_map));
+    Ok(JsonValue::Object(out))
 }
 
-pub fn summary_lines(scored: &Value) -> Vec<String> {
-    let line = |name: &str, part: &Value| {
-        let n = |key: &str| part[key].as_u64().unwrap_or(0);
+pub fn summary_lines(scored: &JsonValue) -> Vec<String> {
+    let line = |name: &str, part: Option<&JsonValue>| {
+        let n = |key: &str| part.and_then(|p| p.get(key)).and_then(JsonValue::as_u64).unwrap_or(0);
         format!(
             "{name}: {} of {} defects caught; of {} findings ({} labelled), {} match, {} partial, {} novel, {} unsupported.",
             n("defectsCaught"),
@@ -292,19 +341,20 @@ pub fn summary_lines(scored: &Value) -> Vec<String> {
             n("unsupported")
         )
     };
-    let fixes = &scored["fixes"];
+    let fixes = scored.get("fixes");
+    let fix_count = |key: &str| fixes.and_then(|f| f.get(key)).and_then(JsonValue::as_u64).unwrap_or(0);
     vec![
         format!(
             "{} case(s), head-pinned.",
-            scored["cases"].as_array().map_or(0, Vec::len)
+            scored.get("cases").and_then(JsonValue::as_array).map_or(0, Vec::len)
         ),
-        line("Discovery (every finding)", &scored["discovery"]),
-        line("Posting (posted findings)", &scored["posting"]),
+        line("Discovery (every finding)", scored.get("discovery")),
+        line("Posting (posted findings)", scored.get("posting")),
         format!(
             "Fixes judged: {} correct, {} partial, {} wrong.",
-            fixes["correct"].as_u64().unwrap_or(0),
-            fixes["partial"].as_u64().unwrap_or(0),
-            fixes["wrong"].as_u64().unwrap_or(0)
+            fix_count("correct"),
+            fix_count("partial"),
+            fix_count("wrong")
         ),
     ]
 }

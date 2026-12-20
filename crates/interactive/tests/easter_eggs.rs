@@ -4,15 +4,16 @@
 //! recording's color codes stand for the theme's colors, so each recorded line is translated to this theme's codes
 //! and compared whole.
 
+use crate::support::JsonExt;
 use crate::support;
 use interactive::easter_eggs::{Armin, EarendilAnnouncement};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::rc::Rc;
 use theme::{Fg, Theme};
 use tui::Component;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/easter_eggs.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/easter_eggs.json")).unwrap()
 }
 
 fn theme() -> Rc<Theme> {
@@ -51,18 +52,18 @@ fn translate(line: &str, colors: &[Value], theme: &Theme) -> String {
 #[test]
 fn interactive_easter_eggs_armin_effects_paint_the_typescript_frames() {
     let fixture = fixture();
-    let (theme, colors) = (theme(), fixture["colors"].as_array().unwrap().clone());
-    let widths: Vec<usize> = fixture["widths"]
+    let (theme, colors) = (theme(), fixture.at("colors").as_array().unwrap().clone());
+    let widths: Vec<usize> = fixture.at("widths")
         .as_array()
         .unwrap()
         .iter()
         .map(|w| w.as_u64().unwrap() as usize)
         .collect();
-    let cases = fixture["armin"].as_array().unwrap();
+    let cases = fixture.at("armin").as_array().unwrap();
     assert_eq!(cases.len(), 7);
     for case in cases {
-        let effect = case["effect"].as_u64().unwrap();
-        let mut seeded = mulberry32(case["seed"].as_u64().unwrap() as u32);
+        let effect = case.at("effect").as_u64().unwrap();
+        let mut seeded = mulberry32(case.at("seed").as_u64().unwrap() as u32);
         let mut first = true;
         let random = Box::new(move || {
             if std::mem::take(&mut first) {
@@ -72,15 +73,15 @@ fn interactive_easter_eggs_armin_effects_paint_the_typescript_frames() {
             }
         });
         let mut armin = Armin::new(Rc::clone(&theme), random);
-        assert_eq!(armin.fps(), case["fps"].as_u64().unwrap(), "effect {effect} fps");
+        assert_eq!(armin.fps(), case.at("fps").as_u64().unwrap(), "effect {effect} fps");
         let mut played = 0u64;
-        for frame in case["frames"].as_array().unwrap() {
-            let tick = frame["tick"].as_u64().unwrap();
+        for frame in case.at("frames").as_array().unwrap() {
+            let tick = frame.at("tick").as_u64().unwrap();
             while played < tick {
                 armin.tick();
                 played += 1;
             }
-            for (w, lines) in widths.iter().zip(frame["lines"].as_array().unwrap()) {
+            for (w, lines) in widths.iter().zip(frame.at("lines").as_array().unwrap()) {
                 let want: Vec<String> = lines
                     .as_array()
                     .unwrap()
@@ -92,10 +93,10 @@ fn interactive_easter_eggs_armin_effects_paint_the_typescript_frames() {
         }
         // TypeScript stops after `ticks` frames; the rain never stops there (a column without pixels keeps its
         // timer running), but its frames stop changing: Rust ends it then.
-        if case["ended"] == true {
-            let ticks = case["ticks"].as_u64().unwrap();
+        if case.at("ended").as_bool() == Some(true) {
+            let ticks = case.at("ticks").as_u64().unwrap();
             let mut rust = Armin::new(Rc::clone(&theme), {
-                let mut seeded = mulberry32(case["seed"].as_u64().unwrap() as u32);
+                let mut seeded = mulberry32(case.at("seed").as_u64().unwrap() as u32);
                 let mut first = true;
                 Box::new(move || {
                     if std::mem::take(&mut first) {
@@ -120,10 +121,10 @@ fn interactive_easter_eggs_armin_effects_paint_the_typescript_frames() {
 #[test]
 fn interactive_easter_eggs_earendil_announcement_renders_like_typescript() {
     let fixture = fixture();
-    let (theme, colors) = (theme(), fixture["colors"].as_array().unwrap().clone());
-    for case in fixture["earendil"].as_array().unwrap() {
-        let width = case["width"].as_u64().unwrap() as usize;
-        let want: Vec<String> = case["lines"]
+    let (theme, colors) = (theme(), fixture.at("colors").as_array().unwrap().clone());
+    for case in fixture.at("earendil").as_array().unwrap() {
+        let width = case.at("width").as_u64().unwrap() as usize;
+        let want: Vec<String> = case.at("lines")
             .as_array()
             .unwrap()
             .iter()

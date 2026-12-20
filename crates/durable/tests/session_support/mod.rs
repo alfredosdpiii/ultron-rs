@@ -4,14 +4,15 @@
 //! acknowledged commits, the way the product's journal-backed storage reopens (`replay_support`).
 
 use durable::{
-    CommitChange, CommitPublication, ConversationId, ConversationOwnership, ConversationQuery, ConversationRecord,
-    Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery,
-    EntryRecord, MemoryStorage, Page, Seq, Session, Storage, StorageError, StorageWrite, StoredDocument, StoredEntry,
-    SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord,
+    CommitChange, CommitPublication, ConversationId, ConversationOwnership, ConversationQuery,
+    ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint, DocumentQuery,
+    DocumentRecord, EntryId, EntryQuery, EntryRecord, MemoryStorage, Page, Seq, Session, Storage,
+    StorageError, StorageWrite, StoredDocument, StoredEntry, SubmissionId, SubmissionQuery,
+    SubmissionRecord, TaskId, TaskQuery, TaskRecord,
 };
-use serde_json::Value;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
+use ultron_json::{JsonEncode, JsonValue as Value, parse};
 
 use crate::replay_support::ReplayLog;
 
@@ -25,6 +26,18 @@ pub enum Backend {
 }
 
 pub const BACKENDS: [Backend; 2] = [Backend::Memory, Backend::Replay];
+
+/// Parse a JSON literal in tests.
+pub fn jv(src: &str) -> Value {
+    parse(src).unwrap_or_else(|err| panic!("invalid JSON literal {src:?}: {err}"))
+}
+
+/// Read an object field from a JSON value in tests.
+pub fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value
+        .get(key)
+        .unwrap_or_else(|| panic!("missing field {key:?} in {value}"))
+}
 
 /// A gate that holds calls until released and reports when the first held call arrives.
 #[derive(Clone, Default)]
@@ -98,11 +111,17 @@ impl Controlled {
     }
 
     fn control(&self) -> MutexGuard<'_, Control> {
-        self.0.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn inner(&self) -> MutexGuard<'_, Box<dyn Storage + Send>> {
-        self.0.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn open_check(&self) -> Result<()> {
@@ -199,7 +218,11 @@ impl Storage for Controlled {
         self.read(|storage| storage.entry(id))
     }
 
-    fn visible_entry(&self, conversation_id: ConversationId, id: EntryId) -> Result<Option<StoredEntry>> {
+    fn visible_entry(
+        &self,
+        conversation_id: ConversationId,
+        id: EntryId,
+    ) -> Result<Option<StoredEntry>> {
         self.read(|storage| storage.visible_entry(conversation_id, id))
     }
 
@@ -211,7 +234,12 @@ impl Storage for Controlled {
         self.read(|storage| storage.find_latest_head_marker(conversation_id, at_or_before))
     }
 
-    fn scan_entries(&self, query: &EntryQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<EntryRecord>> {
+    fn scan_entries(
+        &self,
+        query: &EntryQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<EntryRecord>> {
         self.read(|storage| storage.scan_entries(query, limit, cursor))
     }
 
@@ -219,7 +247,12 @@ impl Storage for Controlled {
         self.read(|storage| storage.task(id))
     }
 
-    fn scan_tasks(&self, query: &TaskQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<TaskRecord>> {
+    fn scan_tasks(
+        &self,
+        query: &TaskQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<TaskRecord>> {
         self.read(|storage| storage.scan_tasks(query, limit, cursor))
     }
 
@@ -244,7 +277,11 @@ impl Storage for Controlled {
         self.read(|storage| storage.submission_by_request(conversation_id, request_id))
     }
 
-    fn find_document(&self, address: &DocumentAddress, at: DocumentPoint) -> Result<Option<DocumentRecord>> {
+    fn find_document(
+        &self,
+        address: &DocumentAddress,
+        at: DocumentPoint,
+    ) -> Result<Option<DocumentRecord>> {
         self.read(|storage| storage.find_document(address, at))
     }
 
@@ -321,7 +358,10 @@ impl TestSession {
     }
 }
 
-fn publishing_session(storage: &Controlled, publications: &Arc<Mutex<Vec<CommitPublication>>>) -> Session {
+fn publishing_session(
+    storage: &Controlled,
+    publications: &Arc<Mutex<Vec<CommitPublication>>>,
+) -> Session {
     let session = Session::new(storage.clone());
     let sink = publications.clone();
     session
@@ -362,7 +402,9 @@ pub fn document_changes(publication: &CommitPublication) -> Vec<Published> {
         .collect()
 }
 
-pub fn document_copy_changes(publication: &CommitPublication) -> Vec<(DocumentRecord, ConversationId, Value)> {
+pub fn document_copy_changes(
+    publication: &CommitPublication,
+) -> Vec<(DocumentRecord, ConversationId, Value)> {
     publication
         .changes
         .iter()
@@ -371,7 +413,7 @@ pub fn document_copy_changes(publication: &CommitPublication) -> Vec<(DocumentRe
                 record,
                 conversation_id,
                 source,
-            } => Some((record.clone(), *conversation_id, serde_json::to_value(source).unwrap())),
+            } => Some((record.clone(), *conversation_id, source.to_json())),
             _ => None,
         })
         .collect()
@@ -379,13 +421,13 @@ pub fn document_copy_changes(publication: &CommitPublication) -> Vec<(DocumentRe
 
 /// A storage write as upstream JSON, for `toMatchObject`-style comparisons.
 pub fn json(write: &StorageWrite) -> Value {
-    serde_json::to_value(write).unwrap()
+    write.to_json()
 }
 
 pub fn types(writes: &[StorageWrite]) -> Vec<String> {
     writes
         .iter()
-        .map(|write| json(write)["type"].as_str().unwrap().to_owned())
+        .map(|write| field(&json(write), "type").as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -396,7 +438,8 @@ pub fn matches(actual: &Value, expected: &Value) -> bool {
             .iter()
             .all(|(key, value)| actual.get(key).is_some_and(|actual| matches(actual, value))),
         (Value::Array(actual), Value::Array(expected)) => {
-            actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, e)| matches(a, e))
+            actual.len() == expected.len()
+                && actual.iter().zip(expected).all(|(a, e)| matches(a, e))
         }
         _ => actual == expected,
     }
@@ -404,7 +447,10 @@ pub fn matches(actual: &Value, expected: &Value) -> bool {
 
 #[track_caller]
 pub fn assert_matches(actual: &Value, expected: Value) {
-    assert!(matches(actual, &expected), "{actual}\n  does not match\n{expected}");
+    assert!(
+        matches(actual, &expected),
+        "{actual}\n  does not match\n{expected}"
+    );
 }
 
 /// Run one ported test body against every backend, naming the backend on failure.
@@ -422,8 +468,7 @@ pub fn each_backend(test: impl Fn(Backend)) {
     }
 }
 
-/// Wait for a condition another thread makes true: polls until `condition` holds. The deadline only guards against hangs: a loaded machine must slow a
-/// test down, never fail it.
+/// Wait for a condition another thread makes true: polls until `condition` holds.
 pub fn eventually(mut condition: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     while std::time::Instant::now() < deadline {

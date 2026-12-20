@@ -192,7 +192,7 @@ pub(super) struct PreparedDiffs {
     pub(super) earlier_diff_path: String,
     pub(super) has_earlier_diff: bool,
     pub(super) since_sha: Option<String>,
-    pub(super) fresh_lines: Option<indexmap::IndexMap<String, Vec<(i64, i64)>>>,
+    pub(super) fresh_lines: Option<ai::OrderedMap<String, Vec<(i64, i64)>>>,
     pub(super) promotion: Option<PromotionDelta>,
     pub(super) promotion_inputs: Vec<PromotionSource>,
 }
@@ -291,7 +291,7 @@ pub(super) fn prepare_diffs(
     let fresh_lines = if prepared.forced {
         None
     } else if prepared.last_sha.as_deref() == Some(head.as_str()) {
-        Some(indexmap::IndexMap::new())
+        Some(ai::OrderedMap::new())
     } else {
         raw.since_sha
             .as_ref()

@@ -190,16 +190,25 @@ fn ces(c: char) -> Ces {
 
 /// `a.localeCompare(b)` (no locale, no options). Strings ICU finds equal (`"a\u{200b}b"`, `"ab"`) are `Equal`, so a
 /// stable sort keeps their input order as `Array.prototype.sort` does.
+fn primary_weights(elements: &[Ce]) -> Vec<u32> {
+    elements.iter().filter(|ce| ce.p != 0).map(|ce| ce.p).collect()
+}
+
+fn secondary_weights(elements: &[Ce]) -> Vec<u16> {
+    elements.iter().map(|ce| ce.s).collect()
+}
+
+fn tertiary_weights(elements: &[Ce]) -> Vec<u8> {
+    elements.iter().filter(|ce| ce.p != 0).map(|ce| ce.t).collect()
+}
+
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
-    let elements = |s: &str| s.chars().flat_map(ces).collect::<Vec<Ce>>();
-    let (a, b) = (elements(a), elements(b));
-    let primary = |v: &[Ce]| v.iter().filter(|ce| ce.p != 0).map(|ce| ce.p).collect::<Vec<_>>();
-    let secondary = |v: &[Ce]| v.iter().map(|ce| ce.s).collect::<Vec<_>>();
-    let tertiary = |v: &[Ce]| v.iter().filter(|ce| ce.p != 0).map(|ce| ce.t).collect::<Vec<_>>();
-    primary(&a)
-        .cmp(&primary(&b))
-        .then_with(|| secondary(&a).cmp(&secondary(&b)))
-        .then_with(|| tertiary(&a).cmp(&tertiary(&b)))
+    let left: Vec<Ce> = a.chars().flat_map(ces).collect();
+    let right: Vec<Ce> = b.chars().flat_map(ces).collect();
+    primary_weights(&left)
+        .cmp(&primary_weights(&right))
+        .then_with(|| secondary_weights(&left).cmp(&secondary_weights(&right)))
+        .then_with(|| tertiary_weights(&left).cmp(&tertiary_weights(&right)))
 }
 
 #[cfg(test)]
@@ -215,7 +224,7 @@ mod tests {
     /// The order the TypeScript product's `localeCompare` sort gave (tui/fixtures/editor-autocomplete-parity.json,
     /// `collate`): whitespace, punctuation in CLDR order, symbols, currency, digits, then letters, lowercase first.
     #[test]
-    fn jsrt_locale_compare_matches_the_recorded_typescript_sort() {
+    fn matches_recorded_sort() {
         let expected = [
             "",
             "_x",
@@ -274,7 +283,7 @@ mod tests {
     /// `["PI_AB", "PI_A_B", "PI_A1", "PI_Ab", "PI_ab"].sort((a, b) => a.localeCompare(b))` in Node
     /// (daemon/tests/worker_settings.rs).
     #[test]
-    fn jsrt_locale_compare_sorts_identifiers_underscore_first() {
+    fn sorts_underscore_first() {
         assert_eq!(
             sorted(&["PI_AB", "PI_A_B", "PI_A1", "PI_Ab", "PI_ab"]),
             ["PI_A_B", "PI_A1", "PI_ab", "PI_Ab", "PI_AB"]
@@ -283,7 +292,7 @@ mod tests {
 
     /// Orders checked against Node 26 (ICU 78) `localeCompare`.
     #[test]
-    fn jsrt_locale_compare_folds_accents_to_a_secondary_level() {
+    fn folds_accents_secondary() {
         assert_eq!(sorted(&["a", "A", "á", "Á", "b"]), ["a", "A", "á", "Á", "b"]);
         assert_eq!(sorted(&["éa", "eb", "éb", "ea"]), ["ea", "éa", "eb", "éb"]);
         assert_eq!(
@@ -298,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_locale_compare_puts_ligatures_after_their_expansion() {
+    fn orders_ligatures() {
         assert_eq!(
             sorted(&["ss", "ß", "SS", "Ss", "sS", "st"]),
             ["ss", "sS", "Ss", "SS", "ß", "st"]
@@ -310,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_locale_compare_orders_whitespace_symbols_and_currency_like_icu() {
+    fn orders_symbols_currency() {
         assert_eq!(
             sorted(&["a b", "a\tb", "a\nb", "a\u{a0}b", "a_b"]),
             ["a\tb", "a\nb", "a b", "a\u{a0}b", "a_b"]
@@ -324,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_locale_compare_ignores_format_and_control_characters() {
+    fn ignores_format_chars() {
         assert_eq!(locale_compare("a\u{200b}b", "ab"), Ordering::Equal);
         assert_eq!(locale_compare("\u{feff}", ""), Ordering::Equal);
         assert_eq!(locale_compare("a\u{1}b", "ab"), Ordering::Equal);

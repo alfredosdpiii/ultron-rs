@@ -1,17 +1,24 @@
-//! The MCP client (`client.ts`): initialize handshake, requests with timeouts, progress and cancellation,
-//! paginated lists, tool calls, resources, and the server-to-client requests and notifications.
+//! The MCP client (`client.ts`): initialize handshake, requests with timeouts, progress and
+//! cancellation, paginated lists, tool calls, resources, and the server-to-client requests and
+//! notifications.
 
+use crate::json_object;
 use crate::jsonrpc::{self, Error, INTERNAL_ERROR, METHOD_NOT_FOUND, id_text, is_id};
 use crate::{Incoming, Sink, Transport};
 use jsrt::sync;
-use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = [
+    LATEST_PROTOCOL_VERSION,
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LIST_PAGES: usize = 1_000;
 
@@ -39,15 +46,15 @@ pub struct ClientOptions {
     pub name: String,
     pub version: String,
     pub title: Option<String>,
-    pub capabilities: Map<String, Value>,
+    pub capabilities: JsonMap,
     pub protocol_version: Option<String>,
     /// `Duration::ZERO` disables the timeout. Default: 30 s.
     pub request_timeout: Option<Duration>,
     /// Answered to `roots/list`; also announces the `roots` capability.
-    pub roots: Option<Vec<Value>>,
+    pub roots: Option<Vec<JsonValue>>,
 }
 
-pub type ProgressListener = Arc<dyn Fn(&Value) + Send + Sync>;
+pub type ProgressListener = Arc<dyn Fn(&JsonValue) + Send + Sync>;
 
 #[derive(Default, Clone)]
 pub struct RequestOptions {
@@ -106,14 +113,15 @@ impl CancelToken {
     }
 }
 
-/// Handles a server-to-client request; `Ok(Value::Null)` answers `{}`.
-pub type RequestHandler = Arc<dyn Fn(Option<&Value>, &CancelToken) -> Result<Value, Error> + Send + Sync>;
-type NotificationListener = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
+/// Handles a server-to-client request; `Ok(JsonValue::Null)` answers `{}`.
+pub type RequestHandler =
+    Arc<dyn Fn(Option<&JsonValue>, &CancelToken) -> Result<JsonValue, Error> + Send + Sync>;
+type NotificationListener = Arc<dyn Fn(Option<&JsonValue>) + Send + Sync>;
 type ErrorListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct Pending {
-    id: Value,
-    tx: Sender<Result<Value, Error>>,
+    id: JsonValue,
+    tx: Sender<Result<JsonValue, Error>>,
     timeout: Duration,
     deadline: Option<Instant>,
     on_progress: Option<ProgressListener>,
@@ -124,8 +132,8 @@ struct State {
     conn: ConnState,
     transport: Option<Arc<dyn Transport>>,
     next_id: u64,
-    server_info: Option<Value>,
-    capabilities: Option<Value>,
+    server_info: Option<JsonValue>,
+    capabilities: Option<JsonValue>,
     instructions: Option<String>,
     protocol_version: Option<String>,
     pending: HashMap<String, Pending>,
@@ -145,127 +153,215 @@ struct Inner {
 #[derive(Clone)]
 pub struct Client(Arc<Inner>);
 
-fn key(id: &Value) -> String {
+fn parse_mcp_error(error: &JsonValue) -> Error {
+    Error::Mcp {
+        code: error
+            .get("code")
+            .and_then(JsonValue::as_i64)
+            .unwrap_or_default(),
+        message: error
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        data: error.get("data").cloned(),
+    }
+}
+
+fn format_request_reply(id: JsonValue, outcome: Result<JsonValue, Error>) -> JsonValue {
+    match outcome {
+        Ok(JsonValue::Null) => json_object([
+            ("jsonrpc", JsonValue::from("2.0")),
+            ("id", id),
+            ("result", JsonValue::Object(JsonMap::new())),
+        ]),
+        Ok(result) => json_object([
+            ("jsonrpc", JsonValue::from("2.0")),
+            ("id", id),
+            ("result", result),
+        ]),
+        Err(Error::Mcp {
+            code,
+            message,
+            data,
+        }) => {
+            let mut err_map = JsonMap::new();
+            err_map.insert("code".into(), JsonValue::from(code));
+            err_map.insert("message".into(), JsonValue::from(message));
+            if let Some(data) = data {
+                err_map.insert("data".into(), data);
+            }
+            json_object([
+                ("jsonrpc", JsonValue::from("2.0")),
+                ("id", id),
+                ("error", JsonValue::Object(err_map)),
+            ])
+        }
+        Err(other) => {
+            let err_obj = json_object([
+                ("code", JsonValue::from(INTERNAL_ERROR)),
+                ("message", JsonValue::from(other.to_string())),
+            ]);
+            json_object([
+                ("jsonrpc", JsonValue::from("2.0")),
+                ("id", id),
+                ("error", err_obj),
+            ])
+        }
+    }
+}
+
+fn request_key_of(id: &JsonValue) -> String {
     id.to_string()
 }
 
-fn deadline(timeout: Duration) -> Option<Instant> {
+fn compute_deadline(timeout: Duration) -> Option<Instant> {
     (!timeout.is_zero()).then(|| Instant::now() + timeout)
 }
 
-fn validate_initialize_result(value: &Value) -> Result<(), Error> {
+fn validate_initialize_result(value: &JsonValue) -> Result<(), Error> {
     let info = value.get("serverInfo");
-    let ok = value.get("protocolVersion").is_some_and(Value::is_string)
-        && value.get("capabilities").is_some_and(Value::is_object)
-        && info.is_some_and(Value::is_object)
-        && info.and_then(|i| i.get("name")).is_some_and(Value::is_string)
-        && info.and_then(|i| i.get("version")).is_some_and(Value::is_string)
-        && value.get("instructions").is_none_or(Value::is_string);
-    if ok {
+    let valid = value.get("protocolVersion").is_some_and(JsonValue::is_string)
+        && value.get("capabilities").is_some_and(JsonValue::is_object)
+        && info.is_some_and(JsonValue::is_object)
+        && info
+            .and_then(|obj| obj.get("name"))
+            .is_some_and(JsonValue::is_string)
+        && info
+            .and_then(|obj| obj.get("version"))
+            .is_some_and(JsonValue::is_string)
+        && value.get("instructions").is_none_or(JsonValue::is_string);
+    if valid {
         Ok(())
     } else {
         Err(Error::invalid("Invalid MCP initialize result"))
     }
 }
 
-type Page = (Vec<Value>, Option<String>);
+type Page = (Vec<JsonValue>, Option<String>);
 
 fn validate_list_page(
     method: &str,
-    key: &str,
-    value: &Value,
-    is_item: fn(&Map<String, Value>) -> bool,
+    list_key: &str,
+    value: &JsonValue,
+    is_item: fn(&JsonMap) -> bool,
 ) -> Result<Page, Error> {
-    let Some(items) = value.get(key).and_then(Value::as_array) else {
+    let Some(items) = value.get(list_key).and_then(JsonValue::as_array) else {
         return Err(Error::invalid(format!("Invalid MCP {method} result")));
     };
-    if !items.iter().all(|item| item.as_object().is_some_and(is_item)) {
-        return Err(Error::invalid(format!("Invalid entry in MCP {method} result")));
+    if !items
+        .iter()
+        .all(|item| item.as_object().is_some_and(is_item))
+    {
+        return Err(Error::invalid(format!(
+            "Invalid entry in MCP {method} result"
+        )));
     }
     let cursor = match value.get("nextCursor") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) => Some(s.clone()),
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::String(text)) if text.is_empty() => None,
+        Some(JsonValue::String(text)) => Some(text.clone()),
         Some(_) => return Err(Error::invalid(format!("Invalid MCP {method} cursor"))),
     };
     Ok((items.clone(), cursor))
 }
 
-fn optional_string(item: &Map<String, Value>, key: &str) -> bool {
-    item.get(key).is_none_or(Value::is_string)
+fn optional_string(item: &JsonMap, field: &str) -> bool {
+    item.get(field).is_none_or(JsonValue::is_string)
 }
 
-fn is_tool(tool: &Map<String, Value>) -> bool {
-    tool.get("name").is_some_and(Value::is_string) && tool.get("inputSchema").is_some_and(Value::is_object)
+fn is_tool(tool: &JsonMap) -> bool {
+    tool.get("name").is_some_and(JsonValue::is_string)
+        && tool.get("inputSchema").is_some_and(JsonValue::is_object)
 }
 
-fn is_resource(resource: &Map<String, Value>) -> bool {
-    resource.get("uri").is_some_and(Value::is_string) && optional_string(resource, "name")
+fn is_resource(resource: &JsonMap) -> bool {
+    resource.get("uri").is_some_and(JsonValue::is_string) && optional_string(resource, "name")
 }
 
-fn is_resource_template(template: &Map<String, Value>) -> bool {
-    template.get("uriTemplate").is_some_and(Value::is_string) && optional_string(template, "name")
+fn is_resource_template(template: &JsonMap) -> bool {
+    template
+        .get("uriTemplate")
+        .is_some_and(JsonValue::is_string)
+        && optional_string(template, "name")
 }
 
 /// `{ ...item, name: item.name ?? item[fallback] }`.
-fn with_name(mut item: Value, fallback: &str) -> Value {
+fn with_name(mut item: JsonValue, fallback: &str) -> JsonValue {
     if let Some(map) = item.as_object_mut() {
         let name = match map.get("name") {
             Some(name) if !name.is_null() => name.clone(),
-            _ => map.get(fallback).cloned().unwrap_or(Value::Null),
+            _ => map.get(fallback).cloned().unwrap_or(JsonValue::Null),
         };
         map.insert("name".into(), name);
     }
     item
 }
 
-fn page_value(list_key: &str, items: Vec<Value>, cursor: Option<String>) -> Value {
-    let mut page = Map::new();
-    page.insert(list_key.into(), Value::Array(items));
+fn page_value(list_key: &str, items: Vec<JsonValue>, cursor: Option<String>) -> JsonValue {
+    let mut page = JsonMap::new();
+    page.insert(list_key.into(), JsonValue::Array(items));
     if let Some(cursor) = cursor {
-        page.insert("nextCursor".into(), Value::String(cursor));
+        page.insert("nextCursor".into(), JsonValue::String(cursor));
     }
-    Value::Object(page)
+    JsonValue::Object(page)
 }
 
-fn validate_read_resource_result(value: Value) -> Result<Value, Error> {
-    let Some(contents) = value.get("contents").and_then(Value::as_array) else {
+fn validate_read_resource_result(value: JsonValue) -> Result<JsonValue, Error> {
+    let Some(contents) = value.get("contents").and_then(JsonValue::as_array) else {
         return Err(Error::invalid("Invalid MCP resources/read result"));
     };
-    let valid = |c: &Value| {
-        c.get("uri").is_some_and(Value::is_string)
-            && (c.get("text").is_some_and(Value::is_string) || c.get("blob").is_some_and(Value::is_string))
+    let valid = |item: &JsonValue| {
+        item.get("uri").is_some_and(JsonValue::is_string)
+            && (item.get("text").is_some_and(JsonValue::is_string)
+                || item.get("blob").is_some_and(JsonValue::is_string))
     };
     if !contents.iter().all(valid) {
-        return Err(Error::invalid("Invalid contents in MCP resources/read result"));
+        return Err(Error::invalid(
+            "Invalid contents in MCP resources/read result",
+        ));
     }
     Ok(value)
 }
 
 /// `content` is required by the spec, but servers that only return `structuredContent` omit it.
-fn validate_call_tool_result(value: Value) -> Result<Value, Error> {
-    let Value::Object(mut map) = value else {
+fn validate_call_tool_result(value: JsonValue) -> Result<JsonValue, Error> {
+    let JsonValue::Object(mut map) = value else {
         return Err(Error::invalid("Invalid MCP tools/call result"));
     };
-    if map.get("content").is_some_and(|c| !c.is_array()) {
+    if map.get("content").is_some_and(|item| !item.is_array()) {
         return Err(Error::invalid("Invalid MCP tools/call result"));
     }
-    if map.get("structuredContent").is_some_and(|c| !c.is_object()) {
-        return Err(Error::invalid("Invalid MCP tools/call structured content"));
+    if map
+        .get("structuredContent")
+        .is_some_and(|item| !item.is_object())
+    {
+        return Err(Error::invalid(
+            "Invalid MCP tools/call structured content",
+        ));
     }
     if !map.contains_key("content") {
-        map.insert("content".into(), json!([]));
+        map.insert("content".into(), JsonValue::Array(Vec::new()));
     }
-    Ok(Value::Object(map))
+    Ok(JsonValue::Object(map))
 }
 
 impl Client {
     pub fn new(options: ClientOptions) -> Self {
         let mut handlers: HashMap<String, RequestHandler> = HashMap::new();
-        handlers.insert("ping".into(), Arc::new(|_, _| Ok(json!({}))));
+        handlers.insert(
+            "ping".into(),
+            Arc::new(|_, _| Ok(JsonValue::Object(JsonMap::new()))),
+        );
         if let Some(roots) = options.roots.clone() {
-            handlers.insert("roots/list".into(), Arc::new(move |_, _| Ok(json!({ "roots": roots }))));
+            handlers.insert(
+                "roots/list".into(),
+                Arc::new(move |_, _| {
+                    Ok(json_object([("roots", JsonValue::Array(roots.clone()))]))
+                }),
+            );
         }
+
         Client(Arc::new(Inner {
             options,
             state: Mutex::new(State {
@@ -291,11 +387,11 @@ impl Client {
         sync::lock(&self.0.state).conn
     }
 
-    pub fn server_info(&self) -> Option<Value> {
+    pub fn server_info(&self) -> Option<JsonValue> {
         sync::lock(&self.0.state).server_info.clone()
     }
 
-    pub fn server_capabilities(&self) -> Option<Value> {
+    pub fn server_capabilities(&self) -> Option<JsonValue> {
         sync::lock(&self.0.state).capabilities.clone()
     }
 
@@ -311,7 +407,11 @@ impl Client {
         sync::lock(&self.0.handlers).insert(method.into(), handler);
     }
 
-    pub fn on_notification(&self, method: &str, listener: impl Fn(Option<&Value>) + Send + Sync + 'static) {
+    pub fn on_notification(
+        &self,
+        method: &str,
+        listener: impl Fn(Option<&JsonValue>) + Send + Sync + 'static,
+    ) {
         sync::lock(&self.0.notification_listeners)
             .entry(method.into())
             .or_default()
@@ -322,13 +422,15 @@ impl Client {
         sync::lock(&self.0.error_listeners).push(Arc::new(listener));
     }
 
-    /// Called once when the connection closes, whether the transport dropped or `close()` was called.
+    /// Called once when the connection closes, whether the transport dropped or `close()` was
+    /// called.
     pub fn on_close(&self, listener: impl Fn() + Send + Sync + 'static) {
         sync::lock(&self.0.close_listeners).push(Arc::new(listener));
     }
 
-    /// Starts the transport, runs the `initialize` handshake, and returns the server's initialize result.
-    pub fn connect(&self, transport: Arc<dyn Transport>) -> Result<Value, Error> {
+    /// Starts the transport, runs the `initialize` handshake, and returns the server's initialize
+    /// result.
+    pub fn connect(&self, transport: Arc<dyn Transport>) -> Result<JsonValue, Error> {
         {
             let mut state = sync::lock(&self.0.state);
             if state.conn != ConnState::Idle {
@@ -340,6 +442,7 @@ impl Client {
             state.conn = ConnState::Connecting;
             state.transport = Some(transport.clone());
         }
+
         let weak: Weak<Inner> = Arc::downgrade(&self.0);
         let sink: Sink = Arc::new(move |event| {
             if let Some(inner) = weak.upgrade() {
@@ -353,37 +456,57 @@ impl Client {
         result
     }
 
-    fn handshake(&self, transport: &Arc<dyn Transport>, sink: Sink) -> Result<Value, Error> {
+    fn handshake(&self, transport: &Arc<dyn Transport>, sink: Sink) -> Result<JsonValue, Error> {
         transport.start(sink)?;
         let options = &self.0.options;
         let mut capabilities = options.capabilities.clone();
         if options.roots.is_some() && !capabilities.contains_key("roots") {
-            capabilities.insert("roots".into(), json!({}));
+            capabilities.insert("roots".into(), JsonValue::Object(JsonMap::new()));
         }
-        let mut client_info = json!({ "name": options.name, "version": options.version });
+
+        let mut client_info = JsonMap::new();
+        client_info.insert("name".into(), JsonValue::from(options.name.as_str()));
+        client_info.insert("version".into(), JsonValue::from(options.version.as_str()));
         if let Some(title) = &options.title {
-            client_info["title"] = json!(title);
+            client_info.insert("title".into(), JsonValue::from(title.as_str()));
         }
-        let params = json!({
-            "protocolVersion": options.protocol_version.as_deref().unwrap_or(LATEST_PROTOCOL_VERSION),
-            "capabilities": capabilities,
-            "clientInfo": client_info,
-        });
-        let result = self.request_internal("initialize", Some(params), RequestOptions::default(), true)?;
+
+        let requested_version = options
+            .protocol_version
+            .as_deref()
+            .unwrap_or(LATEST_PROTOCOL_VERSION);
+        let params = json_object([
+            ("protocolVersion", JsonValue::from(requested_version)),
+            ("capabilities", JsonValue::Object(capabilities)),
+            ("clientInfo", JsonValue::Object(client_info)),
+        ]);
+
+        let result =
+            self.request_internal("initialize", Some(params), RequestOptions::default(), true)?;
         validate_initialize_result(&result)?;
-        let version = result["protocolVersion"].as_str().unwrap_or_default().to_string();
+
+        let version = result
+            .get("protocolVersion")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string();
         if !SUPPORTED_PROTOCOL_VERSIONS.contains(&version.as_str()) {
             return Err(Error::Other(format!(
                 "MCP server selected unsupported protocol version {version}"
             )));
         }
+
         {
             let mut state = sync::lock(&self.0.state);
             state.protocol_version = Some(version.clone());
             state.server_info = result.get("serverInfo").cloned();
             state.capabilities = result.get("capabilities").cloned();
-            state.instructions = result.get("instructions").and_then(Value::as_str).map(str::to_string);
+            state.instructions = result
+                .get("instructions")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
         }
+
         transport.set_protocol_version(&version);
         self.notify_internal("notifications/initialized", None, true)?;
         let mut state = sync::lock(&self.0.state);
@@ -394,11 +517,16 @@ impl Client {
         Ok(result)
     }
 
-    pub fn request(&self, method: &str, params: Option<Value>, options: RequestOptions) -> Result<Value, Error> {
+    pub fn request(
+        &self,
+        method: &str,
+        params: Option<JsonValue>,
+        options: RequestOptions,
+    ) -> Result<JsonValue, Error> {
         self.request_internal(method, params, options, false)
     }
 
-    pub fn notify(&self, method: &str, params: Option<Value>) -> Result<(), Error> {
+    pub fn notify(&self, method: &str, params: Option<JsonValue>) -> Result<(), Error> {
         self.notify_internal(method, params, false)
     }
 
@@ -406,54 +534,82 @@ impl Client {
         self.request("ping", None, options).map(drop)
     }
 
-    pub fn list_tools(&self, options: RequestOptions) -> Result<Vec<Value>, Error> {
+    pub fn list_tools(&self, options: RequestOptions) -> Result<Vec<JsonValue>, Error> {
         self.list_all("tools/list", "tools", is_tool, options)
     }
 
     /// Every resource, following `nextCursor` through all pages.
-    pub fn list_resources(&self, options: RequestOptions) -> Result<Vec<Value>, Error> {
+    pub fn list_resources(&self, options: RequestOptions) -> Result<Vec<JsonValue>, Error> {
         let items = self.list_all("resources/list", "resources", is_resource, options)?;
-        Ok(items.into_iter().map(|item| with_name(item, "uri")).collect())
+        Ok(items
+            .into_iter()
+            .map(|item| with_name(item, "uri"))
+            .collect())
     }
 
     /// One page of resources: `{ resources, nextCursor? }`.
-    pub fn list_resources_page(&self, cursor: Option<&str>, options: RequestOptions) -> Result<Value, Error> {
-        let (items, next) = self.list_page("resources/list", "resources", is_resource, cursor, options)?;
-        let items = items.into_iter().map(|item| with_name(item, "uri")).collect();
+    pub fn list_resources_page(
+        &self,
+        cursor: Option<&str>,
+        options: RequestOptions,
+    ) -> Result<JsonValue, Error> {
+        let (items, next) =
+            self.list_page("resources/list", "resources", is_resource, cursor, options)?;
+        let items = items
+            .into_iter()
+            .map(|item| with_name(item, "uri"))
+            .collect();
         Ok(page_value("resources", items, next))
     }
 
-    pub fn list_resource_templates(&self, options: RequestOptions) -> Result<Vec<Value>, Error> {
+    pub fn list_resource_templates(
+        &self,
+        options: RequestOptions,
+    ) -> Result<Vec<JsonValue>, Error> {
         let items = self.list_all(
             "resources/templates/list",
             "resourceTemplates",
             is_resource_template,
             options,
         )?;
-        Ok(items.into_iter().map(|item| with_name(item, "uriTemplate")).collect())
+        Ok(items
+            .into_iter()
+            .map(|item| with_name(item, "uriTemplate"))
+            .collect())
     }
 
-    pub fn read_resource(&self, uri: &str, options: RequestOptions) -> Result<Value, Error> {
-        validate_read_resource_result(self.request("resources/read", Some(json!({ "uri": uri })), options)?)
+    pub fn read_resource(&self, uri: &str, options: RequestOptions) -> Result<JsonValue, Error> {
+        let params = json_object([("uri", JsonValue::from(uri))]);
+        validate_read_resource_result(self.request("resources/read", Some(params), options)?)
     }
 
-    pub fn call_tool(&self, name: &str, args: Option<Value>, options: RequestOptions) -> Result<Value, Error> {
-        let mut params = json!({ "name": name });
+    pub fn call_tool(
+        &self,
+        name: &str,
+        args: Option<JsonValue>,
+        options: RequestOptions,
+    ) -> Result<JsonValue, Error> {
+        let mut params = JsonMap::new();
+        params.insert("name".into(), JsonValue::from(name));
         if let Some(args) = args {
-            params["arguments"] = args;
+            params.insert("arguments".into(), args);
         }
-        validate_call_tool_result(self.request("tools/call", Some(params), options)?)
+        validate_call_tool_result(self.request(
+            "tools/call",
+            Some(JsonValue::Object(params)),
+            options,
+        )?)
     }
 
     fn list_page(
         &self,
         method: &str,
         list_key: &str,
-        is_item: fn(&Map<String, Value>) -> bool,
+        is_item: fn(&JsonMap) -> bool,
         cursor: Option<&str>,
         options: RequestOptions,
     ) -> Result<Page, Error> {
-        let params = cursor.map(|cursor| json!({ "cursor": cursor }));
+        let params = cursor.map(|token| json_object([("cursor", JsonValue::from(token))]));
         validate_list_page(method, list_key, &self.request(method, params, options)?, is_item)
     }
 
@@ -461,25 +617,33 @@ impl Client {
         &self,
         method: &str,
         list_key: &str,
-        is_item: fn(&Map<String, Value>) -> bool,
+        is_item: fn(&JsonMap) -> bool,
         options: RequestOptions,
-    ) -> Result<Vec<Value>, Error> {
+    ) -> Result<Vec<JsonValue>, Error> {
         let mut items = Vec::new();
         let mut cursors = HashSet::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_LIST_PAGES {
-            let (page, next) = self.list_page(method, list_key, is_item, cursor.as_deref(), options.clone())?;
+            let (page, next) =
+                self.list_page(method, list_key, is_item, cursor.as_deref(), options.clone())?;
             items.extend(page);
-            let Some(next) = next else { return Ok(items) };
+            let Some(next) = next else {
+                return Ok(items);
+            };
             if !cursors.insert(next.clone()) {
-                return Err(Error::Other(format!("MCP {method} returned duplicate cursor: {next}")));
+                return Err(Error::Other(format!(
+                    "MCP {method} returned duplicate cursor: {next}"
+                )));
             }
             cursor = Some(next);
         }
-        Err(Error::Other(format!("MCP {method} exceeded {MAX_LIST_PAGES} pages")))
+        Err(Error::Other(format!(
+            "MCP {method} exceeded {MAX_LIST_PAGES} pages"
+        )))
     }
 
-    /// Closes the connection: in-flight requests fail with `McpConnectionClosedError`, then the transport closes.
+    /// Closes the connection: in-flight requests fail with `McpConnectionClosedError`, then the
+    /// transport closes.
     pub fn close(&self) {
         let transport = sync::lock(&self.0.state).transport.take();
         self.mark_closed(Error::closed());
@@ -491,10 +655,11 @@ impl Client {
     fn require_transport(&self, allow_connecting: bool) -> Result<Arc<dyn Transport>, Error> {
         let state = sync::lock(&self.0.state);
         match &state.transport {
-            Some(t)
-                if state.conn == ConnState::Connected || (allow_connecting && state.conn == ConnState::Connecting) =>
+            Some(transport)
+                if state.conn == ConnState::Connected
+                    || (allow_connecting && state.conn == ConnState::Connecting) =>
             {
-                Ok(t.clone())
+                Ok(transport.clone())
             }
             _ => Err(Error::ConnectionClosed(format!(
                 "MCP client is {}",
@@ -503,100 +668,136 @@ impl Client {
         }
     }
 
-    fn attach_progress_token(params: Option<Value>, id: &Value) -> Option<Value> {
+    fn attach_progress_token(params: Option<JsonValue>, id: &JsonValue) -> Option<JsonValue> {
         let mut map = match params {
-            Some(Value::Object(map)) => map,
-            _ => Map::new(),
+            Some(JsonValue::Object(map)) => map,
+            _ => JsonMap::new(),
         };
         let mut meta = match map.get("_meta") {
-            Some(Value::Object(meta)) => meta.clone(),
-            _ => Map::new(),
+            Some(JsonValue::Object(meta)) => meta.clone(),
+            _ => JsonMap::new(),
         };
         meta.insert("progressToken".into(), id.clone());
-        map.insert("_meta".into(), Value::Object(meta));
-        Some(Value::Object(map))
+        map.insert("_meta".into(), JsonValue::Object(meta));
+        Some(JsonValue::Object(map))
     }
 
     fn register_pending_request(
         &self,
         method: &str,
-        params: Option<Value>,
+        params: Option<JsonValue>,
         options: &RequestOptions,
         timeout: Duration,
-        tx: mpsc::Sender<Result<Value, Error>>,
-    ) -> (Value, Value) {
+        tx: mpsc::Sender<Result<JsonValue, Error>>,
+    ) -> (JsonValue, JsonValue) {
         let mut state = sync::lock(&self.0.state);
-        let id = json!(state.next_id);
+        let id = JsonValue::from(state.next_id);
         state.next_id += 1;
-        let progress_token = options.on_progress.is_some().then(|| key(&id));
+        let progress_token = options.on_progress.is_some().then(|| request_key_of(&id));
         let params = if progress_token.is_some() {
             Self::attach_progress_token(params, &id)
         } else {
             params
         };
-        let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+
+        let mut message = JsonMap::new();
+        message.insert("jsonrpc".into(), JsonValue::from("2.0"));
+        message.insert("id".into(), id.clone());
+        message.insert("method".into(), JsonValue::from(method));
         if let Some(params) = params {
-            message["params"] = params;
+            message.insert("params".into(), params);
         }
+
         if let Some(token) = &progress_token {
-            state.progress.insert(token.clone(), key(&id));
+            state.progress.insert(token.clone(), request_key_of(&id));
         }
         state.pending.insert(
-            key(&id),
+            request_key_of(&id),
             Pending {
                 id: id.clone(),
                 tx,
                 timeout,
-                deadline: deadline(timeout),
+                deadline: compute_deadline(timeout),
                 on_progress: options.on_progress.clone(),
                 progress_token,
             },
         );
-        (id, message)
+        (id, JsonValue::Object(message))
+    }
+
+    fn expire_if_due(&self, request_key: &str, timeout: Duration, cancellable: bool) {
+        let expired = sync::lock(&self.0.state)
+            .pending
+            .get(request_key)
+            .and_then(|pending| pending.deadline)
+            .is_some_and(|limit| limit <= Instant::now());
+        if !expired {
+            return;
+        }
+        let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.cancel_pending(
+            request_key,
+            Error::Timeout(millis),
+            cancellable,
+            Some("Request timed out"),
+        );
     }
 
     fn wait_for_response(
         &self,
         request_key: &str,
-        rx: mpsc::Receiver<Result<Value, Error>>,
+        rx: mpsc::Receiver<Result<JsonValue, Error>>,
         timeout: Duration,
         cancellable: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<JsonValue, Error> {
         loop {
-            let current = sync::lock(&self.0.state).pending.get(request_key).map(|p| p.deadline);
+            let current = sync::lock(&self.0.state)
+                .pending
+                .get(request_key)
+                .map(|pending| pending.deadline);
             let received = match current {
-                Some(Some(deadline)) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                Some(Some(limit)) => {
+                    rx.recv_timeout(limit.saturating_duration_since(Instant::now()))
+                }
                 _ => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
+
             match received {
                 Ok(outcome) => return outcome,
                 Err(RecvTimeoutError::Timeout) => {
-                    let expired = sync::lock(&self.0.state)
-                        .pending
-                        .get(request_key)
-                        .and_then(|p| p.deadline)
-                        .is_some_and(|d| d <= Instant::now());
-                    if expired {
-                        let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-                        self.cancel_pending(request_key, Error::Timeout(ms), cancellable, Some("Request timed out"));
-                    }
+                    self.expire_if_due(request_key, timeout, cancellable);
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(Error::closed()),
             }
         }
     }
 
+    fn bind_cancel_hook(&self, cancel: &CancelToken, request_key: String, cancellable: bool) {
+        let weak = Arc::downgrade(&self.0);
+        cancel.on_cancel(Box::new(move |reason| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            Client(inner).cancel_pending(&request_key, Error::Aborted, cancellable, Some(reason));
+        }));
+    }
+
     fn request_internal(
         &self,
         method: &str,
-        params: Option<Value>,
+        params: Option<JsonValue>,
         options: RequestOptions,
         allow_connecting: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<JsonValue, Error> {
         let transport = self.require_transport(allow_connecting)?;
-        if options.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+        if options
+            .cancel
+            .as_ref()
+            .is_some_and(CancelToken::is_cancelled)
+        {
             return Err(Error::Aborted);
         }
+
         let timeout = options
             .timeout
             .or(self.0.options.request_timeout)
@@ -604,29 +805,32 @@ impl Client {
         let cancellable = method != "initialize";
         let (tx, rx) = mpsc::channel();
         let (id, message) = self.register_pending_request(method, params, &options, timeout, tx);
-        let request_key = key(&id);
+        let request_key = request_key_of(&id);
+
         if let Some(cancel) = &options.cancel {
-            let weak = Arc::downgrade(&self.0);
-            let request_key = request_key.clone();
-            cancel.on_cancel(Box::new(move |reason| {
-                if let Some(inner) = weak.upgrade() {
-                    Client(inner).cancel_pending(&request_key, Error::Aborted, cancellable, Some(reason));
-                }
-            }));
+            self.bind_cancel_hook(cancel, request_key.clone(), cancellable);
         }
+
         if let Err(error) = transport.send(&message) {
             self.cancel_pending(&request_key, error, false, None);
         }
         self.wait_for_response(&request_key, rx, timeout, cancellable)
     }
 
-    fn notify_internal(&self, method: &str, params: Option<Value>, allow_connecting: bool) -> Result<(), Error> {
+    fn notify_internal(
+        &self,
+        method: &str,
+        params: Option<JsonValue>,
+        allow_connecting: bool,
+    ) -> Result<(), Error> {
         let transport = self.require_transport(allow_connecting)?;
-        let mut message = json!({ "jsonrpc": "2.0", "method": method });
+        let mut message = JsonMap::new();
+        message.insert("jsonrpc".into(), JsonValue::from("2.0"));
+        message.insert("method".into(), JsonValue::from(method));
         if let Some(params) = params {
-            message["params"] = params;
+            message.insert("params".into(), params);
         }
-        transport.send(&message)
+        transport.send(&JsonValue::Object(message))
     }
 
     fn remove_pending(state: &mut State, request_key: &str) -> Option<Pending> {
@@ -637,7 +841,13 @@ impl Client {
         Some(entry)
     }
 
-    fn cancel_pending(&self, request_key: &str, error: Error, notify_server: bool, reason: Option<&str>) {
+    fn cancel_pending(
+        &self,
+        request_key: &str,
+        error: Error,
+        notify_server: bool,
+        reason: Option<&str>,
+    ) {
         let (entry, transport) = {
             let mut state = sync::lock(&self.0.state);
             let Some(entry) = Self::remove_pending(&mut state, request_key) else {
@@ -645,28 +855,36 @@ impl Client {
             };
             (entry, state.transport.clone())
         };
-        let _ = entry.tx.send(Err(error));
+        drop(entry.tx.send(Err(error)));
+
         if let (true, Some(transport)) = (notify_server, transport) {
-            let mut params = json!({ "requestId": entry.id });
-            if let Some(reason) = reason.filter(|r| !r.is_empty()) {
-                params["reason"] = json!(reason);
+            let mut params = JsonMap::new();
+            params.insert("requestId".into(), entry.id);
+            if let Some(reason) = reason.filter(|text| !text.is_empty()) {
+                params.insert("reason".into(), JsonValue::from(reason));
             }
-            let notice = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params });
-            if let Err(error) = transport.send(&notice) {
-                self.emit_error(&error.to_string());
+            let notice = json_object([
+                ("jsonrpc", JsonValue::from("2.0")),
+                ("method", JsonValue::from("notifications/cancelled")),
+                ("params", JsonValue::Object(params)),
+            ]);
+            if let Err(send_err) = transport.send(&notice) {
+                self.emit_error(&send_err.to_string());
             }
         }
     }
 
-    /// Idempotent: fails in-flight requests, cancels server requests being served, and flips the state.
+    /// Idempotent: fails in-flight requests, cancels server requests being served, and flips the
+    /// state.
     fn mark_closed(&self, error: Error) {
         let (was_closed, pending, incoming) = {
             let mut state = sync::lock(&self.0.state);
             let was_closed = state.conn == ConnState::Closed;
             state.conn = ConnState::Closed;
             state.progress.clear();
-            let pending: Vec<Pending> = state.pending.drain().map(|(_, p)| p).collect();
-            let incoming: Vec<CancelToken> = state.incoming.drain().map(|(_, c)| c).collect();
+            let pending: Vec<Pending> = state.pending.drain().map(|(_, item)| item).collect();
+            let incoming: Vec<CancelToken> =
+                state.incoming.drain().map(|(_, token)| token).collect();
             (was_closed, pending, incoming)
         };
         if !was_closed {
@@ -676,7 +894,7 @@ impl Client {
             }
         }
         for entry in pending {
-            let _ = entry.tx.send(Err(error.clone()));
+            drop(entry.tx.send(Err(error.clone())));
         }
         for token in incoming {
             token.cancel(Some(&error.to_string()));
@@ -701,87 +919,106 @@ impl Client {
         }
     }
 
-    fn handle_message(&self, message: Value) {
+    fn handle_message(&self, message: JsonValue) {
         if jsonrpc::is_response(&message) {
             self.handle_response(&message);
         } else if jsonrpc::is_request(&message) {
             let client = self.clone();
             std::thread::spawn(move || client.handle_request(message));
         } else if jsonrpc::is_notification(&message) {
-            self.handle_notification(message["method"].as_str().unwrap_or_default(), message.get("params"));
+            let method = message
+                .get("method")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            self.handle_notification(method, message.get("params"));
         } else {
             self.emit_error("Received invalid JSON-RPC message");
         }
     }
 
-    fn handle_response(&self, message: &Value) {
-        let id = &message["id"];
-        let entry = Self::remove_pending(&mut sync::lock(&self.0.state), &key(id));
+    fn handle_response(&self, message: &JsonValue) {
+        let id = message.get("id").unwrap_or(&JsonValue::Null);
+        let entry = Self::remove_pending(&mut sync::lock(&self.0.state), &request_key_of(id));
         let Some(entry) = entry else {
-            self.emit_error(&format!("Received response for unknown MCP request {}", id_text(id)));
+            self.emit_error(&format!(
+                "Received response for unknown MCP request {}",
+                id_text(id)
+            ));
             return;
         };
+
         let outcome = match message.get("error") {
-            Some(error) => Err(Error::Mcp {
-                code: error["code"].as_i64().unwrap_or_default(),
-                message: error["message"].as_str().unwrap_or_default().to_string(),
-                data: error.get("data").cloned(),
-            }),
-            None => Ok(message["result"].clone()),
+            Some(error) => Err(parse_mcp_error(error)),
+            None => Ok(message.get("result").cloned().unwrap_or(JsonValue::Null)),
         };
-        let _ = entry.tx.send(outcome);
+        drop(entry.tx.send(outcome));
     }
 
-    fn handle_request(&self, message: Value) {
+    fn handle_request(&self, message: JsonValue) {
         let Some(transport) = sync::lock(&self.0.state).transport.clone() else {
             return;
         };
-        let id = message["id"].clone();
-        let method = message["method"].as_str().unwrap_or_default();
+        let id = message.get("id").cloned().unwrap_or(JsonValue::Null);
+        let method = message
+            .get("method")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
         let handler = sync::lock(&self.0.handlers).get(method).cloned();
+
         let Some(handler) = handler else {
-            let error = json!({ "code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}") });
-            if let Err(e) = transport.send(&json!({ "jsonrpc": "2.0", "id": id, "error": error })) {
-                self.emit_error(&e.to_string());
+            let error = json_object([
+                ("code", JsonValue::from(METHOD_NOT_FOUND)),
+                ("message", JsonValue::from(format!("Method not found: {method}"))),
+            ]);
+            let reply = json_object([
+                ("jsonrpc", JsonValue::from("2.0")),
+                ("id", id),
+                ("error", error),
+            ]);
+            if let Err(send_err) = transport.send(&reply) {
+                self.emit_error(&send_err.to_string());
             }
             return;
         };
+
         let token = CancelToken::new();
-        sync::lock(&self.0.state).incoming.insert(key(&id), token.clone());
-        let reply = match handler(message.get("params"), &token) {
-            Ok(Value::Null) => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(Error::Mcp { code, message, data }) => {
-                let mut error = json!({ "code": code, "message": message });
-                if let Some(data) = data {
-                    error["data"] = data;
-                }
-                json!({ "jsonrpc": "2.0", "id": id, "error": error })
-            }
-            Err(other) => {
-                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": INTERNAL_ERROR, "message": other.to_string() } })
-            }
-        };
-        if let Err(e) = transport.send(&reply) {
-            self.emit_error(&e.to_string());
+        let key_str = request_key_of(&id);
+        sync::lock(&self.0.state)
+            .incoming
+            .insert(key_str.clone(), token.clone());
+
+        let reply = format_request_reply(id, handler(message.get("params"), &token));
+
+        if let Err(send_err) = transport.send(&reply) {
+            self.emit_error(&send_err.to_string());
         }
-        sync::lock(&self.0.state).incoming.remove(&key(&id));
+        sync::lock(&self.0.state).incoming.remove(&key_str);
     }
 
-    fn handle_notification(&self, method: &str, params: Option<&Value>) {
+    fn handle_cancelled(&self, params: Option<&JsonValue>) {
+        let Some(id) = params
+            .and_then(|obj| obj.get("requestId"))
+            .filter(|id| is_id(id))
+        else {
+            return;
+        };
+        let token = sync::lock(&self.0.state)
+            .incoming
+            .get(&request_key_of(id))
+            .cloned();
+        let reason = params.and_then(|obj| obj.get("reason")).map(id_text);
+        if let Some(token) = token {
+            token.cancel(reason.as_deref());
+        }
+    }
+
+    fn handle_notification(&self, method: &str, params: Option<&JsonValue>) {
         match method {
             "notifications/progress" => self.handle_progress(params),
-            "notifications/cancelled" => {
-                if let Some(id) = params.and_then(|p| p.get("requestId")).filter(|id| is_id(id)) {
-                    let token = sync::lock(&self.0.state).incoming.get(&key(id)).cloned();
-                    let reason = params.and_then(|p| p.get("reason")).map(id_text);
-                    if let Some(token) = token {
-                        token.cancel(reason.as_deref());
-                    }
-                }
-            }
+            "notifications/cancelled" => self.handle_cancelled(params),
             _ => {}
         }
+
         let listeners = sync::lock(&self.0.notification_listeners)
             .get(method)
             .cloned()
@@ -791,25 +1028,26 @@ impl Client {
         }
     }
 
-    fn handle_progress(&self, params: Option<&Value>) {
-        let Some(params) = params.filter(|p| p.is_object()) else {
+    fn handle_progress(&self, params: Option<&JsonValue>) {
+        let Some(params) = params.filter(|value| value.is_object()) else {
             return;
         };
-        let Some(token) = params.get("progressToken").filter(|t| is_id(t)) else {
+        let Some(token) = params.get("progressToken").filter(|token| is_id(token)) else {
             return;
         };
-        if !params.get("progress").is_some_and(Value::is_number) {
+        if !params.get("progress").is_some_and(JsonValue::is_number) {
             return;
         }
+
         let listener = {
             let mut state = sync::lock(&self.0.state);
-            let Some(request_key) = state.progress.get(&key(token)).cloned() else {
+            let Some(request_key) = state.progress.get(&request_key_of(token)).cloned() else {
                 return;
             };
             let Some(entry) = state.pending.get_mut(&request_key) else {
                 return;
             };
-            entry.deadline = deadline(entry.timeout);
+            entry.deadline = compute_deadline(entry.timeout);
             entry.on_progress.clone()
         };
         if let Some(listener) = listener {

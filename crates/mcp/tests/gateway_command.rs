@@ -1,27 +1,33 @@
-//! `/mcp`, ported from packages/coding-agent/test/ultron-native-mcp.test.ts ("/mcp reports status, connects,
-//! disconnects and disables; session start waits for no server", "a profile without MCP servers registers no gateway
-//! tool") with its literal expectations. The TypeScript fake server's echo tool is the Python fake's (`beta`:
-//! `echo` "Beta echo" and `beta_only`), so the tool texts name those.
+//! `/mcp`, ported from packages/coding-agent/test/ultron-native-mcp.test.ts ("/mcp reports status,
+//! connects, disconnects and disables; session start waits for no server", "a profile without MCP
+//! servers registers no gateway tool") with its literal expectations.
 
+use crate::common::{json_map, python, tempdir};
 use mcp::config::{Scope, ServerEntry};
 use mcp::gateway::{Gateway, GatewayOptions};
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use ultron_json::{JsonMap, JsonValue};
 
-fn python() -> String {
-    kernel::env::python(|name| std::env::var(name).ok())
-}
-
-fn entry(name: &str, log: &Path, extra: Value) -> ServerEntry {
+fn server_entry(name: &str, log: &Path, extra: JsonMap) -> ServerEntry {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fake_gateway_server.py");
-    let mut config = json!({ "command": python(), "args": [script, "beta", log] });
-    for (key, value) in extra.as_object().unwrap() {
-        config[key] = value.clone();
+    let mut config = json_map([
+        ("command", JsonValue::from(python())),
+        (
+            "args",
+            JsonValue::Array(vec![
+                JsonValue::from(script.display().to_string()),
+                JsonValue::from("beta"),
+                JsonValue::from(log.display().to_string()),
+            ]),
+        ),
+    ]);
+    for (key, value) in extra {
+        config.insert(key, value);
     }
     ServerEntry {
         name: name.into(),
-        config: config.as_object().unwrap().clone(),
+        config,
         source: "test".into(),
         scope: Scope::Global,
     }
@@ -31,7 +37,7 @@ fn started(log: &PathBuf) -> bool {
     std::fs::read_to_string(log).is_ok_and(|text| text.contains("initialize"))
 }
 
-fn gateway(servers: Vec<ServerEntry>, dir: &Path) -> Arc<Gateway> {
+fn build_gateway(servers: Vec<ServerEntry>, dir: &Path) -> Arc<Gateway> {
     Gateway::new(GatewayOptions {
         agent_dir: dir.to_path_buf(),
         project_trusted: true,
@@ -45,44 +51,72 @@ fn gateway(servers: Vec<ServerEntry>, dir: &Path) -> Arc<Gateway> {
     })
 }
 
-fn call(gateway: &Gateway, params: Value) -> Value {
-    gateway.execute(params.as_object().unwrap(), None).unwrap()
+fn call(gateway: &Gateway, params: JsonMap) -> JsonValue {
+    gateway.execute(&params, None).unwrap()
 }
 
 #[test]
-fn mcp_gateway_command_reports_status_connects_disconnects_and_disables() {
-    let dir = tempfile::tempdir().unwrap();
+fn command_status_connect_disable() {
+    let dir = tempdir();
     let (lazy_log, eager_log) = (dir.path().join("lazy.log"), dir.path().join("eager.log"));
-    let gateway = gateway(
+    let gateway = build_gateway(
         vec![
-            entry("lazy", &lazy_log, json!({})),
-            entry("eager", &eager_log, json!({ "lifecycle": "eager" })),
+            server_entry("lazy", &lazy_log, JsonMap::new()),
+            server_entry(
+                "eager",
+                &eager_log,
+                json_map([("lifecycle", JsonValue::from("eager"))]),
+            ),
         ],
         dir.path(),
     );
+
     gateway.start(None);
     gateway.settle();
-    // Only the eager server was even started.
     assert!(started(&eager_log));
     assert!(!started(&lazy_log));
     assert!(gateway.command("").0.contains("lazy: not connected"));
-    assert_eq!(gateway.command("connect lazy").0, "Connected to lazy (2 tools).");
-    assert!(gateway.command("tools lazy").0.contains("lazy_echo: Beta echo"));
+    assert_eq!(
+        gateway.command("connect lazy").0,
+        "Connected to lazy (2 tools)."
+    );
+    assert!(
+        gateway
+            .command("tools lazy")
+            .0
+            .contains("lazy_echo: Beta echo")
+    );
     assert_eq!(
         gateway.command("disconnect lazy").0,
         "Disconnected \"lazy\". The next call connects it again."
     );
-    assert_eq!(gateway.command("disable lazy").0, "Disabled \"lazy\" for this session.");
     assert_eq!(
-        call(&gateway, json!({ "server": "lazy" }))["details"]["error"],
-        "server_disabled"
+        gateway.command("disable lazy").0,
+        "Disabled \"lazy\" for this session."
     );
-    assert_eq!(gateway.command("enable lazy").0, "Enabled \"lazy\" for this session.");
-    assert_eq!(call(&gateway, json!({ "server": "lazy" }))["details"]["count"], 2);
+    assert_eq!(
+        call(&gateway, json_map([("server", JsonValue::from("lazy"))]))
+            .get("details")
+            .and_then(|details| details.get("error"))
+            .and_then(JsonValue::as_str),
+        Some("server_disabled")
+    );
+    assert_eq!(
+        gateway.command("enable lazy").0,
+        "Enabled \"lazy\" for this session."
+    );
+    assert_eq!(
+        call(&gateway, json_map([("server", JsonValue::from("lazy"))]))
+            .get("details")
+            .and_then(|details| details.get("count"))
+            .and_then(JsonValue::as_u64),
+        Some(2)
+    );
     assert_eq!(
         gateway.command("login lazy").0,
         "MCP server \"lazy\" does not use OAuth sign-in."
     );
+
     let usage = gateway.command("frobnicate");
     assert!(usage.0.contains("Usage: /mcp"), "{usage:?}");
     assert_eq!(usage.1, "warning");
@@ -97,19 +131,26 @@ fn mcp_gateway_command_reports_status_connects_disconnects_and_disables() {
 }
 
 #[test]
-fn mcp_gateway_command_enable_and_disable_edit_the_defining_file() {
-    let dir = tempfile::tempdir().unwrap();
+fn command_edits_defining_file() {
+    let dir = tempdir();
     let log = dir.path().join("x.log");
     let file = dir.path().join("mcp.json");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fake_gateway_server.py");
+    let template = concat!(
+        "{\n    \"mcpServers\": {\n        \"x\": {\n",
+        "            \"command\": \"@PY@\",\n",
+        "            \"args\": [\"@SCRIPT@\", \"beta\", \"@LOG@\"]\n",
+        "        }\n    }\n}\n",
+    );
     std::fs::write(
         &file,
-        "{\n    \"mcpServers\": {\n        \"x\": {\n            \"command\": \"@PY@\",\n            \"args\": [\"@SCRIPT@\", \"beta\", \"@LOG@\"]\n        }\n    }\n}\n"
+        template
             .replace("@PY@", &python())
             .replace("@SCRIPT@", &script.display().to_string())
             .replace("@LOG@", &log.display().to_string()),
     )
     .unwrap();
+
     let gateway = Gateway::new(GatewayOptions {
         agent_dir: dir.path().to_path_buf(),
         env: mcp::connection::ConnectionEnv {
@@ -123,57 +164,86 @@ fn mcp_gateway_command_enable_and_disable_edit_the_defining_file() {
         gateway.command("disable x").0,
         format!("Disabled \"x\" in {}.", file.display())
     );
-    // Disabling disconnects: the server's stdin is closed.
+
     let start = std::time::Instant::now();
-    while !std::fs::read_to_string(&log).is_ok_and(|t| t.contains("eof")) {
+    while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("eof")) {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(120),
             "the server was not closed"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+
     assert!(gateway.command("status").0.contains("x: disabled"));
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(saved["mcpServers"]["x"]["enabled"], false);
-    // Indentation is kept.
-    assert!(std::fs::read_to_string(&file).unwrap().contains("\n        \"x\": {"));
+    let saved = ultron_json::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("mcpServers")
+            .and_then(|servers| servers.get("x"))
+            .and_then(|srv| srv.get("enabled")),
+        Some(&JsonValue::Bool(false))
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("\n        \"x\": {")
+    );
     assert_eq!(
         gateway.command("enable x").0,
         format!("Enabled \"x\" in {}.", file.display())
     );
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(saved["mcpServers"]["x"].get("enabled"), None);
+    let saved = ultron_json::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("mcpServers")
+            .and_then(|servers| servers.get("x"))
+            .and_then(|srv| srv.get("enabled")),
+        None
+    );
     gateway.close();
 }
 
 #[test]
-fn mcp_gateway_a_profile_without_mcp_servers_registers_no_gateway_tool() {
-    let dir = tempfile::tempdir().unwrap();
-    assert_eq!(gateway(Vec::new(), dir.path()).tool(), None);
+fn empty_profile_has_no_gateway_tool() {
+    let dir = tempdir();
+    assert_eq!(build_gateway(Vec::new(), dir.path()).tool(), None);
 }
 
-/// `openBrowser` of utils/open-browser.ts: the launcher per platform, never a shell.
 #[test]
-fn mcp_gateway_open_browser_uses_the_platform_launcher_as_typescript() {
+fn open_browser_platform_launcher() {
     use config::browser::browser_command;
     let url = "https://example.com/a?b=1&c=2";
-    let s = |v: &[&str]| v.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
-    assert_eq!(browser_command("darwin", url), ("open".to_string(), s(&[url])));
+    let strings = |items: &[&str]| {
+        items
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        browser_command("darwin", url),
+        ("open".to_string(), strings(&[url]))
+    );
     assert_eq!(
         browser_command("win32", url),
-        ("rundll32".to_string(), s(&["url.dll,FileProtocolHandler", url]))
+        (
+            "rundll32".to_string(),
+            strings(&["url.dll,FileProtocolHandler", url])
+        )
     );
-    assert_eq!(browser_command("linux", url), ("xdg-open".to_string(), s(&[url])));
-    assert_eq!(browser_command("freebsd", url), ("xdg-open".to_string(), s(&[url])));
+    assert_eq!(
+        browser_command("linux", url),
+        ("xdg-open".to_string(), strings(&[url]))
+    );
+    assert_eq!(
+        browser_command("freebsd", url),
+        ("xdg-open".to_string(), strings(&[url]))
+    );
 }
 
-/// The session's browser opener finds `xdg-open` only on the PATH it was given (never the process's), runs it with
-/// just that PATH and HOME and the URL as one argument (no shell re-parses it), and opens nothing when that PATH has
-/// no launcher.
 #[test]
-fn mcp_gateway_browser_opener_uses_only_the_given_path() {
+fn browser_opener_uses_given_path() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let out = dir.path().join("opened");
@@ -189,10 +259,12 @@ fn mcp_gateway_browser_opener_uses_only_the_given_path() {
     )
     .unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let open = config::browser::browser_opener(Some(path.clone()), Some("/h".into()), Vec::new());
     let url = "https://example.com/signin?b=1&c=$(touch pwned)";
     open(url);
+
     let start = std::time::Instant::now();
     while !out.exists() {
         assert!(
@@ -201,38 +273,41 @@ fn mcp_gateway_browser_opener_uses_only_the_given_path() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("{url}|{path}|/h\n"));
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        format!("{url}|{path}|/h\n")
+    );
     assert!(!dir.path().join("pwned").exists());
-    // A PATH without a launcher, or none at all: nothing runs (the process PATH is never searched).
+
     std::fs::remove_file(&out).unwrap();
     let empty = dir.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    config::browser::browser_opener(Some(empty.display().to_string()), None, Vec::new())("https://example.com/x");
+    config::browser::browser_opener(Some(empty.display().to_string()), None, Vec::new())(
+        "https://example.com/x",
+    );
     config::browser::browser_opener(None, None, Vec::new())("https://example.com/y");
     assert!(!out.exists());
 }
 
-/// The opener passes the session's desktop variables (DISPLAY, WAYLAND_DISPLAY, ...) so xdg-open reaches the
-/// desktop, and nothing else from the session.
 #[test]
-fn mcp_gateway_browser_opener_passes_only_the_given_desktop_vars() {
+fn browser_opener_passes_desktop_vars() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let out = dir.path().join("env.txt");
     let launcher = bin.join("xdg-open");
-    std::fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$DISPLAY\" \"$WAYLAND_DISPLAY\" \"$SECRET_TOKEN\" > {}.tmp && mv {}.tmp {}\n",
-            out.display(),
-            out.display(),
-            out.display()
+    let script_body = format!(
+        concat!(
+            "#!/bin/sh\n",
+            "printf '%s|%s|%s\\n' \"$DISPLAY\" \"$WAYLAND_DISPLAY\" \"$SECRET_TOKEN\" ",
+            "> {out}.tmp && mv {out}.tmp {out}\n",
         ),
-    )
-    .unwrap();
+        out = out.display(),
+    );
+    std::fs::write(&launcher, script_body).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let session = |name: &str| match name {
         "DISPLAY" => Some(":fake".to_string()),
@@ -249,6 +324,7 @@ fn mcp_gateway_browser_opener_passes_only_the_given_desktop_vars() {
         ]
     );
     config::browser::browser_opener(Some(path), None, desktop)("https://example.com/d");
+
     let start = std::time::Instant::now();
     while !out.exists() {
         assert!(
@@ -257,5 +333,8 @@ fn mcp_gateway_browser_opener_passes_only_the_given_desktop_vars() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), ":fake|wayland-fake|\n");
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        ":fake|wayland-fake|\n"
+    );
 }

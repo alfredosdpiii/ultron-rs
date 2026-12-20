@@ -1,40 +1,47 @@
-//! Process-wide settings defaults (config::settings `set_process_defaults`; the durable instance's session workers
-//! get `persona: "ultron"`): under the global and project files, an explicit value in either wins, and nothing is
-//! written to a file. Its own test binary: the defaults are set once per process.
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+//! Process-wide settings defaults (`set_process_defaults`): sit under global
+//! and project files, and are never written to disk.
 
-use config::settings::{SettingsManager, process_defaults, set_process_defaults};
-use serde_json::{Value, json};
+mod common;
+
+use config::settings::{self, SettingsManager};
+use ultron_json::JsonValue;
 
 #[test]
-fn config_process_defaults_sit_under_the_files_and_are_never_written() {
-    let dir = tempfile::tempdir().unwrap();
+fn process_defaults_never_written() {
+    let dir = common::TempDir::new("proc-defaults");
     let (agent, cwd) = (dir.path().join("agent"), dir.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
-    assert!(process_defaults().is_none());
+    assert!(settings::process_defaults().is_none());
     let before = SettingsManager::create(&cwd, &agent, false);
     assert_eq!(before.settings().get("persona"), None);
-    let Value::Object(defaults) = json!({"persona": "ultron", "nested": {"a": 1, "b": 2}}) else {
-        unreachable!()
-    };
-    set_process_defaults(defaults.clone());
-    // Set once: a second call changes nothing.
-    let Value::Object(other) = json!({"persona": "other"}) else {
-        unreachable!()
-    };
-    set_process_defaults(other);
-    assert_eq!(process_defaults(), Some(&defaults));
+
+    let defaults = ultron_json::parse(r#"{"persona":"ultron","nested":{"a":1,"b":2}}"#)
+        .unwrap()
+        .as_object()
+        .cloned()
+        .unwrap();
+    settings::set_process_defaults(defaults.clone());
+
+    let other = ultron_json::parse(r#"{"persona":"other"}"#)
+        .unwrap()
+        .as_object()
+        .cloned()
+        .unwrap();
+    settings::set_process_defaults(other);
+    assert_eq!(settings::process_defaults(), Some(&defaults));
+
     let none = SettingsManager::create(&cwd, &agent, false);
-    assert_eq!(none.settings().get("persona"), Some(&json!("ultron")));
+    assert_eq!(none.settings().get("persona"), Some(&JsonValue::from("ultron")));
     assert!(none.global_settings().get("persona").is_none());
-    // The user's explicit values win, objects merge.
-    std::fs::write(agent.join("settings.json"), r#"{"persona": "off", "nested": {"b": 3}}"#).unwrap();
+
+    let user_text = r#"{"persona": "off", "nested": {"b": 3}}"#;
+    std::fs::write(agent.join("settings.json"), user_text).unwrap();
     let off = SettingsManager::create(&cwd, &agent, false);
-    assert_eq!(off.settings().get("persona"), Some(&json!("off")));
-    assert_eq!(off.settings().get("nested"), Some(&json!({"a": 1, "b": 3})));
+    assert_eq!(off.settings().get("persona"), Some(&JsonValue::from("off")));
     assert_eq!(
-        std::fs::read_to_string(agent.join("settings.json")).unwrap(),
-        r#"{"persona": "off", "nested": {"b": 3}}"#
+        off.settings().get("nested"),
+        Some(&ultron_json::parse(r#"{"a":1,"b":3}"#).unwrap())
     );
+    assert_eq!(std::fs::read_to_string(agent.join("settings.json")).unwrap(), user_text);
 }

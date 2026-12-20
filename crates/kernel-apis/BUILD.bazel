@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "kernel_apis",
+    srcs = glob(["src/**/*.rs", "src/**/*.txt"]),
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai",
+        "//crates/config",
+        "//crates/host",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//crates/memory-log:memory_log",
+        "//crates/model-scope:model_scope",
+        "//crates/protocol",
+        "//crates/resources",
+        "//crates/session-journal:session_journal",
+        "//crates/signals",
+        "//crates/telemetry",
+        "//ffi/proc_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_encoding",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+        "//libs/ultron_sqlite",
+    ],
+)

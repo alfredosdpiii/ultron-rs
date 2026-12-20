@@ -4,10 +4,11 @@
 //! the client kept only the sessions of its own directory, so `--session <id>` (how herdr resumes a durable pane)
 //! failed with "No native session found matching".
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use common::{HANG_GUARD, Home, assert_none_mentioning, provider, text_reply};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -47,16 +48,16 @@ fn rpc_session(home: &Home, args: &[&str]) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let state = stdout
         .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["id"] == "s")
+        .filter_map(|l| ultron_json::parse(l).ok())
+        .find(|v| v.at("id") == "s")
         .unwrap_or_else(|| {
             panic!(
                 "no get_state answer: {stdout}\n{}",
                 String::from_utf8_lossy(&output.stderr)
             )
         });
-    assert_eq!(state["success"], true, "{state}");
-    state["data"]["sessionId"].as_str().unwrap().to_string()
+    assert_eq!(state.at("success"), true, "{state}");
+    state.at("data").at("sessionId").as_str().unwrap().to_string()
 }
 
 fn json_session(home: &Home, args: &[&str]) -> (String, String) {
@@ -64,10 +65,10 @@ fn json_session(home: &Home, args: &[&str]) -> (String, String) {
     argv.extend_from_slice(args);
     let (code, out, err) = run(home, &argv);
     assert_eq!(code, 0, "{err}");
-    let result: Value = serde_json::from_str(out.trim()).unwrap_or_else(|_| panic!("{out}"));
+    let result: Value = ultron_json::from_json_str(out.trim()).unwrap_or_else(|_| panic!("{out}"));
     (
-        result["sessionId"].as_str().unwrap().to_string(),
-        result["text"].as_str().unwrap().to_string(),
+        result.at("sessionId").as_str().unwrap().to_string(),
+        result.at("text").as_str().unwrap().to_string(),
     )
 }
 
@@ -86,8 +87,8 @@ fn cli_durable_session_and_continue_select_the_instances_sessions_in_every_mode(
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let first: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
-    let id = first["sessionId"].as_str().unwrap().to_string();
+    let first: Value = ultron_json::from_json_str(String::from_utf8_lossy(&output.stdout).trim()).unwrap();
+    let id = first.at("sessionId").as_str().unwrap().to_string();
     assert_ne!(id, local);
     // `-c`: the instance's most recently active session, the same in every mode.
     assert_eq!(rpc_session(&home, &["-c"]), id);

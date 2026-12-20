@@ -1,13 +1,15 @@
 use std::sync::{Arc, Mutex};
 
-use ai::transcript::create_initial_system_message;
-use ai::{
-    AbortSignal, AssistantContent, ImageContent, Message, Model, StopReason, TextContent, UserContent, UserMessage,
-    UserMessageContent,
+use ai_types::transcript::create_initial_system_message;
+use ai_types::{
+    AbortSignal, AssistantContent, ImageContent, Message, Model, StopReason, TextContent,
+    UserContent, UserMessage, UserMessageContent,
 };
 
 use crate::agent_loop::agent_loop;
-use crate::types::{AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, BeforeToolCall, StreamFn};
+use crate::types::{
+    AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, BeforeToolCall, StreamFn,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum QueueMode {
@@ -87,7 +89,8 @@ impl AgentOptions {
 
 type Listener = Box<dyn FnMut(&AgentEvent) + Send>;
 
-/// `Agent`: owns the transcript and tools, runs prompts through the loop, and keeps state from the events.
+/// `Agent`: owns the transcript and tools, runs prompts through the loop, and keeps state from
+/// the events.
 pub struct Agent {
     pub model: Model,
     pub thinking_level: String,
@@ -104,18 +107,25 @@ pub struct Agent {
 impl Agent {
     pub fn new(options: AgentOptions, stream_fn: Box<dyn StreamFn>) -> Self {
         let mut messages = options.messages;
-        let declarations: Vec<ai::Tool> = options.tools.iter().map(|t| t.tool().clone()).collect();
-        if !matches!(messages.first(), Some(Message::System(_)))
-            && let Some(initial) = create_initial_system_message(options.system_prompt.as_deref(), Some(&declarations))
+        let declarations: Vec<ai_types::Tool> = options
+            .tools
+            .iter()
+            .map(|tool| tool.tool().clone())
+            .collect();
+
+        let has_system = matches!(messages.first(), Some(Message::System(_)));
+        if !has_system
+            && let Some(initial) =
+                create_initial_system_message(options.system_prompt.as_deref(), Some(&declarations))
         {
             messages.insert(0, Message::System(initial));
         }
-        let queue = |mode| {
-            Arc::new(Mutex::new(Queue {
-                messages: Vec::new(),
-                mode,
-            }))
-        };
+
+        let steering_queue = Arc::new(Mutex::new(Queue {
+            messages: Vec::new(),
+            mode: options.steering_mode,
+        }));
+
         Agent {
             model: options.model,
             thinking_level: options.thinking_level,
@@ -127,7 +137,7 @@ impl Agent {
             stream_fn,
             listeners: Vec::new(),
             control: AgentControl {
-                steering: queue(options.steering_mode),
+                steering: steering_queue,
                 active: Arc::new(Mutex::new(None)),
             },
         }
@@ -147,6 +157,7 @@ impl Agent {
             text_signature: None,
         })];
         content.extend(images.into_iter().map(UserContent::Image));
+
         let message = Message::User(UserMessage {
             content: UserMessageContent::Blocks(content),
             timestamp: jsrt::date::now_ms(),
@@ -154,10 +165,10 @@ impl Agent {
         self.prompt(vec![message]).await;
     }
 
-    /// The run's reply: the text of the transcript's last assistant message; `Err` when that message failed or was
-    /// aborted (its error), or there is none.
+    /// The run's reply: the text of the transcript's last assistant message; `Err` when that
+    /// message failed or was aborted (its error), or there is none.
     pub fn final_text(&self) -> Result<String, String> {
-        let last = self.messages.iter().rev().find_map(|m| match m {
+        let last = self.messages.iter().rev().find_map(|msg| match msg {
             Message::Assistant(message) => Some(message),
             _ => None,
         });
@@ -165,9 +176,13 @@ impl Agent {
             return Err("Agent produced no assistant result at the completed tip".into());
         };
         if matches!(last.stop_reason, StopReason::Error | StopReason::Aborted) {
-            return Err(last.error_message.clone().unwrap_or_else(|| "Agent run failed".into()));
+            return Err(last
+                .error_message
+                .clone()
+                .unwrap_or_else(|| "Agent run failed".into()));
         }
-        Ok(last
+
+        let reply = last
             .content
             .iter()
             .filter_map(|part| match part {
@@ -175,7 +190,8 @@ impl Agent {
                 _ => None,
             })
             .collect::<Vec<_>>()
-            .join("\n"))
+            .join("\n");
+        Ok(reply)
     }
 
     /// Run the loop over `messages`; returns when the run ends (`agent_end`).
@@ -185,9 +201,10 @@ impl Agent {
         self.error_message = None;
 
         let steering = self.control.steering.clone();
+        let reasoning = (self.thinking_level != "off").then(|| self.thinking_level.clone());
         let config = AgentLoopConfig {
             model: self.model.clone(),
-            reasoning: (self.thinking_level != "off").then(|| self.thinking_level.clone()),
+            reasoning,
             session_id: self.session_id.clone(),
             api_key: None,
             get_steering_messages: Some(Box::new(move || jsrt::sync::lock(&steering).drain())),
@@ -197,6 +214,7 @@ impl Agent {
             messages: self.messages.clone(),
             tools: self.tools.clone(),
         };
+
         let Agent {
             messages: state,
             error_message,
@@ -204,23 +222,41 @@ impl Agent {
             stream_fn,
             ..
         } = self;
+
         let mut process = |event: AgentEvent| {
-            match &event {
-                AgentEvent::MessageEnd { message } => state.push(message.clone()),
-                AgentEvent::TurnEnd {
-                    message: Message::Assistant(message),
-                    ..
-                } if message.error_message.is_some() => {
-                    error_message.clone_from(&message.error_message);
-                }
-                _ => {}
-            }
+            record_event(state, error_message, &event);
             for listener in listeners.iter_mut() {
                 listener(&event);
             }
         };
-        agent_loop(messages, context, config, &mut process, &signal, stream_fn.as_ref()).await;
+
+        agent_loop(
+            messages,
+            context,
+            config,
+            &mut process,
+            &signal,
+            stream_fn.as_ref(),
+        )
+        .await;
 
         *jsrt::sync::lock(&self.control.active) = None;
+    }
+}
+
+fn record_event(
+    state: &mut Vec<AgentMessage>,
+    error_message: &mut Option<String>,
+    event: &AgentEvent,
+) {
+    match event {
+        AgentEvent::MessageEnd { message } => state.push(message.clone()),
+        AgentEvent::TurnEnd {
+            message: Message::Assistant(message),
+            ..
+        } if message.error_message.is_some() => {
+            error_message.clone_from(&message.error_message);
+        }
+        _ => {}
     }
 }

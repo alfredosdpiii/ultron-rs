@@ -3,12 +3,13 @@
 //! finding new medium findings in code no commit had touched). Against the fake hub and a scripted engine, plus the
 //! engine's re-check through Python with a scripted frame.
 
+use crate::common::JsonIndexExt;
 use crate::github_common;
 
 use github_common::*;
 use review::promotion::changed_new_lines;
 use review::reviewer::{Outcome, ReviewOptions, Reviewed, review_pull};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn posted(outcome: Outcome) -> Reviewed {
     match outcome {
@@ -96,11 +97,11 @@ fn review_rereview_a_mention_on_a_commit_reviewed_in_full_rechecks_only_its_find
 
     let outcome = posted(run(&context, &["mention"]));
     let spec = &context.engine.specs()[1];
-    assert_eq!(spec["recheckOnly"], json!(true));
-    assert_eq!(spec["diff"], json!(""));
-    assert_eq!(spec["runTests"], json!(false));
+    assert_eq!(spec.k("recheckOnly"), json!(true));
+    assert_eq!(spec.k("diff"), json!(""));
+    assert_eq!(spec.k("runTests"), json!(false));
     assert_eq!(
-        spec["earlier"][0]["replies"],
+        spec.k("earlier").i(0).k("replies"),
         json!([{ "author": "alice", "body": "The last row is the total line, so stopping one short is right." }])
     );
     // The disputed finding is settled, nothing new was looked for: the block is replaced by an approval.
@@ -128,7 +129,7 @@ fn review_rereview_a_commit_reviewed_incompletely_is_read_again_and_what_is_new_
     let outcome = posted(run(&context, &["mention"]));
     let spec = &context.engine.specs()[1];
     assert!(spec.get("recheckOnly").is_none());
-    assert_eq!(spec["diff"], json!(DIFF));
+    assert_eq!(spec.k("diff"), json!(DIFF));
     assert_eq!(outcome.plan.event, "COMMENT");
     let body = &outcome.plan.body;
     assert!(
@@ -300,7 +301,7 @@ fn review_rereview_changed_new_lines_are_the_added_lines_and_where_lines_were_re
 /// code changed, and a "not applicable" stands only when it quotes the source.
 #[test]
 fn review_rereview_the_engine_weighs_a_reply_against_the_source() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     std::fs::write(
         dir.path().join("calc.py"),
         "def total(items):\n    result = 0\n    for i in range(len(items) - 1):\n        result += items[i]\n    return result\n",
@@ -308,7 +309,7 @@ fn review_rereview_the_engine_weighs_a_reply_against_the_source() {
     .expect("source");
     let empty = dir.path().join("empty.diff");
     std::fs::write(&empty, "").expect("diff");
-    let rlm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm");
+    let rlm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm");
     let script = format!(
         "import sys, json, asyncio\nsys.path.insert(0, {rlm:?})\nimport autoreview_api as a\n\
          class Rlm:\n    def __init__(self, evidence):\n        self.evidence, self.seen = evidence, []\n\
@@ -338,7 +339,7 @@ fn review_rereview_the_engine_weighs_a_reply_against_the_source() {
         .output()
         .expect("python runs");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let got: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let got: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).expect("json");
     assert_eq!(
         got,
         json!([[true, "not_applicable", true], [true, "still_present", true]])
@@ -370,7 +371,7 @@ fn review_rereview_incremental_diff_excludes_files_from_base_branch_merge() {
 
     let outcome = posted(run(&context, &["updated"]));
     let spec = &context.engine.specs()[1];
-    let diff = spec["diff"].as_str().expect("diff string");
+    let diff = spec.k("diff").as_str().expect("diff string");
     assert!(diff.contains("calc.py"), "{diff}");
     assert!(!diff.contains("mcp_from_main.py"), "{diff}");
     assert_eq!(outcome.plan.event, "APPROVE");

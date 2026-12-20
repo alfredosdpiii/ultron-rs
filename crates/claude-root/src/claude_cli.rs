@@ -3,11 +3,11 @@
 //! and which flags this version has (read from `claude --help`). Ultron never reads, copies or writes Claude Code's
 //! credential files or its settings.
 
-use regex::Regex;
-use serde_json::Value;
+use ultron_regex::Regex;
+use ultron_json::JsonValue as Value;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -74,7 +74,7 @@ pub struct ClaudeAuthStatus {
 impl ClaudeAuthStatus {
     /// From the command's stdout; anything but a JSON object is "not logged in".
     pub fn parse(stdout: &str) -> ClaudeAuthStatus {
-        let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(stdout) else {
+        let Ok(Value::Object(parsed)) = ultron_json::parse(stdout) else {
             return ClaudeAuthStatus::default();
         };
         let text = |key: &str| parsed.get(key).and_then(Value::as_str).map(str::to_string);
@@ -113,7 +113,9 @@ static FLAG: LazyLock<Regex> =
 static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+\.\d+\.\d+").expect("version pattern"));
 
 pub fn parse_flags(help: &str) -> BTreeSet<String> {
-    FLAG.captures_iter(help).map(|c| c[1].to_string()).collect()
+    FLAG.captures_iter(help)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .collect()
 }
 
 /// `claude --version`'s version number, if it prints one.
@@ -143,5 +145,5 @@ pub fn skip_permissions_args(
 }
 
 pub fn current_uid() -> Option<u32> {
-    Some(rustix::process::getuid().as_raw())
+    Some(proc_shim::getuid())
 }

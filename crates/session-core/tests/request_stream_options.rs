@@ -6,11 +6,12 @@
 //! `parseTimeoutSetting`'s message. Option values are the TypeScript ones recorded in
 //! crates/config/fixtures/worker-settings.json.
 
+use crate::common::JsonExt;
 use std::sync::{Arc, Mutex};
 
 use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap, HttpRequest, HttpResponse, Transport};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::lane::{Provider, SettingsReader};
 
 /// Answers every request with `status` (or never, with `None`), counting them.
@@ -45,20 +46,20 @@ impl Transport for Server {
 }
 
 fn model() -> ai::Model {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/request-settings.json")).unwrap();
-    serde_json::from_value(fixture["model"].clone()).unwrap()
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/request-settings.json")).unwrap();
+    ultron_json::JsonDecode::from_json(fixture.at("model")).unwrap()
 }
 
 /// A profile whose settings the test rewrites, read as the session reads them.
 struct Profile {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     agent: std::path::PathBuf,
     reader: SettingsReader,
 }
 
 impl Profile {
     fn new() -> Profile {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::common::tempdir().unwrap();
         let (cwd, agent) = (dir.path().join("cwd"), dir.path().join("agent"));
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&agent).unwrap();
@@ -78,18 +79,13 @@ impl Profile {
 
 fn stream(provider: &Provider) -> ai::AssistantMessage {
     let context: ai::TranscriptContext =
-        serde_json::from_value(json!({"messages": [{"role": "user", "content": "hi", "timestamp": 1}]})).unwrap();
+        ultron_json::JsonDecode::from_json(&json!({"messages": [{"role": "user", "content": "hi", "timestamp": 1}]})).unwrap();
     let mut options = ai::SimpleStreamOptions::default();
     options.base.api_key = Some("sk-ant-api-fixture".into());
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     // A hang guard, never a pass condition.
-    runtime
-        .block_on(async {
-            tokio::time::timeout(
+    ultron_async::block_on(async {
+            ultron_async::time::timeout(
                 std::time::Duration::from_secs(120),
                 provider.stream(&model(), &context, &options, &mut sink),
             )
@@ -155,26 +151,26 @@ fn session_core_provider_request_timeout_follows_the_settings() {
 /// settings as they are now, plus a configured `transport` (TS `setStreamOptions({...current, transport})`).
 #[test]
 fn session_core_provider_stream_options_are_providerrequestoptions_of_the_current_settings() {
-    let fixture: Value = serde_json::from_str(include_str!("../../config/fixtures/worker-settings.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../config/fixtures/worker-settings.json")).unwrap();
     let profile = Profile::new();
     let server = Arc::new(Server {
         status: Some(500),
         sent: Mutex::new(0),
     });
     let provider = provider(&server, &profile);
-    for case in fixture["getters"].as_array().unwrap() {
-        profile.set(case["settings"].clone());
-        let expected = match &case["providerRequestOptions"] {
+    for case in fixture.at("getters").as_array().unwrap() {
+        profile.set(case.at("settings").clone());
+        let expected = match case.at("providerRequestOptions") {
             Value::Object(o) if o.contains_key("value") => {
-                let mut options = o["value"].clone();
-                if case["settings"].get("transport").is_some() || case["settings"].get("websockets").is_some() {
-                    options["transport"] = case["transport"]["value"].clone();
+                let mut options = o.at("value").clone();
+                if case.at("settings").get("transport").is_some() || case.at("settings").get("websockets").is_some() {
+                    options.set("transport", case.at("transport").at("value").clone());
                 }
                 Some(options)
             }
             _ => None,
         };
-        assert_eq!(provider.stream_options(), expected, "{}", case["settings"]);
+        assert_eq!(provider.stream_options(), expected, "{}", case.at("settings"));
     }
 }
 

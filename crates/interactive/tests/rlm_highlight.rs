@@ -1,16 +1,17 @@
 //! The `rlm` cell highlighter against highlight.js 10.7.3 and the TS `highlightCode(code, "python")`.
 //! Fixture: fixtures/rlm-highlight.json, produced by `node crates/interactive/fixtures/generate-rlm-highlight.mjs`.
 
+use crate::support::JsonExt;
 use std::rc::Rc;
 
 use interactive::rlm_highlight::{highlight_code, rlm_highlighter};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{ColorMode, Fg, Theme, builtin_theme_json, create_theme};
 use tui::hljs::Token;
 
 fn fixture() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/rlm-highlight.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json")
+    ultron_json::parse(&std::fs::read_to_string(path).expect("fixture")).expect("json")
 }
 
 fn themes() -> Vec<Rc<Theme>> {
@@ -54,18 +55,18 @@ fn strings(v: &Value) -> Vec<String> {
 #[test]
 fn interactive_rlm_highlight_matches_highlightjs_and_ts_highlight_code() {
     let f = fixture();
-    assert_eq!(f["hljs"], "10.7.3");
+    assert_eq!(f.at("hljs").as_str(), Some("10.7.3"));
     let themes = themes();
     let highlighters: Vec<_> = themes.iter().map(rlm_highlighter).collect();
-    let cells = f["cells"].as_array().unwrap();
+    let cells = f.at("cells").as_array().unwrap();
     assert!(cells.len() > 400);
     let mut colored = 0;
     for (i, cell) in cells.iter().enumerate() {
-        let code = cell["code"].as_str().unwrap();
+        let code = cell.at("code").as_str().unwrap();
         let tokens = tui::hljs::highlight(code, "python").expect("highlighted");
-        assert_eq!(html(&tokens), cell["html"].as_str().unwrap(), "cell {i} html: {code:?}");
+        assert_eq!(html(&tokens), cell.at("html").as_str().unwrap(), "cell {i} html: {code:?}");
         for (ti, hl) in highlighters.iter().enumerate() {
-            let want = strings(&cell["lines"][ti]);
+            let want = strings(cell.at("lines").idx(ti));
             assert_eq!(hl(code), want, "cell {i} theme {ti}: {code:?}");
             colored += usize::from(want.iter().any(|l| l.contains('\x1b')));
         }

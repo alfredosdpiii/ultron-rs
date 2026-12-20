@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
+use ai::OrderedMap;
 use jsrt::json::Num;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonEncode, JsonMap as Map, JsonValue as Value};
 
 use super::knowledge::learn;
 use super::run::{
@@ -37,9 +38,9 @@ fn track_finding(
         .get(index)
         .and_then(|f| f.get("kind"))
         .and_then(Value::as_str);
-    let mut extra = indexmap::IndexMap::new();
+    let mut extra = OrderedMap::new();
     if let Some(Value::Array(ids)) = raw_findings.get(index).and_then(|f| f.get("rules"))
-        && ids.iter().all(Value::is_i64)
+        && ids.iter().all(|v| v.as_i64().is_some())
         && !ids.is_empty()
     {
         extra.insert("rules".to_string(), Value::Array(ids.clone()));
@@ -103,18 +104,15 @@ fn publish_dry_run(
         &format!("{}-{}-{}-{short_sha}-{}", r.owner, r.repo, r.number, account.login),
     ]);
     let mut saved_json = Map::new();
-    saved_json.insert("account".into(), json!(account_key(account)));
-    saved_json.insert("pull".into(), json!(pull_key(r)));
-    saved_json.insert("sha".into(), json!(head));
+    saved_json.insert("account".into(), account_key(account).to_json());
+    saved_json.insert("pull".into(), pull_key(r).to_json());
+    saved_json.insert("sha".into(), head.to_json());
     if let Some(ack) = &prepared.ack {
-        saved_json.insert("ack".into(), json!(ack));
+        saved_json.insert("ack".into(), ack.to_json());
     }
-    saved_json.insert(
-        "review".into(),
-        serde_json::to_value(review_input(head, plan)).unwrap_or(Value::Null),
-    );
+    saved_json.insert("review".into(), review_input(head, plan).to_json());
     saved_json.insert("result".into(), raw.clone());
-    write_private(&format!("{base}.json"), &format!("{}\n", to_json_1(&saved_json))).map_err(io)?;
+    write_private(&format!("{base}.json"), &format!("{}\n", to_json_1(&Value::Object(saved_json)))).map_err(io)?;
     write_private(
         &format!("{base}.md"),
         &dry_run_markdown(candidate, head, plan, prepared.ack.as_deref()),
@@ -337,30 +335,21 @@ pub(super) fn write_posted_review_record(
     let head = &prepared.pull.head_sha;
     let short_sha = short(head);
     let mut record = Map::new();
-    record.insert("account".into(), json!(account_key(account)));
-    record.insert("pull".into(), json!(pull_key(r)));
-    record.insert("sha".into(), json!(head));
-    record.insert("reviewId".into(), json!(published.review_id));
-    record.insert(
-        "review".into(),
-        serde_json::to_value(review_input(head, plan)).unwrap_or(Value::Null),
-    );
-    record.insert(
-        "posted".into(),
-        serde_json::to_value(&published.posted).unwrap_or(Value::Null),
-    );
+    record.insert("account".into(), account_key(account).to_json());
+    record.insert("pull".into(), pull_key(r).to_json());
+    record.insert("sha".into(), head.to_json());
+    record.insert("reviewId".into(), published.review_id.to_json());
+    record.insert("review".into(), review_input(head, plan).to_json());
+    record.insert("posted".into(), published.posted.to_json());
     record.insert("result".into(), raw.clone());
     if let Some(delta) = promotion {
-        record.insert(
-            "promotion".into(),
-            json!({
-                "sources": delta.sources,
-                "carriedLines": delta.carried_lines,
-                "carriedFiles": delta.carried_files,
-                "contextFiles": delta.context_files,
-                "missing": delta.missing
-            }),
-        );
+        let mut promo = Map::new();
+        promo.insert("sources".into(), delta.sources.to_json());
+        promo.insert("carriedLines".into(), delta.carried_lines.to_json());
+        promo.insert("carriedFiles".into(), delta.carried_files.to_json());
+        promo.insert("contextFiles".into(), delta.context_files.to_json());
+        promo.insert("missing".into(), delta.missing.to_json());
+        record.insert("promotion".into(), Value::Object(promo));
     }
     let name_of = format!("{}-{}-{}-{short_sha}-{}", r.owner, r.repo, r.number, account.login);
     if let Err(error) = write_review_record(&deps.paths.dir, &name_of, &Value::Object(record)) {
@@ -400,9 +389,9 @@ pub(super) fn persist_review_state(
     let head = &prepared.pull.head_sha;
     let dry_run = prepared.dry_run;
     let verdict = plan.verdict.name().to_string();
-    let stages: indexmap::IndexMap<String, Value> = match raw.get("timing").and_then(|timing| timing.get("stages")) {
+    let stages: OrderedMap<String, Value> = match raw.get("timing").and_then(|timing| timing.get("stages")) {
         Some(Value::Object(stages)) => stages.clone().into_iter().collect(),
-        _ => indexmap::IndexMap::new(),
+        _ => OrderedMap::new(),
     };
     deps.store.update_pull(key, |pull_state, all| {
         pull_state.last_reviewed_sha = Some(head.clone());
@@ -423,7 +412,7 @@ pub(super) fn persist_review_state(
         }
         let now_ms = (deps.now)();
         let mut stages = stages.clone();
-        stages.insert("postMs".into(), json!(Num(((now_ms - reviewed_at_ms).max(0)) as f64)));
+        stages.insert("postMs".into(), Num(((now_ms - reviewed_at_ms).max(0)) as f64).to_json());
         all.recent.push(ReviewRecord {
             account: account_key(account),
             pull: pull_key(r),

@@ -2,19 +2,20 @@
 //! `maskCellOutput(summary)`), with the session's masking: `ULTRON_MASK_SECRETS=off` leaves them, and values the
 //! session registered as secret (MCP env values, headers, tokens) are masked whatever they look like.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool, tool_results};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::async_events::default_mask;
 
 const SECRET: &str = "ghp_aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5";
 
 fn event_text(request: &Value) -> Option<String> {
-    request["messages"]
+    request.at("messages")
         .as_array()?
         .iter()
-        .filter(|m| m["role"] == "user")
+        .filter(|m| m.at("role").as_str() == Some("user"))
         .map(std::string::ToString::to_string)
         .find(|m| m.contains("<runtime_event kind=\\\"job_done\\\""))
 }

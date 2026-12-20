@@ -1,17 +1,18 @@
 //! Streaming byte-prefiltered scanner for format-4 and legacy v3 session JSONL files.
 //!
-//! Skips non-matching lines (`toolResult` bodies, run-journal progress frames, usage rows, durable lists) at raw-byte
-//! speed before calling `serde_json::from_str`, while preserving exact equivalence with `names::session_details`.
+//! Skips non-matching lines (`toolResult` bodies, run-journal progress frames, usage rows,
+//! durable lists) at raw-byte speed before calling `ultron_json::parse`, while preserving exact
+//! equivalence with `names::session_details`.
 
 use crate::catalog::metadata_from_header;
 use crate::codec::{self, ParsedHeader};
 use crate::legacy_v3::normalize_header;
 use crate::names::{DetailsAcc, SessionDetails};
 use crate::repo::Metadata;
-use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use ultron_json::JsonValue as Value;
 
 const READ_BUF_CAPACITY: usize = 64 * 1024;
 const MAX_RETAINED_LINE_BUF: usize = 1024 * 1024;
@@ -79,8 +80,8 @@ pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
-/// True if `raw` contains a JSON `\u006X` or `\u007X` escape (lowercase ASCII `a`..=`z`, the only characters
-/// present in `session`, `role`, `user`, `assistant`). Uses 4-byte-stride Horspool over `\u00`.
+/// True if `raw` contains a JSON `\u006X` or `\u007X` escape (lowercase ASCII `a`..=`z`, the only
+/// characters present in `session`, `role`, `user`, `assistant`).
 fn has_lower_ascii_unicode_escape(raw: &[u8]) -> bool {
     let len = raw.len();
     let mut i = 0;
@@ -132,7 +133,7 @@ fn apply_line(acc: &mut DetailsAcc, raw: &[u8], mode: ScanMode) {
         return;
     }
     let line = String::from_utf8_lossy(trimmed);
-    let Ok(parsed) = serde_json::from_str::<Value>(&line) else {
+    let Ok(parsed) = ultron_json::parse(&line) else {
         return;
     };
     let mut mutations = match parsed {
@@ -156,11 +157,17 @@ fn parse_header_line(raw: &[u8], path: &Path, modified_at: f64) -> Option<Metada
     let line = String::from_utf8_lossy(trimmed);
     match codec::parse_header(&line).ok()? {
         ParsedHeader::V4(header) => Some(metadata_from_header(&header, path, modified_at)),
-        ParsedHeader::V3(header) => Some(metadata_from_header(&normalize_header(&header), path, modified_at)),
+        ParsedHeader::V3(header) => {
+            Some(metadata_from_header(&normalize_header(&header), path, modified_at))
+        }
     }
 }
 
-fn scan_reader_lines(reader: &mut BufReader<File>, mode: ScanMode, buf: &mut Vec<u8>) -> DetailsAcc {
+fn scan_reader_lines(
+    reader: &mut BufReader<File>,
+    mode: ScanMode,
+    buf: &mut Vec<u8>,
+) -> DetailsAcc {
     let mut acc = DetailsAcc::default();
     loop {
         buf.clear();
@@ -173,8 +180,8 @@ fn scan_reader_lines(reader: &mut BufReader<File>, mode: ScanMode, buf: &mut Vec
     acc
 }
 
-/// Read `path` in a single pass: parse header on line 0, and if `want_summary(&meta)` is true, continue scanning the
-/// body on the same `BufReader` for summary fields (`name`, `automatic_name`, `first_message`).
+/// Read `path` in a single pass: parse header on line 0, and if `want_summary(&meta)` is true,
+/// continue scanning the body on the same `BufReader` for summary fields.
 pub(crate) fn scan_header_and_optional_summary(
     path: &Path,
     modified_at: f64,

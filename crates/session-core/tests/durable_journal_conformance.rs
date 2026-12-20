@@ -8,32 +8,33 @@
 //! replays the journal, so IDs minted but never stored are not reserved again, as upstream. The one difference is the
 //! closed-storage message, which names the class that refused (`MemoryStorage is closed` here).
 
+use crate::common::JsonExt;
 use durable::{
     ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint,
     DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, Page, Seq, Storage, StorageError, StorageWrite,
     StoredDocument, StoredEntry, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord,
 };
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::durable_store::{SharedSession, stored_commits};
 use session_journal::{Metadata, SessionRepo, TestClock};
 use std::sync::{Arc, LazyLock, Mutex};
-use tempfile::TempDir;
+use crate::common::TempDir;
 
 type Result<T> = std::result::Result<T, StorageError>;
 
 static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../durable/fixtures/storage-conformance.json")).expect("fixture parses")
+    ultron_json::from_json_str(include_str!("../../durable/fixtures/storage-conformance.json")).expect("fixture parses")
 });
 
-fn arg<T: serde::de::DeserializeOwned>(args: &[Value], index: usize) -> T {
-    serde_json::from_value(args[index].clone()).unwrap_or_else(|e| panic!("argument {index} {}: {e}", args[index]))
+fn arg<T: ultron_json::JsonDecode>(args: &[Value], index: usize) -> T {
+    ultron_json::JsonDecode::from_json(&args[index]).unwrap_or_else(|e| panic!("argument {index} {}: {e}", args[index]))
 }
 
 fn cursor(args: &[Value], index: usize) -> Option<Cursor> {
     arg::<Option<Cursor>>(args, index)
 }
 
-fn out<T: serde::Serialize>(result: Result<T>) -> Value {
+fn out<T: ultron_json::JsonEncode>(result: Result<T>) -> Value {
     match result {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": { "name": error.name(), "message": error.message() } }),
@@ -60,49 +61,49 @@ fn call(storage: &mut impl Storage, method: &str, a: &[Value]) -> Value {
         "findDocument" => out(storage.find_document(&arg(a, 0), arg::<DocumentPoint>(a, 1))),
         "document" => out(storage.document(arg::<DocumentId>(a, 0), arg::<DocumentPoint>(a, 1))),
         "scanDocuments" => out(storage.scan_documents(&arg(a, 0), limit(1), cursor(a, 2).as_ref())),
-        "close" => out(storage.close()),
+        "close" => out(storage.close().map(|()| Value::Null)),
         other => panic!("unknown storage method {other}"),
     }
 }
 
 fn expected(recorded: &Value) -> Value {
     match recorded.get("error") {
-        Some(error) if error["message"] == "JsonlStorage is closed" => {
-            json!({ "error": { "name": error["name"], "message": "MemoryStorage is closed" } })
+        Some(error) if error.at("message").as_str() == Some("JsonlStorage is closed") => {
+            json!({ "error": { "name": error.at("name"), "message": "MemoryStorage is closed" } })
         }
         Some(error) => json!({ "error": error }),
-        None => json!({ "ok": recorded["ok"] }),
+        None => json!({ "ok": recorded.at("ok") }),
     }
 }
 
 fn recording<'a>(name: &str, backend: &str) -> &'a [Value] {
-    let case = FIXTURE["cases"]
+    let case = FIXTURE.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|case| case["name"] == name);
+        .find(|case| case.at("name").as_str() == Some(name));
     let case = case.unwrap_or_else(|| panic!("fixture has no case {name:?}"));
-    case[backend]
+    case.at(backend)
         .as_array()
         .unwrap_or_else(|| panic!("{name}: no {backend} recording"))
 }
 
 fn replay(name: &str, backend: &str, mut storage: impl Storage) {
     for (index, recorded) in recording(name, backend).iter().enumerate() {
-        let method = recorded["method"].as_str().unwrap();
-        let actual = call(&mut storage, method, recorded["args"].as_array().unwrap());
+        let method = recorded.at("method").as_str().unwrap();
+        let actual = call(&mut storage, method, recorded.at("args").as_array().unwrap());
         assert_eq!(
             actual,
             expected(recorded),
             "{name} (journal over {backend}): call {index} {method}({})",
-            recorded["args"]
+            recorded.at("args")
         );
     }
 }
 
 /// A fresh, empty session file and its metadata.
 fn session_file() -> (TempDir, SessionRepo, Metadata) {
-    let dir = tempfile::tempdir().expect("temporary directory");
+    let dir = crate::common::tempdir().expect("temporary directory");
     let repo = SessionRepo::new(&dir.path().join("sessions"), TestClock::shared(1_790_000_000_000, 1));
     let session = repo
         .create(&dir.path().display().to_string(), None, None)
@@ -124,8 +125,8 @@ fn open_journal(repo: &SessionRepo, metadata: &Metadata) -> durable::MemoryStora
 fn acknowledged(name: &str, backend: &str) -> Vec<u64> {
     recording(name, backend)
         .iter()
-        .filter(|recorded| recorded["method"] == "commit")
-        .filter_map(|recorded| recorded["ok"].as_u64())
+        .filter(|recorded| recorded.at("method").as_str() == Some("commit"))
+        .filter_map(|recorded| recorded.at("ok").as_u64())
         .collect()
 }
 
@@ -244,7 +245,7 @@ macro_rules! conformance {
         #[test]
         fn session_core_journal_replays_every_upstream_conformance_case() {
             let names: Vec<&str> =
-                FIXTURE["cases"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+                FIXTURE.at("cases").as_array().unwrap().iter().map(|c| c.at("name").as_str().unwrap()).collect();
             assert_eq!(names, vec![$($name),*]);
         }
     };
@@ -289,9 +290,10 @@ fn session_core_durable_store_commits_are_read_by_the_usage_report() {
         {"type": "entry", "value": {"id": 31, "conversationId": 30, "kind": "ultron.assistant",
             "model": [{"role": "assistant", "provider": "anthropic", "model": "claude-opus-4-5", "content": [],
                 "usage": usage}]}}]);
-    storage.commit(serde_json::from_value(writes).unwrap()).unwrap();
+    storage.commit(ultron_json::JsonDecode::from_json(&writes).unwrap()).unwrap();
     let log = usage::log::read_session_log(&metadata.path).unwrap();
-    let other = &usage::report::build_session_report(&log, &[])["usage"]["lanes"]["other"];
-    let split = ["responses", "input", "output", "cacheRead", "cacheWrite", "totalTokens"].map(|f| other[f].as_f64());
+    let report = usage::report::build_session_report(&log, &[]);
+    let other = report.at("usage").at("lanes").at("other");
+    let split = ["responses", "input", "output", "cacheRead", "cacheWrite", "totalTokens"].map(|f| other.at(f).as_f64());
     assert_eq!(split, [1.0, 4.0, 1.0, 0.0, 0.0, 5.0].map(Some), "{other}");
 }

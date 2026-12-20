@@ -4,41 +4,42 @@
 //! run delivers it. Replays crates/session-core/fixtures/idle_queue.json, recorded from the TypeScript AgentHarness
 //! lane by generate-idle-queue.mjs: the same provider requests, the same transcript, the same inbox after admission.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{in_order, text, user_texts};
 use protocol::watch::QueueKind;
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use session_journal::ns::LANE_STATE;
 use std::collections::HashMap;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/idle_queue.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/idle_queue.json")).unwrap()
 }
 
 /// The user texts of a request, without the clock lines.
 fn users(request: &Value) -> Vec<Value> {
     user_texts(request)
         .into_iter()
-        .filter(|t| t != "[clock] <CLOCK>")
+        .filter(|t| t.as_str() != Some("[clock] <CLOCK>"))
         .collect()
 }
 
 fn message_text(message: &Value) -> String {
-    match &message["content"] {
+    match message.at("content") {
         Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b.at("text").as_str()).collect(),
         _ => String::new(),
     }
 }
 
 fn replay(scenario: &Value) {
-    let name = scenario["name"].as_str().unwrap();
+    let name = scenario.at("name").as_str().unwrap();
     let home = Home::new(None);
-    let answers: Vec<String> = scenario["answers"]
+    let answers: Vec<String> = scenario.at("answers")
         .as_array()
         .unwrap()
         .iter()
@@ -51,14 +52,14 @@ fn replay(scenario: &Value) {
     ] {
         w.call(Op::SetQueueMode {
             kind,
-            mode: scenario[key].as_str().unwrap().into(),
+            mode: scenario.at(key).as_str().unwrap().into(),
         })
         .unwrap();
     }
     let mut texts = HashMap::new();
-    for queued in scenario["queued"].as_array().unwrap() {
-        let kind = QueueKind::parse(queued[0].as_str().unwrap()).unwrap();
-        let message = queued[1].as_str().unwrap().to_string();
+    for queued in scenario.at("queued").as_array().unwrap() {
+        let kind = QueueKind::parse(queued.idx(0).as_str().unwrap()).unwrap();
+        let message = queued.idx(1).as_str().unwrap().to_string();
         let entry = w
             .call(Op::Enqueue {
                 kind,
@@ -81,25 +82,25 @@ fn replay(scenario: &Value) {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(ended["error"], Value::Null, "{name}: {ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{name}: {ended}");
 
     // Steering the admission left (one-at-a-time, a second steer) reaches the run's first request after the prompt,
     // as TypeScript's agent loop polls steering before its first request.
     let requests: Vec<Vec<Value>> = w.requests().iter().map(users).collect();
-    assert_eq!(json!(requests), scenario["requests"], "{name}: requests");
+    assert_eq!(&json!(requests), scenario.at("requests"), "{name}: requests");
     // The admission's lane state (the first one naming the run) keeps what it did not take, in queue order.
     let admitted = home.values(LANE_STATE)[lanes_before..]
         .iter()
-        .find(|state| !state["currentOperationId"].is_null())
+        .find(|state| !state.at("currentOperationId").is_null())
         .cloned()
         .unwrap();
-    let inbox: Vec<Value> = admitted["inbox"]
+    let inbox: Vec<Value> = admitted.at("inbox")
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| json!([item["kind"], texts[item["entryId"].as_str().unwrap()]]))
+        .map(|item| json!([item.at("kind"), texts[item.at("entryId").as_str().unwrap()]]))
         .collect();
-    assert_eq!(json!(inbox), scenario["inboxAfterAdmission"], "{name}: inbox");
+    assert_eq!(&json!(inbox), scenario.at("inboxAfterAdmission"), "{name}: inbox");
     // The transcript, as the branch holds it.
     let transcript: Vec<String> = w
         .events("message_end")
@@ -107,34 +108,34 @@ fn replay(scenario: &Value) {
         .map(|e| {
             format!(
                 "{}: {}",
-                e["message"]["role"].as_str().unwrap(),
-                message_text(&e["message"])
+                e.at("message").at("role").as_str().unwrap(),
+                message_text(e.at("message"))
             )
         })
         .collect();
-    assert_eq!(json!(transcript), scenario["branch"], "{name}: transcript");
-    assert_eq!(home.values(LANE_STATE).pop().unwrap()["inbox"], json!([]), "{name}");
+    assert_eq!(&json!(transcript), scenario.at("branch"), "{name}: transcript");
+    assert_eq!(*home.values(LANE_STATE).pop().unwrap().at("inbox"), json!([]), "{name}");
     w.close();
 }
 
 #[test]
 fn session_core_idle_queue_takes_every_queued_message_before_the_prompt_in_all_mode() {
-    replay(&fixture()["scenarios"][0]);
+    replay(fixture().at("scenarios").idx(0));
 }
 
 #[test]
 fn session_core_idle_queue_takes_the_first_of_each_kind_one_at_a_time_and_delivers_the_rest() {
-    replay(&fixture()["scenarios"][1]);
+    replay(fixture().at("scenarios").idx(1));
 }
 
 #[test]
 fn session_core_idle_queue_mixes_one_at_a_time_steering_with_all_follow_ups() {
-    replay(&fixture()["scenarios"][2]);
+    replay(fixture().at("scenarios").idx(2));
 }
 
 #[test]
 fn session_core_idle_queue_places_a_lone_follow_up_before_the_prompt() {
-    replay(&fixture()["scenarios"][3]);
+    replay(fixture().at("scenarios").idx(3));
 }
 
 /// A session whose settings name no queue modes delivers every queued message at once, as the TypeScript durable
@@ -146,10 +147,10 @@ fn session_core_queue_modes_default_to_all() {
     let w = home.open(in_order(Vec::new()), &[], None);
     let state = w.call(Op::State).unwrap().unwrap();
     assert_eq!(
-        (&state["steeringMode"], &state["followUpMode"]),
+        (state.at("steeringMode"), state.at("followUpMode")),
         (&json!("all"), &json!("all"))
     );
-    assert_eq!(session_journal::run::default_settings()["steeringMode"], "all");
-    assert_eq!(session_journal::run::default_settings()["followUpMode"], "all");
+    assert_eq!(session_journal::run::default_settings().at("steeringMode").as_str(), Some("all"));
+    assert_eq!(session_journal::run::default_settings().at("followUpMode").as_str(), Some("all"));
     w.close();
 }

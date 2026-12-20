@@ -1,5 +1,6 @@
 //! [`LaneEvent`] dispatch for [`crate::app::App`].
 
+use crate::json_ext::JsonExt;
 use super::super::*;
 
 impl App {
@@ -256,7 +257,7 @@ impl App {
         self.rlm_polled = None;
         self.chat.set_working(false);
         self.chat.set_queues(Vec::new());
-        self.status = error.map_or_default(|e| format!("Operation failed: {e}"));
+        self.status = error.map_or_else(Default::default, |e| format!("Operation failed: {e}"));
     }
 
     fn apply_name(&mut self, name: Option<String>) {
@@ -359,7 +360,7 @@ impl App {
                         .into_iter()
                         .enumerate()
                         .map(|(i, message)| {
-                            let at = message["timestamp"].as_i64().map_or_default(|t| t.to_string());
+                            let at = message.at("timestamp").as_i64().map_or_else(Default::default, |t| t.to_string());
                             crate::copy_targets::TranscriptEntry::new(&format!("{id}#{i}"), &at, message)
                         })
                         .collect();

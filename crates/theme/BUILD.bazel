@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "theme",
+    srcs = glob(["src/**/*.rs", "src/*.json"]),
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/jsrt",
+        "//libs/ultron_json",
+    ],
+)

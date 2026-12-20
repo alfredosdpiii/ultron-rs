@@ -3,21 +3,27 @@
 //! markers), setup links and copies, removals, prunes and errors. Temp roots, worktree ids and Git object ids are
 //! normalized the same way as the generator (ids numbered by first appearance over the whole document).
 
+use crate::common::JsonExt;
 use delegation::worktrees::{
-    self as wt, CommitOutcome, CreateWorktreeOptions, MergeSource, PruneOptions, WorktreeRecord, WorktreeSetup,
+    self as wt, CommitOutcome, CreateWorktreeOptions, MergeSource, PruneOptions, WorktreeRecord,
+    WorktreeSetup,
 };
-use regex::Regex;
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use ultron_json::JsonValue as Value;
+use ultron_regex::Regex;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/worktrees.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn sh(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -40,7 +46,10 @@ fn setup(value: &Value) -> Option<WorktreeSetup> {
     Some(WorktreeSetup {
         link: value.get("link").map(strings),
         copy: value.get("copy").map(strings),
-        command: value.get("command").and_then(Value::as_str).map(String::from),
+        command: value
+            .get("command")
+            .and_then(Value::as_str)
+            .map(String::from),
         timeout_ms: value.get("timeoutMs").and_then(Value::as_u64),
         clove: value
             .get("clove")
@@ -61,7 +70,11 @@ impl Run {
         if let Some(rest) = raw.strip_prefix('$') {
             let (n, tail) = rest.split_once('/').map_or((rest, ""), |(n, t)| (n, t));
             let base = PathBuf::from(&self.records[n.parse::<usize>().unwrap()].path);
-            return if tail.is_empty() { base } else { base.join(tail) };
+            return if tail.is_empty() {
+                base
+            } else {
+                base.join(tail)
+            };
         }
         self.root.join(raw)
     }
@@ -82,10 +95,18 @@ impl Run {
                     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                     std::fs::write(file, text.as_str().unwrap()).unwrap();
                 }
-                let quiet = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+                let quiet = [
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ];
                 sh(&dir, &[&quiet[..], &["add", "-A"]].concat());
                 let message = format!("initial: {}", self.name);
-                sh(&dir, &[&quiet[..], &["commit", "-q", "-m", &message]].concat());
+                sh(
+                    &dir,
+                    &[&quiet[..], &["commit", "-q", "-m", &message]].concat(),
+                );
                 Value::Null
             }
             "write" => {
@@ -134,18 +155,18 @@ impl Run {
             }
             "create" => {
                 let o = &op[1];
-                let setup = setup(&o["setup"]);
+                let setup = setup(o.at("setup"));
                 let record = wt::create_child_worktree(&CreateWorktreeOptions {
-                    cwd: &self.path(o["cwd"].as_str().unwrap()),
-                    session_id: o["sessionId"].as_str().unwrap(),
-                    name: o["name"].as_str().unwrap(),
+                    cwd: &self.path(o.at("cwd").as_str().unwrap()),
+                    session_id: o.at("sessionId").as_str().unwrap(),
+                    name: o.at("name").as_str().unwrap(),
                     setup: setup.as_ref(),
                     now: 0.0,
                 })
                 .map_err(err)?;
                 self.records.push(record.clone());
                 self.commits.push(None);
-                serde_json::to_value(&record).unwrap()
+                ultron_json::JsonEncode::to_json(&record)
             }
             "dirty" => json!(wt::list_dirty(&self.path(&s(1)))),
             "commit" | "commitPaths" => {
@@ -154,10 +175,10 @@ impl Run {
                 let outcome = if kind == "commit" {
                     let o = &op[2];
                     let message = wt::commit_message(
-                        o["summary"].as_str().unwrap(),
+                        o.at("summary").as_str().unwrap(),
                         &record.name,
-                        o["taskId"].as_str(),
-                        o["status"].as_str().unwrap(),
+                        o.at("taskId").as_str(),
+                        o.at("status").as_str().unwrap(),
                     );
                     wt::commit_child_worktree(record, &message, None)
                 } else {
@@ -176,24 +197,31 @@ impl Run {
                     base: record.base.clone(),
                     commit: self.commits[n].as_ref().unwrap().commit.clone(),
                 };
-                wt::merge_child_worktree(&self.path(&s(1)), &source, op[3] == "markers")
-                    .map_err(err)?
-                    .to_json()
+                wt::merge_child_worktree(
+                    &self.path(&s(1)),
+                    &source,
+                    op[3].as_str() == Some("markers"),
+                )
+                .map_err(err)?
+                .to_json()
             }
             "remove" => {
-                wt::remove_child_worktree(&self.records[op[1].as_u64().unwrap() as usize], op[2] == true);
+                wt::remove_child_worktree(
+                    &self.records[op[1].as_u64().unwrap() as usize],
+                    op[2].as_bool() == Some(true),
+                );
                 Value::Null
             }
-            "branches" => Value::from(
+            "branches" => json!(
                 sh(
                     &self.path(&s(1)),
                     &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
                 )
                 .lines()
                 .map(String::from)
-                .collect::<Vec<_>>(),
+                .collect::<Vec<_>>()
             ),
-            "records" => serde_json::to_value(wt::list_records(&self.path(&s(1)))).unwrap(),
+            "records" => ultron_json::JsonEncode::to_json(&wt::list_records(&self.path(&s(1)))),
             "status" => json!(sh(
                 &self.path(&s(1)),
                 &["status", "--porcelain=v1", "--untracked-files=all"]
@@ -205,18 +233,22 @@ impl Run {
                     self.path(&s(1))
                 };
                 let args = strings(&op[2]);
-                json!(sh(&cwd, &args.iter().map(String::as_str).collect::<Vec<_>>()))
+                json!(sh(
+                    &cwd,
+                    &args.iter().map(String::as_str).collect::<Vec<_>>()
+                ))
             }
             "notes" => {
                 let record = &self.records[op[1].as_u64().unwrap() as usize];
-                let env: serde_json::Map<String, Value> = wt::worktree_env(record)
+                let env: ultron_json::JsonMap = wt::worktree_env(record)
                     .into_iter()
                     .map(|(k, v)| (k, json!(v)))
                     .collect();
                 json!({ "env": env, "brief": wt::worktree_brief_note(record) })
             }
             "setupCommand" => {
-                wt::run_setup_command(&self.records[op[1].as_u64().unwrap() as usize], None).map_err(err)?;
+                wt::run_setup_command(&self.records[op[1].as_u64().unwrap() as usize], None)
+                    .map_err(err)?;
                 Value::Null
             }
             "deadOwner" => {
@@ -224,7 +256,8 @@ impl Run {
                 let path = Path::new(&record.common_dir)
                     .join(kernel::env::WORKTREES_DIR)
                     .join(format!("{}.json", record.id));
-                let mut saved: WorktreeRecord = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                let mut saved: WorktreeRecord =
+                    ultron_json::from_json_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
                 saved.owner.pid = 2147483646;
                 std::fs::write(&path, format!("{}\n", wt::record_json(&saved))).unwrap();
                 Value::Null
@@ -235,8 +268,8 @@ impl Run {
                     &self.path(&s(1)),
                     &PruneOptions {
                         select: None,
-                        force: o["force"] == true,
-                        delete_branches: o["deleteBranches"] == true,
+                        force: o.at("force").as_bool() == Some(true),
+                        delete_branches: o.at("deleteBranches").as_bool() == Some(true),
                     },
                 )
                 .to_json()
@@ -248,7 +281,7 @@ impl Run {
 
 /// The generator's normalization: roots, worktree ids, then 40-hex ids by first appearance in document order.
 fn normalize(document: Value, roots: &[(String, Vec<String>)]) -> Value {
-    let mut text = serde_json::to_string_pretty(&document).unwrap();
+    let mut text = ultron_json::stringify_pretty(&document);
     for (root, ids) in roots {
         text = text.replace(root.as_str(), "<root>");
         for (n, id) in ids.iter().enumerate() {
@@ -257,15 +290,15 @@ fn normalize(document: Value, roots: &[(String, Vec<String>)]) -> Value {
     }
     let hex = Regex::new(r"\b[0-9a-f]{40}\b").unwrap();
     let mut seen: Vec<String> = Vec::new();
-    let text = hex.replace_all(&text, |c: &regex::Captures<'_>| {
-        let h = c[0].to_string();
+    let text = hex.replace_all_fn(&text, |c: &ultron_regex::Captures<'_>| {
+        let h = c.get(0).map_or("", |m| m.as_str()).to_string();
         let n = seen.iter().position(|s| *s == h).unwrap_or_else(|| {
             seen.push(h);
             seen.len() - 1
         });
         format!("#{n}")
     });
-    let mut value: Value = serde_json::from_str(&text).unwrap();
+    let mut value: Value = ultron_json::from_json_str(&text).unwrap();
     fn fix(value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(fix),
@@ -276,13 +309,19 @@ fn normalize(document: Value, roots: &[(String, Vec<String>)]) -> Value {
                 if map.get("createdAt").is_some_and(Value::is_number) {
                     map.insert("createdAt".into(), json!(0));
                 }
-                map.values_mut().for_each(fix);
+                map.iter_mut().map(|(_, v)| v).for_each(fix);
             }
             _ => {}
         }
     }
-    for scenario in value["scenarios"].as_array_mut().unwrap() {
-        fix(&mut scenario["steps"]);
+    for scenario in value
+        .get_mut("scenarios")
+        .and_then(Value::as_array_mut)
+        .unwrap()
+    {
+        if let Some(steps) = scenario.get_mut("steps") {
+            fix(steps);
+        }
     }
     value
 }
@@ -293,54 +332,58 @@ fn delegation_worktrees_replay_typescript_scenarios() {
     let mut scenarios = Vec::new();
     let mut roots = Vec::new();
     let mut keep = Vec::new();
-    for scenario in fixture["scenarios"].as_array().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
+    for scenario in fixture.at("scenarios").as_array().unwrap() {
+        let dir = crate::common::TempDir::new("test");
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let mut run = Run {
-            name: scenario["name"].as_str().unwrap().to_string(),
+            name: scenario.at("name").as_str().unwrap().to_string(),
             root: root.clone(),
             records: Vec::new(),
             commits: Vec::new(),
         };
         let mut steps = Vec::new();
-        for step in scenario["steps"].as_array().unwrap() {
-            let op = step["op"].as_array().unwrap();
+        for step in scenario.at("steps").as_array().unwrap() {
+            let op = step.at("op").as_array().unwrap();
             steps.push(match run.op(op) {
-                Ok(result) => json!({ "op": step["op"], "result": result }),
-                Err((error, fallback)) => json!({ "op": step["op"], "error": error, "fallback": fallback }),
+                Ok(result) => json!({ "op": step.at("op"), "result": result }),
+                Err((error, fallback)) => {
+                    json!({ "op": step.at("op"), "error": error, "fallback": fallback })
+                }
             });
         }
         roots.push((
             root.display().to_string(),
             run.records.iter().map(|r| r.id.clone()).collect(),
         ));
-        scenarios.push(json!({ "name": scenario["name"], "steps": steps }));
+        scenarios.push(json!({ "name": scenario.at("name"), "steps": steps }));
         keep.push(dir);
     }
     let got = normalize(json!({ "scenarios": scenarios }), &roots);
-    for (g, w) in got["scenarios"]
+    for (g, w) in got
+        .at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .zip(fixture["scenarios"].as_array().unwrap())
+        .zip(fixture.at("scenarios").as_array().unwrap())
     {
-        for (gs, ws) in g["steps"]
+        for (gs, ws) in g
+            .at("steps")
             .as_array()
             .unwrap()
             .iter()
-            .zip(w["steps"].as_array().unwrap())
+            .zip(w.at("steps").as_array().unwrap())
         {
-            assert_eq!(gs, ws, "{}", w["name"]);
+            assert_eq!(gs, ws, "{}", w.at("name"));
         }
     }
-    assert_eq!(got["scenarios"], fixture["scenarios"]);
+    assert_eq!(got.at("scenarios"), fixture.at("scenarios"));
 }
 
 #[test]
 fn delegation_worktree_pure_helpers_match_typescript() {
     let fixture = fixture();
-    for case in fixture["pure"]["commitMessage"].as_array().unwrap() {
-        let a = case["args"].as_array().unwrap();
+    for case in fixture.at("pure").at("commitMessage").as_array().unwrap() {
+        let a = case.at("args").as_array().unwrap();
         assert_eq!(
             wt::commit_message(
                 a[0].as_str().unwrap(),
@@ -348,23 +391,23 @@ fn delegation_worktree_pure_helpers_match_typescript() {
                 a[2].as_str(),
                 a[3].as_str().unwrap()
             ),
-            case["result"].as_str().unwrap(),
+            case.at("result").as_str().unwrap(),
             "{a:?}"
         );
     }
-    for case in fixture["pure"]["conflictHunks"].as_array().unwrap() {
-        let got: Vec<Value> = wt::conflict_hunks(case["text"].as_str().unwrap())
+    for case in fixture.at("pure").at("conflictHunks").as_array().unwrap() {
+        let got: Vec<Value> = wt::conflict_hunks(case.at("text").as_str().unwrap())
             .into_iter()
             .map(|h| json!({ "line": h.line, "ours": h.ours, "theirs": h.theirs }))
             .collect();
-        assert_eq!(Value::from(got), case["result"], "{}", case["text"]);
+        assert_eq!(&Value::from(got), case.at("result"), "{}", case.at("text"));
     }
-    for case in fixture["pure"]["keepWorktrees"].as_array().unwrap() {
+    for case in fixture.at("pure").at("keepWorktrees").as_array().unwrap() {
         assert_eq!(
-            json!(wt::keep_worktrees(case["value"].as_str())),
-            case["result"],
+            &json!(wt::keep_worktrees(case.at("value").as_str())),
+            case.at("result"),
             "{}",
-            case["value"]
+            case.at("value")
         );
     }
 }
@@ -376,7 +419,7 @@ fn delegation_worktree_pure_helpers_match_typescript() {
 /// conflicting merge then came back as "changed during the merge").
 #[test]
 fn delegation_worktree_snapshot_keeps_a_same_second_same_size_edit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let top = std::fs::canonicalize(dir.path()).unwrap();
     sh(&top, &["init", "-q", "-b", "main"]);
     sh(&top, &["config", "user.name", "Fixture"]);

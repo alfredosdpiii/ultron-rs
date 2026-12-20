@@ -1,14 +1,13 @@
 //! One language server process: LSP over its stdin/stdout (`Content-Length` framed JSON-RPC), the documents it has
 //! open, and the errors it reports for one of them.
 
+use crate::json_ext::JsonExt;
 use jsrt::sync;
-use rustix::process::{Pid, Signal, kill_process_group};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
+use proc_shim::command::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -134,7 +133,7 @@ fn read_message(reader: &mut impl BufRead) -> Option<Value> {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
-        if let Ok(message) = serde_json::from_slice(&body) {
+        if let Ok(message) = ultron_json::from_json_str(std::str::from_utf8(&body).unwrap_or_default()) {
             return Some(message);
         }
     }
@@ -165,7 +164,7 @@ fn errors(items: Option<&Value>) -> Vec<Diagnostic> {
 }
 
 fn uri(path: &Path) -> Option<String> {
-    url::Url::from_file_path(path).ok().map(String::from)
+    ultron_encoding::url::path_to_file_url(path).ok().map(|u| u.to_string())
 }
 
 /// `workspace/configuration`: the value of each asked section (`a.b`) of `settings`.
@@ -207,8 +206,8 @@ fn incoming(message: Value, shared: &Shared, out: &Sender<Vec<u8>>, settings: &M
             let file = message
                 .pointer("/params/uri")
                 .and_then(Value::as_str)
-                .and_then(|uri| url::Url::parse(uri).ok())
-                .and_then(|uri| uri.to_file_path().ok());
+                .and_then(|uri| ultron_encoding::Url::parse(uri).ok())
+                .and_then(|uri| ultron_encoding::url::file_url_to_path(&uri).ok());
             if let Some(file) = file {
                 let published = Published {
                     at: state.received,
@@ -233,10 +232,10 @@ fn incoming(message: Value, shared: &Shared, out: &Sender<Vec<u8>>, settings: &M
 }
 
 fn spawn_io_threads(
-    mut child: std::process::Child,
-    mut stdin: std::process::ChildStdin,
-    stdout: std::process::ChildStdout,
-    mut child_stderr: std::process::ChildStderr,
+    mut child: Child,
+    mut stdin: ChildStdin,
+    stdout: ChildStdout,
+    mut child_stderr: ChildStderr,
     shared: Arc<Shared>,
     settings: Arc<Mutex<Value>>,
 ) -> (Sender<Vec<u8>>, Arc<Mutex<Vec<u8>>>) {
@@ -299,7 +298,7 @@ impl Client {
                 }
             })?;
         let Some(result) = response.get("result") else {
-            return Err(format!("it refused to start: {}", response["error"]["message"]));
+            return Err(format!("it refused to start: {}", response.at("error").at("message")));
         };
         self.pull = result
             .pointer("/capabilities/diagnosticProvider")
@@ -603,9 +602,10 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         if !sync::lock(&self.shared.state).exited
-            && let Some(pid) = i32::try_from(self.pid).ok().and_then(Pid::from_raw)
+            && let Ok(pid) = i32::try_from(self.pid)
+            && pid > 0
         {
-            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = proc_shim::kill_pg(pid, proc_shim::sys::SIGKILL);
         }
     }
 }

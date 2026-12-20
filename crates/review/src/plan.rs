@@ -8,8 +8,11 @@
 //! - Few, short comments, ranked by level and evidence strength; a nit takes a slot only when one is left.
 //! - An inline comment sits on its line or the nearest diff line within three; else the body names it.
 
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use ai::OrderedMap;
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, impl_json_string_enum,
+    impl_json_struct, optional_field, optional_field_or, require_field,
+};
 
 use crate::settings::SIGNATURE;
 
@@ -71,15 +74,43 @@ fn at_or_above(level: &str, threshold: &str) -> bool {
     rank(level) <= rank(threshold)
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+fn decode_line_ranges(value: &JsonValue) -> Result<OrderedMap<String, Vec<(i64, i64)>>, JsonDecodeError> {
+    let object = expect_object(value)?;
+    let mut out = OrderedMap::new();
+    for (path, ranges_val) in object {
+        let arr = ranges_val
+            .as_array()
+            .ok_or_else(|| JsonDecodeError::new(format!("expected array, got {}", ranges_val.kind_name())).at_field(path))?;
+        let mut ranges = Vec::with_capacity(arr.len());
+        for (idx, item) in arr.iter().enumerate() {
+            let pair = item
+                .as_array()
+                .filter(|p| p.len() == 2)
+                .ok_or_else(|| JsonDecodeError::new("expected 2-element range array").at_index(idx).at_field(path))?;
+            let start = i64::from_json(&pair[0])
+                .map_err(|e| e.at_index(0).at_index(idx).at_field(path))?;
+            let end = i64::from_json(&pair[1])
+                .map_err(|e| e.at_index(1).at_index(idx).at_field(path))?;
+            ranges.push((start, end));
+        }
+        out.insert(path.clone(), ranges);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub file: String,
     pub line: i64,
 }
 
+impl_json_struct!(Place {
+    required file: "file",
+    required line: "line",
+});
+
 /// The fields of an engine finding the plan reads.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EngineFinding {
     pub file: String,
     pub line: i64,
@@ -90,10 +121,8 @@ pub struct EngineFinding {
     pub strength: Option<String>,
     pub also_at: Option<Vec<Place>>,
     pub scenario: Option<String>,
-    #[serde(default)]
     pub category: String,
     pub claim: String,
-    #[serde(default)]
     pub why: String,
     pub suggested_fix: Option<String>,
     /// The exact new text of lines `line..endLine`, when the fix is a drop-in replacement.
@@ -106,13 +135,33 @@ pub struct EngineFinding {
     pub verification: String,
 }
 
+impl_json_struct!(EngineFinding {
+    required file: "file",
+    required line: "line",
+    optional end_line: "endLine",
+    optional level: "level",
+    optional severity: "severity",
+    optional strength: "strength",
+    optional also_at: "alsoAt",
+    optional scenario: "scenario",
+    default category: "category" = String::new(),
+    required claim: "claim",
+    default why: "why" = String::new(),
+    optional suggested_fix: "suggestedFix",
+    optional replacement: "replacement",
+    optional source: "source",
+    optional lesson: "lesson",
+    optional level_reason: "levelReason",
+    required verification: "verification",
+});
+
 impl EngineFinding {
     pub fn level(&self) -> &'static str {
         level_of(self.level.as_deref(), self.severity.as_deref())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EarlierStatus {
     pub file: String,
     pub line: i64,
@@ -120,41 +169,63 @@ pub struct EarlierStatus {
     pub severity: Option<String>,
     /// `fixed`, `still_present`, `not_applicable` or `unknown`.
     pub status: String,
-    #[serde(default)]
     pub claim: String,
     /// What the re-check saw (the quoted line).
-    #[serde(default)]
     pub evidence: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+impl_json_struct!(EarlierStatus {
+    required file: "file",
+    required line: "line",
+    optional level: "level",
+    optional severity: "severity",
+    required status: "status",
+    default claim: "claim" = String::new(),
+    default evidence: "evidence" = String::new(),
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AlsoRaised {
     pub by: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+impl_json_struct!(AlsoRaised {
+    required by: "by",
+});
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Dropped {
-    #[serde(default)]
     pub rejected: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(Dropped {
+    default rejected: "rejected" = 0,
+});
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Timing {
     pub total_ms: f64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(Timing {
+    required total_ms: "totalMs",
+});
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Usage {
     pub cost_usd: f64,
     pub frames: f64,
     pub tokens: f64,
 }
 
+impl_json_struct!(Usage {
+    required cost_usd: "costUsd",
+    required frames: "frames",
+    required tokens: "tokens",
+});
+
 /// The fields of an engine result the plan reads.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EngineResult {
     pub complete: bool,
     pub files: i64,
@@ -163,35 +234,54 @@ pub struct EngineResult {
     pub findings: Vec<EngineFinding>,
     /// Real problems the verifier found in code the change did not alter (Rust-only): named in the body, never
     /// inline, never blocking.
-    #[serde(default)]
     pub preexisting: Vec<EngineFinding>,
-    #[serde(default)]
     pub also_raised: Vec<AlsoRaised>,
-    #[serde(default)]
     pub earlier: Vec<EarlierStatus>,
-    #[serde(default)]
     pub dropped: Dropped,
     pub timing: Timing,
     pub usage: Usage,
     pub assurance: Option<Vec<String>>,
-    #[serde(default)]
     pub not_checked: Vec<String>,
-    #[serde(default)]
     pub incomplete: Vec<String>,
     /// New-file line ranges of the diff's hunks, by path.
-    #[serde(default)]
-    pub diff_lines: IndexMap<String, Vec<(i64, i64)>>,
+    pub diff_lines: OrderedMap<String, Vec<(i64, i64)>>,
+}
+
+impl JsonDecode for EngineResult {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let diff_lines = match object.get("diffLines") {
+            None | Some(JsonValue::Null) => OrderedMap::new(),
+            Some(entry) => decode_line_ranges(entry).map_err(|e| e.at_field("diffLines"))?,
+        };
+        Ok(Self {
+            complete: require_field(object, "complete")?,
+            files: require_field(object, "files")?,
+            added: require_field(object, "added")?,
+            removed: require_field(object, "removed")?,
+            findings: require_field(object, "findings")?,
+            preexisting: optional_field_or(object, "preexisting", Vec::new())?,
+            also_raised: optional_field_or(object, "alsoRaised", Vec::new())?,
+            earlier: optional_field_or(object, "earlier", Vec::new())?,
+            dropped: optional_field_or(object, "dropped", Dropped::default())?,
+            timing: require_field(object, "timing")?,
+            usage: require_field(object, "usage")?,
+            assurance: optional_field(object, "assurance")?,
+            not_checked: optional_field_or(object, "notChecked", Vec::new())?,
+            incomplete: optional_field_or(object, "incomplete", Vec::new())?,
+            diff_lines,
+        })
+    }
 }
 
 impl EngineResult {
     /// The plan's view of an engine's raw result; an unreadable result is an error, never an empty review.
-    pub fn parse(raw: &serde_json::Value) -> Result<EngineResult, String> {
-        EngineResult::deserialize(raw).map_err(|error| format!("the engine returned an unreadable result: {error}"))
+    pub fn parse(raw: &JsonValue) -> Result<EngineResult, String> {
+        EngineResult::from_json(raw).map_err(|error| format!("the engine returned an unreadable result: {error}"))
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct PlanOptions {
     /// The reviewing account wrote the pull request.
     pub self_authored: bool,
@@ -202,35 +292,60 @@ pub struct PlanOptions {
     pub since_sha: Option<String>,
     pub signature: bool,
     pub block_at: Option<String>,
-    #[serde(default)]
     pub never_request_changes: bool,
     pub max_comments: Option<i64>,
     /// More changed lines (added plus removed) than this requests changes; `None` or `0` disables the limit.
-    #[serde(default)]
     pub max_pr_lines: Option<i64>,
     /// A cherry-pick or promotion: only what differs from the merged pull requests it carries was read.
-    #[serde(default)]
     pub promotion: Option<PromotionNote>,
     /// A re-review: the new-file line ranges, by path, that changed since this account's last review (empty when
     /// the head did not move). `None` (a first review, a force-push) puts every line in play.
-    #[serde(default)]
-    pub fresh_lines: Option<IndexMap<String, Vec<(i64, i64)>>>,
+    pub fresh_lines: Option<OrderedMap<String, Vec<(i64, i64)>>>,
+}
+
+impl JsonDecode for PlanOptions {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let fresh_lines = match object.get("freshLines") {
+            None | Some(JsonValue::Null) => None,
+            Some(entry) => Some(decode_line_ranges(entry).map_err(|e| e.at_field("freshLines"))?),
+        };
+        Ok(Self {
+            self_authored: require_field(object, "selfAuthored")?,
+            state: require_field(object, "state")?,
+            head_sha: require_field(object, "headSha")?,
+            since_sha: optional_field(object, "sinceSha")?,
+            signature: require_field(object, "signature")?,
+            block_at: optional_field(object, "blockAt")?,
+            never_request_changes: optional_field_or(object, "neverRequestChanges", false)?,
+            max_comments: optional_field(object, "maxComments")?,
+            max_pr_lines: optional_field(object, "maxPrLines")?,
+            promotion: optional_field(object, "promotion")?,
+            fresh_lines,
+        })
+    }
 }
 
 /// What a cherry-pick or promotion carries (`promotion.rs`): its sources and what matched them.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PromotionNote {
     pub sources: Vec<String>,
     pub carried_lines: u64,
     pub carried_files: u64,
-    #[serde(default)]
     pub context_files: u64,
     pub missing: Vec<crate::promotion::Missing>,
     /// Every changed line was carried: nothing was left to read.
-    #[serde(default)]
     pub entire: bool,
 }
+
+impl_json_struct!(PromotionNote {
+    required sources: "sources",
+    required carried_lines: "carriedLines",
+    required carried_files: "carriedFiles",
+    default context_files: "contextFiles" = 0,
+    required missing: "missing",
+    default entire: "entire" = false,
+});
 
 fn counted_noun(n: u64, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
@@ -311,13 +426,18 @@ fn promotion_missing(note: &PromotionNote) -> Option<String> {
     ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Approve,
     RequestChanges,
     Comment,
 }
+
+impl_json_string_enum!(Verdict {
+    Approve => "approve",
+    RequestChanges => "request_changes",
+    Comment => "comment",
+});
 
 impl Verdict {
     /// The verdict as the state and the outcome name it (its serialized form).
@@ -346,20 +466,38 @@ impl Verdict {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
     pub verdict: Verdict,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+impl_json_struct!(Decision {
+    required verdict: "verdict",
+    required reason: "reason",
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
     pub line: i64,
     pub relocated: bool,
     pub range: (i64, i64),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+impl JsonEncode for Placed {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("line".into(), self.line.to_json());
+        map.insert("relocated".into(), self.relocated.to_json());
+        map.insert(
+            "range".into(),
+            JsonValue::Array(vec![self.range.0.to_json(), self.range.1.to_json()]),
+        );
+        JsonValue::Object(map)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlannedComment {
     /// Index into the result's findings.
     pub finding: usize,
@@ -370,15 +508,33 @@ pub struct PlannedComment {
     pub path: String,
     pub line: i64,
     pub side: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub start_line: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub start_side: Option<&'static str>,
     pub body: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl JsonEncode for PlannedComment {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("finding".into(), self.finding.to_json());
+        map.insert("marker".into(), self.marker.to_json());
+        map.insert("relocated".into(), self.relocated.to_json());
+        map.insert("suggestion".into(), self.suggestion.to_json());
+        map.insert("path".into(), self.path.to_json());
+        map.insert("line".into(), self.line.to_json());
+        map.insert("side".into(), JsonValue::String(self.side.to_string()));
+        if let Some(start_line) = self.start_line {
+            map.insert("start_line".into(), start_line.to_json());
+        }
+        if let Some(start_side) = self.start_side {
+            map.insert("start_side".into(), JsonValue::String(start_side.to_string()));
+        }
+        map.insert("body".into(), self.body.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReviewPlan {
     pub verdict: Verdict,
     pub event: &'static str,
@@ -388,6 +544,19 @@ pub struct ReviewPlan {
     pub in_summary: Vec<usize>,
     /// Confirmed findings neither inline nor named: past the comment limit, or nits. By index.
     pub over_cap: Vec<usize>,
+}
+
+impl JsonEncode for ReviewPlan {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("verdict".into(), self.verdict.to_json());
+        map.insert("event".into(), JsonValue::String(self.event.to_string()));
+        map.insert("body".into(), self.body.to_json());
+        map.insert("comments".into(), self.comments.to_json());
+        map.insert("inSummary".into(), self.in_summary.to_json());
+        map.insert("overCap".into(), self.over_cap.to_json());
+        JsonValue::Object(map)
+    }
 }
 
 /// Where an inline comment for `line` can go: the line itself, a diff line within three lines, or nowhere.
@@ -537,13 +706,13 @@ fn confirmed(finding: &EngineFinding) -> bool {
     finding.verification == "confirmed"
 }
 
-pub type FreshLines = IndexMap<String, Vec<(i64, i64)>>;
+pub type FreshLines = OrderedMap<String, Vec<(i64, i64)>>;
 
 /// Whether a finding (or another place of its root cause) is on lines that changed since the last review, or within
 /// [`RELOCATE_WITHIN`] lines of them; always, when `fresh` is `None`.
 pub fn is_fresh(finding: &EngineFinding, fresh: Option<&FreshLines>) -> bool {
     let Some(fresh) = fresh else { return true };
-    let changed = |file: &str, line: i64| place_line(fresh.get(file).map(Vec::as_slice), line).is_some();
+    let changed = |file: &str, line: i64| place_line(fresh.get(&file.to_string()).map(Vec::as_slice), line).is_some();
     changed(&finding.file, finding.line)
         || finding
             .also_at
@@ -685,13 +854,13 @@ fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
-        .map_or_default(|first| format!("{}{}", first.to_uppercase(), chars.as_str()))
+        .map_or_else(Default::default, |first| format!("{}{}", first.to_uppercase(), chars.as_str()))
 }
 
 fn place_finding_comment(result: &EngineResult, index: usize, short_sha: &str) -> Option<PlannedComment> {
     let finding = &result.findings[index];
     let key = format!("{short_sha}-{}", index + 1);
-    let ranges = |file: &str| result.diff_lines.get(file).map(Vec::as_slice);
+    let ranges = |file: &str| result.diff_lines.get(&file.to_string()).map(Vec::as_slice);
     if let Some(comment) = plan_comment(finding, index, ranges(&finding.file), &key) {
         return Some(comment);
     }

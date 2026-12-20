@@ -13,8 +13,8 @@ use interactive::history::{PromptHistoryStore, merge_prompt_history};
 use interactive::keybindings::{Platform, app_keybindings};
 use interactive::lane::{LaneCommand, LaneEvent, ModelInfo, SessionOpened};
 use protocol::watch::QueueKind;
-use serde_json::json;
-use tui::KeybindingsManager;
+
+use tui::keybindings::KeybindingsManager;
 
 const FULL_HEIGHT: usize = 55;
 
@@ -193,7 +193,7 @@ fn typed(app: &mut App, text: &str) {
 fn screen(app: &mut App) -> String {
     app.render(80, 24)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }

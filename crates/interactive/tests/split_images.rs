@@ -3,19 +3,20 @@
 //! image placed on its first row), and a display reset (a replay of scrollback) deletes it before clearing. The
 //! renderer's image rules are ported in crates/tui/tests/split_kitty_images.rs.
 
+use crate::support::JsonExt;
 use crate::support;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneEvent, ModelInfo, SessionOpened};
 use interactive::qol::QolSettings;
 use interactive::run::{UiEvent, paint_loop};
-use serde_json::{Value, json};
-use tui::ImageProtocol;
-use tui::ViewportRenderer;
+use ultron_json::JsonValue as Value;
+use tui::image::ImageProtocol;
+use tui::viewport::ViewportRenderer;
 
 fn png() -> Value {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/tool-images.json")).unwrap();
-    fixture["cases"][0]["content"][1]["data"].clone()
+    let fixture: Value = ultron_json::parse(include_str!("../fixtures/tool-images.json")).unwrap();
+    fixture.at("cases").idx(0).at("content").idx(1).at("data").clone()
 }
 
 fn app() -> App {

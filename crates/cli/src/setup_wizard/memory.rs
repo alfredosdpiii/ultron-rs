@@ -4,7 +4,7 @@ use super::{Choice, InputOptions, SetupDeps, SetupQuit, SetupUi, SummaryLine, To
 use crate::setup_core::{
     self, HINDSIGHT_CONTAINER, HINDSIGHT_IMAGE, HINDSIGHT_LLM_PROVIDERS, HindsightDockerOptions, HindsightLlmChoice,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HindsightAction {
@@ -516,7 +516,7 @@ fn install_with_docker<U: SetupUi>(ui: &mut U, deps: &SetupDeps, url: &str) -> R
         return Ok(None);
     }
     let docker = deps.run_docker.clone();
-    let env: Vec<(String, String)> = api_key.map_or_default(|k| {
+    let env: Vec<(String, String)> = api_key.map_or_else(Vec::new, |k| {
         vec![(
             "HINDSIGHT_API_LLM_API_KEY".to_string(),
             jsrt::string::trim(&k).to_string(),

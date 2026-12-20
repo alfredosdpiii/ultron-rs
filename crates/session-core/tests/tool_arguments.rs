@@ -3,10 +3,11 @@
 //! recorded from TypeScript in crates/agent/fixtures/validation.json, case `rlm {}`), and `code: 5` runs as the
 //! string "5".
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool_results};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 fn rlm_call(id: &str, input: &Value) -> String {
     let start = json!({"type": "message_start", "message": {"id": "msg_t", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 10, "output_tokens": 1}}});
@@ -19,14 +20,14 @@ fn rlm_call(id: &str, input: &Value) -> String {
         json!({"type": "message_stop"}),
     ]
     .iter()
-    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+    .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
     .collect()
 }
 
 fn texts(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b.at("text").as_str()).collect(),
         other => panic!("tool result content {other}"),
     }
 }
@@ -42,7 +43,7 @@ fn session_core_rlm_arguments_are_validated_and_coerced_like_typescript() {
         Setup::default(),
     );
     let ended = session.prompt("go");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let requests = session.requests();
     assert_eq!(requests.len(), 3);
     let invalid = texts(&tool_results(&requests[1])[0]);

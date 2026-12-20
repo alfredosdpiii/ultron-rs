@@ -1,7 +1,7 @@
-//! Format-4 JSONL codec (`harness/session/jsonl/{codec,io,types}.ts`): the header, the legacy v3 header, and one
-//! transaction per line (a single write is written bare, several as an array).
+//! Format-4 JSONL codec (`harness/session/jsonl/{codec,io,types}.ts`): the header, the legacy v3
+//! header, and one transaction per line (a single write is written bare, several as an array).
 
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub const JSONL_FORMAT_VERSION: i64 = 4;
 pub const JSONL_STORAGE_VERSION: i64 = 1;
@@ -11,7 +11,7 @@ pub(crate) fn safe_integer_at_least(value: Option<&Value>, minimum: i64) -> bool
     value.and_then(jsrt::number::safe_integer).is_some_and(|n| n >= minimum)
 }
 
-fn optional_string(map: &Map<String, Value>, key: &str) -> bool {
+fn optional_string(map: &Map, key: &str) -> bool {
     map.get(key).is_none_or(Value::is_string)
 }
 
@@ -49,14 +49,14 @@ pub fn is_v3_header(value: &Value) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParsedHeader {
-    V4(Map<String, Value>),
-    V3(Map<String, Value>),
+    V4(Map),
+    V3(Map),
 }
 
 /// `parseJsonlSessionHeader`.
 pub fn parse_header(line: &str) -> Result<ParsedHeader, String> {
-    let value: Value =
-        serde_json::from_str(line).map_err(|_| "Invalid JSONL session header: not valid JSON".to_string())?;
+    let value = ultron_json::parse(line)
+        .map_err(|_| "Invalid JSONL session header: not valid JSON".to_string())?;
     if is_v4_header(&value) {
         return Ok(ParsedHeader::V4(into_object(value)));
     }
@@ -66,31 +66,36 @@ pub fn parse_header(line: &str) -> Result<ParsedHeader, String> {
     Err("Unsupported JSONL session header".into())
 }
 
-pub(crate) fn into_object(value: Value) -> Map<String, Value> {
+pub(crate) fn into_object(value: Value) -> Map {
     match value {
         Value::Object(map) => map,
         _ => Map::new(),
     }
 }
 
-/// Files written before the rename name their reserved namespaces and durable kinds `pi.*`; they read as
-/// `ultron.*`. The file itself is never rewritten.
-pub fn rename_legacy(write: &mut Value) {
-    fn rename(slot: Option<&mut Value>) {
-        if let Some(Value::String(name)) = slot
-            && let Some(rest) = name.strip_prefix("pi.")
-        {
-            *name = format!("ultron.{rest}");
-        }
-    }
-    rename(write.get_mut("namespace"));
-    if write["key"] == crate::ns::DURABLE_KEY
-        && let Some(Value::Array(writes)) = write.pointer_mut("/value/writes")
+fn rename_pi_prefix(slot: Option<&mut Value>) {
+    if let Some(Value::String(name)) = slot
+        && let Some(rest) = name.strip_prefix("pi.")
     {
-        for inner in writes {
-            rename(inner.pointer_mut("/value/kind"));
-            rename(inner.pointer_mut("/record/kind"));
-        }
+        *name = format!("ultron.{rest}");
+    }
+}
+
+/// Files written before the rename name their reserved namespaces and durable kinds `pi.*`; they
+/// read as `ultron.*`. The file itself is never rewritten.
+pub fn rename_legacy(write: &mut Value) {
+    rename_pi_prefix(write.get_mut("namespace"));
+    let is_durable = write.get("key").and_then(Value::as_str) == Some(crate::ns::DURABLE_KEY);
+    if !is_durable {
+        return;
+    }
+    let Some(Value::Array(writes)) = write.get_mut("value").and_then(|v| v.get_mut("writes"))
+    else {
+        return;
+    };
+    for inner in writes {
+        rename_pi_prefix(inner.get_mut("value").and_then(|v| v.get_mut("kind")));
+        rename_pi_prefix(inner.get_mut("record").and_then(|v| v.get_mut("kind")));
     }
 }
 
@@ -102,7 +107,7 @@ fn validate_op(kind: &str, op: &str, valid: &[&str]) -> Result<(), String> {
     }
 }
 
-fn validate_write_kind(map: &Map<String, Value>) -> Result<(), String> {
+fn validate_write_kind(map: &Map) -> Result<(), String> {
     let op = jsrt::value::string(map.get("op"));
     match map.get("kind").and_then(Value::as_str) {
         Some("entry") if safe_integer_at_least(map.get("timestamp"), 0) => Ok(()),
@@ -131,8 +136,8 @@ fn parse_committed_write(mut value: Value) -> Result<Value, String> {
 
 /// `parseJsonlTransaction`: one write object or an array of them.
 pub fn parse_transaction(line: &str) -> Result<Vec<Value>, String> {
-    let value: Value =
-        serde_json::from_str(line).map_err(|_| "Invalid JSONL transaction: not valid JSON".to_string())?;
+    let value = ultron_json::parse(line)
+        .map_err(|_| "Invalid JSONL transaction: not valid JSON".to_string())?;
     match value {
         Value::Array(items) => items.into_iter().map(parse_committed_write).collect(),
         other => Ok(vec![parse_committed_write(other)?]),
@@ -150,11 +155,11 @@ pub fn serialize_transaction(writes: &[Value]) -> String {
     }
 }
 
-pub fn header_str<'a>(header: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub fn header_str<'a>(header: &'a Map, key: &str) -> Option<&'a str> {
     header.get(key).and_then(Value::as_str)
 }
 
-pub fn header_i64(header: &Map<String, Value>, key: &str) -> Option<i64> {
+pub fn header_i64(header: &Map, key: &str) -> Option<i64> {
     header
         .get(key)
         .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))

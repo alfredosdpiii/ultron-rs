@@ -1,6 +1,7 @@
 //! Subagent worktree merging, waiting, collection, progress, cancellation, and finish requests.
 
 use super::*;
+use crate::json_ext::JsonExt;
 
 fn parse_on_conflict(value: Option<&Value>) -> Result<&'static str, String> {
     match value {
@@ -14,7 +15,10 @@ fn parse_on_conflict(value: Option<&Value>) -> Result<&'static str, String> {
 
 fn parse_merge_selectors(value: Option<&Value>) -> Result<Vec<String>, String> {
     match value.and_then(Value::as_array) {
-        Some(items) => items.iter().map(|s| nonempty_string(Some(s), "selector")).collect(),
+        Some(items) => items
+            .iter()
+            .map(|s| nonempty_string(Some(s), "selector"))
+            .collect(),
         None => Ok(Vec::new()),
     }
 }
@@ -22,21 +26,27 @@ fn parse_merge_selectors(value: Option<&Value>) -> Result<Vec<String>, String> {
 fn merge_item(base: &Value, extra: Value) -> Value {
     let mut item = base.clone();
     if let (Some(item), Value::Object(extra)) = (item.as_object_mut(), extra) {
-        item.extend(extra);
+        for (k, v) in extra {
+            item.insert(k, v);
+        }
     }
     item
 }
 
 impl Delegation {
-    fn resolve_merge_children(&self, selectors: Vec<String>, parent: Option<&str>) -> Result<Vec<String>, String> {
+    fn resolve_merge_children(
+        &self,
+        selectors: Vec<String>,
+        parent: Option<&str>,
+    ) -> Result<Vec<String>, String> {
         let state = sync::lock(&self.inner.state);
         if selectors.is_empty() {
             return Ok(state
                 .tasks
                 .iter()
-                .filter(|t| t.record["definition"] == CHILD && t.parent_id.as_deref() == parent)
+                .filter(|t| t.record.at("definition").as_str() == Some(CHILD) && t.parent_id.as_deref() == parent)
                 .filter(|t| {
-                    t.worktree.is_some() || matches!(&t.outcome, Some(Ok(result)) if !result["worktree"].is_null())
+                    t.worktree.is_some() || matches!(&t.outcome, Some(Ok(result)) if !result.at("worktree").is_null())
                 })
                 .map(|t| t.id.clone())
                 .collect());
@@ -49,7 +59,12 @@ impl Delegation {
         Ok(selectors)
     }
 
-    fn wait_for_merge_children(&self, children: &[String], lane: &str, cell: &CellContext) -> Result<(), String> {
+    fn wait_for_merge_children(
+        &self,
+        children: &[String],
+        lane: &str,
+        cell: &CellContext,
+    ) -> Result<(), String> {
         let running = self.unfinished(children);
         let park = cell
             .park
@@ -76,7 +91,7 @@ impl Delegation {
 
     pub(super) fn merge_request(
         &self,
-        payload: &Map<String, Value>,
+        payload: &Map,
         parent: Option<&str>,
         lane: &str,
         cell: &CellContext,
@@ -89,7 +104,8 @@ impl Delegation {
             return Err("rlm.merge: a child is listed twice".into());
         }
         self.wait_for_merge_children(&children, lane, cell)?;
-        let target = sync::lock(&self.inner.state).workspace_of(parent, self.inner.workspace.as_deref());
+        let target =
+            sync::lock(&self.inner.state).workspace_of(parent, self.inner.workspace.as_deref());
         let Some(target) = target else {
             return Err("rlm.merge needs a working directory, and this session has none".into());
         };
@@ -136,17 +152,17 @@ impl Delegation {
                 } else {
                     message.as_str()
                 },
-                info["path"].as_str().unwrap_or_default()
+                info.at("path").as_str().unwrap_or_default()
             )
         };
         let mut item = merge_item(
             base,
             json!({ "status": "conflict", "files": files,
                 "conflicts": conflicts.iter().map(wt::ConflictFile::to_json).collect::<Vec<_>>(),
-                "markers": markers, "message": text, "commit": info["commit"] }),
+                "markers": markers, "message": text, "commit": info.at("commit") }),
         );
         if let Some(error) = record_error {
-            item["record_error"] = error.into();
+            item.set("record_error", error.into());
         }
         item
     }
@@ -174,7 +190,7 @@ impl Delegation {
             _ => merge_item(base, json!({ "status": "empty" })),
         };
         if let Some(error) = record_error {
-            item["record_error"] = error.into();
+            item.set("record_error", error.into());
         }
         item
     }
@@ -195,11 +211,11 @@ impl Delegation {
     ) -> (Value, bool) {
         let source = wt::MergeSource {
             name: name.to_string(),
-            branch: info["branch"].as_str().unwrap_or_default().to_string(),
-            base: info["base"].as_str().unwrap_or_default().to_string(),
-            commit: info["commit"].as_str().map(String::from),
+            branch: info.at("branch").as_str().unwrap_or_default().to_string(),
+            base: info.at("base").as_str().unwrap_or_default().to_string(),
+            commit: info.at("commit").as_str().map(String::from),
         };
-        let target = info["repo"].as_str().map_or(target, Path::new);
+        let target = info.at("repo").as_str().map_or(target, Path::new);
         let outcome = match wt::merge_child_worktree(target, &source, on_conflict == "markers") {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -265,12 +281,12 @@ impl Delegation {
             )
         };
         let result = result.unwrap_or(Value::Null);
-        let info = &result["worktree"];
+        let info = &result.at("worktree");
         let name = record
             .as_ref()
             .map(|r| r.name.clone())
             .or_else(|| {
-                info["branch"]
+                info.at("branch")
                     .as_str()
                     .and_then(|b| b.rsplit('/').next())
                     .map(String::from)
@@ -278,7 +294,7 @@ impl Delegation {
             .unwrap_or_else(|| id.to_string());
         let mut base = json!({ "id": id, "name": name });
         if info.is_object() {
-            base["branch"] = info["branch"].clone();
+            base.set("branch", info.at("branch").clone());
         }
         if let Some(at) = stopped_at {
             return (
@@ -289,10 +305,16 @@ impl Delegation {
                 false,
             );
         }
-        if let Some(early) = check_merge_preconditions(&result, info, merge_status.as_deref(), include_failed, &base) {
+        if let Some(early) = check_merge_preconditions(
+            &result,
+            info,
+            merge_status.as_deref(),
+            include_failed,
+            &base,
+        ) {
             return early;
         }
-        if let Some(error) = info["error"].as_str() {
+        if let Some(error) = info.at("error").as_str() {
             return (
                 merge_item(&base, json!({ "status": "failed", "reason": error })),
                 on_conflict != "skip",
@@ -313,27 +335,36 @@ impl Delegation {
         let mut results: Vec<Value> = Vec::new();
         let mut stopped_at: Option<String> = None;
         for id in children {
-            let (item, stop) = self.merge_one_child(id, target, on_conflict, include_failed, stopped_at.as_deref());
+            let (item, stop) = self.merge_one_child(
+                id,
+                target,
+                on_conflict,
+                include_failed,
+                stopped_at.as_deref(),
+            );
             results.push(item);
             if stop {
                 stopped_at = Some(id.clone());
             }
         }
-        let ok = results
-            .iter()
-            .all(|item| ["merged", "empty", "no_worktree"].contains(&item["status"].as_str().unwrap_or("")));
+        let ok = results.iter().all(|item| {
+            ["merged", "empty", "no_worktree"].contains(&item.at("status").as_str().unwrap_or(""))
+        });
         let merged: Vec<Value> = results
             .iter()
-            .filter(|item| item["status"] == "merged")
-            .map(|item| item["id"].clone())
+            .filter(|item| item.at("status").as_str() == Some("merged"))
+            .map(|item| item.at("id").clone())
             .collect();
         let mut out = json!({ "ok": ok, "merged": merged });
         if let Some(at) = stopped_at {
-            out["stopped_at"] = json!(at);
+            out.set("stopped_at", json!(at));
         }
-        out["results"] = Value::from(results);
-        out["note"] = json!(
-            "Merged changes are uncommitted modifications in your working tree (new files untracked); review and commit them yourself."
+        out.set("results", Value::from(results));
+        out.set(
+            "note",
+            json!(
+                "Merged changes are uncommitted modifications in your working tree (new files untracked); review and commit them yourself."
+            ),
         );
         out
     }
@@ -371,7 +402,11 @@ impl Delegation {
     }
 
     /// The children a collect selects: visible to the caller, not the caller itself, in admission order.
-    pub(super) fn selected(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<Vec<String>, String> {
+    pub(super) fn selected(
+        &self,
+        payload: &Map,
+        parent: Option<&str>,
+    ) -> Result<Vec<String>, String> {
         jsrt::payload::fields(payload, &["selectors", "timeout_ms"])?;
         let selectors = match payload.get("selectors").and_then(Value::as_array) {
             Some(items) => items
@@ -384,7 +419,9 @@ impl Delegation {
         Ok(state
             .tasks
             .iter()
-            .filter(|t| t.record["definition"] == CHILD && Some(t.id.as_str()) != parent)
+            .filter(|t| {
+                t.record.at("definition").as_str() == Some(CHILD) && Some(t.id.as_str()) != parent
+            })
             .filter(|t| state.visible(&t.id, parent))
             .filter(|t| selectors.is_empty() || selectors.contains(&t.id))
             .map(|t| t.id.clone())
@@ -409,24 +446,26 @@ impl Delegation {
         running
             .into_iter()
             .map(|task| {
-                let messages = match (&hook, task["lane"].as_str()) {
+                let messages = match (&hook, task.at("lane").as_str()) {
                     (Some(hook), Some(lane)) => hook(lane).unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                let started = task["started"]
+                let started = task
+                    .at("started")
                     .as_f64()
                     .filter(|at| *at > 0.0)
                     .or_else(|| {
                         messages
                             .iter()
-                            .filter_map(|m| m["timestamp"].as_f64())
+                            .filter_map(|m| m.at("timestamp").as_f64())
                             .find(|at| *at > 0.0)
                     })
                     .unwrap_or(now);
-                let timeout = task["timeout"].as_u64();
-                let mut entry = crate::progress::report(&messages, now, (now - started).max(0.0), timeout);
-                entry["id"] = task["id"].clone();
-                entry["name"] = task["name"].clone();
+                let timeout = task.at("timeout").as_u64();
+                let mut entry =
+                    crate::progress::report(&messages, now, (now - started).max(0.0), timeout);
+                entry.set("id", task.at("id").clone());
+                entry.set("name", task.at("name").clone());
                 entry
             })
             .collect()
@@ -440,7 +479,10 @@ impl Delegation {
             .collect()
     }
 
-    pub(super) fn collected(&self, outcomes: Vec<(String, Result<Value, String>)>) -> Result<Value, String> {
+    pub(super) fn collected(
+        &self,
+        outcomes: Vec<(String, Result<Value, String>)>,
+    ) -> Result<Value, String> {
         let results = outcomes
             .into_iter()
             .map(|(id, outcome)| outcome.map(|result| json!({ "id": id, "result": result })))
@@ -453,19 +495,24 @@ impl Delegation {
     pub fn subagent_views(&self, lane: &str) -> Result<Value, String> {
         let mut listed = self.handle("rlm.list_subagents", json!({}), lane)?;
         let state = sync::lock(&self.inner.state);
-        for view in listed["subagents"].as_array_mut().into_iter().flatten() {
-            let Some(task) = view["id"].as_str().and_then(|id| state.task(id)) else {
+        for view in listed
+            .get_mut("subagents")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(task) = view.at("id").as_str().and_then(|id| state.task(id)) else {
                 continue;
             };
             if let Some(name) = &task.name {
-                view["name"] = json!(name);
+                view.set("name", json!(name));
             }
             if let Some(model) = &task.model {
-                view["model"] = json!(model);
+                view.set("model", json!(model));
             }
             for (key, at) in [("startedAt", task.started_at), ("endedAt", task.ended_at)] {
                 if let Some(at) = at.filter(|at| *at > 0.0) {
-                    view[key] = json!(at);
+                    view.set(key, json!(at));
                 }
             }
         }
@@ -480,7 +527,11 @@ impl Delegation {
         state
             .tasks
             .iter()
-            .filter(|t| t.record["definition"] == CHILD && t.outcome.is_none() && t.parent_id == parent)
+            .filter(|t| {
+                t.record.at("definition").as_str() == Some(CHILD)
+                    && t.outcome.is_none()
+                    && t.parent_id == parent
+            })
             .map(|t| t.id.clone())
             .collect()
     }
@@ -493,17 +544,27 @@ impl Delegation {
         state
             .tasks
             .iter()
-            .filter(|t| t.record["definition"] == CHILD && t.parent_id == parent)
+            .filter(|t| t.record.at("definition").as_str() == Some(CHILD) && t.parent_id == parent)
             .filter_map(|t| {
                 let items = crate::verdict::left_items(t.outcome.as_ref()?.as_ref().ok()?);
-                (!items.is_empty()).then(|| (t.id.clone(), t.name.clone().unwrap_or_else(|| t.id.clone()), items))
+                (!items.is_empty()).then(|| {
+                    (
+                        t.id.clone(),
+                        t.name.clone().unwrap_or_else(|| t.id.clone()),
+                        items,
+                    )
+                })
             })
             .collect()
     }
 
     /// Host-side wait for tasks' results (in the given order), without holding any kernel. `timeout` bounds the
     /// whole wait; a task still running when it passes is left out.
-    pub fn wait(&self, ids: &[String], timeout: Option<Duration>) -> Vec<(String, Result<Value, String>)> {
+    pub fn wait(
+        &self,
+        ids: &[String],
+        timeout: Option<Duration>,
+    ) -> Vec<(String, Result<Value, String>)> {
         self.wait_until(ids, timeout, None)
     }
 
@@ -515,9 +576,14 @@ impl Delegation {
         cancel: Option<&Signal>,
     ) -> Vec<(String, Result<Value, String>)> {
         loop {
-            let pending = ids.iter().any(|id| state.task(id).is_some_and(|t| t.outcome.is_none()));
+            let pending = ids
+                .iter()
+                .any(|id| state.task(id).is_some_and(|t| t.outcome.is_none()));
             let left = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
-            if !pending || left.is_some_and(|l| l.is_zero()) || cancel.is_some_and(Signal::is_aborted) {
+            if !pending
+                || left.is_some_and(|l| l.is_zero())
+                || cancel.is_some_and(Signal::is_aborted)
+            {
                 break;
             }
             state = match left {
@@ -528,7 +594,11 @@ impl Delegation {
                         .unwrap_or_else(PoisonError::into_inner)
                         .0
                 }
-                None => self.inner.changed.wait(state).unwrap_or_else(PoisonError::into_inner),
+                None => self
+                    .inner
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner),
             };
         }
         let mut out = Vec::new();
@@ -575,7 +645,9 @@ impl Delegation {
 
     /// Requests now waiting on a task's result.
     pub fn waiters(&self, id: &str) -> usize {
-        sync::lock(&self.inner.state).task(id).map_or(0, |t| t.waiters)
+        sync::lock(&self.inner.state)
+            .task(id)
+            .map_or(0, |t| t.waiters)
     }
 
     pub fn tasks(&self) -> Result<Vec<Value>, String> {
@@ -584,7 +656,7 @@ impl Delegation {
 
     pub(super) fn finish_request(
         &self,
-        mut payload: Map<String, Value>,
+        mut payload: Map,
         parent: Option<&str>,
     ) -> Result<Value, String> {
         if parent.is_none() {
@@ -596,7 +668,9 @@ impl Delegation {
         let mut state = sync::lock(&self.inner.state);
         let id = parent
             .filter(|id| state.is_child(id))
-            .ok_or("rlm.finish is for subagents started with rlm.spawn; here, answer in your reply")?
+            .ok_or(
+                "rlm.finish is for subagents started with rlm.spawn; here, answer in your reply",
+            )?
             .to_string();
         let worktree = state.worktree_of(Some(&id)).cloned();
         let workspace = state
@@ -607,14 +681,17 @@ impl Delegation {
             return Err("rlm.finish: this subagent has already ended".into());
         }
         if task.verdict_invalid {
-            return Err("rlm.finish: no attempts left; end your turn, your reply is returned unverified".into());
+            return Err(
+                "rlm.finish: no attempts left; end your turn, your reply is returned unverified"
+                    .into(),
+            );
         }
         normalize_worktree_changed_files(&mut payload, worktree.as_ref());
         let checked = validate_verdict(&payload, workspace.as_deref()).and_then(|verdict| {
             let problems = task
                 .contract
                 .as_ref()
-                .map_or_default(|contract| contract.returns_problems(&verdict["outputs"]));
+                .map_or_else(Default::default, |contract| contract.returns_problems(verdict.at("outputs")));
             if problems.is_empty() {
                 Ok(verdict)
             } else {
@@ -646,16 +723,18 @@ fn check_merge_preconditions(
         return Some((
             merge_item(
                 base,
-                json!({ "status": "merged", "files": info["changed_files"], "note": "already merged" }),
+                json!({ "status": "merged", "files": info.at("changed_files"), "note": "already merged" }),
             ),
             false,
         ));
     }
-    let verdict = &result["verdict"];
-    let passed = result["status"] == "succeeded" && (!verdict.is_object() || verdict["status"] == "passed");
+    let verdict = &result.at("verdict");
+    let passed = result.at("status").as_str() == Some("succeeded")
+        && (!verdict.is_object() || verdict.at("status").as_str() == Some("passed"));
     if !passed && !include_failed {
-        let status = result["status"].as_str().unwrap_or("unknown");
-        let verdict_note = verdict["status"]
+        let status = result.at("status").as_str().unwrap_or("unknown");
+        let verdict_note = verdict
+            .at("status")
             .as_str()
             .map_or(String::new(), |v| format!(", verdict {v}"));
         let mut item = merge_item(
@@ -663,16 +742,18 @@ fn check_merge_preconditions(
             json!({ "status": "skipped",
                 "reason": format!("the child did not succeed ({status}{verdict_note}); include_failed=True merges it anyway") }),
         );
-        if !info["commit"].is_null() {
-            item["commit"] = info["commit"].clone();
+        if !info.at("commit").is_null() {
+            item.set("commit", info.at("commit").clone());
         }
         return Some((item, false));
     }
     None
 }
 
-fn normalize_worktree_changed_files(payload: &mut Map<String, Value>, worktree: Option<&WorktreeRecord>) {
-    if let (Some(worktree), Some(Value::Array(files))) = (worktree, payload.get_mut("changed_files")) {
+fn normalize_worktree_changed_files(payload: &mut Map, worktree: Option<&WorktreeRecord>) {
+    if let (Some(worktree), Some(Value::Array(files))) =
+        (worktree, payload.get_mut("changed_files"))
+    {
         for file in files.iter_mut() {
             if let Value::String(path) = file {
                 *path = wt::in_worktree(path, worktree);
@@ -681,19 +762,27 @@ fn normalize_worktree_changed_files(payload: &mut Map<String, Value>, worktree: 
     }
 }
 
-fn apply_verdict_outcome(task: &mut Task, checked: Result<Value, Vec<String>>) -> Result<Value, String> {
+fn apply_verdict_outcome(
+    task: &mut Task,
+    checked: Result<Value, Vec<String>>,
+) -> Result<Value, String> {
     match checked {
         Ok(verdict) => {
-            let status = verdict["status"].clone();
+            let status = verdict.at("status").clone();
             task.verdict = Some(verdict);
             Ok(json!({ "recorded": true, "status": status,
                 "next": "End your turn now with a short reply; the host checks changed_files against the files that changed while you ran." }))
         }
         Err(problems) => {
             task.verdict_rejections += 1;
-            let list = problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
+            let list = problems
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             task.verdict_problems = problems;
-            let left = MAX_VERDICT_REJECTIONS + 1 - task.verdict_rejections.min(MAX_VERDICT_REJECTIONS + 1);
+            let left = MAX_VERDICT_REJECTIONS + 1
+                - task.verdict_rejections.min(MAX_VERDICT_REJECTIONS + 1);
             if left > 0 || task.verdict.is_some() {
                 let tail = if task.verdict.is_some() {
                     "; your earlier verdict stands until then".to_string()

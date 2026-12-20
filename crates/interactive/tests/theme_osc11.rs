@@ -14,10 +14,10 @@ use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneCommand, ModelInfo};
 use interactive::run::{UiEvent, paint_loop};
 use interactive::theme_setup::ThemeController;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::registry::ThemeRegistry;
 use theme::{ColorMode, Fg, Theme, builtin_theme_json, create_theme};
-use tui::{StdinBuffer, StdinEvent};
+use tui::stdin_buffer::{StdinBuffer, StdinEvent};
 
 const QUERY: &str = "\x1b]11;?\x07";
 

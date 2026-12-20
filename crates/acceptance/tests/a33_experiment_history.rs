@@ -9,7 +9,8 @@ use crate::services_support;
 
 use kernel_apis::MemoryService;
 use memory_support::{FakeHindsight, durable_store, keep_gate, p, sha256, sig};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use services_support::{Documents, rejects};
 use session_core::services::local::{LocalOptions, LocalServices};
 use std::collections::{BTreeMap, HashSet};
@@ -48,8 +49,8 @@ fn acceptance_a33_every_attempt_including_crashed_failed_and_incomplete_ones_is_
     let mut recorded = Vec::new();
     for attempt in &attempts {
         let mut run = attempt.clone();
-        run["fixtureHash"] = json!(fixture_hash());
-        run["configHash"] = json!(config_hash());
+        run.set("fixtureHash", json!(fixture_hash()));
+        run.set("configHash", json!(config_hash()));
         recorded.push(record(run).unwrap());
     }
 
@@ -57,21 +58,21 @@ fn acceptance_a33_every_attempt_including_crashed_failed_and_incomplete_ones_is_
     let listed = call(&ledger(&documents), "experiments.list", json!({})).unwrap();
     assert_eq!(listed, Value::Array(recorded));
     let listed = listed.as_array().unwrap().clone();
-    let triple = |run: &Value| json!([run["variant"], run["attempt"], run["outcome"]]);
+    let triple = |run: &Value| json!([run.at("variant"), run.at("attempt"), run.at("outcome")]);
     assert_eq!(
         listed.iter().map(triple).collect::<Vec<_>>(),
         attempts.iter().map(triple).collect::<Vec<_>>()
     );
-    let hashes: HashSet<&str> = listed.iter().map(|r| r["fixtureHash"].as_str().unwrap()).collect();
+    let hashes: HashSet<&str> = listed.iter().map(|r| r.at("fixtureHash").as_str().unwrap()).collect();
     assert_eq!(hashes, HashSet::from([fixture_hash().as_str()]));
-    let ids: HashSet<&str> = listed.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    let ids: HashSet<&str> = listed.iter().map(|r| r.at("id").as_str().unwrap()).collect();
     assert_eq!(ids.len(), attempts.len());
 
     // Records are append-only: no update or delete request exists, and an unknown outcome is refused.
     let services = ledger(&documents);
     for kind in ["experiments.update", "experiments.delete"] {
         rejects(
-            call(&services, kind, json!({ "id": listed[0]["id"] })),
+            call(&services, kind, json!({ "id": listed[0].at("id") })),
             "Unknown local service",
         );
     }
@@ -87,11 +88,11 @@ fn acceptance_a33_every_attempt_including_crashed_failed_and_incomplete_ones_is_
     let comparison = call(
         &services,
         "experiments.compare",
-        json!({ "baseline": listed[2]["id"], "candidate": listed[4]["id"] }),
+        json!({ "baseline": listed[2].at("id"), "candidate": listed[4].at("id") }),
     )
     .unwrap();
     assert_eq!(
-        comparison["claim"],
+        comparison.at("claim"),
         "Observed runs only; no statistical superiority established"
     );
     let drifted =
@@ -101,7 +102,7 @@ fn acceptance_a33_every_attempt_including_crashed_failed_and_incomplete_ones_is_
         call(
             &services,
             "experiments.compare",
-            json!({ "baseline": listed[2]["id"], "candidate": drifted["id"] }),
+            json!({ "baseline": listed[2].at("id"), "candidate": drifted.at("id") }),
         ),
         "Different fixtures",
     );
@@ -155,7 +156,7 @@ fn acceptance_a33_variants_with_isolated_memory_and_refinement_state_never_see_e
             &sig(),
         )
         .unwrap();
-    let memory_id = lesson["memoryId"].as_str().unwrap().to_string();
+    let memory_id = lesson.at("memoryId").as_str().unwrap().to_string();
     a.memory.get(&p(json!({ "id": memory_id })), &sig()).unwrap();
     let refinement = call(
         &a.refinements,
@@ -167,7 +168,7 @@ fn acceptance_a33_variants_with_isolated_memory_and_refinement_state_never_see_e
     call(
         &a.refinements,
         "refinements.activate",
-        json!({ "id": refinement["id"] }),
+        json!({ "id": refinement.at("id") }),
     )
     .unwrap();
 
@@ -176,7 +177,7 @@ fn acceptance_a33_variants_with_isolated_memory_and_refinement_state_never_see_e
         .memory
         .prepare(&p(json!({ "query": "lesson", "taskId": "b-1" })), &sig())
         .unwrap();
-    assert_eq!(recalled_b["results"], json!([]));
+    assert_eq!(recalled_b.at("results"), json!([]));
     assert_eq!(
         call(
             &b.refinements,
@@ -190,15 +191,15 @@ fn acceptance_a33_variants_with_isolated_memory_and_refinement_state_never_see_e
         .memory
         .prepare(&p(json!({ "query": "lesson", "taskId": "a-2" })), &sig())
         .unwrap();
-    let texts: Vec<&Value> = recalled_a["results"]
+    let texts: Vec<&Value> = recalled_a.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| &item["text"])
+        .map(|item| item.at("text").as_value())
         .collect();
     assert_eq!(texts, vec![&json!("A-only lesson")]);
-    let recall_tags: Vec<Value> = hindsight.recalls().iter().map(|body| body["tags"].clone()).collect();
-    assert_eq!(recall_tags, vec![b.tags["session"].clone(), a.tags["session"].clone()]);
+    let recall_tags: Vec<Value> = hindsight.recalls().iter().map(|body| body.at("tags").clone()).collect();
+    assert_eq!(recall_tags, vec![b.tags.at("session").clone(), a.tags.at("session").clone()]);
 
     // B cannot borrow A's journal to read A's document: the handle is bound to A's scope tags.
     let borrowed = MemoryService::new(
@@ -232,23 +233,23 @@ fn acceptance_a33_variants_with_isolated_memory_and_refinement_state_never_see_e
             .as_array()
             .unwrap()
             .iter()
-            .filter(|op| op["kind"] == "propose")
+            .filter(|op| op.at("kind") == "propose")
             .count();
         call(
             &shared,
             "experiments.record",
             json!({ "run": { "variant": item.name, "fixtureHash": fixture_hash(), "outcome": "passed",
-                             "memory": { "tags": item.tags["session"], "writes": writes } } }),
+                             "memory": { "tags": item.tags.at("session"), "writes": writes } } }),
         )
         .unwrap();
     }
     let runs = call(&shared, "experiments.list", json!({})).unwrap();
-    let memory: Vec<&Value> = runs.as_array().unwrap().iter().map(|run| &run["memory"]).collect();
+    let memory: Vec<&Value> = runs.as_array().unwrap().iter().map(|run| run.at("memory").as_value()).collect();
     assert_eq!(
         memory,
         vec![
-            &json!({ "tags": a.tags["session"], "writes": 1 }),
-            &json!({ "tags": b.tags["session"], "writes": 0 }),
+            &json!({ "tags": a.tags.at("session"), "writes": 1 }),
+            &json!({ "tags": b.tags.at("session"), "writes": 0 }),
         ]
     );
 }
@@ -301,15 +302,15 @@ fn acceptance_a33_per_variant_usage_including_failed_and_incomplete_attempts_rec
     assert_eq!(runs.len(), attempts.len());
     let mut per_variant: BTreeMap<String, f64> = BTreeMap::new();
     for run in runs {
-        *per_variant.entry(run["variant"].as_str().unwrap().into()).or_default() +=
-            run["usage"]["total"].as_f64().unwrap();
+        *per_variant.entry(run.at("variant").as_str().unwrap().into()).or_default() +=
+            run.at("usage").at("total").as_f64().unwrap();
     }
     assert_eq!(per_variant, meter);
     // Failed and incomplete attempts carry real cost and are part of each variant's total.
     let unsuccessful: f64 = runs
         .iter()
-        .filter(|run| run["outcome"] != "passed")
-        .map(|run| run["usage"]["total"].as_f64().unwrap())
+        .filter(|run| run.at("outcome") != "passed")
+        .map(|run| run.at("usage").at("total").as_f64().unwrap())
         .sum();
     assert_eq!(unsuccessful, 1240.0 + 4340.0 + 3100.0);
 }

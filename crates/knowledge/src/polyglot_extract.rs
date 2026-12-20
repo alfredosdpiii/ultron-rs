@@ -3,28 +3,38 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use ultron_regex::Regex;
 
 use crate::extract::{Call, Construct, Extracted, Import, MAX_IMPORTS, Symbol};
 
-static EX_MOD_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*defmodule\s+([A-Za-z0-9_.]+)\s+do").expect("valid ex mod regex"));
-static EX_DEF_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*defp?\s+([a-z_][a-zA-Z0-9_?!]*)\s*(?:\(|,)").expect("valid ex def regex"));
-static EX_IMPORT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:alias|import|use)\s+([A-Za-z0-9_.]+)").expect("valid ex import regex"));
+static EX_MOD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*defmodule\s+([A-Za-z0-9_.]+)\s+do").expect("valid ex mod regex")
+});
+static EX_DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*defp?\s+([a-z_][a-zA-Z0-9_?!]*)\s*(?:\(|,)").expect("valid ex def regex")
+});
+static EX_IMPORT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:alias|import|use)\s+([A-Za-z0-9_.]+)").expect("valid ex import regex")
+});
 static EX_ROUTE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*(get|post|put|patch|delete)\s+"([^"]+)"\s*,\s*([A-Za-z0-9_.]+)\s*,\s*:([a-zA-Z0-9_]+)"#)
-        .expect("valid ex route regex")
+    let pat = concat!(
+        r#"^\s*(get|post|put|patch|delete)\s+"([^"]+)"\s*,"#,
+        r#"\s*([A-Za-z0-9_.]+)\s*,\s*:([a-zA-Z0-9_]+)"#,
+    );
+    Regex::new(pat).expect("valid ex route regex")
 });
 
 static GO_FUNC_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("valid go func regex")
+    Regex::new(r"^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+        .expect("valid go func regex")
 });
-static GO_TYPE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)").expect("valid go type"));
-static GO_IMPORT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^\s*(?:import\s+)?"([^"]+)""#).expect("valid go import regex"));
+static GO_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)")
+        .expect("valid go type")
+});
+static GO_IMPORT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?:import\s+)?"([^"]+)""#).expect("valid go import regex")
+});
 
 /// Extracts Elixir modules, functions, imports, and Phoenix routes.
 pub(crate) fn extract_elixir(text: &str) -> Extracted {

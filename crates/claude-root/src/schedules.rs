@@ -18,7 +18,7 @@
 use kernel_apis::TickClock;
 use kernel_apis::artifacts::KeyedDocuments;
 use kernel_apis::prompt_schedule::{Listener, RETRY_MS, ScheduleModule};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::durable_store::{SharedSession, lock};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -128,8 +128,9 @@ impl ScheduleTimer {
             }
             let now = clock.now();
             let mut earliest: Option<i64> = None;
+            use crate::json_ext::JsonExt;
             for entry in module.entries().unwrap_or_default() {
-                let (Some(id), Some(due)) = (entry["id"].as_str(), entry["nextDue"].as_i64()) else {
+                let (Some(id), Some(due)) = (entry.at("id").as_str(), entry.at("nextDue").as_i64()) else {
                     continue;
                 };
                 let retry = self.lock().retry_at.get(id).copied().unwrap_or(i64::MIN);
@@ -168,12 +169,13 @@ impl ScheduleTimer {
 
 /// The root inbox line of a fired schedule's prompt message.
 pub fn prompt_line(message: &Value) -> String {
-    let details = &message["details"];
+    use crate::json_ext::JsonExt;
+    let details = message.at("details");
     format!(
         "<scheduled_prompt schedule=\"{}\" id=\"{}\" run=\"{}\">\nThis session's schedule fired: do this now as a new task.\n{}\n</scheduled_prompt>",
-        crate::durable_apis::attribute(details["name"].as_str().unwrap_or_default()),
-        crate::durable_apis::attribute(details["id"].as_str().unwrap_or_default()),
-        details["run"].as_u64().unwrap_or(0),
-        message["content"].as_str().unwrap_or_default()
+        crate::durable_apis::attribute(details.at("name").as_str().unwrap_or_default()),
+        crate::durable_apis::attribute(details.at("id").as_str().unwrap_or_default()),
+        details.at("run").as_u64().unwrap_or(0),
+        message.at("content").as_str().unwrap_or_default()
     )
 }

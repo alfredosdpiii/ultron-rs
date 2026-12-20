@@ -1,37 +1,45 @@
-//! The model-written bug report summary (`generateBugReportSummary` of core/bug-report.ts): the newest messages
-//! that fit 60% of the context window, the user's description, and the report instructions, sent with the bug
-//! report system prompt; the answer must be plain report text.
+//! The model-written bug report summary (`generateBugReportSummary` of core/bug-report.ts): the
+//! newest messages that fit 60% of the context window, the user's description, and the report
+//! instructions, sent with the bug report system prompt; the answer must be plain report text.
 
-use ai::transcript::normalize_context;
-use ai::{
-    AssistantMessage, Context, Message, Model, StopReason, TextContent, UserContent, UserMessage, UserMessageContent,
+use ai_types::transcript::normalize_context;
+use ai_types::{
+    AssistantMessage, Context, Message, Model, StopReason, TextContent, UserContent, UserMessage,
+    UserMessageContent,
 };
-use serde_json::Value;
+use ultron_json::JsonValue;
 
-use crate::{SummaryRequest, convert_to_llm, estimate_tokens, has_tool_call, response_text, serialize_conversation};
+use crate::{
+    SummaryRequest, convert_to_llm, estimate_tokens, has_tool_call, response_text,
+    serialize_conversation,
+};
 
-const BUG_SUMMARY_SYSTEM_PROMPT: &str = "You are helping a user file a bug report about pi, the coding agent they are talking to. You will be shown the conversation transcript. Write a report for the pi developers describing what the user was doing and what went wrong.
+const BUG_SUMMARY_SYSTEM_PROMPT: &str = concat!(
+    "You are helping a user file a bug report about pi, the coding agent they are talking to. ",
+    "You will be shown the conversation transcript. Write a report for the pi developers ",
+    "describing what the user was doing and what went wrong.\n\n",
+    "Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ",
+    "ONLY output the report.",
+);
 
-Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the report.";
-
-const BUG_SUMMARY_INSTRUCTIONS: &str = "Write the bug report in Markdown with these sections:
-
-## What the user was doing
-One short paragraph.
-
-## What went wrong
-Concrete description of the failure: wrong output, errors, hangs, tool failures, unexpected behavior. Quote error messages and tool output verbatim where they exist.
-
-## Steps to reproduce
-Numbered list, as specific as the transcript allows.
-
-## Relevant details
-Tool calls involved, files touched, model behavior, anything else that helps a developer reproduce or locate the problem.
-
-Do not include file contents, secrets, or credentials from the transcript; refer to files by path only. Keep the report factual and concise.";
+const BUG_SUMMARY_INSTRUCTIONS: &str = concat!(
+    "Write the bug report in Markdown with these sections:\n\n",
+    "## What the user was doing\n",
+    "One short paragraph.\n\n",
+    "## What went wrong\n",
+    "Concrete description of the failure: wrong output, errors, hangs, tool failures, ",
+    "unexpected behavior. Quote error messages and tool output verbatim where they exist.\n\n",
+    "## Steps to reproduce\n",
+    "Numbered list, as specific as the transcript allows.\n\n",
+    "## Relevant details\n",
+    "Tool calls involved, files touched, model behavior, anything else that helps a developer ",
+    "reproduce or locate the problem.\n\n",
+    "Do not include file contents, secrets, or credentials from the transcript; refer to files ",
+    "by path only. Keep the report factual and concise.",
+);
 
 /// `selectMessages`: the newest messages whose estimates fit `budget` (always at least the newest one).
-fn select_messages(messages: &[Value], budget: u64) -> &[Value] {
+fn select_messages(messages: &[JsonValue], budget: u64) -> &[JsonValue] {
     let mut tokens = 0u64;
     let mut start = messages.len();
     for (index, message) in messages.iter().enumerate().rev() {
@@ -47,7 +55,7 @@ fn select_messages(messages: &[Value], budget: u64) -> &[Value] {
 
 /// The summary request for the session's `messages`, with the user's `hint`.
 pub fn bug_summary_request(
-    messages: &[Value],
+    messages: &[JsonValue],
     hint: Option<&str>,
     model: &Model,
     thinking_level: Option<&str>,
@@ -60,7 +68,8 @@ pub fn bug_summary_request(
         128_000
     };
     let selected = select_messages(messages, (window as f64 * 0.6).floor() as u64);
-    let hint = hint.map(jsrt::string::trim).filter(|h| !h.is_empty());
+    let hint = hint.map(jsrt::string::trim).filter(|text| !text.is_empty());
+
     let mut parts = Vec::new();
     if selected.len() < messages.len() {
         parts.push(format!(
@@ -77,6 +86,7 @@ pub fn bug_summary_request(
         parts.push(format!("<user-report>\n{hint}\n</user-report>"));
     }
     parts.push(BUG_SUMMARY_INSTRUCTIONS.to_string());
+
     let context = normalize_context(&Context {
         system_prompt: Some(BUG_SUMMARY_SYSTEM_PROMPT.to_string()),
         messages: vec![Message::User(UserMessage {
@@ -91,13 +101,15 @@ pub fn bug_summary_request(
     let reasoning = thinking_level
         .filter(|level| model.reasoning && !level.is_empty() && *level != "off")
         .map(str::to_string);
+    let max_tokens = if model.max_tokens > 0 {
+        model.max_tokens.min(4096)
+    } else {
+        4096
+    };
+
     SummaryRequest {
         context,
-        max_tokens: if model.max_tokens > 0 {
-            model.max_tokens.min(4096)
-        } else {
-            4096
-        },
+        max_tokens,
         reasoning,
         session_id: session_id.map(str::to_string),
     }

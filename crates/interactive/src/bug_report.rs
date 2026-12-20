@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 use tui::{Component, Text};
 
 use crate::components::{bold, format_key_text, key_hint, key_text};
@@ -368,7 +368,7 @@ impl BugFlow {
     }
 
     /// The `/bug` hint step is an `ExtensionEditorComponent`: its editor takes the mouse; the other steps are text.
-    pub fn handle_mouse(&mut self, event: &tui::MouseEvent, rows: usize) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, event: &tui::mouse::MouseEvent, rows: usize) -> Option<tui::mouse::MouseResult> {
         match &mut self.step {
             Step::Hint(dialog) => dialog.handle_mouse(event, rows),
             _ => None,

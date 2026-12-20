@@ -31,7 +31,7 @@ fn executable(path: &Path, body: &str) {
 
 #[test]
 fn cli_tools_manager_fd_lookup_order_matches_ts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let agent = dir.path().join("agent");
     let path_dir = dir.path().join("path");
     std::fs::create_dir_all(&path_dir).unwrap();
@@ -136,7 +136,7 @@ fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
 
 #[test]
 fn cli_tools_manager_downloads_the_latest_fd_release_from_the_host() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let agent = dir.path().join("agent");
     let asset = fd_asset_name("10.2.0", std::env::consts::OS, std::env::consts::ARCH).unwrap();
     // The release archive: fd under the versioned directory.
@@ -208,7 +208,7 @@ fn cli_tools_manager_downloads_the_latest_fd_release_from_the_host() {
 
 #[test]
 fn cli_tools_manager_failed_download_is_no_fd() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let agent = dir.path().join("agent");
     let (base, seen) = serve(|path| match path {
         "/sharkdp/fd/releases/latest" => response(

@@ -4,12 +4,13 @@
 //! duplicate and early fires do nothing, missed slots collapse into one run, a fire during a run waits for that run
 //! to end, and a cancel stops it. Time is a test clock file (`__ULTRON_SCHEDULE_CLOCK_FILE`), never a real wait.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use kernel_apis::prompt_schedule::{CLOCK_FILE_ENV, NAMESPACE};
 use p_session_support::{HANG, Setup, actor, in_order, text, tool, tool_results, user_texts};
 use protocol::custom_types::SCHEDULE;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::path::{Path, PathBuf};
 
@@ -52,8 +53,8 @@ fn fire(a: &p_session_support::Actor, id: &str, due: i64) -> Value {
 fn schedule_messages(a: &p_session_support::Actor) -> Vec<Value> {
     a.events("message_end")
         .into_iter()
-        .map(|e| e["message"].clone())
-        .filter(|m| m["customType"] == SCHEDULE)
+        .map(|e| e.at("message").clone())
+        .filter(|m| m.at("customType").as_str() == Some(SCHEDULE))
         .collect()
 }
 
@@ -61,7 +62,7 @@ const CREATE: &str = "sid = await schedule.every('1h', 'check the build', name='
 
 #[test]
 fn session_core_schedule_from_a_cell_fires_as_a_custom_message_run() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let script = in_order(vec![
         tool("toolu_1", CREATE),
@@ -71,15 +72,15 @@ fn session_core_schedule_from_a_cell_fires_as_a_custom_message_run() {
     ]);
     let a = actor(script, setup(&clock));
     let ended = a.prompt("watch the build");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let listed = list(&a);
     assert_eq!(listed.len(), 1, "{listed:?}");
-    let id = listed[0]["id"].as_str().unwrap().to_string();
+    let id = listed[0].at("id").as_str().unwrap().to_string();
     assert_eq!(
         (
-            listed[0]["name"].clone(),
-            listed[0]["nextDue"].clone(),
-            listed[0]["runs"].clone()
+            listed[0].at("name").clone(),
+            listed[0].at("nextDue").clone(),
+            listed[0].at("runs").clone()
         ),
         (json!("build"), json!(T0 + HOUR), json!(0))
     );
@@ -104,30 +105,30 @@ fn session_core_schedule_from_a_cell_fires_as_a_custom_message_run() {
     // Clients see the custom message, never a user bubble with its text.
     let shown = schedule_messages(&a);
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0]["details"], json!({"name": "build", "id": id, "run": 1}));
-    assert_eq!(shown[0]["content"], "check the build");
+    assert_eq!(*(shown[0].at("details")), json!({"name": "build", "id": id, "run": 1}));
+    assert_eq!(shown[0].at("content").as_str(), Some("check the build"));
     let echoed: Vec<Value> = a
         .events("message_end")
         .into_iter()
-        .filter(|e| e["message"]["role"] == "user" && e.to_string().contains("check the build"))
+        .filter(|e| e.at("message").at("role").as_str() == Some("user") && e.to_string().contains("check the build"))
         .collect();
     assert!(echoed.is_empty(), "{echoed:?}");
     // A duplicate fire of the same slot does nothing.
-    assert_eq!(fire(&a, &id, T0 + HOUR)["fired"], false);
+    assert_eq!(fire(&a, &id, T0 + HOUR).at("fired").as_bool(), Some(false));
     // Four slots pass unserved: one run, the next slot after now.
     set_clock(&clock, T0 + 6 * HOUR + 1);
     let missed = fire(&a, &id, T0 + 2 * HOUR);
     assert_eq!(
-        (missed["fired"].clone(), missed["run"].clone()),
+        (missed.at("fired").clone(), missed.at("run").clone()),
         (json!(true), json!(2))
     );
-    assert_eq!(missed["schedules"][0]["nextDue"], T0 + 7 * HOUR);
+    assert_eq!(missed.at("schedules").idx(0).at("nextDue").as_i64(), Some(T0 + 7 * HOUR));
     a.events.wait_count("run_end", 3);
     assert_eq!(a.requests().len(), 4);
     assert_eq!(
         schedule_messages(&a)
             .iter()
-            .map(|m| m["details"]["run"].clone())
+            .map(|m| m.at("details").at("run").clone())
             .collect::<Vec<_>>(),
         vec![json!(1), json!(2)]
     );
@@ -137,21 +138,21 @@ fn session_core_schedule_from_a_cell_fires_as_a_custom_message_run() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|m| m["customType"] == SCHEDULE)
+        .filter(|m| m.at("customType").as_str() == Some(SCHEDULE))
         .collect();
     assert_eq!(kept.len(), 2, "{messages}");
-    assert_eq!(kept[0]["role"], "custom");
+    assert_eq!(kept[0].at("role").as_str(), Some("custom"));
     // Every change is a journal write of the schedule's value; a cancel too.
     let cancelled = a.call(Op::ScheduleCancel { id: "build".into() }).unwrap().unwrap();
-    assert_eq!(cancelled["schedule"]["state"], "cancelled");
-    assert_eq!(cancelled["schedules"], json!([]));
+    assert_eq!(cancelled.at("schedule").at("state").as_str(), Some("cancelled"));
+    assert_eq!(*(cancelled.at("schedules")), json!([]));
     set_clock(&clock, T0 + 7 * HOUR);
-    assert_eq!(fire(&a, &id, T0 + 7 * HOUR)["fired"], false);
+    assert_eq!(fire(&a, &id, T0 + 7 * HOUR).at("fired").as_bool(), Some(false));
     let states: Vec<(Value, Value)> = a
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == NAMESPACE && w["op"] == "set")
-        .map(|w| (w["value"]["runs"].clone(), w["value"]["state"].clone()))
+        .filter(|w| w.at("namespace").as_str() == Some(NAMESPACE) && w.at("op").as_str() == Some("set"))
+        .map(|w| (w.at("value").at("runs").clone(), w.at("value").at("state").clone()))
         .collect();
     assert_eq!(
         states,
@@ -167,7 +168,7 @@ fn session_core_schedule_from_a_cell_fires_as_a_custom_message_run() {
 
 #[test]
 fn session_core_schedule_fired_during_a_run_waits_for_its_end() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let (release, released) = std::sync::mpsc::channel::<()>();
     let replies = [
@@ -185,7 +186,7 @@ fn session_core_schedule_fired_during_a_run_waits_for_its_end() {
     });
     let a = actor(script, setup(&clock));
     a.prompt("schedule the nightly check");
-    let id = list(&a)[0]["id"].as_str().unwrap().to_string();
+    let id = list(&a)[0].at("id").as_str().unwrap().to_string();
     set_clock(&clock, T0 + HOUR);
     a.call(Op::Prompt {
         message: "long task".into(),
@@ -196,7 +197,7 @@ fn session_core_schedule_fired_during_a_run_waits_for_its_end() {
     a.requests
         .wait("the long run's request", |requests| (requests.len() >= 3).then_some(()));
     // The fire is recorded at once, but its run waits for the one in progress.
-    assert_eq!(fire(&a, &id, T0 + HOUR)["run"], 1);
+    assert_eq!(fire(&a, &id, T0 + HOUR).at("run").as_u64(), Some(1));
     assert_eq!(a.events("run_start").len(), 2);
     release.send(()).unwrap();
     a.events.wait_count("run_end", 3);
@@ -208,12 +209,12 @@ fn session_core_schedule_fired_during_a_run_waits_for_its_end() {
         user_texts(&requests[2])
     );
     assert_eq!(user_texts(&requests[3]).last().unwrap(), &json!("check nightly"));
-    assert!(a.events("run_end").iter().all(|e| e["status"] == "completed"));
+    assert!(a.events("run_end").iter().all(|e| e.at("status").as_str() == Some("completed")));
 }
 
 #[test]
 fn session_core_schedule_python_api_validates_and_lists() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let code = "\
 for bad in [('30s', 'x'), ('1h', '')]:
@@ -246,7 +247,7 @@ print(repr(schedule))";
 
 #[test]
 fn session_core_schedule_fire_that_cannot_start_counts_nothing_and_answers_the_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     // The key is a stored credential the test removes: then a prompt cannot start (a worker without credentials).
     let mut setup = setup(&clock);
@@ -260,8 +261,8 @@ fn session_core_schedule_fire_that_cannot_start_counts_nothing_and_answers_the_e
     let auth = a.root.join("agent/auth.json");
     let store_key = || std::fs::write(&auth, r#"{"anthropic": {"type": "api_key", "key": "test-key"}}"#).unwrap();
     store_key();
-    assert_eq!(a.prompt("greet me later")["error"], Value::Null);
-    let id = list(&a)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(a.prompt("greet me later").at("error"), &Value::Null);
+    let id = list(&a)[0].at("id").as_str().unwrap().to_string();
     std::fs::remove_file(&auth).unwrap();
     set_clock(&clock, T0 + HOUR + 5);
     for _ in 0..2 {
@@ -277,9 +278,9 @@ fn session_core_schedule_fire_that_cannot_start_counts_nothing_and_answers_the_e
     let listed = list(&a);
     assert_eq!(
         (
-            listed[0]["runs"].clone(),
-            listed[0]["state"].clone(),
-            listed[0]["nextDue"].clone()
+            listed[0].at("runs").clone(),
+            listed[0].at("state").clone(),
+            listed[0].at("nextDue").clone()
         ),
         (json!(0), json!("active"), json!(T0 + HOUR))
     );
@@ -288,8 +289,8 @@ fn session_core_schedule_fire_that_cannot_start_counts_nothing_and_answers_the_e
     let sets = || {
         a.writes()
             .into_iter()
-            .filter(|w| w["namespace"] == NAMESPACE && w["op"] == "set")
-            .map(|w| (w["value"]["runs"].clone(), w["value"]["state"].clone()))
+            .filter(|w| w.at("namespace").as_str() == Some(NAMESPACE) && w.at("op").as_str() == Some("set"))
+            .map(|w| (w.at("value").at("runs").clone(), w.at("value").at("state").clone()))
             .collect::<Vec<_>>()
     };
     assert_eq!(sets(), vec![(json!(0), json!("active"))]);
@@ -306,7 +307,7 @@ fn session_core_schedule_fire_that_cannot_start_counts_nothing_and_answers_the_e
 
 #[test]
 fn session_core_schedule_loop_and_watch_python_bridge_and_topic_changes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let code = "\
 loop_id = await schedule.loop('5m', 'check local task', name='loop', max_runs=2)
@@ -331,22 +332,22 @@ print([(s['name'], s['operation']['type'], s['maxRuns']) for s in await schedule
     assert!(results.contains("('loop', 'loop', 2)"), "{results}");
     assert!(results.contains("('watch', 'pr', 100)"), "{results}");
     a.prompt("an unrelated question");
-    assert!(list(&a).iter().all(|s| s["state"] == "active"));
-    let loop_id = list(&a).iter().find(|s| s["name"] == "loop").unwrap()["id"]
+    assert!(list(&a).iter().all(|s| s.at("state").as_str() == Some("active")));
+    let loop_id = list(&a).iter().find(|s| s.at("name").as_str() == Some("loop")).unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
     set_clock(&clock, T0 + 300_000);
-    assert_eq!(fire(&a, &loop_id, T0 + 300_000)["fired"], true);
+    assert_eq!(fire(&a, &loop_id, T0 + 300_000).at("fired").as_bool(), Some(true));
     a.events.wait_count("run_end", 3);
     a.call(Op::ScheduleCancel { id: "watch".into() }).unwrap();
     a.call(Op::ScheduleCancel { id: loop_id }).unwrap();
-    assert!(list(&a).iter().all(|s| s["state"] == "cancelled"));
+    assert!(list(&a).iter().all(|s| s.at("state").as_str() == Some("cancelled")));
 }
 
 #[test]
 fn session_core_schedule_cancel_suppresses_already_queued_final_loop_turn() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let (release, released) = std::sync::mpsc::channel::<()>();
     let replies = [
@@ -374,8 +375,8 @@ fn session_core_schedule_cancel_suppresses_already_queued_final_loop_turn() {
     .unwrap();
     a.requests
         .wait("long request", |requests| (requests.len() >= 3).then_some(()));
-    let id = list(&a)[0]["id"].as_str().unwrap().to_string();
-    assert_eq!(fire(&a, &id, T0 + 60_000)["fired"], true);
+    let id = list(&a)[0].at("id").as_str().unwrap().to_string();
+    assert_eq!(fire(&a, &id, T0 + 60_000).at("fired").as_bool(), Some(true));
     a.call(Op::ScheduleCancel { id }).unwrap();
     release.send(()).unwrap();
     a.events.wait_count("run_end", 2);
@@ -388,7 +389,7 @@ fn session_core_schedule_cancel_suppresses_already_queued_final_loop_turn() {
 #[test]
 fn session_core_pr_watch_polls_code_only_then_wakes_model_for_changed_ci() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let gh = dir.path().join("gh");
     std::fs::write(&gh,format!("#!{}\n", kernel::env::python(|name| std::env::var(name).ok())) + r"import json, pathlib, sys
@@ -428,16 +429,16 @@ else:
     ]);
     let a = actor(script, config);
     a.prompt("keep watching this PR");
-    let id = list(&a)[0]["id"].as_str().unwrap().to_string();
-    assert_eq!(fire(&a, &id, T0)["fired"], false);
+    let id = list(&a)[0].at("id").as_str().unwrap().to_string();
+    assert_eq!(fire(&a, &id, T0).at("fired").as_bool(), Some(false));
     set_clock(&clock, T0 + 60_000);
-    assert_eq!(fire(&a, &id, T0 + 60_000)["fired"], false);
+    assert_eq!(fire(&a, &id, T0 + 60_000).at("fired").as_bool(), Some(false));
     assert_eq!(a.requests().len(), 2); // one tool turn + confirmation only, no poll model call
     assert!(schedule_messages(&a).is_empty());
     a.prompt("another topic");
     status("SUCCESS");
     set_clock(&clock, T0 + 120_000);
-    assert_eq!(fire(&a, &id, T0 + 120_000)["fired"], true);
+    assert_eq!(fire(&a, &id, T0 + 120_000).at("fired").as_bool(), Some(true));
     a.events.wait_count("run_end", 3);
     assert_eq!(a.requests().len(), 4);
     assert_eq!(schedule_messages(&a).len(), 1);
@@ -458,7 +459,7 @@ fn text_at(answer: &str, input: u64) -> String {
         json!({"type": "message_stop"}),
     ]
     .iter()
-    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+    .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
     .collect()
 }
 
@@ -466,7 +467,7 @@ fn text_at(answer: &str, input: u64) -> String {
 /// after it still ends in the schedule's prompt.
 #[test]
 fn session_core_schedule_fire_that_compacts_first_still_sends_its_prompt() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let clock = clock(dir.path());
     let prompt = format!("check the build {}", "x".repeat(2_000));
     let create = format!("sid = await schedule.every('1h', {prompt:?}, name='build')\nprint(sid)");
@@ -481,16 +482,16 @@ fn session_core_schedule_fire_that_compacts_first_still_sends_its_prompt() {
     setup.settings = Some(json!({"compaction": {"reserveTokens": 900_000, "keepRecentTokens": 1},
         "refine": {"auto": false}}));
     let a = actor(script, setup);
-    assert_eq!(a.prompt("watch the build")["error"], Value::Null);
+    assert_eq!(a.prompt("watch the build").at("error"), &Value::Null);
     assert!(a.events("compaction_end").is_empty(), "compacted before the fire");
-    let id = list(&a)[0]["id"].as_str().unwrap().to_string();
+    let id = list(&a)[0].at("id").as_str().unwrap().to_string();
     set_clock(&clock, T0 + HOUR + 5_000);
-    assert_eq!(fire(&a, &id, T0 + HOUR)["fired"], true);
+    assert_eq!(fire(&a, &id, T0 + HOUR).at("fired").as_bool(), Some(true));
     a.events.wait_count("run_end", 2);
     assert_eq!(a.events("compaction_end").len(), 1, "{:?}", a.events("compaction_end"));
     let requests = a.requests();
     assert_eq!(requests.len(), 4);
-    let last = requests[3]["messages"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["role"], "user", "{last}");
+    let last = requests[3].at("messages").as_array().unwrap().last().unwrap();
+    assert_eq!(last.at("role").as_str(), Some("user"), "{last}");
     assert_eq!(user_texts(&requests[3]).last().unwrap(), &json!(prompt));
 }

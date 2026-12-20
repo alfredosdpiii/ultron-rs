@@ -12,7 +12,8 @@ use crate::common;
 use common::{runtime, wait_until};
 use host::{AllowAll, Host, JobEnd};
 use kernel::{HostHandler, Kernel, KernelOptions, Signal, Status};
-use serde_json::{Map, Value};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -23,13 +24,13 @@ struct Lane {
 }
 
 impl HostHandler for Lane {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         self.host.handle_lane(&self.lane, kind, payload, signal)
     }
 }
 
 struct Fixture {
-    dir: tempfile::TempDir,
+    dir: crate::common::temp::TempDir,
     host: Arc<Host>,
     ends: Arc<Mutex<Vec<JobEnd>>>,
     root: Arc<Mutex<Option<String>>>,
@@ -37,7 +38,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::common::temp::tempdir().unwrap();
         let host = Arc::new(Host::new(
             dir.path(),
             dir.path().join(".jobs"),
@@ -157,10 +158,10 @@ fn acceptance_a56_an_unawaited_job_reports_its_end_once_with_a_bounded_summary_a
     );
     assert_eq!(end.record.root_id.as_deref(), Some("turn:run-1"));
     let event = end.event().expect("an unawaited end is announced");
-    assert_eq!(event["kind"], "job_done");
-    assert_eq!(event["summary"], "exit 0; line one | 12 passed");
-    assert_eq!(event["rootId"], "turn:run-1");
-    assert_eq!(event["lane"], "main");
+    assert_eq!(event.at("kind"), "job_done");
+    assert_eq!(event.at("summary"), "exit 0; line one | 12 passed");
+    assert_eq!(event.at("rootId"), "turn:run-1");
+    assert_eq!(event.at("lane"), "main");
     assert_eq!(
         ok(
             &k,

@@ -3,11 +3,12 @@
 //! budgets, recorded by fixtures/generate-request-settings.mjs) through `lane::Provider` with the settings applied,
 //! and checks the `options.x ?? settings.x` precedence and the invalid-timeout failure.
 
+use crate::common::JsonExt;
 use std::sync::{Arc, Mutex};
 
 use agent::StreamFn;
 use ai::http::{BoxFuture, HttpRequest, HttpResponse, Transport};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::lane::Provider;
 use session_core::request_settings::RequestSettings;
 
@@ -22,29 +23,25 @@ impl Transport for Capture {
 }
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/request-settings.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/request-settings.json")).unwrap()
 }
 
 fn stream(provider: &Provider, model: &ai::Model, options: &ai::SimpleStreamOptions) -> ai::AssistantMessage {
-    let context: ai::TranscriptContext = serde_json::from_value(json!({
+    let context: ai::TranscriptContext = ultron_json::JsonDecode::from_json(&json!({
         "messages": [{"role": "user", "content": "hi", "timestamp": 1}]
     }))
     .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(provider.stream(model, &context, options, &mut sink))
+    ultron_async::block_on(provider.stream(model, &context, options, &mut sink))
 }
 
 #[test]
 fn session_core_thinking_budgets_setting_reaches_the_request_like_ts() {
     let fixture = fixture();
-    let model: ai::Model = serde_json::from_value(fixture["model"].clone()).unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
+    let model: ai::Model = ultron_json::JsonDecode::from_json(fixture.at("model")).unwrap();
+    for case in fixture.at("cases").as_array().unwrap() {
         let capture = Arc::new(Capture::default());
-        let settings = match &case["thinkingBudgets"] {
+        let settings = match case.at("thinkingBudgets") {
             Value::Null => json!({}),
             budgets => json!({ "thinkingBudgets": budgets }),
         };
@@ -54,11 +51,11 @@ fn session_core_thinking_budgets_setting_reaches_the_request_like_ts() {
         let mut options = ai::SimpleStreamOptions::default();
         options.base.api_key = Some("sk-ant-api-fixture".into());
         options.base.max_retries = Some(0);
-        options.reasoning = case["reasoning"].as_str().map(str::to_string);
+        options.reasoning = case.at("reasoning").as_str().map(str::to_string);
         stream(&provider, &model, &options);
-        let body: Value = serde_json::from_str(&capture.0.lock().unwrap()[0]).unwrap();
-        assert_eq!(body["thinking"], case["thinking"], "{case}");
-        assert_eq!(body["max_tokens"], case["max_tokens"], "{case}");
+        let body: Value = ultron_json::from_json_str(&capture.0.lock().unwrap()[0]).unwrap();
+        assert_eq!(body.at("thinking"), case.at("thinking"), "{case}");
+        assert_eq!(body.at("max_tokens"), case.at("max_tokens"), "{case}");
     }
 }
 
@@ -96,7 +93,7 @@ fn session_core_request_settings_fill_only_what_the_request_leaves_unset() {
 #[test]
 fn session_core_invalid_websocket_timeout_setting_fails_the_request() {
     let fixture = fixture();
-    let model: ai::Model = serde_json::from_value(fixture["model"].clone()).unwrap();
+    let model: ai::Model = ultron_json::JsonDecode::from_json(fixture.at("model")).unwrap();
     let capture = Arc::new(Capture::default());
     let provider =
         Provider::new()

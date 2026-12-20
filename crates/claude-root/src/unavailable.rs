@@ -18,14 +18,14 @@ use crate::shared_world::SharedWorld;
 use harness::chat::host_ops::SWARM_KINDS;
 use kernel_apis::ApiModule;
 use kernel_apis::prompt_schedule::ScheduleModule;
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::compose::Stack;
 use session_core::request_layer::{Next, RequestLayer};
 use session_journal::run::MAIN_LANE;
 use std::sync::{Arc, Weak};
 
 /// Why a Claude Code subagent's server cannot serve `kind` with `payload`, if it cannot.
-pub fn child_refusal(kind: &str, payload: &Map<String, Value>) -> Option<String> {
+pub fn child_refusal(kind: &str, payload: &Map) -> Option<String> {
     if is_keep_spawn(kind, payload) || kind == "rlm.ask" {
         return Some(subagent_refusal(kind));
     }
@@ -37,7 +37,7 @@ pub fn child_refusal(kind: &str, payload: &Map<String, Value>) -> Option<String>
 }
 
 /// An `rlm.spawn` passed on; the subagent's name is remembered from its answer.
-fn spawn(world: &SharedWorld, kind: &str, payload: Map<String, Value>, next: Next<'_>) -> Result<Value, String> {
+fn spawn(world: &SharedWorld, kind: &str, payload: Map, next: Next<'_>) -> Result<Value, String> {
     let answer = next(payload)?;
     if kind == "rlm.spawn" {
         world.spawned(&answer);
@@ -54,7 +54,7 @@ pub fn root_layer(
     stack: Weak<Stack>,
 ) -> RequestLayer {
     Arc::new(
-        move |lane: &str, kind: &str, payload: Map<String, Value>, next: Next<'_>| {
+        move |lane: &str, kind: &str, payload: Map, next: Next<'_>| {
             if kind.starts_with("schedule.") {
                 if lane != MAIN_LANE {
                     return Err(format!("{kind} is available to the root agent only"));
@@ -87,7 +87,7 @@ pub fn root_layer(
 /// are answered, everything else passed on.
 pub fn child_layer(world: Arc<SharedWorld>) -> RequestLayer {
     Arc::new(
-        move |lane: &str, kind: &str, payload: Map<String, Value>, next: Next<'_>| {
+        move |lane: &str, kind: &str, payload: Map, next: Next<'_>| {
             if let Some(error) = child_refusal(kind, &payload) {
                 return Err(error);
             }

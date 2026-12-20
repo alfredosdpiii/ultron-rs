@@ -5,6 +5,7 @@
 //! (`kernel_apis::context_control` wired into the root lane by `session_core::core::context_lane`), while every other
 //! request extends the previous one byte for byte.
 
+use crate::common::JsonExt;
 use crate::common;
 
 use common::{HANG, Install, Provider, Reply, Request};
@@ -45,7 +46,7 @@ fn acceptance_a56_collapse_on_return_rewrites_only_the_newest_cell_output() {
         .iter()
         .filter(|r| first_user(r) == ROOT)
         .map(|r| {
-            r.body["messages"]
+            r.body.at("messages")
                 .as_array()
                 .unwrap()
                 .iter()

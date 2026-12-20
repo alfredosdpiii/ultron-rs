@@ -2,9 +2,10 @@
 //! with its prompt, each turn's stream is journaled as it arrives, assistant messages and tool results commit as
 //! entries, and the run finishes with its outcome. Print, JSON and RPC runs write the same records.
 
+use crate::json_ext::JsonExt;
 use agent::AgentEvent;
 use ai::{AssistantMessageEvent, Message};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::Session;
 use session_journal::run::Run;
 
@@ -118,7 +119,7 @@ impl RunJournal {
     }
 
     fn commit_assistant_event(&mut self, session: &mut Session, message: &ai::AssistantMessage) {
-        if let Ok(value) = serde_json::to_value(message) {
+        let value = ultron_json::JsonEncode::to_json(message); {
             let count = !self.ledger_counts_turns;
             self.apply(session, |run, s| {
                 if count {
@@ -130,7 +131,7 @@ impl RunJournal {
     }
 
     fn commit_tool_result_event(&mut self, session: &mut Session, result: &ai::ToolResultMessage) {
-        if let Ok(value) = serde_json::to_value(result) {
+        let value = ultron_json::JsonEncode::to_json(result); {
             self.apply(session, |run, s| {
                 run.tool_finished(s, &result.tool_call_id, value.clone())
             });
@@ -265,7 +266,7 @@ impl RunJournal {
         self.apply(session, |run, s| run.compaction_usage(s, usage));
     }
 
-    pub fn complete_compaction(&mut self, session: &mut Session, id: &str, entry: serde_json::Map<String, Value>) {
+    pub fn complete_compaction(&mut self, session: &mut Session, id: &str, entry: ultron_json::JsonMap) {
         self.apply(session, |run, s| run.complete_compaction(s, id, entry));
     }
 
@@ -273,7 +274,7 @@ impl RunJournal {
     pub fn complete_compaction_from_hook(
         &mut self,
         session: &mut Session,
-        entry: serde_json::Map<String, Value>,
+        entry: ultron_json::JsonMap,
         usage: Option<Value>,
     ) -> Option<String> {
         let mut id = None;
@@ -311,18 +312,18 @@ impl RunJournal {
 /// response so far, sent once per delta, made streaming quadratic in its length.
 pub fn update_fields(message: &agent::AgentMessage, event: &AssistantMessageEvent) -> (Value, Value) {
     let mut frame = frame_source(event).unwrap_or(Value::Null);
-    if frame["type"] == "toolcall_start"
-        && let Some(index) = frame["contentIndex"].as_u64()
+    if frame.at("type").as_str() == Some("toolcall_start")
+        && let Some(index) = frame.at("contentIndex").as_u64()
     {
-        let call = frame["partial"]["content"][index as usize].clone();
-        frame["id"] = call["id"].clone();
-        frame["toolName"] = call["name"].clone();
+        let call = frame.at("partial").at("content").idx(index as usize).clone();
+        frame.set("id", call.at("id").clone());
+        frame.set("toolName", call.at("name").clone());
     }
     if let Some(map) = frame.as_object_mut() {
-        map.shift_remove("partial");
+        map.remove("partial");
     }
     let usage = match message {
-        ai::Message::Assistant(assistant) => serde_json::to_value(&assistant.usage).unwrap_or(Value::Null),
+        ai::Message::Assistant(assistant) => ultron_json::JsonEncode::to_json(&assistant.usage),
         _ => Value::Null,
     };
     (frame, usage)
@@ -342,7 +343,7 @@ pub fn frame_source(event: &AssistantMessageEvent) -> Option<Value> {
         ToolCallDelta {
             content_index, delta, ..
         } => ("toolcall_delta", content_index, delta),
-        other => return serde_json::to_value(other).ok(),
+        other => return Some(ultron_json::JsonEncode::to_json(&other)),
     };
     Some(json!({"type": kind, "contentIndex": index, "delta": delta}))
 }

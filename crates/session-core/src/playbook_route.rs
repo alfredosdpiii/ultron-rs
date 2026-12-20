@@ -14,8 +14,9 @@
 //! pasted material (a web page, a traceback, a report) whose words are not the user's, so only its first and last
 //! [`EDGE_WORDS`] words are read: the request stands before or after the paste.
 
-use regex::Regex;
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_regex::Regex;
+use ultron_json::{JsonValue as Value};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -282,7 +283,7 @@ fn route_allowed(file: &str, question: bool, document: bool) -> bool {
 pub fn shown(entries: &[Value]) -> Vec<String> {
     session_journal::context::custom_details_since_compaction(entries, PLAYBOOK_CUSTOM_TYPE)
         .into_iter()
-        .filter_map(|details| details["playbook"].as_str().map(str::to_string))
+        .filter_map(|details| details.at("playbook").as_str().map(str::to_string))
         .collect()
 }
 

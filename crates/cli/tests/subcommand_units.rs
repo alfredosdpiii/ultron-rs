@@ -1,8 +1,9 @@
 //! Literal expectations for the JavaScript semantics and helpers the ported subcommands print with (values checked
 //! against Node: `String.prototype.replace`, `JSON.stringify(v, null, "\t")`).
 
+use crate::json_ext::JsonExt;
 use cli::js::replace_first;
-use serde_json::json;
+
 
 #[test]
 fn cli_js_replace_first_expands_dollar_patterns() {
@@ -16,7 +17,7 @@ fn cli_js_replace_first_expands_dollar_patterns() {
 
 #[test]
 fn cli_mcp_edit_keeps_indentation_and_js_key_order() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let path = tmp.path().join("nested/mcp.json");
     let config = |c: &str| json!({ "command": c }).as_object().unwrap().clone();
     assert!(!mcp::edit::add_server_config(&path, "a", config("x")).unwrap());
@@ -93,7 +94,7 @@ fn cli_usage_log_usage_matches_session_log() {
 /// Number("0o17") === 15, Number("0b1") === 1, Number(" 7 ") === 7, and Number("1_0") and Number("-0x10") are NaN.
 #[test]
 fn cli_usage_last_reads_its_count_like_number() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let root = dir.path().join("sessions");
     std::fs::create_dir_all(&root).unwrap();
     let env = session_core::RunEnv {
@@ -135,7 +136,7 @@ fn cli_usage_last_reads_its_count_like_number() {
 #[test]
 fn cli_mcp_add_reads_the_callback_port_like_number() {
     for (port, want) in [("0x1F90", 8080), (" 8081 ", 8081)] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
         let agent_var = agent.display().to_string();
@@ -158,8 +159,8 @@ fn cli_mcp_add_reads_the_callback_port_like_number() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = cli::mcp_cli::run(&args, &env, &mut out, &mut err);
         assert_eq!(code, Some(0), "{}", String::from_utf8_lossy(&err));
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(agent.join("mcp.json")).unwrap()).unwrap();
-        assert_eq!(saved["mcpServers"]["s"]["oauth"]["callbackPort"], want, "{saved}");
+        let saved: ultron_json::JsonValue =
+            ultron_json::from_json_str(&std::fs::read_to_string(agent.join("mcp.json")).unwrap()).unwrap();
+        assert_eq!(saved.at("mcpServers").at("s").at("oauth").at("callbackPort"), want, "{saved}");
     }
 }

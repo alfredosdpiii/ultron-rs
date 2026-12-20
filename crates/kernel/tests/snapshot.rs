@@ -1,36 +1,33 @@
-//! Snapshot and continuity process tests with the real runtime.py.
-//!
-//! `kernel_snapshot_*`: ported from packages/coding-agent/test/ultron-a08-snapshot-restorability.test.ts and
-//! ultron-snapshot-auth.test.ts with their literal expectations. `kernel_continuity_*`: the Rust-only continuity
-//! policy (no TypeScript counterpart): state survives SIGKILL of the kernel, a refused checkpoint is reported, and
-//! names that cannot be restored are reported lost, never silently replaced.
+//! Snapshot and continuity process tests with the real `runtime.py`.
 
-use kernel::{
-    ContinuityPolicy, ContinuityReport, ExecutionResult, Kernel, KernelOptions, LostName, Signal, Status,
-    load_or_create_snapshot_key, sign_snapshot, snapshot::SNAPSHOT_KEY_FILE,
-};
-use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
-}
+use kernel::snapshot::SNAPSHOT_KEY_FILE;
+use kernel::{
+    ContinuityPolicy, ContinuityReport, ExecutionResult, Kernel, KernelOptions, LostName, Signal,
+    Status, load_or_create_snapshot_key, sign_snapshot,
+};
+use ultron_json::{JsonMap, JsonValue};
+
+use crate::common::{TempDir, runtime_path, test_options};
+
+const KEY: [u8; 32] = [7; 32];
+const HANG_GUARD: Duration = Duration::from_secs(120);
 
 fn options(key: &[u8], snapshot_path: Option<&Path>) -> KernelOptions {
-    let mut options = crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime());
-    options.snapshot_key = Some(key.to_vec());
-    options.snapshot_path = snapshot_path.map(Path::to_path_buf);
-    options
+    let mut opts = test_options(env!("CARGO_MANIFEST_DIR"), runtime_path());
+    opts.snapshot_key = Some(key.to_vec());
+    opts.snapshot_path = snapshot_path.map(Path::to_path_buf);
+    opts
 }
 
-fn kernel_with(options: KernelOptions) -> Kernel {
+fn kernel_with(opts: KernelOptions) -> Kernel {
     Kernel::new(
-        options,
-        Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null)),
+        opts,
+        Arc::new(|_: &str, _: JsonMap, _: &Signal| Ok(JsonValue::Null)),
     )
     .unwrap()
 }
@@ -52,10 +49,11 @@ fn value(kernel: &Kernel, code: &str) -> String {
 }
 
 fn evalue(result: &ExecutionResult) -> String {
-    result.error.as_ref().map_or_default(|error| error.evalue.clone())
+    result
+        .error
+        .as_ref()
+        .map_or_default(|error| error.evalue.clone())
 }
-
-const KEY: [u8; 32] = [7; 32];
 
 const PLAIN_DATA: &str = r#"
 plain = {
@@ -82,6 +80,7 @@ sock = socket.socket()
 class Point:
     def __init__(self, x):
         self.x = x
+
 instance = Point(1)
 module = math
 class Color(str, enum.Enum):
@@ -108,8 +107,9 @@ const UNSUPPORTED_NAMES: [&str; 11] = [
     "str_subclass",
 ];
 
-/// Bound by a top-level def, class or import: saved as that statement and run again on restore.
-const DEFINED_NAMES: [&str; 7] = ["Color", "Point", "enum", "function", "math", "socket", "tempfile"];
+const DEFINED_NAMES: [&str; 7] = [
+    "Color", "Point", "enum", "function", "math", "socket", "tempfile",
+];
 
 const RESTORED_NAMES: [&str; 8] = [
     "blob",
@@ -122,20 +122,71 @@ const RESTORED_NAMES: [&str; 8] = [
     "tags",
 ];
 
+fn kill(pid: u32) {
+    proc_shim::kill(i32::try_from(pid).unwrap(), proc_shim::sys::SIGKILL).unwrap();
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + HANG_GUARD;
+    while !ready() {
+        assert!(
+            Instant::now() < deadline,
+            "condition not reached in {HANG_GUARD:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn continuous(path: &Path, min_interval: Duration) -> Kernel {
+    let mut opts = options(&KEY, Some(path));
+    opts.continuity = Some(ContinuityPolicy { min_interval });
+    kernel_with(opts)
+}
+
+fn checkpointed(kernel: &Kernel, name: &str) {
+    wait_until(|| {
+        kernel.checkpoint().is_some_and(|checkpoint| {
+            checkpoint
+                .saved
+                .iter()
+                .chain(&checkpoint.skipped)
+                .any(|saved| saved == name)
+        })
+    });
+}
+
+fn restarted(kernel: &Kernel, old: u32) {
+    wait_until(|| kernel.is_running() && kernel.pid().is_some_and(|pid| pid != old));
+}
+
+fn lost(name: &str, reason: &str) -> LostName {
+    LostName {
+        name: name.into(),
+        reason: reason.into(),
+    }
+}
+
 #[test]
-fn kernel_snapshot_type_matrix_saves_plain_data_and_reports_every_unsupported_name() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_type_matrix_saves_and_skips() {
+    let directory = TempDir::new("kernel-snap-matrix");
     let path = directory.path().join("kernel.snapshot");
     let source = kernel(&KEY, Some(&path));
     value(&source, PLAIN_DATA);
     value(&source, UNSUPPORTED);
     let saved = source.snapshot(None).unwrap();
     assert_eq!(saved.result.status, Status::Ok);
+
     let report = saved.snapshot.unwrap();
-    let mut saved: Vec<&str> = RESTORED_NAMES.iter().chain(&DEFINED_NAMES).copied().collect();
-    saved.sort();
-    assert_eq!(report.saved, saved);
+    let mut expected_saved: Vec<&str> = RESTORED_NAMES
+        .iter()
+        .chain(&DEFINED_NAMES)
+        .copied()
+        .collect();
+    expected_saved.sort();
+
+    assert_eq!(report.saved, expected_saved);
     assert_eq!(report.skipped, UNSUPPORTED_NAMES);
+
     let reason = |name: &str| report.reason(name).unwrap().to_string();
     assert!(reason("lambda_value").contains("unsupported type builtins.function"));
     assert!(reason("generator").contains("unsupported type builtins.generator"));
@@ -148,30 +199,45 @@ fn kernel_snapshot_type_matrix_saves_plain_data_and_reports_every_unsupported_na
     assert!(reason("shared_b").contains("aliases mutable data of shared_a"));
     assert!(reason("shared_a").contains("aliases mutable data of shared_b"));
     assert!(reason("huge").contains("not encodable"));
-    // Line 1 is the host signature, line 2 the kernel's digest header, line 3 the body.
+
     let text = std::fs::read_to_string(&path).unwrap();
-    let body: Value = serde_json::from_str(text.split('\n').nth(2).unwrap()).unwrap();
-    let mut names: Vec<&String> = body["names"].as_object().unwrap().keys().collect();
+    let body = ultron_json::parse(text.split('\n').nth(2).unwrap()).unwrap();
+    let mut names: Vec<&String> = body
+        .get("names")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
     names.sort();
     assert_eq!(names, RESTORED_NAMES);
-    let defined: Vec<&str> = body["defs"]
-        .as_array()
-        .unwrap()
+
+    let defs_arr = body.get("defs").unwrap().as_array().unwrap();
+    let defined: Vec<&str> = defs_arr
         .iter()
-        .map(|pair| pair[0].as_str().unwrap())
+        .map(|pair| pair.get_index(0).and_then(JsonValue::as_str).unwrap())
         .collect();
     assert_eq!(
         defined,
         ["math", "socket", "tempfile", "enum", "function", "Point", "Color"]
     );
+
     let target = kernel(&KEY, None);
-    assert_eq!(target.restore(Some(&path)).unwrap().result.status, Status::Ok);
     assert_eq!(
-        value(&target, "(function(1), Point(2).x, Color('red').name, math.floor(1.5))"),
+        target.restore(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
+    assert_eq!(
+        value(
+            &target,
+            "(function(1), Point(2).x, Color('red').name, math.floor(1.5))"
+        ),
         "(2, 2, 'RED', 1)"
     );
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    // No unsigned or temporary file is left beside it.
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let leftovers: Vec<_> = std::fs::read_dir(directory.path())
         .unwrap()
         .flatten()
@@ -181,8 +247,8 @@ fn kernel_snapshot_type_matrix_saves_plain_data_and_reports_every_unsupported_na
 }
 
 #[test]
-fn kernel_snapshot_forged_digests_truncation_and_non_data_values_are_refused() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_forged_and_truncated_refused() {
+    let directory = TempDir::new("kernel-snap-forged");
     let path = directory.path().join("kernel.snapshot");
     let target = kernel(&KEY, None);
     value(&target, "marker = 1");
@@ -199,30 +265,44 @@ fn kernel_snapshot_forged_digests_truncation_and_non_data_values_are_refused() {
             "{refused:?}"
         );
     }
-    // A truncated snapshot fails the signature.
-    assert_eq!(target.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        target.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, &text[..text.len() - 5]).unwrap();
-    assert!(evalue(&target.restore(Some(&path)).unwrap().result).contains("HMAC signature mismatch"));
-    // Even a holder of the signing key cannot smuggle non-data values past validation.
+    assert!(
+        evalue(&target.restore(Some(&path)).unwrap().result).contains("HMAC signature mismatch")
+    );
+
     let body = r#"{"names":{"injected":{"$object":["os","system"]}},"skipped":[],"reasons":{}}"#;
-    let digest: String = Sha256::digest(body).iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest = ultron_hash::sha256_hex(body.as_bytes());
     let header = format!(
         r#"{{"format":"ultron-rlm-snapshot","version":2,"sha256":"{digest}","bytes":{}}}"#,
         body.len()
     );
-    std::fs::write(&path, sign_snapshot(&KEY, format!("{header}\n{body}").as_bytes())).unwrap();
+    std::fs::write(
+        &path,
+        sign_snapshot(&KEY, format!("{header}\n{body}").as_bytes()),
+    )
+    .unwrap();
     assert!(evalue(&target.restore(Some(&path)).unwrap().result).contains("unknown tag"));
-    assert_eq!(value(&target, "('injected' in globals(), marker)"), "(False, 1)");
+    assert_eq!(
+        value(&target, "('injected' in globals(), marker)"),
+        "(False, 1)"
+    );
 }
 
 #[test]
-fn kernel_snapshot_forged_body_with_recomputed_sha256_is_refused_and_unsigned_files_too() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_forged_body_and_unsigned() {
+    let directory = TempDir::new("kernel-snap-unsigned");
     let path = directory.path().join("lane.snapshot");
     let source = kernel(&KEY, None);
     value(&source, "state['n'] = 1\nbalance = 100");
-    assert_eq!(source.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        source.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.split('\n')
@@ -233,16 +313,15 @@ fn kernel_snapshot_forged_body_with_recomputed_sha256_is_refused_and_unsigned_fi
     let lines: Vec<&str> = text.split('\n').collect();
     let forged = lines[2].replace("100", "999999");
     assert_ne!(forged, lines[2]);
-    let digest: String = Sha256::digest(&forged)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+
+    let digest = ultron_hash::sha256_hex(forged.as_bytes());
     let header = format!(
         r#"{{"format":"ultron-rlm-snapshot","version":2,"sha256":"{digest}","bytes":{}}}"#,
         forged.len()
     );
     let original = text.clone();
     std::fs::write(&path, format!("{}\n{header}\n{forged}", lines[0])).unwrap();
+
     let target = kernel(&KEY, None);
     value(&target, "marker = 'kept'");
     let refused = target.restore(Some(&path)).unwrap();
@@ -255,8 +334,11 @@ fn kernel_snapshot_forged_body_with_recomputed_sha256_is_refused_and_unsigned_fi
         "('kept', False, {})"
     );
 
-    // Unsigned (pre-signing v2) files are refused, explicitly and at startup.
-    std::fs::write(&path, original.split('\n').skip(1).collect::<Vec<_>>().join("\n")).unwrap();
+    std::fs::write(
+        &path,
+        original.split('\n').skip(1).collect::<Vec<_>>().join("\n"),
+    )
+    .unwrap();
     let message = evalue(&target.restore(Some(&path)).unwrap().result);
     assert!(
         message.contains("missing host signature (unsigned snapshots"),
@@ -266,35 +348,43 @@ fn kernel_snapshot_forged_body_with_recomputed_sha256_is_refused_and_unsigned_fi
     let configured = kernel(&KEY, Some(&path));
     let failure = configured.execute("1", None, None).unwrap_err();
     assert!(
-        failure.message().starts_with("RLM kernel startup restore failed: "),
+        failure
+            .message()
+            .starts_with("RLM kernel startup restore failed: "),
         "{failure}"
     );
     assert!(failure.message().contains("missing host signature"), "{failure}");
 }
 
 #[test]
-fn kernel_snapshot_valid_restore_and_foreign_key_refusal() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_valid_and_foreign_key() {
+    let directory = TempDir::new("kernel-snap-foreign");
     let path = directory.path().join("lane.snapshot");
     let key = load_or_create_snapshot_key(directory.path()).unwrap();
     let source = kernel(&key, None);
     value(&source, "state['n'] = 1\nbalance = 100");
-    assert_eq!(source.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        source.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let target = kernel(&key, None);
     let restored = target.restore(Some(&path)).unwrap();
     assert_eq!(restored.result.status, Status::Ok);
     assert_eq!(restored.restore.unwrap().restored, ["balance", "state"]);
     assert_eq!(value(&target, "(balance, state)"), "(100, {'n': 1})");
-    let stranger_dir = tempfile::tempdir().unwrap();
-    let stranger = kernel(&load_or_create_snapshot_key(stranger_dir.path()).unwrap(), None);
-    assert!(evalue(&stranger.restore(Some(&path)).unwrap().result).contains("HMAC signature mismatch"));
+    let stranger_dir = TempDir::new("kernel-snap-stranger");
+    let stranger = kernel(
+        &load_or_create_snapshot_key(stranger_dir.path()).unwrap(),
+        None,
+    );
+    assert!(
+        evalue(&stranger.restore(Some(&path)).unwrap().result).contains("HMAC signature mismatch")
+    );
 }
 
-/// A snapshot whose stored agent classes cannot be defined again is refused without changing the namespace, as
-/// `restore_snapshot` promises.
 #[test]
-fn kernel_snapshot_restore_that_fails_to_rehydrate_changes_nothing() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_failed_rehydrate_no_change() {
+    let directory = TempDir::new("kernel-snap-rehydrate");
     let path = directory.path().join("lane.snapshot");
     let key = load_or_create_snapshot_key(directory.path()).unwrap();
     let source = kernel(&key, None);
@@ -302,7 +392,10 @@ fn kernel_snapshot_restore_that_fails_to_rehydrate_changes_nothing() {
         &source,
         "state = {'__agents__': {'classes': [1], 'instances': {}}}\nbalance = 100",
     );
-    assert_eq!(source.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        source.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let target = kernel(&key, None);
     value(&target, "state['n'] = 1\nbalance = 5");
     let refused = target.restore(Some(&path)).unwrap();
@@ -311,8 +404,8 @@ fn kernel_snapshot_restore_that_fails_to_rehydrate_changes_nothing() {
 }
 
 #[test]
-fn kernel_snapshot_profile_key_is_created_once_private_and_stable() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_profile_key_private_stable() {
+    let directory = TempDir::new("kernel-snap-key");
     let key = load_or_create_snapshot_key(directory.path()).unwrap();
     let path = directory.path().join(SNAPSHOT_KEY_FILE);
     assert_eq!(key.len(), 32);
@@ -324,12 +417,18 @@ fn kernel_snapshot_profile_key_is_created_once_private_and_stable() {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     );
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert_eq!(load_or_create_snapshot_key(directory.path()).unwrap(), key);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(load_or_create_snapshot_key(directory.path()).unwrap(), key);
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    let other = tempfile::tempdir().unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let other = TempDir::new("kernel-snap-other-key");
     assert_ne!(load_or_create_snapshot_key(other.path()).unwrap(), key);
     std::fs::write(&path, "not a key").unwrap();
     let error = load_or_create_snapshot_key(directory.path()).unwrap_err();
@@ -337,17 +436,26 @@ fn kernel_snapshot_profile_key_is_created_once_private_and_stable() {
 }
 
 #[test]
-fn kernel_snapshot_key_never_reaches_the_kernel_or_the_file() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_key_never_reaches_kernel() {
+    let directory = TempDir::new("kernel-snap-keyleak");
     let key = load_or_create_snapshot_key(directory.path()).unwrap();
     let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
     let path = directory.path().join("lane.snapshot");
     let source = kernel(&key, None);
     value(&source, "state['n'] = 1\nbalance = 100");
-    assert_eq!(source.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        source.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let target = kernel(&key, None);
-    assert_eq!(target.restore(Some(&path)).unwrap().result.status, Status::Ok);
-    assert_eq!(target.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        target.restore(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
+    assert_eq!(
+        target.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let probe = [
         "import gc, os, sys".to_string(),
         format!("needle_hex = {:?} + {:?}", &hex[..16], &hex[16..]),
@@ -362,11 +470,23 @@ fn kernel_snapshot_key_never_reaches_the_kernel_or_the_file() {
         "        if needle_hex.encode() in raw or needle_raw in raw: hits.append(name)".into(),
         "    except OSError:".into(),
         "        pass".into(),
-        "if any(found(repr(v)) for k, v in list(globals().items()) if k not in ('needle_hex', 'needle_raw')): hits.append('namespace')".into(),
+        concat!(
+            "if any(found(repr(v)) for k, v in list(globals().items()) ",
+            "if k not in ('needle_hex', 'needle_raw')): hits.append('namespace')"
+        )
+        .into(),
         "for obj in gc.get_objects():".into(),
         "    if obj is needle_hex or obj is needle_raw: continue".into(),
-        "    if isinstance(obj, (bytes, bytearray)) and needle_raw in obj: hits.append('object'); break".into(),
-        "    if isinstance(obj, str) and len(obj) < 1_000_000 and obj is not needle_hex and found(obj) and obj != needle_hex: hits.append('object'); break".into(),
+        concat!(
+            "    if isinstance(obj, (bytes, bytearray)) and needle_raw in obj: ",
+            "hits.append('object'); break"
+        )
+        .into(),
+        concat!(
+            "    if isinstance(obj, str) and len(obj) < 1_000_000 and obj is not needle_hex ",
+            "and found(obj) and obj != needle_hex: hits.append('object'); break"
+        )
+        .into(),
         "hits".into(),
     ]
     .join("\n");
@@ -377,7 +497,7 @@ fn kernel_snapshot_key_never_reaches_the_kernel_or_the_file() {
 }
 
 #[test]
-fn kernel_snapshot_path_must_be_configured_and_continuity_requires_one() {
+fn snapshot_path_required_for_continuity() {
     let unconfigured = kernel(&KEY, None);
     assert_eq!(
         unconfigured.snapshot(None).unwrap_err().message(),
@@ -387,20 +507,27 @@ fn kernel_snapshot_path_must_be_configured_and_continuity_requires_one() {
         unconfigured.restore(None).unwrap_err().message(),
         "RLM snapshot path is not configured"
     );
-    let mut options = options(&KEY, None);
-    options.continuity = Some(ContinuityPolicy::default());
-    let error = Kernel::new(options, Arc::new(kernel::EchoHandler)).err().unwrap();
-    assert_eq!(error.message(), "RLM kernel continuity requires a snapshot path");
+    let mut opts = options(&KEY, None);
+    opts.continuity = Some(ContinuityPolicy::default());
+    let error = Kernel::new(opts, Arc::new(kernel::EchoHandler))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.message(),
+        "RLM kernel continuity requires a snapshot path"
+    );
 }
 
 #[test]
-fn kernel_snapshot_without_continuity_a_started_kernel_that_dies_is_not_restored() {
-    // kernel.ts: once user code could have run, an older checkpoint is never silently resurrected.
-    let directory = tempfile::tempdir().unwrap();
+fn dead_kernel_no_restore_wo_continuity() {
+    let directory = TempDir::new("kernel-snap-nocont");
     let path = directory.path().join("main.snapshot");
     let writer = kernel(&KEY, None);
     value(&writer, "saved = 'old'");
-    assert_eq!(writer.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        writer.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let configured = kernel(&KEY, Some(&path));
     assert_eq!(value(&configured, "saved"), "'old'");
     let pid = configured.pid().unwrap();
@@ -410,56 +537,9 @@ fn kernel_snapshot_without_continuity_a_started_kernel_that_dies_is_not_restored
     assert!(configured.last_recovery().is_none());
 }
 
-fn kill(pid: u32) {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-}
-
-/// A hang guard, never a timing expectation: every wait in these tests is for a condition.
-const HANG_GUARD: Duration = Duration::from_secs(120);
-
-fn wait_until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + HANG_GUARD;
-    while !ready() {
-        assert!(Instant::now() < deadline, "condition not reached in {HANG_GUARD:?}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn continuous(path: &Path, min_interval: Duration) -> Kernel {
-    let mut options = options(&KEY, Some(path));
-    options.continuity = Some(ContinuityPolicy { min_interval });
-    kernel_with(options)
-}
-
-/// Waits until the latest checkpoint saved or skipped `name`.
-fn checkpointed(kernel: &Kernel, name: &str) {
-    wait_until(|| {
-        kernel.checkpoint().is_some_and(|checkpoint| {
-            checkpoint
-                .saved
-                .iter()
-                .chain(&checkpoint.skipped)
-                .any(|saved| saved == name)
-        })
-    });
-}
-
-/// Waits until a new kernel process replaced `old` and finished its startup.
-fn restarted(kernel: &Kernel, old: u32) {
-    wait_until(|| kernel.is_running() && kernel.pid().is_some_and(|pid| pid != old));
-}
-
-fn lost(name: &str, reason: &str) -> LostName {
-    LostName {
-        name: name.into(),
-        reason: reason.into(),
-    }
-}
-
 #[test]
-fn kernel_continuity_state_survives_sigkill_of_an_idle_kernel_and_unsupported_names_are_reported_lost() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_survives_idle_sigkill() {
+    let directory = TempDir::new("kernel-cont-idle");
     let path = directory.path().join("main.snapshot");
     let kernel = continuous(&path, Duration::ZERO);
     value(
@@ -477,7 +557,10 @@ fn kernel_continuity_state_survives_sigkill_of_an_idle_kernel_and_unsupported_na
 
     let reply = kernel
         .execute_cell(
-            "(total + 1, rows[1]['id'], state, 'helper' in globals(), fractions.Fraction(1, 2).numerator, double(4))",
+            concat!(
+                "(total + 1, rows[1]['id'], state, 'helper' in globals(), ",
+                "fractions.Fraction(1, 2).numerator, double(4))"
+            ),
             None,
             None,
         )
@@ -488,9 +571,10 @@ fn kernel_continuity_state_survives_sigkill_of_an_idle_kernel_and_unsupported_na
         Some("(42, 2, {'phase': 'collect'}, False, 1, 8)")
     );
     let report = reply.recovery.clone().expect("recovery report");
-    // The reason is the error the dead kernel's cells got, with its stderr tail.
     let reason = report.reason.clone();
-    assert!(reason.starts_with("RLM kernel exited (SIGKILL); the system out-of-memory killer may have stopped it"));
+    assert!(reason.starts_with(
+        "RLM kernel exited (SIGKILL); the system out-of-memory killer may have stopped it"
+    ));
     assert_eq!(
         report,
         ContinuityReport {
@@ -518,26 +602,26 @@ fn kernel_continuity_state_survives_sigkill_of_an_idle_kernel_and_unsupported_na
         report.render(),
         format!(
             "[RLM kernel restarted after: {reason}]\n\
-         [Restored: double, fractions, rows, state, total]\n\
-         [Lost: helper (unsupported type builtins.function)]\n"
+             [Restored: double, fractions, rows, state, total]\n\
+             [Lost: helper (unsupported type builtins.function)]\n"
         )
     );
     assert_eq!(kernel.last_recovery(), Some(report));
-    // Reported once: the next cell carries no notice.
     let next = kernel.execute_cell("total", None, None).unwrap();
     assert!(next.recovery.is_none());
     assert_eq!(next.result.stderr, "");
 }
 
 #[test]
-fn kernel_continuity_sigkill_during_a_cell_keeps_the_state_before_it() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_sigkill_during_cell() {
+    let directory = TempDir::new("kernel-cont-cell");
     let path = directory.path().join("main.snapshot");
     let kernel = Arc::new(continuous(&path, Duration::ZERO));
     value(&kernel, "before = 'kept'");
     checkpointed(&kernel, "before");
     let old = kernel.pid().unwrap();
     let started = directory.path().join("started");
+
     let running = {
         let kernel = kernel.clone();
         let code = format!(
@@ -546,6 +630,7 @@ fn kernel_continuity_sigkill_during_a_cell_keeps_the_state_before_it() {
         );
         std::thread::spawn(move || kernel.execute(&code, None, None))
     };
+
     wait_until(|| started.exists());
     kill(old);
     let failure = running.join().unwrap().unwrap_err();
@@ -560,34 +645,38 @@ fn kernel_continuity_sigkill_during_a_cell_keeps_the_state_before_it() {
     assert_eq!(reply.result.result.as_deref(), Some("('kept', False)"));
     let report = reply.recovery.unwrap();
     assert!(report.interrupted_cell);
-    // The declared `state` dict is always saved.
     assert_eq!(report.restored, ["before", "state"]);
     assert_eq!(report.lost, []);
-    assert!(
-        report
-            .render()
-            .contains("[The cell running at the failure did not finish; its changes to Python state are lost]\n")
-    );
+    assert!(report.render().contains(
+        "[The cell running at the failure did not finish; \
+         its changes to Python state are lost]\n"
+    ));
 }
 
 #[test]
-fn kernel_continuity_a_tampered_checkpoint_is_refused_and_reported_and_the_kernel_keeps_serving() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_tampered_ckpt_reported() {
+    let directory = TempDir::new("kernel-cont-tamper");
     let path = directory.path().join("main.snapshot");
     let kernel = continuous(&path, Duration::ZERO);
     value(&kernel, "balance = 100\nf = lambda: 1");
     checkpointed(&kernel, "balance");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("100", "999")).unwrap();
+
     let old = kernel.pid().unwrap();
     kill(old);
     restarted(&kernel, old);
+
     let reply = kernel
         .execute_cell("('balance' in globals(), 1 + 1)", None, None)
         .unwrap();
     assert_eq!(reply.result.result.as_deref(), Some("(False, 2)"));
+
     let report = reply.recovery.unwrap();
-    let refusal = "snapshot integrity check failed: HMAC signature mismatch (the snapshot was modified or signed with another profile's key)";
+    let refusal = concat!(
+        "snapshot integrity check failed: HMAC signature mismatch ",
+        "(the snapshot was modified or signed with another profile's key)"
+    );
     assert_eq!(report.restore_error.as_deref(), Some(refusal));
     assert_eq!(report.restored, Vec::<String>::new());
     assert_eq!(
@@ -601,7 +690,7 @@ fn kernel_continuity_a_tampered_checkpoint_is_refused_and_reported_and_the_kerne
     assert!(report.render().contains(&format!(
         "[State not restored ({refusal}); the namespace started empty]\n"
     )));
-    // The next checkpoint replaces the refused one, and later recoveries restore again.
+
     value(&kernel, "balance = 7");
     checkpointed(&kernel, "balance");
     let old = kernel.pid().unwrap();
@@ -609,51 +698,49 @@ fn kernel_continuity_a_tampered_checkpoint_is_refused_and_reported_and_the_kerne
     restarted(&kernel, old);
     let reply = kernel.execute_cell("balance", None, None).unwrap();
     assert_eq!(reply.result.result.as_deref(), Some("7"));
-    // `_` holds the previous cell's value.
     assert_eq!(reply.recovery.unwrap().restored, ["_", "balance", "state"]);
 }
 
 #[test]
-fn kernel_continuity_debounce_reports_unsaved_cells() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_debounce_reports_unsaved() {
+    let directory = TempDir::new("kernel-cont-debounce");
     let path = directory.path().join("main.snapshot");
-    // An interval no test step can outlast: "b" is never checkpointed before the crash, however slow the machine.
     let kernel = continuous(&path, Duration::from_secs(3600));
     value(&kernel, "a = 1");
     checkpointed(&kernel, "a");
-    // Inside the interval: no checkpoint yet, so a crash now loses this cell, and the report says so.
     value(&kernel, "b = 2");
     assert!(!kernel.checkpoint().unwrap().saved.iter().any(|s| s == "b"));
+
     let old = kernel.pid().unwrap();
     kill(old);
     restarted(&kernel, old);
-    let reply = kernel.execute_cell("(a, 'b' in globals())", None, None).unwrap();
+
+    let reply = kernel
+        .execute_cell("(a, 'b' in globals())", None, None)
+        .unwrap();
     assert_eq!(reply.result.result.as_deref(), Some("(1, False)"));
     let report = reply.recovery.unwrap();
     assert_eq!(report.unsaved_cells, 1);
-    assert!(
-        report
-            .render()
-            .contains("[1 completed cell(s) after the last checkpoint are lost; restored values predate them]\n")
-    );
+    assert!(report.render().contains(
+        "[1 completed cell(s) after the last checkpoint are lost; \
+         restored values predate them]\n"
+    ));
 }
 
 #[test]
-fn kernel_continuity_debounce_flushes_when_idle() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_debounce_flushes_idle() {
+    let directory = TempDir::new("kernel-cont-flush");
     let path = directory.path().join("main.snapshot");
     let kernel = continuous(&path, Duration::from_secs(1));
     value(&kernel, "a = 1");
     checkpointed(&kernel, "a");
-    // Within the interval (or past it on a slow machine, when the cell checkpoints at once): once idle, the pending
-    // cell is checkpointed without another call.
     value(&kernel, "b = 2");
     checkpointed(&kernel, "b");
 }
 
 #[test]
-fn kernel_continuity_first_start_reports_what_it_restored_from_an_earlier_process() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_first_start_reports() {
+    let directory = TempDir::new("kernel-cont-first");
     let path = directory.path().join("main.snapshot");
     {
         let first = continuous(&path, Duration::ZERO);
@@ -666,20 +753,22 @@ fn kernel_continuity_first_start_reports_what_it_restored_from_an_earlier_proces
     let report = reply.recovery.unwrap();
     assert_eq!(report.reason, "kernel started from its checkpoint");
     assert_eq!(report.restored, ["kept", "state"]);
-    assert_eq!(report.lost, [lost("sock", "unsupported type socket.socket")]);
+    assert_eq!(
+        report.lost,
+        [lost("sock", "unsupported type socket.socket")]
+    );
 }
 
 #[test]
-fn kernel_continuity_shutdown_does_not_restart() {
-    let directory = tempfile::tempdir().unwrap();
+fn continuity_shutdown_no_restart() {
+    let directory = TempDir::new("kernel-cont-shut");
     let path = directory.path().join("main.snapshot");
     let kernel = continuous(&path, Duration::ZERO);
     value(&kernel, "x = 1");
     checkpointed(&kernel, "x");
     let pid = kernel.pid().unwrap();
     kernel.shutdown();
-    // Reaped: the supervisor's exit thread has seen the death, which is where a continuity restart would start.
-    wait_until(|| !std::path::Path::new(&format!("/proc/{pid}")).exists());
+    wait_until(|| !Path::new(&format!("/proc/{pid}")).exists());
     assert!(kernel.pid().is_none());
     assert!(!kernel.is_running());
     assert_eq!(
@@ -689,20 +778,24 @@ fn kernel_continuity_shutdown_does_not_restart() {
 }
 
 #[test]
-fn kernel_snapshot_changed_after_the_kernel_wrote_it_is_not_signed_and_the_previous_file_stays() {
-    // Model code can rewrite the unsigned file between the kernel's write and the host's signature; the host signs
-    // only bytes whose sha256 the kernel reported (kernel.ts signedSnapshot).
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_changed_mid_write_refused() {
+    let directory = TempDir::new("kernel-snap-midwrite");
     let path = directory.path().join("lane.snapshot");
     let kernel = kernel(&KEY, None);
     value(&kernel, "balance = 100");
-    assert_eq!(kernel.snapshot(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        kernel.snapshot(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     let previous = std::fs::read(&path).unwrap();
     value(
         &kernel,
-        "import sys\nruntime = sys.modules['__main__']\noriginal = runtime.save_snapshot\n\
-         def tampering(path):\n    report = original(path)\n    open(path, 'ab').write(b' ')\n    return report\n\
-         runtime.save_snapshot = tampering\nbalance = 1_000_000",
+        concat!(
+            "import sys\nruntime = sys.modules['__main__']\noriginal = runtime.save_snapshot\n",
+            "def tampering(path):\n    report = original(path)\n",
+            "    open(path, 'ab').write(b' ')\n    return report\n",
+            "runtime.save_snapshot = tampering\nbalance = 1_000_000",
+        ),
     );
     let refused = kernel.snapshot(Some(&path)).unwrap();
     let error = refused.result.error.unwrap();
@@ -721,24 +814,26 @@ fn kernel_snapshot_changed_after_the_kernel_wrote_it_is_not_signed_and_the_previ
 }
 
 #[test]
-fn kernel_snapshot_round_trips_rich_stdlib_data_types() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_round_trips_rich_stdlib() {
+    let directory = TempDir::new("kernel-snap-stdlib");
     let path = directory.path().join("rich.snapshot");
     let first = kernel(&KEY, None);
     value(
         &first,
-        "import datetime, re, uuid\n\
-         from decimal import Decimal\n\
-         from pathlib import Path, PurePosixPath\n\
-         p = Path('/tmp/ultron/example.txt')\n\
-         pp = PurePosixPath('a/b/c.py')\n\
-         dt = datetime.datetime(2026, 11, 23, 9, 30, 15, tzinfo=datetime.timezone.utc)\n\
-         d = datetime.date(2026, 11, 23)\n\
-         td = datetime.timedelta(days=2, seconds=45, microseconds=123)\n\
-         dec = Decimal('12345.67890')\n\
-         u = uuid.UUID('12345678-1234-5678-1234-567812345678')\n\
-         rx = re.compile(r'foo\\d+', re.IGNORECASE)\n\
-         bundle = {'path': p, 'dt': dt, 'dec': dec, 'uuid': u, 'rx': rx}",
+        concat!(
+            "import datetime, re, uuid\n",
+            "from decimal import Decimal\n",
+            "from pathlib import Path, PurePosixPath\n",
+            "p = Path('/tmp/ultron/example.txt')\n",
+            "pp = PurePosixPath('a/b/c.py')\n",
+            "dt = datetime.datetime(2026, 11, 23, 9, 30, 15, tzinfo=datetime.timezone.utc)\n",
+            "d = datetime.date(2026, 11, 23)\n",
+            "td = datetime.timedelta(days=2, seconds=45, microseconds=123)\n",
+            "dec = Decimal('12345.67890')\n",
+            "u = uuid.UUID('12345678-1234-5678-1234-567812345678')\n",
+            "rx = re.compile(r'foo\\d+', re.IGNORECASE)\n",
+            "bundle = {'path': p, 'dt': dt, 'dec': dec, 'uuid': u, 'rx': rx}",
+        ),
     );
     let saved = first.snapshot(Some(&path)).unwrap().snapshot.unwrap();
     for expected in ["bundle", "d", "dec", "dt", "p", "pp", "rx", "td", "u"] {
@@ -750,29 +845,37 @@ fn kernel_snapshot_round_trips_rich_stdlib_data_types() {
     }
 
     let second = kernel(&KEY, None);
-    assert_eq!(second.restore(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        second.restore(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     assert_eq!(
         value(
             &second,
-            "import datetime, re, uuid\n\
-             from decimal import Decimal\n\
-             from pathlib import Path, PurePosixPath\n\
-             (type(p) is type(Path()), str(p), type(pp) is PurePosixPath, str(pp), \
-              dt == datetime.datetime(2026, 11, 23, 9, 30, 15, tzinfo=datetime.timezone.utc), \
-              d == datetime.date(2026, 11, 23), \
-              td == datetime.timedelta(days=2, seconds=45, microseconds=123), \
-              dec == Decimal('12345.67890'), \
-              u == uuid.UUID('12345678-1234-5678-1234-567812345678'), \
-              bool(rx.match('FOO42')), \
-              bundle['dec'] == Decimal('12345.67890'))"
+            concat!(
+                "import datetime, re, uuid\n",
+                "from decimal import Decimal\n",
+                "from pathlib import Path, PurePosixPath\n",
+                "(type(p) is type(Path()), str(p), type(pp) is PurePosixPath, str(pp), ",
+                "dt == datetime.datetime(2026, 11, 23, 9, 30, 15, tzinfo=datetime.timezone.utc), ",
+                "d == datetime.date(2026, 11, 23), ",
+                "td == datetime.timedelta(days=2, seconds=45, microseconds=123), ",
+                "dec == Decimal('12345.67890'), ",
+                "u == uuid.UUID('12345678-1234-5678-1234-567812345678'), ",
+                "bool(rx.match('FOO42')), ",
+                "bundle['dec'] == Decimal('12345.67890'))",
+            ),
         ),
-        "(True, '/tmp/ultron/example.txt', True, 'a/b/c.py', True, True, True, True, True, True, True)"
+        concat!(
+            "(True, '/tmp/ultron/example.txt', True, 'a/b/c.py', ",
+            "True, True, True, True, True, True, True)",
+        ),
     );
 }
 
 #[test]
-fn kernel_snapshot_enforces_per_variable_and_aggregate_caps_prioritizing_state() {
-    let directory = tempfile::tempdir().unwrap();
+fn snapshot_caps_prioritize_state() {
+    let directory = TempDir::new("kernel-snap-caps");
     let path = directory.path().join("capped.snapshot");
     let mut opts = options(&KEY, None);
     opts.env = vec![
@@ -782,22 +885,21 @@ fn kernel_snapshot_enforces_per_variable_and_aggregate_caps_prioritizing_state()
     let first = kernel_with(opts);
     value(
         &first,
-        "huge_var = 'x' * 256\n\
-         first_scratch = 'a' * 90\n\
-         second_scratch = 'b' * 90\n\
-         state['important'] = 'kept'",
+        concat!(
+            "huge_var = 'x' * 256\n",
+            "first_scratch = 'a' * 90\n",
+            "second_scratch = 'b' * 90\n",
+            "state['important'] = 'kept'",
+        ),
     );
     let saved = first.snapshot(Some(&path)).unwrap().snapshot.unwrap();
-    assert!(
-        saved.saved.iter().any(|s| s == "state"),
-        "state must always be prioritized"
-    );
+    assert!(saved.saved.iter().any(|s| s == "state"));
     assert!(saved.saved.iter().any(|s| s == "first_scratch"));
     assert!(
         saved
             .reasons
             .get("huge_var")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .is_some_and(|r| r.contains("per-variable snapshot cap")),
         "reasons={:?}",
         saved.reasons
@@ -806,18 +908,24 @@ fn kernel_snapshot_enforces_per_variable_and_aggregate_caps_prioritizing_state()
         saved
             .reasons
             .get("second_scratch")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .is_some_and(|r| r.contains("aggregate snapshot cap")),
         "reasons={:?}",
         saved.reasons
     );
 
     let second = kernel(&KEY, None);
-    assert_eq!(second.restore(Some(&path)).unwrap().result.status, Status::Ok);
+    assert_eq!(
+        second.restore(Some(&path)).unwrap().result.status,
+        Status::Ok
+    );
     assert_eq!(
         value(
             &second,
-            "(state.get('important'), 'huge_var' in globals(), 'second_scratch' in globals(), len(first_scratch))"
+            concat!(
+                "(state.get('important'), 'huge_var' in globals(), ",
+                "'second_scratch' in globals(), len(first_scratch))",
+            ),
         ),
         "('kept', False, False, 90)"
     );

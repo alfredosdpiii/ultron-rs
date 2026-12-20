@@ -1,0 +1,14 @@
+module(
+    name = "ultron_rattle",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "rattle", version = "0.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.18")
+
+# Point to a local bootstrapped checkout of https://github.com/anthropics/rattle.
+# See README.md for bootstrap instructions.
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)

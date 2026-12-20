@@ -7,10 +7,11 @@
 //! the cell under test writes once its `rlm.collect` request is out, so a collect that did not wait has failed
 //! before the reply it would wait for is sent.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use common::{Sandbox, anthropic_text, anthropic_tool, assert_private_home, tool_result_text};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -74,12 +75,12 @@ fn scripted(routes: Vec<Route>) -> (u16, Arc<Mutex<Vec<Value>>>) {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                let first_user = body["messages"]
+                let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
+                let first_user = body.at("messages")
                     .as_array()
                     .and_then(|m| {
                         m.iter()
-                            .find(|m| m["role"] == "user" && !m.to_string().contains("[clock]"))
+                            .find(|m| m.at("role") == "user" && !m.to_string().contains("[clock]"))
                     })
                     .map_or_default(Value::to_string);
                 let route = routes
@@ -156,8 +157,8 @@ fn of(seen: &Arc<Mutex<Vec<Value>>>, route: usize) -> Vec<Value> {
     seen.lock()
         .unwrap()
         .iter()
-        .filter(|r| r["route"] == route)
-        .map(|r| r["body"].clone())
+        .filter(|r| r.at("route") == route)
+        .map(|r| r.at("body").clone())
         .collect()
 }
 
@@ -172,7 +173,7 @@ fn collect_then_gate(spawn: &str, gate: &Path) -> String {
 
 #[test]
 fn cli_collect_waits_a_native_child_lane_waits_in_its_cell_for_a_grandchild() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let (gate, turn_ended) = (gates.path().join("collecting"), gates.path().join("turn-ended"));
     let child_cell = collect_then_gate("h = await rlm.spawn('GRAND-BRIEF: answer', name='grand')", &gate);
     let (port, seen) = scripted(vec![
@@ -216,13 +217,13 @@ fn cli_collect_waits_a_native_child_lane_waits_in_its_cell_for_a_grandchild() {
     assert_eq!(tool_result_text(&parent[3], "toolu_c").unwrap(), "child done");
     // Each guide says what its lane does: the woken root ends its turn (its collect never waits), the subagent awaits
     // before replying and has no schedule.
-    let root_system = parent[0]["system"].to_string();
+    let root_system = parent[0].at("system").to_string();
     assert!(
         root_system.contains("end your turn: each end arrives as a `child_done` event, and `await rlm.collect(hs)` then returns the results (it does not wait: while a selected child runs it raises)"),
         "{root_system}"
     );
     assert!(root_system.contains("schedule.every"), "{root_system}");
-    let child_system = child[0]["system"].to_string();
+    let child_system = child[0].at("system").to_string();
     assert!(
         child_system.contains("Nothing needs polling, and nothing wakes you: your reply ends your run. Before replying, await what your answer still needs"),
         "{child_system}"
@@ -246,7 +247,7 @@ fn cli_collect_waits_a_native_child_lane_waits_in_its_cell_for_a_grandchild() {
 
 #[test]
 fn cli_collect_waits_a_root_with_events_off_waits_in_its_cell() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let gate = gates.path().join("collecting");
     let cell = collect_then_gate("h = await rlm.spawn('CHILD-BRIEF: answer', name='kid')", &gate);
     let (port, seen) = scripted(vec![
@@ -275,7 +276,7 @@ fn cli_collect_waits_a_root_with_events_off_waits_in_its_cell() {
     let parent = of(&seen, 1);
     assert_eq!(tool_result_text(&parent[1], "toolu_s").unwrap(), "got child answer");
     // Its guide tells it to wait (nothing announces the end), and names the hint lines its results may end with.
-    let system = parent[0]["system"].to_string();
+    let system = parent[0].at("system").to_string();
     assert!(
         system.contains("Completions are not announced in this session (ULTRON_ASYNC_EVENTS=off)"),
         "{system}"
@@ -286,7 +287,7 @@ fn cli_collect_waits_a_root_with_events_off_waits_in_its_cell() {
 
 #[test]
 fn cli_collect_waits_print_mode_waits_for_a_typed_task_it_started() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let gate = gates.path().join("turn-ended");
     let (port, seen) = scripted(vec![
         Route {
@@ -312,6 +313,6 @@ fn cli_collect_waits_print_mode_waits_for_a_typed_task_it_started() {
     assert_eq!(text(&output.stdout), "saw the task\n", "{}", text(&output.stderr));
     let parent = of(&seen, 1);
     assert_eq!(parent.len(), 3);
-    let event = parent[2]["messages"].as_array().unwrap().last().unwrap().to_string();
+    let event = parent[2].at("messages").as_array().unwrap().last().unwrap().to_string();
     assert!(event.contains("<runtime_event kind=\\\"task_done\\\""), "{event}");
 }

@@ -21,7 +21,7 @@ use review::settings::{
     AutoreviewConfig, AutoreviewSettings, ModelFallbacks, RECOMMENDED_MODELS, autoreview_paths, engine_settings,
     resolve_config,
 };
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::ModelFlags;
 
 use crate::Env;
@@ -203,7 +203,7 @@ pub(super) fn saved_settings(env: &Env) -> Saved {
     let agent_dir = env.agent_dir();
     let manager = config::settings::SettingsManager::create(&env.cwd, &agent_dir, false);
     let raw = Value::Object(review::settings::saved(manager.global_settings()));
-    let autoreview: AutoreviewSettings = serde_json::from_value(raw.clone()).unwrap_or_default();
+    let autoreview: AutoreviewSettings = ultron_json::JsonDecode::from_json(&raw).unwrap_or_default();
     let rlm = config::keys::rlm_model_settings(manager.global_settings());
     let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
     Saved {
@@ -782,7 +782,7 @@ mod tests {
     /// contacted, not even for a health check.
     #[test]
     fn autoreview_memory_follows_memory_backend_memory_log_without_contacting_memorantado() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_temp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let agent = dir.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
         std::fs::write(agent.join("settings.json"), r#"{"memory": {"backend": "memory-log"}}"#).unwrap();

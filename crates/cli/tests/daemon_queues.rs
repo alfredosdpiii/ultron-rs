@@ -5,12 +5,13 @@
 //! first answer is held until the messages are queued through the session operations, and every request's user
 //! texts and the transcript must match the recording.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::{CallError, Connection};
 use common::{HANG_GUARD, Home, assert_no_processes, text_reply};
 use protocol::RpcTarget;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -64,7 +65,7 @@ fn provider(replies: Vec<String>, gate: PathBuf) -> Provider {
                 }
                 seen.lock()
                     .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    .push(ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null));
                 // The first answer is held until the test has queued its messages (a hang guard bounds it).
                 let deadline = Instant::now() + HANG_GUARD;
                 while i == 0 && !gate.exists() && Instant::now() < deadline {
@@ -92,13 +93,13 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// The user texts of a provider request body, in order (without the host's `[clock]` lines).
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
@@ -163,18 +164,18 @@ fn transcript(sessions: &Path, id: &str) -> Vec<String> {
     let text = std::fs::read_to_string(file).unwrap();
     text.lines()
         .skip(1)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| ultron_json::parse(l).ok())
         .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
-        .filter(|w| w["kind"] == "entry" && w["type"] == "message")
+        .filter(|w| w.at("kind") == "entry" && w.at("type") == "message")
         .map(|e| {
-            let message = &e["message"];
-            let text: String = message["content"]
+            let message = e.at("message").as_value();
+            let text: String = message.at("content")
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|c| c["text"].as_str())
+                .filter_map(|c| c.at("text").as_str())
                 .collect();
-            format!("{}: {text}", message["role"].as_str().unwrap_or_default())
+            format!("{}: {text}", message.at("role").as_str().unwrap_or_default())
         })
         .collect()
 }
@@ -191,9 +192,9 @@ fn strings(value: &Value) -> Vec<String> {
 /// One recorded scenario through the real server: prompt, queue the messages while the first answer is held, then
 /// let it finish.
 fn run_scenario(scenario: &Value) {
-    let name = scenario["name"].as_str().unwrap();
-    let answers: Vec<String> = strings(&scenario["answers"]).iter().map(|a| text_reply(a)).collect();
-    let gate = tempfile::tempdir().unwrap();
+    let name = scenario.at("name").as_str().unwrap();
+    let answers: Vec<String> = strings(scenario.at("answers").as_value()).iter().map(|a| text_reply(a)).collect();
+    let gate = crate::test_temp::tempdir().unwrap();
     let release = gate.path().join("release");
     let provider = provider(answers, release.clone());
     let home = Home::new(provider.port);
@@ -208,7 +209,7 @@ fn run_scenario(scenario: &Value) {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -226,7 +227,7 @@ fn run_scenario(scenario: &Value) {
             session.clone(),
             protocol::names::AGENT_CONTROLLER,
             "prompt",
-            json!([{"message": scenario["prompt"], "images": null}]),
+            json!([{"message": scenario.at("prompt"), "images": null}]),
         )
         .unwrap();
     wait_until("the first request reached the provider", || {
@@ -242,28 +243,28 @@ fn run_scenario(scenario: &Value) {
             .unwrap();
         }
     };
-    if scenario["followUpFirst"] == true {
-        enqueue("followUp", &scenario["followUps"]);
-        enqueue("steer", &scenario["steers"]);
+    if scenario.at("followUpFirst") == true {
+        enqueue("followUp", scenario.at("followUps").as_value());
+        enqueue("steer", scenario.at("steers").as_value());
     } else {
-        enqueue("steer", &scenario["steers"]);
-        enqueue("followUp", &scenario["followUps"]);
+        enqueue("steer", scenario.at("steers").as_value());
+        enqueue("followUp", scenario.at("followUps").as_value());
     }
     std::fs::write(&release, "").unwrap();
-    let expected = scenario["requests"].as_array().unwrap().len();
+    let expected = scenario.at("requests").as_array().unwrap().len();
     wait_until("the session is idle with nothing queued", || {
         provider.requests.lock().unwrap().len() >= expected
             && op(&connection, &session, json!({"op": "state"}))
                 .ok()
                 .flatten()
-                .is_some_and(|s| s["isStreaming"] == false && s["pendingMessageCount"] == 0)
+                .is_some_and(|s| s.at("isStreaming") == false && s.at("pendingMessageCount") == 0)
     });
     let requests: Vec<Vec<String>> = provider.requests.lock().unwrap().iter().map(user_texts).collect();
-    let recorded: Vec<Vec<String>> = scenario["requests"].as_array().unwrap().iter().map(strings).collect();
+    let recorded: Vec<Vec<String>> = scenario.at("requests").as_array().unwrap().iter().map(strings).collect();
     assert_eq!(requests, recorded, "{name}: the requests' user messages");
     assert_eq!(
         transcript(&home.sessions(), &id),
-        strings(&scenario["transcript"]),
+        strings(scenario.at("transcript").as_value()),
         "{name}: the transcript"
     );
     connection.disconnect();
@@ -272,14 +273,14 @@ fn run_scenario(scenario: &Value) {
 }
 
 fn scenarios() -> Vec<Value> {
-    let fixture: Value = serde_json::from_str(include_str!("../../session-core/fixtures/queues.json")).unwrap();
-    fixture["scenarios"].as_array().unwrap().clone()
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../session-core/fixtures/queues.json")).unwrap();
+    fixture.at("scenarios").as_array().unwrap().clone()
 }
 
 fn scenario(name: &str) -> Value {
     scenarios()
         .into_iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap_or_else(|| panic!("no scenario {name}"))
 }
 
@@ -307,7 +308,7 @@ fn cli_queues_a_follow_up_alone_runs_after_the_final_answer() {
 fn cli_queues_every_recorded_scenario_is_tested() {
     let names: Vec<String> = scenarios()
         .iter()
-        .map(|s| s["name"].as_str().unwrap().to_string())
+        .map(|s| s.at("name").as_str().unwrap().to_string())
         .collect();
     assert_eq!(
         names,

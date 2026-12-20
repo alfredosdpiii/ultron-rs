@@ -92,7 +92,10 @@ fn find_drifted_regular_files(top: &Path, files: &[&TreeChange]) -> Result<Vec<S
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let input = files.iter().map(|c| format!("{}\n", c.path)).collect::<String>();
+    let input = files
+        .iter()
+        .map(|c| format!("{}\n", c.path))
+        .collect::<String>();
     let oids = git_ok_with(
         top,
         &["hash-object", "--stdin-paths"],
@@ -180,7 +183,8 @@ fn remove_deleted_changes(top: &Path, changes: &[TreeChange]) {
         let _ = std::fs::remove_file(&target);
         let mut dir = target.parent().map(Path::to_path_buf);
         while let Some(current) = dir {
-            if current == top || !current.starts_with(top) || std::fs::remove_dir(&current).is_err() {
+            if current == top || !current.starts_with(top) || std::fs::remove_dir(&current).is_err()
+            {
                 break;
             }
             dir = current.parent().map(Path::to_path_buf);
@@ -276,12 +280,25 @@ fn parse_merge_tree(stdout: &str) -> MergeTree {
             .take(count)
             .map(std::string::ToString::to_string)
             .collect();
-        let kind = parts.get(index + 1 + count).copied().unwrap_or("").to_string();
-        let text = parts.get(index + 2 + count).copied().unwrap_or("").trim().to_string();
+        let kind = parts
+            .get(index + 1 + count)
+            .copied()
+            .unwrap_or("")
+            .to_string();
+        let text = parts
+            .get(index + 2 + count)
+            .copied()
+            .unwrap_or("")
+            .trim()
+            .to_string();
         messages.push((own, kind, text));
         index += 3 + count;
     }
-    MergeTree { tree, paths, messages }
+    MergeTree {
+        tree,
+        paths,
+        messages,
+    }
 }
 
 /// What `rlm.merge` merges from a child.
@@ -303,7 +320,10 @@ fn drift_conflict(moved: Vec<String>) -> MergeOutcome {
                 hunks: Vec::new(),
             })
             .collect(),
-        message: format!("files changed in the working tree while merging: {}", moved.join(", ")),
+        message: format!(
+            "files changed in the working tree while merging: {}",
+            moved.join(", ")
+        ),
         files: moved,
         markers: false,
     }
@@ -319,14 +339,21 @@ fn merge_tree_error(code: i32, stderr: &str) -> WorktreeError {
     let why = first_lines(stderr, 3);
     WorktreeError::new(format!(
         "git merge-tree failed: {}",
-        if why.is_empty() { format!("exit {code}") } else { why }
+        if why.is_empty() {
+            format!("exit {code}")
+        } else {
+            why
+        }
     ))
 }
 
 fn collect_conflict_files(top: &Path, parsed: &MergeTree) -> Result<(Vec<ConflictFile>, String)> {
     let mut conflicts = Vec::new();
     for path in parsed.paths.iter().take(MAX_CONFLICT_FILES) {
-        let blob = git(top, &["cat-file", "blob", &format!("{}:{path}", parsed.tree)])?;
+        let blob = git(
+            top,
+            &["cat-file", "blob", &format!("{}:{path}", parsed.tree)],
+        )?;
         let kind = parsed
             .messages
             .iter()
@@ -352,7 +379,13 @@ fn collect_conflict_files(top: &Path, parsed: &MergeTree) -> Result<(Vec<Conflic
     Ok((conflicts, message))
 }
 
-fn relabel_conflict_markers(top: &Path, paths: &[String], ours: &str, commit: &str, branch: &str) -> Result<()> {
+fn relabel_conflict_markers(
+    top: &Path,
+    paths: &[String],
+    ours: &str,
+    commit: &str,
+    branch: &str,
+) -> Result<()> {
     for path in paths {
         let file = top.join(path);
         let Ok(content) = std::fs::read_to_string(&file) else {
@@ -398,7 +431,11 @@ fn finish_conflicted_merge(
     })
 }
 
-fn prepare_merge_target(target_cwd: &Path, source: &MergeSource, commit: &str) -> Result<(PathBuf, String)> {
+fn prepare_merge_target(
+    target_cwd: &Path,
+    source: &MergeSource,
+    commit: &str,
+) -> Result<(PathBuf, String)> {
     let target = repo_info(target_cwd)?;
     let Some(head) = target.head.as_deref() else {
         return Err(WorktreeError::new(format!(
@@ -418,12 +455,20 @@ fn prepare_merge_target(target_cwd: &Path, source: &MergeSource, commit: &str) -
     let (ours, _) = snapshot_working_tree(
         &top,
         head,
-        &format!("ultron: working tree before merging sub-agent {}", source.name),
+        &format!(
+            "ultron: working tree before merging sub-agent {}",
+            source.name
+        ),
     )?;
     Ok((top, ours))
 }
 
-fn run_git_merge_tree(top: &Path, base: &str, ours: &str, commit: &str) -> Result<(i32, MergeTree)> {
+fn run_git_merge_tree(
+    top: &Path,
+    base: &str,
+    ours: &str,
+    commit: &str,
+) -> Result<(i32, MergeTree)> {
     let merged = git(
         top,
         &[
@@ -442,7 +487,12 @@ fn run_git_merge_tree(top: &Path, base: &str, ours: &str, commit: &str) -> Resul
     Ok((merged.code, parse_merge_tree(&merged.stdout)))
 }
 
-fn finish_clean_merge(top: &Path, ours: &str, tree: &str, changes: Vec<TreeChange>) -> Result<MergeOutcome> {
+fn finish_clean_merge(
+    top: &Path,
+    ours: &str,
+    tree: &str,
+    changes: Vec<TreeChange>,
+) -> Result<MergeOutcome> {
     let moved = drifted(top, &changes)?;
     if !moved.is_empty() {
         return Ok(drift_conflict(moved));
@@ -457,7 +507,11 @@ fn finish_clean_merge(top: &Path, ours: &str, tree: &str, changes: Vec<TreeChang
 
 /// Merge a child's branch into the working tree at `target_cwd` as uncommitted changes. `markers` writes the
 /// conflicted result with conflict markers instead of leaving the tree as it was.
-pub fn merge_child_worktree(target_cwd: &Path, source: &MergeSource, markers: bool) -> Result<MergeOutcome> {
+pub fn merge_child_worktree(
+    target_cwd: &Path,
+    source: &MergeSource,
+    markers: bool,
+) -> Result<MergeOutcome> {
     let Some(commit) = source.commit.as_deref() else {
         return Ok(MergeOutcome::Empty);
     };
@@ -468,7 +522,15 @@ pub fn merge_child_worktree(target_cwd: &Path, source: &MergeSource, markers: bo
         return Ok(MergeOutcome::Empty);
     }
     if code == 1 {
-        return finish_conflicted_merge(&top, &ours, commit, &source.branch, parsed, &changes, markers);
+        return finish_conflicted_merge(
+            &top,
+            &ours,
+            commit,
+            &source.branch,
+            parsed,
+            &changes,
+            markers,
+        );
     }
     finish_clean_merge(&top, &ours, &parsed.tree, changes)
 }
@@ -523,10 +585,9 @@ pub fn remove_child_worktree(record: &WorktreeRecord, delete_branch: bool) {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let _ = git(&cwd, &refs);
     };
-    let removed_by_clove = record
-        .clove_name
-        .as_deref()
-        .is_some_and(|name| super::clove::remove_clove_worktree(Path::new(&record.repo), name, delete_branch));
+    let removed_by_clove = record.clove_name.as_deref().is_some_and(|name| {
+        super::clove::remove_clove_worktree(Path::new(&record.repo), name, delete_branch)
+    });
     if !removed_by_clove {
         run(with(&quiet(&[
             "worktree",
@@ -609,7 +670,10 @@ fn remove_torn(info: &RepoInfo, records: &[WorktreeRecord], report: &mut PruneRe
             continue;
         }
         let path = text(&dir.join(&entry));
-        let _ = git(&info.top, &quiet(&["worktree", "remove", "--force", "--force", &path]));
+        let _ = git(
+            &info.top,
+            &quiet(&["worktree", "remove", "--force", "--force", &path]),
+        );
         let _ = std::fs::remove_dir_all(&path);
         report.removed.push(path);
     }
@@ -622,7 +686,8 @@ fn prune_one_record(record: &WorktreeRecord, options: &PruneOptions<'_>, report:
     if !options.force && owner_alive(&record.owner) {
         return;
     }
-    if Path::new(&record.path).exists() && (record.state == "active" || record.state == "creating") {
+    if Path::new(&record.path).exists() && (record.state == "active" || record.state == "creating")
+    {
         let message = commit_message(
             &format!(
                 "Uncommitted work of sub-agent {}, saved when its worktree was pruned",
@@ -661,35 +726,35 @@ pub fn prune_worktrees(cwd: &Path, options: &PruneOptions<'_>) -> PruneReport {
 }
 
 impl CommitOutcome {
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "commit": self.commit, "changedFiles": self.changed_files, "diffstat": self.diffstat })
+    pub fn to_json(&self) -> ultron_json::JsonValue {
+        json!({ "commit": self.commit, "changedFiles": self.changed_files, "diffstat": self.diffstat })
     }
 }
 
 impl ConflictFile {
-    pub fn to_json(&self) -> serde_json::Value {
-        let hunks: Vec<serde_json::Value> = self
+    pub fn to_json(&self) -> ultron_json::JsonValue {
+        let hunks: Vec<ultron_json::JsonValue> = self
             .hunks
             .iter()
-            .map(|h| serde_json::json!({ "line": h.line, "ours": h.ours, "theirs": h.theirs }))
+            .map(|h| json!({ "line": h.line, "ours": h.ours, "theirs": h.theirs }))
             .collect();
-        serde_json::json!({ "path": self.path, "kind": self.kind, "hunks": hunks })
+        json!({ "path": self.path, "kind": self.kind, "hunks": hunks })
     }
 }
 
 impl MergeOutcome {
-    pub fn to_json(&self) -> serde_json::Value {
+    pub fn to_json(&self) -> ultron_json::JsonValue {
         match self {
             MergeOutcome::Merged { files, diffstat } => {
-                serde_json::json!({ "status": "merged", "files": files, "diffstat": diffstat })
+                json!({ "status": "merged", "files": files, "diffstat": diffstat })
             }
-            MergeOutcome::Empty => serde_json::json!({ "status": "empty" }),
+            MergeOutcome::Empty => json!({ "status": "empty" }),
             MergeOutcome::Conflict {
                 files,
                 conflicts,
                 markers,
                 message,
-            } => serde_json::json!({
+            } => json!({
                 "status": "conflict",
                 "files": files,
                 "conflicts": conflicts.iter().map(ConflictFile::to_json).collect::<Vec<_>>(),
@@ -701,7 +766,7 @@ impl MergeOutcome {
 }
 
 impl PruneReport {
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "removed": self.removed, "keptBranches": self.kept_branches })
+    pub fn to_json(&self) -> ultron_json::JsonValue {
+        json!({ "removed": self.removed, "keptBranches": self.kept_branches })
     }
 }

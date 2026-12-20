@@ -1,9 +1,10 @@
 //! The autoreview pipeline: a recorded `autoreview eval` report (tests/data/autoreview-report.json, written by hand)
 //! re-scored at each blockAt level with the eval's own scorer.
 
+use crate::json_ext::JsonExt;
 use cli::optimize::Outcome;
 use cli::optimize::autoreview::{parse_report, point};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 const REPORT: &str = include_str!("data/autoreview-report.json");
 
@@ -26,10 +27,10 @@ fn a_report_is_rescored_at_each_block_level() {
         ]
     );
     let medium = &points[2];
-    assert_eq!(medium.metrics["fixInducing"]["located"], 1);
-    assert_eq!(medium.metrics["blockAt"], "medium");
+    assert_eq!(medium.metrics.at("fixInducing").at("located"), 1);
+    assert_eq!(medium.metrics.at("blockAt"), "medium");
     assert_eq!(medium.cost_usd, Some(0.6));
-    let failures: Vec<&str> = medium.failures.iter().filter_map(|f| f["failure"].as_str()).collect();
+    let failures: Vec<&str> = medium.failures.iter().filter_map(|f| f.at("failure").as_str()).collect();
     assert_eq!(
         failures,
         ["review failed", "bug not blocked", "bug not blocked", "control blocked"],
@@ -41,16 +42,16 @@ fn a_report_is_rescored_at_each_block_level() {
 #[test]
 fn reports_compare_only_on_the_same_cases() {
     let report = parse_report(REPORT, "x").unwrap();
-    let mut file: Value = serde_json::from_str(REPORT).unwrap();
-    file["model"] = Value::Null;
-    file["cases"].as_array_mut().unwrap().reverse();
+    let mut file: Value = ultron_json::from_json_str(REPORT).unwrap();
+    file.set("model", Value::Null);
+    file.get_mut("cases").and_then(Value::as_array_mut).unwrap().reverse();
     let reordered = parse_report(&file.to_string(), "other").unwrap();
     assert_eq!(reordered.name, "other");
     assert_eq!(
         reordered.hash, report.hash,
         "order and model do not change the case set"
     );
-    file["cases"].as_array_mut().unwrap().pop();
+    file.get_mut("cases").and_then(Value::as_array_mut).unwrap().pop();
     assert_ne!(parse_report(&file.to_string(), "x").unwrap().hash, report.hash);
     for (text, expected) in [
         ("{", "not JSON"),

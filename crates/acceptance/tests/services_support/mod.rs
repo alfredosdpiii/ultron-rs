@@ -12,7 +12,7 @@ use delegation::usage::UsageLedger;
 use kernel::{HostHandler, Signal};
 use kernel_apis::artifacts::{KeyedDocuments, MemoryKeyedDocuments};
 use kernel_apis::{ApiModule, KernelApis};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -56,7 +56,7 @@ pub struct Host {
 
 /// Every request the stack does not serve: the TS host's "not wired" refusal.
 pub fn unwired() -> Arc<dyn HostHandler> {
-    Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Err::<Value, String>(kernel::ops::not_wired(kind)))
+    Arc::new(|kind: &str, _: Map, _: &Signal| Err::<Value, String>(kernel::ops::not_wired(kind)))
 }
 
 pub fn build(setup: Setup) -> Host {

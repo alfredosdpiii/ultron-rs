@@ -1,8 +1,9 @@
+use crate::json_ext::JsonExt;
 use super::{DemandError, DemandLedger, Inner, Manager, Terminated, Worker, scoped};
 use crate::catalog::Meta;
 use crate::chord::ServiceError;
 use crate::coord_client::Event;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -53,12 +54,12 @@ impl Manager {
     }
 
     fn message_key(message: &Value) -> PathBuf {
-        PathBuf::from(message["sessionKey"].as_str().unwrap_or_default())
+        PathBuf::from(message.at("sessionKey").as_str().unwrap_or_default())
     }
 
     fn handle_worker_owned(inner: &mut Inner, from: &str, message: &Value) {
         if !inner.workers.contains_key(from) {
-            let pid = message["pid"].as_u64().unwrap_or(0) as u32;
+            let pid = message.at("pid").as_u64().unwrap_or(0) as u32;
             inner
                 .foreign
                 .insert(Self::message_key(message), (from.to_string(), pid));
@@ -78,8 +79,8 @@ impl Manager {
             return;
         }
         drop(inner);
-        let text = message["message"].as_str().unwrap_or_default();
-        let error = match message["code"].as_str() {
+        let text = message.at("message").as_str().unwrap_or_default();
+        let error = match message.at("code").as_str() {
             Some(code) => ServiceError::coded(code, text),
             None => ServiceError::internal(format!("Session worker failed: {text}")),
         };
@@ -87,7 +88,7 @@ impl Manager {
     }
 
     fn handle_demand_response(inner: &mut Inner, from: &str, token: &str, kind: &str, message: &Value) {
-        let request = message["requestId"].as_str().unwrap_or_default().to_string();
+        let request = message.at("requestId").as_str().unwrap_or_default().to_string();
         let path = Self::message_key(message);
         let valid = Self::owns_worker(inner, from, token, &path);
         if inner.demands.get(&request).is_some_and(|(p, _)| p == from) && valid {
@@ -96,16 +97,16 @@ impl Manager {
             } else {
                 Err(format!(
                     "Session worker rejected demand: {}",
-                    message["message"].as_str().unwrap_or_default()
+                    message.at("message").as_str().unwrap_or_default()
                 ))
             };
             if let Some(entry) = inner.demands.get_mut(&request) {
                 entry.1 = Some(outcome);
             }
         }
-        if message["attached"] == false
+        if message.at("attached").as_bool() == Some(false)
             && valid
-            && let (Some(attachment), Some(worker)) = (message["attachmentId"].as_str(), inner.workers.get_mut(from))
+            && let (Some(attachment), Some(worker)) = (message.at("attachmentId").as_str(), inner.workers.get_mut(from))
         {
             let outcome = match kind {
                 "demand_applied" => Ok(()),
@@ -131,14 +132,14 @@ impl Manager {
     }
 
     fn handle_worker_released(inner: &mut Inner, from: &str, token: &str, message: &Value) {
-        let request = message["requestId"].as_str().unwrap_or_default().to_string();
+        let request = message.at("requestId").as_str().unwrap_or_default().to_string();
         let path = Self::message_key(message);
         let valid = Self::owns_worker(inner, from, token, &path);
         if let Some(release) = inner.releases.get_mut(&request)
             && release.0 == from
             && valid
         {
-            release.1 = message["retained"].as_bool();
+            release.1 = message.at("retained").as_bool();
             release.2 = true;
         }
     }
@@ -150,21 +151,21 @@ impl Manager {
         token: &str,
         message: &Value,
     ) {
-        let response = &message["response"];
-        let request = response["requestId"].as_str().unwrap_or_default().to_string();
+        let response = &message.at("response");
+        let request = response.at("requestId").as_str().unwrap_or_default().to_string();
         let path = Self::message_key(message);
         let valid = Self::owns_worker(&inner, from, token, &path);
         let Some((peer, scope, done)) = inner.operations.remove(&request) else {
             return;
         };
         drop(inner);
-        let result = if peer != from || !valid || response["scope"] != scope {
+        let result = if peer != from || !valid || response.at("scope") != &scope {
             Err(ServiceError::internal(
                 "Session worker returned a mismatched operation response",
             ))
-        } else if response["type"] == "operation_error" {
-            let text = response["message"].as_str().unwrap_or_default();
-            Err(match response["code"].as_str() {
+        } else if response.at("type").as_str() == Some("operation_error") {
+            let text = response.at("message").as_str().unwrap_or_default();
+            Err(match response.at("code").as_str() {
                 Some(code) => ServiceError::coded(code, text),
                 None => ServiceError::internal(format!("Session worker operation failed: {text}")),
             })
@@ -175,19 +176,19 @@ impl Manager {
     }
 
     fn handle_service_update(&self, inner: std::sync::MutexGuard<'_, Inner>, from: &str, token: &str, message: &Value) {
-        let subscription = message["subscriptionId"].as_str().unwrap_or_default();
+        let subscription = message.at("subscriptionId").as_str().unwrap_or_default();
         let path = Self::message_key(message);
         let valid = Self::owns_worker(&inner, from, token, &path);
         let entry = inner
             .subscriptions
-            .get(&scoped(&message["scope"], subscription))
+            .get(&scoped(message.at("scope"), subscription))
             .cloned();
         drop(inner);
         if let Some((peer, publish)) = entry
             && peer == from
             && valid
         {
-            publish(subscription, message["update"].clone());
+            publish(subscription, message.at("update").clone());
         }
     }
 
@@ -206,7 +207,7 @@ impl Manager {
             .map(|w| w.meta.clone());
         drop(inner);
         if let (Some(meta), Some(listener)) = (meta, self.schedules.get()) {
-            listener(&meta, &message["schedules"]);
+            listener(&meta, message.at("schedules"));
         }
     }
 
@@ -221,12 +222,12 @@ impl Manager {
         if !Self::owns_worker(&inner, from, token, &path) {
             return;
         }
-        let health = &message["health"];
-        let stuck = health["stuck"] == true;
+        let health = &message.at("health");
+        let stuck = health.at("stuck").as_bool() == Some(true);
         let Some(worker) = inner.workers.get_mut(from) else {
             return;
         };
-        worker.busy = message["busy"] == true;
+        worker.busy = message.at("busy").as_bool() == Some(true);
         let newly_stuck = stuck && !worker.stuck;
         worker.stuck = stuck;
         let id = worker.meta.id.clone();
@@ -236,8 +237,8 @@ impl Manager {
                 "[ultron server warning]",
                 &format!(
                     "Session {id}: run {} made no progress for {} ms (stuck); abort it with ultron.session-ops abortStuck",
-                    health["runId"].as_str().unwrap_or_default(),
-                    health["idleMs"]
+                    health.at("runId").as_str().unwrap_or_default(),
+                    health.at("idleMs")
                 ),
             );
         }
@@ -255,12 +256,12 @@ impl Manager {
     }
 
     fn handle_message(&self, from: &str, message: &Value) {
-        let token = message["token"].as_str().unwrap_or_default();
+        let token = message.at("token").as_str().unwrap_or_default();
         let mut inner = self.lock();
         if let Some(worker) = inner.workers.get_mut(from) {
             worker.last_seen = Instant::now();
         }
-        let kind = message["type"].as_str().unwrap_or_default();
+        let kind = message.at("type").as_str().unwrap_or_default();
         if Self::handle_state_message(&mut inner, kind, from, token, message) {
             drop(inner);
             self.changed.notify_all();
@@ -284,10 +285,10 @@ impl Manager {
     }
 
     fn parse_ready_meta(message: &Value) -> Option<(Meta, PathBuf)> {
-        let meta = Meta::from_json(&message["metadata"])?;
+        let meta = Meta::from_json(message.at("metadata"))?;
         let path = Self::message_key(message);
         let valid = path == meta.path
-            && message["sessionId"] == json!(meta.id)
+            && message.at("sessionId").as_str() == Some(meta.id.as_str())
             && std::path::Path::new(&meta.cwd).is_absolute()
             && meta.path.is_absolute();
         valid.then_some((meta, path))
@@ -304,8 +305,8 @@ impl Manager {
         let Some((meta, path)) = Self::parse_ready_meta(message) else {
             return;
         };
-        let token = message["token"].as_str().unwrap_or_default().to_string();
-        let pid = message["pid"].as_u64().unwrap_or(0) as u32;
+        let token = message.at("token").as_str().unwrap_or_default().to_string();
+        let pid = message.at("pid").as_u64().unwrap_or(0) as u32;
         let mut inner = self.lock();
         Self::mark_discovered(&mut inner, peer);
         if inner.foreign.get(&path).is_some_and(|(p, _)| p == peer) {
@@ -331,7 +332,7 @@ impl Manager {
                 retiring: false,
                 stopping: false,
                 terminated: Arc::new(Terminated::default()),
-                busy: message["busy"] == true,
+                busy: message.at("busy").as_bool() == Some(true),
                 stuck: false,
                 last_seen: Instant::now(),
                 started: Instant::now(),

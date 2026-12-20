@@ -9,6 +9,12 @@
 //! - [`pi_view`] / [`view`]: the session as Pi entries and Pi's read views (tree, messages, stats);
 //! - [`core`]: the session actor that owns all of it and reports lane-watch events.
 
+#[macro_use]
+mod json_macro;
+pub(crate) mod json_ext;
+#[cfg(test)]
+pub(crate) mod test_tmp;
+
 mod agent_hub;
 mod agents;
 pub mod async_events;
@@ -131,7 +137,7 @@ impl RunEnv {
     pub fn process(cwd: PathBuf, package: PathBuf) -> RunEnv {
         RunEnv {
             cwd,
-            home: std::env::var_os("HOME").map_or_default(PathBuf::from),
+            home: std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from),
             var: Arc::new(|k| std::env::var(k).ok()),
             package,
         }

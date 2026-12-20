@@ -31,7 +31,7 @@ fn black_hole() -> (u16, Arc<AtomicUsize>) {
 #[test]
 fn cli_first_frame_waits_for_neither_the_network_nor_the_kernel() {
     let (port, _accepted) = black_hole();
-    let gate = tempfile::tempdir().unwrap();
+    let gate = crate::test_temp::tempdir().unwrap();
     let (go, started) = (gate.path().join("go"), gate.path().join("started"));
     let real = kernel::env::python(|name| std::env::var(name).ok());
     // The kernel's interpreter: records that it was asked for, then waits for `go` before it becomes Python.

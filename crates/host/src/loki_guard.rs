@@ -1,34 +1,23 @@
-//! Ultron's built-in Loki guardrails (ultron/loki.ts `LokiGuard`), running the Rust Loki engine in-process instead of
-//! `python loki.py`:
-//! - before `edit()`/`write()` change a file: `protect --file <path> --preview ultron` on the proposed content; a
-//!   finding blocks the write (with `advise`, it is only reported);
-//! - before a shell command that may write files: `shell-writes`, which refuses a write into source or configuration
-//!   that would skip the before-write check;
-//! - after a cell, on the files it changed by other means (`hook --file ... --format json`): new findings to fix,
-//!   findings shown earlier and still open as one line, advisory lines once, at most 40 files per check.
-//!
-//! The policy is the repository's `.loki/loki.json` under the root (the Git work tree, else the session directory).
+//! Ultron's built-in Loki guardrails, running the Rust Loki engine in-process.
 
 use crate::file_hooks::{AfterCellReport, AfterOutcome, CellChanges, FileWriteGuard, Verdict, inside};
 use loki::CheckError;
 use loki::run::Report;
-use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use ultron_json::{JsonMap, JsonValue};
 
 /// Files one after-cell check takes; the rest are named as not checked.
 const MAX_HOOK_FILES: usize = 40;
 
-fn count(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+fn count_noun(total: usize, noun: &str) -> String {
+    format!("{total} {noun}{}", if total == 1 { "" } else { "s" })
 }
 
-/// A `.loki/` file whose content is the committed one: a `git checkout`, `switch` or `commit` in the cell brought
-/// it there, so it is no change to the policy and not reported as one (a branch switch otherwise reported
-/// `protected file: .loki/loki.json` on the cell). Untracked or modified `.loki/` files are still checked.
+/// A `.loki/` file whose content matches HEAD is not treated as a policy edit.
 fn loki_file_as_committed(root: &Path, relative: &str) -> bool {
     if !relative.starts_with(".loki/") {
         return false;
@@ -44,7 +33,8 @@ fn loki_file_as_committed(root: &Path, relative: &str) -> bool {
             .status()
             .is_ok_and(|status| status.success())
     };
-    git(&["ls-files", "--error-unmatch", "--", relative]) && git(&["diff", "--quiet", "HEAD", "--", relative])
+    git(&["ls-files", "--error-unmatch", "--", relative])
+        && git(&["diff", "--quiet", "HEAD", "--", relative])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,22 +44,23 @@ pub enum LokiMode {
     Off,
 }
 
-/// `lokiTimeoutMs`: ULTRON_LOKI_TIMEOUT_MS, how long a before-write (or before-shell) check may take before the write
-/// proceeds unchecked, when it is a positive safe integer. Unset or invalid: None, no limit (TypeScript: 5 s), so a
-/// check slowed by machine load still decides the write instead of letting it through unchecked.
+/// `ULTRON_LOKI_TIMEOUT_MS`: positive safe integer ms limit, else `None` (no limit).
 pub fn loki_timeout(value: Option<&str>) -> Option<std::time::Duration> {
-    let n: f64 = value?.trim().parse().ok()?;
-    (jsrt::number::is_safe_integer(n) && n > 0.0).then(|| std::time::Duration::from_millis(n as u64))
+    let millis: f64 = value?.trim().parse().ok()?;
+    (jsrt::number::is_safe_integer(millis) && millis > 0.0)
+        .then(|| std::time::Duration::from_millis(millis as u64))
 }
 
-/// `lokiMode`: ULTRON_LOKI (off | advise | on), else the `loki.mode` setting, else on.
-pub fn loki_mode(env: Option<&str>, settings: &Map<String, Value>) -> LokiMode {
-    let raw = env.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty());
+/// `ULTRON_LOKI` (`off` | `advise` | `on`), else `loki.mode` setting, else `On`.
+pub fn loki_mode(env: Option<&str>, settings: &JsonMap) -> LokiMode {
+    let raw = env
+        .map(|val| val.trim().to_ascii_lowercase())
+        .filter(|val| !val.is_empty());
     match raw.as_deref() {
-        Some(v) if jsrt::env::flag_off_or_none(Some(v)) => LokiMode::Off,
+        Some(val) if jsrt::env::flag_off_or_none(Some(val)) => LokiMode::Off,
         Some("advise") => LokiMode::Advise,
         Some(_) => LokiMode::On,
-        None => match settings.get("mode").and_then(Value::as_str) {
+        None => match settings.get("mode").and_then(JsonValue::as_str) {
             Some("off") => LokiMode::Off,
             Some("advise") => LokiMode::Advise,
             _ => LokiMode::On,
@@ -90,7 +81,7 @@ fn git_rev_parse(cwd: &Path, flag: &str) -> Option<PathBuf> {
     (output.status.success() && !raw.is_empty()).then(|| PathBuf::from(raw))
 }
 
-/// `gitRoot`: the Git work tree containing `cwd`, or None outside one.
+/// The Git work tree containing `cwd`, or None outside one.
 pub fn git_root(cwd: &Path) -> Option<PathBuf> {
     git_rev_parse(cwd, "--show-toplevel")
 }
@@ -114,13 +105,17 @@ fn git_common_dir(cwd: &Path) -> Option<PathBuf> {
         return None;
     }
     let path = PathBuf::from(raw);
-    let resolved = if path.is_absolute() { path } else { cwd.join(path) };
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
     Some(std::fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
 fn same_git_repo(left: &Path, right: &Path) -> bool {
     match (git_common_dir(left), git_common_dir(right)) {
-        (Some(a), Some(b)) => a == b,
+        (Some(lhs), Some(rhs)) => lhs == rhs,
         _ => false,
     }
 }
@@ -135,29 +130,21 @@ pub struct LokiGuard {
     root: PathBuf,
     mode: LokiMode,
     session_id: String,
-    /// NOT CHECKED lines are shown once per session, not after every write.
     shown_notices: Mutex<Vec<String>>,
-    /// Findings already shown and not fixed since, per tier and file, so a later cell is not told again in full.
     open: Mutex<HashMap<&'static str, HashMap<String, HashSet<String>>>>,
     paused_shown: AtomicBool,
-    /// Runs `hook --file ...` in `root` (default: the Rust engine in-process).
     hook: HookRunner,
-    /// True when `with_hook` replaced the default `loki::run::hook` runner.
     custom_hook: bool,
-    /// Post-write checks run (`postWrite`): they compare against a base revision, so only in a repository.
     post_write: bool,
-    /// How long a before-write check may take (`timeoutMs`); None: no limit.
     timeout: Option<std::time::Duration>,
-    /// Which hygiene notes follow a post-write check (`loki::hygiene`); off unless the session sets it.
     hygiene: loki::hygiene::Level,
-    /// Lazily built per-repo impact index for `after_read`.
     impact_cache: Mutex<HashMap<PathBuf, ImpactCache>>,
 }
 
 /// Runs Loki's post-write `hook` on repository-relative files.
-pub type HookRunner = std::sync::Arc<dyn Fn(&Path, &[String]) -> Result<Report, CheckError> + Send + Sync>;
+pub type HookRunner =
+    std::sync::Arc<dyn Fn(&Path, &[String]) -> Result<Report, CheckError> + Send + Sync>;
 
-/// One tier's lines not yet shown for their file, how many shown earlier are still there, and their files.
 struct Unseen {
     fresh: Vec<String>,
     earlier: usize,
@@ -165,7 +152,6 @@ struct Unseen {
 }
 
 impl LokiGuard {
-    /// `root`: the repository (or working directory) Loki checks; `mode` is on or advise.
     pub fn new(root: impl Into<PathBuf>, mode: LokiMode) -> Self {
         LokiGuard {
             root: root.into(),
@@ -174,7 +160,9 @@ impl LokiGuard {
             shown_notices: Mutex::new(Vec::new()),
             open: Mutex::new(HashMap::new()),
             paused_shown: AtomicBool::new(false),
-            hook: std::sync::Arc::new(|root: &Path, files: &[String]| loki::run::hook(root, files, None)),
+            hook: std::sync::Arc::new(|root: &Path, files: &[String]| {
+                loki::run::hook(root, files, None)
+            }),
             custom_hook: false,
             post_write: true,
             timeout: None,
@@ -188,73 +176,61 @@ impl LokiGuard {
         self
     }
 
-    /// Hygiene advisories for the lines a cell added, after a post-write check that found nothing to fix.
     pub fn with_hygiene(mut self, level: loki::hygiene::Level) -> Self {
         self.hygiene = level;
         self
     }
 
-    /// The limit on each before-write and before-shell check (see [`loki_timeout`]); None: no limit.
     pub fn with_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Whether the files each cell changed are checked after it (`postWrite`; default on). Outside a Git
-    /// repository only before-write checks run.
     pub fn with_post_write(mut self, post_write: bool) -> Self {
         self.post_write = post_write;
         self
     }
 
-    /// Post-write checks ask `python` (the project's interpreter, `findProjectPython`; loki.ts passes it to the
-    /// engine as `LOKI_PYTHON`) whether newly imported modules exist.
     pub fn with_project_python(mut self, python: Option<String>) -> Self {
-        self.hook =
-            std::sync::Arc::new(move |root: &Path, files: &[String]| loki::run::hook(root, files, python.as_deref()));
+        self.hook = std::sync::Arc::new(move |root: &Path, files: &[String]| {
+            loki::run::hook(root, files, python.as_deref())
+        });
         self.custom_hook = false;
         self
     }
 
-    /// The same guard with another post-write engine (tests: a stand-in that answers scripted reports).
     pub fn with_hook(mut self, hook: HookRunner) -> Self {
         self.hook = hook;
         self.custom_hook = true;
         self
     }
 
-    /// `#unseen`: the lines of one tier not yet shown for their file; a finding gone from a file checked now was
-    /// fixed, and is new again if it comes back.
     fn unseen(&self, root: &Path, tier: &'static str, lines: &[String], checked: &[String]) -> Unseen {
         let mut open = jsrt::sync::lock(&self.open);
         let memory = open.entry(tier).or_default();
-        let mut now: Vec<(String, HashSet<String>)> = Vec::new();
+        let mut now: HashMap<String, HashSet<String>> = HashMap::new();
         let mut fresh = Vec::new();
         let mut stale: Vec<String> = Vec::new();
+
         for line in lines {
             let (path, key) = loki::finding_key(root, line);
-            if !path.is_empty() && memory.get(&path).is_some_and(|keys| keys.contains(&key)) {
-                if !stale.contains(&path) {
-                    stale.push(path.clone());
-                }
-            } else {
+            let seen_before = !path.is_empty()
+                && memory.get(&path).is_some_and(|keys| keys.contains(&key));
+            if seen_before && !stale.contains(&path) {
+                stale.push(path.clone());
+            } else if !seen_before {
                 fresh.push(line.clone());
             }
             if !path.is_empty() {
-                match now.iter_mut().find(|(p, _)| *p == path) {
-                    Some((_, keys)) => {
-                        keys.insert(key);
-                    }
-                    None => now.push((path, HashSet::from([key]))),
-                }
+                now.entry(path).or_default().insert(key);
             }
         }
+
         for path in checked {
             memory.remove(path);
         }
-        for (path, keys) in now {
-            memory.insert(path, keys);
-        }
+        memory.extend(now);
+
         Unseen {
             earlier: lines.len() - fresh.len(),
             fresh,
@@ -262,22 +238,19 @@ impl LokiGuard {
         }
     }
 
-    /// NOT CHECKED notes not yet shown this session, as one short line.
     fn notice(&self, lines: &[String]) -> Option<String> {
         let mut shown = jsrt::sync::lock(&self.shown_notices);
         let mut fresh = Vec::new();
         for line in lines {
-            if !shown.contains(line) {
-                shown.push(line.clone());
-                fresh.push(
-                    line.strip_prefix("NOT CHECKED")
-                        .unwrap_or(line)
-                        .trim_start()
-                        .to_string(),
-                );
+            if shown.contains(line) {
+                continue;
             }
+            shown.push(line.clone());
+            let trimmed = line.strip_prefix("NOT CHECKED").unwrap_or(line).trim_start();
+            fresh.push(trimmed.to_string());
         }
-        (!fresh.is_empty()).then(|| format!("not checked in this session (said once): {}", fresh.join("; ")))
+        (!fresh.is_empty())
+            .then(|| format!("not checked in this session (said once): {}", fresh.join("; ")))
     }
 
     fn refused(&self, reason: String, advise: &str) -> Verdict {
@@ -308,8 +281,6 @@ impl FileWriteGuard for LokiGuard {
         "Loki"
     }
 
-    /// ULTRON_LOKI_TIMEOUT_MS when set (see [`loki_timeout`]); otherwise the in-process engine has no per-call
-    /// limit (its tool runs have their own).
     fn timeout(&self) -> Option<std::time::Duration> {
         self.timeout
     }
@@ -337,8 +308,7 @@ impl FileWriteGuard for LokiGuard {
                 ));
             }
         };
-        // loki::run::protect_write checks leases against $LOKI_SESSION_ID rather than self.session_id;
-        // drop self-owned conflicts after our session-aware check above already passed.
+        // `protect_write` checks leases against `$LOKI_SESSION_ID`; drop self-owned conflicts.
         let own_lease = format!(
             "loki/lease-conflict: file is leased by active session `{}`",
             self.session_id
@@ -360,7 +330,6 @@ impl FileWriteGuard for LokiGuard {
         self.post_write && self.mode != LokiMode::Off
     }
 
-    /// `afterCellChanges`: `hook` on the files a cell changed inside the repository or its linked worktrees (at most 40 per root).
     fn after_cell_changes(
         &self,
         changes: &CellChanges,
@@ -393,9 +362,9 @@ impl FileWriteGuard for LokiGuard {
             return Vec::new();
         };
         if loki::taint::is_confidential_path(&relative)
-            && let Some(gd) = git_dir_for(&target_root)
+            && let Some(git_dir) = git_dir_for(&target_root)
         {
-            loki::taint::record_read(&gd, &self.session_id, &relative);
+            loki::taint::record_read(&git_dir, &self.session_id, &relative);
         }
         let mut notes = Vec::new();
         if let Some(warning) = loki::trojan::read_trojan_warning(&relative, content) {
@@ -412,9 +381,9 @@ impl FileWriteGuard for LokiGuard {
             return Ok(self.refused(reason, "would block push/PR (advise-only mode)"));
         }
         if loki::taint::is_outbound_shell_command(command)
-            && let Some(gd) = git_dir_for(&self.root)
+            && let Some(git_dir) = git_dir_for(&self.root)
             && let Some(reason) = loki::taint::check_any_active_session_sink(
-                &gd,
+                &git_dir,
                 &self.session_id,
                 command,
                 loki::taint::PrivilegeTier::Full,
@@ -475,13 +444,17 @@ impl FileWriteGuard for LokiGuard {
             .filter(|(_, keys)| !keys.is_empty())
             .map(|(path, keys)| (path.clone(), keys.len()))
             .collect();
-        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items.sort_by(|lhs, rhs| lhs.0.cmp(&rhs.0));
         items
     }
 }
 
 impl LokiGuard {
-    fn check_root_targets(&self, target_root: &Path, targets: &[String]) -> Result<Option<AfterCellReport>, String> {
+    fn check_root_targets(
+        &self,
+        target_root: &Path,
+        targets: &[String],
+    ) -> Result<Option<AfterCellReport>, String> {
         let checked: Vec<String> = targets.iter().take(MAX_HOOK_FILES).cloned().collect();
         let report = (self.hook)(target_root, &checked).map_err(|error| error.describe())?;
         if report.blocked_by_policy_changes() {
@@ -495,10 +468,12 @@ impl LokiGuard {
         let env_allows_hygiene = std::env::var(loki::hygiene::HYGIENE_ENV)
             .ok()
             .as_deref()
-            .is_none_or(|v| !jsrt::env::flag_off_or_none(Some(v)));
+            .is_none_or(|val| !jsrt::env::flag_off_or_none(Some(val)));
         let (hygiene_gaps, hygiene): (Vec<String>, Vec<String>) = match self.hygiene {
             loki::hygiene::Level::Off => (Vec::new(), Vec::new()),
-            loki::hygiene::Level::On if !self.custom_hook && env_allows_hygiene => (Vec::new(), raw_hygiene),
+            loki::hygiene::Level::On if !self.custom_hook && env_allows_hygiene => {
+                (Vec::new(), raw_hygiene)
+            }
             level => loki::hygiene::written(target_root, &checked, level)
                 .into_iter()
                 .partition(|line| line.starts_with(loki::run::NOT_CHECKED)),
@@ -538,27 +513,9 @@ impl LokiGuard {
 
     fn impact_hint(&self, target_root: &Path, relative: &str) -> Option<String> {
         let mut cache = jsrt::sync::lock(&self.impact_cache);
-        let entry = cache.entry(target_root.to_path_buf()).or_insert_with(|| {
-            let graph = std::fs::read_to_string(target_root.join(".loki/graph.json"))
-                .ok()
-                .and_then(|raw| loki::graph_jepa::RepoGraph::from_json_str(&raw))
-                .unwrap_or_else(|| loki::graph_jepa::RepoGraph::build(target_root));
-            let commits = loki::impact::load_recent_commits(target_root, 120);
-            let cochange = loki::impact::CochangeIndex::from_commits(&commits);
-            let mut files: Vec<String> = graph.nodes.keys().cloned().collect();
-            for commit in &commits {
-                for file in commit {
-                    if !files.contains(file) {
-                        files.push(file.clone());
-                    }
-                }
-            }
-            ImpactCache {
-                graph,
-                cochange,
-                all_files: files,
-            }
-        });
+        let entry = cache
+            .entry(target_root.to_path_buf())
+            .or_insert_with(|| build_impact_cache(target_root));
         let suggestions = loki::impact::rank_impact(
             &entry.graph,
             &entry.cochange,
@@ -574,9 +531,16 @@ impl LokiGuard {
         if self.paused_shown.swap(true, Ordering::SeqCst) {
             return None;
         }
+        let message = concat!(
+            "post-write checks are paused: .loki/ has uncommitted changes, ",
+            "and Loki checks against the committed policy. ",
+            "Before-write checks of edit() and write() still run. ",
+            "Commit .loki/ to resume them ",
+            "(git add .loki && git commit -m 'Add Loki guardrails' -- .loki)."
+        );
         Some(AfterCellReport {
             outcome: AfterOutcome::Clean,
-            message: Some("post-write checks are paused: .loki/ has uncommitted changes, and Loki checks against the committed policy. Before-write checks of edit() and write() still run. Commit .loki/ to resume them (git add .loki && git commit -m 'Add Loki guardrails' -- .loki).".into()),
+            message: Some(message.into()),
         })
     }
 
@@ -592,12 +556,17 @@ impl LokiGuard {
         if !blocking.fresh.is_empty() {
             sections.push(format!(
                 "{} from this cell's changes; fix these:\n{}",
-                count(blocking.fresh.len(), "new finding"),
+                count_noun(blocking.fresh.len(), "new finding"),
                 blocking.fresh.join("\n")
             ));
         }
         if blocking.earlier > 0 {
-            sections.push(format_earlier_line(blocking.earlier, "finding", &blocking.paths, "."));
+            sections.push(format_earlier_line(
+                blocking.earlier,
+                "finding",
+                &blocking.paths,
+                ".",
+            ));
         }
         if !advisory.fresh.is_empty() {
             sections.push(format!(
@@ -608,7 +577,7 @@ impl LokiGuard {
         if !hygiene.fresh.is_empty() {
             sections.push(format!(
                 "{} on lines this cell added; fix these:\n{}",
-                count(hygiene.fresh.len(), "hygiene note"),
+                count_noun(hygiene.fresh.len(), "hygiene note"),
                 hygiene.fresh.join("\n")
             ));
         }
@@ -622,9 +591,33 @@ impl LokiGuard {
         }
         sections.extend(self.notice(not_checked));
         if unchecked_count > 0 {
-            sections.push(format!("({unchecked_count} more changed files were not checked)"));
+            sections.push(format!(
+                "({unchecked_count} more changed files were not checked)"
+            ));
         }
         sections
+    }
+}
+
+fn build_impact_cache(target_root: &Path) -> ImpactCache {
+    let graph = std::fs::read_to_string(target_root.join(".loki/graph.json"))
+        .ok()
+        .and_then(|raw| loki::graph_jepa::RepoGraph::from_json_str(&raw))
+        .unwrap_or_else(|| loki::graph_jepa::RepoGraph::build(target_root));
+    let commits = loki::impact::load_recent_commits(target_root, 120);
+    let cochange = loki::impact::CochangeIndex::from_commits(&commits);
+
+    let mut files: Vec<String> = graph.nodes.keys().cloned().collect();
+    for file in commits.iter().flatten() {
+        if !files.contains(file) {
+            files.push(file.clone());
+        }
+    }
+
+    ImpactCache {
+        graph,
+        cochange,
+        all_files: files,
     }
 }
 
@@ -632,7 +625,7 @@ fn format_earlier_line(earlier: usize, noun: &str, paths: &[String], suffix: &st
     let verb = if earlier == 1 { "is" } else { "are" };
     format!(
         "{} reported earlier {verb} still open in {}{suffix}",
-        count(earlier, noun),
+        count_noun(earlier, noun),
         paths.join(", ")
     )
 }

@@ -3,13 +3,14 @@
 //! server dir, cwd `work`, TZ=UTC unless the case sets it) with the same files and modification times; stdout,
 //! stderr, exit code and the collected files must match.
 
+use crate::json_ext::JsonExt;
 use crate::recorded_version;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 use std::process::Command;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/subcommands.json")).expect("fixture parses")
+    ultron_json::from_json_str(include_str!("../fixtures/subcommands.json")).expect("fixture parses")
 }
 
 fn repo() -> String {
@@ -27,7 +28,7 @@ fn set_mtime(path: &Path, ms: f64) {
 /// Replays one recorded case; returns the differences.
 fn replay(case: &Value) -> Vec<String> {
     // The generator's `mkdtemp` prefix: session files hold the temp path, so their size depends on its length.
-    let tmp = tempfile::Builder::new()
+    let tmp = crate::test_temp::Builder::new()
         .prefix("ultron-subcmd-fixture-")
         .rand_bytes(6)
         .tempdir_in("/tmp")
@@ -49,22 +50,22 @@ fn replay(case: &Value) -> Vec<String> {
             set_mtime(&path, ms);
         }
     };
-    for s in case["sessions"].as_array().into_iter().flatten() {
-        put(s["path"].as_str().unwrap(), s["text"].as_str(), s["mtime"].as_f64());
+    for s in case.at("sessions").as_array().into_iter().flatten() {
+        put(s.at("path").as_str().unwrap(), s.at("text").as_str(), s.at("mtime").as_f64());
     }
-    for (rel, text) in case["files"].as_object().into_iter().flatten() {
-        put(rel, text.as_str(), case["mtimes"].get(rel).and_then(Value::as_f64));
+    for (rel, text) in case.at("files").as_object().into_iter().flatten() {
+        put(rel, text.as_str(), case.at("mtimes").get(rel).and_then(Value::as_f64));
     }
-    for (rel, mode) in case["modes"].as_object().into_iter().flatten() {
+    for (rel, mode) in case.at("modes").as_object().into_iter().flatten() {
         let mode = mode.as_u64().unwrap() as u32;
         std::fs::set_permissions(root.join(rel), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
     }
-    for (rel, target) in case["symlinks"].as_object().into_iter().flatten() {
+    for (rel, target) in case.at("symlinks").as_object().into_iter().flatten() {
         let link = root.join(rel);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(target.as_str().unwrap(), link).unwrap();
     }
-    let args: Vec<String> = case["args"]
+    let args: Vec<String> = case.at("args")
         .as_array()
         .unwrap()
         .iter()
@@ -72,7 +73,7 @@ fn replay(case: &Value) -> Vec<String> {
         .collect();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ultron"));
     cmd.args(&args)
-        .current_dir(root.join(case["cwd"].as_str().unwrap_or("work")))
+        .current_dir(root.join(case.at("cwd").as_str().unwrap_or("work")))
         .env_clear()
         .env("ULTRON_HINDSIGHT_URL", "off")
         .env("ULTRON_LSP", "off")
@@ -82,7 +83,7 @@ fn replay(case: &Value) -> Vec<String> {
         .env("TZ", "UTC")
         .env(config::paths::ENV_AGENT_DIR, root.join("agent"))
         .env(config::paths::ENV_SERVER_DIR, root.join("server"));
-    for (k, v) in case["env"].as_object().into_iter().flatten() {
+    for (k, v) in case.at("env").as_object().into_iter().flatten() {
         cmd.env(k, fill(v.as_str().unwrap()));
     }
     let output = cmd.output().unwrap();
@@ -94,23 +95,23 @@ fn replay(case: &Value) -> Vec<String> {
         &args,
         "stdout",
         &sub(&String::from_utf8_lossy(&output.stdout)),
-        &rust_divergences(&recorded_version::current(case["stdout"].as_str().unwrap())),
+        &rust_divergences(&recorded_version::current(case.at("stdout").as_str().unwrap())),
     );
     compare(
         &mut diffs,
         &args,
         "stderr",
         &sub(&String::from_utf8_lossy(&output.stderr)),
-        case["stderr"].as_str().unwrap(),
+        case.at("stderr").as_str().unwrap(),
     );
     let code = output.status.code().map(i64::from);
-    if code != case["status"].as_i64() {
-        diffs.push(format!("{args:?} exit code {code:?}, node {:?}", case["status"]));
+    if code != case.at("status").as_i64() {
+        diffs.push(format!("{args:?} exit code {code:?}, node {:?}", case.at("status")));
     }
-    for item in case["collected"].as_array().into_iter().flatten() {
-        let rel = item["path"].as_str().unwrap();
+    for item in case.at("collected").as_array().into_iter().flatten() {
+        let rel = item.at("path").as_str().unwrap();
         let bytes = std::fs::read(root.join(rel)).ok();
-        if item["missing"] == Value::Bool(true) {
+        if item.at("missing") == Value::Bool(true) {
             if bytes.is_some() {
                 diffs.push(format!("{args:?} wrote {rel}, node did not"));
             }
@@ -120,7 +121,7 @@ fn replay(case: &Value) -> Vec<String> {
             diffs.push(format!("{args:?} did not write {rel}"));
             continue;
         };
-        if let Some(text) = item["text"].as_str() {
+        if let Some(text) = item.at("text").as_str() {
             compare(&mut diffs, &args, rel, &sub(&String::from_utf8_lossy(&bytes)), text);
             continue;
         }
@@ -130,7 +131,7 @@ fn replay(case: &Value) -> Vec<String> {
             .find(marker)
             .map(|at| &html[at + marker.len()..])
             .and_then(|rest| rest.find('<').map(|end| rest[..end].to_string()));
-        if let (Some(data), Some(expected)) = (data, item["sessionData"].as_str()) {
+        if let (Some(data), Some(expected)) = (data, item.at("sessionData").as_str()) {
             let decoded = jsrt::base64::atob(&data).map(|b| String::from_utf8_lossy(&b).into_owned());
             compare(
                 &mut diffs,
@@ -140,16 +141,16 @@ fn replay(case: &Value) -> Vec<String> {
                 expected,
             );
         }
-        if jsrt::hash::sha256_hex(&bytes) != item["sha256"].as_str().unwrap() {
+        if jsrt::hash::sha256_hex(&bytes) != item.at("sha256").as_str().unwrap() {
             diffs.push(format!(
                 "{args:?} {rel}: sha256 differs ({} bytes, node {})",
                 bytes.len(),
-                item["bytes"]
+                item.at("bytes")
             ));
         }
     }
-    for tree_case in case["trees"].as_array().into_iter().flatten() {
-        let rel = tree_case["path"].as_str().unwrap();
+    for tree_case in case.at("trees").as_array().into_iter().flatten() {
+        let rel = tree_case.at("path").as_str().unwrap();
         let actual = tree(&root, rel, &sub);
         if actual != *tree_case {
             diffs.push(format!(
@@ -178,8 +179,8 @@ memory server.";
 
 /// Timestamps a run takes from the clock (backup directory names, manifest times).
 fn normalize(text: &str) -> String {
-    let re = regex::Regex::new(r"\d{4}-\d\d-\d\dT\d\d[-:]\d\d[-:]\d\d[-.]\d{3}Z").unwrap();
-    re.replace_all(text, "<TIME>").into_owned()
+    let re = ultron_regex::Regex::new(r"\d{4}-\d\d-\d\dT\d\d[-:]\d\d[-:]\d\d[-.]\d{3}Z").unwrap();
+    re.replace_all(text, "<TIME>")
 }
 
 /// Every entry under `rel`, as the generator's `tree` records it.
@@ -187,7 +188,7 @@ fn tree(root: &Path, rel: &str, sub: &dyn Fn(&str) -> String) -> Value {
     use std::os::unix::fs::PermissionsExt;
     let base = root.join(rel);
     if !base.exists() {
-        return serde_json::json!({"path": rel, "missing": true});
+        return json!({"path": rel, "missing": true});
     }
     fn walk(base: &Path, dir: &str, out: &mut Vec<Value>, sub: &dyn Fn(&str) -> String) {
         let mut names: Vec<String> = std::fs::read_dir(base.join(dir))
@@ -202,20 +203,20 @@ fn tree(root: &Path, rel: &str, sub: &dyn Fn(&str) -> String) -> Value {
             if meta.file_type().is_symlink() {
                 let target = std::fs::read_link(base.join(&p)).unwrap();
                 out.push(
-                    serde_json::json!({"path": normalize(&p), "kind": "symlink", "target": target.to_string_lossy()}),
+                    json!({"path": normalize(&p), "kind": "symlink", "target": target.to_string_lossy().into_owned()}),
                 );
             } else if meta.is_dir() {
-                out.push(serde_json::json!({"path": normalize(&p), "kind": "dir", "mode": mode}));
+                out.push(json!({"path": normalize(&p), "kind": "dir", "mode": mode}));
                 walk(base, &p, out, sub);
             } else {
                 let text = String::from_utf8_lossy(&std::fs::read(base.join(&p)).unwrap()).into_owned();
-                out.push(serde_json::json!({"path": normalize(&p), "kind": "file", "mode": mode, "text": sub(&text)}));
+                out.push(json!({"path": normalize(&p), "kind": "file", "mode": mode, "text": sub(&text)}));
             }
         }
     }
     let mut entries = Vec::new();
     walk(&base, "", &mut entries, sub);
-    serde_json::json!({"path": rel, "entries": entries})
+    json!({"path": rel, "entries": entries})
 }
 
 fn compare(diffs: &mut Vec<String>, args: &[String], what: &str, actual: &str, expected: &str) {
@@ -237,8 +238,8 @@ fn replay_all(select: impl Fn(&[&str]) -> bool) -> usize {
     let fx = fixture();
     let mut count = 0;
     let mut diffs = Vec::new();
-    for case in fx["cases"].as_array().unwrap() {
-        let args: Vec<&str> = case["args"]
+    for case in fx.at("cases").as_array().unwrap() {
+        let args: Vec<&str> = case.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -295,20 +296,20 @@ fn cli_setup_matches_typescript() {
 #[test]
 fn cli_setup_help_names_the_checks_the_rust_setup_runs() {
     let fx = fixture();
-    let recorded = fx["cases"]
+    let recorded = fx.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["args"] == serde_json::json!(["setup", "--help"]))
+        .find(|c| c.at("args") == json!(["setup", "--help"]))
         .expect("setup --help is recorded");
-    let stdout = recorded["stdout"].as_str().unwrap();
+    let stdout = recorded.at("stdout").as_str().unwrap();
     assert!(
         stdout.contains("checks Node.js and python3"),
         "the TypeScript help names Node.js"
     );
     let rust = rust_divergences(stdout);
     assert!(rust.contains(SETUP_HELP_RUST) && !rust.contains("Node.js"), "{rust}");
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ultron"))
         .args(["setup", "--help"])
         .current_dir(tmp.path())

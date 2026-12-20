@@ -2,9 +2,10 @@
 //! (experimental/services/transcript-provider.ts), folded with the harness reducer (crates/harness) from the
 //! lane-watch events the session actor (crates/session-core `core`) reports.
 
+use crate::json_ext::JsonExt;
 use crate::chord::State;
 use protocol::watch::reducer::{Reduction, reduce_lane_snapshot};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 
 /// The transcript service state of one lane.
@@ -20,7 +21,7 @@ impl Lane {
     }
 
     pub fn snapshot(&self) -> Value {
-        self.transcript.value()["snapshot"].clone()
+        self.transcript.value().at("snapshot").clone()
     }
 
     /// Fold one harness event into the snapshot and publish it as the current event. Only `entry_added` changes the
@@ -28,11 +29,13 @@ impl Lane {
     /// [`Reduction::Rebase`] (a navigation ended): the snapshot is stale until [`Lane::rebase`] gives it the session's.
     #[must_use]
     pub fn publish(&self, harness_event: Value) -> Option<Reduction> {
-        let entry_added = harness_event["type"] == "entry_added";
+        let entry_added = harness_event.at("type").as_str() == Some("entry_added");
         let mut reduction = None;
         let fold = |state: &mut Value| {
-            reduction = reduce_lane_snapshot(&mut state["snapshot"], &harness_event);
-            state["event"] = harness_event;
+            if let Some(snapshot) = state.get_mut("snapshot") {
+                reduction = reduce_lane_snapshot(snapshot, &harness_event);
+            }
+            state.set("event", harness_event);
         };
         if entry_added {
             self.transcript.change(fold);
@@ -47,18 +50,22 @@ impl Lane {
     /// fault, the last result, and an operation that opened since; the navigation itself is over.
     pub fn rebase(&self, fresh: Value, ended: &Value) {
         self.transcript.change(|state| {
-            let current = state["snapshot"].take();
+            let current = state
+                .get_mut("snapshot")
+                .map(JsonExt::take_value)
+                .unwrap_or(Value::Null);
             let mut snapshot = fresh;
             for key in ["queues", "faulted", "lastResult"] {
                 if let Some(value) = current.get(key) {
-                    snapshot[key] = value.clone();
+                    snapshot.set(key, value.clone());
                 }
             }
-            snapshot["operation"] = match current.get("operation") {
-                Some(operation) if !operation.is_null() && operation["id"] != *ended => operation.clone(),
+            let op = match current.get("operation") {
+                Some(operation) if !operation.is_null() && operation.at("id") != ended => operation.clone(),
                 _ => Value::Null,
             };
-            state["snapshot"] = snapshot;
+            snapshot.set("operation", op);
+            state.set("snapshot", snapshot);
         });
     }
 }

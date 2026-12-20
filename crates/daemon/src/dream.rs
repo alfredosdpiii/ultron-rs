@@ -9,13 +9,14 @@
 //! cancels it. A night with nothing new (no session changed since the last dream) passes without a model run
 //! ([`QuietDreams`]).
 
+use crate::json_ext::JsonExt;
 use crate::catalog;
 use crate::prompt_schedules::{Deliver, Delivery};
 
 use jsrt::localtime::Zone;
 use kernel_apis::TickClock;
 use kernel_apis::prompt_schedule::{Kind, Schedule, State};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ pub fn dream_at(settings: &Value) -> (u32, u32) {
         let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
         (h < 24 && m < 60).then_some((h, m))
     };
-    settings["learn"]["dreamAt"]
+    settings.at("learn").at("dreamAt")
         .as_str()
         .and_then(parse)
         .or_else(|| parse(DEFAULT_AT))
@@ -119,7 +120,7 @@ pub fn ensure(
     clock: Arc<dyn TickClock>,
     zone: &Zone,
 ) -> Result<Option<Schedule>, String> {
-    let on = settings["learn"]["dream"].as_bool().unwrap_or(true);
+    let on = settings.at("learn").at("dream").as_bool().unwrap_or(true);
     let Some(meta) = resolve_dream_session(instance_dir, session_dir, cwd, on)? else {
         return Ok(None);
     };

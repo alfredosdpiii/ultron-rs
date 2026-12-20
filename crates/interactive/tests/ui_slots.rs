@@ -2,6 +2,7 @@
 //! replaces one settles it first, and a login's steps and answers stay with that login. Run status does not outlive
 //! the session it belonged to.
 
+use crate::support::JsonExt;
 use std::rc::Rc;
 
 use crate::support;
@@ -9,7 +10,7 @@ use support::Sent;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneCommand, LaneEvent, LoginStep, SessionOpened};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn record(command: &LaneCommand) -> Option<String> {
     Some(match command {
@@ -40,7 +41,7 @@ fn app() -> (App, Rc<Sent>) {
 fn screen(app: &mut App) -> String {
     app.render(100, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -48,7 +49,7 @@ fn screen(app: &mut App) -> String {
 fn dialog(id: &str, method: &str, title: &str) -> LaneEvent {
     let mut request: Value = json!({"type": "extension_ui_request", "id": id, "method": method, "title": title});
     if method == "select" {
-        request["options"] = json!(["Connect", "Disable"]);
+        request.set("options", json!(["Connect", "Disable"]));
     }
     LaneEvent::ExtensionUi(request)
 }

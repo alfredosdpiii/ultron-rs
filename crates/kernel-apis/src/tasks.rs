@@ -2,7 +2,7 @@
 //! the TS JSON shapes (`NativeTask`, `NativeResult` of `ultron/rlm/task-store.ts`) so modules port unchanged.
 //! Identity comes from the calling lane, never from a payload.
 
-use serde_json::Value;
+use ultron_json::JsonValue;
 
 pub trait TaskHost: Send + Sync {
     /// Task that owns `lane`, or `None` for the root lane.
@@ -12,16 +12,17 @@ pub trait TaskHost: Send + Sync {
     /// Execution strategy of a registered definition ("deterministic" | "predict" | "rlm").
     fn strategy(&self, definition: &str) -> Result<String, String>;
     /// Every task of the session (`NativeTask` objects: id, parentId, definition, state, ...).
-    fn tasks(&self) -> Result<Vec<Value>, String>;
+    fn tasks(&self) -> Result<Vec<JsonValue>, String>;
     /// Admits `request` (`{definition, input, model?, key?, timeoutMs?, lane?}`) as a child of `parent`.
-    fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String>;
+    fn spawn(&self, request: &JsonValue, parent: Option<&str>)
+    -> Result<JsonValue, String>;
     /// Blocks until the task's durable terminal result (`NativeResult`).
-    fn result(&self, task_id: &str) -> Result<Value, String>;
-    fn cancel(&self, task_id: &str, reason: &str) -> Result<Value, String>;
+    fn result(&self, task_id: &str) -> Result<JsonValue, String>;
+    fn cancel(&self, task_id: &str, reason: &str) -> Result<JsonValue, String>;
     /// Queues a steering message into a running task's lane; false when it has no live lane.
     fn steer(&self, task_id: &str, message: &str) -> Result<bool, String>;
     /// Usage status of the caller's root.
-    fn usage(&self) -> Result<Option<Value>, String> {
+    fn usage(&self) -> Result<Option<JsonValue>, String> {
         Ok(None)
     }
     fn now(&self) -> i64;
@@ -49,16 +50,20 @@ impl TaskHost for RootOnly {
     fn strategy(&self, definition: &str) -> Result<String, String> {
         Err(format!("Unknown Ultron definition: {definition}"))
     }
-    fn tasks(&self) -> Result<Vec<Value>, String> {
+    fn tasks(&self) -> Result<Vec<JsonValue>, String> {
         Ok(Vec::new())
     }
-    fn spawn(&self, _request: &Value, _parent: Option<&str>) -> Result<Value, String> {
+    fn spawn(
+        &self,
+        _request: &JsonValue,
+        _parent: Option<&str>,
+    ) -> Result<JsonValue, String> {
         Err(NO_TASKS.into())
     }
-    fn result(&self, _task_id: &str) -> Result<Value, String> {
+    fn result(&self, _task_id: &str) -> Result<JsonValue, String> {
         Err("Unknown Ultron task".into())
     }
-    fn cancel(&self, _task_id: &str, _reason: &str) -> Result<Value, String> {
+    fn cancel(&self, _task_id: &str, _reason: &str) -> Result<JsonValue, String> {
         Err("Unknown Ultron task".into())
     }
     fn steer(&self, _task_id: &str, _message: &str) -> Result<bool, String> {

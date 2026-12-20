@@ -1,37 +1,40 @@
 //! `sandbox.*` settings, the interactive policy built from them, and write containment.
 
+use crate::common::TempDir;
 use sandbox::launcher::{Entry, Layout, Mechanism, Policy};
 use sandbox::settings::{DEFAULT_HIDDEN, DEFAULT_HOME_WRITABLE, Mode, Settings};
-use serde_json::json;
 use std::path::{Path, PathBuf};
+use ultron_json::parse;
 
 #[test]
-fn sandbox_settings_defaults_and_overrides() {
-    let defaults = Settings::from_settings(&json!({}));
+fn settings_defaults_and_overrides() {
+    let defaults = Settings::from_settings(&parse("{}").unwrap());
     assert_eq!(defaults.mode, Mode::Off);
     assert!(defaults.network);
     assert_eq!(defaults.writable.len(), DEFAULT_HOME_WRITABLE.len());
     assert_eq!(defaults.hidden.len(), DEFAULT_HIDDEN.len());
     assert!(defaults.hidden.contains(&"~/.ssh".to_owned()));
-    let custom = Settings::from_settings(&json!({ "sandbox": {
-        "mode": " Required ", "network": false, "writable": ["~/w", 3, ""], "hidden": [], "env": ["FOO"], "image": "img:1"
-    }}));
+
+    let custom_json = concat!(
+        r#"{"sandbox":{"mode":" Required ","network":false,"#,
+        r#""writable":["~/w",3,""],"hidden":[],"env":["FOO"],"image":"img:1"}}"#
+    );
+    let custom = Settings::from_settings(&parse(custom_json).unwrap());
     assert_eq!(custom.mode, Mode::Required);
     assert!(!custom.network);
     assert_eq!(custom.writable, vec!["~/w".to_owned()]);
     assert!(custom.hidden.is_empty());
     assert_eq!(custom.env, vec!["FOO".to_owned()]);
     assert_eq!(custom.image.as_deref(), Some("img:1"));
-    let invalid = Settings::from_settings(&json!({ "sandbox": { "mode": "sometimes", "network": "no" } }));
+
+    let invalid_json = r#"{"sandbox":{"mode":"sometimes","network":"no"}}"#;
+    let invalid = Settings::from_settings(&parse(invalid_json).unwrap());
     assert_eq!(invalid.mode, Mode::Off);
     assert!(invalid.network);
 }
 
-fn scratch() -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let dir = tempfile::Builder::new()
-        .prefix("sandbox-settings-")
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-        .unwrap();
+fn scratch() -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "settings");
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let home = base.join("home");
     let project = home.join("project");
@@ -42,10 +45,11 @@ fn scratch() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 #[test]
-fn sandbox_policy_paths_env_and_write_containment() {
+fn policy_paths_env_and_containment() {
     let (_dir, home, project) = scratch();
     let jobs = project.join(".jobs");
     std::fs::create_dir_all(&jobs).unwrap();
+
     let env: Vec<(String, String)> = [
         ("PATH", "/usr/bin"),
         ("HOME", "/h"),
@@ -55,8 +59,9 @@ fn sandbox_policy_paths_env_and_write_containment() {
         ("TMPDIR", "/x"),
     ]
     .iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
     .collect();
+
     let settings = Settings {
         env: vec!["FOO".into()],
         ..Default::default()
@@ -69,9 +74,10 @@ fn sandbox_policy_paths_env_and_write_containment() {
         None,
         &env,
     );
+
     assert_eq!(policy.writable, vec![project.clone(), jobs, home.join(".cache")]);
     assert_eq!(policy.hidden, vec![home.join(".ssh")]);
-    let names: Vec<&str> = policy.env.iter().map(|(k, _)| k.as_str()).collect();
+    let names: Vec<&str> = policy.env.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(names, ["PATH", "HOME", "LC_ALL", "FOO", "TMPDIR"]);
     assert!(
         policy.env.last().unwrap().1.starts_with("/x/ultron-sandbox-"),
@@ -83,9 +89,10 @@ fn sandbox_policy_paths_env_and_write_containment() {
     assert!(!policy.may_write(&home.join("x")));
     assert!(!policy.may_write(&project.join("../x")));
     assert!(!policy.may_write(Path::new("/etc/passwd")));
+
     std::os::unix::fs::symlink(&home, project.join("up")).unwrap();
     assert!(!policy.may_write(&project.join("up/x")));
-    // Hidden wins even under a writable path.
+
     let mut wide = policy.clone();
     wide.writable.push(home.clone());
     assert!(wide.may_write(&home.join("x")));
@@ -93,6 +100,7 @@ fn sandbox_policy_paths_env_and_write_containment() {
 }
 
 struct Flat;
+
 impl Layout for Flat {
     fn entry(&self, path: &Path) -> Entry {
         match path.to_str().unwrap() {
@@ -102,6 +110,7 @@ impl Layout for Flat {
             _ => Entry::Missing,
         }
     }
+
     fn which(&self, name: &str) -> bool {
         name == "setpriv"
     }
@@ -133,24 +142,29 @@ fn argv(policy: &Policy, mechanism: Mechanism) -> Vec<String> {
     )
 }
 
-/// The index just past `fragment` (consecutive words of `argv`) at or after `from`, or a panic naming it.
 fn after(argv: &[String], from: usize, fragment: &str) -> usize {
     let words: Vec<&str> = fragment.split(' ').collect();
     (from..=argv.len().saturating_sub(words.len()))
-        .find(|&at| argv[at..at + words.len()].iter().zip(&words).all(|(a, b)| a == b))
+        .find(|&at| {
+            argv[at..at + words.len()]
+                .iter()
+                .zip(&words)
+                .all(|(lhs, rhs)| lhs == rhs)
+        })
         .map_or_else(
             || panic!("`{fragment}` not found after word {from} of {}", argv.join(" ")),
             |at| at + words.len(),
         )
 }
 
-/// `fragments` occur in `argv` in this order: later mounts cover earlier ones, so the order is the policy.
 fn in_order(argv: &[String], fragments: &[&str]) {
-    fragments.iter().fold(0, |from, fragment| after(argv, from, fragment));
+    fragments
+        .iter()
+        .fold(0, |from, fragment| after(argv, from, fragment));
 }
 
 #[test]
-fn sandbox_interactive_bwrap_argv() {
+fn interactive_bwrap_argv() {
     let off = argv(&flat_policy(false), Mechanism::Bwrap);
     in_order(
         &off,
@@ -168,6 +182,7 @@ fn sandbox_interactive_bwrap_argv() {
     );
     assert!(!off.contains(&"--share-net".to_owned()), "{off:?}");
     assert!(!off.iter().any(|word| word == "/gone"), "{off:?}");
+
     let on = argv(&flat_policy(true), Mechanism::Bwrap);
     in_order(
         &on,
@@ -182,7 +197,7 @@ fn sandbox_interactive_bwrap_argv() {
 }
 
 #[test]
-fn sandbox_interactive_unshare_and_docker_argv() {
+fn interactive_unshare_and_docker_argv() {
     let off = argv(&flat_policy(false), Mechanism::Unshare);
     in_order(
         &off,
@@ -197,14 +212,16 @@ fn sandbox_interactive_unshare_and_docker_argv() {
     );
     let on = argv(&flat_policy(true), Mechanism::Unshare);
     assert!(!on.contains(&"--net".to_owned()), "{on:?}");
+
     let docker = argv(&flat_policy(false), Mechanism::Docker);
-    // The client dies with its parent, and the container with its client (escape.rs runs both for real).
     in_order(
         &docker,
         &[
             "setpriv --pdeathsig KILL -- bash -c",
-            "ultron-docker docker run --rm --init -i --pull never --network none --cap-drop ALL \
---security-opt no-new-privileges",
+            concat!(
+                "ultron-docker docker run --rm --init -i --pull never --network none ",
+                "--cap-drop ALL --security-opt no-new-privileges"
+            ),
             "--user 7:8",
             "-v /t:/tmp:rw",
             "-v /h:/h:ro",
@@ -218,16 +235,20 @@ fn sandbox_interactive_unshare_and_docker_argv() {
     assert_eq!(docker.last().map(String::as_str), Some("x"));
 }
 
-/// A writable or readable path inside a hidden one is mounted again after the hidden ones (most specific wins), and
-/// `may_write` agrees: the session dir under a hidden agent dir stays usable while its siblings stay hidden.
 #[test]
-fn sandbox_nested_paths_inside_hidden_ones_are_mounted_last() {
+fn nested_paths_mounted_after_hidden() {
     let policy = Policy {
-        writable: vec!["/p".into(), "/h/.ssh/session/deep".into(), "/h/.ssh/session".into()],
+        writable: vec![
+            "/p".into(),
+            "/h/.ssh/session/deep".into(),
+            "/h/.ssh/session".into(),
+        ],
         readable: vec!["/h/.ssh/skills".into()],
         ..flat_policy(false)
     };
+
     struct Nested;
+
     impl Layout for Nested {
         fn entry(&self, path: &Path) -> Entry {
             match path.to_str().unwrap() {
@@ -235,14 +256,16 @@ fn sandbox_nested_paths_inside_hidden_ones_are_mounted_last() {
                 _ => Flat.entry(path),
             }
         }
+
         fn which(&self, name: &str) -> bool {
             Flat.which(name)
         }
     }
+
     for mechanism in [Mechanism::Bwrap, Mechanism::Unshare] {
-        let argv = policy.wrap(mechanism, &Nested, &["true".into()], Path::new("/p"));
+        let wrapped = policy.wrap(mechanism, &Nested, &["true".into()], Path::new("/p"));
         in_order(
-            &argv,
+            &wrapped,
             &[
                 "/h/.ssh",
                 "/h/.netrc",
@@ -253,6 +276,7 @@ fn sandbox_nested_paths_inside_hidden_ones_are_mounted_last() {
             ],
         );
     }
+
     assert!(policy.may_write(Path::new("/h/.ssh/session/x")));
     assert!(policy.may_write(Path::new("/h/.ssh/session/deep/x")));
     assert!(!policy.may_write(Path::new("/h/.ssh/id_rsa")));

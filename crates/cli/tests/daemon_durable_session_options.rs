@@ -4,11 +4,12 @@
 //! options differ from those of a session's running worker is refused with what to do. The durable server, its
 //! workers and the clients run under a private HOME against a scripted Anthropic server on loopback.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
 use common::{HANG_GUARD, Home, assert_none_mentioning, provider, text_reply};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -22,11 +23,11 @@ fn run(home: &Home, args: &[&str]) -> (i32, String, String) {
 }
 
 fn system_text(request: &Value) -> String {
-    match &request["system"] {
+    match request.at("system").as_value() {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
-            .filter_map(|b| b["text"].as_str())
+            .filter_map(|b| b.at("text").as_str())
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -86,17 +87,17 @@ fn cli_durable_clients_run_their_sessions_on_their_own_options() {
         ],
     );
     assert_eq!(code, 0, "{err}");
-    let result: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(result["text"], "answer 0");
-    let id = result["sessionId"].as_str().unwrap().to_string();
+    let result: Value = ultron_json::from_json_str(out.trim()).unwrap();
+    assert_eq!(result.at("text"), "answer 0");
+    let id = result.at("sessionId").as_str().unwrap().to_string();
     let first = provider.requests.lock().unwrap()[0].clone();
-    assert_eq!(first["model"], "claude-haiku-4-5");
+    assert_eq!(first.at("model"), "claude-haiku-4-5");
     assert!(
         system_text(&first).starts_with("Custom durable system"),
         "{}",
         system_text(&first)
     );
-    assert_eq!(first["thinking"]["type"], "disabled", "--thinking off: {first}");
+    assert_eq!(first.at("thinking").at("type"), "disabled", "--thinking off: {first}");
     let sessions = durable_sessions(&home);
     assert_eq!(sessions, 1);
     workers_retired(&home);
@@ -104,7 +105,7 @@ fn cli_durable_clients_run_their_sessions_on_their_own_options() {
     let (code, out, err) = run(&home, &["durable", "-p", "--session-id", &id, "again"]);
     assert_eq!((code, out.as_str()), (0, "answer 1\n"), "{err}");
     let second = provider.requests.lock().unwrap()[1].clone();
-    assert_eq!(second["model"], "claude-haiku-4-5");
+    assert_eq!(second.at("model"), "claude-haiku-4-5");
     assert!(!system_text(&second).contains("Custom durable system"));
     workers_retired(&home);
     // `--no-session`: the session lasts for the run only.
@@ -120,7 +121,7 @@ fn cli_durable_clients_run_their_sessions_on_their_own_options() {
         ],
     );
     assert_eq!((code, out.as_str()), (0, "answer 2\n"), "{err}");
-    assert_eq!(provider.requests.lock().unwrap()[2]["model"], "claude-sonnet-4-5");
+    assert_eq!(provider.requests.lock().unwrap()[2].at("model"), "claude-sonnet-4-5");
     assert_eq!(durable_sessions(&home), sessions);
     workers_retired(&home);
     // An RPC client keeps the session's worker running on its options.
@@ -141,8 +142,8 @@ fn cli_durable_clients_run_their_sessions_on_their_own_options() {
     let mut client = RpcClient::start(&options).unwrap();
     let state = client.get_state().unwrap();
     assert_eq!(
-        (&state["thinkingLevel"], &state["sessionId"]),
-        (&serde_json::json!("low"), &serde_json::json!(id))
+        (state.at("thinkingLevel").as_value(), state.at("sessionId").as_value()),
+        (&json!("low"), &json!(id))
     );
     // Other options for the running worker: refused, saying why and what to do.
     let (code, _, err) = run(

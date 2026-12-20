@@ -3,8 +3,9 @@
 //! ([`host::cell_writes`]), `diff` in the edit tool's display format (`generateDiffString`, context 2), or null for a
 //! file too large or not text. The interactive mode shows it under the expanded cell.
 
+use crate::json_ext::JsonExt;
 use host::Host;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 pub const CONTEXT_LINES: usize = 2;
 /// Diff lines kept per file; the rest is counted in `omitted`.
@@ -24,9 +25,9 @@ pub fn details(host: &Host, lane: &str, mask: &dyn Fn(&str) -> String) -> Value 
                 let (diff, _) = jsrt::diff::generate_diff_string(before, after, CONTEXT_LINES);
                 let diff = mask(&diff);
                 let lines: Vec<&str> = diff.split('\n').collect();
-                change["diff"] = json!(lines[..lines.len().min(MAX_DIFF_LINES)].join("\n"));
+                change.set("diff", json!(lines[..lines.len().min(MAX_DIFF_LINES)].join("\n")));
                 if lines.len() > MAX_DIFF_LINES {
-                    change["omitted"] = json!(lines.len() - MAX_DIFF_LINES);
+                    change.set("omitted", json!(lines.len() - MAX_DIFF_LINES));
                 }
             }
             change

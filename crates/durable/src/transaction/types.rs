@@ -3,11 +3,64 @@
 use crate::documents::Doc;
 use crate::session::{Loaded, Result, SessionError};
 use crate::{
-    ConversationId, DocumentCopySource, DocumentCreate, DocumentRecord, EntryId, StorageWrite, SubmissionRecord,
-    SubmissionStatus, SubmissionType, TaskId, TaskRecord,
+    ConversationId, DocumentCopySource, DocumentCreate, DocumentRecord, EntryId, StorageWrite,
+    SubmissionRecord, SubmissionStatus, SubmissionType, TaskId, TaskRecord,
 };
 use chord_delta::{Draft, Prepared, Tracker};
-use serde_json::Value;
+use std::collections::HashMap;
+use std::hash::Hash;
+use ultron_json::JsonValue as Value;
+
+/// Insertion-ordered map with O(1) lookup, replacing `indexmap::IndexMap`.
+pub(super) struct OrderedMap<K, V> {
+    entries: Vec<(K, V)>,
+    index: HashMap<K, usize>,
+}
+
+impl<K: Eq + Hash + Copy, V> OrderedMap<K, V> {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    pub(super) fn get(&self, key: &K) -> Option<&V> {
+        let &slot = self.index.get(key)?;
+        self.entries.get(slot).map(|(_, value)| value)
+    }
+
+    pub(super) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        if let Some(&slot) = self.index.get(&key) {
+            return Some(std::mem::replace(&mut self.entries[slot].1, value));
+        }
+        let slot = self.entries.len();
+        self.index.insert(key, slot);
+        self.entries.push((key, value));
+        None
+    }
+
+    pub(super) fn entry_or_default(&mut self, key: K) -> &mut V
+    where
+        V: Default,
+    {
+        if let Some(&slot) = self.index.get(&key) {
+            return &mut self.entries[slot].1;
+        }
+        let slot = self.entries.len();
+        self.index.insert(key, slot);
+        self.entries.push((key, V::default()));
+        &mut self.entries[slot].1
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, value)| value)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.entries.iter().map(|(key, value)| (key, value))
+    }
+}
 
 /// Executable task definition as far as the Session needs it: its registered name, version, and first checkpoint.
 pub struct TaskDefinition {
@@ -17,7 +70,11 @@ pub struct TaskDefinition {
 }
 
 impl TaskDefinition {
-    pub fn new(name: &str, version: u64, initial: impl Fn(&Value) -> Value + Send + Sync + 'static) -> Self {
+    pub fn new(
+        name: &str,
+        version: u64,
+        initial: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) -> Self {
         TaskDefinition {
             name: name.to_owned(),
             version,
@@ -94,8 +151,13 @@ pub struct SubmissionCreate {
 /// Terminal status staged for a submission.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SubmissionSettlement {
-    Done { answer: EntryId },
-    Unanswered { reason: String, detail: Option<Value> },
+    Done {
+        answer: EntryId,
+    },
+    Unanswered {
+        reason: String,
+        detail: Option<Value>,
+    },
 }
 
 pub(super) enum SubmissionChange {
@@ -109,7 +171,10 @@ pub(super) fn apply_submission_change(
     current: &SubmissionRecord,
     change: &SubmissionChange,
 ) -> Result<SubmissionRecord> {
-    if matches!(current.status, SubmissionStatus::Done | SubmissionStatus::Unanswered) {
+    if matches!(
+        current.status,
+        SubmissionStatus::Done | SubmissionStatus::Unanswered
+    ) {
         return Ok(current.clone());
     }
     let mut next = current.clone();
@@ -243,5 +308,8 @@ impl Plan {
 }
 
 pub(super) fn object_of(value: &Value) -> crate::JsonObject {
-    value.as_object().cloned().expect("document values are objects")
+    value
+        .as_object()
+        .cloned()
+        .expect("document values are objects")
 }

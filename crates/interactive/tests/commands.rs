@@ -2,6 +2,7 @@
 //! literal expectations from client-tui.ts, client-tui-actions.ts (`nextModel`), client-tui-commands.ts
 //! (`pathArgument`), slash-commands-provider.ts (`/thinking`) and client-tui-chat.ts (`#addEntry`).
 
+use crate::support::JsonExt;
 use std::rc::Rc;
 
 use crate::support;
@@ -11,7 +12,7 @@ use interactive::app::{App, AppOptions, next_model};
 use interactive::history::PromptHistoryStore;
 use interactive::lane::{AutoreviewRequest, BashResult, ForkMessage, LaneCommand, LaneEvent, ModelInfo, SessionOpened};
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use theme::ColorMode;
 
 fn record(command: &LaneCommand) -> Option<String> {
@@ -140,7 +141,7 @@ fn submit(app: &mut App, text: &str) {
 fn screen(app: &mut App) -> String {
     app.render(80, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -473,7 +474,7 @@ fn interactive_commands_thinking_argument_selector_and_cycle() {
     let rows: String = app
         .render(120, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l))
+        .map(|l| tui::utils::strip_terminal_sequences(l))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
@@ -792,7 +793,7 @@ fn interactive_commands_agents_opens_the_hub_with_overlays_only() {
     assert!(
         app.render(80, 20)
             .iter()
-            .any(|l| tui::strip_terminal_sequences(l).contains("No agents in this session"))
+            .any(|l| tui::utils::strip_terminal_sequences(l).contains("No agents in this session"))
     );
 }
 
@@ -1330,7 +1331,7 @@ fn interactive_commands_login_with_an_api_key() {
     let wide: String = app
         .render(300, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l))
+        .map(|l| tui::utils::strip_terminal_sequences(l))
         .collect();
     assert!(wide.contains("signing in with an account is not available"), "{wide}");
 }
@@ -1430,7 +1431,7 @@ fn interactive_commands_a_claude_route_notice_is_shown_under_its_answer() {
     assert_eq!(shown.matches("using API credits").count(), 1, "{shown}");
     // Without the diagnostic (or on a user message) nothing is added.
     let mut plain = message;
-    plain["diagnostics"] = json!([]);
+    plain.set("diagnostics", json!([]));
     assert_eq!(interactive::lane::route_notice(&plain), None);
     assert_eq!(
         interactive::lane::route_notice(

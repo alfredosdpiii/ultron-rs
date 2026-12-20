@@ -6,6 +6,7 @@
 //! subagent host (`child_done`) and detached cells (`cell_done`); [`install`] wires them, the root-turn abort that
 //! cancels a root's jobs, and the budget check that keeps a spent root from being re-invoked.
 
+use crate::json_ext::JsonExt;
 use super::*;
 use crate::async_events::{
     Accepted, Cancelled, Dispatcher, DispatcherOptions, EventLanes, Execution, RuntimeEvent, max_event_runs_from_env,
@@ -50,7 +51,7 @@ impl SessionLanes {
 
 /// The text of a custom event message (its content string).
 fn content(message: &Value) -> String {
-    message["content"].as_str().unwrap_or_default().to_string()
+    message.at("content").as_str().unwrap_or_default().to_string()
 }
 
 impl EventLanes for SessionLanes {
@@ -65,7 +66,7 @@ impl EventLanes for SessionLanes {
             .children
             .conversation_of_lane(lane)
             .and_then(|conversation| self.chat.live(conversation).ok())
-            .is_some_and(|live| !live["run"].is_null());
+            .is_some_and(|live| !live.at("run").is_null());
         if running { Execution::Run } else { Execution::Idle }
     }
 
@@ -208,11 +209,11 @@ pub(super) fn install(
             return;
         };
         dispatcher.publish(RuntimeEvent {
-            kind: event["kind"].as_str().unwrap_or("job_done").into(),
+            kind: event.at("kind").as_str().unwrap_or("job_done").into(),
             id: end.record.id.clone(),
             status: end.record.status.as_str().into(),
-            summary: event["summary"].as_str().unwrap_or_default().into(),
-            fetch: event["fetch"].as_str().unwrap_or_default().into(),
+            summary: event.at("summary").as_str().unwrap_or_default().into(),
+            fetch: event.at("fetch").as_str().unwrap_or_default().into(),
             lane: end.record.lane.clone(),
             root_id: end.record.root_id,
         });
@@ -240,8 +241,8 @@ pub(super) fn install(
                 status,
                 summary,
                 fetch,
-                lane: end.call["lane"].as_str().unwrap_or(MAIN_LANE).into(),
-                root_id: end.call["rootId"].as_str().map(str::to_string),
+                lane: end.call.at("lane").as_str().unwrap_or(MAIN_LANE).into(),
+                root_id: end.call.at("rootId").as_str().map(str::to_string),
             });
         }));
     let (forward, events, agents) = (Arc::downgrade(&dispatcher), stack.events.clone(), stack.agents.clone());

@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "mcp",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-auth:ai_auth",
+        "//crates/ai-types:ai_types",
+        "//crates/config",
+        "//crates/jsrt",
+        "//ffi/proc_shim",
+        "//ffi/tls_crypto_shim",
+        "//libs/ultron_encoding",
+        "//libs/ultron_hash",
+        "//libs/ultron_http",
+        "//libs/ultron_json",
+    ],
+)

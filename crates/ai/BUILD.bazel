@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ai",
+    srcs = [
+        "src/dispatch.rs",
+        "src/lib.rs",
+    ],
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-anthropic:ai_anthropic",
+        "//crates/ai-auth:ai_auth",
+        "//crates/ai-catalog:ai_catalog",
+        "//crates/ai-claude-sub:ai_claude_sub",
+        "//crates/ai-google-bedrock:ai_google_bedrock",
+        "//crates/ai-openai:ai_openai",
+        "//crates/ai-types:ai_types",
+        "//libs/ultron_async",
+        "//libs/ultron_json",
+    ],
+)

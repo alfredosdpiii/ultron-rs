@@ -1,9 +1,10 @@
 //! Autolith-style automatic procedure mining and earned pre-planning execution.
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub const MIN_STEPS: usize = 2;
 pub const MAX_STEPS: usize = 32;
@@ -17,7 +18,7 @@ pub const CUSTOM_TYPE: &str = "ultron.procedure";
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepCall {
     pub tool: String,
-    pub args: Map<String, Value>,
+    pub args: Map,
     pub result: Option<Value>,
     pub ok: bool,
 }
@@ -176,7 +177,11 @@ impl MinedProcedure {
                     let encoded = match expr {
                         ArgExpr::Literal(v) => json!({"literal": v}),
                         ArgExpr::Slot(slot) => json!({"slot": slot}),
-                        ArgExpr::Template { prefix, slot, suffix } => {
+                        ArgExpr::Template {
+                            prefix,
+                            slot,
+                            suffix,
+                        } => {
                             json!({"template": {"prefix": prefix, "slot": slot, "suffix": suffix}})
                         }
                         ArgExpr::StepRef { step, field } => {
@@ -207,26 +212,26 @@ impl MinedProcedure {
     }
 
     pub fn from_json(value: &Value) -> Option<MinedProcedure> {
-        let id = value["id"].as_str()?.to_string();
-        let signature = value["signature"].as_str()?.to_string();
-        let state = ProcedureState::parse(value["state"].as_str().unwrap_or("candidate"));
-        let pattern = parse_prompt_pattern(value["pattern"].as_array()?)?;
-        let steps = parse_step_templates(value["steps"].as_array()?)?;
+        let id = value.at("id").as_str()?.to_string();
+        let signature = value.at("signature").as_str()?.to_string();
+        let state = ProcedureState::parse(value.at("state").as_str().unwrap_or("candidate"));
+        let pattern = parse_prompt_pattern(value.at("pattern").as_array()?)?;
+        let steps = parse_step_templates(value.at("steps").as_array()?)?;
         Some(MinedProcedure {
             id,
             signature,
             state,
             pattern,
             steps,
-            examples: value["examples"].as_u64().unwrap_or(0) as usize,
-            baseline_requests: value["baselineRequests"].as_f64().unwrap_or(0.0),
-            baseline_tokens: value["baselineTokens"].as_f64().unwrap_or(0.0),
-            runs: value["runs"].as_u64().unwrap_or(0),
-            successes: value["successes"].as_u64().unwrap_or(0),
-            failures: value["failures"].as_u64().unwrap_or(0),
-            total_requests: value["totalRequests"].as_u64().unwrap_or(0),
-            total_tokens: value["totalTokens"].as_u64().unwrap_or(0),
-            updated_at: value["updatedAt"].as_u64().unwrap_or(0),
+            examples: value.at("examples").as_u64().unwrap_or(0) as usize,
+            baseline_requests: value.at("baselineRequests").as_f64().unwrap_or(0.0),
+            baseline_tokens: value.at("baselineTokens").as_f64().unwrap_or(0.0),
+            runs: value.at("runs").as_u64().unwrap_or(0),
+            successes: value.at("successes").as_u64().unwrap_or(0),
+            failures: value.at("failures").as_u64().unwrap_or(0),
+            total_requests: value.at("totalRequests").as_u64().unwrap_or(0),
+            total_tokens: value.at("totalTokens").as_u64().unwrap_or(0),
+            updated_at: value.at("updatedAt").as_u64().unwrap_or(0),
         })
     }
 }
@@ -234,13 +239,13 @@ impl MinedProcedure {
 fn parse_prompt_pattern(items: &[Value]) -> Option<Vec<PromptToken>> {
     let mut pattern = Vec::with_capacity(items.len());
     for tok in items {
-        if let Some(word) = tok["literal"].as_str() {
+        if let Some(word) = tok.at("literal").as_str() {
             pattern.push(PromptToken::Literal(word.to_string()));
         } else {
-            let slot = tok["slot"].as_str()?;
+            let slot = tok.at("slot").as_str()?;
             pattern.push(PromptToken::Slot {
                 name: slot.to_string(),
-                kind: SlotKind::parse(tok["kind"].as_str().unwrap_or("word")),
+                kind: SlotKind::parse(tok.at("kind").as_str().unwrap_or("word")),
             });
         }
     }
@@ -251,7 +256,7 @@ fn parse_arg_expr(raw: &Value) -> Option<ArgExpr> {
     if let Some(lit) = raw.get("literal") {
         return Some(ArgExpr::Literal(lit.clone()));
     }
-    if let Some(slot) = raw["slot"].as_str() {
+    if let Some(slot) = raw.at("slot").as_str() {
         return Some(ArgExpr::Slot(slot.to_string()));
     }
     if let Some(tpl) = raw.get("template").and_then(Value::as_object) {
@@ -271,9 +276,9 @@ fn parse_arg_expr(raw: &Value) -> Option<ArgExpr> {
 fn parse_step_templates(items: &[Value]) -> Option<Vec<StepTemplate>> {
     let mut steps = Vec::with_capacity(items.len());
     for step in items {
-        let tool = step["tool"].as_str()?.to_string();
+        let tool = step.at("tool").as_str()?.to_string();
         let mut args = BTreeMap::new();
-        for (k, raw) in step["args"].as_object()? {
+        for (k, raw) in step.at("args").as_object()? {
             args.insert(k.clone(), parse_arg_expr(raw)?);
         }
         steps.push(StepTemplate { tool, args });
@@ -290,7 +295,7 @@ pub struct PreRunPlan {
 }
 
 fn truncate_value(value: Value) -> Value {
-    let serialized = serde_json::to_string(&value).unwrap_or_default();
+    let serialized = ultron_json::stringify(&value);
     if serialized.len() <= MAX_RESULT_BYTES {
         return value;
     }
@@ -303,12 +308,12 @@ fn truncate_value(value: Value) -> Value {
 }
 
 fn message_plain_text(message: &Value) -> String {
-    if let Some(text) = message["content"].as_str() {
+    if let Some(text) = message.at("content").as_str() {
         return text.to_string();
     }
     let mut out = String::new();
-    for block in message["content"].as_array().into_iter().flatten() {
-        if let Some(text) = block["text"].as_str() {
+    for block in message.at("content").as_array().into_iter().flatten() {
+        if let Some(text) = block.at("text").as_str() {
             if !out.is_empty() {
                 out.push('\n');
             }
@@ -327,17 +332,25 @@ fn push_if_valid_trace(traces: &mut Vec<Trace>, current: Option<Trace>) {
     }
 }
 
-fn record_assistant_message(trace: &mut Trace, msg: &Value, pending_calls: &mut HashMap<String, usize>) {
+fn record_assistant_message(
+    trace: &mut Trace,
+    msg: &Value,
+    pending_calls: &mut HashMap<String, usize>,
+) {
     trace.requests += 1;
-    trace.tokens += msg["usage"]["totalTokens"].as_u64().unwrap_or(0);
-    for block in msg["content"].as_array().into_iter().flatten() {
-        if block["type"] != "toolCall" {
+    trace.tokens += msg.at("usage").at("totalTokens").as_u64().unwrap_or(0);
+    for block in msg.at("content").as_array().into_iter().flatten() {
+        if block.at("type").as_str() != Some("toolCall") {
             continue;
         }
-        let Some(name) = block["name"].as_str() else {
+        let Some(name) = block.at("name").as_str() else {
             continue;
         };
-        let args = block["arguments"].as_object().cloned().unwrap_or_default();
+        let args = block
+            .at("arguments")
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         let idx = trace.steps.len();
         trace.steps.push(StepCall {
             tool: name.to_string(),
@@ -345,22 +358,26 @@ fn record_assistant_message(trace: &mut Trace, msg: &Value, pending_calls: &mut 
             result: None,
             ok: true,
         });
-        if let Some(id) = block["id"].as_str() {
+        if let Some(id) = block.at("id").as_str() {
             pending_calls.insert(id.to_string(), idx);
         }
     }
 }
 
-fn record_tool_result_message(trace: &mut Trace, msg: &Value, pending_calls: &HashMap<String, usize>) {
-    let Some(id) = msg["toolCallId"].as_str() else {
+fn record_tool_result_message(
+    trace: &mut Trace,
+    msg: &Value,
+    pending_calls: &HashMap<String, usize>,
+) {
+    let Some(id) = msg.at("toolCallId").as_str() else {
         return;
     };
     let Some(&idx) = pending_calls.get(id) else {
         return;
     };
-    let is_err = msg["isError"].as_bool().unwrap_or(false);
+    let is_err = msg.at("isError").as_bool().unwrap_or(false);
     let text = message_plain_text(msg);
-    let parsed = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
+    let parsed = ultron_json::parse(&text).unwrap_or(Value::String(text));
     if let Some(step) = trace.steps.get_mut(idx) {
         step.ok = !is_err;
         step.result = Some(truncate_value(parsed));
@@ -375,12 +392,12 @@ pub fn extract_traces(entries: &[Value]) -> Vec<Trace> {
     let mut pending_procedure_opening = false;
 
     for entry in entries {
-        if entry["type"] != "message" {
+        if entry.at("type").as_str() != Some("message") {
             continue;
         }
-        let msg = &entry["message"];
-        match msg["role"].as_str() {
-            Some("custom") if msg["customType"] == CUSTOM_TYPE => {
+        let msg = &entry.at("message");
+        match msg.at("role").as_str() {
+            Some("custom") if msg.at("customType").as_str() == Some(CUSTOM_TYPE) => {
                 pending_procedure_opening = true;
             }
             Some("user") => {
@@ -453,7 +470,10 @@ fn generalize_prompts(prompts: &[&str]) -> Option<(Vec<PromptToken>, Vec<SlotBin
 
     for pos in 0..len {
         let first = tokenized[0][pos];
-        if tokenized.iter().all(|tokens| tokens[pos].eq_ignore_ascii_case(first)) {
+        if tokenized
+            .iter()
+            .all(|tokens| tokens[pos].eq_ignore_ascii_case(first))
+        {
             pattern.push(PromptToken::Literal(first.to_ascii_lowercase()));
             literals += 1;
         } else {
@@ -533,9 +553,17 @@ fn generalize_arg_from_template(
     None
 }
 
-fn generalize_arg_from_prev_step(step_idx: usize, key: &str, examples: &[&Trace]) -> Option<ArgExpr> {
+fn generalize_arg_from_prev_step(
+    step_idx: usize,
+    key: &str,
+    examples: &[&Trace],
+) -> Option<ArgExpr> {
     for prev in 0..step_idx {
-        let Some(first_obj) = examples[0].steps[prev].result.as_ref().and_then(Value::as_object) else {
+        let Some(first_obj) = examples[0].steps[prev]
+            .result
+            .as_ref()
+            .and_then(Value::as_object)
+        else {
             continue;
         };
         for field in first_obj.keys() {
@@ -603,11 +631,20 @@ pub fn match_pattern(pattern: &[PromptToken], prompt: &str) -> Option<BTreeMap<S
     Some(bindings)
 }
 
-fn resolve_arg_expr(expr: &ArgExpr, idx: usize, bindings: &BTreeMap<String, String>, example: &Trace) -> Option<Value> {
+fn resolve_arg_expr(
+    expr: &ArgExpr,
+    idx: usize,
+    bindings: &BTreeMap<String, String>,
+    example: &Trace,
+) -> Option<Value> {
     match expr {
         ArgExpr::Literal(v) => Some(v.clone()),
         ArgExpr::Slot(slot) => bindings.get(slot).map(|v| Value::String(v.clone())),
-        ArgExpr::Template { prefix, slot, suffix } => bindings
+        ArgExpr::Template {
+            prefix,
+            slot,
+            suffix,
+        } => bindings
             .get(slot)
             .map(|v| Value::String(format!("{prefix}{v}{suffix}"))),
         ArgExpr::StepRef { step, field } => {
@@ -624,7 +661,11 @@ fn resolve_arg_expr(expr: &ArgExpr, idx: usize, bindings: &BTreeMap<String, Stri
     }
 }
 
-fn evaluate_steps_against(steps: &[StepTemplate], bindings: &BTreeMap<String, String>, example: &Trace) -> bool {
+fn evaluate_steps_against(
+    steps: &[StepTemplate],
+    bindings: &BTreeMap<String, String>,
+    example: &Trace,
+) -> bool {
     if steps.len() != example.steps.len() {
         return false;
     }
@@ -644,7 +685,10 @@ fn evaluate_steps_against(steps: &[StepTemplate], bindings: &BTreeMap<String, St
     true
 }
 
-fn build_step_templates(examples: &[&Trace], bindings: &[BTreeMap<String, String>]) -> Option<Vec<StepTemplate>> {
+fn build_step_templates(
+    examples: &[&Trace],
+    bindings: &[BTreeMap<String, String>],
+) -> Option<Vec<StepTemplate>> {
     let step_count = examples[0].steps.len();
     let mut templates = Vec::with_capacity(step_count);
     for step_idx in 0..step_count {
@@ -776,12 +820,20 @@ pub fn select_pre_run(prompt: &str, procedures: &[MinedProcedure]) -> Option<Pre
             for (k, expr) in &step.args {
                 let value = match expr {
                     ArgExpr::Literal(v) => v.clone(),
-                    ArgExpr::Slot(slot) => Value::String(bindings.get(slot).cloned().unwrap_or_default()),
-                    ArgExpr::Template { prefix, slot, suffix } => {
-                        let bound = bindings.get(slot).map_or_default(String::as_str);
+                    ArgExpr::Slot(slot) => {
+                        Value::String(bindings.get(slot).cloned().unwrap_or_default())
+                    }
+                    ArgExpr::Template {
+                        prefix,
+                        slot,
+                        suffix,
+                    } => {
+                        let bound = bindings.get(slot).map_or("", String::as_str);
                         Value::String(format!("{prefix}{bound}{suffix}"))
                     }
-                    ArgExpr::StepRef { step, field } => Value::String(format!("$step[{step}].{field}")),
+                    ArgExpr::StepRef { step, field } => {
+                        Value::String(format!("$step[{step}].{field}"))
+                    }
                 };
                 resolved.insert(k.clone(), value);
             }
@@ -797,12 +849,12 @@ pub fn select_pre_run(prompt: &str, procedures: &[MinedProcedure]) -> Option<Pre
 
 /// Formats a selected [`PreRunPlan`] as an opening `ultron.procedure` custom message.
 pub fn pre_run_message(plan: &PreRunPlan, timestamp: u64) -> Value {
-    let rendered = serde_json::to_string_pretty(&plan.steps).unwrap_or_default();
+    let rendered = ultron_json::to_json_string_pretty(&plan.steps);
     let content = format!(
         "[procedure {}] Matched admitted learned procedure (slots: {}). Execute these deterministic steps directly \
          without redundant exploration:\n{rendered}",
         plan.procedure_id,
-        serde_json::to_string(&plan.bindings).unwrap_or_default()
+        ultron_json::to_json_string(&plan.bindings)
     );
     json!({
         "role": "custom",
@@ -829,7 +881,9 @@ impl ProcedureStore {
     pub fn new(agent_dir: PathBuf, cwd: PathBuf) -> ProcedureStore {
         let hash = jsrt::hash::sha256_hex(cwd.to_string_lossy().as_bytes());
         ProcedureStore {
-            path: agent_dir.join("procedures").join(format!("{}.json", &hash[..16])),
+            path: agent_dir
+                .join("procedures")
+                .join(format!("{}.json", &hash[..16])),
             lock: Arc::new(Mutex::new(())),
         }
     }
@@ -842,10 +896,10 @@ impl ProcedureStore {
         let Ok(raw) = std::fs::read_to_string(&self.path) else {
             return Vec::new();
         };
-        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        let Ok(doc) = ultron_json::parse(&raw) else {
             return Vec::new();
         };
-        doc["procedures"]
+        doc.at("procedures")
             .as_array()
             .into_iter()
             .flatten()
@@ -855,9 +909,9 @@ impl ProcedureStore {
 
     fn write_unlocked(&self, procedures: &[MinedProcedure]) -> Result<(), String> {
         let encoded: Vec<Value> = procedures.iter().map(MinedProcedure::to_json).collect();
-        let body = serde_json::to_string_pretty(&json!({"version": 1, "procedures": encoded}))
-            .map_err(|e| format!("serialize procedures: {e}"))?;
-        jsrt::fs::atomic_write(&self.path, body).map_err(|e| format!("write {}: {e}", self.path.display()))
+        let body = ultron_json::stringify_pretty(&json!({"version": 1, "procedures": encoded}));
+        jsrt::fs::atomic_write(&self.path, body)
+            .map_err(|e| format!("write {}: {e}", self.path.display()))
     }
 
     pub fn list(&self) -> Vec<MinedProcedure> {
@@ -891,7 +945,12 @@ impl ProcedureStore {
         added
     }
 
-    fn set_state(&self, id: &str, state: ProcedureState, now_ms: u64) -> Result<MinedProcedure, String> {
+    fn set_state(
+        &self,
+        id: &str,
+        state: ProcedureState,
+        now_ms: u64,
+    ) -> Result<MinedProcedure, String> {
         let _guard = jsrt::sync::lock(&self.lock);
         let mut existing = self.read_unlocked();
         let Some(found) = existing.iter_mut().find(|p| p.id == id) else {
@@ -927,7 +986,10 @@ impl ProcedureStore {
         }
         found.total_requests += u64::from(requests);
         found.total_tokens += tokens;
-        if found.state == ProcedureState::Admitted && found.failures >= 2 && found.failures * 2 > found.runs {
+        if found.state == ProcedureState::Admitted
+            && found.failures >= 2
+            && found.failures * 2 > found.runs
+        {
             found.state = ProcedureState::Suspended;
         }
         found.updated_at = now_ms;
@@ -936,11 +998,14 @@ impl ProcedureStore {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "tests may use the system temp directory"
+)]
 mod tests {
     use super::*;
 
-    fn map(v: Value) -> Map<String, Value> {
+    fn map(v: Value) -> Map {
         v.as_object().cloned().unwrap()
     }
 
@@ -1045,8 +1110,10 @@ mod tests {
 
     #[test]
     fn procedure_store_lifecycle_and_earned_pre_run_selection() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ProcedureStore::new(dir.path().join("agent"), dir.path().join("repo"));
+        let dir =
+            std::env::temp_dir().join(format!("delegation-proc-miner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ProcedureStore::new(dir.join("agent"), dir.join("repo"));
         let traces = vec![
             sample_trace("ultron-kernel", "crates/kernel/src/lib.rs", "aaa"),
             sample_trace("ultron-lanes", "crates/lanes/src/lib.rs", "bbb"),
@@ -1057,15 +1124,29 @@ mod tests {
         assert_eq!(store.upsert_mined(mined, 100), 1);
 
         assert!(
-            select_pre_run("check crate ultron-ai file crates/ai/src/lib.rs", &store.list()).is_none(),
+            select_pre_run(
+                "check crate ultron-ai file crates/ai/src/lib.rs",
+                &store.list()
+            )
+            .is_none(),
             "candidate must not pre-run before admission"
         );
         store.admit(&id, 200).unwrap();
 
-        let plan = select_pre_run("check crate ultron-ai file crates/ai/src/lib.rs", &store.list()).unwrap();
+        let plan = select_pre_run(
+            "check crate ultron-ai file crates/ai/src/lib.rs",
+            &store.list(),
+        )
+        .unwrap();
         assert_eq!(plan.procedure_id, id);
-        assert_eq!(plan.steps[1]["args"]["command"], "cargo test -p ultron-ai");
-        assert_eq!(plan.steps[1]["args"]["rev"], "$step[0].sha");
+        assert_eq!(
+            plan.steps[1].at("args").at("command").as_str(),
+            Some("cargo test -p ultron-ai")
+        );
+        assert_eq!(
+            plan.steps[1].at("args").at("rev").as_str(),
+            Some("$step[0].sha")
+        );
 
         assert!(
             select_pre_run("check crate ultron-ai file not_a_path", &store.list()).is_none(),
@@ -1074,17 +1155,32 @@ mod tests {
 
         store.record_run(&id, true, 5, 5_000, 300);
         assert!(
-            select_pre_run("check crate ultron-ai file crates/ai/src/lib.rs", &store.list()).is_none(),
+            select_pre_run(
+                "check crate ultron-ai file crates/ai/src/lib.rs",
+                &store.list()
+            )
+            .is_none(),
             "must lose pre-run privilege when average cost exceeds baseline"
         );
 
         store.record_run(&id, true, 1, 1_000, 400);
         assert!(
-            select_pre_run("check crate ultron-ai file crates/ai/src/lib.rs", &store.list()).is_some(),
+            select_pre_run(
+                "check crate ultron-ai file crates/ai/src/lib.rs",
+                &store.list()
+            )
+            .is_some(),
             "earns pre-run back once average requests (3.0 < 4.0) and tokens (3000 < 4000) beat baseline"
         );
 
         store.retire(&id, 500).unwrap();
-        assert!(select_pre_run("check crate ultron-ai file crates/ai/src/lib.rs", &store.list()).is_none());
+        assert!(
+            select_pre_run(
+                "check crate ultron-ai file crates/ai/src/lib.rs",
+                &store.list()
+            )
+            .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,13 +4,14 @@
 //! through crates/kernel with `KernelApis` over this crate's modules and must print, return and fail the same, and
 //! leave the same documents. The kernel-apis replay harness is shared (same normalization rules).
 
+use crate::common::JsonExt;
 use crate::kernel_apis_common as common;
 
 use common::{FIXED_NOW, Made, fixed, inner, run_scenario};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::KernelApis;
 use kernel_apis::artifacts::{KeyedDocuments, MemoryKeyedDocuments};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule, Validator};
 use session_core::services::{ReleaseGateModule, validate_refinement_content};
 use std::path::Path;
@@ -53,7 +54,7 @@ fn local_host(validate: Option<Validator>) -> impl Fn(&Path) -> Made {
                 .with(Arc::new(ReleaseGateModule::new(gates.clone(), Some(fixed(FIXED_NOW))))),
             env: Vec::new(),
             state: Box::new(move || {
-                let local: Map<String, Value> = documents.list("").unwrap().into_iter().collect();
+                let local: Map = documents.list("").unwrap().into_iter().collect();
                 json!({"local": local, "gates": gates.read().unwrap()})
             }),
         }
@@ -65,29 +66,29 @@ fn services_kernel_apis_match_the_typescript_host() {
     let fixture = common::fixture("kernel");
     let plain = local_host(None);
     let worker = local_host(Some(Arc::new(validate_refinement_content)));
-    let scenarios = fixture["scenarios"].as_array().unwrap();
+    let scenarios = fixture.at("scenarios").as_array().unwrap();
     assert_eq!(scenarios.len(), 4);
     for scenario in scenarios {
-        let name = scenario["name"].as_str().unwrap();
+        let name = scenario.at("name").as_str().unwrap();
         let make: &dyn Fn(&Path) -> Made = if name == "worker validation of skill proposals" {
             &worker
         } else {
             &plain
         };
         let mut actual = run_scenario(scenario, make);
-        if let Some(cells) = actual["cells"].as_array_mut() {
+        if let Some(cells) = actual.get_mut("cells").and_then(Value::as_array_mut) {
             for cell in cells {
-                if let Some(stdout) = cell["stdout"].as_str()
+                if let Some(stdout) = cell.at("stdout").as_str()
                     && stdout.contains("memory_api Refinements [")
                 {
-                    cell["stdout"] = stdout.replace("'promote', ", "").into();
+                    cell.set("stdout", stdout.replace("'promote', ", "").into());
                 }
             }
         }
-        for (index, expected) in scenario["cells"].as_array().unwrap().iter().enumerate() {
-            assert_eq!(actual["cells"][index], *expected, "{name} / cell {index}");
+        for (index, expected) in scenario.at("cells").as_array().unwrap().iter().enumerate() {
+            assert_eq!(actual.at("cells").idx(index), expected, "{name} / cell {index}");
         }
-        assert_eq!(actual["state"], scenario["state"], "{name} / state");
+        assert_eq!(actual.at("state"), scenario.at("state"), "{name} / state");
         assert_eq!(actual, *scenario, "{name}");
     }
 }

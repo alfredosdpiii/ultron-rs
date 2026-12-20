@@ -5,6 +5,7 @@
 //! concurrent first runs, never rewrites a verified directory and replaces a damaged one. Masked runs have no Node.js:
 //! `PATH` holds only a few system tools and the system `node`, when there is one, is hidden too.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 use crate::daemon_common;
 
@@ -53,9 +54,7 @@ fn run(mut command: Command) -> Output {
     match rx.recv_timeout(HANG_GUARD) {
         Ok(output) => output.unwrap(),
         Err(_) => {
-            if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-            }
+            let _ = proc_shim::kill(pid as i32, 9);
             panic!("{command:?} did not finish within {HANG_GUARD:?}");
         }
     }
@@ -63,7 +62,7 @@ fn run(mut command: Command) -> Output {
 
 /// A copy of the built binary in a temp dir outside the checkout, with private HOME, agent, server and cwd dirs.
 struct Outside {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
     root: PathBuf,
     bin: PathBuf,
     agent: PathBuf,
@@ -72,7 +71,7 @@ struct Outside {
 
 impl Outside {
     fn new() -> Outside {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         assert!(
             !root.starts_with(checkout()),
@@ -254,7 +253,7 @@ fn cli_package_copied_binary_runs_with_the_checkout_hidden() {
     );
     let requests = seen.lock().unwrap().requests.clone();
     assert_eq!(requests.len(), 2);
-    let result = tool_result_text(&requests[1]["body"], "toolu_pkg").expect("the cell's result went back");
+    let result = tool_result_text(requests[1].at("body").as_value(), "toolu_pkg").expect("the cell's result went back");
     let runtime = installed.join(RUNTIME);
     let patterns = installed.join("src/ultron/rlm/secret-patterns.json");
     assert!(
@@ -262,7 +261,7 @@ fn cli_package_copied_binary_runs_with_the_checkout_hidden() {
         "cell result: {result}"
     );
     // The system prompt points the model at the installed bundled skills, and nothing sent names the checkout.
-    let body = requests[0]["body"].to_string();
+    let body = requests[0].at("body").to_string();
     assert!(
         body.contains(&installed.join("skills").display().to_string()),
         "system prompt: {body}"
@@ -368,7 +367,7 @@ fn cli_package_concurrent_first_runs_install_one_directory() {
 
 #[test]
 fn cli_package_threads_racing_on_install_agree_on_one_directory() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let base = tmp.path().join("runtime");
     let barrier = Arc::new(Barrier::new(16));
     let handles: Vec<_> = (0..16)
@@ -392,7 +391,7 @@ fn cli_package_threads_racing_on_install_agree_on_one_directory() {
 
 #[test]
 fn cli_package_install_keeps_a_verified_directory() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let base = tmp.path().join("runtime");
     let dir = assets::install(&base).unwrap();
     assert_eq!(
@@ -434,7 +433,7 @@ fn cli_package_install_replaces_a_damaged_directory() {
         }),
     ];
     for (name, damage) in damages {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let base = tmp.path().join("runtime");
         let dir = assets::install(&base).unwrap();
         damage(&dir);
@@ -491,7 +490,7 @@ fn cli_package_embeds_the_runtime_skills_docs_and_changelog_byte_for_byte() {
 
 #[test]
 fn cli_package_dev_assets_chooses_where_the_files_come_from() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let home = tmp.path().join("home");
     let agent = tmp.path().join("agent");
     let lookup = |dev: Option<String>| {
@@ -955,7 +954,7 @@ fn lock_waited_on(path: &Path) -> bool {
 
 #[test]
 fn cli_package_ready_reinstalls_when_pruned_while_waiting_for_its_lock() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let base = tmp.path().join("runtime");
     let target = assets::install(&base).unwrap();
     let old_lock = target.join(assets::LOCK);

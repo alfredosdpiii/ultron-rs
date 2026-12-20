@@ -3,8 +3,9 @@
 //! leave the same documents (as JSON text, key order included) after every step, across reopens with other options,
 //! conversation branches, seeded (legacy, newer, corrupt) documents and failing writes.
 
+use crate::common::JsonExt;
 use kernel_apis::artifacts::KeyedDocuments;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::services::local::{Branch, LocalOptions, LocalServices, Validator};
 use session_core::services::validate_refinement_content;
 use std::path::Path;
@@ -13,13 +14,13 @@ use std::sync::{Arc, Mutex};
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/local.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// A JavaScript `Map` shared with the test, whose writes can be made to fail.
 #[derive(Clone, Default)]
 struct Documents {
-    values: Arc<Mutex<Map<String, Value>>>,
+    values: Arc<Mutex<Map>>,
     fail: Arc<AtomicBool>,
 }
 
@@ -59,7 +60,7 @@ fn validator(name: &str) -> Option<Validator> {
             };
             Ok(["problem", "procedure", "input", "output", "tests"]
                 .iter()
-                .all(|key| map.get(*key).is_some_and(|v| v.is_string() || v.is_array())))
+                .all(|key| map.get(key).is_some_and(|v| v.is_string() || v.is_array())))
         })),
         "instructions" => Some(Arc::new(|_: &str, content: &Value| {
             let map = content.as_object().ok_or("schema")?;
@@ -95,24 +96,24 @@ fn documents_text(documents: &Documents) -> String {
 fn services_local_refinements_and_experiments_match_native_local_services() {
     let mut requests = 0;
     for session in fixture().as_array().unwrap() {
-        let name = session["name"].as_str().unwrap();
+        let name = session.at("name").as_str().unwrap();
         let documents = Documents::default();
         let (_, ids) = counter();
         let open = |options: &Value| {
             LocalServices::new(
                 Box::new(documents.clone()),
                 LocalOptions {
-                    validate: validator(options["validate"].as_str().unwrap_or("none")),
-                    require_approval: options["requireApproval"] == true,
+                    validate: validator(options.at("validate").as_str().unwrap_or("none")),
+                    require_approval: options.at("requireApproval").as_bool() == Some(true),
                     now: Arc::new(|| 1_700_000_000_000),
                     ids: ids.clone(),
                 },
             )
         };
-        let mut services = open(&session["options"]);
+        let mut services = open(session.at("options"));
         let mut branch: Option<Branch> = None;
-        for (index, step) in session["steps"].as_array().unwrap().iter().enumerate() {
-            let args = step["step"].as_array().unwrap();
+        for (index, step) in session.at("steps").as_array().unwrap().iter().enumerate() {
+            let args = step.at("step").as_array().unwrap();
             let kind = args[0].as_str().unwrap();
             match kind {
                 "reopen" => services = open(&args[1]),
@@ -136,7 +137,7 @@ fn services_local_refinements_and_experiments_match_native_local_services() {
                         .unwrap()
                         .insert(args[1].as_str().unwrap().into(), args[2].clone());
                 }
-                "failWrites" => documents.fail.store(args[1] == true, Ordering::SeqCst),
+                "failWrites" => documents.fail.store(args[1].as_bool() == Some(true), Ordering::SeqCst),
                 _ => {
                     requests += 1;
                     let outcome = services.handle(kind, &args[1], branch.as_ref());
@@ -150,7 +151,7 @@ fn services_local_refinements_and_experiments_match_native_local_services() {
                     }
                     assert_eq!(
                         documents_text(&documents),
-                        step["documents"].as_str().unwrap(),
+                        step.at("documents").as_str().unwrap(),
                         "{at}: documents"
                     );
                 }

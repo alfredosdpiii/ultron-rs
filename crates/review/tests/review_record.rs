@@ -1,12 +1,13 @@
 //! The per-review record: every posted review leaves one, and only the newest are kept.
 
+use crate::common::JsonIndexExt;
 use crate::github_common;
 
 use std::time::{Duration, SystemTime};
 
 use github_common::*;
 use review::reviewer::{MAX_REVIEW_RECORDS, Outcome, ReviewOptions, review_pull};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 #[test]
 fn review_records_keep_the_newest_and_drop_the_oldest() {
@@ -39,6 +40,6 @@ fn review_records_keep_the_newest_and_drop_the_oldest() {
     let name = format!("o-r-1-{}-{BOT}.json", &head()[..7]);
     assert!(names.contains(&name), "{names:?}");
     let record: Value =
-        serde_json::from_str(&std::fs::read_to_string(reviews.join(&name)).expect("read")).expect("json");
-    assert_eq!(record["review"]["event"], "REQUEST_CHANGES", "{record}");
+        ultron_json::parse(&std::fs::read_to_string(reviews.join(&name)).expect("read")).expect("json");
+    assert_eq!(record.k("review").k("event"), "REQUEST_CHANGES", "{record}");
 }

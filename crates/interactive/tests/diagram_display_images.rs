@@ -2,16 +2,17 @@
 //! `details.displayImages`, never in the content the model saw, and the chat draws it inline after the result's own
 //! content like any tool image. New in Rust: literal expectations.
 
+use crate::support::JsonExt;
 use crate::support;
 use std::rc::Rc;
 
 use interactive::chat::{ChatStyle, ChatView, ImageSettings};
-use serde_json::{Value, json};
-use tui::{DEFAULT_CELL, ImageProtocol};
+use ultron_json::JsonValue as Value;
+use tui::image::{DEFAULT_CELL, ImageProtocol};
 
 fn png() -> Value {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/tool-images.json")).unwrap();
-    fixture["cases"][0]["content"][1]["data"].clone()
+    let fixture: Value = ultron_json::parse(include_str!("../fixtures/tool-images.json")).unwrap();
+    fixture.at("cases").idx(0).at("content").idx(1).at("data").clone()
 }
 
 /// The rows of an `rlm` call whose result is `content` with `details`.

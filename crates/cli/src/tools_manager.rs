@@ -71,24 +71,28 @@ pub fn latest_version_from_redirect(status: u16, location: Option<&str>) -> Resu
     let location = location
         .filter(|_| (300..400).contains(&status))
         .ok_or_else(|| format!("Failed to resolve latest {FD_REPO} release: HTTP {status} without redirect"))?;
-    let base = url::Url::parse(GITHUB).map_err(|e| e.to_string())?;
+    let base = ultron_encoding::Url::parse(GITHUB).map_err(|e| e.to_string())?;
     let tag = base
         .join(location)
         .ok()
         .and_then(|u| u.path().rsplit('/').next().map(str::to_string))
         .filter(|t| !t.is_empty() && location.contains("/releases/tag/"))
         .ok_or_else(|| format!("Failed to resolve latest {FD_REPO} release: unexpected redirect to {location}"))?;
-    let tag = url::form_urlencoded::parse(format!("t={}", tag.replace('+', "%2B")).as_bytes())
+    let tag = ultron_encoding::parse_query_pairs(&format!("t={}", tag.replace('+', "%2B")))
+        .into_iter()
         .next()
-        .map_or(tag, |(_, v)| v.into_owned());
+        .map_or(tag, |(_, v)| v);
     Ok(tag.strip_prefix('v').unwrap_or(&tag).to_string())
 }
 
-async fn fetch_with_retry(request: impl Fn() -> reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+fn fetch_with_retry(
+    client: &ultron_http::Client,
+    request: &ultron_http::Request,
+) -> Result<ultron_http::Response, String> {
     let mut attempt = 0;
     loop {
-        match request().send().await {
-            Ok(response) if RETRYABLE_STATUS.contains(&response.status().as_u16()) && attempt < MAX_RETRIES => {}
+        match client.send_once(request) {
+            Ok(response) if RETRYABLE_STATUS.contains(&response.status.0) && attempt < MAX_RETRIES => {}
             Ok(response) => return Ok(response),
             Err(_) if attempt < MAX_RETRIES => {}
             Err(error) => return Err(error.to_string()),
@@ -97,49 +101,40 @@ async fn fetch_with_retry(request: impl Fn() -> reqwest::RequestBuilder) -> Resu
     }
 }
 
-fn resolve_latest_fd_version(
-    runtime: &tokio::runtime::Runtime,
-    client: &reqwest::Client,
-    host: &str,
-) -> Result<String, String> {
-    runtime.block_on(async {
-        let latest = format!("{host}/{FD_REPO}/releases/latest");
-        let response = tokio::time::timeout(
-            NETWORK_TIMEOUT,
-            fetch_with_retry(|| client.get(&latest).header("User-Agent", USER_AGENT)),
-        )
-        .await
-        .map_err(|_| "The operation was aborted due to timeout".to_string())??;
-        let location = response
-            .headers()
-            .get("location")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        latest_version_from_redirect(response.status().as_u16(), location.as_deref())
-    })
+fn resolve_latest_fd_version(host: &str) -> Result<String, String> {
+    let client = ultron_http::Client::new()
+        .map_err(|e| e.to_string())?
+        .with_timeout(NETWORK_TIMEOUT);
+    let latest = format!("{host}/{FD_REPO}/releases/latest");
+    let mut request = ultron_http::Request::get(&latest).map_err(|e| e.to_string())?;
+    request.headers.insert("user-agent", USER_AGENT);
+    let response = fetch_with_retry(&client, &request).map_err(|error| {
+        if error.contains("timed out") || error.contains("TimedOut") {
+            "The operation was aborted due to timeout".to_string()
+        } else {
+            error
+        }
+    })?;
+    let location = response.headers.get("location").map(str::to_string);
+    latest_version_from_redirect(response.status.0, location.as_deref())
 }
 
-fn download_fd_archive(
-    runtime: &tokio::runtime::Runtime,
-    client: &reqwest::Client,
-    url: &str,
-    archive: &Path,
-) -> Result<(), String> {
-    runtime.block_on(async {
-        let response = tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
-            let response = fetch_with_retry(|| client.get(url)).await?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "Download failed with HTTP {}: {url}",
-                    response.status().as_u16()
-                ));
-            }
-            response.bytes().await.map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|_| "The operation was aborted due to timeout".to_string())??;
-        std::fs::write(archive, &response).map_err(|e| e.to_string())
-    })
+fn download_fd_archive(url: &str, archive: &Path) -> Result<(), String> {
+    let client = ultron_http::Client::new()
+        .map_err(|e| e.to_string())?
+        .with_timeout(DOWNLOAD_TIMEOUT);
+    let request = ultron_http::Request::get(url).map_err(|e| e.to_string())?;
+    let response = fetch_with_retry(&client, &request).map_err(|error| {
+        if error.contains("timed out") || error.contains("TimedOut") {
+            "The operation was aborted due to timeout".to_string()
+        } else {
+            error
+        }
+    })?;
+    if !response.status.is_success() {
+        return Err(format!("Download failed with HTTP {}: {url}", response.status.0));
+    }
+    std::fs::write(archive, &response.body).map_err(|e| e.to_string())
 }
 
 fn find_tar(env: &Env, asset: &str) -> Result<PathBuf, String> {
@@ -155,12 +150,12 @@ fn find_tar(env: &Env, asset: &str) -> Result<PathBuf, String> {
 fn extract_fd_binary(env: &Env, archive: &Path, extract: &Path, asset: &str, binary: &Path) -> Result<(), String> {
     std::fs::create_dir_all(extract).map_err(|e| e.to_string())?;
     let tar = find_tar(env, asset)?;
-    let output = std::process::Command::new(tar)
+    let output = proc_shim::command::Command::new(tar)
         .arg("xzf")
         .arg(archive)
         .arg("-C")
         .arg(extract)
-        .stdin(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
         .output()
         .map_err(|e| format!("Failed to extract {asset}: tar: {e}"))?;
     if !output.status.success() {
@@ -183,15 +178,7 @@ fn extract_fd_binary(env: &Env, archive: &Path, extract: &Path, asset: &str, bin
 /// remove the archive and the directory.
 pub fn download_fd(env: &Env, host: &str) -> Result<PathBuf, String> {
     let host = host.trim_end_matches('/');
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-    let version = resolve_latest_fd_version(&runtime, &client, host)?;
+    let version = resolve_latest_fd_version(host)?;
     let asset = fd_asset_name(&version, std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
         format!(
             "Unsupported platform: {}/{}",
@@ -204,7 +191,7 @@ pub fn download_fd(env: &Env, host: &str) -> Result<PathBuf, String> {
     let url = format!("{host}/{FD_REPO}/releases/download/v{version}/{asset}");
     let archive = bin.join(&asset);
     let binary = bin.join("fd");
-    download_fd_archive(&runtime, &client, &url, &archive)?;
+    download_fd_archive(&url, &archive)?;
     let unique = format!(
         "extract_tmp_fd_{}_{}",
         std::process::id(),

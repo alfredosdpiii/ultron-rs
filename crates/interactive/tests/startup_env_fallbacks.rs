@@ -6,7 +6,7 @@
 use crate::support;
 
 use interactive::app::{App, AppOptions};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn app() -> App {
     App::new(

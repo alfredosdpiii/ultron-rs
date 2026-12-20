@@ -5,6 +5,7 @@
 //! its own. Ordinary subagents stay with the delegation host; `rlm.collect`, `rlm.results`, `rlm.cancel` and
 //! `rlm.delete_subagent` come here only when every child they name is a persistent one.
 
+use crate::json_ext::JsonExt;
 use crate::compose::Stack;
 use crate::kept_contracts::KeptContracts;
 use crate::subagents::{CONVERSATION_LANE_PREFIX, DurableChildren};
@@ -13,7 +14,7 @@ use harness::chat::CellCall;
 use harness::chat::children::{CHILD_KIND, child_report};
 use harness::chat::host_ops::HostOps;
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Weak};
 
 /// Single-child requests that come here when every child they name is persistent.
@@ -60,10 +61,10 @@ impl SwarmOps {
         };
         let Some(chat) = self.children.chat() else { return false };
         id.and_then(|id| chat.get_task(TaskId(id)).ok().flatten())
-            .is_some_and(|task| task.kind == CHILD_KIND && task.input["keep"] == true)
+            .is_some_and(|task| task.kind == CHILD_KIND && task.input.at("keep").as_bool() == Some(true))
     }
 
-    fn serves(&self, kind: &str, payload: &Map<String, Value>) -> bool {
+    fn serves(&self, kind: &str, payload: &Map) -> bool {
         if kind == "rlm.ask" || harness::chat::host_ops::SWARM_KINDS.contains(&kind) {
             return true;
         }
@@ -100,7 +101,7 @@ impl SwarmOps {
             let mut cursor = None;
             loop {
                 let page = tx.committed(|storage| storage.scan_tasks(&query, 256, cursor.as_ref()))?;
-                records.extend(page.items.into_iter().filter(|task| task.input["keep"] == true));
+                records.extend(page.items.into_iter().filter(|task| task.input.at("keep").as_bool() == Some(true)));
                 match page.next {
                     Some(next) => cursor = Some(next),
                     None => break,
@@ -113,7 +114,7 @@ impl SwarmOps {
     }
 
     /// Partition `payload["selectors"]` into `(persistent, ordinary)`; `None` when no selectors were given.
-    fn partition_selectors(&self, payload: &Map<String, Value>) -> Option<(Vec<Value>, Vec<Value>)> {
+    fn partition_selectors(&self, payload: &Map) -> Option<(Vec<Value>, Vec<Value>)> {
         let selectors = payload.get("selectors").and_then(Value::as_array)?;
         if selectors.is_empty() {
             return None;
@@ -157,10 +158,10 @@ impl SwarmOps {
         &self,
         lane: &str,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
     ) -> Result<Value, String> {
-        let serve = |kind: &str, payload: &Map<String, Value>| self.serve(lane, kind, payload, signal);
+        let serve = |kind: &str, payload: &Map| self.serve(lane, kind, payload, signal);
         let Some(contracts) = &self.contracts else {
             return serve(kind, payload);
         };
@@ -182,7 +183,7 @@ impl SwarmOps {
         &self,
         lane: &str,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
         delegation: &dyn HostHandler,
     ) -> Option<Result<Value, String>> {
@@ -198,7 +199,7 @@ impl SwarmOps {
     fn merge_list(
         &self,
         lane: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
         delegation: &dyn HostHandler,
     ) -> Result<Value, String> {
@@ -210,7 +211,7 @@ impl SwarmOps {
     fn merge_progress(
         &self,
         lane: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
         delegation: &dyn HostHandler,
     ) -> Option<Result<Value, String>> {
@@ -231,7 +232,7 @@ impl SwarmOps {
     fn merge_progress_pair(
         &self,
         lane: &str,
-        ord_payload: Map<String, Value>,
+        ord_payload: Map,
         persistent: &[Value],
         signal: &Signal,
         delegation: &dyn HostHandler,
@@ -245,7 +246,7 @@ impl SwarmOps {
         &self,
         kind: &str,
         lane: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
         delegation: &dyn HostHandler,
         combine: fn(&mut Value, Value),
@@ -283,8 +284,8 @@ impl SwarmOps {
         &self,
         kind: &str,
         lane: &str,
-        base: &Map<String, Value>,
-        ord_payload: Map<String, Value>,
+        base: &Map,
+        ord_payload: Map,
         persistent: &[Value],
         signal: &Signal,
         delegation: &dyn HostHandler,
@@ -306,7 +307,7 @@ impl SwarmOps {
         &self,
         lane: &str,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         signal: &Signal,
         delegation: &dyn HostHandler,
     ) -> Option<Result<Value, String>> {
@@ -323,7 +324,7 @@ impl SwarmOps {
     }
 
     /// Serve `kind` for `lane` from the durable runtime's host operations.
-    fn serve(&self, lane: &str, kind: &str, payload: &Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn serve(&self, lane: &str, kind: &str, payload: &Map, signal: &Signal) -> Result<Value, String> {
         let chat = self.children.chat().ok_or("The durable runtime is not open")?;
         let conversation = self
             .conversation(lane)
@@ -345,7 +346,7 @@ fn handle_with_contracts(
     contracts: &KeptContracts,
     lane: &str,
     kind: &str,
-    payload: &Map<String, Value>,
+    payload: &Map,
     signal: &Signal,
     serve: crate::kept_contracts::Serve<'_>,
 ) -> Result<Value, String> {
@@ -363,7 +364,7 @@ fn handle_ask_with_contracts(
     contracts: &KeptContracts,
     lane: &str,
     kind: &str,
-    payload: &Map<String, Value>,
+    payload: &Map,
     signal: &Signal,
     serve: crate::kept_contracts::Serve<'_>,
 ) -> Result<Value, String> {
@@ -388,7 +389,7 @@ fn persistent_list_item(record: TaskRecord) -> Value {
     };
     json!({
         "id": record.id.0.to_string(),
-        "name": record.input["name"],
+        "name": record.input.at("name"),
         "keep": true,
         "status": status,
     })
@@ -414,14 +415,14 @@ fn persistent_progress_entry(
     }
     let started = messages
         .iter()
-        .filter_map(|m| m["timestamp"].as_f64())
+        .filter_map(|m| m.at("timestamp").as_f64())
         .find(|at| *at > 0.0)
         .unwrap_or(now);
-    let timeout = record.input["timeout_ms"].as_u64().filter(|ms| *ms > 0);
+    let timeout = record.input.at("timeout_ms").as_u64().filter(|ms| *ms > 0);
     let elapsed = (now - started).max(0.0);
     let mut entry = delegation::progress::report(&messages, now, elapsed, timeout);
-    entry["id"] = Value::String(id_str);
-    entry["name"] = record.input["name"].clone();
+    entry.set("id", Value::String(id_str));
+    entry.set("name", record.input.at("name").clone());
     Some(entry)
 }
 
@@ -439,7 +440,7 @@ fn selector_matches(selectors: &[Value], id: TaskId, id_str: &str) -> bool {
     })
 }
 
-fn with_selectors(payload: &Map<String, Value>, selectors: Vec<Value>) -> Map<String, Value> {
+fn with_selectors(payload: &Map, selectors: Vec<Value>) -> Map {
     let mut copy = payload.clone();
     copy.insert("selectors".into(), Value::Array(selectors));
     copy

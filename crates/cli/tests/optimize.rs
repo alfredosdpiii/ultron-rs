@@ -2,21 +2,22 @@
 //! points and a threshold proposal; `--live` needs a budget and runs only against loopback fakes here (a d1 server
 //! in this file, the fake Hindsight server of crates/hindsight/fixtures).
 
+use crate::json_ext::JsonExt;
 use crate::hindsight_common::FakeHindsight;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 struct Machine {
-    _dir: tempfile::TempDir,
+    _dir: crate::test_temp::TempDir,
     home: PathBuf,
 }
 
 impl Machine {
     fn new() -> Machine {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
         std::fs::create_dir_all(home.join("work")).unwrap();
         std::fs::create_dir_all(home.join(".ultron/agent")).unwrap();
@@ -45,7 +46,7 @@ impl Machine {
             home: self.home.clone(),
             var: Arc::new(move |key| all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
             package: config::paths::normalize(
-                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
             ),
         }
     }
@@ -54,7 +55,7 @@ impl Machine {
         std::fs::read_to_string(self.agent().join("optimize").join(pipeline).join("points.jsonl"))
             .unwrap()
             .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
+            .map(|l| ultron_json::from_json_str(l).unwrap())
             .collect()
     }
 }
@@ -85,15 +86,15 @@ fn cli_optimize_judge_offline_keeps_versioned_points_and_a_threshold_proposal() 
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    let proposal: Value = serde_json::from_str(&std::fs::read_to_string(&proposals[0]).unwrap()).unwrap();
-    assert_eq!(proposal["proposal"], "judge.thresholds");
+    let proposal: Value = ultron_json::from_json_str(&std::fs::read_to_string(&proposals[0]).unwrap()).unwrap();
+    assert_eq!(proposal.at("proposal"), "judge.thresholds");
     // Nothing reached the settings.
     assert!(!machine.agent().join("settings.json").exists());
     let first = machine.points("judge");
     assert!(
         first
             .iter()
-            .all(|p| p["mode"] == "offline" && p["fixtureHash"].is_string())
+            .all(|p| p.at("mode") == "offline" && p.at("fixtureHash").is_string())
     );
 
     // A rerun keeps the versions; a changed variant config is its next version.
@@ -107,9 +108,9 @@ fn cli_optimize_judge_offline_keeps_versioned_points_and_a_threshold_proposal() 
     .unwrap();
     let (code, out, err) = run(&["optimize", "judge", "--variants", "variants.json", "--json"], &env);
     assert_eq!(code, 0, "{err}");
-    let shown: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(shown["points"][0]["variant"], "jev@v2");
-    assert_eq!(shown["points"][0]["frontier"], true);
+    let shown: Value = ultron_json::from_json_str(&out).unwrap();
+    assert_eq!(shown.at("points").idx(0).at("variant"), "jev@v2");
+    assert_eq!(shown.at("points").idx(0).at("frontier"), true);
     assert_eq!(
         machine.points("judge").len(),
         first.len() * 2 + 1,
@@ -165,8 +166,8 @@ fn cli_optimize_memory_offline_and_live_on_a_throwaway_bank() {
         "{out}"
     );
     let points = machine.points("memory");
-    assert_eq!(points[0]["outcome"], "passed");
-    assert_eq!(points[0]["costUsd"], 0.0);
+    assert_eq!(points[0].at("outcome"), "passed");
+    assert_eq!(points[0].at("costUsd"), 0.0);
 
     let fake = FakeHindsight::start();
     let env = machine.env(&[("ULTRON_HINDSIGHT_URL", fake.base())]);
@@ -175,17 +176,17 @@ fn cli_optimize_memory_offline_and_live_on_a_throwaway_bank() {
     assert!(err.contains("throwaway bank ultron-optimize-"), "{err}");
     let live = machine.points("memory").pop().unwrap();
     assert_eq!(
-        (live["variant"].as_str(), live["mode"].as_str()),
+        (live.at("variant").as_str(), live.at("mode").as_str()),
         (Some("hindsight@v1"), Some("live"))
     );
-    assert_eq!(live["costUsd"], Value::Null, "the server's own spend is not visible");
+    assert_eq!(live.at("costUsd"), Value::Null, "the server's own spend is not visible");
     // The set went to the throwaway bank, never to the user's ("ultron").
     let requests = fake.requests(&[]);
     let lines: Vec<&str> = requests
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|r| r["line"].as_str())
+        .filter_map(|r| r.at("line").as_str())
         .collect();
     assert!(
         lines
@@ -245,9 +246,9 @@ fn d1_server(answers: usize) -> u16 {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let request: Value = serde_json::from_slice(&body).unwrap();
-            let (name, question) = request["questions"].as_object().unwrap().iter().next().unwrap();
-            let answer = match question["type"].as_str().unwrap() {
+            let request: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap();
+            let (name, question) = request.at("questions").as_object().unwrap().iter().next().unwrap();
+            let answer = match question.at("type").as_str().unwrap() {
                 "noul" => json!({"noul": 0.95}),
                 _ => json!({"choice": "supported", "confidence": 0.95}),
             };
@@ -294,21 +295,21 @@ fn cli_optimize_judge_live_records_under_a_ceiling_and_replays_the_recording() {
     assert!(err.contains("stopped: the judge's call ceiling (4 calls"), "{err}");
     let recordings = machine.agent().join("optimize/judge/recordings");
     let path = std::fs::read_dir(&recordings).unwrap().next().unwrap().unwrap().path();
-    let recording: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(recording["calls"].as_array().unwrap().len(), 4);
+    let recording: Value = ultron_json::from_json_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(recording.at("calls").as_array().unwrap().len(), 4);
     assert!(
         !recording.to_string().contains("fake-d1-key"),
         "keys are never recorded"
     );
     let point = machine.points("judge").pop().unwrap();
-    assert_eq!(point["mode"], "live");
+    assert_eq!(point.at("mode"), "live");
     // The fake says "supported" to everything: two of the four recorded memory cases are accepted wrong; the cases
     // past the ceiling have no answer.
-    assert_eq!(point["outcome"], "failed", "{point}");
+    assert_eq!(point.at("outcome"), "failed", "{point}");
     assert_eq!(
         (
-            point["metrics"]["wrong"].as_u64(),
-            point["metrics"]["abstained"].as_u64()
+            point.at("metrics").at("wrong").as_u64(),
+            point.at("metrics").at("abstained").as_u64()
         ),
         (Some(2), Some(31))
     );

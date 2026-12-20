@@ -1,10 +1,12 @@
 use super::{
-    ErrorCode, MemoryError, MemoryService, Quote, RECEIPT_STATUSES, Result, check_abort, evidence_class_of,
-    evidence_refs, gate_decision, hash, require_text, same_tags, scope_of, split_evidence,
+    ErrorCode, MemoryError, MemoryService, Quote, RECEIPT_STATUSES, Result, check_abort,
+    evidence_class_of, evidence_refs, gate_decision, hash, require_text, same_tags,
+    scope_of, split_evidence,
 };
 use crate::memory_records::{IndexEntry, Typed, content_cap, typed_fields};
+use crate::util::JsonExt;
 use kernel::Signal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap, JsonValue};
 
 impl MemoryService {
     /// The content of the mental model `id`, created from `query` over the memories tagged `tags` on first use.
@@ -15,31 +17,49 @@ impl MemoryService {
         query: &str,
         tags: &[String],
         signal: &Signal,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<JsonValue>> {
         let model = self
             .backend
             .mental_model(id, signal)
             .map_err(|error| MemoryError::of(&error))?;
         if model.is_null() {
+            let trigger = json!({
+                "refresh_after_consolidation": true,
+                "min_refresh_interval_seconds": 3600,
+                "mode": "delta",
+                "budget": "low",
+                "tags_match": "any_strict",
+                "exclude_mental_models": true,
+            });
             let request = json!({
-                "id": id, "name": name, "source_query": query,
-                "tags": tags, "max_tokens": 1024,
-                "trigger": {
-                    "refresh_after_consolidation": true, "min_refresh_interval_seconds": 3600, "mode": "delta",
-                    "budget": "low", "tags_match": "any_strict",
-                    "exclude_mental_models": true,
-                },
+                "id": id,
+                "name": name,
+                "source_query": query,
+                "tags": tags.to_vec(),
+                "max_tokens": 1024,
+                "trigger": trigger,
             });
             self.backend
                 .create_mental_model(&request, signal)
                 .map_err(|error| MemoryError::of(&error))?;
             return Ok(None);
         }
-        let content = model.get("content").and_then(Value::as_str).map(jsrt::string::trim);
+        let content = model
+            .get("content")
+            .and_then(JsonValue::as_str)
+            .map(jsrt::string::trim);
         Ok(content.filter(|content| !content.is_empty()).map(|content| {
-            let mut brief = json!({"id": id, "content": content, "refreshedAt": model.get("last_refreshed_at").cloned().unwrap_or(Value::Null)});
-            if let Some(writer) = model.get("writer").and_then(Value::as_str) {
-                brief["writer"] = writer.into();
+            let refreshed_at = model
+                .get("last_refreshed_at")
+                .cloned()
+                .unwrap_or(JsonValue::Null);
+            let mut brief = json!({
+                "id": id,
+                "content": content,
+                "refreshedAt": refreshed_at,
+            });
+            if let Some(writer) = model.get("writer").and_then(JsonValue::as_str) {
+                brief.set("writer", writer.into());
             }
             brief
         }))
@@ -49,7 +69,7 @@ impl MemoryService {
 struct ProposeInputs<'a> {
     text: &'a str,
     scope: &'static str,
-    refs: Vec<Value>,
+    refs: Vec<JsonValue>,
     quotes: Vec<Quote>,
     class: String,
     typed: Option<Typed>,
@@ -60,67 +80,77 @@ fn retain_start_fields(
     memory_id: Option<&str>,
     scope: &str,
     text: &str,
-    evidence: &[Value],
+    evidence: &[JsonValue],
     class: &str,
-    previous: Option<&Value>,
-) -> Vec<(&'static str, Value)> {
+    previous: Option<&JsonValue>,
+) -> Vec<(&'static str, JsonValue)> {
     let mut fields = Vec::new();
     if let Some(memory_id) = memory_id {
-        fields.push(("memoryId", Value::from(memory_id)));
+        fields.push(("memoryId", JsonValue::from(memory_id)));
     }
     fields.extend([
-        ("scope", Value::from(scope)),
+        ("scope", JsonValue::from(scope)),
         ("textHash", hash(text).into()),
-        ("evidence", Value::Array(evidence.to_vec())),
+        ("evidence", JsonValue::Array(evidence.to_vec())),
         ("evidenceClass", class.into()),
     ]);
     if let Some(previous) = previous {
-        fields.push(("supersedes", previous["id"].clone()));
+        fields.push(("supersedes", previous.at("id").clone()));
     }
     fields
 }
 
-fn build_retain_metadata(id: &str, class: &str, typed: Option<&Typed>, quotes: &[Quote], evidence: &[Value]) -> Value {
+fn build_retain_metadata(
+    id: &str,
+    class: &str,
+    typed: Option<&Typed>,
+    quotes: &[Quote],
+    evidence: &[JsonValue],
+) -> JsonValue {
     let mut metadata = json!({"ultron_operation": id, "ultron_evidence_class": class});
     if let Some(typed) = typed {
-        metadata["ultron_type"] = typed.kind.clone().into();
-        metadata["ultron_situation"] = typed.situation.clone().into();
+        metadata.set("ultron_type", typed.kind.clone().into());
+        metadata.set("ultron_situation", typed.situation.clone().into());
         if let Some(key) = &typed.key {
-            metadata["ultron_key"] = key.clone().into();
+            metadata.set("ultron_key", key.clone().into());
         }
     }
     if !quotes.is_empty() {
-        let quotes: Vec<Value> = quotes
+        let quotes: Vec<JsonValue> = quotes
             .iter()
             .map(|quote| json!({"path": quote.path, "quote": quote.quote}))
             .collect();
-        metadata["ultron_quotes"] = Value::Array(quotes).to_string().into();
+        metadata.set("ultron_quotes", JsonValue::Array(quotes).to_string().into());
     }
-    let spans: Vec<&Value> = evidence
+    let spans: Vec<&JsonValue> = evidence
         .iter()
-        .map(|item| &item["ref"])
+        .map(|item| item.at("ref"))
         .filter(|r| r.as_str().is_some_and(|r| r.starts_with("session://")))
         .collect();
     if !spans.is_empty() {
-        metadata["ultron_spans"] = json!(spans).to_string().into();
+        metadata.set("ultron_spans", json!(spans).to_string().into());
     }
     metadata
 }
 
-fn parse_operation_ids(response: &Value) -> Result<Vec<Value>> {
-    let response_id = response["operation_id"].as_str();
-    let ids: Vec<Value> = match response.get("operation_ids") {
-        None | Some(Value::Null) => response_id.map_or_default(|id| vec![Value::from(id)]),
-        Some(Value::Array(ids)) => ids.clone(),
+fn parse_operation_ids(response: &JsonValue) -> Result<Vec<JsonValue>> {
+    let response_id = response.at("operation_id").as_str();
+    let ids: Vec<JsonValue> = match response.get("operation_ids") {
+        None | Some(JsonValue::Null) => {
+            response_id.map_or_else(Default::default, |id| vec![JsonValue::from(id)])
+        }
+        Some(JsonValue::Array(ids)) => ids.clone(),
         Some(_) => Vec::new(),
     };
     if ids.is_empty()
         || !ids.iter().all(super::nonempty)
-        || response_id.is_some_and(|response_id| !ids.iter().any(|id| id == response_id))
+        || response_id.is_some_and(|response_id| {
+            !ids.iter().any(|id| id.as_str() == Some(response_id))
+        })
     {
         return Err(MemoryError::code(ErrorCode::InvalidResponse));
     }
-    let mut unique: Vec<Value> = Vec::new();
+    let mut unique: Vec<JsonValue> = Vec::new();
     for id in ids {
         if !unique.contains(&id) {
             unique.push(id);
@@ -145,12 +175,13 @@ fn resolve_receipts_state(receipts: &[(String, String)]) -> &'static str {
 }
 
 impl MemoryService {
-    fn parse_propose_inputs<'a>(&self, payload: &'a Map<String, Value>) -> Result<ProposeInputs<'a>> {
-        let text = payload.get("text").unwrap_or(&Value::Null);
+    fn parse_propose_inputs<'a>(&self, payload: &'a JsonMap) -> Result<ProposeInputs<'a>> {
+        let text = payload.get("text").unwrap_or(&JsonValue::Null);
         require_text(text)?;
         let text = text.as_str().unwrap_or("");
         let scope = scope_of(payload.get("scope").unwrap_or(&json!("session")))?;
-        let (evidence, quotes) = split_evidence(payload.get("evidence").unwrap_or(&Value::Null))?;
+        let (evidence, quotes) =
+            split_evidence(payload.get("evidence").unwrap_or(&JsonValue::Null))?;
         let refs = evidence_refs(&evidence)?;
         let class = evidence_class_of(payload.get("evidenceClass"), "hypothesis")?;
         let typed = typed_fields(payload, text)?;
@@ -166,9 +197,10 @@ impl MemoryService {
         })
     }
 
-    pub fn propose(&self, payload: &Map<String, Value>, signal: &Signal) -> Result<Value> {
+    pub fn propose(&self, payload: &JsonMap, signal: &Signal) -> Result<JsonValue> {
         let inputs = self.parse_propose_inputs(payload)?;
         self.load()?;
+
         let existing = match inputs.typed.as_ref().and_then(|typed| typed.key.as_deref()) {
             Some(key) => self
                 .records
@@ -176,30 +208,9 @@ impl MemoryService {
                 .map_err(|_| MemoryError::code(ErrorCode::StoreError))?,
             None => None,
         };
-        let written = match existing {
-            Some(entry) => {
-                let kind = if self.journal_owns(&entry.id) {
-                    "correct"
-                } else {
-                    "propose"
-                };
-                let memory_id = entry.id;
-                self.locked(&memory_id, || {
-                    self.retain(
-                        kind,
-                        Some(&memory_id),
-                        inputs.text,
-                        inputs.refs,
-                        &inputs.quotes,
-                        &inputs.class,
-                        inputs.scope,
-                        inputs.tags,
-                        inputs.typed.as_ref(),
-                        signal,
-                    )
-                })?
-            }
-            None => self.retain(
+
+        let Some(entry) = existing else {
+            let written = self.retain(
                 "propose",
                 None,
                 inputs.text,
@@ -210,16 +221,39 @@ impl MemoryService {
                 inputs.tags,
                 inputs.typed.as_ref(),
                 signal,
-            )?,
+            )?;
+            return Ok(self.index_written(written, inputs.typed.as_ref(), inputs.text));
         };
+
+        let kind = if self.journal_owns(&entry.id) {
+            "correct"
+        } else {
+            "propose"
+        };
+        let memory_id = entry.id;
+        let written = self.locked(&memory_id, || {
+            self.retain(
+                kind,
+                Some(&memory_id),
+                inputs.text,
+                inputs.refs,
+                &inputs.quotes,
+                &inputs.class,
+                inputs.scope,
+                inputs.tags,
+                inputs.typed.as_ref(),
+                signal,
+            )
+        })?;
         Ok(self.index_written(written, inputs.typed.as_ref(), inputs.text))
     }
 
-    pub fn correct(&self, payload: &Map<String, Value>, signal: &Signal) -> Result<Value> {
-        let id = payload.get("id").cloned().unwrap_or(Value::Null);
-        let text = payload.get("text").cloned().unwrap_or(Value::Null);
+    pub fn correct(&self, payload: &JsonMap, signal: &Signal) -> Result<JsonValue> {
+        let id = payload.get("id").cloned().unwrap_or(JsonValue::Null);
+        let text = payload.get("text").cloned().unwrap_or(JsonValue::Null);
         require_text(&text)?;
-        let (evidence, quotes) = split_evidence(payload.get("evidence").unwrap_or(&Value::Null))?;
+        let (evidence, quotes) =
+            split_evidence(payload.get("evidence").unwrap_or(&JsonValue::Null))?;
         let refs = evidence_refs(&evidence)?;
         let class = evidence_class_of(payload.get("evidenceClass"), "user_statement")?;
         self.load()?;
@@ -258,42 +292,59 @@ impl MemoryService {
         &self,
         id: &str,
         text: &str,
-        evidence: &[Value],
+        evidence: &[JsonValue],
         scope: &str,
         typed: Option<&Typed>,
         quotes: &[Quote],
         signal: &Signal,
-    ) -> Result<Option<Value>> {
-        let mut request = json!({"action": "retain", "text": text, "evidence": evidence, "scope": scope});
+    ) -> Result<Option<JsonValue>> {
+        let mut request = json!({
+            "action": "retain",
+            "text": text,
+            "evidence": evidence.to_vec(),
+            "scope": scope,
+        });
         let mut screened: Vec<String> = typed.map(Typed::screened).into_iter().collect();
         screened.extend(quotes.iter().map(|quote| quote.quote.clone()));
         if !screened.is_empty() {
-            request["situation"] = screened.join("\n").into();
+            request.set("situation", screened.join("\n").into());
         }
         let decision = gate_decision(
-            &(self.gate)(&request, signal).map_err(|_| MemoryError::code(ErrorCode::OperationError))?,
+            &(self.gate)(&request, signal)
+                .map_err(|_| MemoryError::code(ErrorCode::OperationError))?,
             false,
         )?;
         check_abort(signal)?;
         self.update(id, vec![("gate", decision.clone())])?;
-        match decision["action"].as_str() {
+        match decision.at("action").as_str() {
             Some("keep") => Ok(None),
             Some("skip") => self.update(id, vec![("state", "skipped".into())]).map(Some),
-            _ => self.update(id, vec![("state", "sensitive".into())]).map(Some),
+            _ => self
+                .update(id, vec![("state", "sensitive".into())])
+                .map(Some),
         }
     }
 
-    fn finish_retain_response(&self, id: &str, response: &Value) -> Result<Value> {
-        if !response.is_object() || response["success"] != true || !response["async"].is_boolean() {
+    fn finish_retain_response(&self, id: &str, response: &JsonValue) -> Result<JsonValue> {
+        if !response.is_object()
+            || response.at("success").as_bool() != Some(true)
+            || !response.at("async").is_boolean()
+        {
             return Err(MemoryError::code(ErrorCode::InvalidResponse));
         }
-        if response["async"] == false {
-            return self.update(id, vec![("state", "stored".into()), ("operationIds", json!([]))]);
+        if response.at("async").as_bool() == Some(false) {
+            return self.update(
+                id,
+                vec![("state", "stored".into()), ("operationIds", json!([]))],
+            );
         }
         let unique = parse_operation_ids(response)?;
         self.update(
             id,
-            vec![("state", "accepted".into()), ("operationIds", Value::Array(unique))],
+            vec![
+                ("state", "accepted".into()),
+                ("operationIds", JsonValue::Array(unique)),
+            ],
         )
     }
 
@@ -306,13 +357,13 @@ impl MemoryService {
         id: &str,
         memory_id: &str,
         text: &str,
-        evidence: &[Value],
+        evidence: &[JsonValue],
         quotes: &[Quote],
         class: &str,
         tags: &[String],
         typed: Option<&Typed>,
         signal: &Signal,
-    ) -> Result<Value> {
+    ) -> Result<JsonValue> {
         if !self.backend.supports("retain") {
             return Err(MemoryError::code(ErrorCode::UnsupportedApi));
         }
@@ -320,7 +371,7 @@ impl MemoryService {
             id,
             vec![
                 ("memoryId", memory_id.into()),
-                ("tags", json!(tags)),
+                ("tags", json!(tags.to_vec())),
                 ("operationIds", json!([id])),
                 ("phase", "backend".into()),
             ],
@@ -334,15 +385,20 @@ impl MemoryService {
             "items": [{
                 "content": text,
                 "document_id": memory_id,
-                "tags": tags,
-                "observation_scopes": [tags],
+                "tags": tags.to_vec(),
+                "observation_scopes": [tags.to_vec()],
                 "update_mode": "replace",
                 "metadata": metadata,
             }],
         });
         let files = self.quoted_files(quotes);
-        if !files.is_empty() {
-            request["items"][0]["evidence"] = Value::Array(files);
+        if !files.is_empty()
+            && let Some(first) = request
+                .get_mut("items")
+                .and_then(JsonValue::as_array_mut)
+                .and_then(|items| items.get_mut(0))
+        {
+            first.set("evidence", JsonValue::Array(files));
         }
         let response = self
             .backend
@@ -361,44 +417,62 @@ impl MemoryService {
         kind: &str,
         memory_id: Option<&str>,
         text: &str,
-        evidence: Vec<Value>,
+        evidence: Vec<JsonValue>,
         quotes: &[Quote],
         class: &str,
         scope: &str,
         tags: Vec<String>,
         typed: Option<&Typed>,
         signal: &Signal,
-    ) -> Result<Value> {
+    ) -> Result<JsonValue> {
         let previous = memory_id
             .filter(|_| kind == "correct")
             .and_then(|id| Self::current_claim(&jsrt::sync::lock(&self.inner).records, id));
-        let fields = retain_start_fields(memory_id, scope, text, &evidence, class, previous.as_ref());
+        let fields = retain_start_fields(
+            memory_id,
+            scope,
+            text,
+            &evidence,
+            class,
+            previous.as_ref(),
+        );
         let id = self.start(kind, fields)?;
         self.attempt(&id, signal, || {
             if let Some(memory_id) = memory_id.filter(|_| kind == "correct") {
                 self.editable(memory_id)?;
             }
-            if let Some(early) = self.screen_retain(&id, text, &evidence, scope, typed, quotes, signal)? {
+            if let Some(early) =
+                self.screen_retain(&id, text, &evidence, scope, typed, quotes, signal)?
+            {
                 return Ok(early);
             }
             let memory_id = memory_id.map_or_else(jsrt::random::uuid_v4, str::to_string);
-            self.send_retain_backend(&id, &memory_id, text, &evidence, quotes, class, &tags, typed, signal)
+            self.send_retain_backend(
+                &id, &memory_id, text, &evidence, quotes, class, &tags, typed, signal,
+            )
         })
     }
 
-    pub fn forget(&self, payload: &Map<String, Value>, signal: &Signal) -> Result<Value> {
-        let id = payload.get("id").cloned().unwrap_or(Value::Null);
+    pub fn forget(&self, payload: &JsonMap, signal: &Signal) -> Result<JsonValue> {
+        let id = payload.get("id").cloned().unwrap_or(JsonValue::Null);
         self.load()?;
         let (scope, tags) = self.owned(&id)?;
         let memory_id = id.as_str().unwrap_or("").to_string();
         let outcome = self.forget_owned(&memory_id, scope, tags, signal);
-        if Self::withdrawn(&jsrt::sync::lock(&self.inner).records, &memory_id) && self.indexed(&memory_id).is_some() {
+        if Self::withdrawn(&jsrt::sync::lock(&self.inner).records, &memory_id)
+            && self.indexed(&memory_id).is_some()
+        {
             let _ = self.records.remove(&memory_id);
         }
         outcome
     }
 
-    fn delete_in_backend(&self, op: &str, memory_id: &str, signal: &Signal) -> Result<Value> {
+    fn delete_in_backend(
+        &self,
+        op: &str,
+        memory_id: &str,
+        signal: &Signal,
+    ) -> Result<JsonValue> {
         self.editable(memory_id)?;
         if !self.backend.supports("delete") {
             return Err(MemoryError::code(ErrorCode::UnsupportedApi));
@@ -411,13 +485,22 @@ impl MemoryService {
             .delete(memory_id, signal)
             .map_err(|error| MemoryError::of(&error))?;
         check_abort(signal)?;
-        if !response.is_object() || response["success"] != true || response["document_id"] != memory_id {
+        if !response.is_object()
+            || response.at("success").as_bool() != Some(true)
+            || response.at("document_id").as_str() != Some(memory_id)
+        {
             return Err(MemoryError::code(ErrorCode::InvalidResponse));
         }
         self.update(op, vec![("state", "forgotten".into())])
     }
 
-    fn forget_owned(&self, memory_id: &str, scope: String, tags: Vec<String>, signal: &Signal) -> Result<Value> {
+    fn forget_owned(
+        &self,
+        memory_id: &str,
+        scope: String,
+        tags: Vec<String>,
+        signal: &Signal,
+    ) -> Result<JsonValue> {
         let memory_id = memory_id.to_string();
         self.locked(&memory_id, || {
             let op = self.start(
@@ -425,15 +508,17 @@ impl MemoryService {
                 vec![
                     ("memoryId", memory_id.clone().into()),
                     ("scope", scope.clone().into()),
-                    ("tags", json!(tags)),
+                    ("tags", json!(tags.to_vec())),
                 ],
             )?;
-            self.attempt(&op, signal, || self.delete_in_backend(&op, &memory_id, signal))
+            self.attempt(&op, signal, || {
+                self.delete_in_backend(&op, &memory_id, signal)
+            })
         })
     }
 
-    pub fn get(&self, payload: &Map<String, Value>, signal: &Signal) -> Result<Value> {
-        let id = payload.get("id").cloned().unwrap_or(Value::Null);
+    pub fn get(&self, payload: &JsonMap, signal: &Signal) -> Result<JsonValue> {
+        let id = payload.get("id").cloned().unwrap_or(JsonValue::Null);
         self.load()?;
         let memory_id = id.as_str().unwrap_or("").to_string();
         let entry = self.indexed(&memory_id);
@@ -449,12 +534,12 @@ impl MemoryService {
         };
         let mut read = self.get_owned(&memory_id, scope, tags, signal)?;
         if let Some(entry) = entry {
-            read["record"] = entry.typed.to_json();
+            read.set("record", entry.typed.to_json());
         }
         Ok(read)
     }
 
-    fn get_from_backend(&self, memory_id: &str, signal: &Signal) -> Result<Value> {
+    fn get_from_backend(&self, memory_id: &str, signal: &Signal) -> Result<JsonValue> {
         check_abort(signal)?;
         if !self.backend.supports("get") {
             return Err(MemoryError::code(ErrorCode::UnsupportedApi));
@@ -469,16 +554,16 @@ impl MemoryService {
         })?;
         check_abort(signal)?;
         if !document.is_object()
-            || document["id"] != memory_id
-            || !(document["original_text"].is_null() || document["original_text"].is_string())
+            || document.at("id").as_str() != Some(memory_id)
+            || !(document.at("original_text").is_null()
+                || document.at("original_text").is_string())
         {
             return Err(MemoryError::code(ErrorCode::InvalidResponse));
         }
-        let Some(scope) = super::dispatch::SCOPES
-            .iter()
-            .copied()
-            .find(|scope| self.tags(scope).is_ok_and(|own| same_tags(&document["tags"], &own)))
-        else {
+        let Some(scope) = super::dispatch::SCOPES.iter().copied().find(|scope| {
+            self.tags(scope)
+                .is_ok_and(|own| same_tags(document.at("tags"), &own))
+        }) else {
             return Err(MemoryError::code(ErrorCode::UnknownMemory));
         };
         Ok(json!({
@@ -486,12 +571,12 @@ impl MemoryService {
             "scope": scope,
             "state": "stored",
             "operation": null,
-            "content": document["original_text"],
+            "content": document.at("original_text"),
         }))
     }
 
     /// `get` of an indexed record whose propose is not in this session's journal.
-    fn get_indexed(&self, entry: &IndexEntry, signal: &Signal) -> Result<Value> {
+    fn get_indexed(&self, entry: &IndexEntry, signal: &Signal) -> Result<JsonValue> {
         check_abort(signal)?;
         if !self.backend.supports("get") {
             return Err(MemoryError::code(ErrorCode::UnsupportedApi));
@@ -502,20 +587,27 @@ impl MemoryService {
             .map_err(|error| MemoryError::of(&error))?;
         check_abort(signal)?;
         if !document.is_object()
-            || document["id"] != entry.id.as_str()
-            || !same_tags(&document["tags"], &entry.tags)
-            || !(document["original_text"].is_null() || document["original_text"].is_string())
+            || document.at("id").as_str() != Some(entry.id.as_str())
+            || !same_tags(document.at("tags"), &entry.tags)
+            || !(document.at("original_text").is_null()
+                || document.at("original_text").is_string())
         {
             return Err(MemoryError::code(ErrorCode::InvalidResponse));
         }
         Ok(json!({
             "id": entry.id, "scope": entry.scope, "state": "stored", "operation": null,
-            "content": document["original_text"], "record": entry.typed.to_json(),
+            "content": document.at("original_text"), "record": entry.typed.to_json(),
         }))
     }
 
-    fn poll_pending_operations(&self, op: &str, current: &Value, signal: &Signal) -> Result<Value> {
-        let ids: Vec<String> = current["operationIds"]
+    fn poll_pending_operations(
+        &self,
+        op: &str,
+        current: &JsonValue,
+        signal: &Signal,
+    ) -> Result<JsonValue> {
+        let ids: Vec<String> = current
+            .at("operationIds")
             .as_array()
             .into_iter()
             .flatten()
@@ -530,34 +622,47 @@ impl MemoryService {
                 .operation(operation_id, signal)
                 .map_err(|error| MemoryError::of(&error))?;
             check_abort(signal)?;
-            let status = receipt["status"]
+            let status = receipt
+                .at("status")
                 .as_str()
                 .filter(|status| RECEIPT_STATUSES.contains(status));
-            let Some(status) = status.filter(|_| receipt["operation_id"] == operation_id.as_str()) else {
+            let Some(status) = status.filter(|_| {
+                receipt.at("operation_id").as_str() == Some(operation_id.as_str())
+            }) else {
                 return Err(MemoryError::code(ErrorCode::InvalidResponse));
             };
             receipts.push((operation_id.clone(), status.to_string()));
         }
         let state = resolve_receipts_state(&receipts);
-        let receipts: Vec<Value> = receipts
+        let receipts: Vec<JsonValue> = receipts
             .iter()
             .map(|(id, status)| json!({"id": id, "status": status}))
             .collect();
-        let current_id = current["id"].as_str().unwrap_or("").to_string();
+        let current_id = current.at("id").as_str().unwrap_or("").to_string();
         self.update(
             &current_id,
-            vec![("state", state.into()), ("receipts", Value::Array(receipts))],
+            vec![
+                ("state", state.into()),
+                ("receipts", JsonValue::Array(receipts)),
+            ],
         )
     }
 
-    fn valid_document(document: &Value, memory_id: &str, tags: &[String]) -> bool {
+    fn valid_document(document: &JsonValue, memory_id: &str, tags: &[String]) -> bool {
         document.is_object()
-            && document["id"] == memory_id
-            && same_tags(&document["tags"], tags)
-            && (document["original_text"].is_null() || document["original_text"].is_string())
+            && document.at("id").as_str() == Some(memory_id)
+            && same_tags(document.at("tags"), tags)
+            && (document.at("original_text").is_null()
+                || document.at("original_text").is_string())
     }
 
-    fn fetch_stored_content(&self, op: &str, memory_id: &str, tags: &[String], signal: &Signal) -> Result<Value> {
+    fn fetch_stored_content(
+        &self,
+        op: &str,
+        memory_id: &str,
+        tags: &[String],
+        signal: &Signal,
+    ) -> Result<JsonValue> {
         if !self.backend.supports("get") {
             return Err(MemoryError::code(ErrorCode::UnsupportedApi));
         }
@@ -571,7 +676,7 @@ impl MemoryService {
         if !Self::valid_document(&document, memory_id, tags) {
             return Err(MemoryError::code(ErrorCode::InvalidResponse));
         }
-        Ok(document["original_text"].clone())
+        Ok(document.at("original_text").clone())
     }
 
     fn read_owned_record(
@@ -581,37 +686,53 @@ impl MemoryService {
         scope: &str,
         tags: &[String],
         signal: &Signal,
-    ) -> Result<Value> {
+    ) -> Result<JsonValue> {
         let mut current = Self::latest(&jsrt::sync::lock(&self.inner).records, memory_id)?;
-        if current["state"] == "forgotten" {
+        if current.at("state").as_str() == Some("forgotten") {
             return Err(MemoryError::code(ErrorCode::Forgotten));
         }
-        if matches!(current["state"].as_str(), Some("accepted" | "unknown"))
-            && current["kind"] != "forget"
+        if matches!(current.at("state").as_str(), Some("accepted" | "unknown"))
+            && current.at("kind").as_str() != Some("forget")
             && self.backend.supports("operation")
         {
             current = self.poll_pending_operations(op, &current, signal)?;
         }
-        let content = if current["state"] == "stored" {
+        let content = if current.at("state").as_str() == Some("stored") {
             self.fetch_stored_content(op, memory_id, tags, signal)?
         } else {
-            Value::Null
+            JsonValue::Null
         };
         self.update(
             op,
-            vec![("state", "read".into()), ("observedState", current["state"].clone())],
+            vec![
+                ("state", "read".into()),
+                ("observedState", current.at("state").clone()),
+            ],
         )?;
-        Ok(
-            json!({"id": memory_id, "scope": scope, "state": current["state"], "operation": current, "content": content}),
-        )
+        Ok(json!({
+            "id": memory_id,
+            "scope": scope,
+            "state": current.at("state"),
+            "operation": current,
+            "content": content,
+        }))
     }
 
-    fn get_owned(&self, memory_id: &str, scope: String, tags: Vec<String>, signal: &Signal) -> Result<Value> {
+    fn get_owned(
+        &self,
+        memory_id: &str,
+        scope: String,
+        tags: Vec<String>,
+        signal: &Signal,
+    ) -> Result<JsonValue> {
         let memory_id = memory_id.to_string();
         self.locked(&memory_id, || {
             let op = self.start(
                 "get",
-                vec![("memoryId", memory_id.clone().into()), ("scope", scope.clone().into())],
+                vec![
+                    ("memoryId", memory_id.clone().into()),
+                    ("scope", scope.clone().into()),
+                ],
             )?;
             self.attempt(&op, signal, || {
                 self.read_owned_record(&op, &memory_id, &scope, &tags, signal)

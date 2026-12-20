@@ -4,8 +4,9 @@
 //! that run to end (it never interrupts it), ahead of any later input. A fire counts only when its prompt started or
 //! was queued.
 
+use crate::json_ext::JsonExt;
 use super::{Core, Input, OpResult};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 impl Core {
     /// Fire schedule `id` for its slot `due`: `{fired, run, schedules}` (the session's active schedules after it).
@@ -29,7 +30,7 @@ impl Core {
 
     /// Start a run of a fired schedule's prompt, or keep it for the end of the run in progress.
     pub(super) fn schedule_start(&mut self, message: Value) -> Result<(), String> {
-        if let Some(id) = message["details"]["id"].as_str() {
+        if let Some(id) = message.at("details").at("id").as_str() {
             let cancelled = self
                 .lane
                 .stack

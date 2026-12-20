@@ -3,7 +3,8 @@
 //! fake `xdg-open`, the only program on the run's PATH, that follows the authorization redirect to the CLI's
 //! loopback callback (or ignores it); nothing real is ever opened.
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::io::BufRead;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -47,8 +48,8 @@ impl Drop for FakeServer {
 #[test]
 fn cli_mcp_login_logout_and_list_match_typescript() {
     use std::os::unix::fs::PermissionsExt;
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/mcp_login.json")).unwrap();
-    let tmp = tempfile::tempdir().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/mcp_login.json")).unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let (agent, bin, cwd) = (base.join("agent"), base.join("bin"), base.join("cwd"));
     for dir in [&agent, &bin, &cwd] {
@@ -73,15 +74,15 @@ fn cli_mcp_login_logout_and_list_match_typescript() {
     let origin = format!("http://127.0.0.1:{}", port.trim());
     std::fs::write(
         agent.join("mcp.json"),
-        serde_json::json!({"mcpServers": {"issues": {"url": format!("{origin}/mcp")}}}).to_string(),
+        json!({"mcpServers": {"issues": {"url": format!("{origin}/mcp")}}}).to_string(),
     )
     .unwrap();
     let base_text = base.display().to_string();
-    for (n, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
-        if step["ignoreBrowser"] == true {
+    for (n, step) in fixture.at("steps").as_array().unwrap().iter().enumerate() {
+        if step.at("ignoreBrowser") == true {
             std::fs::write(bin.join("ignore"), "").unwrap();
         }
-        let args: Vec<&str> = step["args"]
+        let args: Vec<&str> = step.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -105,17 +106,17 @@ fn cli_mcp_login_logout_and_list_match_typescript() {
             .unwrap();
         let what = format!("step {n} {args:?}");
         let text = |bytes: &[u8]| normalize(&String::from_utf8_lossy(bytes), &origin, &base_text);
-        assert_eq!(text(&output.stdout), step["stdout"].as_str().unwrap(), "{what} stdout");
-        assert_eq!(text(&output.stderr), step["stderr"].as_str().unwrap(), "{what} stderr");
+        assert_eq!(text(&output.stdout), step.at("stdout").as_str().unwrap(), "{what} stdout");
+        assert_eq!(text(&output.stderr), step.at("stderr").as_str().unwrap(), "{what} stderr");
         assert_eq!(
             output.status.code(),
-            step["code"].as_i64().map(|c| c as i32),
+            step.at("code").as_i64().map(|c| c as i32),
             "{what} code"
         );
         let opened = std::fs::read_to_string(bin.join("opened.log")).map_or(0, |t| t.lines().count());
-        assert_eq!(opened as u64, step["browserOpened"].as_u64().unwrap(), "{what} browser");
+        assert_eq!(opened as u64, step.at("browserOpened").as_u64().unwrap(), "{what} browser");
         let signed_in = std::fs::read_to_string(agent.join("mcp-auth.json")).is_ok_and(|t| t.contains("access-"));
-        assert_eq!(signed_in, step["signedIn"] == true, "{what} stored tokens");
+        assert_eq!(signed_in, step.at("signedIn") == true, "{what} stored tokens");
     }
     let log: Value = {
         let url = format!("{origin}/__log");
@@ -128,7 +129,7 @@ fn cli_mcp_login_logout_and_list_match_typescript() {
             .arg(url)
             .output()
             .unwrap();
-        serde_json::from_slice(&output.stdout).unwrap()
+        ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap()
     };
     let log: Vec<String> = log
         .as_array()
@@ -136,7 +137,7 @@ fn cli_mcp_login_logout_and_list_match_typescript() {
         .iter()
         .map(|l| normalize(l.as_str().unwrap(), &origin, &base_text))
         .collect();
-    let want: Vec<String> = fixture["serverLog"]
+    let want: Vec<String> = fixture.at("serverLog")
         .as_array()
         .unwrap()
         .iter()

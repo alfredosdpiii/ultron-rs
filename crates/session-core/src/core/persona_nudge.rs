@@ -8,11 +8,12 @@
 //! it lasts every run that made an `rlm` call is continued with the keep-going nudge, up to the ceiling. The toggle,
 //! the mode and its counters are the session value `ultron.module/persona`, so a restarted worker resumes them.
 
+use crate::json_ext::JsonExt;
 use super::Core;
 use crate::durable_store::lock as lock_session;
 use jsrt::sync;
 use resources::keep_going::{self, Limits, Next, RunEnd, STATE_KEY, SessionPersona, Toggle};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::Write;
 use session_journal::ns::MODULE;
 
@@ -68,9 +69,9 @@ impl Core {
         let state = self.persona_session.to_json();
         Ok(json!({
             "text": text,
-            "persona": state["persona"],
+            "persona": state.at("persona"),
             "effective": self.persona_session.effective(global),
-            "keepGoing": state["keepGoing"],
+            "keepGoing": state.at("keepGoing"),
         }))
     }
 
@@ -80,9 +81,9 @@ impl Core {
             return;
         }
         self.persona.assistant_message(message);
-        let calls = message["content"]
+        let calls = message.at("content")
             .as_array()
-            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "toolCall"));
+            .is_some_and(|blocks| blocks.iter().any(|b| b.at("type").as_str() == Some("toolCall")));
         if calls && self.persona_session.worked() {
             self.persona_save();
         }
@@ -178,9 +179,9 @@ impl Core {
         match self.run.as_ref() {
             Some(run)
                 if run.prompt_pending
-                    && message["role"] == "user"
-                    && (run.prompt["customType"] == protocol::custom_types::NUDGE
-                        || run.prompt["customType"] == protocol::custom_types::SCHEDULE) =>
+                    && message.at("role").as_str() == Some("user")
+                    && (run.prompt.at("customType").as_str() == Some(protocol::custom_types::NUDGE)
+                        || run.prompt.at("customType").as_str() == Some(protocol::custom_types::SCHEDULE)) =>
             {
                 run.prompt.clone()
             }

@@ -1,9 +1,8 @@
 //! Persistent two-tier session index and bounded parallel scanner.
 //!
-//! Tier 1 (`MetaIndex`): compact per-store index of every directory fingerprint, distinct cwds, and a length-prefixed
-//! `files_blob` so cold directories are skipped in O(1) with zero per-file decoding or allocations.
-//! Tier 2 (`details`): per-directory sidecar storing `SessionDetails` (`all_messages_text`, `message_count`)
-//! loaded only by full listing APIs (`names::list_sessions`, `names::list_all_sessions`), never by `ultron -r`.
+//! Tier 1 (`MetaIndex`): compact per-store index of every directory fingerprint, distinct cwds,
+//! and a length-prefixed `files_blob` so cold directories are skipped in O(1).
+//! Tier 2 (`details`): per-directory sidecar storing `SessionDetails`.
 
 mod details;
 mod layout;
@@ -16,7 +15,8 @@ use crate::names::SessionBrief;
 use crate::repo::Metadata;
 use crate::scan::{self, SummaryFields};
 use layout::{
-    CacheLayout, RACY_WINDOW_NS, canonical_root_key, dir_fingerprint, file_fingerprint, is_racy, now_ns, run_parallel,
+    CacheLayout, RACY_WINDOW_NS, canonical_root_key, dir_fingerprint, file_fingerprint, is_racy,
+    now_ns, run_parallel,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -43,7 +43,7 @@ pub(crate) struct CachedHeader {
     pub storage_version: i64,
     pub cwd: String,
     pub parent_session_id: Option<String>,
-    pub legacy_parent_session_path: Option<String>,
+    pub legacy_parent_path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +111,7 @@ impl From<Metadata> for CachedHeader {
             storage_version: m.storage_version,
             cwd: m.cwd,
             parent_session_id: m.parent_session_id,
-            legacy_parent_session_path: m.legacy_parent_session_path,
+            legacy_parent_path: m.legacy_parent_session_path,
         }
     }
 }
@@ -126,7 +126,7 @@ impl CachedHeader {
             path,
             modified_at,
             parent_session_id: self.parent_session_id,
-            legacy_parent_session_path: self.legacy_parent_session_path,
+            legacy_parent_session_path: self.legacy_parent_path,
         }
     }
 }
@@ -212,16 +212,24 @@ impl<'a> MetaQuery<'a> {
         backing: &[u8],
     ) -> bool {
         let cutoff = prev_saved_at.saturating_sub(RACY_WINDOW_NS);
-        if cached.fp != fp || fp.mtime_ns >= cutoff || fp.ctime_ns >= cutoff || cached.has_empty_negative {
+        if cached.fp != fp
+            || fp.mtime_ns >= cutoff
+            || fp.ctime_ns >= cutoff
+            || cached.has_empty_negative
+        {
             return true;
         }
         match self {
             Self::AllCwds => true,
             Self::Cwd {
-                target, expected_dir, ..
+                target,
+                expected_dir,
+                ..
             } => dir_name == expected_dir || cached.cwds.iter().any(|c| c == target),
             Self::FindId(id) => match &cached.files {
-                DirFiles::Decoded(files) => files.iter().any(|f| f.header.as_ref().is_some_and(|h| h.id == *id)),
+                DirFiles::Decoded(files) => {
+                    files.iter().any(|f| f.header.as_ref().is_some_and(|h| h.id == *id))
+                }
                 DirFiles::Raw { start, len } => backing
                     .get(*start..*start + *len)
                     .is_none_or(|blob| scan::contains_bytes(blob, id.as_bytes())),
@@ -314,7 +322,9 @@ fn read_dir_jsonl_files(dir_path: &Path) -> Vec<LiveFile> {
 fn unpack_dir_files(files: DirFiles, backing: &[u8]) -> Option<Vec<CachedFile>> {
     match files {
         DirFiles::Decoded(v) => Some(v),
-        DirFiles::Raw { start, len } => index_codec::decode_dir_files(backing.get(start..start + len)?),
+        DirFiles::Raw { start, len } => {
+            index_codec::decode_dir_files(backing.get(start..start + len)?)
+        }
     }
 }
 
@@ -371,8 +381,9 @@ impl MetaRefresh {
             return None;
         };
         if cached.fp == file.fp && !is_racy(file.fp.mtime_ns, self.prev_saved_at) {
-            let need_summary = summary_cwd
-                .is_some_and(|cwd| cached.summary.is_none() && cached.header.as_ref().is_some_and(|h| h.cwd == cwd));
+            let need_summary = summary_cwd.is_some_and(|cwd| {
+                cached.summary.is_none() && cached.header.as_ref().is_some_and(|h| h.cwd == cwd)
+            });
             if !need_summary {
                 return Some(cached);
             }
@@ -426,7 +437,13 @@ impl MetaRefresh {
         });
     }
 
-    fn visit_dir(&mut self, dir: LiveDir, prev_dir: Option<CachedDir>, query: &MetaQuery<'_>, backing: &[u8]) {
+    fn visit_dir(
+        &mut self,
+        dir: LiveDir,
+        prev_dir: Option<CachedDir>,
+        query: &MetaQuery<'_>,
+        backing: &[u8],
+    ) {
         let Some(prev_dir) = prev_dir else {
             self.plan_new_dir(dir);
             return;
@@ -444,7 +461,8 @@ impl MetaRefresh {
 
     fn apply_scanned(&mut self, summary_cwd: Option<&str>) {
         let jobs = std::mem::take(&mut self.jobs);
-        for (dir_idx, changed, file) in run_parallel(jobs, |job, buf| execute_meta_job(job, summary_cwd, buf)) {
+        let results = run_parallel(jobs, |job, buf| execute_meta_job(job, summary_cwd, buf));
+        for (dir_idx, changed, file) in results {
             self.dirty |= changed;
             if let DirFiles::Decoded(files) = &mut self.dirs[dir_idx].files {
                 files.push(file);
@@ -456,7 +474,11 @@ impl MetaRefresh {
     }
 }
 
-fn build_scanned_file(file: &LiveFile, header: Option<CachedHeader>, summary: Option<CachedSummary>) -> CachedFile {
+fn build_scanned_file(
+    file: &LiveFile,
+    header: Option<CachedHeader>,
+    summary: Option<CachedSummary>,
+) -> CachedFile {
     CachedFile {
         file_name: file.file_name.clone(),
         fp: file.fp,
@@ -466,7 +488,11 @@ fn build_scanned_file(file: &LiveFile, header: Option<CachedHeader>, summary: Op
     }
 }
 
-fn execute_meta_job(job: &MetaScanJob, summary_cwd: Option<&str>, buf: &mut Vec<u8>) -> (usize, bool, CachedFile) {
+fn execute_meta_job(
+    job: &MetaScanJob,
+    summary_cwd: Option<&str>,
+    buf: &mut Vec<u8>,
+) -> (usize, bool, CachedFile) {
     if let Some(header) = &job.existing_header {
         let summary = CachedSummary::from(scan::scan_file_summary(&job.file.path, buf));
         return (
@@ -481,9 +507,11 @@ fn execute_meta_job(job: &MetaScanJob, summary_cwd: Option<&str>, buf: &mut Vec<
         |meta| summary_cwd.is_some_and(|cwd| meta.cwd == cwd),
         buf,
     ) {
-        Some((meta, sum)) => {
-            build_scanned_file(&job.file, Some(CachedHeader::from(meta)), sum.map(CachedSummary::from))
-        }
+        Some((meta, sum)) => build_scanned_file(
+            &job.file,
+            Some(CachedHeader::from(meta)),
+            sum.map(CachedSummary::from),
+        ),
         None => build_scanned_file(&job.file, None, None),
     };
     let changed = job.previous_racy.as_ref().is_none_or(|prev| *prev != entry);
@@ -546,7 +574,11 @@ fn refresh_meta_index(root: &Path, query: &MetaQuery<'_>) -> Option<(MetaIndex, 
     }
 
     let index = MetaIndex {
-        saved_at_ns: if plan.dirty { scan_started_ns } else { prev.saved_at_ns },
+        saved_at_ns: if plan.dirty {
+            scan_started_ns
+        } else {
+            prev.saved_at_ns
+        },
         root_path: root_key,
         dirs: plan.dirs,
         backing: prev.backing,
@@ -564,7 +596,8 @@ fn compare_metadata(l: &Metadata, r: &Metadata) -> std::cmp::Ordering {
         .then_with(|| jsrt::collate::locale_compare(&l.id, &r.id))
 }
 
-/// Indexed `catalog::list`: sessions under `root` for `cwd` (or all cwds when `None`), newest first.
+/// Indexed `catalog::list`: sessions under `root` for `cwd` (or all cwds when `None`), newest
+/// first.
 pub(crate) fn list_metadata(root: &Path, cwd: Option<&str>) -> Vec<Metadata> {
     let cwd = cwd.map(catalog::absolute);
     let query = MetaQuery::for_opt_cwd(cwd.as_deref(), false);
@@ -578,12 +611,37 @@ pub(crate) fn list_metadata(root: &Path, cwd: Option<&str>) -> Vec<Metadata> {
             if let Some(header) = file.header
                 && cwd.as_deref().is_none_or(|c| c == header.cwd)
             {
-                found.push(header.into_metadata(dir_path.join(&file.file_name), file.modified_at_ms));
+                let path = dir_path.join(&file.file_name);
+                found.push(header.into_metadata(path, file.modified_at_ms));
             }
         }
     }
     sort_newest(&mut found);
     found
+}
+
+fn find_in_dir(
+    dir_path: &Path,
+    files: Vec<CachedFile>,
+    id: &str,
+    matched: &mut Option<Metadata>,
+) -> Result<(), String> {
+    for file in files {
+        let Some(header) = file.header else {
+            continue;
+        };
+        if header.id != id {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(format!(
+                "Session {id} is ambiguous: more than one session file has this id"
+            ));
+        }
+        let path = dir_path.join(&file.file_name);
+        *matched = Some(header.into_metadata(path, file.modified_at_ms));
+    }
+    Ok(())
 }
 
 /// Indexed `catalog::find`: locate a unique session by `id`, or return an ambiguity error.
@@ -594,23 +652,31 @@ pub(crate) fn find_metadata(root: &Path, id: &str) -> Result<Option<Metadata>, S
     let mut matched = None;
     for dir in index.dirs {
         let dir_path = root.join(&dir.dir_name);
-        for file in dir.into_decoded_files() {
-            if let Some(header) = file.header
-                && header.id == id
-            {
-                if matched.is_some() {
-                    return Err(format!(
-                        "Session {id} is ambiguous: more than one session file has this id"
-                    ));
-                }
-                matched = Some(header.into_metadata(dir_path.join(&file.file_name), file.modified_at_ms));
-            }
-        }
+        find_in_dir(&dir_path, dir.into_decoded_files(), id, &mut matched)?;
     }
     Ok(matched)
 }
 
-/// Indexed `names::list_briefs`: metadata + name + automatic_name + first_message for `cwd`, newest first.
+fn brief_from_file(dir_path: &Path, file: CachedFile, target: &str) -> Option<SessionBrief> {
+    let header = file.header?;
+    if header.cwd != target {
+        return None;
+    }
+    let summary = file.summary.unwrap_or(CachedSummary {
+        name: None,
+        automatic_name: false,
+        first_message: String::new(),
+    });
+    let path = dir_path.join(&file.file_name);
+    Some(SessionBrief {
+        metadata: header.into_metadata(path, file.modified_at_ms),
+        name: summary.name,
+        automatic_name: summary.automatic_name,
+        first_message: summary.first_message,
+    })
+}
+
+/// Indexed `names::list_briefs`: metadata + name + automatic_name + first_message for `cwd`.
 pub(crate) fn list_briefs(root: &Path, cwd: &str) -> Vec<SessionBrief> {
     let target = catalog::absolute(cwd);
     let query = MetaQuery::for_opt_cwd(Some(&target), true);
@@ -621,20 +687,8 @@ pub(crate) fn list_briefs(root: &Path, cwd: &str) -> Vec<SessionBrief> {
     for dir in index.dirs {
         let dir_path = root.join(&dir.dir_name);
         for file in dir.into_decoded_files() {
-            if let Some(header) = file.header
-                && header.cwd == target
-            {
-                let summary = file.summary.unwrap_or(CachedSummary {
-                    name: None,
-                    automatic_name: false,
-                    first_message: String::new(),
-                });
-                found.push(SessionBrief {
-                    metadata: header.into_metadata(dir_path.join(&file.file_name), file.modified_at_ms),
-                    name: summary.name,
-                    automatic_name: summary.automatic_name,
-                    first_message: summary.first_message,
-                });
+            if let Some(brief) = brief_from_file(&dir_path, file, &target) {
+                found.push(brief);
             }
         }
     }

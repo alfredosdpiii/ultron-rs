@@ -317,10 +317,10 @@ fn a_carried_file_whose_surrounding_code_differs_on_this_branch_is_read_in_full(
 /// nothing (never one), and otherwise says which were not.
 #[test]
 fn promotion_an_entirely_carried_cherry_pick_is_a_complete_review() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let empty = dir.path().join("empty.diff");
     std::fs::write(&empty, "").expect("diff");
-    let rlm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm");
+    let rlm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm");
     let script = format!(
         "import sys, json, asyncio\nsys.path.insert(0, {rlm:?})\nimport autoreview_api as a\n\
          class Rlm:\n    async def map(self, *args, **options):\n        raise AssertionError('no frame for an empty diff')\n\
@@ -340,10 +340,10 @@ fn promotion_an_entirely_carried_cherry_pick_is_a_complete_review() {
         .output()
         .expect("python runs");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let got: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    let got: ultron_json::JsonValue = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).expect("json");
     assert_eq!(
         got,
-        serde_json::json!([
+        json!([
             [false, [], ["the diff is empty"]],
             [true, [], []],
             [

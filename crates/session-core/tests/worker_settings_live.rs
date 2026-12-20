@@ -11,10 +11,11 @@
 //! TS values come from crates/config/fixtures/worker-settings.json (generate-worker-settings.mjs) where recorded;
 //! the rest are literal expectations from the cited TypeScript.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{HANG, Setup, actor, text, tool, tool_results};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::{Input, Op};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -22,11 +23,11 @@ use std::time::{Duration, Instant};
 
 /// The first user text that is not a clock line (subagent lanes open with one, clock-context.ts).
 fn first_user_text(body: &Value) -> String {
-    let texts = body["messages"].as_array().into_iter().flatten().map(|message| {
-        let content = &message["content"];
+    let texts = body.at("messages").as_array().into_iter().flatten().map(|message| {
+        let content = message.at("content");
         match content {
             Value::String(text) => text.clone(),
-            _ => content[0]["text"].as_str().unwrap_or_default().to_string(),
+            _ => content.idx(0).at("text").as_str().unwrap_or_default().to_string(),
         }
     });
     texts
@@ -38,14 +39,14 @@ fn first_user_text(body: &Value) -> String {
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        other => other[0]["text"].as_str().unwrap_or_default().to_string(),
+        other => other.idx(0).at("text").as_str().unwrap_or_default().to_string(),
     }
 }
 
 fn stream_options(a: &p_session_support::Actor) -> Vec<Value> {
     a.writes()
         .iter()
-        .filter_map(|w| w["value"]["generationContext"].get("streamOptions").cloned())
+        .filter_map(|w| w.at("value").at("generationContext").get("streamOptions").cloned())
         .collect()
 }
 
@@ -99,21 +100,21 @@ fn init_repo(cwd: &Path, home: &Path) {
 
 /// The project's settings of the fixture's trust scenarios, with budgets for the thinking levels.
 fn project_settings() -> Value {
-    let fixture: Value = serde_json::from_str(include_str!("../../config/fixtures/worker-settings.json")).unwrap();
-    let mut project = fixture["project"].clone();
-    project["thinkingBudgets"] = json!({"medium": 1111, "high": 2222});
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../config/fixtures/worker-settings.json")).unwrap();
+    let mut project = fixture.at("project").clone();
+    project.set("thinkingBudgets", json!({"medium": 1111, "high": 2222}));
     project
 }
 
 #[test]
 fn session_core_trusted_project_settings_reach_the_session_and_untrusted_ones_do_not() {
-    let fixture: Value = serde_json::from_str(include_str!("../../config/fixtures/worker-settings.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../config/fixtures/worker-settings.json")).unwrap();
     let scenario = |name: &str| {
-        fixture["trust"]
+        fixture.at("trust")
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["name"] == name)
+            .find(|s| s.at("name").as_str() == Some(name))
             .unwrap()
             .clone()
     };
@@ -122,7 +123,7 @@ fn session_core_trusted_project_settings_reach_the_session_and_untrusted_ones_do
         ("default-never", json!({"defaultProjectTrust": "never"})),
     ] {
         let expected = scenario(name);
-        let trusted = expected["trusted"] == true;
+        let trusted = expected.at("trusted").as_bool() == Some(true);
         let a = actor(
             p_session_support::in_order(vec![text("done")]),
             Setup {
@@ -132,27 +133,27 @@ fn session_core_trusted_project_settings_reach_the_session_and_untrusted_ones_do
             },
         );
         let end = a.prompt("go");
-        assert!(end["error"].is_null(), "{name}: {end}");
+        assert!(end.at("error").is_null(), "{name}: {end}");
         let state = a.call(Op::State).unwrap().unwrap();
         // defaultThinkingLevel and compaction.enabled of the project (TS getDefaultThinkingLevel / getCompactionSettings).
-        let level = expected["defaultThinkingLevel"]["value"].as_str().unwrap_or("medium");
-        assert_eq!(state["thinkingLevel"], level, "{name}");
+        let level = expected.at("defaultThinkingLevel").at("value").as_str().unwrap_or("medium");
+        assert_eq!(state.at("thinkingLevel").as_str(), Some(level), "{name}");
         assert_eq!(
-            state["autoCompactionEnabled"], expected["compaction"]["value"]["enabled"],
+            state.at("autoCompactionEnabled"), expected.at("compaction").at("value").at("enabled"),
             "{name}"
         );
         let request = &a.requests()[0];
         // The project's thinkingBudgets: 2222 for its "high"; without trust, Pi's own medium budget.
-        let budget = &request["thinking"]["budget_tokens"];
+        let budget = request.at("thinking").at("budget_tokens");
         if trusted {
-            assert_eq!(budget, 2222, "{name}: {}", request["thinking"]);
+            assert_eq!(budget.as_u64(), Some(2222), "{name}: {}", request.at("thinking"));
         } else {
-            assert!(budget != 2222 && budget != 1111, "{name}: {}", request["thinking"]);
+            assert!(budget.as_u64() != Some(2222) && budget.as_u64() != Some(1111), "{name}: {}", request.at("thinking"));
         }
         // providerRequestOptions as the operation's streamOptions, with the project's transport when trusted.
-        let mut options = expected["providerRequestOptions"]["value"].clone();
-        if expected["transport"]["value"] != "auto" {
-            options["transport"] = expected["transport"]["value"].clone();
+        let mut options = expected.at("providerRequestOptions").at("value").clone();
+        if expected.at("transport").at("value").as_str() != Some("auto") {
+            options.set("transport", expected.at("transport").at("value").clone());
         }
         let recorded = stream_options(&a);
         assert!(!recorded.is_empty(), "{name}");
@@ -193,7 +194,7 @@ fn session_core_model_settings_are_read_per_frame_and_per_spawn() {
         if first_user_text(body).contains("child task") {
             return text("child done");
         }
-        let serialized = body["messages"].to_string();
+        let serialized = body.at("messages").to_string();
         let latest = cells
             .iter()
             .rev()
@@ -219,10 +220,10 @@ fn session_core_model_settings_are_read_per_frame_and_per_spawn() {
     let models_text = |id: &str| -> String {
         a.requests.wait(id, |requests| {
             requests.iter().find_map(|r| {
-                let blocks = r["messages"].as_array()?;
+                let blocks = r.at("messages").as_array()?;
                 blocks.iter().find_map(|m| {
-                    m["content"].as_array()?.iter().find_map(|b| {
-                        (b["type"] == "tool_result" && b["tool_use_id"] == id).then(|| result_text(&b["content"]))
+                    m.at("content").as_array()?.iter().find_map(|b| {
+                        (b.at("type").as_str() == Some("tool_result") && b.at("tool_use_id").as_str() == Some(id)).then(|| result_text(b.at("content")))
                     })
                 })
             })
@@ -230,9 +231,9 @@ fn session_core_model_settings_are_read_per_frame_and_per_spawn() {
     };
     let models = |id: &str| -> Value {
         let text = models_text(id);
-        serde_json::from_str(text.lines().next().unwrap()).unwrap_or_else(|_| panic!("{text}"))
+        ultron_json::from_json_str(text.lines().next().unwrap()).unwrap_or_else(|_| panic!("{text}"))
     };
-    assert!(a.prompt("first")["error"].is_null());
+    assert!(a.prompt("first").at("error").is_null());
     // `review.model` is the /review frame model (not the old `reviewModel` key); a claude-code child model is kept
     // (its tool lanes run on the Claude subscription).
     assert_eq!(
@@ -251,7 +252,7 @@ fn session_core_model_settings_are_read_per_frame_and_per_spawn() {
         json!({"rlm": {"childModel": "anthropic/claude-haiku-4-5", "frameThinking": "low"}}).to_string(),
     )
     .unwrap();
-    assert!(a.prompt("second")["error"].is_null());
+    assert!(a.prompt("second").at("error").is_null());
     assert_eq!(
         models("toolu_models_2"),
         json!({
@@ -268,17 +269,15 @@ fn session_core_model_settings_are_read_per_frame_and_per_spawn() {
             .find(|r| first_user_text(r).contains("child task"))
             .cloned()
     });
-    assert_eq!(child["model"], "claude-haiku-4-5", "{}", child["model"]);
-    assert!(a.prompt("third")["error"].is_null());
+    assert_eq!(child.at("model").as_str(), Some("claude-haiku-4-5"), "{}", child.at("model"));
+    assert!(a.prompt("third").at("error").is_null());
     let text = models_text("toolu_models_3");
     let lines: Vec<Value> = text
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("{text}")))
+        .map(|l| ultron_json::from_json_str(l).unwrap_or_else(|_| panic!("{text}")))
         .collect();
-    assert_eq!(lines[0]["review"], json!({"source": "session"}), "{text}");
-    assert_eq!(
-        lines[1]["review"],
-        json!({"model": "anthropic/claude-opus-4-5", "source": "setting"}),
+    assert_eq!(*(lines[0].at("review")), json!({"source": "session"}), "{text}");
+    assert_eq!(*(lines[1].at("review")), json!({"model": "anthropic/claude-opus-4-5", "source": "setting"}),
         "{text}"
     );
 }
@@ -350,7 +349,7 @@ fn close(a: &p_session_support::Actor) {
 fn session_core_worktrees_setting_sets_up_children_and_keep_worktrees_keeps_them() {
     for keep in [false, true] {
         let a = worktree_actor(keep);
-        assert!(a.prompt("go")["error"].is_null());
+        assert!(a.prompt("go").at("error").is_null());
         // The setup command (trimmed setupCommand) ran in the child's worktree before the child started.
         let seen = a.requests.wait("the child's cell result", |requests| {
             requests
@@ -387,7 +386,7 @@ fn dead_pid() -> u32 {
 
 #[test]
 fn session_core_opening_a_session_prunes_orphan_worktrees() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let (agent, cwd) = (root.join("agent"), root.join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
@@ -407,7 +406,7 @@ fn session_core_opening_a_session_prunes_orphan_worktrees() {
         .join(kernel::env::WORKTREES_DIR)
         .join(format!("{}.json", record.id));
     let mut saved: delegation::worktrees::WorktreeRecord =
-        serde_json::from_str(&std::fs::read_to_string(&record_file).unwrap()).unwrap();
+        ultron_json::from_json_str(&std::fs::read_to_string(&record_file).unwrap()).unwrap();
     saved.owner.pid = dead_pid();
     std::fs::write(&record_file, delegation::worktrees::record_json(&saved)).unwrap();
     assert!(Path::new(&record.path).exists());
@@ -424,7 +423,7 @@ fn session_core_opening_a_session_prunes_orphan_worktrees() {
         cwd,
         home: root.clone(),
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = session_core::compose::Runtime::new(
         &env,

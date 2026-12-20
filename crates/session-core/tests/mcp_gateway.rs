@@ -5,7 +5,8 @@
 //! are the TypeScript gateway's, recorded in crates/mcp/fixtures/gateway.json (generate-gateway.mjs) against the same
 //! fake server.
 
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services};
 use session_core::lane::Lane;
@@ -39,7 +40,6 @@ struct Session {
     runtime: Runtime,
     lane: Lane,
     log: PathBuf,
-    tokio: tokio::runtime::Runtime,
 }
 
 fn session(root: &Path, servers: Option<Value>) -> Session {
@@ -60,7 +60,7 @@ fn session_with(root: &Path, servers: Option<Value>, services: Services) -> Sess
         json!({
             "alpha": {
                 "command": python(),
-                "args": [server_script(), "alpha", log],
+                "args": [server_script().display().to_string(), "alpha", log.display().to_string()],
                 "env": { "GW_TOKEN": SECRET },
                 "toolExposure": { "hidden_tool": "hidden" },
                 "timeout": 3600,
@@ -85,20 +85,15 @@ fn session_with(root: &Path, servers: Option<Value>, services: Services) -> Sess
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), services).unwrap();
     let model = ai::models::builtin_models("anthropic").next().unwrap().clone();
     let lane = Lane::open(&runtime, &model, None, "mcp-gateway").unwrap();
-    let tokio = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     Session {
         runtime,
         lane,
         log,
-        tokio,
     }
 }
 
@@ -107,9 +102,7 @@ impl Session {
     fn rlm(&self, code: &str) -> String {
         let signal = ai::http::AbortSignal::default();
         let update = |_| {};
-        let result = self
-            .tokio
-            .block_on(agent::AgentTool::execute(
+        let result = ultron_async::block_on(agent::AgentTool::execute(
                 &*self.lane.tool,
                 "call-1",
                 json!({ "code": code }),
@@ -134,7 +127,7 @@ impl Session {
 
 #[test]
 fn session_core_mcp_servers_are_kernel_apis_and_the_model_keeps_one_tool() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let session = session(dir.path(), None);
     let tools: Vec<String> = session.lane.tools().iter().map(|t| t.tool().name.clone()).collect();
     assert_eq!(tools, ["rlm"]);
@@ -170,7 +163,7 @@ fn session_core_mcp_servers_are_kernel_apis_and_the_model_keeps_one_tool() {
         "[('mcp', 'MCP')]"
     );
     let calls = session.lane.stack.tool_calls().list();
-    assert!(calls.iter().any(|c| c["label"] == "mcp alpha_echo"), "{calls:?}");
+    assert!(calls.iter().any(|c| c.at("label").as_str() == Some("mcp alpha_echo")), "{calls:?}");
     // One connection serves every cell.
     assert_eq!(session.served().iter().filter(|l| *l == "initialize").count(), 1);
     // The server's env value is a known secret: masked in what the model sees.
@@ -189,7 +182,7 @@ fn session_core_mcp_servers_are_kernel_apis_and_the_model_keeps_one_tool() {
 
 #[test]
 fn session_core_mcp_servers_are_listed_in_the_runtime_guide() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let session = session(dir.path(), None);
     let system = session.runtime.system.current();
     assert!(system.contains("## Extension tools"), "{system}");
@@ -202,7 +195,7 @@ fn session_core_mcp_servers_are_listed_in_the_runtime_guide() {
 
 #[test]
 fn session_core_without_mcp_servers_there_is_no_gateway() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let session = session(dir.path(), Some(json!({})));
     assert!(!session.runtime.system.current().contains("## Extension tools"));
     assert_eq!(
@@ -214,7 +207,7 @@ fn session_core_without_mcp_servers_there_is_no_gateway() {
 
 #[test]
 fn session_core_mcp_configuration_errors_reach_the_clients_ui_when_the_session_starts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let notices: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
     let sink = notices.clone();
     let gateways: Arc<std::sync::Mutex<usize>> = Arc::default();
@@ -244,7 +237,7 @@ fn session_core_mcp_configuration_errors_reach_the_clients_ui_when_the_session_s
 
 #[test]
 fn session_core_cancelling_a_detached_mcp_call_cancels_the_request_on_the_server() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let session = session(dir.path(), None);
     let started = session.rlm("c = await mcp.call('alpha_hang', yield_after=0)\nprint(c.status, c.label, c.id)");
     let id = started
@@ -267,7 +260,7 @@ fn session_core_cancelling_a_detached_mcp_call_cancels_the_request_on_the_server
             .tool_calls()
             .list()
             .iter()
-            .any(|c| c["status"] == "cancelled")
+            .any(|c| c.at("status").as_str() == Some("cancelled"))
     });
     assert_eq!(session.rlm("print((await c.refresh()).status)"), "cancelled");
     // The connection survives a cancelled request.
@@ -280,7 +273,7 @@ fn session_core_cancelling_a_detached_mcp_call_cancels_the_request_on_the_server
 
 #[test]
 fn session_core_tool_arguments_are_validated_and_coerced_as_typescript_prepares_them() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let session = session(dir.path(), None);
     // `limit` arrives as a string and is coerced to a number (prepareToolArguments).
     assert_eq!(
@@ -307,7 +300,7 @@ fn session_core_tool_arguments_are_validated_and_coerced_as_typescript_prepares_
 #[test]
 fn session_core_the_session_runtime_guide_tells_the_model_about_the_swarm_apis() {
     // The session runtime serves `rlm.ask`, `swarm`, `board` and `notes` (swarm_ops.rs), so its guide names them.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let session = session(dir.path(), None);
     let system = session.runtime.system.current();
     for needle in ["keep=True", "await rlm.ask(h, question)", "swarm.route", "help(swarm)"] {

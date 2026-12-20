@@ -3,12 +3,13 @@
 //! use them on its own with the Rust guide only; and the session actor's auto-nudge continues a turn that announced
 //! its next step after an rlm call (faux Anthropic server on loopback, private temp profile).
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{HANG, Setup, actor, in_order, text, tool, user_texts};
 use protocol::custom_types::NUDGE;
 use resources::persona::NUDGE_TEXT;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services};
 use session_core::core::Op;
@@ -50,7 +51,7 @@ fn runtime(
         cwd,
         home,
         var: Arc::new(move |key| all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     (runtime, settings_path)
@@ -68,7 +69,7 @@ fn section(prompt: &str) -> Option<String> {
 
 #[test]
 fn session_core_persona_puts_personality_md_in_the_prompt_and_follows_the_settings() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (runtime, settings_path) = runtime(dir.path(), json!({"persona": "ultron"}), Some(PERSONALITY), &[]);
     let on = runtime.system.current();
     assert_eq!(section(&on).as_deref(), Some(PERSONALITY), "{on}");
@@ -97,7 +98,7 @@ fn session_core_persona_puts_personality_md_in_the_prompt_and_follows_the_settin
 
 #[test]
 fn session_core_persona_without_personality_md_warns_once_and_has_no_section() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (setup, _) = runtime(dir.path(), json!({"persona": "ultron"}), None, &[]);
     let prompt = setup.system.current();
     assert_eq!(section(&prompt), None, "{prompt}");
@@ -105,7 +106,7 @@ fn session_core_persona_without_personality_md_warns_once_and_has_no_section() {
     assert_eq!(warnings.len(), 1, "{:?}", setup.diagnostics);
     assert!(warnings[0].contains("personality.md"), "{warnings:?}");
     // Unset: the same prompt and no warning.
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::common::tempdir().unwrap();
     let (plain, _) = runtime(other.path(), json!({}), None, &[]);
     assert!(plain.diagnostics.iter().all(|d| !d.starts_with("persona:")));
     assert_eq!(section(&plain.system.current()), None);
@@ -119,7 +120,7 @@ const REACTIVE: &str =
 #[test]
 fn session_core_engineering_mode_with_the_rust_guide_uses_bundled_skills_proactively() {
     let prompt = |settings: Value, vars: &[(&str, &str)]| {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::common::tempdir().unwrap();
         let (runtime, _) = runtime(dir.path(), settings, None, vars);
         runtime.system.current()
     };
@@ -150,8 +151,8 @@ fn persona_setup() -> Setup {
 fn nudges(a: &p_session_support::Actor) -> Vec<Value> {
     a.events("message_end")
         .into_iter()
-        .map(|e| e["message"].clone())
-        .filter(|m| m["customType"] == NUDGE)
+        .map(|e| e.at("message").clone())
+        .filter(|m| m.at("customType").as_str() == Some(NUDGE))
         .collect()
 }
 
@@ -164,20 +165,20 @@ fn session_core_persona_nudge_continues_a_turn_that_announced_its_next_step() {
     ]);
     let a = actor(script, persona_setup());
     let ended = a.prompt("fix the bug");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     a.events.wait_count("run_end", 2);
     settle(&a);
     assert_eq!(a.events("run_start").len(), 2, "the answer that asks is not nudged");
-    assert!(a.events("run_end").iter().all(|e| e["status"] == "completed"));
+    assert!(a.events("run_end").iter().all(|e| e.at("status").as_str() == Some("completed")));
     let sent = nudges(&a);
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["content"], NUDGE_TEXT);
-    assert_eq!(sent[0]["details"], json!({"nudge": 1, "max": 5}));
+    assert_eq!(sent[0].at("content").as_str(), Some(NUDGE_TEXT));
+    assert_eq!(*(sent[0].at("details")), json!({"nudge": 1, "max": 5}));
     // Clients see it once, as the nudge (no user message with its text).
     let echoed: Vec<Value> = a
         .events("message_end")
         .into_iter()
-        .filter(|e| e["message"]["role"] != "custom" && e.to_string().contains("take that next step now"))
+        .filter(|e| e.at("message").at("role").as_str() != Some("custom") && e.to_string().contains("take that next step now"))
         .collect();
     assert!(echoed.is_empty(), "{echoed:?}");
     // The model reads the nudge as the next user message.
@@ -193,9 +194,9 @@ fn session_core_persona_nudge_continues_a_turn_that_announced_its_next_step() {
         .filter(|m| m.to_string().contains("take that next step now"))
         .collect();
     assert_eq!(kept.len(), 1, "{messages}");
-    assert_eq!(kept[0]["role"], "custom");
-    assert_eq!(kept[0]["customType"], NUDGE);
-    assert_eq!(kept[0]["details"]["nudge"], 1);
+    assert_eq!(kept[0].at("role").as_str(), Some("custom"));
+    assert_eq!(kept[0].at("customType").as_str(), Some(NUDGE));
+    assert_eq!(kept[0].at("details").at("nudge").as_u64(), Some(1));
     // It is journaled: resume shows it.
     let journaled = a
         .writes()
@@ -247,14 +248,14 @@ fn session_core_persona_nudge_stops_at_five_and_user_input_starts_over() {
     a.events.wait_count("run_end", 6);
     settle(&a);
     assert_eq!(a.events("run_start").len(), 6, "the prompt's run and five nudges");
-    let numbers: Vec<Value> = nudges(&a).iter().map(|m| m["details"]["nudge"].clone()).collect();
+    let numbers: Vec<Value> = nudges(&a).iter().map(|m| m.at("details").at("nudge").clone()).collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5].map(Value::from));
     // The user's next prompt resets the count.
     a.prompt("again");
     a.events.wait_count("run_end", 12);
     settle(&a);
     assert_eq!(a.events("run_start").len(), 12);
-    let numbers: Vec<Value> = nudges(&a).iter().map(|m| m["details"]["nudge"].clone()).collect();
+    let numbers: Vec<Value> = nudges(&a).iter().map(|m| m.at("details").at("nudge").clone()).collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5, 1, 2, 3, 4, 5].map(Value::from));
 }
 
@@ -308,7 +309,7 @@ fn session_core_model_notes_follow_the_root_model_and_a_subagent_gets_its_own() 
         in_memory: false,
         memory: session_core::memory_guidance::MemoryGuidance::Purpose,
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (runtime, _) = runtime(dir.path(), json!({}), None, &[]);
     // A model without notes has no section.
     runtime.system.set_model("claude-sonnet-4-5");
@@ -327,7 +328,7 @@ fn session_core_model_notes_follow_the_root_model_and_a_subagent_gets_its_own() 
     runtime.system.set_model("claude-sonnet-4-5");
     assert_eq!(notes(&runtime.system.current()), None);
     // The TypeScript guide keeps TypeScript's prompt.
-    let ts = tempfile::tempdir().unwrap();
+    let ts = crate::common::tempdir().unwrap();
     let (runtime, _) = runtime_ts(ts.path());
     runtime.system.set_model("claude-fable-5.2");
     assert_eq!(notes(&runtime.system.current()), None);

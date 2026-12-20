@@ -1,17 +1,18 @@
 //! In-memory reference backend, a port of upstream `storage/memory.ts`.
 
 use crate::{
-    ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentContent,
-    DocumentCopySource, DocumentCreate, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, DocumentScope,
-    EntryId, EntryQuery, EntryRecord, MAX_SAFE_ID, Page, Result, ScanOrder, ScanStart, Seq, Storage, StorageWrite,
-    StoredDocument, StoredEntry, SubmissionId, SubmissionQuery, SubmissionRecord, SubmissionStatus, TaskId, TaskQuery,
-    TaskRecord, TaskStatus, cursor_after, failed, request, scan_start,
+    ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress,
+    DocumentContent, DocumentCopySource, DocumentCreate, DocumentId, DocumentPoint, DocumentQuery,
+    DocumentRecord, DocumentScope, EntryId, EntryQuery, EntryRecord, MAX_SAFE_ID, Page, Result,
+    ScanOrder, ScanStart, Seq, Storage, StorageWrite, StoredDocument, StoredEntry, SubmissionId,
+    SubmissionQuery, SubmissionRecord, SubmissionStatus, TaskId, TaskQuery, TaskRecord, TaskStatus,
+    cursor_after, failed, request, scan_start,
 };
 use crate::{DocumentAction, Table, check_global_ids, document_actions, document_write_id, page};
 use chord_delta::{Op, apply_immutable_batches};
-use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Bound::{Excluded, Included, Unbounded};
+use ultron_json::JsonValue as Value;
 
 struct Revision {
     seq: Seq,
@@ -44,7 +45,9 @@ fn scan_ids(ids: &BTreeSet<u64>, start: ScanStart) -> Box<dyn Iterator<Item = u6
     let after = start.after.map(|after| u64::try_from(after).ok());
     match (start.order, after) {
         (ScanOrder::Ascending, None | Some(None)) => Box::new(ids.iter().copied()),
-        (ScanOrder::Ascending, Some(Some(after))) => Box::new(ids.range((Excluded(after), Unbounded)).copied()),
+        (ScanOrder::Ascending, Some(Some(after))) => {
+            Box::new(ids.range((Excluded(after), Unbounded)).copied())
+        }
         (ScanOrder::Descending, None) => Box::new(ids.iter().rev().copied()),
         (ScanOrder::Descending, Some(None)) => Box::new(std::iter::empty()),
         (ScanOrder::Descending, Some(Some(after))) => Box::new(ids.range(..after).rev().copied()),
@@ -54,8 +57,16 @@ fn scan_ids(ids: &BTreeSet<u64>, start: ScanStart) -> Box<dyn Iterator<Item = u6
 /// IDs in `ids` within the inclusive signed bounds, ascending.
 fn bounded(ids: &BTreeSet<u64>, min: i64, max: i64) -> impl DoubleEndedIterator<Item = u64> + '_ {
     let empty = max < 0 || min > max;
-    let low = if empty { 1 } else { u64::try_from(min).unwrap_or(0) };
-    let high = if empty { 0 } else { u64::try_from(max).unwrap_or(0) };
+    let low = if empty {
+        1
+    } else {
+        u64::try_from(min).unwrap_or(0)
+    };
+    let high = if empty {
+        0
+    } else {
+        u64::try_from(max).unwrap_or(0)
+    };
     ids.range((Included(low), Included(high.max(low.saturating_sub(1)))))
         .copied()
         .filter(move |_| !empty)
@@ -94,7 +105,11 @@ fn fork_source_matches(from: &DocumentCreate, record: &DocumentCreate) -> bool {
         && from.fork == record.fork
 }
 
-fn check_existing_document_action(id: u64, existing: &StoredDoc, action: &DocumentAction) -> Result<AddressKey> {
+fn check_existing_document_action(
+    id: u64,
+    existing: &StoredDoc,
+    action: &DocumentAction,
+) -> Result<AddressKey> {
     if existing.record.retired_at.is_some() {
         return failed(format!("Document {id} is retired"));
     }
@@ -161,12 +176,15 @@ impl MemoryStorage {
             conversation_ids: BTreeSet::new(),
             conversations_by_owner_conversation: HashMap::new(),
             conversations_by_owner_task: HashMap::new(),
+
             entries: HashMap::new(),
             entry_ids: HashMap::new(),
             head_entry_ids: HashMap::new(),
+
             tasks: HashMap::new(),
             task_ids: BTreeSet::new(),
             task_ids_by_status: HashMap::new(),
+
             submissions: HashMap::new(),
             submission_ids: BTreeSet::new(),
             submission_ids_by_status: HashMap::new(),
@@ -189,22 +207,37 @@ impl MemoryStorage {
 
     /// Validate one commit and resolve its document copies without changing observable state. `seq` defaults to the
     /// next sequence; a replaying caller (JSONL recovery) supplies the recorded one, which must not go backwards.
-    pub fn prepare_commit(&self, mut writes: Vec<StorageWrite>, seq: Option<Seq>) -> Result<PreparedCommit> {
+    pub fn prepare_commit(
+        &self,
+        mut writes: Vec<StorageWrite>,
+        seq: Option<Seq>,
+    ) -> Result<PreparedCommit> {
         self.assert_open()?;
         let seq = seq.unwrap_or(Seq(self.next_seq));
         if seq.0 < self.next_seq || seq.0 > MAX_SAFE_ID {
-            return failed(format!("Commit sequence {} does not strictly increase", seq.0));
+            return failed(format!(
+                "Commit sequence {} does not strictly increase",
+                seq.0
+            ));
         }
         self.resolve_document_copies(&mut writes)?;
         check_global_ids(&writes, |id| Ok(self.record_types.get(&id).copied()))?;
         let actions = document_actions(&writes)?;
         self.check_document_actions(&actions)?;
-        Ok(PreparedCommit { seq, writes, actions })
+        Ok(PreparedCommit {
+            seq,
+            writes,
+            actions,
+        })
     }
 
     /// Apply a commit prepared against the current state; nothing in it can fail.
     pub fn apply_commit(&mut self, prepared: PreparedCommit) -> Seq {
-        let PreparedCommit { seq, writes, actions } = prepared;
+        let PreparedCommit {
+            seq,
+            writes,
+            actions,
+        } = prepared;
         for write in writes {
             self.apply_write(write, seq);
         }
@@ -233,7 +266,9 @@ impl MemoryStorage {
         }
         let revisions = match at {
             DocumentPoint::Current => &stored.revisions[..],
-            DocumentPoint::At(seq) => &stored.revisions[..stored.revisions.partition_point(|r| r.seq <= seq)],
+            DocumentPoint::At(seq) => {
+                &stored.revisions[..stored.revisions.partition_point(|r| r.seq <= seq)]
+            }
         };
         let Some(base_index) = revisions
             .iter()
@@ -245,15 +280,14 @@ impl MemoryStorage {
             unreachable!()
         };
         let mut batches: Vec<&[Op]> = Vec::new();
+        let boundary = format!(
+            "Document {} crosses a stored version boundary without a base",
+            id.0
+        );
         for revision in &revisions[base_index + 1..] {
             match &revision.content {
                 DocumentContent::Delta { version: v, ops } if v == version => batches.push(ops),
-                _ => {
-                    return failed(format!(
-                        "Document {} crosses a stored version boundary without a base",
-                        id.0
-                    ));
-                }
+                _ => return failed(boundary),
             }
         }
         let value = match apply_immutable_batches(&Value::Object(value.clone()), batches) {
@@ -278,18 +312,24 @@ impl MemoryStorage {
     }
 
     /// Visible entries newest first through the fork chain, at most `take` of them.
-    fn visible_descending(&self, id: ConversationId, min: i64, max: i64, take: usize) -> Result<Vec<&EntryRecord>> {
+    fn visible_descending(
+        &self,
+        id: ConversationId,
+        min: i64,
+        max: i64,
+        take: usize,
+    ) -> Result<Vec<&EntryRecord>> {
         self.check_conversation(id)?;
         let mut out = Vec::new();
         let (mut current, mut upper) = (id.0, max);
         loop {
-            if let Some(ids) = self.entry_ids.get(&current) {
-                for entry in bounded(ids, min, upper).rev() {
-                    if out.len() == take {
-                        return Ok(out);
-                    }
-                    out.push(&self.entries[&entry].0);
-                }
+            if out.len() == take {
+                return Ok(out);
+            }
+            let ids = self.entry_ids.get(&current);
+            let entries = ids.map(|ids| bounded(ids, min, upper).rev());
+            for entry in entries.into_iter().flatten().take(take - out.len()) {
+                out.push(&self.entries[&entry].0);
             }
             let Some(parent) = self.conversations[&current].parent else {
                 break;
@@ -304,7 +344,13 @@ impl MemoryStorage {
     }
 
     /// Visible entries oldest first: the fork chain's segments from the root conversation forward.
-    fn visible_ascending(&self, id: ConversationId, min: i64, max: i64, take: usize) -> Result<Vec<&EntryRecord>> {
+    fn visible_ascending(
+        &self,
+        id: ConversationId,
+        min: i64,
+        max: i64,
+        take: usize,
+    ) -> Result<Vec<&EntryRecord>> {
         self.check_conversation(id)?;
         let mut segments = Vec::new();
         let (mut current, mut upper) = (id.0, max);
@@ -324,11 +370,11 @@ impl MemoryStorage {
             let Some(ids) = self.entry_ids.get(&conversation) else {
                 continue;
             };
-            for entry in bounded(ids, min, upper) {
-                if out.len() == take {
-                    return Ok(out);
-                }
+            for entry in bounded(ids, min, upper).take(take - out.len()) {
                 out.push(&self.entries[&entry].0);
+            }
+            if out.len() == take {
+                return Ok(out);
             }
         }
         Ok(out)
@@ -347,7 +393,10 @@ impl MemoryStorage {
             ));
         }
         let Some(stored) = self.materialize(source.id, source.at)? else {
-            return failed(format!("Fork source document {} cannot be read", source.id.0));
+            return failed(format!(
+                "Fork source document {} cannot be read",
+                source.id.0
+            ));
         };
         if !fork_source_matches(&stored.record.identity, record) {
             return failed(format!(
@@ -400,7 +449,10 @@ impl MemoryStorage {
         id: u64,
         action: &DocumentAction,
     ) {
-        let current = self.document_addresses.get(&key).and_then(|address| address.current);
+        let current = self
+            .document_addresses
+            .get(&key)
+            .and_then(|address| address.current);
         let index = match live_counts.iter().position(|(k, _)| *k == key) {
             Some(index) => index,
             None => {
@@ -428,7 +480,14 @@ impl MemoryStorage {
         Ok(())
     }
 
-    fn create_document(&mut self, id: u64, create: DocumentCreate, content: DocumentContent, retire: bool, seq: Seq) {
+    fn create_document(
+        &mut self,
+        id: u64,
+        create: DocumentCreate,
+        content: DocumentContent,
+        retire: bool,
+        seq: Seq,
+    ) {
         let key = create_address(&create);
         let scope = create.scope;
         let record = DocumentRecord {
@@ -444,13 +503,20 @@ impl MemoryStorage {
             },
         );
         self.record_types.insert(id, Table::Document);
-        self.document_addresses.entry(key).or_default().ids.insert(id);
+        self.document_addresses
+            .entry(key)
+            .or_default()
+            .ids
+            .insert(id);
         insert_index(&mut self.document_ids_by_scope, scope, id);
         self.next_id = self.next_id.max(id + 1);
     }
 
     fn append_document_revision(&mut self, id: u64, content: DocumentContent, seq: Seq) {
-        let stored = self.documents.get_mut(&id).expect("checked: document exists");
+        let stored = self
+            .documents
+            .get_mut(&id)
+            .expect("checked: document exists");
         let base = matches!(content, DocumentContent::Base { .. });
         let revision = Revision { seq, content };
         if base && stored.record.identity.is_current_only() {
@@ -460,8 +526,17 @@ impl MemoryStorage {
         }
     }
 
-    fn update_document_address_current(&mut self, id: u64, key: AddressKey, created: bool, retire: bool) {
-        let address = self.document_addresses.get_mut(&key).expect("indexed at creation");
+    fn update_document_address_current(
+        &mut self,
+        id: u64,
+        key: AddressKey,
+        created: bool,
+        retire: bool,
+    ) {
+        let address = self
+            .document_addresses
+            .get_mut(&key)
+            .expect("indexed at creation");
         if retire && address.current == Some(id) {
             address.current = None;
         }
@@ -478,7 +553,10 @@ impl MemoryStorage {
         } else if let Some(content) = action.content {
             self.append_document_revision(id, content, seq);
         }
-        let stored = self.documents.get_mut(&id).expect("checked: document exists");
+        let stored = self
+            .documents
+            .get_mut(&id)
+            .expect("checked: document exists");
         if action.retire && !created {
             stored.record.retired_at = Some(seq);
         }
@@ -528,7 +606,13 @@ impl MemoryStorage {
         let (id, status) = (value.id.0, value.state.status());
         self.record_types.insert(id, Table::Task);
         let previous = self.tasks.get(&id).map(|previous| previous.state.status());
-        update_status_index(&mut self.task_ids, &mut self.task_ids_by_status, id, previous, status);
+        update_status_index(
+            &mut self.task_ids,
+            &mut self.task_ids_by_status,
+            id,
+            previous,
+            status,
+        );
         self.tasks.insert(id, value);
         self.next_id = self.next_id.max(id + 1);
     }
@@ -607,8 +691,14 @@ impl Storage for MemoryStorage {
         self.assert_open()?;
         let empty = BTreeSet::new();
         let ids = match (query.owner_task_id, query.owner_conversation_id) {
-            (Some(task), _) => self.conversations_by_owner_task.get(&task.0).unwrap_or(&empty),
-            (None, Some(owner)) => self.conversations_by_owner_conversation.get(&owner.0).unwrap_or(&empty),
+            (Some(task), _) => self
+                .conversations_by_owner_task
+                .get(&task.0)
+                .unwrap_or(&empty),
+            (None, Some(owner)) => self
+                .conversations_by_owner_conversation
+                .get(&owner.0)
+                .unwrap_or(&empty),
             (None, None) => &self.conversation_ids,
         };
         let start = scan_start(query.order, cursor, ScanOrder::Ascending)?;
@@ -624,20 +714,30 @@ impl Storage for MemoryStorage {
             .take(limit + 1)
             .cloned()
             .collect();
-        Ok(page(values, limit, start.order, |value: &ConversationRecord| {
-            value.id.0
-        }))
+        Ok(page(
+            values,
+            limit,
+            start.order,
+            |value: &ConversationRecord| value.id.0,
+        ))
     }
 
     fn entry(&self, id: EntryId) -> Result<Option<StoredEntry>> {
         self.assert_open()?;
-        Ok(self.entries.get(&id.0).map(|(entry, commit_seq)| StoredEntry {
-            entry: entry.clone(),
-            commit_seq: *commit_seq,
-        }))
+        Ok(self
+            .entries
+            .get(&id.0)
+            .map(|(entry, commit_seq)| StoredEntry {
+                entry: entry.clone(),
+                commit_seq: *commit_seq,
+            }))
     }
 
-    fn visible_entry(&self, conversation_id: ConversationId, id: EntryId) -> Result<Option<StoredEntry>> {
+    fn visible_entry(
+        &self,
+        conversation_id: ConversationId,
+        id: EntryId,
+    ) -> Result<Option<StoredEntry>> {
         self.assert_open()?;
         let bound = id.0 as i64;
         let found = self.visible_descending(conversation_id, bound, bound, 1)?;
@@ -654,7 +754,10 @@ impl Storage for MemoryStorage {
     ) -> Result<Option<EntryRecord>> {
         self.assert_open()?;
         self.check_conversation(conversation_id)?;
-        let (mut current, mut upper) = (conversation_id.0, at_or_before.map_or(i64::MAX, |at| at.0 as i64));
+        let (mut current, mut upper) = (
+            conversation_id.0,
+            at_or_before.map_or(i64::MAX, |at| at.0 as i64),
+        );
         loop {
             if let Some(ids) = self.head_entry_ids.get(&current)
                 && let Some(id) = bounded(ids, i64::MIN, upper).next_back()
@@ -669,20 +772,30 @@ impl Storage for MemoryStorage {
         }
     }
 
-    fn scan_entries(&self, query: &EntryQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<EntryRecord>> {
+    fn scan_entries(
+        &self,
+        query: &EntryQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<EntryRecord>> {
         self.assert_open()?;
         let ScanStart { order, after } = scan_start(query.order, cursor, ScanOrder::Descending)?;
         let mut min = query.min_entry_id.map_or(i64::MIN, |id| id.0 as i64);
         let mut max = query.max_entry_id.map_or(i64::MAX, |id| id.0 as i64);
         if let Some(after) = after {
-            match order {
-                ScanOrder::Descending => max = query.max_entry_id.map_or(after, |id| id.0 as i64).min(after - 1),
-                ScanOrder::Ascending => min = query.min_entry_id.map_or(after, |id| id.0 as i64).max(after + 1),
+            if matches!(order, ScanOrder::Descending) {
+                max = query.max_entry_id.map_or(after, |id| id.0 as i64).min(after - 1);
+            } else {
+                min = query.min_entry_id.map_or(after, |id| id.0 as i64).max(after + 1);
             }
         }
         let visible = match order {
-            ScanOrder::Descending => self.visible_descending(query.conversation_id, min, max, limit + 1)?,
-            ScanOrder::Ascending => self.visible_ascending(query.conversation_id, min, max, limit + 1)?,
+            ScanOrder::Descending => {
+                self.visible_descending(query.conversation_id, min, max, limit + 1)?
+            }
+            ScanOrder::Ascending => {
+                self.visible_ascending(query.conversation_id, min, max, limit + 1)?
+            }
         };
         Ok(page(
             visible.into_iter().cloned().collect(),
@@ -697,7 +810,12 @@ impl Storage for MemoryStorage {
         Ok(self.tasks.get(&id.0).cloned())
     }
 
-    fn scan_tasks(&self, query: &TaskQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<TaskRecord>> {
+    fn scan_tasks(
+        &self,
+        query: &TaskQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<TaskRecord>> {
         self.assert_open()?;
         let start = scan_start(query.order, cursor, ScanOrder::Ascending)?;
         let empty = BTreeSet::new();
@@ -708,7 +826,9 @@ impl Storage for MemoryStorage {
         let values = scan_ids(ids, start)
             .map(|id| &self.tasks[&id])
             .filter(|task| {
-                query.conversation_id.is_none_or(|id| task.conversation_id == id)
+                query
+                    .conversation_id
+                    .is_none_or(|id| task.conversation_id == id)
                     && query.kind.as_ref().is_none_or(|kind| task.kind == *kind)
                     && query.abort_requested.is_none_or(|abort| task.abort_requested == abort)
                     && query.background.is_none_or(|background| task.background == background)
@@ -716,7 +836,9 @@ impl Storage for MemoryStorage {
             .take(limit + 1)
             .cloned()
             .collect();
-        Ok(page(values, limit, start.order, |task: &TaskRecord| task.id.0))
+        Ok(page(values, limit, start.order, |task: &TaskRecord| {
+            task.id.0
+        }))
     }
 
     fn submission(&self, id: SubmissionId) -> Result<Option<SubmissionRecord>> {
@@ -739,13 +861,20 @@ impl Storage for MemoryStorage {
         };
         let values = scan_ids(ids, start)
             .map(|id| &self.submissions[&id])
-            .filter(|submission| query.conversation_id.is_none_or(|id| submission.conversation_id == id))
+            .filter(|submission| {
+                query
+                    .conversation_id
+                    .is_none_or(|id| submission.conversation_id == id)
+            })
             .take(limit + 1)
             .cloned()
             .collect();
-        Ok(page(values, limit, start.order, |submission: &SubmissionRecord| {
-            submission.id.0
-        }))
+        Ok(page(
+            values,
+            limit,
+            start.order,
+            |submission: &SubmissionRecord| submission.id.0,
+        ))
     }
 
     fn submission_by_request(
@@ -760,7 +889,11 @@ impl Storage for MemoryStorage {
         Ok(id.map(|id| self.submissions[id].clone()))
     }
 
-    fn find_document(&self, address: &DocumentAddress, at: DocumentPoint) -> Result<Option<DocumentRecord>> {
+    fn find_document(
+        &self,
+        address: &DocumentAddress,
+        at: DocumentPoint,
+    ) -> Result<Option<DocumentRecord>> {
         self.assert_open()?;
         let key = address_key(&address.kind, address.scope, address.key.as_deref());
         let Some(index) = self.document_addresses.get(&key) else {
@@ -790,7 +923,10 @@ impl Storage for MemoryStorage {
     ) -> Result<Page<DocumentRecord>> {
         self.assert_open()?;
         let empty = BTreeSet::new();
-        let ids = self.document_ids_by_scope.get(&query.scope).unwrap_or(&empty);
+        let ids = self
+            .document_ids_by_scope
+            .get(&query.scope)
+            .unwrap_or(&empty);
         let after = match cursor {
             Some(cursor) => cursor_after(cursor)?,
             None => None,
@@ -804,14 +940,21 @@ impl Storage for MemoryStorage {
         )
         .map(|id| &self.documents[&id].record)
         .filter(|record| {
-            query.kind.as_ref().is_none_or(|kind| record.identity.kind == *kind) && record.is_alive_at(query.at)
+            query
+                .kind
+                .as_ref()
+                .is_none_or(|kind| record.identity.kind == *kind)
+                && record.is_alive_at(query.at)
         })
         .take(limit + 1)
         .cloned()
         .collect();
-        Ok(page(values, limit, ScanOrder::Ascending, |record: &DocumentRecord| {
-            record.identity.id.0
-        }))
+        Ok(page(
+            values,
+            limit,
+            ScanOrder::Ascending,
+            |record: &DocumentRecord| record.identity.id.0,
+        ))
     }
 
     fn close(&mut self) -> Result<()> {

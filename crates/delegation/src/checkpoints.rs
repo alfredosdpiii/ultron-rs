@@ -15,15 +15,16 @@
 //! checkpoint (so the restore is undoable), and refuses to overwrite a file that safety checkpoint cannot hold
 //! (ignored or too large). Ignored files, HEAD and the index are never changed.
 
+use crate::json_ext::JsonExt;
 use crate::worktrees::{
-    GitOptions, KILL_GRACE, TempIndex, WorktreeError, copy_index, git_ok, git_ok_with, identity_env, opts, quiet,
-    repo_info, temporary_index,
+    GitOptions, KILL_GRACE, TempIndex, WorktreeError, copy_index, git_ok, git_ok_with,
+    identity_env, opts, quiet, repo_info, temporary_index,
 };
-use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::time::Duration;
+use ultron_json::JsonValue as Value;
 
 pub const DEFAULT_MAX_FILES: usize = 100_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -72,14 +73,15 @@ impl Checkpoint {
     }
 
     pub fn from_json(value: &Value) -> Option<Checkpoint> {
-        let text = |key: &str| value[key].as_str().map(str::to_string);
+        let text = |key: &str| value.at(key).as_str().map(str::to_string);
         Some(Checkpoint {
             vcs: text("vcs")?,
             root: text("root")?,
             head: text("head"),
             commit: text("commit")?,
             tree: text("tree"),
-            excluded: value["excluded"]
+            excluded: value
+                .at("excluded")
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -115,7 +117,8 @@ fn excluded_untracked_files(top: &Path, items: &[&str], max_file_bytes: u64) -> 
         .filter(|item| item.starts_with("? "))
         .map(|item| item[2..].trim_end_matches('/'))
         .filter(|path| {
-            std::fs::symlink_metadata(top.join(path)).is_ok_and(|m| m.is_file() && m.size() > max_file_bytes)
+            std::fs::symlink_metadata(top.join(path))
+                .is_ok_and(|m| m.is_file() && m.size() > max_file_bytes)
         })
         .map(str::to_string)
         .collect();
@@ -125,7 +128,9 @@ fn excluded_untracked_files(top: &Path, items: &[&str], max_file_bytes: u64) -> 
 
 fn matches_previous_git_tree(previous: Option<&Checkpoint>, top: &Path, tree: &str) -> bool {
     previous.is_some_and(|prev| {
-        prev.vcs == "git" && prev.root == top.display().to_string() && prev.tree.as_deref() == Some(tree)
+        prev.vcs == "git"
+            && prev.root == top.display().to_string()
+            && prev.tree.as_deref() == Some(tree)
     })
 }
 
@@ -198,9 +203,18 @@ pub fn capture(
     finalize_git_capture(&top, info.head, previous, excluded)
 }
 
-fn seed_temp_index(top: &Path, head: Option<&str>, temp_index: &Path, env: &[(&str, &str)]) -> Result<(), String> {
+fn seed_temp_index(
+    top: &Path,
+    head: Option<&str>,
+    temp_index: &Path,
+    env: &[(&str, &str)],
+) -> Result<(), String> {
     let error = |e: WorktreeError| e.message;
-    let index_path = git_ok(top, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).map_err(error)?;
+    let index_path = git_ok(
+        top,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )
+    .map_err(error)?;
     if copy_index(Path::new(index_path.trim()), temp_index).is_err()
         && let Some(head) = head
     {
@@ -209,10 +223,18 @@ fn seed_temp_index(top: &Path, head: Option<&str>, temp_index: &Path, env: &[(&s
     Ok(())
 }
 
-fn write_tree_excluding(top: &Path, excluded: &[String], env: &[(&str, &str)]) -> Result<String, String> {
+fn write_tree_excluding(
+    top: &Path,
+    excluded: &[String],
+    env: &[(&str, &str)],
+) -> Result<String, String> {
     let error = |e: WorktreeError| e.message;
     let mut specs = vec![".".to_string()];
-    specs.extend(excluded.iter().map(|path| format!(":(exclude,literal){path}")));
+    specs.extend(
+        excluded
+            .iter()
+            .map(|path| format!(":(exclude,literal){path}")),
+    );
     let mut input = specs.join("\0").into_bytes();
     input.push(0);
     git_ok_with(
@@ -232,15 +254,23 @@ fn write_tree_excluding(top: &Path, excluded: &[String], env: &[(&str, &str)]) -
 
 /// The working tree's tree object (from a copy of the index, `excluded` left out); `Some(HEAD)` as the commit when
 /// it is HEAD's tree.
-fn commit_tree(top: &Path, head: Option<&str>, excluded: &[String]) -> Result<(Option<String>, String), String> {
+fn commit_tree(
+    top: &Path,
+    head: Option<&str>,
+    excluded: &[String],
+) -> Result<(Option<String>, String), String> {
     let temporary = TempIndex(temporary_index("checkpoint-index"));
     let index = temporary.0.display().to_string();
-    let env = [("GIT_INDEX_FILE", index.as_str()), ("GIT_OPTIONAL_LOCKS", "0")];
+    let env = [
+        ("GIT_INDEX_FILE", index.as_str()),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+    ];
     seed_temp_index(top, head, &temporary.0, &env)?;
     clear_index_flags(top, &env)?;
     let tree = write_tree_excluding(top, excluded, &env)?;
     if let Some(head) = head {
-        let head_tree = git_ok(top, &["rev-parse", &format!("{head}^{{tree}}")]).map_err(|e| e.message)?;
+        let head_tree =
+            git_ok(top, &["rev-parse", &format!("{head}^{{tree}}")]).map_err(|e| e.message)?;
         if head_tree.trim() == tree {
             return Ok((Some(head.to_string()), tree));
         }
@@ -251,8 +281,12 @@ fn commit_tree(top: &Path, head: Option<&str>, excluded: &[String]) -> Result<(O
 /// Entries the index marks assume-unchanged or skip-worktree (with the file present) are hashed again, as Mirror's
 /// `clear_index_flags` does: a flagged entry would otherwise keep its stale content in the checkpoint.
 fn clear_index_flags(top: &Path, env: &[(&str, &str)]) -> Result<(), String> {
-    let listed =
-        git_ok_with(top, &["-c", "core.quotepath=off", "ls-files", "-v", "-z"], opts(env)).map_err(|e| e.message)?;
+    let listed = git_ok_with(
+        top,
+        &["-c", "core.quotepath=off", "ls-files", "-v", "-z"],
+        opts(env),
+    )
+    .map_err(|e| e.message)?;
     let (mut assumed, mut skipped) = (Vec::new(), Vec::new());
     for item in listed.split('\0').filter(|item| item.len() > 2) {
         let (tag, path) = (item.as_bytes()[0], &item[2..]);
@@ -263,7 +297,10 @@ fn clear_index_flags(top: &Path, env: &[(&str, &str)]) -> Result<(), String> {
             skipped.push(path);
         }
     }
-    for (flag, paths) in [("--no-assume-unchanged", assumed), ("--no-skip-worktree", skipped)] {
+    for (flag, paths) in [
+        ("--no-assume-unchanged", assumed),
+        ("--no-skip-worktree", skipped),
+    ] {
         if paths.is_empty() {
             continue;
         }
@@ -361,7 +398,12 @@ fn validate_git_restore_target(cwd: &Path, target: &Checkpoint) -> Result<PathBu
         ));
     }
     let short = &target.commit[..target.commit.len().min(12)];
-    if git_ok(&top, &["cat-file", "-e", &format!("{}^{{commit}}", target.commit)]).is_err() {
+    if git_ok(
+        &top,
+        &["cat-file", "-e", &format!("{}^{{commit}}", target.commit)],
+    )
+    .is_err()
+    {
         return Err(format!(
             "Checkpoint {short} is no longer in the repository (Git may have pruned it); nothing was restored"
         ));
@@ -382,10 +424,12 @@ fn capture_safety_checkpoint(cwd: &Path, limits: &Limits) -> Result<Checkpoint, 
 fn resolve_target_tree(top: &Path, target: &Checkpoint) -> Result<String, String> {
     match &target.tree {
         Some(tree) => Ok(tree.clone()),
-        None => Ok(git_ok(top, &["rev-parse", &format!("{}^{{tree}}", target.commit)])
-            .map_err(|e| e.message)?
-            .trim()
-            .to_string()),
+        None => Ok(
+            git_ok(top, &["rev-parse", &format!("{}^{{tree}}", target.commit)])
+                .map_err(|e| e.message)?
+                .trim()
+                .to_string(),
+        ),
     }
 }
 
@@ -405,12 +449,20 @@ fn check_unsaved_overwrites(top: &Path, changes: &[Change]) -> Result<(), String
     Ok(())
 }
 
-fn delete_removed_files(top: &Path, changes: &[Change], safety: &Checkpoint) -> Result<Vec<String>, String> {
+fn delete_removed_files(
+    top: &Path,
+    changes: &[Change],
+    safety: &Checkpoint,
+) -> Result<Vec<String>, String> {
     let mut deleted = Vec::new();
-    for change in changes.iter().filter(|c| c.status == 'D' && c.src_mode != GITLINK) {
+    for change in changes
+        .iter()
+        .filter(|c| c.status == 'D' && c.src_mode != GITLINK)
+    {
         let path = top.join(&change.path);
         if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
-            std::fs::remove_file(&path).map_err(|e| interrupted(safety, &format!("{}: {e}", change.path)))?;
+            std::fs::remove_file(&path)
+                .map_err(|e| interrupted(safety, &format!("{}: {e}", change.path)))?;
             deleted.push(change.path.clone());
         }
         prune_empty_parents(top, &path);
@@ -430,7 +482,8 @@ fn checkout_written_files(
     let temporary = TempIndex(temporary_index("restore-index"));
     let index = temporary.0.display().to_string();
     let env = [("GIT_INDEX_FILE", index.as_str())];
-    git_ok_with(top, &["read-tree", target_tree], opts(&env)).map_err(|e| interrupted(safety, &e.message))?;
+    git_ok_with(top, &["read-tree", target_tree], opts(&env))
+        .map_err(|e| interrupted(safety, &e.message))?;
     for path in written {
         let full = top.join(path);
         if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
@@ -451,7 +504,11 @@ fn checkout_written_files(
     Ok(())
 }
 
-fn diff_checkpoint_trees(top: &Path, safety_tree: &str, target_tree: &str) -> Result<Vec<Change>, String> {
+fn diff_checkpoint_trees(
+    top: &Path,
+    safety_tree: &str,
+    target_tree: &str,
+) -> Result<Vec<Change>, String> {
     let raw = git_ok(
         top,
         &[
@@ -493,9 +550,15 @@ fn restore_git(cwd: &Path, target: &Checkpoint, limits: &Limits) -> Result<Resto
 
 /// Make the working tree hold `target`'s files: the current files are recorded first (the returned
 /// [`Restored::safety`]); files the target lacks are deleted, the others written from it.
-pub fn restore(cwd: &Path, target: &Checkpoint, limits: &Limits, jj: Option<&Path>) -> Result<Restored, String> {
+pub fn restore(
+    cwd: &Path,
+    target: &Checkpoint,
+    limits: &Limits,
+    jj: Option<&Path>,
+) -> Result<Restored, String> {
     if target.vcs == "jj" {
-        let jj = jj.ok_or("This checkpoint was recorded by jj, and jj is not on the session's PATH")?;
+        let jj =
+            jj.ok_or("This checkpoint was recorded by jj, and jj is not on the session's PATH")?;
         return jj_restore(Path::new(&target.root), jj, target, limits);
     }
     restore_git(cwd, target, limits)
@@ -567,7 +630,12 @@ fn jj_commit(jj: &Path, root: &Path, snapshot: bool, limits: &Limits) -> Result<
     )
 }
 
-fn jj_capture(root: &Path, jj: &Path, previous: Option<&Checkpoint>, limits: &Limits) -> Result<Capture, String> {
+fn jj_capture(
+    root: &Path,
+    jj: &Path,
+    previous: Option<&Checkpoint>,
+    limits: &Limits,
+) -> Result<Capture, String> {
     let head = jj_commit(jj, root, false, limits)?;
     let commit = jj_commit(jj, root, true, limits)?;
     if let Some(previous) = previous
@@ -586,7 +654,12 @@ fn jj_capture(root: &Path, jj: &Path, previous: Option<&Checkpoint>, limits: &Li
     }))
 }
 
-fn jj_restore(root: &Path, jj: &Path, target: &Checkpoint, limits: &Limits) -> Result<Restored, String> {
+fn jj_restore(
+    root: &Path,
+    jj: &Path,
+    target: &Checkpoint,
+    limits: &Limits,
+) -> Result<Restored, String> {
     let safety = match jj_capture(root, jj, None, limits)? {
         Capture::Taken(checkpoint) | Capture::Unchanged(checkpoint) => checkpoint,
         _ => return Err("The current files could not be saved first; nothing was restored".into()),
@@ -594,7 +667,13 @@ fn jj_restore(root: &Path, jj: &Path, target: &Checkpoint, limits: &Limits) -> R
     jj_run(
         jj,
         root,
-        &["--color=never", "--no-pager", "restore", "--from", &target.commit],
+        &[
+            "--color=never",
+            "--no-pager",
+            "restore",
+            "--from",
+            &target.commit,
+        ],
     )
     .map_err(|e| interrupted(&safety, &e))?;
     Ok(Restored {

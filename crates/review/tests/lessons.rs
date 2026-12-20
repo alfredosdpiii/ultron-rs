@@ -1,44 +1,43 @@
 //! `HindsightLessons` replayed against the fake Hindsight server: the requests autoreview's lessons make must equal
 //! TypeScript's (the `lessons` section of crates/hindsight/fixtures/exchanges.json, recorded by its generate.mjs).
 
-use crate::common;
-
-use common::{FakeHindsight, Normalizer, closed_port, fill, fixture, strings};
+use crate::common::JsonIndexExt;
+use crate::hindsight_common::{FakeHindsight, Normalizer, closed_port, fill, fixture, strings};
 use review::ledger::{Fate, Lesson};
 use review::lessons::HindsightLessons;
-use serde_json::json;
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 fn review_lessons_match_typescript() {
     let fixture = fixture();
-    let expected = &fixture["lessons"];
-    let transport = strings(&fixture["transportHeaders"]);
+    let expected = &fixture.k("lessons");
+    let transport = strings(&fixture.k("transportHeaders"));
     let server = FakeHindsight::start();
     let closed = closed_port();
     server.reset();
     let normalizer = Normalizer::new(server.port, closed);
-    let fates: Vec<Fate> = serde_json::from_value(expected["fates"].clone()).unwrap();
-    let lessons: Vec<Lesson> = expected["lessons"]
+    let fates: Vec<Fate> = ultron_json::JsonDecode::from_json(expected.get("fates").unwrap()).unwrap();
+    let lessons: Vec<Lesson> = expected.k("lessons")
         .as_array()
         .unwrap()
         .iter()
         .map(|l| Lesson {
-            category: l["category"].as_str().unwrap().into(),
-            kind: l["kind"].as_str().unwrap().into(),
-            accepted: l["accepted"].as_u64().unwrap() as u32,
-            rejected: l["rejected"].as_u64().unwrap() as u32,
-            lowered: l["lowered"].as_bool().unwrap(),
+            category: l.k("category").as_str().unwrap().into(),
+            kind: l.k("kind").as_str().unwrap().into(),
+            accepted: l.k("accepted").as_u64().unwrap() as u32,
+            rejected: l.k("rejected").as_u64().unwrap() as u32,
+            lowered: l.k("lowered").as_bool().unwrap(),
         })
         .collect();
     let mut cases = Vec::new();
-    for case in expected["cases"].as_array().unwrap() {
-        let base = fill(&case["baseUrl"], &server.base(), closed);
+    for case in expected.k("cases").as_array().unwrap() {
+        let base = fill(&case.k("baseUrl"), &server.base(), closed);
         let memory = HindsightLessons::new(base.as_str().unwrap(), Box::new(|| 1_760_000_000_000), None).unwrap();
-        let mut record = json!({"name": case["name"], "baseUrl": case["baseUrl"], "repo": case["repo"]});
-        if let Err(error) = memory.retain(case["repo"].as_str().unwrap(), &fates, &lessons) {
-            record["error"] = json!(error.code.as_str());
+        let mut record = json!({"name": case.k("name"), "baseUrl": case.k("baseUrl"), "repo": case.k("repo")});
+        if let Err(error) = memory.retain(case.k("repo").as_str().unwrap(), &fates, &lessons) {
+            use crate::common::JsonIndexExt;
+            record.set("error", json!(error.code.as_str()));
             // What the reviewer logs: the error's message.
             assert_eq!(
                 error.to_string(),
@@ -48,15 +47,15 @@ fn review_lessons_match_typescript() {
         cases.push(record);
     }
     let record = normalizer.apply(&json!({"cases": cases, "requests": server.requests(&transport)}));
-    assert_eq!(record["cases"], expected["cases"]);
-    assert_eq!(record["requests"], expected["requests"]);
+    assert_eq!(record.k("cases"), expected.k("cases"));
+    assert_eq!(record.k("requests"), expected.k("requests"));
 }
 
 /// Review recall reads project memory through `memory.prepare`, whatever backend serves it, and its block names no
 /// backend: a memory-log profile must not be told its recall came from memorantado.
 #[test]
 fn review_recalled_project_memory_names_no_backend() {
-    let rlm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm");
+    let rlm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm");
     let script = format!(
         "import sys, json, asyncio\nsys.path.insert(0, {rlm:?})\n\
          import review_api_inventories as inv\nfrom review_api_types import FileDiff\n\
@@ -77,7 +76,7 @@ fn review_recalled_project_memory_names_no_backend() {
         .output()
         .expect("python runs");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let got: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    let got: ultron_json::JsonValue = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).expect("json");
     assert_eq!(
         got,
         json!({

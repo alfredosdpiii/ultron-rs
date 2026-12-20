@@ -1,21 +1,14 @@
-//! The model's `bash` result conventions (host::bash_notes), through the real runtime.py under the Rust kernel with
-//! `host::Host` serving its requests, as the session worker routes them: exit code 1 of a simple pipeline ending in
-//! a read-only comparison command reads as a result (`[No matches found (exit code 1)]`, not the failure line), on
-//! the blocking bash, the yielding bash (the default) and shell jobs; anything else keeps `[exit code N]`.
+//! The model's `bash` result conventions (`host::bash_notes`), through `runtime.py` under the Rust kernel.
 
+use crate::common::{field, json_obj, runtime_path, tempdir};
 use host::bash_notes::{annotate, exit_note};
 use host::{AllowAll, Host};
 use kernel::{Kernel, KernelOptions, Status};
-use serde_json::json;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
-}
+use ultron_json::JsonValue;
 
 #[test]
-fn host_bash_notes_exit_note_only_for_simple_pipelines_ending_in_a_comparison() {
+fn exit_note_simple_pipelines() {
     let noted = [
         ("grep nomatch f.txt", "No matches found"),
         ("egrep 'a|b' f.txt", "No matches found"),
@@ -41,8 +34,8 @@ fn host_bash_notes_exit_note_only_for_simple_pipelines_ending_in_a_comparison() 
         assert_eq!(exit_note(command, Some(0)), None, "{command}");
         assert_eq!(exit_note(command, None), None, "{command}");
     }
+
     let plain = [
-        // The status may come from another command.
         "grep x f.txt; echo done",
         "cd sub && grep x f.txt",
         "false || grep x f.txt",
@@ -55,14 +48,11 @@ fn host_bash_notes_exit_note_only_for_simple_pipelines_ending_in_a_comparison() 
         "grep x `ls`",
         "grep x \"$(ls)\"",
         "echo x # | grep y",
-        // A negation: exit code 1 means grep matched.
         "! grep x f.txt",
-        // The last command is not a comparison.
         "grep x f.txt | head -1",
         "find . -name missing",
         "ls missing",
         "xargs grep x",
-        // Incomplete or empty.
         "grep 'x f.txt",
         "grep x |",
         "",
@@ -73,45 +63,70 @@ fn host_bash_notes_exit_note_only_for_simple_pipelines_ending_in_a_comparison() 
 }
 
 #[test]
-fn host_bash_notes_annotate_skips_unfinished_results_and_needs_a_sandbox_for_refusals() {
-    let mut finished = json!({"output": "", "exit_code": 1, "cancelled": false, "timed_out": false});
+fn annotate_skips_unfinished() {
+    let mut finished = json_obj([
+        ("output", JsonValue::from("")),
+        ("exit_code", JsonValue::from(1)),
+        ("cancelled", JsonValue::from(false)),
+        ("timed_out", JsonValue::from(false)),
+    ]);
     annotate(&mut finished, "grep x f", None);
-    assert_eq!(finished["exit_note"], "No matches found");
+    assert_eq!(field(&finished, "exit_note").as_str(), Some("No matches found"));
+
     for unfinished in [
-        json!({"output": "", "exit_code": 1, "running": true}),
-        json!({"output": "", "exit_code": 1, "cancelled": true}),
-        json!({"output": "", "exit_code": 1, "timed_out": true}),
-        json!({"text": "", "exit_code": 1, "status": "failed"}),
+        json_obj([
+            ("output", JsonValue::from("")),
+            ("exit_code", JsonValue::from(1)),
+            ("running", JsonValue::from(true)),
+        ]),
+        json_obj([
+            ("output", JsonValue::from("")),
+            ("exit_code", JsonValue::from(1)),
+            ("cancelled", JsonValue::from(true)),
+        ]),
+        json_obj([
+            ("output", JsonValue::from("")),
+            ("exit_code", JsonValue::from(1)),
+            ("timed_out", JsonValue::from(true)),
+        ]),
+        json_obj([
+            ("text", JsonValue::from("")),
+            ("exit_code", JsonValue::from(1)),
+            ("status", JsonValue::from("failed")),
+        ]),
     ] {
         let mut result = unfinished.clone();
         annotate(&mut result, "grep x f", None);
         assert_eq!(result, unfinished);
     }
-    // No sandbox in use: an output that looks like a refusal is the command's own business.
-    let mut unsandboxed = json!({"output": "bash: connect: Network is unreachable", "exit_code": 1});
+
+    let mut unsandboxed = json_obj([
+        ("output", JsonValue::from("bash: connect: Network is unreachable")),
+        ("exit_code", JsonValue::from(1)),
+    ]);
     annotate(&mut unsandboxed, "exec 3<>/dev/tcp/192.0.2.1/80", None);
     assert!(unsandboxed.get("sandbox_note").is_none(), "{unsandboxed}");
 }
 
-fn ok(kernel: &Kernel, code: &str) -> String {
+fn run_ok(kernel: &Kernel, code: &str) -> String {
     let result = kernel
         .execute(code, None, None)
-        .unwrap_or_else(|e| panic!("{code}: {e}"));
+        .unwrap_or_else(|error| panic!("{code}: {error}"));
     assert_eq!(result.status, Status::Ok, "{code}: {result:?}");
     result.result.unwrap_or_default()
 }
 
 #[test]
-fn host_bash_notes_no_match_reads_as_a_result_through_runtime_py() {
-    let dir = tempfile::tempdir().unwrap();
+fn no_match_reads_as_result() {
+    let dir = tempdir();
     let cwd = dir.path().canonicalize().unwrap();
     std::fs::write(cwd.join("f.txt"), "alpha\nbeta\n").unwrap();
     std::fs::write(cwd.join("a"), "one\n").unwrap();
     std::fs::write(cwd.join("b"), "two\n").unwrap();
-    // The default bash (yields after 30 s: the host's job-backed `bash`) and the blocking one (yield off).
+
     for yield_after in ["", "off"] {
         let host = Arc::new(Host::new(&cwd, cwd.join(".jobs"), &cwd, Box::new(AllowAll)));
-        let mut options = KernelOptions::new(&cwd, runtime());
+        let mut options = KernelOptions::new(&cwd, runtime_path());
         options
             .env
             .push((kernel::env::BASH_YIELD_AFTER_ENV.into(), yield_after.into()));
@@ -133,12 +148,10 @@ fn host_bash_notes_no_match_reads_as_a_result_through_runtime_py() {
                 "str(await bash('''[ -e missing ]'''))",
                 "'[Condition is false (exit code 1)]'",
             ),
-            // A match is an ordinary success.
             (
                 "r = await bash('''grep alpha f.txt''')\n(str(r), r.ok, r.exit_note)",
                 "('alpha', True, None)",
             ),
-            // Not a simple pipeline, or another exit code: the failure line stays.
             (
                 "r = await bash('''grep nomatch f.txt && echo found''')\n(str(r), r.exit_note)",
                 "('[exit code 1]', None)",
@@ -147,24 +160,33 @@ fn host_bash_notes_no_match_reads_as_a_result_through_runtime_py() {
                 "str(await bash('''grep x missing.txt'''))",
                 "'grep: missing.txt: No such file or directory\\n[exit code 2]'",
             ),
-            ("str(await bash('''ls missing.txt 2>/dev/null'''))", "'[exit code 2]'"),
+            (
+                "str(await bash('''ls missing.txt 2>/dev/null'''))",
+                "'[exit code 2]'",
+            ),
         ];
         for (code, want) in cases {
-            assert_eq!(ok(&kernel, code), want, "yield_after={yield_after:?} {code}");
+            assert_eq!(run_ok(&kernel, code), want, "yield_after={yield_after:?} {code}");
         }
-        // A shell job (`yield_after` number): its status line carries the note too.
-        let job = ok(
-            &kernel,
-            "j = await bash('''grep nomatch f.txt''', yield_after=120)\nawait j.result()\n(j.exit_code, j.ok, j.exit_note, str(j).startswith('[job '), ' No matches found (exit code 1) after ' in str(j))",
+
+        let job_code = concat!(
+            "j = await bash('''grep nomatch f.txt''', yield_after=120)\n",
+            "await j.result()\n",
+            "(j.exit_code, j.ok, j.exit_note, str(j).startswith('[job '), ",
+            "' No matches found (exit code 1) after ' in str(j))"
         );
+        let job = run_ok(&kernel, job_code);
         assert_eq!(
             job, "(1, False, 'No matches found', True, True)",
             "yield_after={yield_after:?}"
         );
-        let failed_job = ok(
-            &kernel,
-            "j = await bash('''grep x missing.txt''', yield_after=120)\nawait j.result()\n(j.exit_note, ' exit code 2 after ' in str(j))",
+
+        let failed_code = concat!(
+            "j = await bash('''grep x missing.txt''', yield_after=120)\n",
+            "await j.result()\n",
+            "(j.exit_note, ' exit code 2 after ' in str(j))"
         );
+        let failed_job = run_ok(&kernel, failed_code);
         assert_eq!(failed_job, "(None, True)");
         kernel.shutdown();
     }

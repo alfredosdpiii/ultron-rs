@@ -1,30 +1,27 @@
-//! JavaScript coercions of a JSON value: truthiness, `String(value)` and `Number(value)`.
-//! `None` stands for `undefined` (a missing key).
+//! JavaScript coercions of JSON values: truthiness, `String(value)`, and `Number(value)`.
 
-use serde_json::Value;
+use ultron_json::JsonValue;
 
-/// JavaScript truthiness of a JSON value; `None` is `undefined`. `0`, `-0`, `""`, `null` and `false` are falsy;
-/// `"0"`, `"false"`, `[]` and `{}` are truthy. (A `serde_json::Number` is never `NaN`.)
-pub fn truthy(value: Option<&Value>) -> bool {
+/// JavaScript truthiness of a JSON value (`None` represents `undefined`).
+pub fn truthy(value: Option<&JsonValue>) -> bool {
     match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
+        None | Some(JsonValue::Null) => false,
+        Some(JsonValue::Bool(flag)) => *flag,
+        Some(JsonValue::Number(num)) => num.as_f64().is_some_and(|val| val != 0.0 && !val.is_nan()),
+        Some(JsonValue::String(text)) => !text.is_empty(),
+        Some(JsonValue::Array(_) | JsonValue::Object(_)) => true,
     }
 }
 
-/// `String(value)`; `None` is `undefined`. Arrays join their items with `,`, `null` items as empty strings; objects
-/// are `[object Object]`; numbers print as `Number.prototype.toString` does (`1.0` is `1`, `1e21` is `1e+21`).
-pub fn string(value: Option<&Value>) -> String {
+/// JavaScript `String(value)` coercion (`None` represents `undefined`).
+pub fn string(value: Option<&JsonValue>) -> String {
     match value {
-        None => "undefined".into(),
-        Some(Value::Null) => "null".into(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Number(n)) => crate::number::json_to_string(n),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(items)) => items
+        None => "undefined".to_string(),
+        Some(JsonValue::Null) => "null".to_string(),
+        Some(JsonValue::Bool(flag)) => flag.to_string(),
+        Some(JsonValue::Number(num)) => crate::number::json_to_string(num),
+        Some(JsonValue::String(text)) => text.clone(),
+        Some(JsonValue::Array(items)) => items
             .iter()
             .map(|item| {
                 if item.is_null() {
@@ -35,72 +32,62 @@ pub fn string(value: Option<&Value>) -> String {
             })
             .collect::<Vec<_>>()
             .join(","),
-        Some(Value::Object(_)) => "[object Object]".into(),
+        Some(JsonValue::Object(_)) => "[object Object]".to_string(),
     }
 }
 
-/// `Number(value)`: `null` is 0, booleans 0/1, strings as [`crate::number::parse`], arrays and objects `NaN`.
-/// (`Number(undefined)` is `NaN`: a caller with a missing key checks for it first.)
-// ponytail: `Number([5])` is 5 in JavaScript (via `String([5])`); no caller coerces arrays.
-pub fn number(value: &Value) -> f64 {
+/// JavaScript `Number(value)` coercion on JSON values.
+pub fn number(value: &JsonValue) -> f64 {
     match value {
-        Value::Null => 0.0,
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Number(n) => crate::number::json_value(n),
-        Value::String(s) => crate::number::parse(s),
-        Value::Array(_) | Value::Object(_) => f64::NAN,
+        JsonValue::Null => 0.0,
+        JsonValue::Bool(flag) => f64::from(u8::from(*flag)),
+        JsonValue::Number(num) => crate::number::json_value(num),
+        JsonValue::String(text) => crate::number::parse(text),
+        JsonValue::Array(_) | JsonValue::Object(_) => f64::NAN,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn jsrt_value_truthy_follows_javascript() {
-        for falsy in [json!(null), json!(false), json!(0), json!(-0.0), json!(0.0), json!("")] {
-            assert!(!truthy(Some(&falsy)), "{falsy} is falsy");
+    fn truthiness_matches_js() {
+        for raw in ["null", "false", "0", "-0.0", "0.0", "\"\"", "-0"] {
+            let parsed = ultron_json::parse(raw).unwrap();
+            assert!(!truthy(Some(&parsed)), "{raw}");
         }
-        for value in [
-            json!(true),
-            json!(1),
-            json!(-1),
-            json!(0.5),
-            json!("0"),
-            json!("false"),
-            json!(" "),
-        ] {
-            assert!(truthy(Some(&value)), "{value} is truthy");
+        for raw in ["true", "1", "-1", "0.5", "\"0\"", "\"false\"", "\" \"", "[]", "{}"] {
+            let parsed = ultron_json::parse(raw).unwrap();
+            assert!(truthy(Some(&parsed)), "{raw}");
         }
-        assert!(truthy(Some(&json!([]))) && truthy(Some(&json!({}))));
         assert!(!truthy(None));
-        assert!(!truthy(Some(&serde_json::from_str::<Value>("-0").unwrap())));
     }
 
     #[test]
-    fn jsrt_value_string_is_javascripts_string() {
-        assert_eq!(string(Some(&json!([1, null, [2, null], {}]))), "1,,2,,[object Object]");
-        assert_eq!(string(Some(&json!(null))), "null");
-        assert_eq!(string(Some(&json!([null]))), "");
-        assert_eq!(string(Some(&json!([[null, 1]]))), ",1");
-        assert_eq!(string(Some(&json!(1e21))), "1e+21");
-        assert_eq!(string(Some(&json!(-0.0))), "0");
-        assert_eq!(string(Some(&json!(1.0))), "1");
-        assert_eq!(string(Some(&json!(true))), "true");
+    fn string_coercion() {
+        let nested = ultron_json::parse("[1, null, [2, null], {}]").unwrap();
+        assert_eq!(string(Some(&nested)), "1,,2,,[object Object]");
+        assert_eq!(string(Some(&JsonValue::Null)), "null");
+        assert_eq!(string(Some(&ultron_json::parse("[null]").unwrap())), "");
+        assert_eq!(string(Some(&ultron_json::parse("[[null, 1]]").unwrap())), ",1");
+        assert_eq!(string(Some(&JsonValue::from(1e21))), "1e+21");
+        assert_eq!(string(Some(&JsonValue::from(-0.0))), "0");
+        assert_eq!(string(Some(&JsonValue::from(1.0))), "1");
+        assert_eq!(string(Some(&JsonValue::Bool(true))), "true");
         assert_eq!(string(None), "undefined");
     }
 
     #[test]
-    fn jsrt_value_number_coerces_like_number() {
-        assert_eq!(number(&Value::Null), 0.0);
-        assert_eq!(number(&Value::Bool(true)), 1.0);
-        assert_eq!(number(&Value::from(" 0b11 ")), 3.0);
-        assert_eq!(number(&Value::from("")), 0.0);
-        assert!(number(&Value::from("5s")).is_nan());
-        assert!(number(&json!({})).is_nan());
-        assert!(number(&json!([1])).is_nan());
-        let big: Value = serde_json::from_str("9007199254740993").unwrap();
+    fn number_coercion() {
+        assert_eq!(number(&JsonValue::Null), 0.0);
+        assert_eq!(number(&JsonValue::Bool(true)), 1.0);
+        assert_eq!(number(&JsonValue::from(" 0b11 ")), 3.0);
+        assert_eq!(number(&JsonValue::from("")), 0.0);
+        assert!(number(&JsonValue::from("5s")).is_nan());
+        assert!(number(&ultron_json::parse("{}").unwrap()).is_nan());
+        assert!(number(&ultron_json::parse("[1]").unwrap()).is_nan());
+        let big = ultron_json::parse("9007199254740993").unwrap();
         assert_eq!(number(&big), 9_007_199_254_740_992.0);
     }
 }

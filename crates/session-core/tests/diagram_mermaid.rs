@@ -5,11 +5,12 @@
 //! JSON). Fonts: an empty font database, so no test depends on the system's fonts. One end-to-end test runs the
 //! real node with the vendored Pele, only with `ULTRON_MERMAID_TEST_NODE=1`.
 
+use crate::common::JsonExt;
 use kernel::{HostHandler, Signal};
 use kernel_apis::KernelApis;
-use resvg::tiny_skia::Pixmap;
-use resvg::usvg::fontdb;
-use serde_json::{Map, Value, json};
+use session_core::diagram::raster::Pixmap;
+use session_core::diagram::raster::FontDatabase;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::diagram::svg::{
     DiagramPalette, flatten_svg, font_database, palette_from_theme, pick_family, rasterize, select_palette,
     select_palette_for_terminal,
@@ -85,7 +86,7 @@ fn diagram_palette_maps_the_ultron_theme_tokens() {
 
 #[test]
 fn diagram_theme_follows_the_setting_and_the_terminal() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let none = dir.path();
     // Unset: COLORFGBG's background (15 is white), else dark.
     assert_eq!(select_palette("auto", None, None, none).unwrap().theme, "dark");
@@ -113,9 +114,9 @@ fn diagram_theme_follows_the_setting_and_the_terminal() {
         "dark"
     );
     // A custom theme from the themes directory; one that does not load falls back to dark, as the TUI does.
-    let mut json: Value = serde_json::from_str(include_str!("../../theme/src/dark.json")).unwrap();
-    json["name"] = json!("ember");
-    json["vars"]["accent"] = json!("#ff8800");
+    let mut json: Value = ultron_json::from_json_str(include_str!("../../theme/src/dark.json")).unwrap();
+    json.set("name", json!("ember"));
+    json.get_mut("vars").unwrap().set("accent", json!("#ff8800"));
     std::fs::write(none.join("ember.json"), json.to_string()).unwrap();
     let ember = select_palette("auto", Some("ember"), None, none).unwrap();
     assert_eq!(
@@ -138,7 +139,7 @@ fn diagram_theme_follows_the_setting_and_the_terminal() {
 /// `COLORFGBG`, which wins over dark; an explicit theme or a named setting still wins over both.
 #[test]
 fn diagram_auto_theme_follows_the_detected_terminal_before_colorfgbg() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let none = dir.path();
     let theme = |requested: &str, setting: Option<&str>, terminal: Option<&str>, colorfgbg: Option<&str>| {
         select_palette_for_terminal(requested, setting, terminal, colorfgbg, none)
@@ -237,11 +238,11 @@ fn diagram_flatten_leaves_no_variables_and_keeps_labels() {
 fn pixel(png: &[u8], x: u32, y: u32) -> [u8; 3] {
     let map = Pixmap::decode_png(png).unwrap();
     let p = map.pixel(x, y).unwrap();
-    [p.red(), p.green(), p.blue()]
+    [p[0], p[1], p[2]]
 }
 
-fn no_fonts() -> Arc<fontdb::Database> {
-    Arc::new(fontdb::Database::new())
+fn no_fonts() -> Arc<FontDatabase> {
+    Arc::new(FontDatabase::new())
 }
 
 #[test]
@@ -302,7 +303,7 @@ fn diagram_slugs_paths_and_runner_answers() {
     assert_eq!(slug("pie\n  title Pets adopted\n \"Dogs\" : 3", "pie"), "pets-adopted");
     assert_eq!(slug("x", "***"), "diagram");
     assert_eq!(slug(&format!("title {}", "a".repeat(80)), "t").len(), 40);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let d = dir.path();
     let (svg, png) = output_paths(None, d, "flow");
     assert_eq!((svg, png), (d.join("flow-1.svg"), d.join("flow-1.png")));
@@ -349,7 +350,7 @@ fn diagram_pele_is_unpacked_once_under_a_content_addressed_name() {
         "the VERSION note names the embedded bytes"
     );
     assert!(note.starts_with("pele 1.7.0 (MIT"));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let runner = install_pele(dir.path()).unwrap();
     let mut both = PELE_JS.to_vec();
     both.extend_from_slice(RUNNER);
@@ -387,7 +388,7 @@ fn diagram_pele_is_unpacked_once_under_a_content_addressed_name() {
 
 #[test]
 fn diagram_node_is_found_on_the_given_path_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
@@ -410,14 +411,14 @@ type Shown = (String, bool, String, Vec<u8>);
 
 /// A temp root with `bin/node` (a fake) and what the module was asked to show.
 struct Setup {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     root: PathBuf,
     shown: Arc<Mutex<Vec<Shown>>>,
 }
 
 /// A fake `node`: records its first argument, stdin and environment under `$HOME`, then runs `body`.
 fn setup(body: &str) -> Setup {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     for sub in ["bin", "home", "cwd", "agent"] {
         std::fs::create_dir_all(root.join(sub)).unwrap();
@@ -474,7 +475,7 @@ impl Setup {
     }
 
     fn call(&self, config: DiagramConfig, payload: Value) -> Result<Value, String> {
-        let apis = KernelApis::new(Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| {
+        let apis = KernelApis::new(Arc::new(|kind: &str, _: Map, _: &Signal| {
             Err(format!("unhandled {kind}"))
         }))
         .with(Arc::new(DiagramModule::new(config)));
@@ -550,7 +551,7 @@ fn diagram_mermaid_runs_node_from_the_session_path_and_saves_themed_files() {
     let quiet = s
         .call(s.config(Some(s.session_path())), json!({"text": text, "show": false}))
         .unwrap();
-    assert_eq!(quiet["png_path"], dir.join("flowchart-2.png").display().to_string());
+    assert_eq!(quiet.at("png_path").as_str(), Some(dir.join("flowchart-2.png").display().to_string().as_str()));
     assert_eq!(s.shown.lock().unwrap().len(), 2, "show=False shows nothing");
 }
 
@@ -655,14 +656,14 @@ fn diagram_mermaid_renders_with_real_node_and_pele() {
             json!({"text": "flowchart LR\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Ship]\n  B -->|no| A"}),
         )
         .unwrap();
-    assert_eq!(result["type"], "flowchart");
-    let svg = std::fs::read_to_string(result["svg_path"].as_str().unwrap()).unwrap();
+    assert_eq!(result.at("type").as_str(), Some("flowchart"));
+    let svg = std::fs::read_to_string(result.at("svg_path").as_str().unwrap()).unwrap();
     assert!(
         svg.starts_with("<svg") && !svg.contains("var(") && svg.contains("#282832"),
         "{svg}"
     );
-    let (width, height) = (result["width"].as_u64().unwrap(), result["height"].as_u64().unwrap());
-    let png = std::fs::read(result["png_path"].as_str().unwrap()).unwrap();
+    let (width, height) = (result.at("width").as_u64().unwrap(), result.at("height").as_u64().unwrap());
+    let png = std::fs::read(result.at("png_path").as_str().unwrap()).unwrap();
     let map = Pixmap::decode_png(&png).unwrap();
     assert_eq!((u64::from(map.width()), u64::from(map.height())), (width, height));
     if let Ok(out) = std::env::var("ULTRON_MERMAID_TEST_OUT") {
@@ -672,7 +673,7 @@ fn diagram_mermaid_renders_with_real_node_and_pele() {
     let surface = map
         .pixels()
         .iter()
-        .filter(|p| (p.red(), p.green(), p.blue()) == (0x28, 0x28, 0x32))
+        .filter(|p| (p[0], p[1], p[2]) == (0x28, 0x28, 0x32))
         .count();
     assert!(surface > 100, "{surface} surface pixels");
     // Other diagram types flatten fully too (series colours, color-mix clusters, sequence lifelines).
@@ -692,8 +693,8 @@ fn diagram_mermaid_renders_with_real_node_and_pele() {
         let mut config = s.config(std::env::var("PATH").ok());
         config.fonts = None;
         let result = s.call(config, json!({"text": text})).unwrap();
-        assert_eq!(result["type"], kind, "{text}");
-        let svg = std::fs::read_to_string(result["svg_path"].as_str().unwrap()).unwrap();
+        assert_eq!(result.at("type").as_str(), Some(kind), "{text}");
+        let svg = std::fs::read_to_string(result.at("svg_path").as_str().unwrap()).unwrap();
         assert!(!svg.contains("var(") && !svg.contains("color-mix"), "{kind}: {svg}");
         // Every label reads against what is under it (session_core::diagram::contrast).
         let palette = select_palette("dark", None, None, Path::new("/nonexistent")).unwrap();
@@ -701,7 +702,7 @@ fn diagram_mermaid_renders_with_real_node_and_pele() {
             let ratio = session_core::diagram::contrast::contrast(label.drawn, label.backdrop);
             assert!(ratio >= 4.5, "{kind}: {label:?} {ratio:.2}");
         }
-        let png = std::fs::read(result["png_path"].as_str().unwrap()).unwrap();
+        let png = std::fs::read(result.at("png_path").as_str().unwrap()).unwrap();
         Pixmap::decode_png(&png).unwrap();
         if let Ok(out) = std::env::var("ULTRON_MERMAID_TEST_OUT") {
             std::fs::write(format!("{out}.{kind}.png"), &png).unwrap();

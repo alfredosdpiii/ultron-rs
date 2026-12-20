@@ -11,6 +11,7 @@
 //! [`DelegationOptions::collect`] picks the mode per lane.
 //! A detached child's end is pushed to the [`DetachedEnd`] channel as soon as its result is durable.
 
+use crate::json_ext::JsonExt;
 mod restore;
 pub use restore::{ChildWaiter, Reattached};
 mod merge;
@@ -18,7 +19,9 @@ mod spawn;
 
 use crate::fork::SpawnContext;
 use crate::git_baseline::GitBaseline;
-use crate::spawn_contract::{CheckPlace, CheckRunner, Enforcer, SpawnContract, enforce, plain_check_runner};
+use crate::spawn_contract::{
+    CheckPlace, CheckRunner, Enforcer, SpawnContract, enforce, plain_check_runner,
+};
 use crate::task_store::TaskJournal;
 use crate::verdict::{MAX_VERDICT_REJECTIONS, validate_verdict};
 use crate::workspace::{WorkspaceSnapshot, check_files, diff_snapshots, snapshot_workspace};
@@ -29,12 +32,12 @@ use jsrt::{number, sync};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel::{HostHandler, Signal};
 use lanes::Park;
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub const SPAWN_DEPTH_ENV: &str = "ULTRON_SPAWN_DEPTH";
 
@@ -256,7 +259,7 @@ struct Inner {
 
 /// Where a root that is itself a subagent (an `ultron mcp --child` server) sends its `rlm.finish` verdict
 /// (`rootFinish`): the payload in, its parent's answer out.
-pub type RootFinish = Arc<dyn Fn(Map<String, Value>) -> Result<Value, String> + Send + Sync>;
+pub type RootFinish = Arc<dyn Fn(Map) -> Result<Value, String> + Send + Sync>;
 
 /// The root of this host when it is itself a subagent (`rootSpawn`, `rootFinish`).
 #[derive(Clone, Default)]
@@ -282,7 +285,10 @@ pub type ModelCheck = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// `worktreeChanges`: Git's changes in a worktree minus files unchanged since the child started (its setup command's
 /// output); `None` lets the commit take every change.
-fn worktree_changes(record: &WorktreeRecord, baseline: Option<&WorkspaceSnapshot>) -> Option<Vec<String>> {
+fn worktree_changes(
+    record: &WorktreeRecord,
+    baseline: Option<&WorkspaceSnapshot>,
+) -> Option<Vec<String>> {
     let baseline = baseline.filter(|b| b.complete)?;
     let now = snapshot_workspace(&baseline.root);
     if !now.complete {
@@ -316,10 +322,14 @@ fn collect_timeout(value: Option<&Value>) -> Result<Option<Duration>, String> {
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => match n.as_f64() {
-            Some(ms) if ms.is_finite() && ms >= 0.0 => Ok((ms > 0.0).then(|| Duration::from_millis(ms.ceil() as u64))),
+            Some(ms) if ms.is_finite() && ms >= 0.0 => {
+                Ok((ms > 0.0).then(|| Duration::from_millis(ms.ceil() as u64)))
+            }
             _ => Err("rlm.collect timeout_ms must be a nonnegative number of milliseconds".into()),
         },
-        Some(_) => Err("rlm.collect timeout_ms must be a nonnegative number of milliseconds".into()),
+        Some(_) => {
+            Err("rlm.collect timeout_ms must be a nonnegative number of milliseconds".into())
+        }
     }
 }
 
@@ -328,20 +338,29 @@ fn check_worktree_setup(value: Option<&Value>) -> Result<Option<WorktreeSetup>, 
     let Some(value) = value.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
-    let setup = value.as_object().ok_or("agent input must be a JSON object")?;
+    let setup = value
+        .as_object()
+        .ok_or("agent input must be a JSON object")?;
     jsrt::payload::fields(setup, &["link", "copy", "command", "timeout_ms", "clove"])?;
     for name in ["link", "copy"] {
         let Some(item) = setup.get(name).filter(|v| !v.is_null()) else {
             continue;
         };
-        let ok = item
-            .as_array()
-            .is_some_and(|paths| paths.iter().all(|p| p.as_str().is_some_and(|s| !s.trim().is_empty())));
+        let ok = item.as_array().is_some_and(|paths| {
+            paths
+                .iter()
+                .all(|p| p.as_str().is_some_and(|s| !s.trim().is_empty()))
+        });
         if !ok {
-            return Err(format!("worktree_setup.{name} must be a list of relative paths"));
+            return Err(format!(
+                "worktree_setup.{name} must be a list of relative paths"
+            ));
         }
     }
-    if setup.get("command").is_some_and(|c| !c.is_null() && !c.is_string()) {
+    if setup
+        .get("command")
+        .is_some_and(|c| !c.is_null() && !c.is_string())
+    {
         return Err("worktree_setup.command must be a string".into());
     }
     if setup
@@ -394,7 +413,10 @@ enum WorktreeMode {
 }
 
 /// The setting's setup, overridden key by key by the spawn's.
-pub fn merged_setup(default: Option<&WorktreeSetup>, spawn: Option<&WorktreeSetup>) -> WorktreeSetup {
+pub fn merged_setup(
+    default: Option<&WorktreeSetup>,
+    spawn: Option<&WorktreeSetup>,
+) -> WorktreeSetup {
     let base = default.cloned().unwrap_or_default();
     let Some(spawn) = spawn else {
         return base;
@@ -411,7 +433,15 @@ pub fn merged_setup(default: Option<&WorktreeSetup>, spawn: Option<&WorktreeSetu
 /// `publicRecord`: id, key, fingerprint, definition, state, result?, parentId?.
 fn public_record(record: &Value) -> Value {
     let mut out = Map::new();
-    for key in ["id", "key", "fingerprint", "definition", "state", "result", "parentId"] {
+    for key in [
+        "id",
+        "key",
+        "fingerprint",
+        "definition",
+        "state",
+        "result",
+        "parentId",
+    ] {
         if let Some(value) = record.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }
@@ -420,12 +450,12 @@ fn public_record(record: &Value) -> Value {
 }
 
 fn public_task(task: &Task) -> Value {
-    let mut out = json!({ "id": task.id, "definition": task.record["definition"], "state": task.record["state"] });
+    let mut out = json!({ "id": task.id, "definition": task.record.at("definition"), "state": task.record.at("state") });
     if let Some(parent) = &task.parent_id {
-        out["parentId"] = json!(parent);
+        out.set("parentId", json!(parent));
     }
     if let Some(Ok(result)) = &task.outcome {
-        out["result"] = result.clone();
+        out.set("result", result.clone());
     }
     out
 }
@@ -438,7 +468,8 @@ impl State {
         self.tasks.iter_mut().find(|t| t.id == id)
     }
     fn is_child(&self, id: &str) -> bool {
-        self.task(id).is_some_and(|t| t.record["definition"] == CHILD)
+        self.task(id)
+            .is_some_and(|t| t.record.at("definition").as_str() == Some(CHILD))
     }
     /// The chain of task ids from `id` up through its ancestors.
     fn line(&self, id: Option<&str>) -> Vec<String> {
@@ -525,14 +556,14 @@ impl Delegation {
     }
 
     fn with_limit_reason(&self, id: &str, result: Value) -> Value {
-        if result["status"] != "failed" {
+        if result.at("status").as_str() != Some("failed") {
             return result;
         }
         let hook = jsrt::sync::lock(&self.inner.limit_reason).clone();
         match hook.and_then(|reason| reason(id)) {
-            Some(reason) if result["error"] != reason.as_str() => {
+            Some(reason) if result.at("error").as_str() != Some(reason.as_str()) => {
                 let mut result = result;
-                result["error"] = json!(reason);
+                result.set("error", json!(reason));
                 result
             }
             _ => result,
@@ -565,7 +596,12 @@ impl Delegation {
     /// crash) are removed, their work kept on its branch; none with `ULTRON_KEEP_WORKTREES` or without a workspace,
     /// and never this session's own (see [`wt::prune_orphan_worktrees`]).
     pub fn prune_orphan_worktrees(&self) -> wt::PruneReport {
-        match self.inner.workspace.as_deref().filter(|_| !self.inner.keep_worktrees) {
+        match self
+            .inner
+            .workspace
+            .as_deref()
+            .filter(|_| !self.inner.keep_worktrees)
+        {
             Some(workspace) => wt::prune_orphan_worktrees(workspace, &self.inner.session_id),
             None => wt::PruneReport::default(),
         }
@@ -606,7 +642,7 @@ impl Delegation {
     /// The kernel host handler for `lane` ("main" for the root; a child's `lane_name`).
     pub fn lane_handler(&self, lane: &str) -> impl HostHandler + use<> {
         let (host, lane) = (self.clone(), lane.to_string());
-        move |kind: &str, payload: Map<String, Value>, signal: &Signal| {
+        move |kind: &str, payload: Map, signal: &Signal| {
             let cell = CellContext {
                 cancel: Some(signal.clone()),
                 park: None,
@@ -623,7 +659,7 @@ impl Delegation {
             cancel: Some(signal),
             park: Some(park),
         };
-        move |kind: &str, payload: Map<String, Value>, _signal: &Signal| {
+        move |kind: &str, payload: Map, _signal: &Signal| {
             host.handle_with(kind, Value::Object(payload), &lane, &cell)
         }
     }
@@ -637,7 +673,13 @@ impl Delegation {
         self.handle_with(kind, payload, lane, &CellContext::default())
     }
 
-    pub fn handle_with(&self, kind: &str, payload: Value, lane: &str, cell: &CellContext) -> Result<Value, String> {
+    pub fn handle_with(
+        &self,
+        kind: &str,
+        payload: Value,
+        lane: &str,
+        cell: &CellContext,
+    ) -> Result<Value, String> {
         let request = Request::of(kind);
         let Value::Object(payload) = payload else {
             return Err("Host payload must be a JSON object".into());
@@ -660,27 +702,33 @@ impl Delegation {
     fn dispatch_request(
         &self,
         request: Request,
-        payload: Map<String, Value>,
+        payload: Map,
         parent: Option<&str>,
         lane: &str,
         cell: &CellContext,
     ) -> Result<Value, String> {
         match request {
-            Request::Spawn | Request::Finish | Request::ListSubagents | Request::Progress | Request::DeleteSubagent => {
+            Request::Spawn
+            | Request::Finish
+            | Request::ListSubagents
+            | Request::Progress
+            | Request::DeleteSubagent => {
                 self.dispatch_child_request(request, payload, parent, lane)
             }
             Request::Collect
             | Request::Results
             | Request::Merge
             | Request::WorktreesList
-            | Request::WorktreesCleanup => self.dispatch_sync_request(request, &payload, parent, lane, cell),
+            | Request::WorktreesCleanup => {
+                self.dispatch_sync_request(request, &payload, parent, lane, cell)
+            }
         }
     }
 
     fn dispatch_child_request(
         &self,
         request: Request,
-        payload: Map<String, Value>,
+        payload: Map,
         parent: Option<&str>,
         lane: &str,
     ) -> Result<Value, String> {
@@ -700,14 +748,18 @@ impl Delegation {
     fn dispatch_sync_request(
         &self,
         request: Request,
-        payload: &Map<String, Value>,
+        payload: &Map,
         parent: Option<&str>,
         lane: &str,
         cell: &CellContext,
     ) -> Result<Value, String> {
         match request {
-            Request::Collect => self.handle_collect_or_results(true, payload, parent, lane, cell.cancel.as_ref()),
-            Request::Results => self.handle_collect_or_results(false, payload, parent, lane, cell.cancel.as_ref()),
+            Request::Collect => {
+                self.handle_collect_or_results(true, payload, parent, lane, cell.cancel.as_ref())
+            }
+            Request::Results => {
+                self.handle_collect_or_results(false, payload, parent, lane, cell.cancel.as_ref())
+            }
             Request::Merge => self.merge_request(payload, parent, lane, cell),
             Request::WorktreesList => self.handle_worktrees_list(payload, parent),
             Request::WorktreesCleanup => self.handle_worktrees_cleanup(payload, parent),
@@ -715,13 +767,15 @@ impl Delegation {
         }
     }
 
-    fn handle_list_subagents(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<Value, String> {
+    fn handle_list_subagents(&self, payload: &Map, parent: Option<&str>) -> Result<Value, String> {
         jsrt::payload::fields(payload, &[])?;
         let state = sync::lock(&self.inner.state);
         let subagents: Vec<Value> = state
             .tasks
             .iter()
-            .filter(|t| t.record["definition"] == CHILD && Some(t.id.as_str()) != parent)
+            .filter(|t| {
+                t.record.at("definition").as_str() == Some(CHILD) && Some(t.id.as_str()) != parent
+            })
             .filter(|t| state.visible(&t.id, parent))
             .map(public_task)
             .collect();
@@ -731,7 +785,7 @@ impl Delegation {
     fn handle_collect_or_results(
         &self,
         collect: bool,
-        payload: &Map<String, Value>,
+        payload: &Map,
         parent: Option<&str>,
         lane: &str,
         cancel: Option<&Signal>,
@@ -749,7 +803,7 @@ impl Delegation {
             }
             let mut out = self.collected(self.wait_until(&ids, Some(Duration::ZERO), None))?;
             if !collect {
-                out["running"] = json!(running);
+                out.set("running", json!(running));
             }
             return Ok(out);
         }
@@ -761,7 +815,12 @@ impl Delegation {
         self.collected(outcomes)
     }
 
-    fn collect_incomplete_error(&self, ids: &[String], timeout: Option<Duration>, cancel: Option<&Signal>) -> String {
+    fn collect_incomplete_error(
+        &self,
+        ids: &[String],
+        timeout: Option<Duration>,
+        cancel: Option<&Signal>,
+    ) -> String {
         if let Some(reason) = cancel.and_then(Signal::reason) {
             return format!("rlm.collect was cancelled: {reason}");
         }
@@ -777,7 +836,7 @@ impl Delegation {
         "rlm.collect was cancelled".into()
     }
 
-    fn handle_delete_subagent(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<Value, String> {
+    fn handle_delete_subagent(&self, payload: &Map, parent: Option<&str>) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["selector"])?;
         let selector = nonempty_string(payload.get("selector"), "selector")?;
         let known = {
@@ -788,10 +847,10 @@ impl Delegation {
             return Err("Unknown RLM child".into());
         }
         let result = self.cancel(&selector, "RLM child deleted")?;
-        Ok(json!({ "deleted": result["status"] == "cancelled" }))
+        Ok(json!({ "deleted": result.at("status").as_str() == Some("cancelled") }))
     }
 
-    fn handle_worktrees_list(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<Value, String> {
+    fn handle_worktrees_list(&self, payload: &Map, parent: Option<&str>) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["all"])?;
         let shared = self.inner.workspace.as_deref();
         let from = sync::lock(&self.inner.state)
@@ -816,9 +875,14 @@ impl Delegation {
         Ok(json!({ "worktrees": worktrees }))
     }
 
-    fn handle_worktrees_cleanup(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<Value, String> {
+    fn handle_worktrees_cleanup(
+        &self,
+        payload: &Map,
+        parent: Option<&str>,
+    ) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["branches"])?;
-        let workspace = sync::lock(&self.inner.state).workspace_of(parent, self.inner.workspace.as_deref());
+        let workspace =
+            sync::lock(&self.inner.state).workspace_of(parent, self.inner.workspace.as_deref());
         let Some(workspace) = workspace else {
             return Ok(json!({ "removed": [], "kept_branches": [], "running": [] }));
         };
@@ -882,9 +946,9 @@ impl Delegation {
         };
         Some(match kind {
             "agents.inspect" => Ok(task),
-            "agents.cancel" => self
-                .cancel(id, "Ultron task cancelled")
-                .map(|result| json!({ "cancelled": result["status"] == "cancelled" })),
+            "agents.cancel" => self.cancel(id, "Ultron task cancelled").map(
+                |result| json!({ "cancelled": result.at("status").as_str() == Some("cancelled") }),
+            ),
             _ if !live => Ok(task.get("result").cloned().unwrap_or(Value::Null)),
             _ => match self.wait_until(&[id.to_string()], None, cell).pop() {
                 Some((_, outcome)) => outcome,
@@ -910,9 +974,16 @@ impl Delegation {
         for id in open {
             let _ = self.cancel(&id, "Ultron task host closed");
         }
-        if let Some(workspace) = self.inner.workspace.as_deref().filter(|_| !self.inner.keep_worktrees) {
+        if let Some(workspace) = self
+            .inner
+            .workspace
+            .as_deref()
+            .filter(|_| !self.inner.keep_worktrees)
+        {
             let (session, pid) = (self.inner.session_id.clone(), std::process::id());
-            let select = |r: &WorktreeRecord| r.session_id == session && r.owner.pid == pid && r.state == "ended";
+            let select = |r: &WorktreeRecord| {
+                r.session_id == session && r.owner.pid == pid && r.state == "ended"
+            };
             wt::prune_worktrees(
                 workspace,
                 &wt::PruneOptions {

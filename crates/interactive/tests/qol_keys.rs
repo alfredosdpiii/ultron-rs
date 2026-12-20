@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use interactive::keybindings::{DoubleTap, native_app_keybindings, qol_keybindings};
 use interactive::keybindings::{Platform, app_keybindings};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 
 fn manager(user: Vec<(String, Option<Vec<String>>)>) -> KeybindingsManager {
     KeybindingsManager::new(

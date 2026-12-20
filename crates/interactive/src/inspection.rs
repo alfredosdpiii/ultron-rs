@@ -2,7 +2,7 @@
 //! experimental/services/inspection-commands.ts): each maps its argument text to one read-only host request, which
 //! the session's inspector answers, and the answer is rendered as indented `key: value` lines.
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 const MAX_LINES: usize = 40;
 

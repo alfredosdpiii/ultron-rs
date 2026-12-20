@@ -2,7 +2,7 @@
 //! a summary of it. Its first message says which session it continues and how to read it (`sessions.search` /
 //! `sessions.read` scoped to it); nothing of the old conversation is copied.
 
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::repo::Metadata;
 
 /// The custom message type of the note.

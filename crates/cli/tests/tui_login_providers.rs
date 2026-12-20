@@ -5,9 +5,10 @@
 //! answers and responses: Anthropic's pasted redirect (crates/ai/fixtures/oauth-login.json, "anthropic manual
 //! redirect url") and OpenRouter's pasted code (crates/ai/fixtures/oauth-openrouter.json, "paste bare code").
 
+use crate::json_ext::JsonExt;
 use ai::http::{BoxFuture, HttpRequest, HttpResponse, Transport};
 use interactive::lane::{LaneEvent, LoginEvent, LoginPrompt, LoginStep};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::stored_auth::OAuthOptions;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -46,8 +47,8 @@ impl Transport for Canned {
     }
 }
 
-fn profile() -> (tempfile::TempDir, cli::Env) {
-    let tmp = tempfile::tempdir().unwrap();
+fn profile() -> (crate::test_temp::TempDir, cli::Env) {
+    let tmp = crate::test_temp::tempdir().unwrap();
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     let dir = agent.display().to_string();
@@ -62,7 +63,7 @@ fn profile() -> (tempfile::TempDir, cli::Env) {
 
 #[test]
 fn cli_tui_login_offers_every_typescript_account_login() {
-    let table: Value = serde_json::from_str(include_str!("../../interactive/fixtures/provider_names.json")).unwrap();
+    let table: Value = ultron_json::from_json_str(include_str!("../../interactive/fixtures/provider_names.json")).unwrap();
     let (_tmp, env) = profile();
     let mut checked = 0;
     for (id, provider) in table.as_object().unwrap() {
@@ -75,8 +76,8 @@ fn cli_tui_login_offers_every_typescript_account_login() {
         };
         let handler = session_core::stored_auth::oauth_handler_with(&env, id, &OAuthOptions::default())
             .unwrap_or_else(|| panic!("{id}: no account login"));
-        assert_eq!(handler.name(), oauth["name"].as_str().unwrap(), "{id}: name");
-        assert_eq!(handler.login_label(), oauth["loginLabel"].as_str(), "{id}: login label");
+        assert_eq!(handler.name(), oauth.at("name").as_str().unwrap(), "{id}: name");
+        assert_eq!(handler.login_label(), oauth.at("loginLabel").as_str(), "{id}: login label");
         assert!(cli::tui_login::supported(&env, id));
         checked += 1;
     }
@@ -91,7 +92,7 @@ fn login(provider: &str, responses: Vec<(u16, String)>, answer: impl Fn(&str, &L
 }
 
 fn login_in(
-    tmp: tempfile::TempDir,
+    tmp: crate::test_temp::TempDir,
     env: cli::Env,
     provider: &str,
     responses: Vec<(u16, String)>,
@@ -135,8 +136,8 @@ fn login_in(
     }
     saved_rx.recv_timeout(guard).expect("the credential was saved");
     let auth: Value =
-        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("agent/auth.json")).unwrap()).unwrap();
-    auth[provider].clone()
+        ultron_json::from_json_str(&std::fs::read_to_string(tmp.path().join("agent/auth.json")).unwrap()).unwrap();
+    auth.at(provider).clone()
 }
 
 /// A query parameter of `url`, percent-decoded.
@@ -171,52 +172,52 @@ fn without_expiry(mut credential: Value) -> Value {
 
 #[test]
 fn cli_tui_login_anthropic_saves_what_typescript_returns() {
-    let recorded: Value = serde_json::from_str(include_str!("../../ai/fixtures/oauth-login.json")).unwrap();
-    let case = recorded["cases"]
+    let recorded: Value = ultron_json::from_json_str(include_str!("../fixtures/external/oauth-login.json")).unwrap();
+    let case = recorded.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "anthropic manual redirect url")
+        .find(|c| c.at("name") == "anthropic manual redirect url")
         .unwrap();
-    let responses = case["responses"]
+    let responses = case.at("responses")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r[0].as_u64().unwrap() as u16, r[1].as_str().unwrap().to_string()))
+        .map(|r| (r.idx(0).as_u64().unwrap() as u16, r.idx(1).as_str().unwrap().to_string()))
         .collect();
     let saved = login("anthropic", responses, |url, prompt| {
         assert!(matches!(prompt, LoginPrompt::ManualCode { .. }), "{prompt:?}");
-        let template = case["answers"][0].as_str().unwrap();
+        let template = case.at("answers").idx(0).as_str().unwrap();
         template
             .replace("{redirect}", &query(url, "redirect_uri"))
             .replace("{state}", &query(url, "state"))
     });
-    assert!(saved["expires"].as_f64().unwrap() > 0.0);
-    assert_eq!(without_expiry(saved), without_expiry(case["result"].clone()));
+    assert!(saved.at("expires").as_f64().unwrap() > 0.0);
+    assert_eq!(without_expiry(saved), without_expiry(case.at("result").clone()));
 }
 
 #[test]
 fn cli_tui_login_openrouter_saves_what_typescript_returns() {
-    let recorded: Value = serde_json::from_str(include_str!("../../ai/fixtures/oauth-openrouter.json")).unwrap();
-    let case = recorded["cases"]
+    let recorded: Value = ultron_json::from_json_str(include_str!("../fixtures/external/oauth-openrouter.json")).unwrap();
+    let case = recorded.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "paste bare code")
+        .find(|c| c.at("name") == "paste bare code")
         .unwrap();
-    let responses = case["responses"]
+    let responses = case.at("responses")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r[0].as_u64().unwrap() as u16, r[1].as_str().unwrap().to_string()))
+        .map(|r| (r.idx(0).as_u64().unwrap() as u16, r.idx(1).as_str().unwrap().to_string()))
         .collect();
     let saved = login("openrouter", responses, |_, prompt| {
         assert!(matches!(prompt, LoginPrompt::ManualCode { .. }), "{prompt:?}");
-        case["answer"].as_str().unwrap().to_string()
+        case.at("answer").as_str().unwrap().to_string()
     });
     assert_eq!(
         jsrt::json::normalize_numbers(saved),
-        jsrt::json::normalize_numbers(case["result"]["credential"].clone())
+        jsrt::json::normalize_numbers(case.at("result").at("credential").clone())
     );
 }
 
@@ -225,20 +226,20 @@ fn cli_tui_login_openrouter_saves_what_typescript_returns() {
 /// login tests opened real OpenRouter and claude.ai sign-in pages.
 #[test]
 fn cli_tui_login_opens_the_browser_from_the_runs_own_path() {
-    let recorded: Value = serde_json::from_str(include_str!("../../ai/fixtures/oauth-openrouter.json")).unwrap();
-    let case = recorded["cases"]
+    let recorded: Value = ultron_json::from_json_str(include_str!("../fixtures/external/oauth-openrouter.json")).unwrap();
+    let case = recorded.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "paste bare code")
+        .find(|c| c.at("name") == "paste bare code")
         .unwrap();
-    let responses = case["responses"]
+    let responses = case.at("responses")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r[0].as_u64().unwrap() as u16, r[1].as_str().unwrap().to_string()))
+        .map(|r| (r.idx(0).as_u64().unwrap() as u16, r.idx(1).as_str().unwrap().to_string()))
         .collect();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let (agent, bin, opened) = (
         tmp.path().join("agent"),
         tmp.path().join("bin"),
@@ -273,7 +274,7 @@ fn cli_tui_login_opens_the_browser_from_the_runs_own_path() {
             std::thread::yield_now();
         };
         *seen.lock().unwrap() = (url.to_string(), text);
-        case["answer"].as_str().unwrap().to_string()
+        case.at("answer").as_str().unwrap().to_string()
     });
     let (url, text) = seen.into_inner().unwrap();
     assert!(url.starts_with("https://openrouter.ai/auth?callback_url="), "{url}");
@@ -336,6 +337,6 @@ fn cli_tui_login_browser_callback_listens_on_the_chosen_port() {
         }
     }
     let auth: Value =
-        serde_json::from_str(&std::fs::read_to_string(tmp.path().join("agent/auth.json")).unwrap()).unwrap();
-    assert_eq!(auth["anthropic"]["access"], "cb-access");
+        ultron_json::from_json_str(&std::fs::read_to_string(tmp.path().join("agent/auth.json")).unwrap()).unwrap();
+    assert_eq!(auth.at("anthropic").at("access"), "cb-access");
 }

@@ -11,7 +11,13 @@ pub struct ContextFile {
     pub content: String,
 }
 
-const CANDIDATES: [&str; 5] = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+const CANDIDATES: [&str; 5] = [
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "AGENTS.MD",
+    "CLAUDE.md",
+    "CLAUDE.MD",
+];
 
 fn load_from_dir(dir: &str) -> Option<ContextFile> {
     CANDIDATES.iter().find_map(|name| {
@@ -43,7 +49,7 @@ fn find_shadowed(cwd: &str) -> Option<String> {
     Some(jsrt::path::join(&[&main_root, basename(&own.path)]))
 }
 
-/// The global context file from `agent_dir`, then one per ancestor of `cwd`, outermost first (`~` names `home`).
+/// The global context file from `agent_dir`, then one per ancestor of `cwd`, outermost first.
 pub fn load_project_context_files(cwd: &str, agent_dir: &str, home: &str) -> Vec<ContextFile> {
     let cwd = resolve_path(cwd, "/", home, false);
     let agent_dir = resolve_path(agent_dir, &cwd, home, false);
@@ -58,7 +64,9 @@ pub fn load_project_context_files(cwd: &str, agent_dir: &str, home: &str) -> Vec
     let mut dir = cwd;
     loop {
         if let Some(file) = load_from_dir(&dir) {
-            let is_shadowed = shadowed.as_ref().is_some_and(|s| &canonicalize(&file.path) == s);
+            let is_shadowed = shadowed
+                .as_ref()
+                .is_some_and(|shadow| &canonicalize(&file.path) == shadow);
             if !is_shadowed && !seen.contains(&file.path) {
                 seen.push(file.path.clone());
                 ancestors.insert(0, file);

@@ -1,0 +1,22 @@
+[package]
+name = "ultron-ai-openai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ai_openai"
+
+[dependencies]
+ai_types = { package = "ultron-ai-types", path = "../ai-types" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+tls_crypto_shim = { path = "../../ffi/tls_crypto_shim" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_http = { path = "../../libs/ultron_http" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+websocket = { package = "ultron-websocket", path = "../websocket" }
+
+[lints]
+workspace = true

@@ -15,6 +15,7 @@
 //! Every skill and prompt carries its `SourceInfo` as `findSourceInfoForPath` gives it (the resolved resource's
 //! metadata, exact path first, then the first resource directory holding it), else the loader's own.
 
+use crate::json_ext::JsonExt;
 use crate::RunEnv as Env;
 use crate::local_resources::{LocalResources, PathMetadata};
 use resources::prompt_templates::PromptTemplate;
@@ -46,15 +47,15 @@ impl ResourceSource {
     }
 
     /// `createSourceInfo(path, metadata)`.
-    pub fn source_info(&self, path: &str) -> serde_json::Value {
-        let mut info = serde_json::json!({
+    pub fn source_info(&self, path: &str) -> ultron_json::JsonValue {
+        let mut info = json!({
             "path": path,
             "source": self.source,
             "scope": self.scope,
             "origin": self.origin,
         });
         if let Some(base) = &self.base_dir {
-            info["baseDir"] = base.as_str().into();
+            info.set("baseDir", base.as_str().into());
         }
         info
     }
@@ -183,7 +184,7 @@ pub fn prompts(cwd: &str, agent_dir: &str, resources: &SessionResources) -> Vec<
 /// `findSourceInfoForPath` over the resolved resources: the metadata of the first resource that is the file or a
 /// directory holding it; `None` for anything else. (TypeScript looks for the exact path first; here every resolved
 /// skill and prompt is a file of its own, listed before any directory that could hold it, so one pass is the same.)
-pub fn source_info(resources: &SessionResources, file_path: &str) -> Option<serde_json::Value> {
+pub fn source_info(resources: &SessionResources, file_path: &str) -> Option<ultron_json::JsonValue> {
     let file = jsrt::path::resolve("/", file_path);
     resources
         .metadata
@@ -198,9 +199,9 @@ pub fn source_info(resources: &SessionResources, file_path: &str) -> Option<serd
 /// A skill's `SourceInfo`: the resolved resource's, else the loader's own (`createSkillSourceInfo` for a path
 /// outside the profile's and project's skill directories, whose skills always have metadata: `local`, `temporary`,
 /// the skill's directory). In practice the bundled skills.
-pub fn skill_source_info(resources: &SessionResources, skill: &Skill) -> serde_json::Value {
+pub fn skill_source_info(resources: &SessionResources, skill: &Skill) -> ultron_json::JsonValue {
     source_info(resources, &skill.file_path).unwrap_or_else(|| {
-        serde_json::json!({
+        json!({
             "path": skill.file_path, "source": "local", "scope": "temporary", "origin": "top-level",
             "baseDir": skill.base_dir,
         })
@@ -214,7 +215,7 @@ pub fn prompt_source_info(
     template: &PromptTemplate,
     cwd: &str,
     agent_dir: &str,
-) -> serde_json::Value {
+) -> ultron_json::JsonValue {
     source_info(resources, &template.file_path).unwrap_or_else(|| {
         let (scope, base) = match template.scope {
             "user" => ("user", jsrt::path::join(&[agent_dir, "prompts"])),
@@ -224,7 +225,7 @@ pub fn prompt_source_info(
             ),
             _ => ("temporary", jsrt::path::dirname(&template.file_path)),
         };
-        serde_json::json!({
+        json!({
             "path": template.file_path, "source": "local", "scope": scope, "origin": "top-level", "baseDir": base,
         })
     })

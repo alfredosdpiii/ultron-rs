@@ -3,12 +3,13 @@
 //! (experimental/services/session-control-provider.ts, services/server.ts, packages/server server.ts `handleCancel` /
 //! `handleRequest`, session-worker.ts `onOperationCancel`). Offline: `PI_OFFLINE=1`, a loopback provider.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::{CallError, Connection};
 use common::{HANG_GUARD, Home, SERVER_ID};
 use protocol::{ClientMessage, DEFAULT_MAX_FRAME_LENGTH, RpcTarget, ServerMessage, ServerMessageDecoder};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Stdio};
@@ -69,7 +70,7 @@ fn management(connection: &Connection, member: &str, args: Value) -> Result<Opti
 /// Create a session and attach this connection to it; returns its id.
 fn attached(connection: &Connection) -> String {
     let created = management(connection, "create", json!([{}])).unwrap().unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     management(connection, "attach", json!([id])).unwrap();
     connection
         .wait_attachment(|a| a.is_some_and(|a| a.session_id == id))
@@ -103,7 +104,7 @@ fn cli_daemon_presentation_plugins_need_a_prepared_selection_per_client() {
         "internal_error: Internal server error"
     );
     let created = management(&connection, "create", json!([{}])).unwrap().unwrap();
-    let id = created["sessionId"].as_str().unwrap();
+    let id = created.at("sessionId").as_str().unwrap();
     assert_eq!(
         code(
             plugins(
@@ -152,10 +153,10 @@ fn cli_daemon_session_control_settings_trust_debug_and_models_through_the_worker
             .map_err(code)
     };
     let read = control("readSettings", json!([])).unwrap().unwrap();
-    assert_eq!(read["cwd"], json!(home.cwd().display().to_string()));
-    assert_eq!(read["agentDir"], json!(home.agent().display().to_string()));
-    assert_eq!(read["values"]["hideThinkingBlock"], false);
-    assert_eq!(read["savedTrust"], Value::Null);
+    assert_eq!(read.at("cwd"), json!(home.cwd().display().to_string()));
+    assert_eq!(read.at("agentDir"), json!(home.agent().display().to_string()));
+    assert_eq!(read.at("values").at("hideThinkingBlock"), false);
+    assert_eq!(read.at("savedTrust"), Value::Null);
     assert_eq!(
         control("setSetting", json!(["hideThinkingBlock", true])).unwrap(),
         Some(json!({"applied": "saved"}))
@@ -165,7 +166,7 @@ fn cli_daemon_session_control_settings_trust_debug_and_models_through_the_worker
         Some(json!({"applied": "live"}))
     );
     assert_eq!(
-        control("getSettings", json!([])).unwrap().unwrap()["followUpMode"],
+        control("getSettings", json!([])).unwrap().unwrap().at("followUpMode"),
         "all"
     );
     assert_eq!(
@@ -173,21 +174,21 @@ fn cli_daemon_session_control_settings_trust_debug_and_models_through_the_worker
         "internal_error: Internal server error"
     );
     let settings: Value =
-        serde_json::from_str(&std::fs::read_to_string(home.agent().join("settings.json")).unwrap()).unwrap();
-    assert_eq!(settings["hideThinkingBlock"], true);
-    assert_eq!(settings["followUpMode"], "all");
+        ultron_json::from_json_str(&std::fs::read_to_string(home.agent().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings.at("hideThinkingBlock"), true);
+    assert_eq!(settings.at("followUpMode"), "all");
     // `/trust`: saved to the profile's trust.json, read back as the saved decision.
     let cwd = home.cwd().display().to_string();
     control("setProjectTrust", json!([[{"path": cwd, "decision": false}]])).unwrap();
     let read = control("readSettings", json!([])).unwrap().unwrap();
-    assert_eq!(read["savedTrust"], json!({"path": cwd, "decision": false}));
+    assert_eq!(read.at("savedTrust"), json!({"path": cwd, "decision": false}));
     let info = control("debugInfo", json!([])).unwrap().unwrap();
-    assert_eq!(info["model"], "anthropic/claude-sonnet-4-5");
-    assert_ne!(info["pid"], json!(server.child.id()));
-    assert_eq!(info["cwd"], json!(cwd));
-    assert_eq!(info["environment"][config::env::OFFLINE_ENV], "1");
-    assert!(info["kernelPool"].is_object());
-    let available = control("reloadAuth", json!([null])).unwrap().unwrap()["availableModels"]
+    assert_eq!(info.at("model"), "anthropic/claude-sonnet-4-5");
+    assert_ne!(info.at("pid"), json!(server.child.id()));
+    assert_eq!(info.at("cwd"), json!(cwd));
+    assert_eq!(info.at("environment").at(config::env::OFFLINE_ENV), "1");
+    assert!(info.at("kernelPool").is_object());
+    let available = control("reloadAuth", json!([null])).unwrap().unwrap().at("availableModels")
         .as_u64()
         .unwrap();
     assert!(available > 0, "the stored Anthropic key makes models available");
@@ -205,14 +206,14 @@ fn cli_daemon_session_control_settings_trust_debug_and_models_through_the_worker
     wait_until("the refresh is published", || {
         connection
             .state(&models, "state")
-            .is_some_and(|s| s["refresh"]["status"] == "done")
+            .is_some_and(|s| s.at("refresh").at("status") == "done")
     });
     let state = connection.state(&models, "state").unwrap();
     assert_eq!(
-        state["catalog"]["availableModels"].as_array().unwrap().len() as u64,
+        state.at("catalog").at("availableModels").as_array().unwrap().len() as u64,
         available
     );
-    assert_eq!(state["configuration"]["model"]["modelId"], "claude-sonnet-4-5");
+    assert_eq!(state.at("configuration").at("model").at("modelId"), "claude-sonnet-4-5");
     // `Models.select` (models-provider.ts): the session's model, saved as the default (`setDefaultModelAndProvider`).
     let selected = connection
         .call(
@@ -223,14 +224,14 @@ fn cli_daemon_session_control_settings_trust_debug_and_models_through_the_worker
         )
         .unwrap()
         .unwrap();
-    assert_eq!(selected["id"], "claude-haiku-4-5");
+    assert_eq!(selected.at("id"), "claude-haiku-4-5");
     let settings: Value =
-        serde_json::from_str(&std::fs::read_to_string(home.agent().join("settings.json")).unwrap()).unwrap();
+        ultron_json::from_json_str(&std::fs::read_to_string(home.agent().join("settings.json")).unwrap()).unwrap();
     assert_eq!(
-        (&settings["defaultProvider"], &settings["defaultModel"]),
+        (settings.at("defaultProvider").as_value(), settings.at("defaultModel").as_value()),
         (&json!("anthropic"), &json!("claude-haiku-4-5"))
     );
-    assert_eq!(settings["followUpMode"], "all");
+    assert_eq!(settings.at("followUpMode"), "all");
     // Nothing interrupted, nothing queued: nothing to resume.
     assert_eq!(
         connection
@@ -294,7 +295,7 @@ fn cli_daemon_cancel_stops_waiting_and_aborts_the_bash_it_ran() {
             .ok()
             .flatten()
             .and_then(|m| m.as_array().cloned())
-            .is_some_and(|m| m.iter().any(|m| m["role"] == "bashExecution" && m["cancelled"] == true))
+            .is_some_and(|m| m.iter().any(|m| m.at("role") == "bashExecution" && m.at("cancelled") == true))
     });
     // The session still serves calls afterwards.
     assert!(
@@ -356,7 +357,7 @@ fn cli_daemon_an_active_request_id_cannot_be_reused() {
     let server = start(&home);
     let connection = Connection::connect(&server.socket, SERVER_ID).unwrap();
     let created = management(&connection, "create", json!([{}])).unwrap().unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     let stream = UnixStream::connect(&server.socket).unwrap();
     stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut raw = Raw {

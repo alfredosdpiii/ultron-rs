@@ -1,10 +1,11 @@
 //! A lane publication sets the transcript aside for an event that leaves it alone (every streamed token): the lane
 //! ends each event with the value a full copy-and-compare change gives, its transcript in place.
 
+use crate::common::JsonExt;
 use daemon::chord::State;
 use daemon::lane::Lane;
 use protocol::watch::reducer::Reduction;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn snapshot() -> Value {
     json!({
@@ -45,16 +46,18 @@ fn lane_publish_folds_like_a_full_change_and_keeps_the_transcript() {
     for event in events {
         assert_eq!(lane.publish(event.clone()), None);
         full.change(|state| {
-            protocol::watch::reducer::reduce_lane_snapshot(&mut state["snapshot"], &event);
-            state["event"] = event.clone();
+            if let Some(snap) = state.get_mut("snapshot") {
+                protocol::watch::reducer::reduce_lane_snapshot(snap, &event);
+            }
+            state.set("event", event.clone());
         });
-        assert_eq!(lane.transcript.value(), full.value(), "after {}", event["type"]);
+        assert_eq!(lane.transcript.value(), full.value(), "after {}", event.at("type"));
     }
-    let ids: Vec<Value> = lane.snapshot()["transcript"]
+    let ids: Vec<Value> = lane.snapshot().at("transcript")
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| e["id"].clone())
+        .map(|e| e.at("id").clone())
         .collect();
     assert_eq!(ids, [json!("d")]);
 }
@@ -69,12 +72,12 @@ fn lane_publish_panic_keeps_the_transcript() {
     }));
     assert!(panicked.is_err());
     assert_eq!(state.value(), json!({"snapshot": snapshot(), "event": null}));
-    state.change_beside("/snapshot/transcript", |value| value["event"] = json!("next"));
+    state.change_beside("/snapshot/transcript", |value| value.set("event", json!("next")));
     assert_eq!(
-        state.read(|value| value["snapshot"]["transcript"].clone()),
-        snapshot()["transcript"]
+        &state.read(|value| value.at("snapshot").at("transcript").clone()),
+        snapshot().at("transcript")
     );
-    assert_eq!(state.read(|value| value["event"].clone()), json!("next"));
+    assert_eq!(state.read(|value| value.at("event").clone()), json!("next"));
 }
 
 /// A navigation's end cannot be folded (the reducer asks for a rebase): the lane says so and takes the session's
@@ -85,22 +88,25 @@ fn lane_publish_rebases_on_the_session_snapshot_after_a_navigation() {
     let lane = Lane::new(snapshot());
     let start = json!({"type": "navigation_start", "runId": "n1", "lane": "main", "targetId": "a", "startedAt": 1});
     assert_eq!(lane.publish(start), None);
-    lane.transcript
-        .change(|state| state["snapshot"]["queues"] = json!([{"kind": "steer"}]));
+    lane.transcript.change(|state| {
+        if let Some(snap) = state.get_mut("snapshot") {
+            snap.set("queues", json!([{"kind": "steer"}]));
+        }
+    });
     let end = json!({"type": "navigation_end", "runId": "n1", "lane": "main", "status": "completed", "tipId": "a", "endedAt": 2});
     assert_eq!(lane.publish(end), Some(Reduction::Rebase));
-    assert_eq!(lane.snapshot()["operation"]["kind"], "navigation");
+    assert_eq!(lane.snapshot().at("operation").at("kind").as_str(), Some("navigation"));
 
     let mut fresh = snapshot();
-    fresh["tipId"] = json!("a");
-    fresh["transcript"] = json!([snapshot()["transcript"][0].clone()]);
-    fresh["queues"] = json!([]);
+    fresh.set("tipId", json!("a"));
+    fresh.set("transcript", json!([snapshot().at("transcript").idx(0).clone()]));
+    fresh.set("queues", json!([]));
     lane.rebase(fresh.clone(), &json!("n1"));
     let rebased = lane.snapshot();
-    assert_eq!(rebased["operation"], Value::Null);
-    assert_eq!(rebased["tipId"], "a");
-    assert_eq!(rebased["transcript"], fresh["transcript"]);
-    assert_eq!(rebased["queues"], json!([{"kind": "steer"}]));
+    assert_eq!(rebased.at("operation"), &Value::Null);
+    assert_eq!(rebased.at("tipId").as_str(), Some("a"));
+    assert_eq!(rebased.at("transcript"), fresh.at("transcript"));
+    assert_eq!(rebased.at("queues"), &json!([{"kind": "steer"}]));
 
     // A run that started before the snapshot arrived stays open.
     assert_eq!(
@@ -118,5 +124,5 @@ fn lane_publish_rebases_on_the_session_snapshot_after_a_navigation() {
         None
     );
     lane.rebase(fresh, &json!("n2"));
-    assert_eq!(lane.snapshot()["operation"]["id"], "r2");
+    assert_eq!(lane.snapshot().at("operation").at("id").as_str(), Some("r2"));
 }

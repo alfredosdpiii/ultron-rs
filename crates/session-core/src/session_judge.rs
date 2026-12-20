@@ -3,13 +3,15 @@
 //! provider keys, the default escalation family from the root lane's model, and every call settled in the session's
 //! usage ledger and written as a session usage row (`details.source = "judge"`).
 
+#[cfg(test)]
+use crate::json_ext::JsonExt;
 use crate::compose::Config;
 use crate::request_keys::Keys;
 use ai::{Cost, Model, Usage};
 use delegation::usage::{Measurement, Reservation, ReserveRequest, UsageLedger};
 use judge::seat::{OnReceipt, Receipt};
 use judge::{DispatchChat, JudgeModule, Seat, SeatDeps};
-use serde_json::json;
+
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The session usage row of one judge call: its tokens and cost (`details.cost` null when the backend reported
@@ -30,9 +32,7 @@ fn usage_row(values: &crate::services::SessionValues, receipt: &Receipt) {
         },
         ..Usage::default()
     };
-    let Ok(usage) = serde_json::to_value(&usage) else {
-        return;
-    };
+    let usage = ultron_json::JsonEncode::to_json(&usage);
     let details = json!({
         "source": "judge",
         "requestKey": receipt.id,
@@ -56,13 +56,13 @@ impl judge::SpendLedger for SessionLedger {
         self.0.limits().max_cost_usd
     }
 
-    fn reserve(&self, id: &str) -> Result<serde_json::Value, String> {
+    fn reserve(&self, id: &str) -> Result<ultron_json::JsonValue, String> {
         self.0
             .reserve(&ReserveRequest::model(id))
             .map(|reservation| reservation.0)
     }
 
-    fn settle(&self, reservation: &serde_json::Value, status: &str, spend: &judge::Spend, wall_ms: f64) {
+    fn settle(&self, reservation: &ultron_json::JsonValue, status: &str, spend: &judge::Spend, wall_ms: f64) {
         let total = spend.input_tokens.zip(spend.output_tokens).map(|(i, o)| (i + o) as f64);
         let measured = Measurement {
             input_tokens: spend.input_tokens.map(|n| n as f64),
@@ -149,7 +149,7 @@ mod tests {
         let failed = session.reserve("judge:2").unwrap();
         session.settle(&failed, "failed", &judge::Spend::default(), 3.0);
         let document = ledger.document().unwrap();
-        let calls = document["roots"][delegation::usage::DEFAULT_ROOT_ID]["calls"]
+        let calls = document.at("roots").at(delegation::usage::DEFAULT_ROOT_ID).at("calls")
             .as_array()
             .cloned()
             .unwrap();
@@ -157,9 +157,9 @@ mod tests {
             .iter()
             .map(|c| {
                 (
-                    c["kind"].to_string(),
-                    c["requestKey"].to_string(),
-                    c["status"].to_string(),
+                    c.at("kind").to_string(),
+                    c.at("requestKey").to_string(),
+                    c.at("status").to_string(),
                 )
             })
             .collect();
@@ -170,7 +170,7 @@ mod tests {
                 ("\"model\"".into(), "\"judge:2\"".into(), "\"failed\"".into()),
             ]
         );
-        assert_eq!(calls[0]["usage"]["cost"].as_f64(), Some(0.0003));
-        assert_eq!(calls[0]["usage"]["totalTokens"].as_f64(), Some(442.0));
+        assert_eq!(calls[0].at("usage").at("cost").as_f64(), Some(0.0003));
+        assert_eq!(calls[0].at("usage").at("totalTokens").as_f64(), Some(442.0));
     }
 }

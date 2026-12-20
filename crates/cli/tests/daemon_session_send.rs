@@ -1,21 +1,22 @@
 //! `ultron session send` through the product: a session created on a running server is prompted from outside
 //! (the server service `ultron.session-inbox`); the idle session runs the message at once as the user's prompt.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, SERVER_ID, assert_no_processes, provider, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::time::{Duration, Instant};
 
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
@@ -38,7 +39,7 @@ fn cli_daemon_session_send_prompts_an_idle_session() {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),

@@ -4,12 +4,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use durable::{Doc, JoinPolicy, Owner, TaskId, TaskOutcome, TaskRecord, TaskState, TaskStatus, Tx, TxScope};
-use serde_json::Value;
+use durable::{
+    Doc, JoinPolicy, Owner, TaskId, TaskOutcome, TaskRecord, TaskState, TaskStatus, Tx, TxScope,
+};
+use ultron_json::JsonValue as Value;
 
 use super::cancel::{Cancel, Ctx, lock};
 use super::registry::RegistrySnapshot;
-use super::{HarnessError, Invocation, Mode, PhaseState, Result, Scheduler, closed_error, commit_on};
+use super::{
+    HarnessError, Invocation, Mode, PhaseState, Result, Scheduler, closed_error, commit_on,
+};
 
 /// Longest single timer wait; longer sleeps wait in several steps.
 const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
@@ -98,7 +102,8 @@ impl TaskRuntime {
     ) -> Result<()> {
         self.gated(ctx, |tx, current| {
             if let Some(next) = change(tx, current)? {
-                self.scheduler.commit_state(tx, &self.invocation, current, next)?;
+                self.scheduler
+                    .commit_state(tx, &self.invocation, current, next)?;
             }
             Ok(())
         })
@@ -143,7 +148,9 @@ impl TaskRuntime {
                 return Ok(());
             }
             let remaining = (until - now).min(MAX_TIMER_DELAY_MS);
-            linked.signal().wait_timeout(Duration::from_millis(remaining));
+            linked
+                .signal()
+                .wait_timeout(Duration::from_millis(remaining));
         }
     }
 
@@ -162,28 +169,26 @@ impl TaskRuntime {
 
     pub fn get_task(&self, id: TaskId) -> Result<Option<TaskRecord>> {
         self.invocation.check()?;
-        commit_on(&self.scheduler.session, TxScope::default(), |tx| Ok(tx.task(id)?))
+        commit_on(&self.scheduler.session, TxScope::default(), |tx| {
+            Ok(tx.task(id)?)
+        })
     }
 
     /// Wait for a task's terminal record; the wait also ends when the invocation does.
     pub fn wait_for_task(&self, id: TaskId, ctx: &Ctx) -> Result<TaskRecord> {
         self.invocation.check()?;
         let bound = self.bind(ctx);
-        self.scheduler.wait_for_task(id, &Ctx::with_signal(bound.signal()))
+        self.scheduler
+            .wait_for_task(id, &Ctx::with_signal(bound.signal()))
     }
 
     /// The outcomes of terminal tasks, in order.
     pub fn outcomes(&self, ids: &[TaskId]) -> Result<Vec<TaskOutcome>> {
         self.invocation.check()?;
         commit_on(&self.scheduler.session, TxScope::default(), |tx| {
-            let mut outcomes = Vec::new();
-            for id in ids {
-                match tx.task(*id)?.map(|record| record.state) {
-                    Some(TaskState::Terminal { outcome }) => outcomes.push(outcome),
-                    _ => return Err(HarnessError::Error(format!("Task {} is not terminal", id.0))),
-                }
-            }
-            Ok(outcomes)
+            ids.iter()
+                .map(|id| read_terminal_outcome(tx, *id))
+                .collect()
         })
     }
 
@@ -208,8 +213,42 @@ impl TaskRuntime {
         Cancel::any(&signals)
     }
 
+    fn check_gated_task(&self, ctx: &Ctx) -> Result<TaskRecord> {
+        let invocation = &self.invocation;
+        ctx.check()?;
+        invocation.check()?;
+        if self.scheduler.is_closing() {
+            return Err(closed_error(&self.scheduler.session));
+        }
+        let Some(found) = self.scheduler.live_record(invocation.task_id) else {
+            return Err(HarnessError::Error(format!(
+                "Task {} is terminal",
+                invocation.task_id.0
+            )));
+        };
+        let status = found.state.status();
+        if status != TaskStatus::Running {
+            return Err(HarnessError::Error(format!(
+                "Task {} is {}",
+                invocation.task_id.0,
+                super::status_name(status)
+            )));
+        }
+        if invocation.mode == Mode::Run && found.abort_requested {
+            return Err(HarnessError::Error(format!(
+                "Task {} has a durable abort mark",
+                invocation.task_id.0
+            )));
+        }
+        Ok(found)
+    }
+
     /// Commit after rereading the task on the line and gating the invocation.
-    fn gated<T>(&self, ctx: &Ctx, change: impl FnOnce(&mut Tx<'_>, &TaskRecord) -> Result<T>) -> Result<T> {
+    fn gated<T>(
+        &self,
+        ctx: &Ctx,
+        change: impl FnOnce(&mut Tx<'_>, &TaskRecord) -> Result<T>,
+    ) -> Result<T> {
         let invocation = &self.invocation;
         invocation.check()?;
         let scope = TxScope {
@@ -217,36 +256,19 @@ impl TaskRuntime {
             task_id: Some(invocation.task_id),
         };
         commit_on(&self.scheduler.session, scope, |tx| {
-            ctx.check()?;
-            invocation.check()?;
-            if self.scheduler.is_closing() {
-                return Err(closed_error(&self.scheduler.session));
-            }
-            let Some(found) = self.scheduler.live_record(invocation.task_id) else {
-                return Err(HarnessError::Error(format!(
-                    "Task {} is terminal",
-                    invocation.task_id.0
-                )));
-            };
-            let status = found.state.status();
-            if status != TaskStatus::Running {
-                return Err(HarnessError::Error(format!(
-                    "Task {} is {}",
-                    invocation.task_id.0,
-                    super::status_name(status)
-                )));
-            }
-            if invocation.mode == Mode::Run && found.abort_requested {
-                return Err(HarnessError::Error(format!(
-                    "Task {} has a durable abort mark",
-                    invocation.task_id.0
-                )));
-            }
+            let found = self.check_gated_task(ctx)?;
             change(tx, &found)
         })
     }
 
     pub fn ended(&self) -> bool {
         self.invocation.is_ended()
+    }
+}
+
+fn read_terminal_outcome(tx: &mut Tx<'_>, id: TaskId) -> Result<TaskOutcome> {
+    match tx.task(id)?.map(|record| record.state) {
+        Some(TaskState::Terminal { outcome }) => Ok(outcome),
+        _ => Err(HarnessError::Error(format!("Task {} is not terminal", id.0))),
     }
 }

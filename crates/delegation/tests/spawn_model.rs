@@ -3,7 +3,6 @@
 //! on the root's model; a known model reaches the child run.
 
 use delegation::host::{ChildRunner, Delegation, DelegationOptions, ModelCheck};
-use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 /// A model check that accepts only the built-in model catalog (the session's own check also reads models.json).
@@ -15,7 +14,9 @@ fn builtin_model_check() -> ModelCheck {
         if known {
             Ok(())
         } else {
-            Err(format!("model must be provider/model naming a known model, not {spec}"))
+            Err(format!(
+                "model must be provider/model naming a known model, not {spec}"
+            ))
         }
     })
 }
@@ -32,7 +33,10 @@ fn host(model_check: Option<ModelCheck>) -> (Delegation, Arc<Mutex<Vec<Option<St
     (Delegation::new(options).0, models)
 }
 
-fn spawn(host: &Delegation, model: serde_json::Value) -> Result<serde_json::Value, String> {
+fn spawn(
+    host: &Delegation,
+    model: ultron_json::JsonValue,
+) -> Result<ultron_json::JsonValue, String> {
     host.handle(
         "rlm.spawn",
         json!({ "prompt": "p", "kwargs": { "name": "c", "model": model } }),

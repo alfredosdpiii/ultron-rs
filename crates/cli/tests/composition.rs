@@ -3,6 +3,7 @@
 //! Python kernel, against a scripted provider. Every run uses a private HOME, ULTRON_CODING_AGENT_DIR and
 //! ULTRON_SERVER_DIR under the system temp dir (asserted), never the user's.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use common::{
@@ -11,7 +12,7 @@ use common::{
 };
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::Path;
 use std::process::Output;
 use std::sync::{Arc, Mutex};
@@ -56,15 +57,15 @@ fn stderr(output: &Output) -> String {
 fn assert_only_rlm(requests: &[Value]) {
     assert!(!requests.is_empty());
     for request in requests {
-        let names: Vec<&str> = request["body"]["tools"]
+        let names: Vec<&str> = request.at("body").at("tools")
             .as_array()
             .unwrap()
             .iter()
-            .map(|t| t["name"].as_str().unwrap())
+            .map(|t| t.at("name").as_str().unwrap())
             .collect();
         assert_eq!(names, ["rlm"], "the model's tool list");
         assert!(session_core::compose::only_rlm(
-            request["body"]["tools"].as_array().unwrap()
+            request.at("body").at("tools").as_array().unwrap()
         ));
     }
 }
@@ -72,8 +73,8 @@ fn assert_only_rlm(requests: &[Value]) {
 /// Whether the sandbox isolates shell commands here (bubblewrap, unshare or Docker works).
 fn isolation_available(sandbox: &Sandbox) -> bool {
     let output = run(sandbox, &["sandbox", "doctor"]);
-    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
-    !report["mechanism"].is_null()
+    let report: Value = ultron_json::from_json_str(&stdout(&output)).unwrap();
+    !report.at("mechanism").is_null()
 }
 
 #[test]
@@ -98,16 +99,16 @@ fn cli_composition_sandboxed_cell_cannot_write_home() {
     assert_eq!(stdout(&output), "done\n", "{}", stderr(&output));
     let requests = seen.lock().unwrap().requests.clone();
     assert_only_rlm(&requests);
-    let write = tool_result_text(&requests[1]["body"], "toolu_a").unwrap();
+    let write = tool_result_text(requests[1].at("body").as_value(), "toolu_a").unwrap();
     assert!(write.contains("write refused:"), "{write}");
     assert!(write.contains("outside the sandbox's writable paths"), "{write}");
     assert!(write.contains("exists: False"), "{write}");
     assert!(!sandbox.root.join("escape.txt").exists());
     if isolation_available(&sandbox) {
-        let shell = tool_result_text(&requests[2]["body"], "toolu_b").unwrap();
+        let shell = tool_result_text(requests[2].at("body").as_value(), "toolu_b").unwrap();
         assert!(!shell.contains("rc=0"), "the shell wrote into HOME: {shell}");
         assert!(!sandbox.root.join("escape-shell.txt").exists());
-        let opened = tool_result_text(&requests[4]["body"], "toolu_d").unwrap();
+        let opened = tool_result_text(requests[4].at("body").as_value(), "toolu_d").unwrap();
         assert!(
             opened.starts_with("open refused"),
             "the kernel wrote into HOME: {opened}"
@@ -115,7 +116,7 @@ fn cli_composition_sandboxed_cell_cannot_write_home() {
         assert!(!sandbox.root.join("direct.txt").exists());
     }
     // The project stays writable.
-    let inside = tool_result_text(&requests[3]["body"], "toolu_c").unwrap();
+    let inside = tool_result_text(requests[3].at("body").as_value(), "toolu_c").unwrap();
     assert!(inside.contains("ok"), "{inside}");
     assert_eq!(std::fs::read_to_string(sandbox.cwd.join("inside.txt")).unwrap(), "ok");
 }
@@ -136,9 +137,9 @@ fn cli_composition_kernel_sigkill_recovers_state_and_reports_restored_names() {
     assert_eq!(stdout(&output), "recovered\n", "{}", stderr(&output));
     let requests = seen.lock().unwrap().requests.clone();
     assert_only_rlm(&requests);
-    let killed = tool_result_text(&requests[2]["body"], "toolu_2").unwrap();
+    let killed = tool_result_text(requests[2].at("body").as_value(), "toolu_2").unwrap();
     assert!(!killed.contains("Restored"), "{killed}");
-    let after = tool_result_text(&requests[3]["body"], "toolu_3").unwrap();
+    let after = tool_result_text(requests[3].at("body").as_value(), "toolu_3").unwrap();
     assert!(after.contains("[RLM kernel restarted after:"), "{after}");
     assert!(after.contains("[Restored: _, answer, notes, state]"), "{after}");
     // rlm.recovery() (the lanes' API) reports the same restart to the cell.
@@ -171,10 +172,10 @@ fn cli_composition_cell_calls_a_code_skill() {
     assert_eq!(stdout(&output), "done\n", "{}", stderr(&output));
     let requests = seen.lock().unwrap().requests.clone();
     assert_only_rlm(&requests);
-    let proposed = tool_result_text(&requests[1]["body"], "toolu_p").unwrap();
+    let proposed = tool_result_text(requests[1].at("body").as_value(), "toolu_p").unwrap();
     assert_eq!(proposed, "active True");
-    assert_eq!(tool_result_text(&requests[2]["body"], "toolu_q").unwrap(), "42");
-    assert_eq!(tool_result_text(&requests[3]["body"], "toolu_l").unwrap(), "['double']");
+    assert_eq!(tool_result_text(requests[2].at("body").as_value(), "toolu_q").unwrap(), "42");
+    assert_eq!(tool_result_text(requests[3].at("body").as_value(), "toolu_l").unwrap(), "['double']");
     // Code skills live in the profile (ULTRON_CODE_SKILLS_DIR defaults to <agent>/skills).
     assert!(sandbox.agent_dir.join("skills").join("double").exists());
 }
@@ -212,10 +213,10 @@ fn cli_composition_cell_has_no_extension_functions_and_only_the_rlm_tool() {
     );
     let requests = seen.lock().unwrap().requests.clone();
     assert_only_rlm(&requests);
-    let system = requests[0]["body"]["system"].to_string();
+    let system = requests[0].at("body").at("system").to_string();
     assert!(!system.contains("ext.hello"), "{system}");
     assert!(!system.contains("## Extension tools"), "{system}");
-    let checked = tool_result_text(&requests[1]["body"], "toolu_e").unwrap();
+    let checked = tool_result_text(requests[1].at("body").as_value(), "toolu_e").unwrap();
     assert!(checked.starts_with("False\nREFUSED "), "{checked}");
     assert!(
         checked.contains("Pi extensions are not supported by ultron-rs"),
@@ -251,16 +252,16 @@ fn cli_composition_delegation_child_done_continues_the_run() {
     assert_eq!(stdout(&output), "parent done\n", "{}", stderr(&output));
     let requests = seen.lock().unwrap().clone();
     assert_only_rlm(&requests);
-    let parent: Vec<&Value> = requests.iter().filter(|r| r["child"] == false).collect();
-    let child: Vec<&Value> = requests.iter().filter(|r| r["child"] == true).collect();
+    let parent: Vec<&Value> = requests.iter().filter(|r| r.at("child") == false).collect();
+    let child: Vec<&Value> = requests.iter().filter(|r| r.at("child") == true).collect();
     assert_eq!((parent.len(), child.len()), (4, 1));
     // The cell's collect does not wait for the running child (host collect mode).
     assert_eq!(
-        tool_result_text(&parent[1]["body"], "toolu_s").unwrap(),
+        tool_result_text(parent[1].at("body").as_value(), "toolu_s").unwrap(),
         "not waiting: True\nspawned"
     );
     // The third parent request carries the event that continued the run.
-    let event = parent[2]["body"]["messages"]
+    let event = parent[2].at("body").at("messages")
         .as_array()
         .unwrap()
         .last()
@@ -272,7 +273,7 @@ fn cli_composition_delegation_child_done_continues_the_run() {
         "{event}"
     );
     assert_eq!(
-        tool_result_text(&parent[3]["body"], "toolu_c").unwrap(),
+        tool_result_text(parent[3].at("body").as_value(), "toolu_c").unwrap(),
         "succeeded hi from the child"
     );
 }
@@ -304,8 +305,8 @@ fn cli_composition_a_child_cancelled_at_the_root_wall_deadline_continues_the_run
         .unwrap();
     assert_eq!(stdout(&output), "parent saw the end\n", "{}", stderr(&output));
     let requests = seen.lock().unwrap().clone();
-    let last = requests.iter().rfind(|r| r["child"] == false).unwrap();
-    let event = last["body"]["messages"].as_array().unwrap().last().unwrap().to_string();
+    let last = requests.iter().rfind(|r| r.at("child") == false).unwrap();
+    let event = last.at("body").at("messages").as_array().unwrap().last().unwrap().to_string();
     assert!(
         event.contains("<runtime_event kind=\\\"child_done\\\"") && event.contains("status=\\\"cancelled\\\""),
         "{event}"
@@ -348,7 +349,7 @@ impl MemoryBackend for FakeBank {
     fn namespace(&self) -> String {
         "fake://bank".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({"session": ["ultron:session:s1"], "project": ["ultron:project:p1"]})
             .as_object()
             .unwrap()
@@ -356,36 +357,36 @@ impl MemoryBackend for FakeBank {
     }
     fn recall(&self, request: &Value, _: &Signal) -> Result<Value, String> {
         self.calls.lock().unwrap().push(json!(["recall", request]));
-        let query = request["query"].as_str().unwrap_or_default().to_lowercase();
+        let query = request.at("query").as_str().unwrap_or_default().to_lowercase();
         let results: Vec<Value> = self
             .items
             .lock()
             .unwrap()
             .iter()
             .filter(|item| {
-                item["content"]
+                item.at("content")
                     .as_str()
                     .unwrap_or_default()
                     .to_lowercase()
                     .contains(&query)
             })
             .map(|item| {
-                json!({"id": item["document_id"], "text": item["content"], "tags": item["tags"],
-                    "document_id": item["document_id"], "type": "world", "metadata": item["metadata"]})
+                json!({"id": item.at("document_id"), "text": item.at("content"), "tags": item.at("tags"),
+                    "document_id": item.at("document_id"), "type": "world", "metadata": item.at("metadata")})
             })
             .collect();
         Ok(json!({"results": results}))
     }
     fn retain(&self, request: &Value, _: &Signal) -> Result<Value, String> {
         self.calls.lock().unwrap().push(json!(["retain", request]));
-        self.items.lock().unwrap().push(request["items"][0].clone());
+        self.items.lock().unwrap().push(request.at("items").idx(0).clone());
         Ok(json!({"success": true, "async": false}))
     }
     fn get(&self, id: &str, _: &Signal) -> Result<Value, String> {
         let items = self.items.lock().unwrap();
-        let item = items.iter().find(|item| item["document_id"] == id);
+        let item = items.iter().find(|item| item.at("document_id") == id);
         Ok(
-            json!({"id": id, "original_text": item.map(|i| i["content"].clone()), "tags": item.map(|i| i["tags"].clone())}),
+            json!({"id": id, "original_text": item.map(|i| i.at("content").clone()), "tags": item.map(|i| i.at("tags").clone())}),
         )
     }
     fn delete(&self, id: &str, _: &Signal) -> Result<Value, String> {
@@ -429,7 +430,7 @@ fn cli_composition_cell_calls_the_memory_api_on_the_injected_backend() {
         cwd: sandbox.cwd.clone(),
         home: sandbox.root.clone(),
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     // The session actor (what the session worker runs) with the backend injected, in this process.
     let root = sandbox.sessions_dir();
@@ -461,24 +462,24 @@ fn cli_composition_cell_calls_the_memory_api_on_the_injected_backend() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(ran["error"], Value::Null);
+    assert_eq!(ran.at("error"), Value::Null);
     let last = session_core::core::call(&core, session_core::core::Op::LastAssistantText).unwrap();
     let (done, closed) = std::sync::mpsc::channel();
     core.send(session_core::core::Input::Close(done)).unwrap();
     closed.recv().unwrap();
     actor.join().unwrap();
     let prompted_text = last.unwrap();
-    assert_eq!(prompted_text, "remembered");
+    assert_eq!(prompted_text.as_str(), Some("remembered"));
     let requests = seen.lock().unwrap().requests.clone();
     assert_only_rlm(&requests);
-    let result = tool_result_text(&requests[1]["body"], "toolu_m").unwrap();
+    let result = tool_result_text(requests[1].at("body").as_value(), "toolu_m").unwrap();
     assert_eq!(result, "stored session [{'ref': 'Cargo.toml'}]\n[('stored', True)]");
     let calls = bank.calls.lock().unwrap().clone();
     let retained = calls
         .iter()
-        .find(|c| c[0] == "retain")
+        .find(|c| c.idx(0) == "retain")
         .expect("the backend retained the memory");
-    assert_eq!(retained[1]["items"][0]["content"], "The build uses cargo workspaces");
+    assert_eq!(retained.idx(1).at("items").idx(0).at("content"), "The build uses cargo workspaces");
 }
 
 /// A bank that recalls the same project fact for every query and keeps every call.
@@ -491,7 +492,7 @@ impl MemoryBackend for RecallBank {
     fn namespace(&self) -> String {
         "fake://recall".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({"session": ["ultron:session:s1"], "project": ["ultron:project:p1"], "global": ["ultron:global:home"]})
             .as_object()
             .unwrap()
@@ -568,7 +569,7 @@ fn cli_composition_auto_memory_recalls_before_a_user_message() {
         cwd: sandbox.cwd.clone(),
         home: sandbox.root.clone(),
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let root = sandbox.sessions_dir();
     let repo = session_journal::SessionRepo::new(&root, session_journal::SystemClock::shared());
@@ -601,7 +602,7 @@ fn cli_composition_auto_memory_recalls_before_a_user_message() {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(ran["error"], Value::Null);
+        assert_eq!(ran.at("error"), Value::Null);
     }
     let (done, closed) = std::sync::mpsc::channel();
     core.send(session_core::core::Input::Close(done)).unwrap();
@@ -612,8 +613,8 @@ fn cli_composition_auto_memory_recalls_before_a_user_message() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|call| call[0] == "recall")
-        .map(|call| call[1]["query"].clone())
+        .filter(|call| call.idx(0) == "recall")
+        .map(|call| call.idx(1).at("query").clone())
         .collect();
     assert_eq!(
         recalls,
@@ -628,31 +629,31 @@ fn cli_composition_auto_memory_recalls_before_a_user_message() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|call| call[0] == "retain")
-        .map(|call| call[1]["items"][0].clone())
+        .filter(|call| call.idx(0) == "retain")
+        .map(|call| call.idx(1).at("items").idx(0).clone())
         .collect();
     assert_eq!(retains.len(), 1, "{retains:?}");
     assert_eq!(
-        retains[0]["document_id"],
+        retains[0].at("document_id"),
         format!("ultron:session:{session_id}:tail:start")
     );
     assert_eq!(
-        retains[0]["content"],
+        retains[0].at("content"),
         "- The user asks how to run this project's tests and lints."
     );
-    assert_eq!(retains[0]["update_mode"], "replace");
+    assert_eq!(retains[0].at("update_mode"), "replace");
     let requests = seen.lock().unwrap().requests.clone();
     let texts = |request: &Value| -> Vec<String> {
-        request["body"]["messages"]
+        request.at("body").at("messages")
             .as_array()
             .unwrap()
             .iter()
-            .filter(|m| m["role"] == "user")
-            .flat_map(|m| match &m["content"] {
+            .filter(|m| m.at("role") == "user")
+            .flat_map(|m| match m.at("content").as_value() {
                 Value::String(text) => vec![text.clone()],
                 Value::Array(blocks) => blocks
                     .iter()
-                    .filter_map(|b| b["text"].as_str().map(str::to_string))
+                    .filter_map(|b| b.at("text").as_str().map(str::to_string))
                     .collect(),
                 _ => Vec::new(),
             })
@@ -685,7 +686,7 @@ fn cli_composition_auto_memory_recalls_before_a_user_message() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|call| call[0] == "mental_model")
+        .filter(|call| call.idx(0) == "mental_model")
         .count();
     assert_eq!(
         briefs, 2,
@@ -707,20 +708,20 @@ fn cli_composition_sandbox_doctor_reports_isolation() {
     let (port, _seen) = mock_server(vec![], Naming::Fail);
     let sandbox = sandboxed(port);
     let output = run(&sandbox, &["sandbox", "doctor"]);
-    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
-    assert_eq!(report["mode"], "auto");
-    assert_eq!(output.status.code(), Some(i32::from(report["ok"] != true)));
-    if !report["mechanism"].is_null() {
+    let report: Value = ultron_json::from_json_str(&stdout(&output)).unwrap();
+    assert_eq!(report.at("mode"), "auto");
+    assert_eq!(output.status.code(), Some(i32::from(report.at("ok") != true)));
+    if !report.at("mechanism").is_null() {
         // The self-check tried the escapes: the project is writable, the home and the system are not.
-        assert_eq!(report["selfCheck"]["project"], "writable", "{report:#}");
-        assert_eq!(report["selfCheck"]["home"], "read-only", "{report:#}");
-        assert_eq!(report["selfCheck"]["system"], "read-only", "{report:#}");
+        assert_eq!(report.at("selfCheck").at("project"), "writable", "{report:#}");
+        assert_eq!(report.at("selfCheck").at("home"), "read-only", "{report:#}");
+        assert_eq!(report.at("selfCheck").at("system"), "read-only", "{report:#}");
     }
     std::fs::write(sandbox.agent_dir.join("settings.json"), r#"{"sandbox":{"mode":"off"}}"#).unwrap();
     let off = run(&sandbox, &["sandbox", "doctor"]);
-    let report: Value = serde_json::from_str(&stdout(&off)).unwrap();
+    let report: Value = ultron_json::from_json_str(&stdout(&off)).unwrap();
     assert_eq!(
-        (report["mode"].as_str(), report["ok"].as_bool()),
+        (report.at("mode").as_str(), report.at("ok").as_bool()),
         (Some("off"), Some(true))
     );
     assert_eq!(off.status.code(), Some(0));
@@ -757,7 +758,7 @@ fn cli_composition_lane_declares_exactly_the_rlm_tool() {
         cwd: sandbox.cwd.clone(),
         home: sandbox.root.clone(),
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = session_core::compose::Runtime::new(
         &env,
@@ -798,7 +799,7 @@ fn cli_composition_cell_reaches_the_lane_api() {
     let requests = seen.lock().unwrap().requests.clone();
     // The lane running this cell is busy; the opened one is idle; the running cell is listed.
     assert_eq!(
-        tool_result_text(&requests[1]["body"], "toolu_l").unwrap(),
+        tool_result_text(requests[1].at("body").as_value(), "toolu_l").unwrap(),
         "[('main', True), ('side', False)]\n['main']"
     );
 }
@@ -851,17 +852,17 @@ fn cli_composition_worktree_subagent_has_its_own_directory_and_prompt() {
     let output = run(&sandbox, &["-p", "--model", MODEL, "delegate"]);
     assert_eq!(stdout(&output), "parent done\n", "{}", stderr(&output));
     let requests = seen.lock().unwrap().clone();
-    let child: Vec<&Value> = requests.iter().filter(|r| r["child"] == true).collect();
+    let child: Vec<&Value> = requests.iter().filter(|r| r.at("child") == true).collect();
     assert_eq!(child.len(), 2);
     let cwd = sandbox.cwd.display().to_string();
-    let worktree = tool_result_text(&child[1]["body"], "toolu_cwd").unwrap();
+    let worktree = tool_result_text(child[1].at("body").as_value(), "toolu_cwd").unwrap();
     assert_ne!(worktree, cwd, "the child runs in its own worktree");
     assert!(
         worktree.starts_with(&format!("{cwd}/.git/ultron-worktrees/")) && worktree.contains("-scout-"),
         "{worktree}"
     );
     // Its system prompt names the worktree, not the parent's checkout.
-    let system = child[0]["body"]["system"].to_string();
+    let system = child[0].at("body").at("system").to_string();
     assert!(system.contains(&worktree), "{system}");
     assert!(
         !system.contains(&format!("{cwd}\\n")) && !system.contains(&format!("{cwd}<")),

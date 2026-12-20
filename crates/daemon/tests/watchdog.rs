@@ -1,9 +1,9 @@
 //! The worker's run watchdog (crates/daemon `watchdog`), the restart backoff of crashed workers and the
 //! session-in-use message (`SessionInUseError` of session-worker-manager.ts).
 
+use crate::common::JsonExt;
 use daemon::watchdog::{Change, DEFAULT_STUCK_AFTER, Progress, stuck_after};
 use daemon::workers::{RESTART_MAX_DELAY, restart_delay};
-use serde_json::json;
 use std::time::Duration;
 
 #[test]
@@ -37,7 +37,7 @@ fn daemon_watchdog_tracks_runs_and_flags_a_run_without_progress() {
         progress.event(&json!({"type": "tool_end", "runId": "r1"}), 3_100),
         Change::Unstuck
     );
-    assert_eq!(progress.health(3_100, after)["stuck"], false);
+    assert_eq!(progress.health(3_100, after).at("stuck").as_bool(), Some(false));
     // Another run's end does not end this one.
     assert_eq!(
         progress.event(&json!({"type": "run_end", "runId": "r0"}), 3_200),

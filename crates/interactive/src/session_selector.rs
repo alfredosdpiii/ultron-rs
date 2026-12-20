@@ -10,10 +10,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use theme::{Bg, Fg, Theme};
-use tui::KeybindingsManager;
-use tui::fuzzy_match;
+use tui::keybindings::KeybindingsManager;
+use tui::fuzzy::fuzzy_match;
 use tui::{Component, Text};
-use tui::{Input, InputEvent};
+use tui::input::{Input, InputEvent};
 use tui::{truncate_to_width, visible_width};
 
 use crate::components::{bold, key_hint, key_text};
@@ -47,14 +47,14 @@ enum Token {
 }
 
 /// `parseSearchQuery`: `None` when the query cannot match (an empty or invalid `re:`).
-fn parse_query(query: &str) -> Option<Result<Vec<Token>, fancy_regex::Regex>> {
+fn parse_query(query: &str) -> Option<Result<Vec<Token>, ultron_regex::Regex>> {
     let trimmed = query.trim();
     if let Some(pattern) = trimmed.strip_prefix("re:") {
         let pattern = pattern.trim();
         if pattern.is_empty() {
             return None;
         }
-        return fancy_regex::Regex::new(&format!("(?i){pattern}")).ok().map(Err);
+        return ultron_regex::Regex::new(&format!("(?i){pattern}")).ok().map(Err);
     }
     let mut tokens = Vec::new();
     let mut buf = String::new();
@@ -99,11 +99,11 @@ fn search_text(s: &SessionListing) -> String {
 }
 
 /// `matchSession`: whether it matches and its score (lower is better).
-fn match_session(s: &SessionListing, parsed: &Result<Vec<Token>, fancy_regex::Regex>) -> Option<f64> {
+fn match_session(s: &SessionListing, parsed: &Result<Vec<Token>, ultron_regex::Regex>) -> Option<f64> {
     let text = search_text(s);
     match parsed {
         Err(regex) => {
-            let found = regex.find(&text).ok().flatten()?;
+            let found = regex.find(&text)?;
             Some(text[..found.start()].encode_utf16().count() as f64 * 0.1)
         }
         Ok(tokens) => {
@@ -700,14 +700,14 @@ impl SessionSelector {
 impl SessionSelector {
     /// `SessionSelectorComponent.handleMouse` (a `Container`): only the rename panel's `Input` takes the mouse (a
     /// press moves its cursor); the session list and its search line (`SessionList`) read none.
-    pub fn handle_mouse(&mut self, event: &tui::MouseEvent) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, event: &tui::mouse::MouseEvent) -> Option<tui::mouse::MouseResult> {
         let (_, input) = self.rename.as_mut()?;
         let top = 3 + Text::new(&bold("Rename Session"), 1, 0, None).render(event.width).len() as i64 + 1;
         let rows = input.render(event.width).len() as i64;
         if event.y < top || event.y >= top + rows {
             return None;
         }
-        let local = tui::MouseEvent {
+        let local = tui::mouse::MouseEvent {
             y: event.y - top,
             ..*event
         };

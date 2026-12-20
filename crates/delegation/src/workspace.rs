@@ -6,12 +6,13 @@
 //! never listed, deleted tracked files still are); outside one the directory is walked without following links,
 //! skipping dependency and cache directories. Both are bounded; a snapshot that hit the bound is `complete: false`.
 
+use crate::json_ext::JsonExt;
 use crate::verdict::workspace_path;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::JsonValue as Value;
 
 const MAX_SNAPSHOT_ENTRIES: usize = 200_000;
 pub const DEFAULT_WALK_IGNORE: [&str; 12] = [
@@ -54,7 +55,7 @@ pub struct WorkspaceDiff {
 fn signature(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(path).map_or_default(|t| t.display().to_string());
+        let target = std::fs::read_link(path).map_or_else(|_| Default::default(), |t| t.display().to_string());
         return Some(format!("l:{target}"));
     }
     if meta.is_dir() {
@@ -143,7 +144,10 @@ pub fn snapshot_workspace(cwd: &Path) -> WorkspaceSnapshot {
             let complete = listed.len() <= MAX_SNAPSHOT_ENTRIES;
             (
                 "git",
-                listed.into_iter().take(MAX_SNAPSHOT_ENTRIES).collect::<Vec<_>>(),
+                listed
+                    .into_iter()
+                    .take(MAX_SNAPSHOT_ENTRIES)
+                    .collect::<Vec<_>>(),
                 complete,
             )
         }
@@ -165,7 +169,10 @@ pub fn snapshot_workspace(cwd: &Path) -> WorkspaceSnapshot {
 }
 
 /// What changed between two snapshots of the same directory.
-pub fn diff_snapshots(before: &WorkspaceSnapshot, after: &WorkspaceSnapshot) -> Result<WorkspaceDiff, String> {
+pub fn diff_snapshots(
+    before: &WorkspaceSnapshot,
+    after: &WorkspaceSnapshot,
+) -> Result<WorkspaceDiff, String> {
     if before.root != after.root {
         return Err("Snapshots describe different directories".into());
     }
@@ -186,7 +193,12 @@ pub fn diff_snapshots(before: &WorkspaceSnapshot, after: &WorkspaceSnapshot) -> 
         .filter(|p| !after.entries.contains_key(*p))
         .cloned()
         .collect();
-    diff.changed = [diff.added.clone(), diff.modified.clone(), diff.deleted.clone()].concat();
+    diff.changed = [
+        diff.added.clone(),
+        diff.modified.clone(),
+        diff.deleted.clone(),
+    ]
+    .concat();
     diff.changed.sort();
     Ok(diff)
 }
@@ -197,7 +209,11 @@ fn covers(declared: &str, changed: &str) -> bool {
 }
 
 fn listed(snapshot: &WorkspaceSnapshot, path: &str) -> bool {
-    snapshot.entries.contains_key(path) || snapshot.entries.keys().any(|e| e.starts_with(&format!("{path}/")))
+    snapshot.entries.contains_key(path)
+        || snapshot
+            .entries
+            .keys()
+            .any(|e| e.starts_with(&format!("{path}/")))
 }
 
 fn classify_declared_files(
@@ -241,7 +257,9 @@ fn find_unreported_files(
         .collect();
     diff.changed
         .iter()
-        .filter(|path| !declared.iter().any(|d| covers(d, path)) && !explained.iter().any(|e| covers(e, path)))
+        .filter(|path| {
+            !declared.iter().any(|d| covers(d, path)) && !explained.iter().any(|e| covers(e, path))
+        })
         .cloned()
         .collect()
 }
@@ -258,7 +276,8 @@ pub fn check_files(
     concurrent: &[String],
 ) -> Value {
     let root = workspace.display().to_string();
-    let (unobserved, unlisted) = classify_declared_files(changed_files, workspace, &root, before, after, diff);
+    let (unobserved, unlisted) =
+        classify_declared_files(changed_files, workspace, &root, before, after, diff);
     let unreported = find_unreported_files(changed_files, &root, diff, explained);
     let outcome = if !unobserved.is_empty() {
         "contradicted"
@@ -276,10 +295,13 @@ pub fn check_files(
         "concurrent": take(concurrent),
     });
     if outcome == "unchecked" {
-        check["reason"] = json!("the workspace has more files than a snapshot records");
+        check.set(
+            "reason",
+            json!("the workspace has more files than a snapshot records"),
+        );
     }
     if unreported.len() > LISTED {
-        check["unreportedCount"] = json!(unreported.len());
+        check.set("unreportedCount", json!(unreported.len()));
     }
     check
 }

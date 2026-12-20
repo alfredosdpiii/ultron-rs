@@ -13,6 +13,7 @@
 //!
 //! Sessions run against a scripted Anthropic server on loopback in a private home; nothing reads the real environment.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use agent::StreamFn;
@@ -22,7 +23,7 @@ use ai::{AssistantMessage, Body, HttpRequest, HttpResponse, SimpleStreamOptions,
 use harness::chat::{Models, StreamRequest};
 use harness::scheduler::Cancel;
 use p_session_support::{HANG, Log, overloaded, text, tool};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::core::{Input, Op};
 use session_core::lane::{self, Provider};
 use session_core::request_keys::{Keyed, Keys, Retrying};
@@ -93,7 +94,7 @@ fn server(mut script: Script) -> (u16, Arc<Log<Seen>>) {
             if reader.read_exact(&mut body).is_err() {
                 continue;
             }
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let body: Value = ultron_json::from_json_str(std::str::from_utf8(&body).unwrap_or_default()).unwrap_or(Value::Null);
             let index = kept.push(Seen { headers, body });
             let reply = script(index);
             let head = format!(
@@ -112,7 +113,7 @@ struct Session {
     actor: Option<std::thread::JoinHandle<()>>,
     seen: Arc<Log<Seen>>,
     cwd: std::path::PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 /// models.json: Anthropic and an `other` Anthropic-API provider (key `$OTHER_KEY`) on the scripted server.
@@ -132,7 +133,7 @@ fn session(
     settings: Option<Value>,
 ) -> Session {
     let (port, seen) = server(script);
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let (agent_dir, cwd) = (root.join("agent"), root.join("cwd"));
     std::fs::create_dir_all(&agent_dir).unwrap();
@@ -165,7 +166,7 @@ fn session(
         cwd: cwd.clone(),
         home: root,
         var: Arc::new(move |key| all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let sessions = agent_dir.join("experimental").join("sessions");
     let repo = session_journal::SessionRepo::new(&sessions, session_journal::SystemClock::shared());
@@ -255,7 +256,7 @@ fn private_env(dir: &Path, vars: &[(&str, &str)]) -> RunEnv {
 /// provider the requests carry that provider's own key, never the flag's.
 #[test]
 fn session_core_request_keys_api_key_is_only_the_starting_providers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let env = private_env(dir.path(), &[("GROQ_API_KEY", "groq-env")]);
     let keys = Keys::session(Some(flag_key()), "anthropic", &env);
     assert_eq!(keys.key("anthropic"), Some(flag_key()));
@@ -274,9 +275,9 @@ fn session_core_request_keys_api_key_is_only_the_starting_providers() {
     s.prompt("second");
     let seen = s.seen();
     assert_eq!(seen.len(), 2);
-    assert_eq!(seen[0].body["model"], "claude-sonnet-4-5");
+    assert_eq!(seen[0].body.at("model").as_str(), Some("claude-sonnet-4-5"));
     assert_eq!(seen[0].header("x-api-key"), Some(flag_key().as_str()));
-    assert_eq!(seen[1].body["model"], "m1");
+    assert_eq!(seen[1].body.at("model").as_str(), Some("m1"));
     assert_eq!(seen[1].header("x-api-key"), Some(other_key().as_str()));
 }
 
@@ -314,10 +315,10 @@ fn session_core_request_keys_mid_turn_switch_keeps_the_generations_key() {
     let seen = s.seen();
     assert_eq!(seen.len(), 3, "{seen:#?}");
     for request in &seen[..2] {
-        assert_eq!(request.body["model"], "claude-sonnet-4-5");
+        assert_eq!(request.body.at("model").as_str(), Some("claude-sonnet-4-5"));
         assert_eq!(request.header("x-api-key"), Some(flag_key().as_str()));
     }
-    assert_eq!(seen[2].body["model"], "m1");
+    assert_eq!(seen[2].body.at("model").as_str(), Some("m1"));
     assert_eq!(seen[2].header("x-api-key"), Some(other_key().as_str()));
 }
 
@@ -414,7 +415,7 @@ fn session_core_request_keys_durable_requests_send_their_options() {
     let context = TranscriptContext {
         messages: vec![user("hi")],
     };
-    let options: Map<String, Value> = json!({"maxTokens": 1234, "cacheRetention": "none", "timeoutMs": 5000})
+    let options: Map = json!({"maxTokens": 1234, "cacheRetention": "none", "timeoutMs": 5000})
         .as_object()
         .unwrap()
         .clone();
@@ -507,13 +508,9 @@ fn retried(fail: usize, error: &'static str, policy: ai::retry::RetryPolicy, abo
         signal.abort();
     }
     options.base.signal = Some(signal);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
     let context = TranscriptContext { messages: Vec::new() };
-    let message = runtime.block_on(stream.stream(&model_of("anthropic"), &context, &options, &mut sink));
+    let message = ultron_async::block_on(stream.stream(&model_of("anthropic"), &context, &options, &mut sink));
     let calls = *stream.inner.calls.lock().unwrap();
     (calls, message.stop_reason == ai::StopReason::Stop)
 }
@@ -538,7 +535,7 @@ fn session_core_request_keys_side_lanes_retry_transient_errors() {
     assert_eq!(retried(1, "Overloaded", off, false), (1, false));
     assert_eq!(retried(1, "Overloaded", policy, true), (1, false));
     // `settings.retry` as the settings name it (`maxRetries`, `baseDelayMs`; `enabled: false` turns it off).
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let agent = dir.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     let read = |settings: Value| {
@@ -568,16 +565,12 @@ fn session_core_request_keys_keyed_streams_resolve_per_request() {
         inner: KeptRef(kept.clone()),
         keys,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let context = TranscriptContext { messages: Vec::new() };
     let send = |provider: &str, key: Option<&str>| {
         let mut options = SimpleStreamOptions::default();
         options.base.api_key = key.map(str::to_string);
         let mut sink = |_: &ai::AssistantMessageEvent| {};
-        runtime.block_on(keyed.stream(&model_of(provider), &context, &options, &mut sink));
+        ultron_async::block_on(keyed.stream(&model_of(provider), &context, &options, &mut sink));
     };
     send("groq", None);
     *current.lock().unwrap() = Some("second".into());
@@ -635,10 +628,10 @@ fn session_core_request_keys_frames_follow_the_root_model_and_retry() {
     let seen = s.seen();
     assert_eq!(seen.len(), 4, "{seen:#?}");
     for request in &seen {
-        assert_eq!(request.body["model"], "m1");
+        assert_eq!(request.body.at("model").as_str(), Some("m1"));
         assert_eq!(request.header("x-api-key"), Some(other_key().as_str()));
     }
-    let result = seen[3].body["messages"].to_string();
+    let result = seen[3].body.at("messages").to_string();
     assert!(result.contains("hi there"), "{result}");
 }
 
@@ -670,15 +663,15 @@ fn session_core_request_keys_predict_follows_the_root_model() {
     let seen = s.seen();
     assert_eq!(seen.len(), 3, "{seen:#?}");
     assert!(
-        seen[1].body["system"].to_string().contains("typed function"),
+        seen[1].body.at("system").to_string().contains("typed function"),
         "{:#?}",
         seen[1].body
     );
     for request in &seen {
-        assert_eq!(request.body["model"], "m1");
+        assert_eq!(request.body.at("model").as_str(), Some("m1"));
         assert_eq!(request.header("x-api-key"), Some(other_key().as_str()));
     }
-    let result = seen[2].body["messages"].to_string();
+    let result = seen[2].body.at("messages").to_string();
     assert!(result.contains("doubled") && result.contains("succeeded"), "{result}");
 }
 
@@ -686,16 +679,16 @@ fn session_core_request_keys_predict_follows_the_root_model() {
 /// authenticates the model's next request (model-auth.json case 10: its `Authorization: Bearer`, no key).
 #[test]
 fn session_core_request_keys_login_applies_to_the_current_model() {
-    let fixture: Value = serde_json::from_str(include_str!("../../ai/fixtures/model-auth.json")).unwrap();
-    let spec = &fixture["cases"][10];
-    assert_eq!(spec["name"], "kimi oauth headers go out with the models.json headers");
-    let dir = tempfile::tempdir().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/ai/model-auth.json")).unwrap();
+    let spec = fixture.at("cases").idx(10);
+    assert_eq!(spec.at("name").as_str(), Some("kimi oauth headers go out with the models.json headers"));
+    let dir = crate::common::tempdir().unwrap();
     let env = private_env(dir.path(), &[("KIMI_HEADER", "k")]);
     let agent = dir.path().join("agent");
-    std::fs::write(agent.join("models.json"), spec["models"].to_string()).unwrap();
+    std::fs::write(agent.join("models.json"), spec.at("models").to_string()).unwrap();
     let model = lane::catalog_model("kimi-coding", "k3", &env).unwrap();
     // The login lands after the model was prepared.
-    std::fs::write(agent.join("auth.json"), spec["auth"].to_string()).unwrap();
+    std::fs::write(agent.join("auth.json"), spec.at("auth").to_string()).unwrap();
     let keys = Keys::session(None, &model.provider, &env);
     let transport = Recorder::default();
     let provider = Provider::new().with_transport(Arc::new(transport.clone()));
@@ -704,12 +697,8 @@ fn session_core_request_keys_login_applies_to_the_current_model() {
     let context = TranscriptContext {
         messages: vec![user("go")],
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    runtime.block_on(provider.stream(&model, &context, &options, &mut sink));
+    ultron_async::block_on(provider.stream(&model, &context, &options, &mut sink));
     let request = transport.requests.lock().unwrap().last().cloned().unwrap();
     let header = |name: &str| {
         request
@@ -718,9 +707,9 @@ fn session_core_request_keys_login_applies_to_the_current_model() {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
     };
-    let expected = &spec["calls"][0]["results"][0]["headers"];
-    assert_eq!(header("authorization").as_deref(), expected["Authorization"].as_str());
-    assert_eq!(header("x-kimi").as_deref(), expected["x-kimi"].as_str());
+    let expected = spec.at("calls").idx(0).at("results").idx(0).at("headers");
+    assert_eq!(header("authorization").as_deref(), expected.at("Authorization").as_str());
+    assert_eq!(header("x-kimi").as_deref(), expected.at("x-kimi").as_str());
     assert_eq!(header("x-api-key"), None);
 }
 
@@ -728,7 +717,7 @@ fn session_core_request_keys_login_applies_to_the_current_model() {
 /// check passes (amazon-bedrock.ts `bedrockAuth.resolve`, Vertex ADC), and no key is sent for them.
 #[test]
 fn session_core_request_keys_credential_env_logins_pass_the_key_check() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     std::fs::write(dir.path().join("adc.json"), "{}").unwrap();
     let env = private_env(dir.path(), &[]);
     let auth = json!({

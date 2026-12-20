@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ai_auth",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-catalog:ai_catalog",
+        "//crates/ai-types:ai_types",
+        "//crates/config",
+        "//crates/jsrt",
+        "//crates/signals",
+        "//ffi/proc_shim",
+        "//ffi/tls_crypto_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_encoding",
+        "//libs/ultron_hash",
+        "//libs/ultron_http",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+    ],
+)

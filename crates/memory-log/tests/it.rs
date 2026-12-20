@@ -1,9 +1,10 @@
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+mod common;
+
 use std::fs;
 
+use common::TempDir;
 use memory_log::{Error, EventFilter, EventRef, MemoryStore, NewEvent};
-use serde_json::{Map, json};
-use tempfile::tempdir;
+use ultron_json::{JsonMap, JsonValue};
 
 fn make_event(ts_ms: i64, role: &str, kind: &str, text: &str) -> NewEvent {
     NewEvent {
@@ -11,13 +12,13 @@ fn make_event(ts_ms: i64, role: &str, kind: &str, text: &str) -> NewEvent {
         role: role.to_string(),
         kind: kind.to_string(),
         text: text.to_string(),
-        meta: Map::new(),
+        meta: JsonMap::new(),
     }
 }
 
 #[test]
 fn append_and_rebuild_offsets() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     let mut store = MemoryStore::open(dir.path()).unwrap();
 
     for seq in 0..5 {
@@ -49,7 +50,7 @@ fn append_and_rebuild_offsets() {
 
 #[test]
 fn rejects_invalid_session_ids() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     let mut store = MemoryStore::open(dir.path()).unwrap();
 
     for bad_id in ["", "../escape", "a/b", r"a\b", "bad id"] {
@@ -62,7 +63,7 @@ fn rejects_invalid_session_ids() {
 
 #[test]
 fn bm25_search_and_snippets() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     let mut store = MemoryStore::open(dir.path()).unwrap();
 
     store
@@ -106,7 +107,7 @@ fn bm25_search_and_snippets() {
 
 #[test]
 fn list_sessions_and_summaries() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     let mut store = MemoryStore::open(dir.path()).unwrap();
 
     store
@@ -141,7 +142,7 @@ fn list_sessions_and_summaries() {
 
 #[test]
 fn structured_event_filter() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     let mut store = MemoryStore::open(dir.path()).unwrap();
 
     store
@@ -173,7 +174,7 @@ fn structured_event_filter() {
 
 #[test]
 fn hot_cache_ttl_and_invalidation() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     let mut store = MemoryStore::open(dir.path()).unwrap();
 
     let cite_loc = EventRef::new("sess-1", 42);
@@ -182,14 +183,14 @@ fn hot_cache_ttl_and_invalidation() {
     store
         .cache_put(
             "user.timezone",
-            json!("Europe/Lisbon"),
+            JsonValue::from("Europe/Lisbon"),
             vec![cite_loc.clone()],
             1000,
             None,
         )
         .unwrap();
     store
-        .cache_put("user.coffee", json!("Blue Bottle"), vec![cite_coffee], 1000, Some(2000))
+        .cache_put("user.coffee", JsonValue::from("Blue Bottle"), vec![cite_coffee], 1000, Some(2000))
         .unwrap();
 
     // Access user.timezone twice so it ranks above user.coffee.
@@ -216,7 +217,7 @@ fn hot_cache_ttl_and_invalidation() {
 
 #[test]
 fn persisted_index_loads_incrementally() {
-    let dir = tempdir().unwrap();
+    let dir = TempDir::new("it");
     {
         let mut first = MemoryStore::open(dir.path()).unwrap();
         first
@@ -243,8 +244,8 @@ fn persisted_index_loads_incrementally() {
 }
 
 #[test]
-fn concurrent_saves_leave_a_readable_index() {
-    let dir = tempdir().unwrap();
+fn concurrent_saves_stay_readable() {
+    let dir = TempDir::new("it");
     let mut reader = MemoryStore::open(dir.path()).unwrap();
     reader
         .append("s-base", make_event(1, "user", "message", "baseline Porto note"))
@@ -255,18 +256,7 @@ fn concurrent_saves_leave_a_readable_index() {
     std::thread::scope(|scope| {
         for writer in 0..4 {
             let root = dir.path();
-            scope.spawn(move || {
-                let mut store = MemoryStore::open(root).unwrap();
-                for round in 0..10 {
-                    store
-                        .append(
-                            &format!("s-{writer}"),
-                            make_event(10 + round, "user", "message", &format!("writer{writer} round{round}")),
-                        )
-                        .unwrap();
-                    store.save_index().unwrap();
-                }
-            });
+            scope.spawn(move || write_rounds(root, writer));
         }
     });
 
@@ -288,6 +278,19 @@ fn concurrent_saves_leave_a_readable_index() {
             10,
             "every event of writer {writer} is searchable after racing saves"
         );
+    }
+}
+
+fn write_rounds(root: &std::path::Path, writer: usize) {
+    let mut store = MemoryStore::open(root).unwrap();
+    let session = format!("s-{writer}");
+
+    for round in 0..10 {
+        let text = format!("writer{writer} round{round}");
+        let event = make_event(10 + round, "user", "message", &text);
+
+        store.append(&session, event).unwrap();
+        store.save_index().unwrap();
     }
 }
 

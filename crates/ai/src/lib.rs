@@ -1,62 +1,33 @@
-//! Rust port of the provider layer of Ultron's `packages/ai`: the message model, stream events, every API
-//! implementation (Anthropic Messages, OpenAI Chat Completions/Responses/Codex Responses, Azure OpenAI Responses,
-//! Google, Vertex, Mistral, Bedrock Converse, pi-messages, Claude Code CLI, Claude subscription), provider auth with every OAuth flow,
-//! the images API, the built-in model catalog, user `models.json`, and env API keys.
-//!
-//! Evidence: the `fixtures/generate*.mjs` scripts run the TypeScript sources against canned HTTP/SSE responses through
-//! a stubbed `fetch` and record requests, events and results; the tests replay them here.
+//! Unified facade for the `ultron-ai` provider layer: re-exports all split `ai-*` crates
+//! (types, catalog, auth, Anthropic, OpenAI, Google/Bedrock/Mistral, Claude Code/Subscription)
+//! and dispatches `stream_simple` across every supported API.
 
-pub mod anthropic;
-pub mod antigravity;
-pub mod auth;
-pub mod aws;
-pub mod aws_credentials;
-pub mod azure_openai_responses;
-pub mod bedrock;
-pub mod claude_code;
-pub mod claude_code_cli;
-pub mod claude_subscription;
-pub mod cloudflare;
-pub mod constrained;
+#![forbid(unsafe_code)]
+
 pub mod dispatch;
-pub mod env;
-pub mod google;
-pub mod google_auth;
-pub mod google_shared;
-pub mod google_vertex;
-pub mod http;
-pub mod images;
-pub mod json;
-pub mod jsutil;
-pub mod mistral;
-pub mod model_config;
-pub mod model_refresh;
-pub mod model_registry;
-pub mod model_resolver;
-pub mod models;
-pub mod net;
-pub mod oauth;
-pub mod oauth_flow;
-pub mod oauth_kimi;
-pub mod oauth_login;
-pub mod oauth_meta;
-pub mod oauth_openrouter;
-pub mod oauth_radius;
-pub mod oauth_xai;
-pub mod openai_codex_responses;
-pub mod openai_completions;
-pub mod openai_responses;
-pub mod options;
-pub mod overflow;
-pub mod pi_messages;
-mod provider;
-pub mod retry;
-pub mod sse;
-pub mod transcript;
-pub mod types;
-pub mod web_search;
-pub mod websocket;
 
-pub use http::{AbortSignal, Body, HttpRequest, HttpResponse, ReqwestTransport, Transport};
-pub use options::{SimpleStreamOptions, StreamOptions, ThinkingBudgets};
-pub use types::*;
+pub use ai_anthropic::{anthropic, cloudflare, pi_messages};
+pub use ai_auth::{
+    auth, google_auth, oauth, oauth_flow, oauth_kimi, oauth_login, oauth_meta, oauth_openrouter,
+    oauth_radius, oauth_xai,
+};
+pub use ai_catalog::{
+    constrained, images, model_config, model_refresh, model_registry, model_resolver, models,
+};
+pub use ai_claude_sub::{claude_code, claude_code_cli, claude_subscription, web_search};
+pub use ai_google_bedrock::{
+    antigravity, aws, aws_credentials, bedrock, google, google_shared, google_vertex, mistral,
+};
+pub use ai_openai::{
+    azure_openai_responses,
+    openai_codex_responses,
+    openai_completions,
+    openai_responses,
+    websocket,
+};
+pub use ai_types::{
+    AbortSignal, Body, HttpRequest, HttpResponse, ReqwestTransport, SimpleStreamOptions,
+    StreamOptions, ThinkingBudgets, Transport, env, http, json, jsutil, net, options, overflow,
+    retry, sse, transcript, types,
+};
+pub use ai_types::types::*;

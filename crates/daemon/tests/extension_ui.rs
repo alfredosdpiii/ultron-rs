@@ -3,21 +3,22 @@
 //! answers settle the dialogs; timeouts and cancellation; a worker started for an interactive client queues UI for
 //! its first poll, and one that never arrives leaves dialogs with their defaults.
 
+use crate::common::JsonExt;
 use daemon::extension_ui::{BridgeUi, ExtensionUiBridge};
 use mcp::gateway::CommandUi;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::time::Duration;
 
-fn fields(value: Value) -> Map<String, Value> {
+fn fields(value: Value) -> Map {
     value.as_object().unwrap().clone()
 }
 
 fn methods(polled: &Value) -> Vec<String> {
-    polled["requests"]
+    polled.at("requests")
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["request"]["method"].as_str().unwrap().to_string())
+        .map(|i| i.at("request").at("method").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -37,15 +38,15 @@ fn daemon_extension_ui_without_a_client_dialogs_take_defaults_and_notifications_
     );
     assert_eq!(ui.input("t", "", &mcp::CancelToken::new()), None);
     ui.notify("dropped", "info");
-    assert_eq!(bridge.poll(None, Duration::ZERO)["requests"], json!([]));
+    assert_eq!(bridge.poll(None, Duration::ZERO).at("requests"), &json!([]));
     // Not kept for a later client either: nothing was queued from the start.
-    assert_eq!(bridge.poll(Some(0), Duration::ZERO)["requests"], json!([]));
+    assert_eq!(bridge.poll(Some(0), Duration::ZERO).at("requests"), &json!([]));
 }
 
 #[test]
 fn daemon_extension_ui_a_serving_client_gets_requests_in_order_and_answers_them() {
     let bridge = ExtensionUiBridge::new(false);
-    let cursor = bridge.poll(None, Duration::ZERO)["cursor"].as_u64();
+    let cursor = bridge.poll(None, Duration::ZERO).at("cursor").as_u64();
     let ui = BridgeUi(bridge.clone());
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| bridge.poll(cursor, Duration::from_secs(120)));
@@ -53,27 +54,27 @@ fn daemon_extension_ui_a_serving_client_gets_requests_in_order_and_answers_them(
         let first = waiting.join().unwrap();
         let picked = scope.spawn(|| ui.select("Pick", &["a".into(), "b".into()]));
         // The dialog is offered to the next poll after the notification.
-        let after = first["cursor"].as_u64();
+        let after = first.at("cursor").as_u64();
         let second = bridge.poll(after, Duration::from_secs(120));
         assert_eq!(methods(&first), ["notify"]);
         assert_eq!(
-            first["requests"][0]["request"],
-            json!({"type": "extension_ui_request", "method": "notify", "message": "hello", "notifyType": "warning",
-                "id": first["requests"][0]["request"]["id"]})
+            first.at("requests").idx(0).at("request"),
+            &json!({"type": "extension_ui_request", "method": "notify", "message": "hello", "notifyType": "warning",
+                "id": first.at("requests").idx(0).at("request").at("id")})
         );
-        let select = second["requests"][0]["request"].clone();
+        let select = second.at("requests").idx(0).at("request").clone();
         assert_eq!(
-            (&select["method"], &select["title"], &select["options"]),
+            (select.at("method"), select.at("title"), select.at("options")),
             (&json!("select"), &json!("Pick"), &json!(["a", "b"]))
         );
         // Delivered requests are not repeated; the open dialog is still offered to a client that starts serving now.
         assert_eq!(
-            bridge.poll(second["cursor"].as_u64(), Duration::ZERO)["requests"],
-            json!([])
+            bridge.poll(second.at("cursor").as_u64(), Duration::ZERO).at("requests"),
+            &json!([])
         );
         let fresh = bridge.poll(None, Duration::ZERO);
-        assert_eq!(fresh["requests"][0]["request"]["id"], select["id"]);
-        bridge.respond(select["id"].as_str().unwrap(), json!({"value": "b"}));
+        assert_eq!(fresh.at("requests").idx(0).at("request").at("id"), select.at("id"));
+        bridge.respond(select.at("id").as_str().unwrap(), json!({"value": "b"}));
         assert_eq!(picked.join().unwrap().as_deref(), Some("b"));
         let confirmed = scope.spawn(|| {
             bridge.dialog(
@@ -82,9 +83,9 @@ fn daemon_extension_ui_a_serving_client_gets_requests_in_order_and_answers_them(
                 &|| false,
             )
         });
-        let third = bridge.poll(second["cursor"].as_u64(), Duration::from_secs(120));
+        let third = bridge.poll(second.at("cursor").as_u64(), Duration::from_secs(120));
         bridge.respond(
-            third["requests"][0]["request"]["id"].as_str().unwrap(),
+            third.at("requests").idx(0).at("request").at("id").as_str().unwrap(),
             json!({"cancelled": true}),
         );
         assert_eq!(confirmed.join().unwrap(), None);
@@ -128,17 +129,17 @@ fn daemon_extension_ui_an_expected_client_gets_what_was_queued_before_its_first_
     std::thread::scope(|scope| {
         let ui = BridgeUi(bridge.clone());
         let picked = scope.spawn(move || ui.select("Early", &["a".into(), "b".into()]));
-        let mut requests = bridge.poll(None, Duration::from_secs(1))["requests"]
+        let mut requests = bridge.poll(None, Duration::from_secs(1)).at("requests")
             .as_array()
             .unwrap()
             .clone();
         if requests.len() == 1 {
-            let cursor = requests[0]["seq"].as_u64();
+            let cursor = requests[0].at("seq").as_u64();
             let next = bridge.poll(cursor, Duration::from_secs(30));
-            requests.extend(next["requests"].as_array().unwrap().iter().cloned());
+            requests.extend(next.at("requests").as_array().unwrap().iter().cloned());
         }
         assert_eq!(methods(&json!({ "requests": requests })), ["setStatus", "select"]);
-        bridge.respond(requests[1]["request"]["id"].as_str().unwrap(), json!({"value": "a"}));
+        bridge.respond(requests[1].at("request").at("id").as_str().unwrap(), json!({"value": "a"}));
         assert_eq!(picked.join().unwrap().as_deref(), Some("a"));
     });
     bridge.close();
@@ -162,7 +163,7 @@ fn daemon_extension_ui_an_expected_client_that_never_arrives_leaves_dialogs_with
 #[test]
 fn daemon_extension_ui_buffered_notifications_are_dropped_once_the_client_stops_polling() {
     let bridge = ExtensionUiBridge::new(false);
-    let cursor = bridge.poll(None, Duration::ZERO)["cursor"].as_u64();
+    let cursor = bridge.poll(None, Duration::ZERO).at("cursor").as_u64();
     BridgeUi(bridge.clone()).notify("kept while serving", "info");
     assert_eq!(bridge.buffered_events(), 1);
     // Nobody polls: after the serving grace the buffered notification is gone, so a client that comes back later
@@ -176,6 +177,6 @@ fn daemon_extension_ui_buffered_notifications_are_dropped_once_the_client_stops_
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!bridge.serving());
-    assert_eq!(bridge.poll(cursor, Duration::ZERO)["requests"], json!([]));
+    assert_eq!(bridge.poll(cursor, Duration::ZERO).at("requests"), &json!([]));
     bridge.close();
 }

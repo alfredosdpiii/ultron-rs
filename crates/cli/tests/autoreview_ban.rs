@@ -2,6 +2,7 @@
 //! through `autoreview_cli::run_command_with` against the in-memory fake GitHub of crates/review/tests/github_common
 //! (FakeHub behind the injected runner, a scripted engine). A private agent dir; no network, no real gh, no model.
 
+use crate::json_ext::JsonExt;
 use crate::github_common;
 
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::sync::Arc;
 
 use cli::autoreview_cli::{Overrides, run_command_with};
 use github_common::{BOT, FakeEngine, FakeHub, FakePull, Notification};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn env_for(dir: &Path) -> cli::Env {
     let agent = dir.join("agent");
@@ -27,7 +28,7 @@ fn env_for(dir: &Path) -> cli::Env {
             "HOME" => Some(home.display().to_string()),
             _ => None,
         }),
-        package: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+        package: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
     }
 }
 
@@ -39,7 +40,7 @@ fn run(env: &cli::Env, overrides: &Overrides, args: &[&str]) -> (i32, String, St
 }
 
 fn settings(dir: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(dir.join("agent/settings.json")).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(dir.join("agent/settings.json")).unwrap()).unwrap()
 }
 
 fn seed(dir: &Path, settings: Value) {
@@ -59,7 +60,7 @@ fn hub_with_pull(author: &str) -> Arc<FakeHub> {
 
 #[test]
 fn cli_autoreview_ban_unban_and_bans_write_the_global_settings() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let env = env_for(dir.path());
     seed(dir.path(), json!({"theme": "dark", "autoreview": {"model": "p/m"}}));
     let none = Overrides::default();
@@ -113,7 +114,7 @@ fn cli_autoreview_ban_unban_and_bans_write_the_global_settings() {
     let (code, out, _) = run(&env, &none, &["bans", "--json"]);
     assert_eq!(code, 0);
     assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap(),
+        ultron_json::parse(&out).unwrap(),
         json!({"bryandlp-boost": ["lepmoran-boostkh"], "*": ["Spammer"], "ghe.example.com/work": ["intern"]})
     );
 
@@ -177,7 +178,7 @@ fn cli_autoreview_ban_unban_and_bans_write_the_global_settings() {
 /// past the pull request, nothing is posted, the engine is not called.
 #[test]
 fn cli_autoreview_review_of_a_banned_author_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let env = env_for(dir.path());
     seed(
         dir.path(),
@@ -203,7 +204,7 @@ fn cli_autoreview_review_of_a_banned_author_is_refused() {
 /// file the daemon re-reads.
 #[test]
 fn cli_autoreview_status_shows_the_bans_and_once_skips_a_banned_author() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let env = env_for(dir.path());
     seed(dir.path(), json!({"autoreview": {"ban": {"*": ["lepmoran-boostkh"]}}}));
     let hub = hub_with_pull("lepmoran-boostkh");
@@ -221,15 +222,15 @@ fn cli_autoreview_status_shows_the_bans_and_once_skips_a_banned_author() {
     );
     let (_, out, _) = run(&env, &overrides, &["status", "--json"]);
     assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap()["ban"],
+        ultron_json::parse(&out).unwrap().at("ban"),
         json!({"*": ["lepmoran-boostkh"]})
     );
 
     let (code, out, err) = run(&env, &overrides, &["once", "--json"]);
     assert_eq!(code, 0, "{err}");
-    let reviews = serde_json::from_str::<Value>(&out).unwrap()["reviews"].clone();
-    assert_eq!(reviews[0]["kind"], "skipped");
-    assert_eq!(reviews[0]["reason"], "author banned: lepmoran-boostkh");
+    let reviews = ultron_json::parse(&out).unwrap().at("reviews").clone();
+    assert_eq!(reviews.idx(0).at("kind"), "skipped");
+    assert_eq!(reviews.idx(0).at("reason"), "author banned: lepmoran-boostkh");
     // The daemon's log (its file; its stderr is the process's own).
     let logs = dir.path().join("agent/autoreview/logs");
     let logged: String = std::fs::read_dir(&logs)

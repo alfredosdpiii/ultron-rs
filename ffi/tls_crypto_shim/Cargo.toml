@@ -1,0 +1,10 @@
+[package]
+name = "tls_crypto_shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Audited FFI leaf over the system OpenSSL; unsafe is confined to `sys`
+# plus the handshake and IO calls in `tls`.
+[lints.rust]
+unsafe_code = "allow"

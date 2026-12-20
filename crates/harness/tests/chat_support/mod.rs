@@ -2,26 +2,30 @@
 //! (cells named by their code: `hold` waits for its gate and returns its scripted result), live settings, and
 //! transcript helpers. Every conversation's model is `faux/faux-1`.
 
-#![allow(dead_code, reason = "shared test helper used across integration test binaries")]
+#![allow(
+    dead_code,
+    reason = "shared test helper used across integration test binaries"
+)]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use ai::{Message, Tool, UserContent, UserMessageContent};
+use ai_types::{Message, Tool, UserContent, UserMessageContent};
 use durable::{ConversationId, EntryRecord, Storage, SubmissionRecord};
 use harness::chat::faux::{Faux, FauxOptions};
 use harness::chat::host_ops::HostOps;
 use harness::chat::{
-    AgentChange, CellCall, CellExecutor, CellProgress, CellResult, ChatHarness, ChatOptions, Conversation, Hooks,
-    Models, Replay, SectionSource, Settings, Submission,
+    AgentChange, CellCall, CellExecutor, CellProgress, CellResult, ChatHarness, ChatOptions,
+    Conversation, Hooks, Models, Replay, SectionSource, Settings, Submission,
 };
 use harness::scheduler::{Cancel, HarnessError, Registry};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
-use super::support::{eventually, js};
+use super::support::{JsonAt, eventually, js};
 
 /// A cell body run against the Harness's host operations.
-pub type CellBody = Arc<dyn Fn(&HostOps, &CellCall, &Cancel) -> Result<CellResult, String> + Send + Sync>;
+pub type CellBody =
+    Arc<dyn Fn(&HostOps, &CellCall, &Cancel) -> Result<CellResult, String> + Send + Sync>;
 
 /// What a scripted cell does: publish `output` chunks, wait for `gate` (or cancellation), then return `result`.
 #[derive(Clone, Default)]
@@ -102,7 +106,12 @@ impl CellExecutor for ScriptCells {
             .unwrap_or_default()
     }
 
-    fn execute(&self, call: &CellCall, progress: &CellProgress, signal: &Cancel) -> Result<CellResult, String> {
+    fn execute(
+        &self,
+        call: &CellCall,
+        progress: &CellProgress,
+        signal: &Cancel,
+    ) -> Result<CellResult, String> {
         self.runs.lock().unwrap().push(call.code().to_owned());
         let script = self.scripts.lock().unwrap().get(call.code()).cloned();
         let Some(script) = script else {
@@ -204,17 +213,25 @@ impl Setup {
 }
 
 /// Open a ChatHarness over `storage` and return its root, configured with the faux model on first creation.
-pub fn open_chat(storage: impl Storage + Send + 'static, setup: &Setup) -> (ChatHarness, Conversation) {
+pub fn open_chat(
+    storage: impl Storage + Send + 'static,
+    setup: &Setup,
+) -> (ChatHarness, Conversation) {
     let models: Arc<dyn Models> = match &setup.models {
         Some(models) => models.clone(),
         None => Arc::new(setup.faux.clone()),
     };
     let mut options = ChatOptions::new(setup.registry.clone(), models, setup.cells.clone());
     options.sections = setup.sections.clone();
+
     let settings = setup.settings.clone();
     options.settings = Some(Arc::new(move || settings.lock().unwrap().clone()));
+
     let reports = setup.reports.clone();
-    options.on_report = Some(Arc::new(move |error| reports.lock().unwrap().push(error.clone())));
+    options.on_report = Some(Arc::new(move |error| {
+        reports.lock().unwrap().push(error.clone())
+    }));
+
     let now = setup.now.clone();
     options.now = Some(Arc::new(move || {
         Ok(now.lock().unwrap().unwrap_or_else(|| {
@@ -224,10 +241,13 @@ pub fn open_chat(storage: impl Storage + Send + 'static, setup: &Setup) -> (Chat
                 .as_millis() as u64
         }))
     }));
+
     options.hooks = setup.hooks.clone();
     let chat = ChatHarness::open(storage, options).unwrap();
     *setup.cells.ops.lock().unwrap() = Some(HostOps::new(chat.clone()));
-    let root = chat.root(Some(&AgentChange::model(Faux::model_ref()))).unwrap();
+    let root = chat
+        .root(Some(&AgentChange::model(Faux::model_ref())))
+        .unwrap();
     (chat, root)
 }
 
@@ -243,7 +263,7 @@ pub fn text_of(message: &Message) -> Option<String> {
             }),
         },
         Message::Assistant(assistant) => assistant.content.iter().find_map(|block| match block {
-            ai::AssistantContent::Text(text) => Some(text.text.clone()),
+            ai_types::AssistantContent::Text(text) => Some(text.text.clone()),
             _ => None,
         }),
         Message::ToolResult(result) => result.content.iter().find_map(|block| match block {
@@ -258,7 +278,7 @@ pub fn first_message(entry: &EntryRecord) -> Option<Message> {
         .model
         .as_ref()
         .and_then(|model| model.first())
-        .and_then(|message| serde_json::from_value(message.clone()).ok())
+        .and_then(|message| <Message as ultron_json::JsonDecode>::from_json(message).ok())
 }
 
 /// Kind and text of each entry, skipping system entries (upstream `transcript()`).
@@ -294,7 +314,14 @@ pub fn live(chat: &ChatHarness, conversation_id: ConversationId) -> Value {
 
 /// Wait until the first slot of the round runs.
 pub fn tool_running(chat: &ChatHarness, conversation: &Conversation) {
-    eventually(|| live(chat, conversation.id)["tools"][0]["status"] == "running");
+    eventually(|| {
+        live(chat, conversation.id)
+            .at("tools")
+            .idx(0)
+            .at("status")
+            .as_str()
+            == Some("running")
+    });
 }
 
 pub fn status(submission: &Submission) -> Value {

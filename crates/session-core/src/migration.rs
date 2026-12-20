@@ -18,10 +18,11 @@
 //! The native file is byte-for-byte what the TypeScript product writes for the same Pi file
 //! (`fixtures/migration/migration.json`).
 
+use crate::json_ext::JsonExt;
 use crate::pi_view::{native_session_as_pi, native_to_pi_entry};
 use delegation::usage::{Measurement, UsageLedger, UsageOptions};
 use kernel::store::DocumentStore;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_file::{Leaf, SessionManager, SystemEnv, build_context_entries, build_session_context, entry_messages, js};
 use session_journal::ns::{BRANCH_TIP, ENTRY_LABEL, LANE_CONFIG, LANE_STATE, SESSION_NAME, USAGE_ROOT};
 use session_journal::{Clock, SessionRepo, SharedClock, SystemClock, Write};
@@ -86,7 +87,7 @@ fn parse_timestamp(value: Option<&Value>, fallback: i64) -> i64 {
 }
 
 /// Copy `key` of `from` into `out` when it is present (JavaScript drops `undefined` fields).
-fn put(out: &mut Map<String, Value>, key: &str, from: &Value) {
+fn put(out: &mut Map, key: &str, from: &Value) {
     if let Some(value) = from.get(key) {
         out.insert(key.into(), value.clone());
     }
@@ -214,7 +215,7 @@ fn remap(entry: &mut Value, mapping: &HashMap<String, String>) {
         "targetId"
     };
     if let Some(next) = str_of(entry, field).and_then(|target| mapping.get(target)) {
-        entry[field] = json!(next);
+        entry.set(field, json!(next));
     }
 }
 
@@ -321,8 +322,8 @@ fn clone_path_prefix(
         mapping.insert(original_id.clone(), id.clone());
         copy_of.insert(id.clone(), source);
         let mut copy = (*original).clone();
-        copy["id"] = json!(id);
-        copy["parentId"] = parent;
+        copy.set("id", json!(id));
+        copy.set("parentId", parent);
         copies.insert(original_id, copy);
         parent = json!(id);
     }
@@ -369,7 +370,7 @@ fn rebuild_entries_with_copies(
         let id = id_of(&entry).to_string();
         if moved.contains(&id) {
             if id == head {
-                entry["parentId"] = parent.clone();
+                entry.set("parentId", parent.clone());
             }
             remap(&mut entry, mapping);
         }
@@ -386,8 +387,8 @@ fn pi_usage_entries(entries: &[&Value]) -> Vec<(i64, Value)> {
     for entry in entries {
         let usage = match type_of(entry) {
             "usage" | "compaction" | "branch_summary" => entry.get("usage"),
-            "message" if matches!(str_of(&entry["message"], "role"), Some("assistant" | "toolResult")) => {
-                entry["message"].get("usage")
+            "message" if matches!(str_of(entry.at("message"), "role"), Some("assistant" | "toolResult")) => {
+                entry.at("message").get("usage")
             }
             _ => None,
         };
@@ -467,11 +468,11 @@ fn plan_compaction_tail(entries: &[Value], tree: &PiTree, compaction: &Value, ed
         .collect()
 }
 
-fn object(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
+fn object(pairs: Vec<(&str, Value)>) -> Map {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
-fn edited_message_body(message: &Value, edit: Option<&Value>) -> Map<String, Value> {
+fn edited_message_body(message: &Value, edit: Option<&Value>) -> Map {
     match edit {
         None => object(vec![("type", json!("message")), ("message", message.clone())]),
         Some(Value::Null) => object(vec![
@@ -489,11 +490,11 @@ fn edited_message_body(message: &Value, edit: Option<&Value>) -> Map<String, Val
     }
 }
 
-fn to_native_entry_body(entry: &Value, plan: &ImportPlan) -> Map<String, Value> {
+fn to_native_entry_body(entry: &Value, plan: &ImportPlan) -> Map {
     let edit = plan.message_edits.get(id_of(entry)).cloned().flatten();
     let mut out = Map::new();
     match type_of(entry) {
-        "message" => return edited_message_body(&entry["message"], edit.as_ref()),
+        "message" => return edited_message_body(entry.at("message"), edit.as_ref()),
         "custom_message" => {
             let mut message = Map::new();
             message.insert("role".into(), json!("custom"));
@@ -535,7 +536,7 @@ fn to_native_entry_body(entry: &Value, plan: &ImportPlan) -> Map<String, Value> 
         other => {
             let mut data = entry.as_object().cloned().unwrap_or_default();
             for key in ["type", "id", "parentId", "timestamp"] {
-                data.shift_remove(key);
+                data.remove(key);
             }
             out.insert("type".into(), json!("custom"));
             out.insert(
@@ -557,7 +558,7 @@ fn from_hook(entry: &Value) -> Value {
 }
 
 /// `reproducesPiEntry`: whether export rebuilds exactly this Pi entry from its native entry.
-fn reproduces_pi_entry(original: &Value, native: &Map<String, Value>, timestamp: i64) -> bool {
+fn reproduces_pi_entry(original: &Value, native: &Map, timestamp: i64) -> bool {
     if native.get("type").and_then(Value::as_str) == Some("compaction") {
         return false;
     }
@@ -597,10 +598,12 @@ impl ImportResult {
     /// The TypeScript result object.
     pub fn to_json(&self) -> Value {
         let counted = |items: &[(String, usize)]| -> Value {
-            items
-                .iter()
-                .map(|(kind, count)| json!({"type": kind, "count": count}))
-                .collect()
+            Value::Array(
+                items
+                    .iter()
+                    .map(|(kind, count)| json!({"type": kind, "count": count}))
+                    .collect(),
+            )
         };
         json!({
             "sessionId": self.session_id,
@@ -782,7 +785,7 @@ fn write_imported_session(
     let meta_writes = build_import_metadata_writes(manager, &pi_entries, &tree);
     commits.commit(session, &meta_writes)?;
     let cost = reported.iter().fold(0.0, |total, (_, usage)| {
-        total + usage["cost"]["total"].as_f64().unwrap_or(0.0)
+        total + usage.at("cost").at("total").as_f64().unwrap_or(0.0)
     });
     Ok(ImportResult {
         session_id: session_id.to_string(),
@@ -868,10 +871,10 @@ fn import_usage_history(
         .iter()
         .map(|(at, usage)| {
             let measured = Measurement {
-                input_tokens: usage["input"].as_f64(),
-                output_tokens: usage["output"].as_f64(),
-                total_tokens: usage["totalTokens"].as_f64(),
-                cost: usage["cost"]["total"].as_f64(),
+                input_tokens: usage.at("input").as_f64(),
+                output_tokens: usage.at("output").as_f64(),
+                total_tokens: usage.at("totalTokens").as_f64(),
+                cost: usage.at("cost").at("total").as_f64(),
                 wall_ms: Some(0.0),
             };
             (*at as f64, measured, None)
@@ -904,7 +907,7 @@ fn build_import_metadata_writes(manager: &SessionManager, pi_entries: &[Value], 
         let mut configuration = Map::new();
         configuration.insert(
             "model".into(),
-            json!({"provider": model["provider"], "modelId": model["modelId"]}),
+            json!({"provider": model.at("provider"), "modelId": model.at("modelId")}),
         );
         if let Some(level) = &context.thinking_level {
             configuration.insert("thinkingLevel".into(), level.clone());
@@ -1003,7 +1006,7 @@ impl PiExportBuilder {
             }
         }
         if let Some(found) = self.entries.iter().find(|e| Some(id_of(e)) == self.leaf.as_deref()) {
-            self.stamp = found["timestamp"].clone();
+            self.stamp = found.at("timestamp").clone();
         }
     }
 
@@ -1028,7 +1031,7 @@ impl PiExportBuilder {
             }
             let mut entry = json!({"type": "label", "targetId": target});
             if let Some(label) = label {
-                entry["label"] = json!(label);
+                entry.set("label", json!(label));
             }
             self.append(entry, "label");
         }
@@ -1043,21 +1046,21 @@ impl PiExportBuilder {
                 None => Leaf::Root,
             },
         );
-        let model = &configuration["model"];
+        let model = &configuration.at("model");
         let resolved_model = resolved.model.clone().unwrap_or(Value::Null);
         if resolved_model.get("provider") != model.get("provider")
             || resolved_model.get("modelId") != model.get("modelId")
         {
             let mut entry = json!({"type": "model_change"});
             for (key, value) in model.as_object().into_iter().flatten() {
-                entry[key] = value.clone();
+                entry.set(key, value.clone());
             }
             self.append(entry, "model");
         }
         if resolved.thinking_level.as_ref() != configuration.get("thinkingLevel") {
             let mut entry = json!({"type": "thinking_level_change"});
             if let Some(level) = configuration.get("thinkingLevel") {
-                entry["thinkingLevel"] = level.clone();
+                entry.set("thinkingLevel", level.clone());
             }
             self.append(entry, "thinking");
         }
@@ -1084,7 +1087,7 @@ pub fn export_native_session_to_pi(session_path: &Path, output_path: &Path) -> R
     let native_ids: HashSet<&str> = natives.iter().map(id_of).collect();
     let newest = natives
         .iter()
-        .filter_map(|e| e["timestamp"].as_i64())
+        .filter_map(|e| e.at("timestamp").as_i64())
         .fold(metadata.created_at, i64::max);
     let entries = std::mem::take(&mut converted.entries);
     let mut builder = PiExportBuilder {
@@ -1124,7 +1127,7 @@ fn write_pi_export_file(output_path: &Path, header: &Value, entries: &[Value]) -
     }
     let mut content = String::new();
     for line in std::iter::once(header).chain(entries.iter()) {
-        content.push_str(&serde_json::to_string(line).map_err(|e| e.to_string())?);
+        content.push_str(&ultron_json::to_json_string(line));
         content.push('\n');
     }
     use std::io::Write as _;

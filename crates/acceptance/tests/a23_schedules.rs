@@ -22,7 +22,8 @@ use g3_support::{Host, JournalStore, Tasks, rejects};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel::{HostHandler, Signal};
 use kernel_apis::{ApiModule, KernelApis, ManualTickClock, ScheduleTicker, SchedulesModule, TaskHost};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc;
@@ -62,7 +63,7 @@ impl Fixture {
     fn create(&self, extra: Value) -> Value {
         let mut payload = json!({"definition": "identity@1", "input": {}, "every_ms": 1000});
         for (key, value) in extra.as_object().unwrap() {
-            payload[key] = value.clone();
+            payload.set(key, value.clone());
         }
         self.call("schedules.create", payload)
     }
@@ -91,11 +92,11 @@ fn acceptance_a23_duplicate_and_concurrent_ticks_in_the_same_slot_run_the_slot_o
     let schedule = f.create(json!({"input": {"n": 1}}));
     let first = f.call("schedules.tick", json!({}));
     subset(
-        &first["fired"],
-        &json!([{"schedule_id": schedule["id"], "slot": 0, "skipped": 0}]),
+        first.at("fired").as_value(),
+        &json!([{"schedule_id": schedule.at("id"), "slot": 0, "skipped": 0}]),
     );
     f.advance(500);
-    assert_eq!(f.call("schedules.tick", json!({}))["fired"], json!([]));
+    assert_eq!(f.call("schedules.tick", json!({})).at("fired"), json!([]));
     f.advance(500);
     let ticks: Vec<_> = (0..2)
         .map(|_| {
@@ -105,11 +106,11 @@ fn acceptance_a23_duplicate_and_concurrent_ticks_in_the_same_slot_run_the_slot_o
         .collect();
     let fired: Vec<Value> = ticks
         .into_iter()
-        .flat_map(|t| t.join().unwrap()["fired"].as_array().unwrap().clone())
+        .flat_map(|t| t.join().unwrap().at("fired").as_array().unwrap().clone())
         .collect();
     subset(&Value::Array(fired), &json!([{"slot": 1}]));
-    let id = schedule["id"].as_str().unwrap();
-    let keys: Vec<_> = f.tasks.journal().iter().map(|t| t["key"].clone()).collect();
+    let id = schedule.at("id").as_str().unwrap();
+    let keys: Vec<_> = f.tasks.journal().iter().map(|t| t.at("key").clone()).collect();
     assert_eq!(
         keys,
         vec![json!(format!("schedule:{id}:0")), json!(format!("schedule:{id}:1"))]
@@ -128,19 +129,19 @@ fn acceptance_a23_a_restart_on_the_same_stores_does_not_rerun_a_completed_or_cla
     before.tasks.close();
 
     let after = fixture_on(module_store.clone(), journal.clone(), clock.clone());
-    assert_eq!(after.call("schedules.tick", json!({}))["fired"], json!([]));
+    assert_eq!(after.call("schedules.tick", json!({})).at("fired"), json!([]));
     assert_eq!(after.tasks.journal().len(), 1);
     after.tasks.close();
 
     // Crash after claiming but before recording the admission: completion reuses the slot key.
     let mut saved = module_store.read().unwrap().unwrap();
-    saved["schedules"][0]["pending_slot"] = 0.into();
+    saved.pointer_mut("/schedules/0").unwrap().set("pending_slot", 0.into());
     module_store.write(&saved).unwrap();
     let recovered = fixture_on(module_store, journal, clock);
     let report = recovered.call("schedules.tick", json!({}));
     assert_eq!(
-        report["fired"],
-        json!([{"schedule_id": schedule["id"], "slot": 0, "task_id": fired["fired"][0]["task_id"], "skipped": 0}])
+        report.at("fired"),
+        json!([{"schedule_id": schedule.at("id"), "slot": 0, "task_id": fired.at("fired").idx(0).at("task_id"), "skipped": 0}])
     );
     assert_eq!(recovered.tasks.journal().len(), 1);
     recovered.tasks.close();
@@ -154,12 +155,12 @@ fn acceptance_a23_missed_ticks_coalesce_into_one_run_for_the_latest_slot_and_rec
     f.advance(5500);
     let report = f.call("schedules.tick", json!({}));
     subset(
-        &report["fired"],
-        &json!([{"schedule_id": schedule["id"], "slot": 5, "skipped": 4}]),
+        report.at("fired").as_value(),
+        &json!([{"schedule_id": schedule.at("id"), "slot": 5, "skipped": 4}]),
     );
     let listed = f.call("schedules.list", json!({}));
     subset(
-        &listed[0],
+        listed.idx(0).as_value(),
         &json!({"runs": 2, "last_slot": 5, "last_skipped": 4, "skipped_total": 4}),
     );
     assert_eq!(f.tasks.journal().len(), 2);
@@ -171,21 +172,21 @@ fn acceptance_a23_max_runs_completes_a_schedule_and_pause_stops_firings() {
     let f = fixture();
     let schedule = f.create(json!({"max_runs": 2}));
     f.call("schedules.tick", json!({}));
-    f.call("schedules.pause", json!({"id": schedule["id"]}));
+    f.call("schedules.pause", json!({"id": schedule.at("id")}));
     f.advance(1000);
-    assert_eq!(f.call("schedules.tick", json!({}))["fired"], json!([]));
-    f.call("schedules.resume", json!({"id": schedule["id"]}));
+    assert_eq!(f.call("schedules.tick", json!({})).at("fired"), json!([]));
+    f.call("schedules.resume", json!({"id": schedule.at("id")}));
     assert_eq!(
-        f.call("schedules.tick", json!({}))["fired"].as_array().unwrap().len(),
+        f.call("schedules.tick", json!({})).at("fired").as_array().unwrap().len(),
         1
     );
     f.advance(1000);
-    assert_eq!(f.call("schedules.tick", json!({}))["fired"], json!([]));
+    assert_eq!(f.call("schedules.tick", json!({})).at("fired"), json!([]));
     subset(
-        &f.call("schedules.list", json!({}))[0],
+        f.call("schedules.list", json!({})).idx(0).as_value(),
         &json!({"state": "completed", "runs": 2}),
     );
-    f.call("schedules.delete", json!({"id": schedule["id"]}));
+    f.call("schedules.delete", json!({"id": schedule.at("id")}));
     assert_eq!(f.call("schedules.list", json!({})), json!([]));
     f.tasks.close();
 }
@@ -228,7 +229,7 @@ fn acceptance_a23_rejects_unknown_payload_fields_and_forged_identity() {
         "every_ms",
     );
     let schedule = f.create(json!({}));
-    assert_eq!(schedule["owner"], Value::Null);
+    assert_eq!(schedule.at("owner"), Value::Null);
     f.tasks.close();
 }
 
@@ -246,7 +247,7 @@ fn typed(usage: Option<UsageLedger>) -> Typed {
     let fixture = agents_support::fixture(Options {
         usage,
         deterministic: Some(adapter(|_, input, _, _| {
-            if input["fail"] == true {
+            if input.at("fail") == true {
                 return Err("check crashed".into());
             }
             Ok(input.clone())
@@ -295,30 +296,30 @@ fn acceptance_a23_a_paused_goal_stops_attached_schedule_firings_and_resume_re_en
     );
     let schedule = f.call(
         "schedules.create",
-        json!({"definition": "identity@1", "input": {"poll": true}, "every_ms": 1000, "goal_id": goal["id"]}),
+        json!({"definition": "identity@1", "input": {"poll": true}, "every_ms": 1000, "goal_id": goal.at("id")}),
     );
-    f.call("goals.pause", json!({"id": goal["id"]}));
-    assert_eq!(f.call("schedules.tick", json!({}))["fired"], json!([]));
+    f.call("goals.pause", json!({"id": goal.at("id")}));
+    assert_eq!(f.call("schedules.tick", json!({})).at("fired"), json!([]));
     f.advance(2000);
-    assert_eq!(f.call("schedules.tick", json!({}))["fired"], json!([]));
-    rejects(f.try_call("goals.verify", json!({"id": goal["id"]})), "Goal is paused");
+    assert_eq!(f.call("schedules.tick", json!({})).at("fired"), json!([]));
+    rejects(f.try_call("goals.verify", json!({"id": goal.at("id")})), "Goal is paused");
     assert_eq!(f.tasks(), Vec::<Value>::new());
 
-    f.call("goals.resume", json!({"id": goal["id"]}));
+    f.call("goals.resume", json!({"id": goal.at("id")}));
     let report = f.call("schedules.tick", json!({}));
     subset(
-        &report["fired"],
-        &json!([{"schedule_id": schedule["id"], "slot": 2, "skipped": 2}]),
+        report.at("fired").as_value(),
+        &json!([{"schedule_id": schedule.at("id"), "slot": 2, "skipped": 2}]),
     );
     assert_eq!(
-        f.call("goals.get", json!({"id": goal["id"]}))["task_ids"],
-        json!([report["fired"][0]["task_id"]])
+        f.call("goals.get", json!({"id": goal.at("id")})).at("task_ids"),
+        json!([report.at("fired").idx(0).at("task_id")])
     );
 
     // An achieved goal is finished: its schedules stop.
-    f.call("goals.verify", json!({"id": goal["id"], "input": {"passed": true}}));
+    f.call("goals.verify", json!({"id": goal.at("id"), "input": {"passed": true}}));
     f.advance(1000);
-    assert_eq!(f.call("schedules.tick", json!({}))["fired"], json!([]));
+    assert_eq!(f.call("schedules.tick", json!({})).at("fired"), json!([]));
     f.fixture.agents.close();
 }
 
@@ -330,9 +331,9 @@ fn acceptance_a23_required_gate_achieved_only_when_every_required_check_succeeds
         json!({"title": "ship", "required_checks": ["identity@1"]}),
     );
     let verify = |input: Value| {
-        let mut payload = json!({"id": goal["id"]});
+        let mut payload = json!({"id": goal.at("id")});
         if !input.is_null() {
-            payload["input"] = input;
+            payload.set("input", input);
         }
         f.call("goals.verify", payload)
     };
@@ -341,25 +342,25 @@ fn acceptance_a23_required_gate_achieved_only_when_every_required_check_succeeds
         &json!({"state": "active", "verification": {"status": "unachieved"}}),
     );
     subset(
-        &verify(json!({"passed": "yes"}))["verification"],
+        &verify(json!({"passed": "yes"})).at("verification"),
         &json!({"status": "unachieved", "reasons": ["identity@1 did not report a boolean passed value"]}),
     );
-    assert_eq!(verify(Value::Null)["verification"]["status"], "unachieved");
+    assert_eq!(verify(Value::Null).at("verification").at("status"), "unachieved");
     let crashed = verify(json!({"fail": true, "passed": true}));
     subset(
-        &crashed["verification"]["checks"],
+        &crashed.at("verification").at("checks"),
         &json!([{"status": "failed", "passed": false}]),
     );
-    assert_eq!(crashed["state"], "active");
+    assert_eq!(crashed.at("state"), "active");
 
     let passed = verify(json!({"passed": true}));
     subset(
         &passed,
         &json!({"state": "achieved", "verification": {"status": "achieved", "round": 5}}),
     );
-    assert_eq!(passed["task_ids"].as_array().unwrap().len(), 5);
+    assert_eq!(passed.at("task_ids").as_array().unwrap().len(), 5);
     rejects(
-        f.try_call("goals.verify", json!({"id": goal["id"]})),
+        f.try_call("goals.verify", json!({"id": goal.at("id")})),
         "already achieved",
     );
 
@@ -368,10 +369,10 @@ fn acceptance_a23_required_gate_achieved_only_when_every_required_check_succeeds
         "goals.create",
         json!({"title": "partial", "required_checks": ["identity@1", "not-registered@1"]}),
     );
-    let partial_result = f.call("goals.verify", json!({"id": partial["id"], "input": {"passed": true}}));
-    assert_eq!(partial_result["state"], "active");
+    let partial_result = f.call("goals.verify", json!({"id": partial.at("id"), "input": {"passed": true}}));
+    assert_eq!(partial_result.at("state"), "active");
     subset(
-        &partial_result["verification"]["checks"],
+        &partial_result.at("verification").at("checks"),
         &json!([
             {"definition": "identity@1", "status": "succeeded", "passed": true},
             {"definition": "not-registered@1", "status": "missing", "passed": false, "task_id": null},
@@ -382,7 +383,7 @@ fn acceptance_a23_required_gate_achieved_only_when_every_required_check_succeeds
     subset(
         &f.call(
             "goals.verify",
-            json!({"id": unchecked["id"], "input": {"passed": true}}),
+            json!({"id": unchecked.at("id"), "input": {"passed": true}}),
         ),
         &json!({"state": "active", "verification": {"status": "unverified"}}),
     );
@@ -398,7 +399,7 @@ fn acceptance_a23_max_tasks_caps_schedule_firings_verification_and_attachments()
     );
     let schedule = f.call(
         "schedules.create",
-        json!({"definition": "identity@1", "input": {}, "every_ms": 1000, "goal_id": goal["id"]}),
+        json!({"definition": "identity@1", "input": {}, "every_ms": 1000, "goal_id": goal.at("id")}),
     );
     f.call("schedules.tick", json!({}));
     f.advance(1000);
@@ -406,20 +407,20 @@ fn acceptance_a23_max_tasks_caps_schedule_firings_verification_and_attachments()
     f.advance(1000);
     let capped = f.call("schedules.tick", json!({}));
     assert_eq!(
-        capped["failed"],
-        json!([{"schedule_id": schedule["id"], "slot": 2, "error": "Goal task limit reached (2)"}])
+        capped.at("failed"),
+        json!([{"schedule_id": schedule.at("id"), "slot": 2, "error": "Goal task limit reached (2)"}])
     );
     rejects(
-        f.try_call("goals.verify", json!({"id": goal["id"], "input": {"passed": true}})),
+        f.try_call("goals.verify", json!({"id": goal.at("id"), "input": {"passed": true}})),
         "Goal task limit reached",
     );
     let extra = f.call("agents.spawn", json!({"definition": "identity@1", "input": {}}));
     rejects(
-        f.try_call("goals.attach", json!({"id": goal["id"], "task_id": extra["id"]})),
+        f.try_call("goals.attach", json!({"id": goal.at("id"), "task_id": extra.at("id")})),
         "Goal task limit",
     );
     assert_eq!(
-        f.call("goals.get", json!({"id": goal["id"]}))["task_ids"]
+        f.call("goals.get", json!({"id": goal.at("id")})).at("task_ids")
             .as_array()
             .unwrap()
             .len(),
@@ -448,9 +449,9 @@ fn acceptance_a23_admission_failure_from_the_usage_budget_is_recorded_once_per_s
         json!({"definition": "identity@1", "input": {}, "every_ms": 1000}),
     );
     let failed = f.call("schedules.tick", json!({}));
-    subset(&failed["failed"], &json!([{"schedule_id": schedule["id"], "slot": 0}]));
+    subset(failed.at("failed").as_value(), &json!([{"schedule_id": schedule.at("id"), "slot": 0}]));
     assert!(
-        failed["failed"][0]["error"]
+        failed.at("failed").idx(0).at("error")
             .as_str()
             .unwrap()
             .contains("admitted-task limit"),
@@ -460,9 +461,9 @@ fn acceptance_a23_admission_failure_from_the_usage_budget_is_recorded_once_per_s
         assert_eq!(f.call("schedules.tick", json!({})), json!({"fired": [], "failed": []}));
     }
     f.advance(1000);
-    subset(&f.call("schedules.tick", json!({}))["failed"], &json!([{"slot": 1}]));
+    subset(&f.call("schedules.tick", json!({})).at("failed"), &json!([{"slot": 1}]));
     subset(
-        &f.call("schedules.list", json!({}))[0],
+        f.call("schedules.list", json!({})).idx(0).as_value(),
         &json!({"runs": 0, "failures": 2, "last_slot": 1, "pending_slot": null, "last_failure": {"slot": 1}}),
     );
     assert_eq!(f.tasks().len(), 0);
@@ -489,18 +490,18 @@ fn acceptance_a23_the_background_timer_fires_due_slots_and_stops_on_close() {
         json!({"definition": "identity@1", "input": {}, "every_ms": 1000}),
     );
     subset(
-        &next()["fired"],
-        &json!([{"schedule_id": schedule["id"], "slot": 0, "skipped": 0}]),
+        next().at("fired").as_value(),
+        &json!([{"schedule_id": schedule.at("id"), "slot": 0, "skipped": 0}]),
     );
-    let id = schedule["id"].as_str().unwrap();
-    let keys = |f: &Typed| -> Vec<Value> { f.tasks().iter().map(|t| t["key"].clone()).collect() };
+    let id = schedule.at("id").as_str().unwrap();
+    let keys = |f: &Typed| -> Vec<Value> { f.tasks().iter().map(|t| t.at("key").clone()).collect() };
     assert_eq!(keys(&f), vec![json!(format!("schedule:{id}:0"))]);
     // Not yet due: waking the ticker fires nothing.
     f.advance(999);
     ticker.wake();
     f.advance(1);
     ticker.wake();
-    subset(&next()["fired"], &json!([{"slot": 1, "skipped": 0}]));
+    subset(next().at("fired").as_value(), &json!([{"slot": 1, "skipped": 0}]));
     ticker.close();
     f.advance(5000);
     ticker.wake();

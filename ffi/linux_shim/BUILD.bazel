@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "linux_shim",
+    cc_deps = [],
+    const_eval = True,
+    unproved = ["epoll", "errno", "fd", "sys", "timer", "wake"],
+    deps = ["@rattle//library/std"],
+)

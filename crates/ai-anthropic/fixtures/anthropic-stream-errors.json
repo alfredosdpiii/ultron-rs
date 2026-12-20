@@ -1,0 +1,323 @@
+{
+  "generator": "crates/ai/fixtures/generate-stream-errors.mjs",
+  "scenarios": [
+    {
+      "name": "anthropic/sse-error-overloaded",
+      "model": {
+        "id": "test-model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "{base}",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "test-key",
+        "maxRetries": 0,
+        "env": {
+          "PI_CACHE_RETENTION": "unset"
+        }
+      },
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "body": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test-model\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+        }
+      ],
+      "result": {
+        "stopReason": "error",
+        "errorMessage": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"
+      },
+      "thrown": null,
+      "unanswered": 0
+    },
+    {
+      "name": "anthropic/sse-error-first",
+      "model": {
+        "id": "test-model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "{base}",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "test-key",
+        "maxRetries": 0,
+        "env": {
+          "PI_CACHE_RETENTION": "unset"
+        }
+      },
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "body": "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+        }
+      ],
+      "result": {
+        "stopReason": "error",
+        "errorMessage": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"
+      },
+      "thrown": null,
+      "unanswered": 0
+    },
+    {
+      "name": "anthropic/http-529",
+      "model": {
+        "id": "test-model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "{base}",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "test-key",
+        "maxRetries": 0,
+        "env": {
+          "PI_CACHE_RETENTION": "unset"
+        }
+      },
+      "responses": [
+        {
+          "status": 529,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"
+        }
+      ],
+      "result": {
+        "stopReason": "error",
+        "errorMessage": "529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"
+      },
+      "thrown": null,
+      "unanswered": 0
+    },
+    {
+      "name": "anthropic/http-429",
+      "model": {
+        "id": "test-model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "{base}",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "test-key",
+        "maxRetries": 0,
+        "env": {
+          "PI_CACHE_RETENTION": "unset"
+        }
+      },
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit\"}}"
+        }
+      ],
+      "result": {
+        "stopReason": "error",
+        "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit\"}}"
+      },
+      "thrown": null,
+      "unanswered": 0
+    },
+    {
+      "name": "anthropic/http-500-json",
+      "model": {
+        "id": "test-model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "{base}",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "test-key",
+        "maxRetries": 0,
+        "env": {
+          "PI_CACHE_RETENTION": "unset"
+        }
+      },
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}"
+        }
+      ],
+      "result": {
+        "stopReason": "error",
+        "errorMessage": "500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}"
+      },
+      "thrown": null,
+      "unanswered": 0
+    },
+    {
+      "name": "anthropic/http-500-text",
+      "model": {
+        "id": "test-model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "{base}",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "test-key",
+        "maxRetries": 0,
+        "env": {
+          "PI_CACHE_RETENTION": "unset"
+        }
+      },
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "text/plain"
+          },
+          "body": "upstream exploded"
+        }
+      ],
+      "result": {
+        "stopReason": "error",
+        "errorMessage": "500 upstream exploded"
+      },
+      "thrown": null,
+      "unanswered": 0
+    }
+  ]
+}

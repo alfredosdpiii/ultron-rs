@@ -6,10 +6,11 @@
 //! project, `ULTRON_BUNDLED_SKILLS=off` and `-ns`. Each case runs in a private temp root with a FAKE `claude` first on
 //! PATH; stdout, stderr and the exit code must equal the recording after the generator's normalization.
 
+use crate::json_ext::JsonExt;
 use crate::executable_support;
 
-use regex::Regex;
-use serde_json::Value;
+use ultron_regex::Regex;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -25,12 +26,12 @@ fn python() -> String {
 }
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::test_temp::TempDir,
 }
 
 impl Root {
     fn new() -> Root {
-        let dir = tempfile::Builder::new()
+        let dir = crate::test_temp::Builder::new()
             .prefix("ucr-")
             .rand_bytes(6)
             .tempdir_in("/tmp")
@@ -52,7 +53,7 @@ impl Root {
         let text = text
             .replace(&self.dir.path().display().to_string(), "<T>")
             .replace(&repo().display().to_string(), "<REPO>");
-        DATE.replace_all(&text, "- Date: <DATE>").into_owned()
+        DATE.replace_all(&text, "- Date: <DATE>")
     }
 
     fn run(&self, case: &Value, args: &[String]) -> (String, String, Option<i32>) {
@@ -119,7 +120,7 @@ fn first_difference(want: &str, got: &str) -> String {
 }
 
 fn run_case(case: &Value) -> Vec<String> {
-    let name = case["name"].as_str().unwrap();
+    let name = case.at("name").as_str().unwrap();
     let extra: Vec<String> = case
         .get("extra")
         .and_then(Value::as_array)
@@ -129,7 +130,7 @@ fn run_case(case: &Value) -> Vec<String> {
         .collect();
     let mut diffs = Vec::new();
     let place = |root: &Root| {
-        for (path, content) in case["files"].as_object().unwrap() {
+        for (path, content) in case.at("files").as_object().unwrap() {
             let target = root.dir.path().join(path);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, root.sub(content.as_str().unwrap())).unwrap();
@@ -143,19 +144,19 @@ fn run_case(case: &Value) -> Vec<String> {
     let root = Root::new();
     place(&root);
     let (stdout, stderr, code) = root.run(case, &guide_args);
-    let want = &case["guide"];
-    let want_text = resources_part(want["stdout"].as_str().unwrap_or(""));
+    let want = case.at("guide").as_value();
+    let want_text = resources_part(want.at("stdout").as_str().unwrap_or(""));
     if want_text != resources_part(&stdout) {
         diffs.push(format!(
             "{name} guide stdout: {}",
             first_difference(want_text, resources_part(&stdout))
         ));
     }
-    if want["stderr"].as_str() != Some(stderr.as_str()) {
-        diffs.push(format!("{name} guide stderr: want {} got {stderr:?}", want["stderr"]));
+    if want.at("stderr").as_str() != Some(stderr.as_str()) {
+        diffs.push(format!("{name} guide stderr: want {} got {stderr:?}", want.at("stderr")));
     }
-    if want["code"].as_i64().map(|c| c as i32) != code {
-        diffs.push(format!("{name} guide code: want {} got {code:?}", want["code"]));
+    if want.at("code").as_i64().map(|c| c as i32) != code {
+        diffs.push(format!("{name} guide code: want {} got {code:?}", want.at("code")));
     }
     let print_args: Vec<String> = ["claude", "--print-config", "-nc"]
         .iter()
@@ -165,20 +166,20 @@ fn run_case(case: &Value) -> Vec<String> {
     let root = Root::new();
     place(&root);
     let (stdout, stderr, code) = root.run(case, &print_args);
-    let want = &case["printConfig"];
-    let got = serde_json::from_str::<Value>(&stdout).ok().map(|printed| {
-        serde_json::json!({
-            "contextFiles": printed["systemPrompt"]["contextFiles"],
-            "skills": printed["systemPrompt"]["skills"],
+    let want = case.at("printConfig").as_value();
+    let got = ultron_json::parse(&stdout).ok().map(|printed| {
+        json!({
+            "contextFiles": printed.at("systemPrompt").at("contextFiles"),
+            "skills": printed.at("systemPrompt").at("skills"),
         })
     });
-    if got.as_ref() != Some(&want["resources"]) {
+    if got.as_ref() != Some(want.at("resources").as_value()) {
         diffs.push(format!(
             "{name} print-config resources: want {} got {got:?}",
-            want["resources"]
+            want.at("resources")
         ));
     }
-    if want["stderr"].as_str() != Some(stderr.as_str()) || want["code"].as_i64().map(|c| c as i32) != code {
+    if want.at("stderr").as_str() != Some(stderr.as_str()) || want.at("code").as_i64().map(|c| c as i32) != code {
         diffs.push(format!("{name} print-config: stderr {stderr:?} code {code:?}"));
     }
     diffs
@@ -186,11 +187,11 @@ fn run_case(case: &Value) -> Vec<String> {
 
 #[test]
 fn cli_claude_root_resources_match_the_session_resource_loader() {
-    let fixture: Value = serde_json::from_str(
+    let fixture: Value = ultron_json::from_json_str(
         &std::fs::read_to_string(repo().join("crates/claude-root/fixtures/resources.json")).unwrap(),
     )
     .unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 9);
     let diffs: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = cases.iter().map(|case| scope.spawn(|| run_case(case))).collect();

@@ -1,0 +1,22 @@
+[package]
+name = "ultron-tui-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tui_widgets"
+
+[dependencies]
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+proc_shim = { path = "../../ffi/proc_shim" }
+theme = { package = "ultron-theme", path = "../theme" }
+tui_ansi = { package = "ultron-tui-ansi", path = "../tui-ansi" }
+tui_input = { package = "ultron-tui-input", path = "../tui-input" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+ultron_unicode = { path = "../../libs/ultron_unicode" }
+
+[lints]
+workspace = true

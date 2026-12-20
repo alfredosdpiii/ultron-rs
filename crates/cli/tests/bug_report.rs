@@ -4,8 +4,9 @@
 //! with one, one multipart file part per bundle file with its name and content type) and makes the same of the
 //! answer (the report id, or the same error). An upload cancelled while it waits reports nothing.
 
+use crate::json_ext::JsonExt;
 use cli::telemetry::bug_report::BugReportBundle;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/bug_upload.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/bug_upload.json")).unwrap()
 }
 
 fn reason(status: u16) -> &'static str {
@@ -105,12 +106,12 @@ fn gateway(reply: Value, hold: Option<Hold>) -> (String, Arc<Mutex<Vec<Value>>>)
             let _ = arrived.send(());
             let _ = release.recv();
         }
-        let status = reply["status"].as_u64().unwrap() as u16;
-        let body = reply["body"].as_str().unwrap();
+        let status = reply.at("status").as_u64().unwrap() as u16;
+        let body = reply.at("body").as_str().unwrap();
         let head = format!(
             "HTTP/1.1 {status} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
             reason(status),
-            reply["contentType"].as_str().unwrap(),
+            reply.at("contentType").as_str().unwrap(),
             body.len()
         );
         let _ = stream.write_all(head.as_bytes());
@@ -122,10 +123,10 @@ fn gateway(reply: Value, hold: Option<Hold>) -> (String, Arc<Mutex<Vec<Value>>>)
 
 fn bundle(value: &Value) -> BugReportBundle {
     BugReportBundle {
-        metadata: value["metadata"].clone(),
-        diagnostics: value["diagnostics"].clone(),
-        session_jsonl: value["sessionJsonl"].as_str().map(str::to_string),
-        summary: value["summary"].as_str().map(str::to_string),
+        metadata: value.at("metadata").clone(),
+        diagnostics: value.at("diagnostics").clone(),
+        session_jsonl: value.at("sessionJsonl").as_str().map(str::to_string),
+        summary: value.at("summary").as_str().map(str::to_string),
     }
 }
 
@@ -135,12 +136,12 @@ fn cli_bug_report_upload_requests_and_answers_match_typescript() {
     let cases = cases.as_array().unwrap();
     assert_eq!(cases.len(), 8);
     for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let (url, seen) = gateway(case["reply"].clone(), None);
+        let name = case.at("name").as_str().unwrap();
+        let (url, seen) = gateway(case.at("reply").clone(), None);
         let outcome = cli::bug_report::upload(
-            &bundle(&case["bundle"]),
+            &bundle(case.at("bundle").as_value()),
             &url,
-            case["token"].as_str(),
+            case.at("token").as_str(),
             &AtomicBool::new(false),
         );
         let outcome = match outcome {
@@ -148,10 +149,10 @@ fn cli_bug_report_upload_requests_and_answers_match_typescript() {
             Ok(None) => panic!("{name}: not cancelled"),
             Err(error) => json!({"error": error}),
         };
-        assert_eq!(outcome, case["outcome"], "{name} outcome");
+        assert_eq!(outcome, case.at("outcome"), "{name} outcome");
         assert_eq!(
             Value::Array(seen.lock().unwrap().clone()),
-            case["requests"],
+            case.at("requests"),
             "{name} request"
         );
     }
@@ -167,7 +168,7 @@ fn cli_bug_report_cancelled_upload_reports_nothing() {
     );
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
-    let bundle = bundle(&fixture()[1]["bundle"]);
+    let bundle = bundle(fixture().idx(1).at("bundle").as_value());
     let upload = std::thread::spawn(move || cli::bug_report::upload(&bundle, &url, None, &flag));
     // Cancel once the gateway holds the request.
     arrived

@@ -1,39 +1,68 @@
-//! Replays crates/host/fixtures/cell.json, recorded by fixtures/cell.mjs from TypeScript's `executeCell` (with a
-//! scripted kernel result) and `truncateToolOutput`: the same results must give the same text, failure and count.
+//! Replays crates/host/fixtures/cell.json from TypeScript's `executeCell` and `truncateToolOutput`.
 
+use crate::common::{field, parse_json, tempdir};
 use host::cell::{CellFormat, cell_output, truncate_tool_output};
 use host::secrets::OutputMasker;
 use kernel::{CellError, ExecutionResult, Status};
-use serde_json::Value;
+use ultron_json::JsonValue;
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/cell.json")).unwrap()
+fn fixture() -> JsonValue {
+    parse_json(include_str!("../fixtures/cell.json"))
 }
 
-fn string(value: &Value) -> String {
+fn as_string(value: &JsonValue) -> String {
     value.as_str().unwrap_or_default().to_string()
 }
 
-fn execution_result(value: &Value) -> ExecutionResult {
+fn execution_result(value: &JsonValue) -> ExecutionResult {
     ExecutionResult {
-        status: if value["status"] == "ok" {
+        status: if field(value, "status").as_str() == Some("ok") {
             Status::Ok
         } else {
             Status::Error
         },
-        stdout: string(&value["stdout"]),
-        stderr: string(&value["stderr"]),
-        result: value["result"].as_str().map(str::to_string),
+        stdout: as_string(field(value, "stdout")),
+        stderr: as_string(field(value, "stderr")),
+        result: field(value, "result").as_str().map(str::to_string),
         error: value.get("error").map(|error| CellError {
-            ename: string(&error["ename"]),
-            evalue: string(&error["evalue"]),
-            traceback: error["traceback"].as_array().unwrap().iter().map(string).collect(),
+            ename: as_string(field(error, "ename")),
+            evalue: as_string(field(error, "evalue")),
+            traceback: field(error, "traceback")
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(as_string)
+                .collect(),
         }),
     }
 }
 
+fn assert_cell_case(index: usize, cell: &JsonValue, format: &CellFormat<'_>) {
+    let got = cell_output(&execution_result(field(cell, "result")), format);
+    match (field(cell, "ok"), field(cell, "error"), got) {
+        (ok, JsonValue::Null, Ok(output)) => {
+            assert_eq!(output.text, as_string(field(ok, "text")), "cell {index} text");
+            assert_eq!(
+                output.masked as u64,
+                field(ok, "masked").as_u64().unwrap(),
+                "cell {index} masked"
+            );
+        }
+        (JsonValue::Null, error, Err(failure)) => {
+            assert_eq!(failure.message, as_string(field(error, "message")), "cell {index} message");
+            assert_eq!(failure.ename, as_string(field(error, "ename")), "cell {index} ename");
+            assert_eq!(
+                failure.masked as u64,
+                field(error, "masked").as_u64().unwrap(),
+                "cell {index} masked"
+            );
+        }
+        (_, _, got) => panic!("cell {index}: {got:?} where TypeScript gave {cell}"),
+    }
+}
+
 #[test]
-fn host_cell_output_matches_typescript_execute_cell() {
+fn cell_output_matches_ts() {
     let masker = OutputMasker::default();
     let format = CellFormat {
         masker: &masker,
@@ -41,53 +70,32 @@ fn host_cell_output_matches_typescript_execute_cell() {
         max_bytes: 20_000,
         spill_dir: None,
     };
-    let fixture = fixture();
-    let cells = fixture["cells"].as_array().unwrap();
+    let data = fixture();
+    let cells = field(&data, "cells").as_array().unwrap();
     assert_eq!(cells.len(), 16);
     for (index, cell) in cells.iter().enumerate() {
-        let got = cell_output(&execution_result(&cell["result"]), &format);
-        match (&cell["ok"], &cell["error"], got) {
-            (ok, Value::Null, Ok(output)) => {
-                assert_eq!(output.text, string(&ok["text"]), "cell {index} text");
-                assert_eq!(
-                    output.masked as u64,
-                    ok["masked"].as_u64().unwrap(),
-                    "cell {index} masked"
-                );
-            }
-            (Value::Null, error, Err(failure)) => {
-                assert_eq!(failure.message, string(&error["message"]), "cell {index} message");
-                assert_eq!(failure.ename, string(&error["ename"]), "cell {index} ename");
-                assert_eq!(
-                    failure.masked as u64,
-                    error["masked"].as_u64().unwrap(),
-                    "cell {index} masked"
-                );
-            }
-            (_, _, got) => panic!("cell {index}: {got:?} where TypeScript gave {cell}"),
-        }
+        assert_cell_case(index, cell, &format);
     }
 }
 
 #[test]
-fn host_cell_truncation_matches_typescript() {
-    for case in fixture()["truncations"].as_array().unwrap() {
-        let max = case["maxBytes"].as_u64().unwrap() as usize;
-        let text = string(&case["text"]);
+fn cell_truncation_matches_ts() {
+    for case in field(&fixture(), "truncations").as_array().unwrap() {
+        let max = field(case, "maxBytes").as_u64().unwrap() as usize;
+        let text = as_string(field(case, "text"));
         assert_eq!(
             truncate_tool_output(&text, max, None),
-            string(&case["out"]),
+            as_string(field(case, "out")),
             "{max} bytes of {}",
             text.chars().take(20).collect::<String>()
         );
     }
 }
 
-/// With a spill directory, the whole text is saved to a private file named in the marker (output-truncation.ts).
 #[test]
-fn host_cell_truncation_spills_whole_text() {
+fn cell_truncation_spills_text() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let spill = dir.path().join("lane");
     let text = "y".repeat(3000);
     let out = truncate_tool_output(&text, 1024, Some(&spill));
@@ -100,8 +108,11 @@ fn host_cell_truncation_spills_whole_text() {
         .trim_end_matches(" ...]");
     assert!(path.starts_with(&spill.display().to_string()) && path.ends_with("-cell.txt"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), text);
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode(&spill), mode(std::path::Path::new(path))), (0o700, 0o600));
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        (mode(&spill), mode(std::path::Path::new(path))),
+        (0o700, 0o600)
+    );
     for _ in 0..25 {
         truncate_tool_output(&text, 1024, Some(&spill));
     }

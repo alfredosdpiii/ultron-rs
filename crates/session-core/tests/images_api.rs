@@ -3,16 +3,17 @@
 //! gets back the saved file's path under the session's output directory, and sees argument and provider errors as
 //! Python exceptions. The session's runtime guide names the API.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
-use base64::Engine;
+
 use p_session_support::{Setup, actor, server, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 fn image_answer(bytes: &[u8]) -> String {
     let url = format!(
         "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
+        ultron_encoding::base64::encode(bytes)
     );
     json!({"id": "gen-1", "choices": [{"message": {"role": "assistant", "content": null, "images": [{"type": "image_url", "image_url": {"url": url}}]}}]})
         .to_string()
@@ -44,7 +45,7 @@ fn session_core_rlm_images_generate_saves_the_image_and_returns_its_path() {
     ]
     .join("\n");
     let script = Box::new(move |body: &Value, _| {
-        if body["messages"].to_string().contains("tool_result") {
+        if body.at("messages").to_string().contains("tool_result") {
             text("done")
         } else {
             tool("toolu_images", &code)
@@ -59,7 +60,7 @@ fn session_core_rlm_images_generate_saves_the_image_and_returns_its_path() {
         },
     );
     let ended = a.prompt("draw something");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let requests = a.requests();
     let output = requests
         .iter()
@@ -74,12 +75,12 @@ fn session_core_rlm_images_generate_saves_the_image_and_returns_its_path() {
         output
             .lines()
             .filter_map(|l| l.strip_prefix(&format!("{prefix} ")))
-            .map(|l| serde_json::from_str(l).unwrap())
+            .map(|l| ultron_json::from_json_str(l).unwrap())
             .collect()
     };
     let result = &lines("result")[0];
-    assert_eq!(result["model"], "openrouter/google/gemini-2.5-flash-image", "{output}");
-    let path = result["paths"][0].as_str().unwrap();
+    assert_eq!(result.at("model").as_str(), Some("openrouter/google/gemini-2.5-flash-image"), "{output}");
+    let path = result.at("paths").idx(0).as_str().unwrap();
     let outputs = a.root.join("agent/rlm-output");
     assert!(
         path.starts_with(&outputs.display().to_string()) && path.ends_with("/images/image-1.png"),
@@ -103,11 +104,11 @@ fn session_core_rlm_images_generate_saves_the_image_and_returns_its_path() {
     assert_eq!(lines("models"), vec![json!(true)], "{output}");
     let sent = images.all();
     assert_eq!(sent.len(), 2, "{sent:?}");
-    assert_eq!(sent[0]["image_config"], json!({"aspect_ratio": "1:1"}));
-    assert_eq!(sent[0]["model"], "google/gemini-2.5-flash-image");
+    assert_eq!(*(sent[0].at("image_config")), json!({"aspect_ratio": "1:1"}));
+    assert_eq!(sent[0].at("model").as_str(), Some("google/gemini-2.5-flash-image"));
     // The runtime guide in the system prompt tells the model about the API.
     assert!(
-        requests[0]["system"].to_string().contains("rlm.images.generate(prompt"),
+        requests[0].at("system").to_string().contains("rlm.images.generate(prompt"),
         "the guide names rlm.images"
     );
 }

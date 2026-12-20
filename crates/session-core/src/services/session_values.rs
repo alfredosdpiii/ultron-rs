@@ -9,7 +9,7 @@
 
 use kernel::store::DocumentStore;
 use kernel_apis::artifacts::KeyedDocuments;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_journal::{Session, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

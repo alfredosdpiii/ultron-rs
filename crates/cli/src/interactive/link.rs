@@ -1,12 +1,13 @@
 //! The link thread: owns the session [`Link`] and runs the TUI's commands one at a time.
 
+use crate::json_ext::JsonExt;
 use super::support::{apply_presentation_plugins, credentials_saved, image_values, model_info};
 use super::{WORKER_RECOVERY_INTERVAL, opened};
 use crate::Env;
 use crate::client::session::SessionLink as Link;
 use interactive::lane::{LaneCommand, LaneEvent, PromptImage};
 use interactive::run::UiEvent;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::sync::{Arc, mpsc};
 
@@ -56,7 +57,7 @@ impl LinkSession {
             .op(&Op::Describe)
             .ok()
             .flatten()
-            .and_then(|d| d["name"].as_str().map(str::to_string));
+            .and_then(|d| d.at("name").as_str().map(str::to_string));
         if current != self.name {
             self.name = current.clone();
             if let Some(herdr) = &self.herdr {
@@ -100,7 +101,7 @@ impl LinkSession {
         self.send(LaneEvent::Status(match self.link.op(&op) {
             Ok(reply) => reply
                 .as_ref()
-                .and_then(|r| r["text"].as_str())
+                .and_then(|r| r.at("text").as_str())
                 .unwrap_or("No persona reply")
                 .to_string(),
             Err(error) => format!("Error: {error}"),
@@ -179,7 +180,7 @@ impl LinkSession {
             queue: None,
         }) {
             Ok(reply) => {
-                if let Some(notice) = reply.as_ref().and_then(|r| r["keepGoing"].as_str()) {
+                if let Some(notice) = reply.as_ref().and_then(|r| r.at("keepGoing").as_str()) {
                     self.send(LaneEvent::Status(notice.to_string()));
                 }
                 self.report_name();

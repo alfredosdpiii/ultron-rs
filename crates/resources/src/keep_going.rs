@@ -1,20 +1,14 @@
-//! The per-session persona toggle and keep-going mode (Rust-only, no TypeScript reference).
+//! Per-session persona toggle and keep-going mode (Rust-only, no TypeScript reference).
 //!
-//! - The session's own toggle (`on`, `off`, `auto`: follow the settings' `persona`) overrides the global setting.
-//! - A user prompt that asks the agent to keep working unattended ([`trigger`]: "keep going", "don't stop until you
-//!   finish", "I'm going to sleep", ...) turns the persona on for the session and starts keep-going mode.
-//! - Keep-going mode ([`after_run`]): after a run that did work (an `rlm` call), the host continues it with the
-//!   keep-going nudge, whatever the run's last paragraph says and with no 5-nudge cap; a run that ends with a question
-//!   is told that the user is away. It ends when a run makes no `rlm` call (that run is the final report), on user
-//!   input or an abort, when the user turns it off, or at the ceiling ([`Limits`]: 100 continues or 8 hours), where a
-//!   last nudge asks for the final report.
-//!
-//! The state is one session value (`ultron.module/persona`, [`SessionPersona::to_json`]), so a resumed session (a
-//! restarted durable instance, a crashed worker) keeps the toggle, the mode and its counters.
+//! - The session's toggle (`on`, `off`, `auto`) overrides the global `persona` setting.
+//! - A prompt asking the agent to keep working unattended ([`trigger`]) turns the persona on and
+//!   starts keep-going mode.
+//! - Keep-going mode ([`after_run`]) continues runs that made an `rlm` call without the 5-nudge
+//!   cap, ending on a report without `rlm` calls, user input, abort, or the ceiling ([`Limits`]).
 
-use regex::Regex;
-use serde_json::{Value, json};
 use std::sync::OnceLock;
+use ultron_json::{JsonMap, JsonValue};
+use ultron_regex::Regex;
 
 /// The session value's key in `ultron.module`.
 pub const STATE_KEY: &str = "persona";
@@ -27,13 +21,42 @@ pub const ENV_MAX_CONTINUES: &str = "ULTRON_KEEPGOING_MAX_CONTINUES";
 pub const ENV_MAX_MS: &str = "ULTRON_KEEPGOING_MAX_MS";
 
 /// What the keep-going nudge says after a run that did work.
-pub const KEEP_GOING_TEXT: &str = "Keep going: the user is away and asked you to work until the task is done. Take the next step now. Skip irreversible or outward actions (pushing, publishing, deploying, deleting data, sending messages, spending money) and start schedules only for explicit user-requested watches or loops (without authorizing any other outward action); otherwise list them for the user in your final report instead of asking. When the work is done and verified, write the final report and make no further rlm call.";
+pub const KEEP_GOING_TEXT: &str = concat!(
+    "Keep going: the user is away and asked you to work until the task is done. ",
+    "Take the next step now. Skip irreversible or outward actions ",
+    "(pushing, publishing, deploying, deleting data, sending messages, spending money) ",
+    "and start schedules only for explicit user-requested watches or loops ",
+    "(without authorizing any other outward action); otherwise list them for the user ",
+    "in your final report instead of asking. When the work is done and verified, ",
+    "write the final report and make no further rlm call."
+);
 /// The keep-going nudge after a run that ended with a question to the user.
-pub const KEEP_GOING_ASKED_TEXT: &str = "The user is away and cannot answer your question. Decide yourself: take the safest reversible option, record the decision and the alternative in your final report, and continue. Skip irreversible or outward actions (pushing, publishing, deploying, deleting data, sending messages, spending money) and start schedules only for explicit user-requested watches or loops (without authorizing any other outward action); otherwise list them for the user in your final report instead of asking. When the work is done and verified, write the final report and make no further rlm call.";
+pub const KEEP_GOING_ASKED_TEXT: &str = concat!(
+    "The user is away and cannot answer your question. Decide yourself: ",
+    "take the safest reversible option, record the decision and the alternative ",
+    "in your final report, and continue. Skip irreversible or outward actions ",
+    "(pushing, publishing, deploying, deleting data, sending messages, spending money) ",
+    "and start schedules only for explicit user-requested watches or loops ",
+    "(without authorizing any other outward action); otherwise list them for the user ",
+    "in your final report instead of asking. When the work is done and verified, ",
+    "write the final report and make no further rlm call."
+);
 /// The last nudge at the ceiling.
-pub const FINAL_TEXT: &str = "Keep-going limit reached: stop working now and write the final report: what was done, what was verified, the decisions you made with their alternatives, and the irreversible or outward actions left for the user. Make no further rlm call.";
-/// What the model is told when a prompt starts keep-going mode (`ultron claude`'s UserPromptSubmit context).
-pub const START_TEXT: &str = "Keep-going mode is on: the user is away. Work until the task is done and verified without waiting for answers; decide open questions yourself and record each decision and its alternative for the final report. Skip irreversible or outward actions (pushing, publishing, deploying, deleting data, sending messages, spending money) and start schedules only for explicit user-requested watches or loops (without authorizing any other outward action); otherwise list them for the user in the final report instead of asking.";
+pub const FINAL_TEXT: &str = concat!(
+    "Keep-going limit reached: stop working now and write the final report: ",
+    "what was done, what was verified, the decisions you made with their alternatives, ",
+    "and the irreversible or outward actions left for the user. Make no further rlm call."
+);
+/// What the model is told when a prompt starts keep-going mode (`ultron claude` hook context).
+pub const START_TEXT: &str = concat!(
+    "Keep-going mode is on: the user is away. Work until the task is done and verified ",
+    "without waiting for answers; decide open questions yourself and record each decision ",
+    "and its alternative for the final report. Skip irreversible or outward actions ",
+    "(pushing, publishing, deploying, deleting data, sending messages, spending money) ",
+    "and start schedules only for explicit user-requested watches or loops ",
+    "(without authorizing any other outward action); otherwise list them for the user ",
+    "in your final report instead of asking."
+);
 
 /// The session's own persona choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,10 +87,9 @@ pub struct KeepGoing {
     pub continues: u32,
     /// The phrase that started it (or `/keepgoing on`).
     pub reason: String,
-    /// The run in progress made an `rlm` call (kept so a run resumed after a restart still counts its work).
+    /// The run in progress made an `rlm` call (survives restart).
     pub worked: bool,
-    /// `ultron claude`: the tool calls Claude Code's transcript held at the last decision (a run did work when the
-    /// count grew); `None` before the first.
+    /// `ultron claude`: tool calls seen in the transcript at the last decision.
     pub tool_calls_seen: Option<u64>,
 }
 
@@ -80,40 +102,32 @@ pub struct SessionPersona {
 
 impl SessionPersona {
     /// The session value; anything unreadable is the default (auto, no keep-going).
-    pub fn from_json(value: Option<&Value>) -> SessionPersona {
-        let Some(value) = value.filter(|v| v.is_object()) else {
+    pub fn from_json(value: Option<&JsonValue>) -> SessionPersona {
+        let Some(obj) = value.and_then(JsonValue::as_object) else {
             return SessionPersona::default();
         };
-        let toggle = match value["persona"].as_str() {
+        let toggle = match obj.get("persona").and_then(JsonValue::as_str) {
             Some("on") => Toggle::On,
             Some("off") => Toggle::Off,
             _ => Toggle::Auto,
         };
-        let keep_going = value["keepGoing"].as_object().map(|k| KeepGoing {
-            started_at: k.get("startedAt").and_then(Value::as_i64).unwrap_or(0),
-            continues: k
-                .get("continues")
-                .and_then(Value::as_u64)
-                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
-            reason: k.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
-            worked: k.get("worked") == Some(&Value::Bool(true)),
-            tool_calls_seen: k.get("toolCallsSeen").and_then(Value::as_u64),
-        });
+        let keep_going = obj
+            .get("keepGoing")
+            .and_then(JsonValue::as_object)
+            .map(parse_keep_going);
         SessionPersona { toggle, keep_going }
     }
 
-    pub fn to_json(&self) -> Value {
-        json!({
-            "version": 1,
-            "persona": self.toggle.name(),
-            "keepGoing": self.keep_going.as_ref().map(|k| json!({
-                "startedAt": k.started_at,
-                "continues": k.continues,
-                "reason": k.reason,
-                "worked": k.worked,
-                "toolCallsSeen": k.tool_calls_seen,
-            })),
-        })
+    pub fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("version".into(), JsonValue::from(1));
+        map.insert("persona".into(), JsonValue::from(self.toggle.name()));
+        let keep_going = match &self.keep_going {
+            Some(stretch) => keep_going_to_json(stretch),
+            None => JsonValue::Null,
+        };
+        map.insert("keepGoing".into(), keep_going);
+        JsonValue::Object(map)
     }
 
     /// Whether the persona is on for this session, given the settings' `persona` (`global`).
@@ -134,8 +148,7 @@ impl SessionPersona {
         }
     }
 
-    /// A user's input (a prompt, a queued message) at `now`: its keep-going phrase turns the persona on and starts
-    /// keep-going mode; any other input ends a stretch in progress. The one-line notice for the user, if any.
+    /// A user's input at `now`: a keep-going phrase starts the mode; any other input ends it.
     pub fn user_input(&mut self, text: &str, now: i64) -> Option<String> {
         if let Some(phrase) = trigger(text) {
             self.toggle = Toggle::On;
@@ -157,8 +170,8 @@ impl SessionPersona {
     /// The run made an `rlm` call; `true` when the stored state changed.
     pub fn worked(&mut self) -> bool {
         match &mut self.keep_going {
-            Some(k) if !k.worked => {
-                k.worked = true;
+            Some(stretch) if !stretch.worked => {
+                stretch.worked = true;
                 true
             }
             _ => false,
@@ -176,17 +189,16 @@ impl SessionPersona {
             Toggle::Off => "Persona is off for this session".to_string(),
         };
         let keep_going = match &self.keep_going {
-            Some(k) => format!(
+            Some(stretch) => format!(
                 "keep-going on ({}/{} continues, \"{}\")",
-                k.continues, limits.max_continues, k.reason
+                stretch.continues, limits.max_continues, stretch.reason
             ),
             None => "keep-going off".to_string(),
         };
         format!("{persona}; {keep_going}")
     }
 
-    /// `/persona on|off|auto` and `/keepgoing on|off` (`command`: `persona` or `keepgoing`; empty `args` reports).
-    /// Turning the persona off ends keep-going too. Errors are the usage text.
+    /// `/persona on|off|auto` and `/keepgoing on|off`; empty `args` reports status.
     pub fn command(
         &mut self,
         command: &str,
@@ -204,27 +216,60 @@ impl SessionPersona {
                 self.keep_going = None;
             }
             ("persona", "auto") => self.toggle = Toggle::Auto,
-            ("keepgoing", "on") => {
-                self.toggle = Toggle::On;
-                if self.keep_going.is_none() {
-                    self.keep_going = Some(KeepGoing {
-                        started_at: now,
-                        continues: 0,
-                        reason: "/keepgoing on".into(),
-                        worked: false,
-                        tool_calls_seen: None,
-                    });
-                }
-            }
+            ("keepgoing", "on") => self.enable_keep_going(now),
             ("keepgoing", "off") => self.keep_going = None,
             ("persona", _) => return Err("Usage: /persona on|off|auto (this session)".into()),
             _ => return Err("Usage: /keepgoing on|off".into()),
         }
         Ok(self.status(global, limits))
     }
+
+    fn enable_keep_going(&mut self, now: i64) {
+        self.toggle = Toggle::On;
+        if self.keep_going.is_none() {
+            self.keep_going = Some(KeepGoing {
+                started_at: now,
+                continues: 0,
+                reason: "/keepgoing on".into(),
+                worked: false,
+                tool_calls_seen: None,
+            });
+        }
+    }
 }
 
-/// `/persona <args>` or `/keepgoing <args>` as a whole prompt (with or without the slash): `(command, args)`.
+fn parse_keep_going(obj: &JsonMap) -> KeepGoing {
+    KeepGoing {
+        started_at: obj.get("startedAt").and_then(JsonValue::as_i64).unwrap_or(0),
+        continues: obj
+            .get("continues")
+            .and_then(JsonValue::as_u64)
+            .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX)),
+        reason: obj
+            .get("reason")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        worked: obj.get("worked") == Some(&JsonValue::Bool(true)),
+        tool_calls_seen: obj.get("toolCallsSeen").and_then(JsonValue::as_u64),
+    }
+}
+
+fn keep_going_to_json(stretch: &KeepGoing) -> JsonValue {
+    let mut map = JsonMap::new();
+    map.insert("startedAt".into(), JsonValue::from(stretch.started_at));
+    map.insert("continues".into(), JsonValue::from(stretch.continues));
+    map.insert("reason".into(), JsonValue::from(stretch.reason.clone()));
+    map.insert("worked".into(), JsonValue::from(stretch.worked));
+    let seen = match stretch.tool_calls_seen {
+        Some(count) => JsonValue::from(count),
+        None => JsonValue::Null,
+    };
+    map.insert("toolCallsSeen".into(), seen);
+    JsonValue::Object(map)
+}
+
+/// `/persona <args>` or `/keepgoing <args>` as a whole prompt (with or without the slash).
 pub fn toggle_command(prompt: &str) -> Option<(&'static str, String)> {
     let text = prompt.trim();
     let text = text.strip_prefix('/').unwrap_or(text);
@@ -259,15 +304,15 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The ceiling with [`ENV_MAX_CONTINUES`] / [`ENV_MAX_MS`] over the defaults (unparsable values are ignored).
+    /// The ceiling with [`ENV_MAX_CONTINUES`] / [`ENV_MAX_MS`] over the defaults.
     pub fn from_env(var: &dyn Fn(&str) -> Option<String>) -> Limits {
         let defaults = Limits::default();
         Limits {
             max_continues: var(ENV_MAX_CONTINUES)
-                .and_then(|v| v.trim().parse().ok())
+                .and_then(|val| val.trim().parse().ok())
                 .unwrap_or(defaults.max_continues),
             max_ms: var(ENV_MAX_MS)
-                .and_then(|v| v.trim().parse().ok())
+                .and_then(|val| val.trim().parse().ok())
                 .unwrap_or(defaults.max_ms),
         }
     }
@@ -298,7 +343,7 @@ pub enum Next {
     Final { n: u32 },
 }
 
-/// The keep-going decision after a root run at `now`. Changes `state` (counters, the end of the mode).
+/// The keep-going decision after a root run at `now`. Changes `state`.
 pub fn after_run(state: &mut SessionPersona, end: &RunEnd, now: i64, limits: Limits) -> Next {
     let Some(stretch) = state.keep_going.as_mut() else {
         return Next::Persona;
@@ -314,10 +359,12 @@ pub fn after_run(state: &mut SessionPersona, end: &RunEnd, now: i64, limits: Lim
         state.keep_going = None;
         return Next::Stop;
     }
-    if stretch.continues >= limits.max_continues || now.saturating_sub(stretch.started_at) >= limits.max_ms {
-        let n = stretch.continues + 1;
+    let at_ceiling = stretch.continues >= limits.max_continues
+        || now.saturating_sub(stretch.started_at) >= limits.max_ms;
+    if at_ceiling {
+        let next_num = stretch.continues + 1;
         state.keep_going = None;
-        return Next::Final { n };
+        return Next::Final { n: next_num };
     }
     stretch.continues += 1;
     stretch.worked = false;
@@ -345,45 +392,61 @@ pub fn nudge_text(next: &Next) -> Option<&'static str> {
     }
 }
 
-/// A keep-going nudge as a transcript message (the persona nudge's custom type, `details.keepGoing`).
-pub fn nudge_message(next: &Next, limits: Limits, timestamp: i64) -> Option<Value> {
+/// A keep-going nudge as a transcript message (`details.keepGoing`).
+pub fn nudge_message(next: &Next, limits: Limits, timestamp: i64) -> Option<JsonValue> {
     let text = nudge_text(next)?;
-    let (n, last) = match next {
+    let (nudge_num, last) = match next {
         Next::Continue { n, .. } => (*n, false),
         Next::Final { n } => (*n, true),
         _ => return None,
     };
-    Some(json!({
-        "role": "custom",
-        "customType": protocol::custom_types::NUDGE,
-        "content": text,
-        "display": true,
-        "details": {"nudge": n, "max": limits.max_continues, "keepGoing": true, "final": last},
-        "timestamp": timestamp,
-    }))
+    let mut details = JsonMap::new();
+    details.insert("nudge".into(), JsonValue::from(nudge_num));
+    details.insert("max".into(), JsonValue::from(limits.max_continues));
+    details.insert("keepGoing".into(), JsonValue::from(true));
+    details.insert("final".into(), JsonValue::from(last));
+
+    let mut message = JsonMap::new();
+    message.insert("role".into(), JsonValue::from("custom"));
+    message.insert(
+        "customType".into(),
+        JsonValue::from(protocol::custom_types::NUDGE),
+    );
+    message.insert("content".into(), JsonValue::from(text));
+    message.insert("display".into(), JsonValue::from(true));
+    message.insert("details".into(), JsonValue::Object(details));
+    message.insert("timestamp".into(), JsonValue::from(timestamp));
+    Some(JsonValue::Object(message))
 }
 
 fn patterns() -> &'static [Regex; 5] {
     static PATTERNS: OnceLock<[Regex; 5]> = OnceLock::new();
     PATTERNS.get_or_init(|| {
+        let continue_until = concat!(
+            r"\b(?:continue|carry on|go on|keep working|work|keep at it) ",
+            r"(?:until|till|til|'til|untill) ",
+            r"(?:(?:you(?:'re| are)?|it(?:'s| is)|everything(?:'s| is)|",
+            r"the (?:work|task|job)s? (?:is|are)) )?",
+            r"(?:all )?(?:done|finished|complete|completed|finish|finishing|through)\b"
+        );
+        let away = concat!(
+            r"\bi(?:'m| am|m) (?:going to|gonna|off to|about to|heading to) ",
+            r"(?:go to )?(?:sleep|bed)\b|",
+            r"\bi(?:'m| am|m) (?:going|heading) to bed\b|",
+            r"\bi(?:'ll| will|ll) be (?:away|afk|offline|asleep|gone|out)\b|",
+            r"\bi(?:'m| am|m) (?:away|afk|stepping away|heading out|logging off)\b"
+        );
         [
             Regex::new(r"\b(?:don'?t|do not)(?: ever)? stop\b").expect("pattern"),
             Regex::new(r"\bkeep (?:on )?going\b").expect("pattern"),
-            Regex::new(
-                r"\b(?:continue|carry on|go on|keep working|work|keep at it) (?:until|till|til|'til|untill) (?:(?:you(?:'re| are)?|it(?:'s| is)|everything(?:'s| is)|the (?:work|task|job)s? (?:is|are)) )?(?:all )?(?:done|finished|complete|completed|finish|finishing|through)\b",
-            )
-            .expect("pattern"),
+            Regex::new(continue_until).expect("pattern"),
             Regex::new(r"\bwork (?:through the night|all night|overnight)\b").expect("pattern"),
-            Regex::new(
-                r"\bi(?:'m| am|m) (?:going to|gonna|off to|about to|heading to) (?:go to )?(?:sleep|bed)\b|\bi(?:'m| am|m) (?:going|heading) to bed\b|\bi(?:'ll| will|ll) be (?:away|afk|offline|asleep|gone|out)\b|\bi(?:'m| am|m) (?:away|afk|stepping away|heading out|logging off)\b",
-            )
-            .expect("pattern"),
+            Regex::new(away).expect("pattern"),
         ]
     })
 }
 
-/// Words that may come before an instruction in its clause and still leave it addressed to the agent ("please
-/// keep going", "ok, just keep going", "can you work through the night").
+/// Words that may precede an instruction in its clause and still leave it addressed to the agent.
 const ADDRESS_WORDS: [&str; 30] = [
     "please",
     "pls",
@@ -417,15 +480,12 @@ const ADDRESS_WORDS: [&str; 30] = [
     "seriously",
 ];
 
-/// What may follow "don't stop" for it to mean "don't stop working" (not "don't stop the server").
+/// What may follow "don't stop" for it to mean "don't stop working".
 const STOP_TAIL_WORDS: [&str; 16] = [
-    "until", "till", "til", "'til", "untill", "unless", "working", "now", "at", "even", "no", "for", "and", "or",
-    "yet", "there",
+    "until", "till", "til", "'til", "untill", "unless", "working", "now", "at", "even", "no",
+    "for", "and", "or", "yet", "there",
 ];
 
-/// Whether the words before the match in its clause leave it addressed to the agent: after the clause's last
-/// `and` / `then` (an instruction joined to another, "fix it and keep going"), only [`ADDRESS_WORDS`] may come
-/// first, so "the loop should keep going" or "why do you keep going back" are not instructions.
 fn addressed(prefix: &str) -> bool {
     let prefix = prefix.trim();
     let prefix = [
@@ -439,7 +499,7 @@ fn addressed(prefix: &str) -> bool {
     .unwrap_or(prefix);
     let words: Vec<&str> = prefix
         .split_whitespace()
-        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
+        .map(|word| word.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '\''))
         .collect();
     let start = words
         .iter()
@@ -455,26 +515,37 @@ fn stop_tail(rest: &str) -> bool {
     }
 }
 
-/// The keep-going phrase a user prompt contains, addressed to the agent (lowercased, as written), if any.
-pub fn trigger(prompt: &str) -> Option<String> {
-    let text = prompt.to_lowercase().replace(['\u{2019}', '\u{2018}', '`'], "'");
-    for clause in text.split(['.', '!', '?', ';', ':', ',', '\n', '(', ')', '"']) {
-        let clause = clause.split_whitespace().collect::<Vec<_>>().join(" ");
-        for (index, pattern) in patterns().iter().enumerate() {
-            let Some(found) = pattern.find(&clause) else { continue };
-            let (before, rest) = (&clause[..found.start()], &clause[found.end()..]);
-            let ok = match index {
-                0 => addressed(before) && stop_tail(rest),
-                4 => true,
-                _ => addressed(before),
+fn match_clause(clause: &str) -> Option<String> {
+    for (index, pattern) in patterns().iter().enumerate() {
+        let Some(found) = pattern.find(clause) else {
+            continue;
+        };
+        let (before, rest) = (&clause[..found.start()], &clause[found.end()..]);
+        let matched = match index {
+            0 => addressed(before) && stop_tail(rest),
+            4 => true,
+            _ => addressed(before),
+        };
+        if matched {
+            let phrase = match index {
+                0 => format!("{}{}", found.as_str(), rest).trim().to_string(),
+                _ => found.as_str().to_string(),
             };
-            if ok {
-                let phrase = match index {
-                    0 => format!("{}{}", found.as_str(), rest).trim().to_string(),
-                    _ => found.as_str().to_string(),
-                };
-                return Some(phrase);
-            }
+            return Some(phrase);
+        }
+    }
+    None
+}
+
+/// The keep-going phrase a user prompt contains, addressed to the agent (lowercased), if any.
+pub fn trigger(prompt: &str) -> Option<String> {
+    let text = prompt
+        .to_lowercase()
+        .replace(['\u{2019}', '\u{2018}', '`'], "'");
+    for clause in text.split(['.', '!', '?', ';', ':', ',', '\n', '(', ')', '"']) {
+        let normalized = clause.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(phrase) = match_clause(&normalized) {
+            return Some(phrase);
         }
     }
     None

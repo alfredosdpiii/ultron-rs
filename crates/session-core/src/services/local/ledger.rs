@@ -1,5 +1,6 @@
+use crate::json_ext::JsonExt;
 use super::{Branch, fields, identity, nonempty, proposal};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// One refinement (`RefinementRecord`).
 #[derive(Clone, Debug)]
@@ -66,37 +67,37 @@ fn action_optional_fields(action: &str) -> &'static [&'static str] {
     }
 }
 
-type EventHeader<'a> = (&'a Map<String, Value>, &'a str, &'a str, &'a str);
+type EventHeader<'a> = (&'a Map, &'a str, &'a str, &'a str);
 
 fn parse_event_header(event: &Value) -> Result<EventHeader<'_>, String> {
     let map = event.as_object().ok_or("Malformed refinement event")?;
     let action = map.get("action").and_then(Value::as_str).unwrap_or_default();
     fields(event, &["action", "id", "at"], action_optional_fields(action))?;
-    let id = map["id"]
+    let id = map.at("id")
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("Malformed refinement event")?;
-    let at = map["at"]
+    let at = map.at("at")
         .as_str()
         .filter(|at| jsrt::date::parse_date(at).is_some())
         .ok_or("Malformed refinement event")?;
     Ok((map, action, id, at))
 }
 
-fn apply_propose(records: &mut Vec<Record>, map: &Map<String, Value>, id: &str, at: &str) -> Result<usize, String> {
+fn apply_propose(records: &mut Vec<Record>, map: &Map, id: &str, at: &str) -> Result<usize, String> {
     let data = proposal(map.get("proposal").unwrap_or(&Value::Null))?;
     if records.iter().any(|record| record.id == id) {
         return Err("Duplicate refinement ID".into());
     }
-    let text = |key: &str| data[key].as_str().unwrap_or_default().to_string();
+    let text = |key: &str| data.at(key).as_str().unwrap_or_default().to_string();
     let mut record = Record {
         id: id.into(),
         kind: text("kind"),
         target: text("target"),
-        base_version: data["baseVersion"].clone(),
-        content: data["content"].clone(),
-        evidence: data["evidence"].clone(),
-        scope: data["scope"].clone(),
+        base_version: data.at("baseVersion").clone(),
+        content: data.at("content").clone(),
+        evidence: data.at("evidence").clone(),
+        scope: data.at("scope").clone(),
         version: None,
         previous_id: None,
         state: "proposed",
@@ -134,24 +135,24 @@ fn validate_activation_record(records: &[Record], index: usize) -> Result<(Optio
 }
 
 fn validate_activation_approval(record: &Record, approval: Option<&Value>) -> Result<Option<&'static str>, String> {
-    if approval.is_some_and(|a| a != "approved" && a != "not_required") {
+    if approval.is_some_and(|a| a.as_str() != Some("approved") && a.as_str() != Some("not_required")) {
         return Err("Malformed refinement approval".into());
     }
-    let claims = approval.is_some_and(|a| a == "approved");
+    let claims = approval.is_some_and(|a| a.as_str() == Some("approved"));
     if claims && record.approval != Some("approved") {
         return Err("Activation claims an approval that was not recorded".into());
     }
     if record.approval == Some("approved") {
         Ok(record.approval)
     } else {
-        Ok(approval.is_some_and(|a| a == "not_required").then_some("not_required"))
+        Ok(approval.is_some_and(|a| a.as_str() == Some("not_required")).then_some("not_required"))
     }
 }
 
 fn apply_activate(
     records: &mut [Record],
     index: usize,
-    map: &Map<String, Value>,
+    map: &Map,
     id: &str,
     at: &str,
 ) -> Result<(), String> {
@@ -203,7 +204,7 @@ fn apply_existing(
     records: &mut [Record],
     index: usize,
     action: &str,
-    map: &Map<String, Value>,
+    map: &Map,
     id: &str,
     at: &str,
 ) -> Result<(), String> {
@@ -222,7 +223,7 @@ pub(super) fn apply(records: &mut Vec<Record>, event: &Value) -> Result<usize, S
     if action == "propose" {
         return apply_propose(records, map, id, at);
     }
-    let index = lookup(records, &map["id"])?;
+    let index = lookup(records, map.at("id"))?;
     apply_existing(records, index, action, map, id, at)?;
     Ok(index)
 }
@@ -232,8 +233,8 @@ pub(super) fn replay_refinement_document(
     branch: Option<&Branch>,
 ) -> Result<(Vec<Record>, Vec<Value>), String> {
     let document = fields(stored, &["formatVersion", "events"], &[])?;
-    let list = document["events"].as_array();
-    if document["formatVersion"].as_f64() != Some(1.0) || list.is_none() {
+    let list = document.at("events").as_array();
+    if document.at("formatVersion").as_f64() != Some(1.0) || list.is_none() {
         return Err("Unsupported document format".into());
     }
     let events = list.cloned().unwrap_or_default();

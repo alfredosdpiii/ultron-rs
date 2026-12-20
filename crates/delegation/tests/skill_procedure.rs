@@ -2,19 +2,23 @@
 //! skill as the worked example, coverage over run records, and proposals waiting for the user's approval. New in
 //! Rust: literal expectations.
 
+use crate::common::JsonExt;
 use delegation::procedure::{self, Step, proposals};
 use delegation::spawn_contract::{Expect, HostCheck};
-use serde_json::{Value, json};
 use std::path::Path;
+use ultron_json::JsonValue as Value;
 
 fn tdd() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills/pstack/tdd/SKILL.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../repo/packages/coding-agent/skills/pstack/tdd/SKILL.md");
     std::fs::read_to_string(path).unwrap()
 }
 
 #[test]
 fn procedure_the_bundled_tdd_skill_binds_its_inputs_into_checks_and_boundaries() {
-    let raw = procedure::raw_of(&tdd()).unwrap().expect("tdd has a procedure");
+    let raw = procedure::raw_of(&tdd())
+        .unwrap()
+        .expect("tdd has a procedure");
     let input = json!({"test_command": "cargo test -q parses_empty", "test_files": ["tests/parse.rs"],
                        "fix_files": ["src/parse.rs", "src/lib.rs"]});
     let parsed = procedure::parse(&raw, &input).unwrap();
@@ -32,8 +36,10 @@ fn procedure_the_bundled_tdd_skill_binds_its_inputs_into_checks_and_boundaries()
     );
     assert!(first.may_write("tests/parse.rs") && !first.may_write("src/parse.rs"));
     assert_eq!(parsed.segments[1].writes, Some(vec![]));
-    assert!(matches!(&parsed.segments[1].step, Step::Judge { kind, pass, .. }
-        if kind == "skill.tdd" && pass["right_reason"] == true));
+    assert!(
+        matches!(&parsed.segments[1].step, Step::Judge { kind, pass, .. }
+        if kind == "skill.tdd" && pass.at("right_reason").as_bool() == Some(true))
+    );
     // A list input fills a list; the fix may change both production files, and its check is the final check.
     assert_eq!(
         parsed.segments[2].writes,
@@ -43,9 +49,9 @@ fn procedure_the_bundled_tdd_skill_binds_its_inputs_into_checks_and_boundaries()
     let brief = parsed.segments[0].brief(0, 3);
     assert_eq!(
         (
-            brief["kind"].clone(),
-            brief["check"]["expect"].clone(),
-            brief["of"].clone()
+            brief.at("kind").clone(),
+            brief.at("check").at("expect").clone(),
+            brief.at("of").clone()
         ),
         (json!("check"), json!("fail"), json!(3))
     );
@@ -123,8 +129,7 @@ fn procedure_parse_refuses_malformed_segments() {
         .unwrap_err(),
         "procedure uses {{cmd}}, which procedure.inputs does not declare"
     );
-    let twice =
-        json!({"segments": [{"name": "a", "goal": "g", "check": "x"}, {"name": "a", "goal": "g", "check": "y"}]});
+    let twice = json!({"segments": [{"name": "a", "goal": "g", "check": "x"}, {"name": "a", "goal": "g", "check": "y"}]});
     assert_eq!(
         procedure::parse(&twice, &Value::Null).unwrap_err(),
         "procedure has two segments named a"
@@ -172,11 +177,22 @@ fn skill_md(name: &str, check: &str) -> String {
 
 #[test]
 fn procedure_proposals_wait_for_the_users_approval_and_are_checked_again() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (dir, skills) = (tmp.path().join("skill-proposals"), tmp.path().join("skills"));
+    let tmp = crate::common::TempDir::new("test");
+    let (dir, skills) = (
+        tmp.path().join("skill-proposals"),
+        tmp.path().join("skills"),
+    );
     let evidence = json!([{"ref": "session://s1#a..b", "quote": "ran it three times"}]);
     assert_eq!(
-        proposals::propose(&dir, "flaky", &skill_md("flaky", "true"), &json!([]), None, 1).unwrap_err(),
+        proposals::propose(
+            &dir,
+            "flaky",
+            &skill_md("flaky", "true"),
+            &json!([]),
+            None,
+            1
+        )
+        .unwrap_err(),
         "evidence must be a list of 1 to 20 {ref, quote}"
     );
     assert!(
@@ -192,7 +208,15 @@ fn procedure_proposals_wait_for_the_users_approval_and_are_checked_again() {
         .starts_with("evidence ref must be a session span")
     );
     assert_eq!(
-        proposals::propose(&dir, "flaky", &skill_md("other", "true"), &evidence, None, 1).unwrap_err(),
+        proposals::propose(
+            &dir,
+            "flaky",
+            &skill_md("other", "true"),
+            &evidence,
+            None,
+            1
+        )
+        .unwrap_err(),
         "the frontmatter's name must be flaky"
     );
     assert_eq!(
@@ -207,14 +231,34 @@ fn procedure_proposals_wait_for_the_users_approval_and_are_checked_again() {
         .unwrap_err(),
         "a proposed skill needs a procedure: in its frontmatter"
     );
-    let kept = proposals::propose(&dir, "flaky", &skill_md("flaky", "true"), &evidence, Some("sess-1"), 5).unwrap();
-    let id = kept["id"].as_str().unwrap().to_string();
+    let kept = proposals::propose(
+        &dir,
+        "flaky",
+        &skill_md("flaky", "true"),
+        &evidence,
+        Some("sess-1"),
+        5,
+    )
+    .unwrap();
+    let id = kept.at("id").as_str().unwrap().to_string();
     assert_eq!(
-        (kept["state"].clone(), kept["session"].clone(), kept["segments"].clone()),
+        (
+            kept.at("state").clone(),
+            kept.at("session").clone(),
+            kept.at("segments").clone()
+        ),
         (json!("proposed"), json!("sess-1"), json!(["rerun"]))
     );
     assert_eq!(
-        proposals::propose(&dir, "flaky", &skill_md("flaky", "true"), &evidence, None, 6).unwrap_err(),
+        proposals::propose(
+            &dir,
+            "flaky",
+            &skill_md("flaky", "true"),
+            &evidence,
+            None,
+            6
+        )
+        .unwrap_err(),
         format!("Duplicate skill proposal: {id} is already waiting")
     );
     // Nothing is published until approval; an edit that breaks the procedure is refused then.
@@ -239,7 +283,7 @@ fn procedure_proposals_wait_for_the_users_approval_and_are_checked_again() {
     );
     assert!(!skills.exists());
     let published = proposals::approve(&dir, &id, &skills, 8, &now).unwrap();
-    assert_eq!(published["state"], "published");
+    assert_eq!(published.at("state").as_str(), Some("published"));
     assert_eq!(
         std::fs::read_to_string(skills.join("flaky/SKILL.md")).unwrap(),
         skill_md("flaky", "cargo test -q")
@@ -249,8 +293,16 @@ fn procedure_proposals_wait_for_the_users_approval_and_are_checked_again() {
         format!("Skill proposal {id} is published")
     );
     // A second proposal of the same name never overwrites the published skill.
-    let again = proposals::propose(&dir, "flaky", &skill_md("flaky", "false"), &evidence, None, 10).unwrap();
-    let again = again["id"].as_str().unwrap();
+    let again = proposals::propose(
+        &dir,
+        "flaky",
+        &skill_md("flaky", "false"),
+        &evidence,
+        None,
+        10,
+    )
+    .unwrap();
+    let again = again.at("id").as_str().unwrap();
     assert!(
         proposals::approve(&dir, again, &skills, 11, &sha(&skill_md("flaky", "false")))
             .unwrap_err()
@@ -258,13 +310,13 @@ fn procedure_proposals_wait_for_the_users_approval_and_are_checked_again() {
     );
     let rejected = proposals::reject(&dir, again, Some("not useful"), 12).unwrap();
     assert_eq!(
-        (rejected["state"].clone(), rejected["reason"].clone()),
+        (rejected.at("state").clone(), rejected.at("reason").clone()),
         (json!("rejected"), json!("not useful"))
     );
     let states: Vec<Value> = proposals::list(&dir)
         .unwrap()
         .iter()
-        .map(|r| r["state"].clone())
+        .map(|r| r.at("state").clone())
         .collect();
     assert_eq!(states, [json!("published"), json!("rejected")]);
     assert_eq!(

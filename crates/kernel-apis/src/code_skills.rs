@@ -9,12 +9,13 @@
 //! version can be rolled back, which restores the version it superseded (or leaves none active).
 //! `.history.json` is written as `JSON.stringify(history, null, "\t")`, so either implementation reads the other's.
 
+use crate::util::JsonExt;
 use crate::util::{Clock, object, system_clock};
 use kernel::{HostHandler, Kernel, KernelOptions, Signal, Status};
-use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 pub const CODE_SKILL_TEST_TIMEOUT_MS_ENV: &str = "ULTRON_CODE_SKILL_TEST_TIMEOUT_MS";
 
@@ -28,9 +29,10 @@ const MAX_DESCRIPTION_ENTRIES: usize = 24;
 const REPORT_MARKER: &str = "ULTRON_CODE_SKILL_REPORT";
 const RUNNER: &str = include_str!("code_skill_runner.txt");
 const PYTHON_KEYWORDS: &[&str] = &[
-    "false", "none", "true", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
-    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
-    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "type",
+    "false", "none", "true", "and", "as", "assert", "async", "await", "break", "class",
+    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global",
+    "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise",
+    "return", "try", "while", "with", "yield", "match", "case", "type",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,15 +62,19 @@ pub fn valid_code_skill_name(name: &str) -> bool {
         && !PYTHON_KEYWORDS.contains(&name)
 }
 
-fn code_skill_name(value: Option<&Value>) -> Result<String, String> {
-    match value.and_then(Value::as_str) {
+fn code_skill_name(value: Option<&JsonValue>) -> Result<String, String> {
+    match value.and_then(JsonValue::as_str) {
         Some(name) if valid_code_skill_name(name) => Ok(name.to_string()),
-        _ => Err("name must be a lowercase Python identifier (a-z, 0-9, _; at most 64 characters)".into()),
+        _ => Err(concat!(
+            "name must be a lowercase Python identifier ",
+            "(a-z, 0-9, _; at most 64 characters)"
+        )
+        .into()),
     }
 }
 
-fn source_text(value: Option<&Value>, label: &str) -> Result<String, String> {
-    let text = match value.and_then(Value::as_str) {
+fn source_text(value: Option<&JsonValue>, label: &str) -> Result<String, String> {
+    let text = match value.and_then(JsonValue::as_str) {
         Some(text) if !jsrt::string::trim(text).is_empty() => text,
         _ => return Err(format!("{label} must be nonempty Python source")),
     };
@@ -78,17 +84,17 @@ fn source_text(value: Option<&Value>, label: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-fn nonempty_json(value: &Value) -> bool {
+fn nonempty_json(value: &JsonValue) -> bool {
     match value {
-        Value::Null => false,
-        Value::String(text) => !jsrt::string::trim(text).is_empty(),
-        Value::Array(items) => items.iter().any(nonempty_json),
-        Value::Object(map) => map.values().any(nonempty_json),
+        JsonValue::Null => false,
+        JsonValue::String(text) => !jsrt::string::trim(text).is_empty(),
+        JsonValue::Array(items) => items.iter().any(nonempty_json),
+        JsonValue::Object(map) => map.values().any(nonempty_json),
         _ => true,
     }
 }
 
-fn evidence_value(value: Option<&Value>) -> Result<Value, String> {
+fn evidence_value(value: Option<&JsonValue>) -> Result<JsonValue, String> {
     let value = value
         .filter(|value| nonempty_json(value))
         .ok_or("evidence must be nonempty JSON (what worked, and where)")?;
@@ -102,7 +108,7 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     jsrt::fs::atomic_write(path, content).map_err(|error| error.to_string())
 }
 
-fn read_history(base: &Path, name: &str) -> Result<Value, String> {
+fn read_history(base: &Path, name: &str) -> Result<JsonValue, String> {
     let path = base.join(".history.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -111,16 +117,20 @@ fn read_history(base: &Path, name: &str) -> Result<Value, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    let history: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    if history["format"] != 1 || history["name"] != name || !history["versions"].is_array() {
+    let history: JsonValue =
+        ultron_json::parse(&text).map_err(|error| error.to_string())?;
+    if history.at("format").as_i64() != Some(1)
+        || history.at("name").as_str() != Some(name)
+        || !history.at("versions").is_array()
+    {
         return Err(format!("Code skill history for {name} is invalid"));
     }
     Ok(history)
 }
 
-fn versions(history: &mut Value) -> &mut Vec<Value> {
+fn versions(history: &mut JsonValue) -> &mut Vec<JsonValue> {
     match history.get_mut("versions") {
-        Some(Value::Array(items)) => items,
+        Some(JsonValue::Array(items)) => items,
         _ => unreachable!("read_history checks versions"),
     }
 }
@@ -141,13 +151,13 @@ fn one_line(text: Option<&str>, limit: usize) -> String {
     }
 }
 
-fn nonempty_str(value: &Value) -> Option<&str> {
+fn nonempty_str(value: &JsonValue) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
 }
 
-fn skill_markdown(name: &str, record: &Value) -> String {
-    let doc = nonempty_str(&record["test"]["doc"]);
-    let kind = record["kind"].as_str().unwrap_or("code");
+fn skill_markdown(name: &str, record: &JsonValue) -> String {
+    let doc = nonempty_str(record.at("test").at("doc"));
+    let kind = record.at("kind").as_str().unwrap_or("code");
     let mut description = one_line(doc, 300);
     if description.is_empty() {
         let label = if kind == "policy" { "policy" } else { "code" };
@@ -156,24 +166,32 @@ fn skill_markdown(name: &str, record: &Value) -> String {
     let mut lines = vec![
         "---".to_string(),
         format!("name: {}", name.replace('_', "-")),
-        format!("description: {}", jsrt::json::stringify(&Value::String(description))),
+        format!(
+            "description: {}",
+            jsrt::json::stringify(&JsonValue::String(description))
+        ),
         "---".to_string(),
-        format!("# {name} ({kind} skill, version {})", record["version"]),
+        format!("# {name} ({kind} skill, version {})", record.at("version")),
         String::new(),
         format!("Tested Python. In the rlm tool: `from code_skills import {name}`."),
     ];
-    if let Some(family) = nonempty_str(&record["family"]) {
+    if let Some(family) = nonempty_str(record.at("family")) {
         lines.extend([String::new(), format!("Task family: {family}")]);
     }
     if let Some(doc) = doc {
         lines.extend([String::new(), jsrt::string::trim(doc).to_string()]);
     }
-    let functions = record["test"]["functions"].as_array().cloned().unwrap_or_default();
+    let functions = record
+        .at("test")
+        .at("functions")
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     if !functions.is_empty() {
         lines.extend([String::new(), "## Functions".to_string(), String::new()]);
         for function in &functions {
-            let signature = function["signature"].as_str().unwrap_or("");
-            let doc = match nonempty_str(&function["doc"]) {
+            let signature = function.at("signature").as_str().unwrap_or("");
+            let doc = match nonempty_str(function.at("doc")) {
                 Some(doc) => format!(": {}", one_line(Some(doc), 200)),
                 None => String::new(),
             };
@@ -189,14 +207,15 @@ fn test_runner(name: &str, kind: CodeSkillKind, dir: &Path, report_path: &Path) 
     let options = json!({
         "name": name,
         "kind": kind.as_str(),
-        "dir": dir.to_string_lossy(),
-        "reportPath": report_path.to_string_lossy(),
+        "dir": dir.to_string_lossy().as_ref(),
+        "reportPath": report_path.to_string_lossy().as_ref(),
     });
-    let literal = jsrt::json::stringify(&Value::String(jsrt::json::stringify(&options)));
+    let literal =
+        jsrt::json::stringify(&JsonValue::String(jsrt::json::stringify(&options)));
     format!("\n{}", RUNNER.replace("{CONFIG}", &literal))
 }
 
-fn failed_report(error: &str, duration_ms: i64) -> Value {
+fn failed_report(error: &str, duration_ms: i64) -> JsonValue {
     json!({
         "passed": false,
         "tests": [],
@@ -207,10 +226,12 @@ fn failed_report(error: &str, duration_ms: i64) -> Value {
     })
 }
 
-fn parse_report(text: &str) -> Result<Value, String> {
-    let body = text.strip_prefix(REPORT_MARKER).ok_or("malformed test report")?;
-    let value: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
-    if !value["passed"].is_boolean() || !value["tests"].is_array() {
+fn parse_report(text: &str) -> Result<JsonValue, String> {
+    let body = text
+        .strip_prefix(REPORT_MARKER)
+        .ok_or("malformed test report")?;
+    let value: JsonValue = ultron_json::parse(body).map_err(|error| error.to_string())?;
+    if !value.at("passed").is_boolean() || !value.at("tests").is_array() {
         return Err("malformed test report".into());
     }
     Ok(value)
@@ -220,7 +241,12 @@ fn parse_report(text: &str) -> Result<Value, String> {
 struct Refuse;
 
 impl HostHandler for Refuse {
-    fn handle(&self, _kind: &str, _payload: Map<String, Value>, _signal: &Signal) -> Result<Value, String> {
+    fn handle(
+        &self,
+        _kind: &str,
+        _payload: JsonMap,
+        _signal: &Signal,
+    ) -> Result<JsonValue, String> {
         Err("Host requests are unavailable while a code skill test runs".into())
     }
 }
@@ -260,7 +286,9 @@ impl CodeSkillsOptions {
     /// The disk-backed temp dir of the environment test kernels start from.
     fn temp_dir(&self) -> PathBuf {
         match &self.base_env {
-            Some(env) => jsrt::fs::temp_dir_for(&|key| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
+            Some(env) => jsrt::fs::temp_dir_for(&|key| {
+                env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+            }),
             None => jsrt::fs::temp_dir(),
         }
     }
@@ -301,6 +329,57 @@ pub struct CodeSkills {
     options: CodeSkillsOptions,
 }
 
+fn publish_file(base: &Path, active: Option<&JsonValue>, file: &str) -> Result<(), String> {
+    let target = base.join(file);
+    let Some(record) = active else {
+        let _ = std::fs::remove_file(target);
+        return Ok(());
+    };
+    let source = base
+        .join(".versions")
+        .join(record.at("version").to_string())
+        .join(file);
+    let content = std::fs::read_to_string(source).map_err(|error| error.to_string())?;
+    atomic_write(&target, &content)
+}
+
+fn active_skill_summary(name: String, record: &JsonValue) -> JsonValue {
+    let activated = record
+        .at("history")
+        .as_array()
+        .and_then(|changes| {
+            changes
+                .iter()
+                .rev()
+                .find(|change| change.at("state").as_str() == Some("active"))
+        })
+        .map_or_else(
+            || record.at("createdAt").clone(),
+            |change| change.at("at").clone(),
+        );
+
+    let doc = record
+        .at("test")
+        .get("doc")
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let functions = record
+        .at("test")
+        .get("functions")
+        .cloned()
+        .unwrap_or(json!([]));
+
+    object(vec![
+        ("name", name.into()),
+        ("kind", record.at("kind").clone()),
+        ("family", record.at("family").clone()),
+        ("version", record.at("version").clone()),
+        ("doc", doc),
+        ("functions", functions),
+        ("activatedAt", activated),
+    ])
+}
+
 impl CodeSkills {
     pub fn new(options: CodeSkillsOptions) -> Self {
         Self { options }
@@ -318,8 +397,8 @@ impl CodeSkills {
         (self.options.now)()
     }
 
-    fn write_history(&self, history: &Value) -> Result<(), String> {
-        let name = history["name"].as_str().unwrap_or_default();
+    fn write_history(&self, history: &JsonValue) -> Result<(), String> {
+        let name = history.at("name").as_str().unwrap_or_default();
         atomic_write(
             &self.base(name).join(".history.json"),
             &format!("{}\n", jsrt::json::stringify_indented(history, "\t")),
@@ -327,33 +406,32 @@ impl CodeSkills {
     }
 
     /// Top-level copy of the active version for Pi's loader and people; removed when none is active.
-    fn publish(&self, history: &Value) -> Result<(), String> {
-        let base = self.base(history["name"].as_str().unwrap_or_default());
-        let active = history["versions"]
-            .as_array()
-            .and_then(|items| items.iter().find(|item| item["version"] == history["active"]));
+    fn publish(&self, history: &JsonValue) -> Result<(), String> {
+        let base = self.base(history.at("name").as_str().unwrap_or_default());
+        let active = history.at("versions").as_array().and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.at("version") == history.at("active"))
+        });
         for file in ["SKILL.md", "skill.py", "test_skill.py"] {
-            let target = base.join(file);
-            match active {
-                Some(record) => {
-                    let source = base.join(".versions").join(record["version"].to_string()).join(file);
-                    let content = std::fs::read_to_string(source).map_err(|error| error.to_string())?;
-                    atomic_write(&target, &content)?;
-                }
-                None => {
-                    let _ = std::fs::remove_file(target);
-                }
-            }
+            publish_file(&base, active, file)?;
         }
         Ok(())
     }
 
-    fn secret_check(name: &str, source: &str, test_source: &str, evidence: &Value) -> Value {
+    fn secret_check(
+        name: &str,
+        source: &str,
+        test_source: &str,
+        evidence: &JsonValue,
+    ) -> JsonValue {
         let evidence_text = match evidence {
-            Value::String(text) => text.clone(),
+            JsonValue::String(text) => text.clone(),
             other => jsrt::json::stringify(other),
         };
-        if host::secrets::contains_code_secret(&format!("{name}\n{source}\n{test_source}\n{evidence_text}")) {
+        if host::secrets::contains_code_secret(&format!(
+            "{name}\n{source}\n{test_source}\n{evidence_text}"
+        )) {
             json!({"status": "sensitive", "reason": "the proposal contains a secret or credential"})
         } else {
             json!({"status": "clean"})
@@ -365,11 +443,16 @@ struct ProposalInput {
     name: String,
     source: String,
     test_source: String,
-    evidence: Value,
-    family: Value,
+    evidence: JsonValue,
+    family: JsonValue,
 }
 
-fn spawn_test_watcher(run: Signal, done: Signal, parent: Signal, timeout: Duration) -> std::thread::JoinHandle<()> {
+fn spawn_test_watcher(
+    run: Signal,
+    done: Signal,
+    parent: Signal,
+    timeout: Duration,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let deadline = Instant::now() + timeout;
         loop {
@@ -392,7 +475,7 @@ fn spawn_test_watcher(run: Signal, done: Signal, parent: Signal, timeout: Durati
 fn extract_test_outcome(
     outcome: Result<kernel::ExecutionResult, kernel::KernelError>,
     report_path: &Path,
-) -> Result<Value, String> {
+) -> Result<JsonValue, String> {
     match outcome {
         Ok(result) if result.status == Status::Error => {
             let error = result.error.unwrap_or_else(|| kernel::CellError {
@@ -409,13 +492,14 @@ fn extract_test_outcome(
     }
 }
 
-fn parse_family(value: Option<&Value>) -> Result<Value, String> {
+fn parse_family(value: Option<&JsonValue>) -> Result<JsonValue, String> {
     match value {
-        None => Ok(Value::Null),
-        Some(Value::String(family))
-            if !jsrt::string::trim(family).is_empty() && jsrt::utf16::len(family) <= MAX_FAMILY_CHARS =>
+        None => Ok(JsonValue::Null),
+        Some(JsonValue::String(family))
+            if !jsrt::string::trim(family).is_empty()
+                && jsrt::utf16::len(family) <= MAX_FAMILY_CHARS =>
         {
-            Ok(Value::String(jsrt::string::trim(family).to_string()))
+            Ok(JsonValue::String(jsrt::string::trim(family).to_string()))
         }
         Some(_) => Err(format!(
             "family must be a nonempty string of at most {MAX_FAMILY_CHARS} characters"
@@ -423,7 +507,7 @@ fn parse_family(value: Option<&Value>) -> Result<Value, String> {
     }
 }
 
-fn parse_proposal(kind: CodeSkillKind, payload: &Map<String, Value>) -> Result<ProposalInput, String> {
+fn parse_proposal(kind: CodeSkillKind, payload: &JsonMap) -> Result<ProposalInput, String> {
     let op = match kind {
         CodeSkillKind::Code => "skills.propose_code",
         CodeSkillKind::Policy => "skills.propose_policy",
@@ -443,58 +527,61 @@ fn parse_proposal(kind: CodeSkillKind, payload: &Map<String, Value>) -> Result<P
     })
 }
 
-fn refused_proposal(name: &str, kind: CodeSkillKind, secret_check: Value) -> Value {
+fn refused_proposal(name: &str, kind: CodeSkillKind, secret_check: JsonValue) -> JsonValue {
     object(vec![
         ("status", "refused".into()),
         ("name", name.into()),
         ("kind", kind.as_str().into()),
-        ("version", Value::Null),
-        ("previous", Value::Null),
+        ("version", JsonValue::Null),
+        ("previous", JsonValue::Null),
         (
             "reason",
-            format!("{}; nothing was written", secret_check["reason"].as_str().unwrap_or("")).into(),
+            format!(
+                "{}; nothing was written",
+                secret_check.at("reason").as_str().unwrap_or("")
+            )
+            .into(),
         ),
-        ("test", Value::Null),
+        ("test", JsonValue::Null),
         ("secretCheck", secret_check),
     ])
 }
 
 fn apply_proposal_outcome(
-    history: &mut Value,
+    history: &mut JsonValue,
     index: usize,
     version: i64,
     passed: bool,
     at: &str,
     cause: &str,
-) -> Value {
-    let active = history["active"].clone();
+) -> JsonValue {
+    let active = history.at("active").clone();
     let entries = versions(history);
     if !passed {
         push_state_history(&mut entries[index], "rejected", at, cause);
-        return Value::Null;
+        return JsonValue::Null;
     }
-    let mut previous = Value::Null;
-    if let Some(current) = entries
-        .iter_mut()
-        .find(|item| item["version"] == active && item["state"] == "active")
-    {
+    let mut previous = JsonValue::Null;
+    if let Some(current) = entries.iter_mut().find(|item| {
+        item.at("version") == &active && item.at("state").as_str() == Some("active")
+    }) {
         push_state_history(current, "superseded", at, cause);
-        previous = current["version"].clone();
+        previous = current.at("version").clone();
     }
-    entries[index]["previous"] = previous.clone();
+    entries[index].set("previous", previous.clone());
     push_state_history(&mut entries[index], "active", at, cause);
-    history["active"] = version.into();
+    history.set("active", version.into());
     previous
 }
 
-fn push_state_history(record: &mut Value, state: &str, at: &str, cause: &str) {
-    record["state"] = state.into();
-    if let Some(Value::Array(changes)) = record.get_mut("history") {
+fn push_state_history(record: &mut JsonValue, state: &str, at: &str, cause: &str) {
+    record.set("state", state.into());
+    if let Some(JsonValue::Array(changes)) = record.get_mut("history") {
         changes.push(json!({"state": state, "at": at, "cause": cause}));
     }
 }
 
-fn parse_rollback_args(payload: &Map<String, Value>) -> Result<(String, i64), String> {
+fn parse_rollback_args(payload: &JsonMap) -> Result<(String, i64), String> {
     kernel::ops::fields("skills.rollback", payload)?;
     let name = code_skill_name(payload.get("name"))?;
     let version = payload
@@ -505,42 +592,62 @@ fn parse_rollback_args(payload: &Map<String, Value>) -> Result<(String, i64), St
     Ok((name, version))
 }
 
-fn apply_rollback(history: &mut Value, name: &str, version: i64, at: &str, cause: &str) -> Result<Value, String> {
-    let active = history["active"].clone();
+fn apply_rollback(
+    history: &mut JsonValue,
+    name: &str,
+    version: i64,
+    at: &str,
+    cause: &str,
+) -> Result<JsonValue, String> {
+    let active = history.at("active").clone();
     let entries = versions(history);
     let index = entries
         .iter()
-        .position(|item| item["version"] == version)
+        .position(|item| item.at("version").as_i64() == Some(version))
         .ok_or_else(|| format!("Unknown version {version} of code skill {name}"))?;
-    if active != version || entries[index]["state"] != "active" {
+    if active.as_i64() != Some(version)
+        || entries[index].at("state").as_str() != Some("active")
+    {
         let has = if active.is_null() {
             "no active version".to_string()
         } else {
             format!("version {active} active")
         };
-        return Err(format!("Only the active version can be rolled back: {name} has {has}"));
+        return Err(format!(
+            "Only the active version can be rolled back: {name} has {has}"
+        ));
     }
     push_state_history(&mut entries[index], "rolled_back", at, cause);
-    let superseded = entries[index]["previous"].clone();
+    let superseded = entries[index].at("previous").clone();
     let restored = entries
         .iter_mut()
-        .find(|item| item["version"] == superseded && item["state"] == "superseded")
-        .map_or(Value::Null, |previous| {
+        .find(|item| {
+            item.at("version") == &superseded
+                && item.at("state").as_str() == Some("superseded")
+        })
+        .map_or(JsonValue::Null, |previous| {
             push_state_history(previous, "active", at, cause);
-            previous["version"].clone()
+            previous.at("version").clone()
         });
-    history["active"] = restored.clone();
+    history.set("active", restored.clone());
     Ok(restored)
 }
 
-fn format_skill_description(skill: &Value) -> String {
-    let signatures: Vec<&str> = skill["functions"]
-        .as_array()
-        .map_or_default(|functions| functions.iter().filter_map(|f| f["signature"].as_str()).collect());
+fn format_skill_description(skill: &JsonValue) -> String {
+    let signatures: Vec<&str> =
+        skill
+            .at("functions")
+            .as_array()
+            .map_or_else(Default::default, |functions| {
+                functions
+                    .iter()
+                    .filter_map(|f| f.at("signature").as_str())
+                    .collect()
+            });
     let signatures = signatures.join("; ");
-    let summary = one_line(nonempty_str(&skill["doc"]), 160);
-    let policy = if skill["kind"] == "policy" {
-        match nonempty_str(&skill["family"]) {
+    let summary = one_line(nonempty_str(skill.at("doc")), 160);
+    let policy = if skill.at("kind").as_str() == Some("policy") {
+        match nonempty_str(skill.at("family")) {
             Some(family) => format!(" (policy, {family})"),
             None => " (policy)".to_string(),
         }
@@ -559,11 +666,14 @@ fn format_skill_description(skill: &Value) -> String {
     };
     let mut line = format!(
         "- {} v{}{policy}: {summary}{gap}{listed}",
-        skill["name"].as_str().unwrap_or(""),
-        skill["version"]
+        skill.at("name").as_str().unwrap_or(""),
+        skill.at("version")
     );
     if jsrt::utf16::len(&line) > MAX_DESCRIPTION_ENTRY_CHARS {
-        line = format!("{}…", jsrt::utf16::head(&line, MAX_DESCRIPTION_ENTRY_CHARS - 1));
+        line = format!(
+            "{}…",
+            jsrt::utf16::head(&line, MAX_DESCRIPTION_ENTRY_CHARS - 1)
+        );
     }
     line
 }
@@ -571,25 +681,23 @@ fn format_skill_description(skill: &Value) -> String {
 impl CodeSkills {
     fn resolve_test_result(
         &self,
-        outcome: Result<Value, String>,
+        outcome: Result<JsonValue, String>,
         signal: &Signal,
         started: i64,
-    ) -> Result<Value, String> {
-        match outcome {
-            Ok(report) => Ok(report),
-            Err(message) => {
-                if let Some(reason) = signal.reason() {
-                    return Err(reason);
-                }
-                let elapsed = self.now() - started;
-                let message = if elapsed >= self.options.test_timeout_ms as i64 {
-                    format!("test timed out after {} ms", self.options.test_timeout_ms)
-                } else {
-                    message
-                };
-                Ok(failed_report(&message, elapsed))
-            }
+    ) -> Result<JsonValue, String> {
+        let Err(message) = outcome else {
+            return outcome;
+        };
+        if let Some(reason) = signal.reason() {
+            return Err(reason);
         }
+        let elapsed = self.now() - started;
+        let message = if elapsed >= self.options.test_timeout_ms as i64 {
+            format!("test timed out after {} ms", self.options.test_timeout_ms)
+        } else {
+            message
+        };
+        Ok(failed_report(&message, elapsed))
     }
 
     fn run_test(
@@ -599,17 +707,21 @@ impl CodeSkills {
         source: &str,
         test_source: &str,
         signal: &Signal,
-    ) -> Result<Value, String> {
+    ) -> Result<JsonValue, String> {
         let started = self.now();
-        let work = tempfile::Builder::new()
-            .prefix("ultron-skill-test-")
-            .tempdir_in(self.options.temp_dir())
-            .map_err(|error| error.to_string())?;
-        let report_path = work.path().join(format!(".report-{}.json", jsrt::random::uuid_v4()));
+        let work =
+            crate::util::TempDir::new_in(&self.options.temp_dir(), "ultron-skill-test-")
+                .map_err(|error| error.to_string())?;
+        let report_path = work
+            .path()
+            .join(format!(".report-{}.json", jsrt::random::uuid_v4()));
+
         let dir = work.path().join("candidate");
         std::fs::create_dir(&dir).map_err(|error| error.to_string())?;
         std::fs::write(dir.join("skill.py"), source).map_err(|error| error.to_string())?;
-        std::fs::write(dir.join("test_skill.py"), test_source).map_err(|error| error.to_string())?;
+        std::fs::write(dir.join("test_skill.py"), test_source)
+            .map_err(|error| error.to_string())?;
+
         let mut options = KernelOptions::new(work.path(), &self.options.runtime_path);
         options.python = self.options.python.clone();
         options.base_env = self.options.base_env.clone();
@@ -617,15 +729,23 @@ impl CodeSkills {
             kernel::env::CODE_SKILLS_DIR_ENV.into(),
             self.options.dir.to_string_lossy().into_owned(),
         )];
+
         let timeout = Duration::from_millis(self.options.test_timeout_ms);
         let run = Signal::new();
         let done = Signal::new();
-        let watcher = spawn_test_watcher(run.clone(), done.clone(), signal.clone(), timeout);
+        let watcher =
+            spawn_test_watcher(run.clone(), done.clone(), signal.clone(), timeout);
+
         let outcome = Kernel::new(options, Arc::new(Refuse)).and_then(|kernel| {
-            let result = kernel.execute(&test_runner(name, kind, &dir, &report_path), Some(&run), None);
+            let result = kernel.execute(
+                &test_runner(name, kind, &dir, &report_path),
+                Some(&run),
+                None,
+            );
             kernel.shutdown();
             result
         });
+
         done.abort("finished");
         let _ = watcher.join();
         let outcome = extract_test_outcome(outcome, &report_path);
@@ -637,41 +757,46 @@ impl CodeSkills {
         base: &Path,
         input: &ProposalInput,
         kind: CodeSkillKind,
-        secret_check: &Value,
+        secret_check: &JsonValue,
         cause: &str,
     ) -> Result<i64, String> {
         let _lock = lock_skill(base)?;
         let mut history = read_history(base, &input.name)?;
         let next = versions(&mut history)
             .iter()
-            .filter_map(|item| item["version"].as_i64())
+            .filter_map(|item| item.at("version").as_i64())
             .fold(0, i64::max)
             + 1;
         let directory = base.join(".versions").join(next.to_string());
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+
         let at = jsrt::date::iso_string(self.now());
+        let skill_hash = jsrt::hash::sha256_hex(input.source.as_bytes());
+        let test_hash = jsrt::hash::sha256_hex(input.test_source.as_bytes());
+
         let record = object(vec![
             ("version", next.into()),
             ("kind", kind.as_str().into()),
             ("family", input.family.clone()),
             ("state", "proposed".into()),
             ("createdAt", at.clone().into()),
-            (
-                "sha256",
-                json!({"skill": jsrt::hash::sha256_hex(input.source.as_bytes()), "test": jsrt::hash::sha256_hex(input.test_source.as_bytes())}),
-            ),
+            ("sha256", json!({"skill": skill_hash, "test": test_hash})),
             ("evidence", input.evidence.clone()),
-            ("previous", Value::Null),
+            ("previous", JsonValue::Null),
             ("secretCheck", secret_check.clone()),
-            ("test", Value::Null),
-            ("history", json!([{"state": "proposed", "at": at, "cause": cause}])),
+            ("test", JsonValue::Null),
+            (
+                "history",
+                json!([{"state": "proposed", "at": at, "cause": cause}]),
+            ),
         ]);
         for (file, content) in [
             ("skill.py", input.source.as_str()),
             ("test_skill.py", input.test_source.as_str()),
             ("SKILL.md", &skill_markdown(&input.name, &record)),
         ] {
-            std::fs::write(directory.join(file), content).map_err(|error| error.to_string())?;
+            std::fs::write(directory.join(file), content)
+                .map_err(|error| error.to_string())?;
         }
         versions(&mut history).push(record);
         self.write_history(&history)?;
@@ -683,23 +808,29 @@ impl CodeSkills {
         base: &Path,
         name: &str,
         version: i64,
-        report: &Value,
+        report: &JsonValue,
         cause: &str,
-    ) -> Result<Value, String> {
+    ) -> Result<JsonValue, String> {
         let _lock = lock_skill(base)?;
         let mut history = read_history(base, name)?;
-        let passed = report["passed"] == true;
+        let passed = report.at("passed").as_bool() == Some(true);
         let entries = versions(&mut history);
         let index = entries
             .iter()
-            .position(|item| item["version"] == version)
+            .position(|item| item.at("version").as_i64() == Some(version))
             .ok_or_else(|| format!("Code skill {name} lost version {version}"))?;
-        entries[index]["test"] = report.clone();
+        entries[index].set("test", report.clone());
+
         let directory = base.join(".versions").join(version.to_string());
-        std::fs::write(directory.join("SKILL.md"), skill_markdown(name, &entries[index]))
-            .map_err(|error| error.to_string())?;
+        std::fs::write(
+            directory.join("SKILL.md"),
+            skill_markdown(name, &entries[index]),
+        )
+        .map_err(|error| error.to_string())?;
+
         let at = jsrt::date::iso_string(self.now());
-        let previous = apply_proposal_outcome(&mut history, index, version, passed, &at, cause);
+        let previous =
+            apply_proposal_outcome(&mut history, index, version, passed, &at, cause);
         self.write_history(&history)?;
         if passed {
             self.publish(&history)?;
@@ -708,7 +839,12 @@ impl CodeSkills {
     }
 
     /// `skills.propose_code` / `skills.propose_policy`.
-    pub fn propose(&self, kind: CodeSkillKind, payload: &Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    pub fn propose(
+        &self,
+        kind: CodeSkillKind,
+        payload: &JsonMap,
+        signal: &Signal,
+    ) -> Result<JsonValue, String> {
         let input = parse_proposal(kind, payload)?;
         let base = self.base(&input.name);
         if base.join("SKILL.md").exists() && !base.join(".history.json").exists() {
@@ -717,24 +853,38 @@ impl CodeSkills {
                 input.name
             ));
         }
-        let secret_check = Self::secret_check(&input.name, &input.source, &input.test_source, &input.evidence);
-        if secret_check["status"] == "sensitive" {
+        let secret_check = Self::secret_check(
+            &input.name,
+            &input.source,
+            &input.test_source,
+            &input.evidence,
+        );
+        if secret_check.at("status").as_str() == Some("sensitive") {
             return Ok(refused_proposal(&input.name, kind, secret_check));
         }
         let cause = jsrt::random::uuid_v4();
-        let version = self.write_proposed_version(&base, &input, kind, &secret_check, &cause)?;
-        let report = self.run_test(&input.name, kind, &input.source, &input.test_source, signal)?;
-        let previous = self.finalize_proposal(&base, &input.name, version, &report, &cause)?;
-        let passed = report["passed"] == true;
+        let version =
+            self.write_proposed_version(&base, &input, kind, &secret_check, &cause)?;
+        let report =
+            self.run_test(&input.name, kind, &input.source, &input.test_source, signal)?;
+        let previous =
+            self.finalize_proposal(&base, &input.name, version, &report, &cause)?;
+        let passed = report.at("passed").as_bool() == Some(true);
         let mut result = vec![
-            ("status", Value::from(if passed { "active" } else { "rejected" })),
+            (
+                "status",
+                JsonValue::from(if passed { "active" } else { "rejected" }),
+            ),
             ("name", input.name.clone().into()),
             ("kind", kind.as_str().into()),
             ("version", version.into()),
             ("previous", previous),
         ];
         if passed {
-            result.push(("import", format!("from code_skills import {}", input.name).into()));
+            result.push((
+                "import",
+                format!("from code_skills import {}", input.name).into(),
+            ));
         }
         result.push(("test", report));
         result.push(("secretCheck", secret_check));
@@ -742,7 +892,7 @@ impl CodeSkills {
     }
 
     /// `skills.rollback`: only the active version can be rolled back; the version it superseded returns.
-    pub fn rollback(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub fn rollback(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         let (name, version) = parse_rollback_args(payload)?;
         let base = self.base(&name);
         if !base.join(".history.json").exists() {
@@ -759,7 +909,7 @@ impl CodeSkills {
     }
 
     /// `skills.code_history`.
-    pub fn history(&self, name: Option<&Value>) -> Result<Value, String> {
+    pub fn history(&self, name: Option<&JsonValue>) -> Result<JsonValue, String> {
         let name = code_skill_name(name)?;
         let base = self.base(&name);
         if !base.join(".history.json").exists() {
@@ -769,14 +919,16 @@ impl CodeSkills {
     }
 
     /// Active code skills, most recently activated first. Unreadable entries are skipped.
-    pub fn list(&self, kind: Option<&str>, family: Option<&str>) -> Vec<Value> {
+    pub fn list(&self, kind: Option<&str>, family: Option<&str>) -> Vec<JsonValue> {
         let Ok(entries) = std::fs::read_dir(&self.options.dir) else {
             return Vec::new();
         };
+
         let mut names: Vec<String> = entries
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
         names.sort();
+
         let mut skills = Vec::new();
         for name in names {
             let base = self.base(&name);
@@ -786,40 +938,26 @@ impl CodeSkills {
             let Ok(history) = read_history(&base, &name) else {
                 continue;
             };
-            let Some(record) = history["versions"].as_array().and_then(|items| {
-                items
-                    .iter()
-                    .find(|item| item["version"] == history["active"] && item["state"] == "active")
-            }) else {
+            let Some(record) = active_version_record(&history) else {
                 continue;
             };
-            if kind.is_some_and(|kind| record["kind"] != kind)
-                || family.is_some_and(|family| record["family"] != family)
+            if kind.is_some_and(|kind| record.at("kind").as_str() != Some(kind))
+                || family.is_some_and(|family| record.at("family").as_str() != Some(family))
             {
                 continue;
             }
-            let activated = record["history"]
-                .as_array()
-                .and_then(|changes| changes.iter().rev().find(|change| change["state"] == "active"))
-                .map_or_else(|| record["createdAt"].clone(), |change| change["at"].clone());
-            skills.push(object(vec![
-                ("name", name.into()),
-                ("kind", record["kind"].clone()),
-                ("family", record["family"].clone()),
-                ("version", record["version"].clone()),
-                ("doc", record["test"].get("doc").cloned().unwrap_or(Value::Null)),
-                (
-                    "functions",
-                    record["test"].get("functions").cloned().unwrap_or(json!([])),
-                ),
-                ("activatedAt", activated),
-            ]));
+            skills.push(active_skill_summary(name, record));
         }
+
         skills.sort_by(|a, b| {
-            let text = |value: &Value, key: &str| value[key].as_str().unwrap_or("").to_string();
+            let text = |value: &JsonValue, key: &str| {
+                value.at(key).as_str().unwrap_or("").to_string()
+            };
             text(b, "activatedAt")
                 .cmp(&text(a, "activatedAt"))
-                .then_with(|| jsrt::collate::locale_compare(&text(a, "name"), &text(b, "name")))
+                .then_with(|| {
+                    jsrt::collate::locale_compare(&text(a, "name"), &text(b, "name"))
+                })
         });
         skills
     }
@@ -830,19 +968,31 @@ impl CodeSkills {
         if skills.is_empty() {
             return String::new();
         }
+
         let mut lines = Vec::new();
         let mut size = 0;
         for (index, skill) in skills.iter().enumerate() {
             let line = format_skill_description(skill);
-            if index >= MAX_DESCRIPTION_ENTRIES || size + jsrt::utf16::len(&line) > MAX_DESCRIPTION_CHARS {
-                lines.push(format!("- … {} more: `await skills.code_list()`", skills.len() - index));
+            let line_len = jsrt::utf16::len(&line);
+            if index >= MAX_DESCRIPTION_ENTRIES || size + line_len > MAX_DESCRIPTION_CHARS {
+                let remaining = skills.len() - index;
+                lines.push(format!("- … {remaining} more: `await skills.code_list()`"));
                 break;
             }
-            size += jsrt::utf16::len(&line) + 1;
+            size += line_len + 1;
             lines.push(line);
         }
-        let mut out = vec!["Active code skills (`from code_skills import <name>`):".to_string()];
+
+        let mut out =
+            vec!["Active code skills (`from code_skills import <name>`):".to_string()];
         out.extend(lines);
         out.join("\n")
     }
+}
+
+fn active_version_record(history: &JsonValue) -> Option<&JsonValue> {
+    history.at("versions").as_array()?.iter().find(|item| {
+        item.at("version") == history.at("active")
+            && item.at("state").as_str() == Some("active")
+    })
 }

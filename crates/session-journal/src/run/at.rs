@@ -1,6 +1,6 @@
-//! The states an open operation's `ultron.op.state` is `at` (`drive/*.ts`), as one enum: every writer names its
-//! state through it, and every reader (recovery, reopen, the may-finish check) matches on it, so a new state is a
-//! compile error where it is not handled instead of a string literal that falls to a default.
+//! The states an open operation's `ultron.op.state` is `at` (`drive/*.ts`), as one enum.
+
+use ultron_json::JsonValue as Value;
 
 /// Where an open operation stands (`OP_STATE.at`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,8 +15,7 @@ pub enum OpAt {
     AssistantEffectPending,
     /// An error answer committed and the step is retried after `notBefore`.
     AssistantRetryWait,
-    /// An error answer that ends the run committed (Rust only: the TypeScript drive holds it for the terminal
-    /// transaction); the terminal transaction follows.
+    /// An error answer that ends the run committed; the terminal transaction follows.
     AssistantFailed,
     /// A tool batch runs (per call `planned | effect_pending | outcome_ready`).
     Tools,
@@ -74,20 +73,23 @@ impl OpAt {
     }
 
     /// The state of a stored `ultron.op.state` value (`None`: absent or unknown `at`).
-    pub fn of(state: &serde_json::Value) -> Option<OpAt> {
-        state["at"].as_str().and_then(OpAt::parse)
+    pub fn of(state: &Value) -> Option<OpAt> {
+        state.get("at").and_then(Value::as_str).and_then(OpAt::parse)
     }
 
     /// One of a compaction's `summary.*` states.
     pub fn is_summary(self) -> bool {
         matches!(
             self,
-            OpAt::SummaryDeciding | OpAt::SummaryReady | OpAt::SummaryEffectPending | OpAt::SummaryRetryWait
+            OpAt::SummaryDeciding
+                | OpAt::SummaryReady
+                | OpAt::SummaryEffectPending
+                | OpAt::SummaryRetryWait
         )
     }
 }
 
-impl From<OpAt> for serde_json::Value {
+impl From<OpAt> for Value {
     fn from(at: OpAt) -> Self {
         at.as_str().into()
     }

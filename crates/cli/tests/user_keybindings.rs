@@ -3,7 +3,7 @@
 
 #[test]
 fn cli_user_keybindings_load_the_agent_dir_file() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let dir = tmp.path();
     let linux = interactive::keybindings::Platform::new("linux", false);
     assert!(cli::interactive::user_keybindings(dir, linux).is_empty());

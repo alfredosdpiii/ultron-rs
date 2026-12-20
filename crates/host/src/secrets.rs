@@ -1,19 +1,16 @@
-//! Secret masking of cell output, ported from ultron/secrets.ts (SecretDetector over rlm/secret-patterns.json),
-//! ultron/rlm/output-secrets.ts (known secret values, `ULTRON_MASK_SECRETS`) and ultron/sensitive.ts.
-//!
-//! The rules stay data: the shipped `secret-patterns.json` is compiled in, so masker, runtime and release scan
-//! still share one file. JS regex semantics are kept where they differ from Rust's: `\b`, `\d` and `\w` are
-//! ASCII and `\s` is JavaScript's whitespace set (see [`js_regex`]).
+//! Secret masking of cell output, ported from ultron/secrets.ts (`SecretDetector` over
+//! `rlm/secret-patterns.json`), ultron/rlm/output-secrets.ts (`ULTRON_MASK_SECRETS`), and
+//! ultron/sensitive.ts.
 
-use fancy_regex::Regex;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use ultron_json::JsonValue;
+use ultron_regex::Regex;
 
 const PATTERNS: &str = ultron_assets::SECRET_PATTERNS;
 const KNOWN_SECRET_MIN_LENGTH: usize = 8;
-/// JavaScript's (ASCII) word character, for `\b` and `\B`: fancy-regex cannot switch Unicode mode off inline.
-const W: &str = "[A-Za-z0-9_]";
+/// JavaScript's ASCII word character, for `\b` and `\B`.
+const WORD_CHAR: &str = "[A-Za-z0-9_]";
 /// JavaScript's `\s` (WhiteSpace and LineTerminator), without the class brackets.
 const JS_SPACE: &str =
     r"\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
@@ -37,15 +34,18 @@ fn js_escape_replacement(next: char, in_class: bool) -> Option<String> {
         ('w', true, "A-Za-z0-9_"),
         ('W', false, "[^A-Za-z0-9_]"),
     ];
-    if let Some(&(_, _, replacement)) = STATIC.iter().find(|&&(ch, cls, _)| ch == next && cls == in_class) {
+    if let Some(&(_, _, replacement)) = STATIC
+        .iter()
+        .find(|&&(ch, cls, _)| ch == next && cls == in_class)
+    {
         return Some(replacement.to_owned());
     }
     if in_class {
         return None;
     }
     match next {
-        'b' => Some(format!("(?:(?<={W})(?!{W})|(?<!{W})(?={W}))")),
-        'B' => Some(format!("(?:(?<={W})(?={W})|(?<!{W})(?!{W}))")),
+        'b' => Some(format!("(?:(?<={WORD_CHAR})(?!{WORD_CHAR})|(?<!{WORD_CHAR})(?={WORD_CHAR}))")),
+        'B' => Some(format!("(?:(?<={WORD_CHAR})(?={WORD_CHAR})|(?<!{WORD_CHAR})(?!{WORD_CHAR}))")),
         's' => Some(format!("[{JS_SPACE}]")),
         'S' => Some(format!("[^{JS_SPACE}]")),
         _ => None,
@@ -72,18 +72,18 @@ pub fn js_regex(pattern: &str, flags: &str) -> Result<Regex, String> {
     push_js_flags(flags, &mut out)?;
     let mut chars = pattern.chars();
     let mut in_class = false;
-    while let Some(c) = chars.next() {
-        match c {
+    while let Some(ch) = chars.next() {
+        match ch {
             '\\' => push_js_escaped(&mut chars, in_class, &mut out),
             '[' if !in_class => {
                 in_class = true;
-                out.push(c);
+                out.push(ch);
             }
             ']' if in_class => {
                 in_class = false;
-                out.push(c);
+                out.push(ch);
             }
-            _ => out.push(c),
+            _ => out.push(ch),
         }
     }
     Regex::new(&out).map_err(|error| format!("{pattern}: {error}"))
@@ -124,16 +124,16 @@ pub fn shannon_entropy(value: &str) -> f64 {
         return 0.0;
     }
     let mut counts: Vec<(char, usize)> = Vec::new();
-    for c in value.chars() {
-        match counts.iter_mut().find(|(seen, _)| *seen == c) {
+    for ch in value.chars() {
+        match counts.iter_mut().find(|(seen, _)| *seen == ch) {
             Some((_, count)) => *count += 1,
-            None => counts.push((c, 1)),
+            None => counts.push((ch, 1)),
         }
     }
     let length = jsrt::utf16::len(value) as f64;
     counts.iter().fold(0.0, |bits, (_, count)| {
-        let p = *count as f64 / length;
-        bits - p * p.log2()
+        let prob = *count as f64 / length;
+        bits - prob * prob.log2()
     })
 }
 
@@ -144,16 +144,16 @@ pub fn preview_secret(value: &str) -> String {
     format!("{}…({} chars)", String::from_utf16_lossy(&units[..keep]), units.len())
 }
 
-fn string_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
+fn string_field<'a>(value: &'a JsonValue, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(JsonValue::as_str)
 }
 
 fn dedupe_findings(mut found: Vec<(SecretFinding, usize)>) -> Vec<SecretFinding> {
-    found.sort_by(|(a, ao), (b, bo)| {
-        a.start
-            .cmp(&b.start)
-            .then((b.end - b.start).cmp(&(a.end - a.start)))
-            .then(ao.cmp(bo))
+    found.sort_by(|(left, left_order), (right, right_order)| {
+        left.start
+            .cmp(&right.start)
+            .then((right.end - right.start).cmp(&(left.end - left.start)))
+            .then(left_order.cmp(right_order))
     });
     let mut kept: Vec<SecretFinding> = Vec::new();
     for (finding, _) in found {
@@ -165,49 +165,66 @@ fn dedupe_findings(mut found: Vec<(SecretFinding, usize)>) -> Vec<SecretFinding>
     kept
 }
 
+fn parse_rule(rule: &JsonValue) -> Result<Rule, String> {
+    let flags = string_field(rule, "flags").unwrap_or_default();
+    let caseless = flags.contains('i');
+    let scopes: Vec<String> = rule.get("scopes").and_then(JsonValue::as_array).map_or_else(
+        || vec!["mask".into(), "scan".into()],
+        |scopes| {
+            scopes
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        },
+    );
+    let optional = |key: &str, flags_key: &str| -> Result<Option<Regex>, String> {
+        string_field(rule, key)
+            .map(|pattern| js_regex(pattern, string_field(rule, flags_key).unwrap_or_default()))
+            .transpose()
+    };
+    let keywords = rule
+        .get("keywords")
+        .and_then(JsonValue::as_array)
+        .map_or_else(Vec::new, |words| {
+            words
+                .iter()
+                .filter_map(JsonValue::as_str)
+                .map(|word| if caseless { word.to_lowercase() } else { word.to_owned() })
+                .collect()
+        });
+
+    Ok(Rule {
+        id: string_field(rule, "id").unwrap_or_default().to_owned(),
+        regex: js_regex(string_field(rule, "regex").unwrap_or_default(), flags)?,
+        group: rule.get("group").and_then(JsonValue::as_u64).unwrap_or(0) as usize,
+        mask: scopes.iter().any(|scope| scope == "mask"),
+        scan: scopes.iter().any(|scope| scope == "scan"),
+        keywords,
+        caseless,
+        min_entropy: rule
+            .get("minEntropy")
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(0.0),
+        letter_and_digit: rule.get("requireLetterAndDigit") == Some(&JsonValue::Bool(true)),
+        reject: optional("rejectValue", "rejectValueFlags")?,
+        allow: optional("allowValue", "allowValueFlags")?,
+    })
+}
+
 impl SecretDetector {
     /// The detector for a `secret-patterns.json` document.
-    pub fn new(data: &Value) -> Result<Self, String> {
+    pub fn new(data: &JsonValue) -> Result<Self, String> {
         let empty = Vec::new();
-        let list = |key: &str| data.get(key).and_then(Value::as_array).unwrap_or(&empty).clone();
+        let list = |key: &str| data.get(key).and_then(JsonValue::as_array).unwrap_or(&empty);
         let mut rules = Vec::new();
         for rule in list("rules") {
-            let flags = string_field(&rule, "flags").unwrap_or_default();
-            let caseless = flags.contains('i');
-            let scopes: Vec<String> = rule.get("scopes").and_then(Value::as_array).map_or_else(
-                || vec!["mask".into(), "scan".into()],
-                |scopes| scopes.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect(),
-            );
-            let optional = |key: &str, flags_key: &str| -> Result<Option<Regex>, String> {
-                string_field(&rule, key)
-                    .map(|pattern| js_regex(pattern, string_field(&rule, flags_key).unwrap_or_default()))
-                    .transpose()
-            };
-            rules.push(Rule {
-                id: string_field(&rule, "id").unwrap_or_default().to_owned(),
-                regex: js_regex(string_field(&rule, "regex").unwrap_or_default(), flags)?,
-                group: rule.get("group").and_then(Value::as_u64).unwrap_or(0) as usize,
-                mask: scopes.iter().any(|s| s == "mask"),
-                scan: scopes.iter().any(|s| s == "scan"),
-                keywords: rule.get("keywords").and_then(Value::as_array).map_or_default(|words| {
-                    words
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(|word| if caseless { word.to_lowercase() } else { word.to_owned() })
-                        .collect()
-                }),
-                caseless,
-                min_entropy: rule.get("minEntropy").and_then(Value::as_f64).unwrap_or(0.0),
-                letter_and_digit: rule.get("requireLetterAndDigit") == Some(&Value::Bool(true)),
-                reject: optional("rejectValue", "rejectValueFlags")?,
-                allow: optional("allowValue", "allowValueFlags")?,
-            });
+            rules.push(parse_rule(rule)?);
         }
         let safe = list("safeSpans")
             .iter()
             .map(|span| js_regex(string_field(span, "regex").unwrap_or_default(), ""))
             .collect::<Result<_, _>>()?;
-        let test = data.get("testValue").cloned().unwrap_or(Value::Null);
+        let test = data.get("testValue").cloned().unwrap_or(JsonValue::Null);
         let test_value = js_regex(
             string_field(&test, "regex").unwrap_or_default(),
             string_field(&test, "flags").unwrap_or_default(),
@@ -219,11 +236,11 @@ impl SecretDetector {
         })
     }
 
-    /// The detector for the shipped rules (rlm/secret-patterns.json), built once.
+    /// The detector for the shipped rules (`rlm/secret-patterns.json`), built once.
     pub fn shipped() -> &'static SecretDetector {
         static DETECTOR: OnceLock<SecretDetector> = OnceLock::new();
         DETECTOR.get_or_init(|| {
-            let data: Value = serde_json::from_str(PATTERNS).expect("secret-patterns.json is JSON");
+            let data = ultron_json::parse(PATTERNS).expect("secret-patterns.json is JSON");
             SecretDetector::new(&data).expect("secret-patterns.json compiles")
         })
     }
@@ -273,27 +290,26 @@ impl SecretDetector {
         safe: &OnceLock<Vec<(usize, usize)>>,
         found: &mut Vec<(SecretFinding, usize)>,
     ) {
-        // ponytail: a regex runtime error (backtrack limit) ends this rule's matches, like a non-match.
-        for captures in rule.regex.captures_iter(text).map_while(Result::ok) {
-            let Some(span) = captures.get(rule.group) else { continue };
+        for captures in rule.regex.captures_iter(text) {
+            let Some(span) = captures.get(rule.group) else {
+                continue;
+            };
             let (start, end) = (span.start(), span.end());
             let value = span.as_str();
             if !self.plausible(rule, value) {
                 continue;
             }
-            let safe_spans: &Vec<(usize, usize)> = safe.get_or_init(|| self.safe_spans(text));
+            let safe_spans = safe.get_or_init(|| self.safe_spans(text));
             if safe_spans.iter().any(|&(from, to)| from <= start && end <= to) {
                 continue;
             }
-            found.push((
-                SecretFinding {
-                    kind: rule.id.clone(),
-                    start,
-                    end,
-                    preview: preview_secret(value),
-                },
-                order,
-            ));
+            let finding = SecretFinding {
+                kind: rule.id.clone(),
+                start,
+                end,
+                preview: preview_secret(value),
+            };
+            found.push((finding, order));
         }
     }
 
@@ -312,38 +328,37 @@ impl SecretDetector {
     }
 
     fn plausible(&self, rule: &Rule, value: &str) -> bool {
-        let test = |regex: &Regex| regex.is_match(value).unwrap_or(false);
+        let matches = |regex: &Regex| regex.is_match(value);
         if value.is_empty() {
             return false;
         }
         if rule.letter_and_digit
-            && !(value.bytes().any(|b| b.is_ascii_alphabetic()) && value.bytes().any(|b| b.is_ascii_digit()))
+            && !(value.bytes().any(|byte| byte.is_ascii_alphabetic())
+                && value.bytes().any(|byte| byte.is_ascii_digit()))
         {
             return false;
         }
         if rule.min_entropy > 0.0 && shannon_entropy(value) < rule.min_entropy {
             return false;
         }
-        if rule.reject.as_ref().is_some_and(test) || rule.allow.as_ref().is_some_and(test) {
+        if rule.reject.as_ref().is_some_and(matches) || rule.allow.as_ref().is_some_and(matches) {
             return false;
         }
-        !test(&self.test_value)
+        !matches(&self.test_value)
     }
 
     fn safe_spans(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut spans = Vec::new();
-        for regex in &self.safe {
-            for found in regex.find_iter(text).map_while(Result::ok) {
-                spans.push((found.start(), found.end()));
-            }
-        }
-        spans
+        self.safe
+            .iter()
+            .flat_map(|regex| regex.find_iter(text))
+            .map(|found| (found.start(), found.end()))
+            .collect()
     }
 }
 
-/// Whether cell output is masked: `ULTRON_MASK_SECRETS` (passed as its value) set to off, 0, false or no turns it off.
+/// Whether cell output is masked: `ULTRON_MASK_SECRETS` set to off, 0, false or no turns it off.
 pub fn mask_secrets_enabled(value: Option<&str>) -> bool {
-    let value = value.map_or_default(|v| v.trim().to_lowercase());
+    let value = value.map_or_else(String::new, |raw| raw.trim().to_lowercase());
     value.is_empty() || !["off", "0", "false", "no"].contains(&value.as_str())
 }
 
@@ -355,17 +370,19 @@ pub struct OutputMasker {
 
 impl OutputMasker {
     /// Mask these exact values from now on; values shorter than 8 characters after trimming are skipped.
-    pub fn register_secret_values(&self, values: &[Value]) {
+    pub fn register_secret_values(&self, values: &[JsonValue]) {
         let mut known = jsrt::sync::lock(&self.known);
-        for value in values.iter().filter_map(Value::as_str) {
-            let value = value.trim();
-            if jsrt::utf16::len(value) >= KNOWN_SECRET_MIN_LENGTH && !known.iter().any(|k| k == value) {
-                known.push(value.to_owned());
+        for value in values.iter().filter_map(JsonValue::as_str) {
+            let trimmed = value.trim();
+            if jsrt::utf16::len(trimmed) >= KNOWN_SECRET_MIN_LENGTH
+                && !known.iter().any(|existing| existing == trimmed)
+            {
+                known.push(trimmed.to_owned());
             }
         }
     }
 
-    /// `text` with secrets masked and how many were, unless `mask_secrets` (ULTRON_MASK_SECRETS) turns masking off.
+    /// `text` with secrets masked and how many were, unless `mask_secrets` (`ULTRON_MASK_SECRETS`) turns masking off.
     pub fn mask_counted(&self, text: &str, mask_secrets: Option<&str>) -> (String, usize) {
         if text.is_empty() || !mask_secrets_enabled(mask_secrets) {
             return (text.to_owned(), 0);
@@ -392,43 +409,49 @@ fn any_match(patterns: &[(&str, &str)], text: &str) -> bool {
             .entry(format!("{flags}/{pattern}"))
             .or_insert_with(|| js_regex(pattern, flags).expect("sensitive pattern compiles"))
             .is_match(text)
-            .unwrap_or(false)
     }) || !SecretDetector::shipped().scan(text, true).is_empty()
 }
 
-/// Whether memory text holds a secret or personal identifier (sensitive.ts containsSensitiveMemory).
+const SENSITIVE_MEMORY_PATTERNS: &[(&str, &str)] = &[
+    (r"\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA)[A-Za-z0-9_-]{8,}\b", "i"),
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "i"),
+    (
+        concat!(
+            r"\b(?:api[_ -]?key|access[_ -]?token|auth[_ -]?token",
+            r"|password|passwd|secret|private[_ -]?key)\s*[:=]\s*\S+"
+        ),
+        "i",
+    ),
+    (r"\bbearer\s+[A-Za-z0-9._~+/=-]{16,}\b", "i"),
+    (r"\b\d{3}-\d{2}-\d{4}\b", ""),
+];
+
+const CODE_SECRET_PATTERNS: &[(&str, &str)] = &[
+    (
+        concat!(
+            r"\b(?:sk-(?:proj-|live-|test-)?|sk_live_|sk_test_|ghp_|gho_",
+            r"|github_pat_|xox[baprs]-|AIza|AKIA|ASIA)[A-Za-z0-9_-]{12,}"
+        ),
+        "",
+    ),
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", ""),
+    (
+        concat!(
+            r"\b(?:api[_-]?key|access[_-]?token|auth[_-]?token",
+            r"|password|passwd|secret|private[_-]?key)\s*[:=]\s*[\x22'][^\x22'\s]{8,}[\x22']"
+        ),
+        "i",
+    ),
+    (r"\bbearer\s+[A-Za-z0-9._~+/=-]{20,}", "i"),
+    (r"\b\d{3}-\d{2}-\d{4}\b", ""),
+];
+
+/// Whether memory text holds a secret or personal identifier (`sensitive.ts containsSensitiveMemory`).
 pub fn contains_sensitive_memory(text: &str) -> bool {
-    any_match(
-        &[
-            (r"\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA)[A-Za-z0-9_-]{8,}\b", "i"),
-            (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "i"),
-            (
-                r"\b(?:api[_ -]?key|access[_ -]?token|auth[_ -]?token|password|passwd|secret|private[_ -]?key)\s*[:=]\s*\S+",
-                "i",
-            ),
-            (r"\bbearer\s+[A-Za-z0-9._~+/=-]{16,}\b", "i"),
-            (r"\b\d{3}-\d{2}-\d{4}\b", ""),
-        ],
-        text,
-    )
+    any_match(SENSITIVE_MEMORY_PATTERNS, text)
 }
 
-/// Whether a code skill proposal holds a secret (sensitive.ts containsCodeSecret).
+/// Whether a code skill proposal holds a secret (`sensitive.ts containsCodeSecret`).
 pub fn contains_code_secret(text: &str) -> bool {
-    any_match(
-        &[
-            (
-                r"\b(?:sk-(?:proj-|live-|test-)?|sk_live_|sk_test_|ghp_|gho_|github_pat_|xox[baprs]-|AIza|AKIA|ASIA)[A-Za-z0-9_-]{12,}",
-                "",
-            ),
-            (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", ""),
-            (
-                r#"\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret|private[_-]?key)\s*[:=]\s*["'][^"'\s]{8,}["']"#,
-                "i",
-            ),
-            (r"\bbearer\s+[A-Za-z0-9._~+/=-]{20,}", "i"),
-            (r"\b\d{3}-\d{2}-\d{4}\b", ""),
-        ],
-        text,
-    )
+    any_match(CODE_SECRET_PATTERNS, text)
 }

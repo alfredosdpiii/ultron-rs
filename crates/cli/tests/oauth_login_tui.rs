@@ -5,15 +5,16 @@
 //! reaches a provider; browser logins listen on a system-chosen port (`ULTRON_OAUTH_CALLBACK_PORT=0`) and the
 //! browser opener is a stub that only logs the address. Screens are normalized as the recording's are.
 
+use crate::json_ext::JsonExt;
 use crate::recorded_version;
 use crate::tui_harness;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use tui_harness::{TempDir, Tui, normalize};
 
 fn fixture() -> &'static Value {
     static FIXTURE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/oauth_login_tui.json")).unwrap())
+    FIXTURE.get_or_init(|| ultron_json::from_json_str(include_str!("../fixtures/oauth_login_tui.json")).unwrap())
 }
 
 /// `maskUrl` of the generator: the authorize URL's lines as `<url>`.
@@ -39,11 +40,11 @@ fn mask_url(screen: &str) -> String {
 
 fn replay(name: &str) {
     let fixture = fixture();
-    let scenario = fixture["scenarios"]
+    let scenario = fixture.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap();
     let tmp = TempDir::new();
     let bin = tmp.0.join("bin");
@@ -56,8 +57,8 @@ fn replay(name: &str) {
     let tui = Tui::start_at(
         &tmp.0,
         9,
-        fixture["cols"].as_u64().unwrap(),
-        fixture["rows"].as_u64().unwrap(),
+        fixture.at("cols").as_u64().unwrap(),
+        fixture.at("rows").as_u64().unwrap(),
         &["--model", "anthropic/claude-sonnet-4-5"],
         &[
             ("PATH", &path),
@@ -70,23 +71,23 @@ fn replay(name: &str) {
     );
     let root = tmp.0.display().to_string();
     let mut screens = Vec::new();
-    for step in scenario["steps"].as_array().unwrap() {
-        if let Some(text) = step["type"].as_str() {
+    for step in scenario.at("steps").as_array().unwrap() {
+        if let Some(text) = step.at("type").as_str() {
             tui.send_text(text);
         }
-        if let Some(keys) = step["keys"].as_array() {
+        if let Some(keys) = step.at("keys").as_array() {
             let keys: Vec<&str> = keys.iter().map(|k| k.as_str().unwrap()).collect();
             tui.send_keys(&keys);
         }
-        let mut screen = tui.wait(step["wait"].as_str().unwrap());
-        if let Some(gone) = step["gone"].as_str() {
+        let mut screen = tui.wait(step.at("wait").as_str().unwrap());
+        if let Some(gone) = step.at("gone").as_str() {
             while screen.contains(gone) {
                 screen = tui.wait_change(&screen);
             }
         }
         screens.push(mask_url(&normalize(&screen, &root)));
     }
-    let expected: Vec<String> = scenario["captures"]
+    let expected: Vec<String> = scenario.at("captures")
         .as_array()
         .unwrap()
         .iter()
@@ -99,7 +100,7 @@ fn replay(name: &str) {
     let count = std::fs::read_to_string(&opened).map_or(0, |t| t.lines().count());
     assert_eq!(
         count as u64,
-        scenario["opened"].as_u64().unwrap(),
+        scenario.at("opened").as_u64().unwrap(),
         "{name}: browser opened"
     );
 }

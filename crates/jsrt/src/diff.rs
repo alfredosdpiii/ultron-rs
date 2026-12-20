@@ -90,27 +90,29 @@ impl Myers<'_> {
         }
         chain.reverse();
         let (mut new_pos, mut old_pos) = (0, 0);
-        chain
-            .into_iter()
-            .map(|i| {
-                let n = &self.nodes[i];
-                let value = if n.removed {
-                    old_pos += n.count;
-                    (self.join)(&self.old[old_pos - n.count..old_pos])
-                } else {
-                    new_pos += n.count;
-                    if !n.added {
-                        old_pos += n.count;
-                    }
-                    (self.join)(&self.new[new_pos - n.count..new_pos])
-                };
-                Change {
-                    value,
-                    added: n.added,
-                    removed: n.removed,
-                }
-            })
-            .collect()
+        let mut out = Vec::with_capacity(chain.len());
+        for i in chain {
+            let node = &self.nodes[i];
+            let value = self.node_value(node, &mut old_pos, &mut new_pos);
+            out.push(Change {
+                value,
+                added: node.added,
+                removed: node.removed,
+            });
+        }
+        out
+    }
+
+    fn node_value(&self, node: &Node, old_pos: &mut usize, new_pos: &mut usize) -> String {
+        if node.removed {
+            *old_pos += node.count;
+            return (self.join)(&self.old[*old_pos - node.count..*old_pos]);
+        }
+        *new_pos += node.count;
+        if !node.added {
+            *old_pos += node.count;
+        }
+        (self.join)(&self.new[*new_pos - node.count..*new_pos])
     }
 
     fn select_base(&mut self, add: Option<Path>, remove: Option<Path>, diagonal: isize) -> Option<Path> {
@@ -331,39 +333,51 @@ pub fn generate_diff_string(old: &str, new: &str, context_lines: usize) -> (Stri
 #[cfg(test)]
 mod tests {
     use super::{diff_lines, generate_diff_string};
-    use serde_json::{Value, json};
+    use ultron_json::{JsonMap, JsonValue};
 
-    fn cases() -> Vec<Value> {
-        let fixture: Value = serde_json::from_str(include_str!("../fixtures/diff.json")).unwrap();
-        fixture["cases"].as_array().unwrap().clone()
+    fn cases() -> Vec<JsonValue> {
+        let fixture = ultron_json::parse(include_str!("diff_fixture.json")).unwrap();
+        fixture.get("cases").unwrap().as_array().unwrap().clone()
     }
 
     #[test]
-    fn jsrt_diff_lines_matches_jsdiff() {
+    fn diff_lines_matches_fixture() {
         for case in cases() {
-            let (old, new) = (case["old"].as_str().unwrap(), case["new"].as_str().unwrap());
-            let changes: Vec<Value> = diff_lines(old, new)
+            let old = case.get("old").unwrap().as_str().unwrap();
+            let new = case.get("new").unwrap().as_str().unwrap();
+            let changes: Vec<JsonValue> = diff_lines(old, new)
                 .into_iter()
-                .map(|c| json!({"value": c.value, "added": c.added, "removed": c.removed}))
+                .map(|change| {
+                    let mut entry = JsonMap::new();
+                    entry.insert("value".to_string(), JsonValue::from(change.value));
+                    entry.insert("added".to_string(), JsonValue::Bool(change.added));
+                    entry.insert("removed".to_string(), JsonValue::Bool(change.removed));
+                    JsonValue::Object(entry)
+                })
                 .collect();
-            assert_eq!(Value::Array(changes), case["lines"], "{case}");
+            assert_eq!(&JsonValue::Array(changes), case.get("lines").unwrap(), "{case}");
         }
     }
 
+    fn check_diff_case(case: &JsonValue, context: usize, key: &str) {
+        let old = case.get("old").unwrap().as_str().unwrap();
+        let new = case.get("new").unwrap().as_str().unwrap();
+        let (diff, first) = generate_diff_string(old, new, context);
+        let mut got = JsonMap::new();
+        got.insert("diff".to_string(), JsonValue::from(diff));
+        if let Some(line) = first {
+            got.insert("firstChangedLine".to_string(), JsonValue::from(line));
+        }
+        assert_eq!(&JsonValue::Object(got), case.get(key).unwrap(), "{key} of {case}");
+    }
+
     #[test]
-    fn jsrt_generate_diff_string_matches_the_edit_tool() {
-        let cases = cases();
-        assert_eq!(cases.len(), 20);
-        for case in cases {
-            let (old, new) = (case["old"].as_str().unwrap(), case["new"].as_str().unwrap());
-            for (context, key) in [(4, "context4"), (2, "context2")] {
-                let (diff, first) = generate_diff_string(old, new, context);
-                let mut got = json!({ "diff": diff });
-                if let Some(first) = first {
-                    got["firstChangedLine"] = json!(first);
-                }
-                assert_eq!(got, case[key], "{key} of {case}");
-            }
+    fn diff_string_matches_fixture() {
+        let list = cases();
+        assert_eq!(list.len(), 20);
+        for case in &list {
+            check_diff_case(case, 4, "context4");
+            check_diff_case(case, 2, "context2");
         }
     }
 }

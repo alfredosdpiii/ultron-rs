@@ -3,12 +3,13 @@
 //! nothing runs.
 
 use rlm_views::running::{
-    DetachedCell, RUNNING_WORK_MAX_LINES, WorkKind, any_running_work, parse_detached_cells, render_running_work,
-    running_work,
+    DetachedCell, RUNNING_WORK_MAX_LINES, WorkKind, any_running_work, parse_detached_cells,
+    render_running_work, running_work,
 };
 use rlm_views::visualizer::{RlmSnapshot, RlmStyle, parse_agents_status};
-use serde_json::{Value, json};
-use tui::{strip_terminal_sequences, visible_width};
+use tui::utils::strip_terminal_sequences;
+use tui::visible_width;
+use ultron_json::JsonValue as Value;
 
 const NOW: f64 = 1_000_000.0;
 
@@ -24,10 +25,16 @@ fn snapshot(status: Value) -> RlmSnapshot {
 
 fn render(snapshot: &RlmSnapshot, cells: &[DetachedCell], width: usize) -> Vec<String> {
     let work = running_work(snapshot, cells);
-    render_running_work(&work, width, &RlmStyle::plain(), NOW, RUNNING_WORK_MAX_LINES)
-        .iter()
-        .map(|line| strip_terminal_sequences(line))
-        .collect()
+    render_running_work(
+        &work,
+        width,
+        &RlmStyle::plain(),
+        NOW,
+        RUNNING_WORK_MAX_LINES,
+    )
+    .iter()
+    .map(|line| strip_terminal_sequences(line))
+    .collect()
 }
 
 /// `left`, then `right` at the right edge of `width` columns.
@@ -41,27 +48,40 @@ fn job(id: &str, status: &str, command: &str, started: f64) -> Value {
 }
 
 #[test]
-fn interactive_running_work_has_no_lines_while_nothing_runs() {
+fn running_work_empty_when_idle() {
     assert!(render(&RlmSnapshot::default(), &[], 80).is_empty());
-    // Finished work is not running work.
     let finished = snapshot(json!({
         "tasks": [
             {"id": "ultron-task-done", "definition": "rlm-child@1", "state": "completed"},
             {"id": "ultron-task-failed", "definition": "background-job@1", "state": "failed"},
         ],
-        "jobs": [job("job-00000001", "completed", "true", NOW - 1000.0), job("job-00000002", "failed", "false", NOW)],
+        "jobs": [
+            job("job-00000001", "completed", "true", NOW - 1000.0),
+            job("job-00000002", "failed", "false", NOW),
+        ],
     }));
     assert!(render(&finished, &[], 80).is_empty());
     assert!(!any_running_work(&finished.tasks, &finished.jobs, &[]));
 }
 
 #[test]
-fn interactive_running_work_lists_subagents_tasks_jobs_and_detached_cells() {
+fn running_work_lists_all_kinds() {
     let snapshot = snapshot(json!({
         "tasks": [
-            {"id": "ultron-task-ffff0000", "definition": "rlm-child@1", "state": "queued", "name": "tester"},
-            {"id": "ultron-task-abcdef123456", "definition": "rlm-child@1", "state": "running", "name": "reviewer",
-             "model": "anthropic/claude-sonnet-4-5", "startedAt": NOW - 72_000.0},
+            {
+                "id": "ultron-task-ffff0000",
+                "definition": "rlm-child@1",
+                "state": "queued",
+                "name": "tester",
+            },
+            {
+                "id": "ultron-task-abcdef123456",
+                "definition": "rlm-child@1",
+                "state": "running",
+                "name": "reviewer",
+                "model": "anthropic/claude-sonnet-4-5",
+                "startedAt": NOW - 72_000.0,
+            },
             {"id": "ultron-task-0011223344", "definition": "background-job@1", "state": "running"},
             {"id": "ultron-task-old", "definition": "rlm-child@1", "state": "completed", "name": "done"},
         ],
@@ -106,7 +126,7 @@ fn interactive_running_work_lists_subagents_tasks_jobs_and_detached_cells() {
 }
 
 #[test]
-fn interactive_running_work_caps_its_lines_with_a_more_tail() {
+fn running_work_caps_with_tail() {
     let jobs: Vec<Value> = (0..6)
         .map(|i| {
             job(
@@ -133,7 +153,7 @@ fn interactive_running_work_caps_its_lines_with_a_more_tail() {
 }
 
 #[test]
-fn interactive_running_work_lines_fit_narrow_widths() {
+fn running_work_fits_narrow_widths() {
     let snapshot = snapshot(json!({
         "tasks": [{"id": "ultron-task-abcdef123456", "definition": "rlm-child@1", "state": "running",
                    "name": "a-very-long-subagent-name", "startedAt": NOW - 3_600_000.0}],
@@ -152,7 +172,7 @@ fn interactive_running_work_lines_fit_narrow_widths() {
 }
 
 #[test]
-fn interactive_running_work_parses_detached_cells_defensively() {
+fn running_work_parses_cells() {
     let cells = parse_detached_cells(&json!({"cells": [
         {"cell": "cell-3", "lane": "main", "parked": false, "startedAt": 5.0},
         {"lane": "main"},

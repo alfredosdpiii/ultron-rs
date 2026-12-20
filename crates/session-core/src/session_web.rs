@@ -1,6 +1,7 @@
 //! `web.*` host module: routes `web.search`, `web.fetch`, and `web.status` from the RLM REPL
 //! through the session's active provider's native search backend (with DuckDuckGo/HTTP fallback).
 
+use crate::json_ext::JsonExt;
 use crate::compose::Config;
 use crate::request_keys::Keys;
 use ai::Model;
@@ -8,7 +9,7 @@ use ai::web_search::{DEFAULT_MAX_RESULTS, SearchMode, SearchOptions, SearchTarge
 use jsrt::sync;
 use kernel::Signal;
 use kernel_apis::{ApiModule, Request};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -38,11 +39,11 @@ pub fn load_search_config(agent_dir: &Path) -> SearchConfig {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return SearchConfig::default();
     };
-    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+    let Ok(val) = ultron_json::from_json_str::<Value>(&text) else {
         return SearchConfig::default();
     };
-    let enabled = val["enabled"].as_bool().unwrap_or(true);
-    let mode = val["mode"]
+    let enabled = val.at("enabled").as_bool().unwrap_or(true);
+    let mode = val.at("mode")
         .as_str()
         .and_then(SearchMode::parse)
         .unwrap_or(SearchMode::Auto);
@@ -88,21 +89,24 @@ impl WebModule {
         if signal.is_aborted() {
             return Err("web request cancelled".into());
         }
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("Failed to start web runtime: {e}"))?;
         let cancel_signal = signal.clone();
-        rt.block_on(async move {
-            let cancel_fut = async move {
+        ultron_async::block_on(async move {
+            let mut fut = std::pin::pin!(fut);
+            let mut cancel = std::pin::pin!(async move {
                 while !cancel_signal.is_aborted() {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    ultron_async::time::sleep(Duration::from_millis(50)).await;
                 }
-            };
-            tokio::select! {
-                res = fut => res,
-                () = cancel_fut => Err("web request cancelled".into()),
-            }
+            });
+            std::future::poll_fn(|cx| {
+                if let std::task::Poll::Ready(res) = fut.as_mut().poll(cx) {
+                    return std::task::Poll::Ready(res);
+                }
+                if cancel.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(Err("web request cancelled".into()));
+                }
+                std::task::Poll::Pending
+            })
+            .await
         })
     }
 
@@ -143,13 +147,13 @@ impl WebModule {
             .map_or(DEFAULT_MAX_RESULTS, |n| (n as usize).clamp(1, 20));
         let options = SearchOptions { max_results, mode };
         let result = self.run_cancellable(req.signal, ai::web_search::search(query, &target, &options))?;
-        serde_json::to_value(result).map_err(|e| e.to_string())
+        Ok(ultron_json::JsonEncode::to_json(&result))
     }
 
     fn handle_fetch(&self, req: &Request<'_>) -> Result<Value, String> {
         let (url, mode, target) = self.prepare_web_request(req, "Web fetch", "web.fetch", "url")?;
         let result = self.run_cancellable(req.signal, ai::web_search::fetch(url, &target, mode))?;
-        serde_json::to_value(result).map_err(|e| e.to_string())
+        Ok(ultron_json::JsonEncode::to_json(&result))
     }
 
     fn handle_status(&self) -> Value {
@@ -169,7 +173,7 @@ impl WebModule {
             "nativeSearch": cap.is_some_and(|c| c.native_search),
             "nativeFetch": cap.is_some_and(|c| c.native_fetch),
             "backend": cap.map_or("ddg", |c| c.backend_label),
-            "supportedProviders": ai::web_search::provider_capabilities(),
+            "supportedProviders": ai::web_search::provider_capabilities().to_vec(),
         })
     }
 }

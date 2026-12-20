@@ -4,7 +4,6 @@ use crate::components::bold;
 use crate::hub_frame::{bottom_border, boxed_row, divider, top_border};
 use crate::outline::{Anchor, BrowserFrame, key_glyph};
 use theme::{Bg, Fg};
-use tui::Component;
 use tui::{truncate_to_width, visible_width};
 
 use super::projection::{format_age, format_cost, roster_window, sanitize_single_line, task_summary, tree_prefix};
@@ -150,7 +149,7 @@ impl AgentHub {
     }
 
     fn first_key(&self, id: &str) -> String {
-        self.keys.get_keys(id).first().map_or_default(|k| key_glyph(k))
+        self.keys.get_keys(id).first().map_or_else(Default::default, |k| key_glyph(k))
     }
 
     fn footer(&self) -> String {
@@ -214,7 +213,7 @@ impl AgentHub {
 
     fn entry_model_badge(&self, r: &AgentView) -> String {
         let t = &self.theme;
-        r.model.as_deref().map_or_default(|m| {
+        r.model.as_deref().map_or_else(Default::default, |m| {
             let model = t.fg(Fg::Muted, &sanitize_single_line(m));
             match r.thinking.as_deref().filter(|l| *l != "off" && *l != "inherit") {
                 Some(level) => format!("{model} {}", t.thinking_border(level, level)),
@@ -327,7 +326,7 @@ impl AgentHub {
         let Some(v) = self.viewer.as_mut() else {
             return Vec::new();
         };
-        let status = row.as_ref().map_or_default(|r| {
+        let status = row.as_ref().map_or_else(Default::default, |r| {
             format!(
                 " {}",
                 t.fg(r.status.color(), &format!("{} {}", r.status.glyph(), r.status.name()))

@@ -1,19 +1,21 @@
-//! `in-memory-storage-state.ts` and `commit.ts`: the complete materialized state of one session (entries, scalar
-//! values, lists, usage rows, stats), commit preparation and validation. Writes and entries are JSON objects in the
-//! key order TypeScript writes them, so a replayed line serializes back to the same bytes.
+//! `in-memory-storage-state.ts` and `commit.ts`: the complete materialized state of one session
+//! (entries, scalar values, lists, usage rows, stats), commit preparation and validation. Writes
+//! and entries are JSON objects in the key order TypeScript writes them, so a replayed line
+//! serializes back to the same bytes.
 
 use crate::usage::{add_usage, empty_usage};
 use jsrt::json::number as num;
-use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 /// A write before storage assigns its sequence (and an entry's timestamp).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Write {
-    /// `insertEntry(entry)`: the entry's fields in order (`id`, `parentId`, `type`, ...), without `seq`/`timestamp`.
-    Entry(Map<String, Value>),
+    /// `insertEntry(entry)`: the entry's fields in order (`id`, `parentId`, `type`, ...),
+    /// without `seq`/`timestamp`.
+    Entry(Map),
     /// `insertUsage(row)`: `id`, `usage`, `entryId?`, `adjustment`, `details?`.
-    Usage(Map<String, Value>),
+    Usage(Map),
     ValueSet {
         namespace: String,
         key: String,
@@ -42,12 +44,14 @@ impl Write {
             value,
         }
     }
+
     pub fn delete(namespace: &str, key: &str) -> Self {
         Write::ValueDelete {
             namespace: namespace.into(),
             key: key.into(),
         }
     }
+
     pub fn append(namespace: &str, key: &str, value: Value) -> Self {
         Write::ListAppend {
             namespace: namespace.into(),
@@ -55,6 +59,7 @@ impl Write {
             value,
         }
     }
+
     pub fn delete_list(namespace: &str, key: &str) -> Self {
         Write::ListDelete {
             namespace: namespace.into(),
@@ -63,11 +68,13 @@ impl Write {
     }
 
     /// The entry `id` under `parent` (`None`: the root) with `fields` (`type` first) after them.
-    pub fn entry(id: &str, parent: Option<&str>, mut fields: Map<String, Value>) -> Self {
+    pub fn entry(id: &str, parent: Option<&str>, fields: Map) -> Self {
         let mut entry = Map::new();
         entry.insert("id".into(), id.into());
         entry.insert("parentId".into(), parent.map_or(Value::Null, Value::from));
-        entry.append(&mut fields);
+        for (key, value) in fields {
+            entry.insert(key, value);
+        }
         Write::Entry(entry)
     }
 
@@ -80,7 +87,12 @@ impl Write {
     }
 
     /// A custom entry (`appendCustomEntry`) under `parent`, with `data` when given.
-    pub fn custom_entry(id: &str, parent: Option<&str>, custom_type: &str, data: Option<Value>) -> Self {
+    pub fn custom_entry(
+        id: &str,
+        parent: Option<&str>,
+        custom_type: &str,
+        data: Option<Value>,
+    ) -> Self {
         let mut fields = Map::new();
         fields.insert("type".into(), "custom".into());
         fields.insert("customType".into(), custom_type.into());
@@ -108,16 +120,29 @@ pub fn commit_write(write: &Write, seq: i64, timestamp: i64) -> Value {
     match write {
         Write::Entry(entry) => {
             out.insert("kind".into(), "entry".into());
-            out.extend(entry.clone());
+            for (key, value) in entry {
+                out.insert(key.clone(), value.clone());
+            }
             out.insert("seq".into(), seq.into());
             out.insert("timestamp".into(), timestamp.into());
         }
         Write::Usage(row) => {
             out.insert("kind".into(), "usage".into());
-            out.extend(row.clone());
+            for (key, value) in row {
+                out.insert(key.clone(), value.clone());
+            }
             out.insert("seq".into(), seq.into());
         }
-        Write::ValueSet { namespace, key, value } | Write::ListAppend { namespace, key, value } => {
+        Write::ValueSet {
+            namespace,
+            key,
+            value,
+        }
+        | Write::ListAppend {
+            namespace,
+            key,
+            value,
+        } => {
             let list = matches!(write, Write::ListAppend { .. });
             out.insert("kind".into(), (if list { "list" } else { "value" }).into());
             out.insert("op".into(), (if list { "append" } else { "set" }).into());
@@ -162,7 +187,7 @@ pub(crate) fn str_of<'a>(write: &'a Value, key: &str) -> &'a str {
 fn without_kind(write: Value) -> Value {
     match write {
         Value::Object(mut map) => {
-            map.shift_remove("kind");
+            map.remove("kind");
             Value::Object(map)
         }
         _ => Value::Object(Map::new()),
@@ -170,7 +195,7 @@ fn without_kind(write: Value) -> Value {
 }
 
 fn take_value(write: &mut Value) -> Value {
-    write.get_mut("value").map_or(Value::Null, Value::take)
+    write.get_mut("value").map_or(Value::Null, std::mem::take)
 }
 
 /// What one committed write does to the state.
@@ -219,7 +244,6 @@ pub struct BranchScan {
 /// `InMemoryStorageState`.
 #[derive(Clone, Debug)]
 pub struct State {
-    /// Each entry's index in `entries_by_seq`: an entry is held once (a 98 MB journal's were held twice).
     entries: HashMap<String, usize>,
     entries_by_seq: Vec<Value>,
     scalars: BTreeMap<String, StoredValue>,
@@ -328,7 +352,8 @@ impl State {
             }
             Action::Usage => {
                 let row = without_kind(write);
-                self.usage_total = add_usage(&self.usage_total, &row["usage"]);
+                let row_usage = row.get("usage").unwrap_or(&Value::Null);
+                self.usage_total = add_usage(&self.usage_total, row_usage);
                 self.usage.insert(str_of(&row, "id").into(), row);
             }
             Action::DeleteValue => {
@@ -350,7 +375,7 @@ impl State {
         self.next_seq = seq + 1;
     }
 
-    /// `applyValidated`: returns the stats after the writes. The writes are moved into the state, not copied.
+    /// `applyValidated`: returns the stats after the writes. Moves writes without copying.
     pub fn apply(&mut self, writes: Vec<Value>) -> Value {
         for write in writes {
             self.apply_one(write);
@@ -391,7 +416,10 @@ impl State {
 
     /// `{ messageCount, usage }`.
     pub fn stats(&self) -> Value {
-        json!({"messageCount": num(self.message_count as f64), "usage": self.usage_total})
+        json_object!(
+            "messageCount" => num(self.message_count as f64),
+            "usage" => self.usage_total.clone(),
+        )
     }
 
     pub fn entry(&self, id: &str) -> Option<&Value> {
@@ -418,11 +446,11 @@ impl State {
         found
     }
 
-    /// `readList` in ascending order (no cursor), at most `limit` (default 1000, capped at 10000).
+    /// `readList` in ascending order (no cursor), at most 1000 items.
     pub fn read_list(&self, namespace: &str, key: &str) -> Vec<&ListElement> {
         self.lists
             .get(&physical_key(namespace, key))
-            .map_or_default(|items| items.iter().take(1000).collect())
+            .map_or_else(Vec::new, |items| items.iter().take(1000).collect())
     }
 
     /// A whole list, in append order.
@@ -487,6 +515,16 @@ impl State {
                 break;
             }
         }
+        let cursor_ok = |c: &&Value| -> bool {
+            let Some(cursor) = query.cursor else {
+                return true;
+            };
+            if query.oldest_first {
+                seq_of(c) > cursor
+            } else {
+                seq_of(c) < cursor
+            }
+        };
         Ok(stopped
             .into_iter()
             .filter(|c| query.entry_type.as_deref().is_none_or(|t| str_of(c, "type") == t))
@@ -496,15 +534,7 @@ impl State {
                     .as_deref()
                     .is_none_or(|t| c.get("customType").and_then(Value::as_str) == Some(t))
             })
-            .filter(|c| {
-                query.cursor.is_none_or(|cursor| {
-                    if query.oldest_first {
-                        seq_of(c) > cursor
-                    } else {
-                        seq_of(c) < cursor
-                    }
-                })
-            })
+            .filter(cursor_ok)
             .take(query.limit.unwrap_or(usize::MAX))
             .cloned()
             .collect())

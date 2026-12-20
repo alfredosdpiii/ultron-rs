@@ -6,6 +6,11 @@
 //! from a new cell: the child survived the restart with its context.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+use crate::common::JsonExt;
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+mod common;
 #[path = "../../harness/tests/chat_support/mod.rs"]
 mod chat_support;
 mod journal_kill_support;
@@ -27,14 +32,14 @@ use harness::scheduler::Registry;
 use journal_kill_support::{create_session, kill_reported_pid, open_journal};
 use kernel::{HostHandler, Kernel, KernelOptions, Signal};
 use kernel_cells_support::{KernelCells, rlm_tool};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use support::{bg, js};
 
 const CHILD_ENV: &str = "ULTRON_SWARM_PY_CHILD";
 const DIR_ENV: &str = "ULTRON_SWARM_PY_DIR";
 
 fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 /// Root turns: the code its REPL call runs for each user message.
@@ -135,7 +140,7 @@ fn open(dir: &Path, journal: &Path, setup: &Setup) -> Opened {
                 cwd.join("server").display().to_string(),
             ),
         ];
-        let fallback: Arc<dyn HostHandler> = Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| {
+        let fallback: Arc<dyn HostHandler> = Arc::new(|kind: &str, _: Map, _: &Signal| {
             Err::<Value, String>(format!("Unknown host request {kind}"))
         });
         let kernel = Kernel::new(options, fallback).map_err(|error| error.to_string())?;
@@ -171,11 +176,11 @@ fn printed(root: &Conversation, call: &str) -> Value {
         .into_iter()
         .filter(|entry| entry.kind == "ultron.tool-result")
         .map(|entry| entry.model.unwrap()[0].clone())
-        .find(|result| result["toolCallId"] == call)
+        .find(|result| result.at("toolCallId").as_str() == Some(call))
         .unwrap_or_else(|| panic!("no result for {call}"));
-    let text = result["content"][0]["text"].as_str().unwrap().to_owned();
-    assert_eq!(result["isError"], false, "{text}");
-    serde_json::from_str(text.lines().last().unwrap()).unwrap_or_else(|_| panic!("{text}"))
+    let text = result.at("content").idx(0).at("text").as_str().unwrap().to_owned();
+    assert_eq!(result.at("isError").as_bool(), Some(false), "{text}");
+    ultron_json::from_json_str(text.lines().last().unwrap()).unwrap_or_else(|_| panic!("{text}"))
 }
 
 fn turn(opened: &Opened, user: &str) {
@@ -190,30 +195,28 @@ fn turn(opened: &Opened, user: &str) {
 
 #[test]
 fn session_core_durable_swarm_python_runs_the_durable_agent_apis_from_repl_cells() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let journal = create_session(dir.path());
     let setup = Setup::new();
     route(&setup);
     let opened = open(dir.path(), &journal, &setup);
     turn(&opened, "go");
     let out = printed(&opened.root, "c-go");
-    assert_eq!(out["first"], "I know the parser.");
-    assert_eq!(out["follow"], "re: And the lexer?");
-    assert_eq!(
-        out["badTimeout"],
-        "rlm.ask timeout must be a positive number of seconds"
+    assert_eq!(out.at("first").as_str(), Some("I know the parser."));
+    assert_eq!(out.at("follow").as_str(), Some("re: And the lexer?"));
+    assert_eq!(out.at("badTimeout").as_str(), Some("rlm.ask timeout must be a positive number of seconds")
     );
-    assert_eq!(out["claimed"], json!(["claimed", "root"]));
-    assert_eq!(out["notes"], "[root] lexer owned by parser\n");
+    assert_eq!(*(out.at("claimed")), json!(["claimed", "root"]));
+    assert_eq!(out.at("notes").as_str(), Some("[root] lexer owned by parser\n"));
     // Both hold "parser" in their recent work; the child that owns it ranks first (registered first on a tie).
-    assert_eq!(out["routed"], json!(["parser", "root"]));
-    assert_eq!(out["agents"], json!(["parser", "root"]));
-    assert!(out["child"].as_str().is_some_and(|id| id.parse::<u64>().is_ok()));
+    assert_eq!(*(out.at("routed")), json!(["parser", "root"]));
+    assert_eq!(*(out.at("agents")), json!(["parser", "root"]));
+    assert!(out.at("child").as_str().is_some_and(|id| id.parse::<u64>().is_ok()));
     // The kept child is a live background task; the root's run has ended.
-    let child = durable::TaskId(out["child"].as_str().unwrap().parse().unwrap());
+    let child = durable::TaskId(out.at("child").as_str().unwrap().parse().unwrap());
     assert_eq!(
-        js(&opened.chat.get_task(child).unwrap().unwrap().state)["checkpoint"]["phase"],
-        "idle"
+        js(&opened.chat.get_task(child).unwrap().unwrap().state).at("checkpoint").at("phase").as_str(),
+        Some("idle")
     );
     assert!(setup.reports().is_empty(), "{:?}", setup.reports());
     opened.chat.close().unwrap();
@@ -251,7 +254,7 @@ fn session_core_durable_swarm_python_child_process() {
 
 #[test]
 fn session_core_durable_swarm_python_asks_a_persistent_child_again_after_the_process_was_killed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let journal = create_session(dir.path());
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -287,7 +290,7 @@ fn session_core_durable_swarm_python_asks_a_persistent_child_again_after_the_pro
     assert_eq!(out, json!({ "answer": "re: Still there?", "board": ["claimed"] }));
     // The child kept its context across the restart: the follow-up is its third question.
     let agents = opened.chat.commit(harness::chat::swarm::agents).unwrap();
-    let conversation = ConversationId(agents["parser"]["conversation"].as_u64().unwrap());
+    let conversation = ConversationId(agents.at("parser").at("conversation").as_u64().unwrap());
     let child_conversation = opened.chat.conversation(conversation).unwrap().unwrap();
     assert_eq!(
         transcript(&child_conversation.entries().unwrap()),

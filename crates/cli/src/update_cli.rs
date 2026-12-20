@@ -10,7 +10,7 @@
 
 use crate::Env;
 use config::settings::SettingsManager;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 /// What the removed package commands answer.
 pub const PACKAGES_UNSUPPORTED: &str = "Pi packages are not supported by ultron-rs";
@@ -233,30 +233,22 @@ fn update_command(parsed: Parsed, env: &Env, io: &mut Io, endpoints: &Endpoints)
 }
 
 /// `formatVersionCheckError` for a request that got no response: `fetch failed`, with the socket error's code.
-fn fetch_error(error: &reqwest::Error) -> String {
-    if error.is_timeout() {
+fn fetch_error(error: &ultron_http::HttpError) -> String {
+    let detail = error.detail.to_ascii_lowercase();
+    if detail.contains("timed out") || detail.contains("would block") {
         return "The operation was aborted due to timeout".into();
     }
-    let mut source: Option<&dyn std::error::Error> = Some(error);
-    while let Some(e) = source {
-        if let Some(io) = e.downcast_ref::<std::io::Error>() {
-            let code = match io.kind() {
-                std::io::ErrorKind::ConnectionRefused => Some("ECONNREFUSED"),
-                std::io::ErrorKind::ConnectionReset => Some("ECONNRESET"),
-                std::io::ErrorKind::TimedOut => Some("ETIMEDOUT"),
-                _ => None,
-            };
-            if let Some(code) = code {
-                return format!("fetch failed ({code})");
-            }
-        }
-        source = e.source();
+    if detail.contains("connection refused") {
+        return "fetch failed (ECONNREFUSED)".into();
+    }
+    if detail.contains("connection reset") {
+        return "fetch failed (ECONNRESET)".into();
     }
     "fetch failed".into()
 }
 
 fn parse_release_version(text: &str) -> Option<String> {
-    let data: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let data: Value = ultron_json::parse(text).unwrap_or(Value::Null);
     data.get("version")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -264,26 +256,23 @@ fn parse_release_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-async fn fetch_latest_version(
-    client: &reqwest::Client,
+fn fetch_latest_version(
+    client: &ultron_http::Client,
     url: &str,
     user_agent: &str,
     retries: u32,
 ) -> Result<Option<String>, String> {
     const RETRYABLE: [u16; 7] = [408, 425, 429, 500, 502, 503, 504];
+    let mut request = ultron_http::Request::get(url).map_err(|e| fetch_error(&e))?;
+    request.headers.insert("user-agent", user_agent);
+    request.headers.insert("accept", "application/json");
     let mut attempt = 0;
     loop {
-        let sent = client
-            .get(url)
-            .header("user-agent", user_agent)
-            .header("accept", "application/json")
-            .send()
-            .await;
-        match sent {
-            Ok(response) if RETRYABLE.contains(&response.status().as_u16()) && attempt < retries => {}
-            Ok(response) if !response.status().is_success() => return Ok(None),
+        match client.send(&request) {
+            Ok(response) if RETRYABLE.contains(&response.status.0) && attempt < retries => {}
+            Ok(response) if !response.status.is_success() => return Ok(None),
             Ok(response) => {
-                let text = response.text().await.unwrap_or_default();
+                let text = String::from_utf8_lossy(&response.body);
                 return Ok(parse_release_version(&text));
             }
             Err(error) if attempt >= retries => return Err(fetch_error(&error)),
@@ -299,19 +288,17 @@ pub(crate) fn latest_release(env: &Env, url: &str, retries: u32) -> Result<Optio
     if config::env::offline(&*env.var) {
         return Ok(None);
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
     let user_agent = ai::model_refresh::management_user_agent();
-    runtime.block_on(async {
-        let client = ai::net::ClientConfig::from_lookup(&*env.var).client()?;
-        let work = fetch_latest_version(&client, url, &user_agent, retries);
-        match tokio::time::timeout(std::time::Duration::from_secs(10), work).await {
-            Ok(result) => result,
-            Err(_) => Err("The operation was aborted due to timeout".into()),
-        }
-    })
+    let config = ai::net::ClientConfig::from_lookup(&*env.var);
+    let proxy = config.proxy_url_for(url).map(|proxy_url| ultron_http::ProxyConfig {
+        url: proxy_url,
+        no_proxy: Vec::new(),
+    });
+    let client = ultron_http::Client::new()
+        .map_err(|e| e.to_string())?
+        .with_timeout(std::time::Duration::from_secs(10))
+        .with_proxy(proxy);
+    fetch_latest_version(&client, url, &user_agent, retries)
 }
 
 /// `isNewerPackageVersion`.

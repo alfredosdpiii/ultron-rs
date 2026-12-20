@@ -1,61 +1,70 @@
-//! Replays `fixtures/protocol.json`, recorded from the TypeScript `packages/protocol` by
-//! `fixtures/generate.mjs`, and requires identical bytes, values and error messages.
+//! Replays `fixtures/protocol.json` and requires identical bytes, values and error messages.
 
 use protocol::{
-    CborOptions, ClientMessageDecoder, DEFAULT_MAX_FRAME_LENGTH, FrameDecoder, ServerMessageDecoder, Value,
-    decode_cbor, encode_cbor, encode_client_message, encode_frame, encode_server_message, parse_client_message,
-    parse_server_message,
+    CborOptions, ClientMessageDecoder, DEFAULT_MAX_FRAME_LENGTH, FrameDecoder,
+    ServerMessageDecoder, Value,
 };
-use serde_json::{Value as Json, json};
+use protocol::{
+    decode_cbor, encode_cbor, encode_client_message, encode_frame, encode_server_message,
+    parse_client_message, parse_server_message,
+};
+use ultron_json::{JsonNumber, JsonValue as Json, parse};
 
 fn fixture() -> Json {
-    serde_json::from_str(include_str!("../fixtures/protocol.json")).expect("fixture parses")
+    parse(include_str!("../fixtures/protocol.json")).expect("fixture parses")
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .map(|idx| u8::from_str_radix(&text[idx..idx + 2], 16).expect("hex"))
         .collect()
 }
 
 fn from_spec(spec: &Json) -> Value {
     match spec {
         Json::Null => Value::Null,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Number(n) => match n.as_i64() {
-            Some(i) => Value::Int(i),
-            None => Value::Float(n.as_f64().expect("number")),
+        Json::Bool(flag) => Value::Bool(*flag),
+        Json::Number(number) => match number.as_i64() {
+            Some(integer) => Value::Int(integer),
+            None => Value::Float(number.as_f64().expect("number")),
         },
-        Json::String(s) => Value::text(s.as_str()),
+        Json::String(text) => Value::text(text.as_str()),
         Json::Array(items) => Value::Array(items.iter().map(from_spec).collect()),
-        Json::Object(map) => {
-            if let Some(Json::String(h)) = map.get("$bytes") {
-                return Value::Bytes(unhex(h));
-            }
-            if let Some(Json::String(n)) = map.get("$num") {
-                return Value::Float(match n.as_str() {
-                    "-0" => -0.0,
-                    "NaN" => f64::NAN,
-                    "Infinity" => f64::INFINITY,
-                    "-Infinity" => f64::NEG_INFINITY,
-                    other => panic!("unknown $num {other}"),
-                });
-            }
-            Value::Map(map.iter().map(|(k, v)| (k.clone(), from_spec(v))).collect())
-        }
+        Json::Object(map) => from_spec_object(map),
     }
 }
 
-fn options(spec: &Json) -> CborOptions {
-    if spec.is_null() {
-        return CborOptions::default();
+fn from_spec_object(map: &ultron_json::JsonMap) -> Value {
+    if let Some(Json::String(hex_str)) = map.get("$bytes") {
+        return Value::Bytes(unhex(hex_str));
     }
-    let field = |k: &str| spec[k].as_u64().expect("limit") as usize;
+    if let Some(Json::String(num_str)) = map.get("$num") {
+        let float = match num_str.as_str() {
+            "-0" => -0.0,
+            "NaN" => f64::NAN,
+            "Infinity" => f64::INFINITY,
+            "-Infinity" => f64::NEG_INFINITY,
+            other => panic!("unknown $num {other}"),
+        };
+        return Value::Float(float);
+    }
+    Value::Map(
+        map.iter()
+            .map(|(key, val)| (key.clone(), from_spec(val)))
+            .collect(),
+    )
+}
+
+fn options(spec: Option<&Json>) -> CborOptions {
+    let Some(spec) = spec.filter(|val| !val.is_null()) else {
+        return CborOptions::default();
+    };
+    let field = |key: &str| spec.get(key).and_then(Json::as_u64).expect("limit") as usize;
     CborOptions {
         max_byte_length: field("max_byte_length"),
         max_container_length: field("max_container_length"),
@@ -63,27 +72,33 @@ fn options(spec: &Json) -> CborOptions {
     }
 }
 
-fn max(spec: &Json) -> usize {
-    spec.as_u64().map_or(DEFAULT_MAX_FRAME_LENGTH, |m| m as usize)
+fn max(spec: Option<&Json>) -> usize {
+    spec.and_then(Json::as_u64)
+        .map_or(DEFAULT_MAX_FRAME_LENGTH, |limit| limit as usize)
 }
 
-/// The recorded outcome of one case: `{ok}` or `{error: "Name: message"}`.
 fn expected(case: &Json) -> Result<&Json, &str> {
     match case.get("error") {
         Some(error) => Err(error.as_str().expect("error text")),
-        None => Ok(&case["ok"]),
+        None => Ok(case.get("ok").unwrap_or(&Json::Null)),
     }
 }
 
+fn is_f64_json(value: &Json) -> bool {
+    value.as_number().is_some_and(JsonNumber::is_f64)
+}
+
 #[test]
-fn protocol_cbor_encoding_matches_typescript() {
+fn cbor_encoding_matches_fixture() {
     let fixture = fixture();
-    let cases = fixture["cborEncode"].as_array().expect("cases");
+    let cases = fixture.get("cborEncode").and_then(Json::as_array).expect("cases");
     assert!(cases.len() > 60);
     for case in cases {
-        let actual = encode_cbor(&from_spec(&case["value"]), &options(&case["options"]))
-            .map(|bytes| json!(hex(&bytes)))
-            .map_err(|e| format!("CborError: {e}"));
+        let value = from_spec(case.get("value").unwrap_or(&Json::Null));
+        let opts = options(case.get("options"));
+        let actual = encode_cbor(&value, &opts)
+            .map(|bytes| Json::String(hex(&bytes)))
+            .map_err(|err| format!("CborError: {err}"));
         match expected(case) {
             Ok(ok) => assert_eq!(actual.as_ref(), Ok(ok), "{case}"),
             Err(error) => assert_eq!(actual.as_ref().map_err(String::as_str), Err(error), "{case}"),
@@ -92,25 +107,25 @@ fn protocol_cbor_encoding_matches_typescript() {
 }
 
 #[test]
-fn protocol_cbor_decoding_matches_typescript() {
+fn cbor_decoding_matches_fixture() {
     let fixture = fixture();
-    let cases = fixture["cborDecode"].as_array().expect("cases");
+    let cases = fixture.get("cborDecode").and_then(Json::as_array).expect("cases");
     assert!(cases.len() > 90);
     for case in cases {
-        let actual = decode_cbor(&unhex(case["hex"].as_str().expect("hex")), &options(&case["options"]));
+        let raw = unhex(case.get("hex").and_then(Json::as_str).expect("hex"));
+        let actual = decode_cbor(&raw, &options(case.get("options")));
         match expected(case) {
             Ok(ok) => {
-                let value = actual.unwrap_or_else(|e| panic!("{case}: {e}"));
+                let value = actual.unwrap_or_else(|err| panic!("{case}: {err}"));
                 assert_eq!(value, from_spec(ok), "{case}");
-                // Integral numbers decode as the same JavaScript value whether int or float on the wire.
                 assert_eq!(
                     matches!(value, Value::Float(_)),
-                    ok.is_f64() || ok.get("$num").is_some(),
+                    is_f64_json(ok) || ok.get("$num").is_some(),
                     "{case}"
                 );
             }
             Err(error) => assert_eq!(
-                actual.map_err(|e| format!("CborError: {e}")),
+                actual.map_err(|err| format!("CborError: {err}")),
                 Err(error.to_owned()),
                 "{case}"
             ),
@@ -118,60 +133,64 @@ fn protocol_cbor_decoding_matches_typescript() {
     }
 }
 
-#[test]
-fn protocol_frame_decoder_scripts_match_typescript() {
-    let fixture = fixture();
-    for script in fixture["frames"].as_array().expect("scripts") {
-        let results = script["results"].as_array().expect("results");
-        if results[0]["op"] == "encode:aabbcc" {
-            assert_eq!(
-                json!([hex(&encode_frame(&unhex("aabbcc")).expect("frame"))]),
-                results[0]["ok"]
-            );
-            continue;
+fn run_frame_script(script: &Json) {
+    let results = script.get("results").and_then(Json::as_array).expect("results");
+    let first_op = results[0].get("op").and_then(Json::as_str).unwrap_or("");
+    if first_op == "encode:aabbcc" {
+        let frame = encode_frame(&unhex("aabbcc")).expect("frame");
+        let got = Json::Array(vec![Json::String(hex(&frame))]);
+        assert_eq!(&got, results[0].get("ok").expect("ok"));
+        return;
+    }
+    if first_op == "new" {
+        let error = FrameDecoder::new(max(script.get("max"))).expect_err("rejected limit");
+        let want = results[0].get("error").and_then(Json::as_str).expect("error");
+        assert_eq!(format!("RangeError: {error}"), want);
+        return;
+    }
+    let mut decoder = FrameDecoder::new(max(script.get("max"))).expect("decoder");
+    for result in results {
+        let op = result.get("op").and_then(Json::as_str).expect("op");
+        let actual = if op == "end" {
+            decoder.end().map(|()| Json::Null)
+        } else {
+            decoder.push(&unhex(op)).map(|frames| {
+                let encoded = frames.iter().map(|frame| Json::String(hex(frame))).collect();
+                Json::Array(encoded)
+            })
         }
-        if results[0]["op"] == "new" {
-            let error = FrameDecoder::new(max(&script["max"])).expect_err("rejected limit");
-            assert_eq!(
-                format!("RangeError: {error}"),
-                results[0]["error"].as_str().expect("error")
-            );
-            continue;
-        }
-        let mut decoder = FrameDecoder::new(max(&script["max"])).expect("decoder");
-        for result in results {
-            let op = result["op"].as_str().expect("op");
-            let actual = if op == "end" {
-                decoder.end().map(|()| Json::Null)
-            } else {
-                decoder
-                    .push(&unhex(op))
-                    .map(|frames| json!(frames.iter().map(|f| hex(f)).collect::<Vec<_>>()))
-            }
-            .map_err(|e| format!("FrameError: {e}"));
-            match expected(result) {
-                Ok(ok) => assert_eq!(actual.as_ref(), Ok(ok), "{script}"),
-                Err(error) => assert_eq!(actual.as_ref().map_err(String::as_str), Err(error), "{script}"),
-            }
+        .map_err(|err| format!("FrameError: {err}"));
+        match expected(result) {
+            Ok(ok) => assert_eq!(actual.as_ref(), Ok(ok), "{script}"),
+            Err(error) => assert_eq!(actual.as_ref().map_err(String::as_str), Err(error), "{script}"),
         }
     }
 }
 
 #[test]
-fn protocol_message_validation_and_encoding_match_typescript() {
+fn frame_decoder_matches_fixture() {
     let fixture = fixture();
-    let cases = fixture["messages"].as_array().expect("cases");
+    for script in fixture.get("frames").and_then(Json::as_array).expect("scripts") {
+        run_frame_script(script);
+    }
+}
+
+#[test]
+fn message_encoding_matches_fixture() {
+    let fixture = fixture();
+    let cases = fixture.get("messages").and_then(Json::as_array).expect("cases");
     assert!(cases.len() > 60);
     for case in cases {
-        let value = from_spec(&case["value"]);
-        let limit = max(&case["max"]);
-        let actual = if case["side"] == "client" {
-            parse_client_message(&value).and_then(|m| encode_client_message(&m, limit))
+        let value = from_spec(case.get("value").unwrap_or(&Json::Null));
+        let limit = max(case.get("max"));
+        let is_client = case.get("side").and_then(Json::as_str) == Some("client");
+        let actual = if is_client {
+            parse_client_message(&value).and_then(|msg| encode_client_message(&msg, limit))
         } else {
-            parse_server_message(&value).and_then(|m| encode_server_message(&m, limit))
+            parse_server_message(&value).and_then(|msg| encode_server_message(&msg, limit))
         }
-        .map(|bytes| json!(hex(&bytes)))
-        .map_err(|e| format!("ProtocolValidationError: {e}"));
+        .map(|bytes| Json::String(hex(&bytes)))
+        .map_err(|err| format!("ProtocolValidationError: {err}"));
         match expected(case) {
             Ok(ok) => assert_eq!(actual.as_ref(), Ok(ok), "{case}"),
             Err(error) => assert_eq!(actual.as_ref().map_err(String::as_str), Err(error), "{case}"),
@@ -179,38 +198,64 @@ fn protocol_message_validation_and_encoding_match_typescript() {
     }
 }
 
-#[test]
-fn protocol_message_decoder_scripts_match_typescript() {
-    let fixture = fixture();
-    for script in fixture["decoders"].as_array().expect("scripts") {
-        let limit = max(&script["max"]);
-        let mut client = ClientMessageDecoder::new(limit).expect("decoder");
-        let mut server = ServerMessageDecoder::new(limit).expect("decoder");
-        for result in script["results"].as_array().expect("results") {
-            let op = result["op"].as_str().expect("op");
-            let actual: Result<Vec<Value>, _> = match (script["side"].as_str(), op) {
-                (Some("client"), "end") => client.end().map(|()| Vec::new()),
-                (Some("client"), _) => client
-                    .push(&unhex(op))
-                    .map(|ms| ms.iter().map(protocol::ClientMessage::to_value).collect()),
-                (_, "end") => server.end().map(|()| Vec::new()),
-                _ => server
-                    .push(&unhex(op))
-                    .map(|ms| ms.iter().map(protocol::ServerMessage::to_value).collect()),
-            };
-            match expected(result) {
-                Ok(Json::Null) => assert_eq!(actual, Ok(Vec::new()), "{script}"),
-                Ok(ok) => {
-                    let want: Vec<Value> = ok.as_array().expect("messages").iter().map(from_spec).collect();
-                    assert_eq!(actual, Ok(want), "{script}");
-                }
-                Err(error) => {
-                    assert_eq!(
-                        actual.map_err(|e| format!("ProtocolValidationError: {e}")),
-                        Err(error.to_owned())
-                    );
-                }
-            }
+fn step_decoder(
+    is_client: bool,
+    op: &str,
+    client: &mut ClientMessageDecoder,
+    server: &mut ServerMessageDecoder,
+) -> Result<Vec<Value>, protocol::ProtocolValidationError> {
+    if is_client {
+        if op == "end" {
+            return client.end().map(|()| Vec::new());
         }
+        return client
+            .push(&unhex(op))
+            .map(|msgs| msgs.iter().map(protocol::ClientMessage::to_value).collect());
+    }
+    if op == "end" {
+        return server.end().map(|()| Vec::new());
+    }
+    server
+        .push(&unhex(op))
+        .map(|msgs| msgs.iter().map(protocol::ServerMessage::to_value).collect())
+}
+
+fn check_decoder_step(
+    actual: Result<Vec<Value>, protocol::ProtocolValidationError>,
+    result: &Json,
+    script: &Json,
+) {
+    match expected(result) {
+        Ok(Json::Null) => assert_eq!(actual, Ok(Vec::new()), "{script}"),
+        Ok(ok) => {
+            let items = ok.as_array().expect("messages");
+            let want: Vec<Value> = items.iter().map(from_spec).collect();
+            assert_eq!(actual, Ok(want), "{script}");
+        }
+        Err(error) => {
+            let got = actual.map_err(|err| format!("ProtocolValidationError: {err}"));
+            assert_eq!(got, Err(error.to_owned()));
+        }
+    }
+}
+
+fn run_decoder_script(script: &Json) {
+    let limit = max(script.get("max"));
+    let is_client = script.get("side").and_then(Json::as_str) == Some("client");
+    let mut client = ClientMessageDecoder::new(limit).expect("decoder");
+    let mut server = ServerMessageDecoder::new(limit).expect("decoder");
+
+    for result in script.get("results").and_then(Json::as_array).expect("results") {
+        let op = result.get("op").and_then(Json::as_str).expect("op");
+        let actual = step_decoder(is_client, op, &mut client, &mut server);
+        check_decoder_step(actual, result, script);
+    }
+}
+
+#[test]
+fn message_decoder_matches_fixture() {
+    let fixture = fixture();
+    for script in fixture.get("decoders").and_then(Json::as_array).expect("scripts") {
+        run_decoder_script(script);
     }
 }

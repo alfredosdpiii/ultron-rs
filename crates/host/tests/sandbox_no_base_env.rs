@@ -1,34 +1,44 @@
-//! A sandboxed Host without a base environment builds its sandbox policy from an empty environment plus
-//! `PATH=/usr/local/bin:/usr/bin:/bin` (`sandbox::launcher::SANDBOX_PATH`) and `HOME` = the sandbox's home, never from
-//! this process's environment: neither the sandbox's own environment nor its launcher's sees the process's PATH,
-//! HOME or allowlisted variables.
-//! Pure checks on the computed policy; nothing is spawned. New in Rust (wave 41): literal expectations.
+//! A sandboxed Host without a base environment never reads this process's environment.
 
+use crate::common::{json_arr, json_obj, tempdir};
 use host::{AllowAll, Host};
 use sandbox::launcher::Mechanism;
-use serde_json::json;
+use ultron_json::JsonValue;
 
 fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
 }
 
 #[test]
-fn host_w18s_a_sandboxed_host_without_a_base_env_never_reads_the_process_env() {
-    // The test process has CARGO_MANIFEST_DIR (cargo sets it) and a PATH other than the sandbox's: an allowlist that
-    // names them must still not pass the process's values in.
+fn sandbox_ignores_process_env() {
     assert!(std::env::var("CARGO_MANIFEST_DIR").is_ok());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let root = dir.path().canonicalize().unwrap();
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let host = Host::new(&project, project.join(".jobs"), &project, Box::new(AllowAll)).sandboxed_with_mechanism(
-        &json!({"sandbox": {"mode": "required", "env": ["CARGO_MANIFEST_DIR", "HOME"]}}),
-        &root,
-        None,
-        Some(Mechanism::Bwrap),
-    );
+    let settings = json_obj([(
+        "sandbox",
+        json_obj([
+            ("mode", JsonValue::from("required")),
+            (
+                "env",
+                json_arr([
+                    JsonValue::from("CARGO_MANIFEST_DIR"),
+                    JsonValue::from("HOME"),
+                ]),
+            ),
+        ]),
+    )]);
+    let host = Host::new(&project, project.join(".jobs"), &project, Box::new(AllowAll))
+        .sandboxed_with_mechanism(&settings, &root, None, Some(Mechanism::Bwrap));
     let policy = &host.launcher().unwrap().policy;
-    assert_eq!(policy.launch, env(&[("PATH", "/usr/local/bin:/usr/bin:/bin")]));
+    assert_eq!(
+        policy.launch,
+        env(&[("PATH", "/usr/local/bin:/usr/bin:/bin")])
+    );
     let home = root.display().to_string();
     assert_ne!(std::env::var("HOME").ok().as_deref(), Some(home.as_str()));
     let (tmp_name, tmp) = policy.env.last().unwrap();

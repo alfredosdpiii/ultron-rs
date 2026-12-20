@@ -9,27 +9,55 @@ use hindsight::{Endpoint, HindsightBackend, HindsightOptions, hindsight_url};
 use kernel::Signal;
 use kernel::store::MemoryDocumentStore;
 use kernel_apis::{MemoryBackend, MemoryService, worker_gate};
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
-fn options(value: &Value) -> HindsightOptions {
-    let mut options = HindsightOptions::new(
-        value["baseUrl"].as_str().unwrap(),
-        value["bankId"].as_str().unwrap(),
-        value["scopeTags"].as_object().unwrap().clone(),
-    );
-    if let Some(headers) = value["headers"].as_object() {
-        options.headers = headers
+fn json_obj(entries: Vec<(&str, JsonValue)>) -> JsonValue {
+    let mut map = JsonMap::new();
+    for (key, value) in entries {
+        map.insert(key.to_string(), value);
+    }
+    JsonValue::Object(map)
+}
+
+fn header_pair(name: &str, value: &str) -> JsonValue {
+    JsonValue::Array(vec![
+        JsonValue::String(name.to_string()),
+        JsonValue::String(value.to_string()),
+    ])
+}
+
+fn options(value: &JsonValue) -> HindsightOptions {
+    let base_url = value
+        .get("baseUrl")
+        .and_then(JsonValue::as_str)
+        .expect("baseUrl");
+    let bank_id = value
+        .get("bankId")
+        .and_then(JsonValue::as_str)
+        .expect("bankId");
+    let scope_tags = value
+        .get("scopeTags")
+        .and_then(JsonValue::as_object)
+        .expect("scopeTags")
+        .clone();
+
+    let mut opts = HindsightOptions::new(base_url, bank_id, scope_tags);
+    if let Some(headers) = value.get("headers").and_then(JsonValue::as_object) {
+        opts.headers = headers
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+            .map(|(key, val)| (key.clone(), val.as_str().expect("header string").to_string()))
             .collect();
     }
-    options.timeout_ms = value["timeoutMs"].as_f64();
-    options.max_response_bytes = value["maxResponseBytes"].as_f64();
-    options.ensure_bank = value["ensureBank"] == true;
-    options
+    opts.timeout_ms = value.get("timeoutMs").and_then(JsonValue::as_f64);
+    opts.max_response_bytes = value.get("maxResponseBytes").and_then(JsonValue::as_f64);
+    opts.ensure_bank = value
+        .get("ensureBank")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    opts
 }
 
 fn logged(server: &FakeHindsight) -> usize {
@@ -47,24 +75,41 @@ fn wait_logged_beyond(server: &FakeHindsight, count: usize) {
 
 /// `abortAfterMs` (an abort while the answer is awaited) aborts once the server has logged the call's request, not
 /// after a wall-clock delay that a loaded machine can outrun before the request is sent.
-fn call(server: &FakeHindsight, backend: &HindsightBackend, call: &Value) -> Result<Value, String> {
+fn execute_call(
+    server: &FakeHindsight,
+    backend: &HindsightBackend,
+    planned: &JsonValue,
+) -> Result<JsonValue, String> {
     let signal = Signal::new();
-    if call["abortBefore"] == true {
+    if planned
+        .get("abortBefore")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false)
+    {
         signal.abort("aborted");
     }
-    let arg = &call["arg"];
-    let id = arg.as_str().unwrap_or_default();
-    let run = || match call["op"].as_str().unwrap() {
+
+    let null_value = JsonValue::Null;
+    let arg = planned.get("arg").unwrap_or(&null_value);
+    let item_id = arg.as_str().unwrap_or_default();
+    let operation = planned
+        .get("op")
+        .and_then(JsonValue::as_str)
+        .expect("call op");
+
+    let run = || match operation {
         "recall" => backend.recall(arg, &signal),
         "retain" => backend.retain(arg, &signal),
-        "get" => backend.get(id, &signal),
-        "delete" => backend.delete(id, &signal),
-        "operation" => backend.operation(id, &signal),
+        "get" => backend.get(item_id, &signal),
+        "delete" => backend.delete(item_id, &signal),
+        "operation" => backend.operation(item_id, &signal),
         other => panic!("unknown op {other}"),
     };
-    if call.get("abortAfterMs").is_none() {
+
+    if planned.get("abortAfterMs").is_none() {
         return run();
     }
+
     let before = logged(server);
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -75,235 +120,354 @@ fn call(server: &FakeHindsight, backend: &HindsightBackend, call: &Value) -> Res
     })
 }
 
-fn outcome(result: Result<Value, String>) -> Map<String, Value> {
-    let mut out = Map::new();
+fn outcome(result: Result<JsonValue, String>) -> JsonMap {
+    let mut out = JsonMap::new();
     match result {
-        Ok(value) => out.insert("result".into(), value),
-        Err(error) => out.insert("error".into(), Value::String(error_text(&error))),
-    };
+        Ok(value) => {
+            out.insert("result".into(), value);
+        }
+        Err(error) => {
+            out.insert("error".into(), JsonValue::String(error_text(&error)));
+        }
+    }
     out
 }
 
-fn with(mut base: Map<String, Value>, extra: Map<String, Value>) -> Value {
-    base.extend(extra);
-    Value::Object(base)
+fn merge_maps(mut base: JsonMap, extra: JsonMap) -> JsonValue {
+    for (key, value) in extra {
+        base.insert(key, value);
+    }
+    JsonValue::Object(base)
+}
+
+fn compare_scenario(
+    server: &FakeHindsight,
+    expected: &JsonValue,
+    closed: u16,
+    transport: &[String],
+) -> Vec<String> {
+    server.reset();
+    let normalizer = Normalizer::new(server.port, closed);
+    let scenario = fill(expected, &server.base(), closed);
+    let scenario_options = scenario.get("options").expect("options");
+    let created = HindsightBackend::new(options(scenario_options));
+
+    let created_record = match &created {
+        Ok(backend) => json_obj(vec![
+            ("namespace", JsonValue::String(backend.namespace())),
+            ("scopeTags", JsonValue::Object(backend.scope_tags())),
+        ]),
+        Err(error) => json_obj(vec![("error", JsonValue::String(error.code.as_str().into()))]),
+    };
+
+    let mut calls = Vec::new();
+    for planned in scenario
+        .get("calls")
+        .and_then(JsonValue::as_array)
+        .expect("calls array")
+    {
+        let backend = created.as_ref().expect("calls only on created backends");
+        let planned_map = planned.as_object().expect("planned object").clone();
+        calls.push(merge_maps(
+            planned_map,
+            outcome(execute_call(server, backend, planned)),
+        ));
+    }
+
+    let slow = scenario_options
+        .get("bankId")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|bank| bank.contains("slow"));
+    let wanted = expected
+        .get("requests")
+        .and_then(JsonValue::as_array)
+        .map_or(0, Vec::len);
+    if slow && wanted > 0 {
+        wait_logged_beyond(server, wanted - 1);
+    }
+
+    let record = normalizer.apply(&json_obj(vec![
+        (
+            "name",
+            scenario.get("name").cloned().unwrap_or(JsonValue::Null),
+        ),
+        ("options", scenario_options.clone()),
+        ("created", created_record),
+        ("calls", JsonValue::Array(calls)),
+        ("requests", server.requests(transport)),
+    ]));
+
+    let name = expected.get("name").unwrap_or(&JsonValue::Null);
+    let mut failures = Vec::new();
+    for key in ["created", "calls", "requests"] {
+        let rust_val = record.get(key);
+        let ts_val = expected.get(key);
+        if rust_val != ts_val {
+            failures.push(format!(
+                "{name} / {key}:\n  rust: {rust_val:?}\n  ts:   {ts_val:?}"
+            ));
+        }
+    }
+    failures
 }
 
 #[test]
-fn hindsight_backend_requests_and_results_match_typescript() {
+fn backend_matches_typescript() {
     let fixture = fixture();
-    let transport = strings(&fixture["transportHeaders"]);
+    let transport = strings(fixture.get("transportHeaders").expect("transportHeaders"));
     let server = FakeHindsight::start();
     let closed = closed_port();
     let mut failures = Vec::new();
-    for expected in fixture["backend"].as_array().unwrap() {
-        server.reset();
-        let normalizer = Normalizer::new(server.port, closed);
-        let scenario = fill(expected, &server.base(), closed);
-        let created = HindsightBackend::new(options(&scenario["options"]));
-        let created_record = match &created {
-            Ok(backend) => json!({"namespace": backend.namespace(), "scopeTags": backend.scope_tags()}),
-            Err(error) => json!({"error": error.code.as_str()}),
-        };
-        let mut calls = Vec::new();
-        for planned in scenario["calls"].as_array().unwrap() {
-            let backend = created.as_ref().expect("calls only on created backends");
-            calls.push(with(
-                planned.as_object().unwrap().clone(),
-                outcome(call(&server, backend, planned)),
-            ));
-        }
-        let slow = scenario["options"]["bankId"]
-            .as_str()
-            .is_some_and(|b| b.contains("slow"));
-        let wanted = expected["requests"].as_array().map_or(0, Vec::len);
-        if slow && wanted > 0 {
-            // A slow handler logs its request on arrival, then stalls; a client timeout can return before it is
-            // logged: wait until the log holds what the fixture recorded.
-            wait_logged_beyond(&server, wanted - 1);
-        }
-        let record = normalizer.apply(&json!({
-            "name": scenario["name"],
-            "options": scenario["options"],
-            "created": created_record,
-            "calls": calls,
-            "requests": server.requests(&transport),
-        }));
-        // The fixture holds the unfilled options; compare everything else.
-        for key in ["created", "calls", "requests"] {
-            if record[key] != expected[key] {
-                failures.push(format!(
-                    "{} / {key}:\n  rust: {}\n  ts:   {}",
-                    expected["name"], record[key], expected[key]
-                ));
-            }
-        }
+
+    for expected in fixture
+        .get("backend")
+        .and_then(JsonValue::as_array)
+        .expect("backend array")
+    {
+        failures.extend(compare_scenario(&server, expected, closed, &transport));
     }
+
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// What reqwest sends, all of it: the client's headers in order, then `accept: */*` and `host` (both stacks add
-/// them; undici also adds the fixture's other transport headers), and `content-length` with a body. So the
-/// comparison leaves out only headers that reqwest never sends but `host`.
+/// What the blocking-http transport sends: transport headers (`host`, `accept`, `connection`, and `content-length`
+/// when a body is present) plus the client's sorted headers (`content-type`, `x-extra`). Both `host` and
+/// `connection` are in `transportHeaders`, while `accept` is kept and matches TypeScript.
 #[test]
-fn hindsight_transport_sends_only_client_headers_plus_host() {
+fn transport_wire_headers() {
     let fixture = fixture();
-    let transport = strings(&fixture["transportHeaders"]);
+    let transport = strings(fixture.get("transportHeaders").expect("transportHeaders"));
     let server = FakeHindsight::start();
-    let mut options = HindsightOptions::new(
-        server.base(),
-        "ultron",
-        json!({"session": ["ultron:session:s1"]}).as_object().unwrap().clone(),
-    );
-    options.headers = vec![("X-Extra".into(), "  v  ".into()), ("x-extra".into(), "w".into())];
-    let backend = HindsightBackend::new(options).unwrap();
+
+    let scope_tags = json_obj(vec![(
+        "session",
+        JsonValue::Array(vec![JsonValue::String("ultron:session:s1".into())]),
+    )])
+    .as_object()
+    .expect("scope map")
+    .clone();
+
+    let mut opts = HindsightOptions::new(server.base(), "ultron", scope_tags);
+    opts.headers = vec![
+        ("X-Extra".into(), "  v  ".into()),
+        ("x-extra".into(), "w".into()),
+    ];
+    let backend = HindsightBackend::new(opts).expect("create backend");
+
     assert_eq!(backend.get("d", &Signal::new()), Err("HTTP_ERROR".into()));
-    backend
-        .recall(&json!({"query": "q", "tags": ["ultron:session:s1"]}), &Signal::new())
-        .unwrap();
+    let recall_req = json_obj(vec![
+        ("query", JsonValue::String("q".into())),
+        (
+            "tags",
+            JsonValue::Array(vec![JsonValue::String("ultron:session:s1".into())]),
+        ),
+    ]);
+    backend.recall(&recall_req, &Signal::new()).expect("recall");
+
     let host = format!("127.0.0.1:{}", server.port);
     let raw = server.raw_requests();
     assert_eq!(
-        raw[0]["headers"],
-        json!([
-            ["content-type", "application/json"],
-            ["x-extra", "v, w"],
-            ["accept", "*/*"],
-            ["host", host]
-        ])
+        raw.get_index(0).and_then(|req| req.get("headers")),
+        Some(&JsonValue::Array(vec![
+            header_pair("Host", &host),
+            header_pair("Accept", "*/*"),
+            header_pair("Connection", "close"),
+            header_pair("content-type", "application/json"),
+            header_pair("x-extra", "v, w"),
+        ]))
     );
     assert_eq!(
-        raw[1]["headers"],
-        json!([
-            ["content-type", "application/json"],
-            ["x-extra", "v, w"],
-            ["accept", "*/*"],
-            ["host", host],
-            ["content-length", "42"]
-        ])
+        raw.get_index(1).and_then(|req| req.get("headers")),
+        Some(&JsonValue::Array(vec![
+            header_pair("Host", &host),
+            header_pair("Accept", "*/*"),
+            header_pair("Connection", "close"),
+            header_pair("Content-Length", "42"),
+            header_pair("content-type", "application/json"),
+            header_pair("x-extra", "v, w"),
+        ]))
     );
-    assert_eq!(raw[1]["body"], r#"{"query":"q","tags":["ultron:session:s1"]}"#);
-    assert!(transport.iter().any(|i| i == "host") && !transport.iter().any(|i| i == "accept"));
+    assert_eq!(
+        raw.get_index(1)
+            .and_then(|req| req.get("body"))
+            .and_then(JsonValue::as_str),
+        Some(r#"{"query":"q","tags":["ultron:session:s1"]}"#)
+    );
+    assert!(
+        transport.iter().any(|item| item == "host")
+            && transport.iter().any(|item| item == "connection")
+            && !transport.iter().any(|item| item == "accept")
+    );
 }
 
 #[test]
-fn hindsight_worker_sessions_share_one_bank_like_typescript() {
+fn worker_sessions_share_one_bank() {
     let fixture = fixture();
-    let expected = &fixture["worker"];
-    let transport = strings(&fixture["transportHeaders"]);
+    let expected = fixture.get("worker").expect("worker fixture");
+    let transport = strings(fixture.get("transportHeaders").expect("transportHeaders"));
     let server = FakeHindsight::start();
     let closed = closed_port();
     server.reset();
+
     let normalizer = Normalizer::new(server.port, closed);
-    let workers = fill(&expected["workers"], &server.base(), closed);
+    let workers = fill(expected.get("workers").expect("workers"), &server.base(), closed);
     let mut services: HashMap<String, Option<MemoryService>> = HashMap::new();
-    for worker in workers.as_array().unwrap() {
-        // What the composition root does: resolve the endpoint from the environment (no URL here: memory off, as
-        // a worker created without hindsightUrl), then the session's backend.
-        let url = worker["hindsightUrl"].as_str().unwrap_or("off").to_string();
-        let bank = worker["bankId"].as_str().map(String::from);
+
+    for worker in workers.as_array().expect("workers array") {
+        let url = worker
+            .get("hindsightUrl")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("off")
+            .to_string();
+        let bank = worker
+            .get("bankId")
+            .and_then(JsonValue::as_str)
+            .map(String::from);
         let var = move |key: &str| match key {
             hindsight::resolve::HINDSIGHT_BANK_ENV => bank.clone(),
             _ => None,
         };
+
         let service = Endpoint::at(hindsight_url(Some(&url), None), &var).map(|endpoint| {
+            let session_id = worker
+                .get("sessionId")
+                .and_then(JsonValue::as_str)
+                .expect("sessionId");
+            let cwd = worker.get("cwd").and_then(JsonValue::as_str).expect("cwd");
             let backend = endpoint
-                .session_backend(
-                    worker["sessionId"].as_str().unwrap(),
-                    worker["cwd"].as_str().unwrap(),
-                    "/home/fixture",
-                )
-                .unwrap();
+                .session_backend(session_id, cwd, "/home/fixture")
+                .expect("session backend");
             MemoryService::new(
                 Arc::new(MemoryDocumentStore::new(None)),
                 Arc::new(backend),
                 worker_gate(),
             )
-            .unwrap()
+            .expect("memory service")
         });
-        services.insert(worker["name"].as_str().unwrap().into(), service);
+
+        let name = worker
+            .get("name")
+            .and_then(JsonValue::as_str)
+            .expect("worker name");
+        services.insert(name.into(), service);
     }
-    let mut ids: Vec<Value> = Vec::new();
+
+    let mut memory_ids: Vec<JsonValue> = Vec::new();
     let mut steps = Vec::new();
-    for step in expected["steps"].as_array().unwrap() {
-        let (worker, kind, payload) = (
-            step["worker"].as_str().unwrap(),
-            step["type"].as_str().unwrap(),
-            &step["payload"],
-        );
+
+    for step in expected
+        .get("steps")
+        .and_then(JsonValue::as_array)
+        .expect("steps array")
+    {
+        let worker = step
+            .get("worker")
+            .and_then(JsonValue::as_str)
+            .expect("step worker");
+        let kind = step
+            .get("type")
+            .and_then(JsonValue::as_str)
+            .expect("step type");
+        let payload = step.get("payload").expect("step payload");
+
         let mut resolved = payload.clone();
-        if let Some(id) = resolved.get_mut("id")
-            && let Some(index) = id.as_str().and_then(|s| s.strip_prefix('$'))
+        if let Some(id_val) = resolved.get_mut("id")
+            && let Some(index) = id_val.as_str().and_then(|text| text.strip_prefix('$'))
         {
-            *id = ids[index.parse::<usize>().unwrap()].clone();
+            *id_val = memory_ids[index.parse::<usize>().expect("memory id index")].clone();
         }
+
         let result = kernel_apis::memory::handle(
             services[worker].as_ref(),
             kind,
-            resolved.as_object().unwrap(),
+            resolved.as_object().expect("payload object"),
             &Signal::new(),
         );
         if kind == "memory.propose"
             && let Ok(value) = &result
-            && let Some(id) = value.get("memoryId")
+            && let Some(mem_id) = value.get("memoryId")
         {
-            ids.push(id.clone());
+            memory_ids.push(mem_id.clone());
         }
-        let head = json!({"worker": worker, "type": kind, "payload": payload});
-        steps.push(with(head.as_object().unwrap().clone(), outcome(result)));
+
+        let head = json_obj(vec![
+            ("worker", JsonValue::String(worker.into())),
+            ("type", JsonValue::String(kind.into())),
+            ("payload", payload.clone()),
+        ]);
+        steps.push(merge_maps(
+            head.as_object().expect("head object").clone(),
+            outcome(result),
+        ));
     }
-    let record = normalizer.apply(&json!({
-        "workers": expected["workers"],
-        "steps": steps,
-        "requests": server.requests(&transport),
-    }));
-    for (index, (rust, ts)) in record["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(expected["steps"].as_array().unwrap())
-        .enumerate()
-    {
-        assert_eq!(rust, ts, "step {index}");
+
+    let record = normalizer.apply(&json_obj(vec![
+        (
+            "workers",
+            expected.get("workers").cloned().unwrap_or(JsonValue::Null),
+        ),
+        ("steps", JsonValue::Array(steps)),
+        ("requests", server.requests(&transport)),
+    ]));
+
+    let rust_steps = record
+        .get("steps")
+        .and_then(JsonValue::as_array)
+        .expect("rust steps");
+    let ts_steps = expected
+        .get("steps")
+        .and_then(JsonValue::as_array)
+        .expect("ts steps");
+    for (index, (rust_step, ts_step)) in rust_steps.iter().zip(ts_steps).enumerate() {
+        assert_eq!(rust_step, ts_step, "step {index}");
     }
-    assert_eq!(record["steps"], expected["steps"]);
-    assert_eq!(record["requests"], expected["requests"]);
+    assert_eq!(record.get("steps"), expected.get("steps"));
+    assert_eq!(record.get("requests"), expected.get("requests"));
 }
 
 #[test]
-fn hindsight_url_resolution_matches_typescript() {
-    for case in fixture()["urls"].as_array().unwrap() {
-        let (env, setting) = (case["env"].as_str(), case["setting"].as_str());
+fn url_resolution_matches_typescript() {
+    for case in fixture()
+        .get("urls")
+        .and_then(JsonValue::as_array)
+        .expect("urls array")
+    {
+        let env = case.get("env").and_then(JsonValue::as_str);
+        let setting = case.get("setting").and_then(JsonValue::as_str);
         let url = hindsight_url(env, setting);
-        assert_eq!(json!(url), case["worker"], "{case}");
-        assert_eq!(json!(url), case["autoreview"], "{case}");
+        let url_json = url.clone().map_or(JsonValue::Null, JsonValue::String);
+
+        assert_eq!(Some(&url_json), case.get("worker"), "{case}");
+        assert_eq!(Some(&url_json), case.get("autoreview"), "{case}");
+
         let (effective, source) = hindsight::resolve::resolve(env, setting);
-        let mut setup = Map::new();
-        if let Some(effective) = effective {
-            setup.insert("url".into(), json!(effective));
+        let mut setup = JsonMap::new();
+        if let Some(effective_url) = effective {
+            setup.insert("url".into(), JsonValue::String(effective_url));
         }
-        setup.insert("source".into(), json!(source.as_str()));
-        assert_eq!(Value::Object(setup), case["setup"], "{case}");
+        setup.insert("source".into(), JsonValue::String(source.as_str().into()));
+        assert_eq!(Some(&JsonValue::Object(setup)), case.get("setup"), "{case}");
     }
 }
 
 /// `process.env.ULTRON_HINDSIGHT_BANK || "ultron"` (session-worker.ts): an empty bank is the default, any other
 /// value is used as it is.
 #[test]
-fn hindsight_bank_from_env_like_typescript() {
-    let resolve = |bank: Option<&str>| {
-        let bank = bank.map(String::from);
+fn bank_from_env_uses_default_when_empty() {
+    let resolve_endpoint = |bank: Option<&str>| {
+        let bank_owned = bank.map(String::from);
         let var = move |key: &str| {
             if key == hindsight::resolve::HINDSIGHT_BANK_ENV {
-                bank.clone()
+                bank_owned.clone()
             } else {
                 None
             }
         };
-        Endpoint::at(hindsight_url(None, None), &var).unwrap()
+        Endpoint::at(hindsight_url(None, None), &var).expect("default endpoint")
     };
-    assert_eq!(resolve(None).bank, "ultron");
-    assert_eq!(resolve(Some("")).bank, "ultron");
-    assert_eq!(resolve(Some(" team ")).bank, " team ");
-    assert_eq!(resolve(None).url, "http://localhost:8888");
+
+    assert_eq!(resolve_endpoint(None).bank, "ultron");
+    assert_eq!(resolve_endpoint(Some("")).bank, "ultron");
+    assert_eq!(resolve_endpoint(Some(" team ")).bank, " team ");
+    assert_eq!(resolve_endpoint(None).url, "http://localhost:8888");
 }

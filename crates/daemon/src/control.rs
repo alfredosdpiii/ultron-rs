@@ -1,7 +1,7 @@
 //! Internal control lines (experimental/process.ts `encodeControlLine` and the coordinator's line readers): one
 //! `JSON.stringify` value per LF-terminated line over a Unix socket, at most 128 MiB.
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -73,8 +73,10 @@ impl<R: Read> LineReader<R> {
             return Ok(None);
         }
         line.pop();
-        serde_json::from_slice(&line)
+        std::str::from_utf8(&line)
+            .ok()
+            .and_then(|s| ultron_json::parse(s).ok())
             .map(Some)
-            .map_err(|_| io::Error::other("Invalid control JSON"))
+            .ok_or_else(|| io::Error::other("Invalid control JSON"))
     }
 }

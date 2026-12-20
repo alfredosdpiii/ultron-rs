@@ -4,11 +4,12 @@
 //! daemon and worker, a FAKE `claude` (crates/ai/fixtures/claude-subscription/claude.py; PATH is only its directory
 //! plus /usr/bin:/bin) and one fake upstream on loopback for both the Anthropic API and the subscription.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 use crate::executable_support;
 
 use common::{Naming, Sandbox, assert_private_home, mock_server};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 
 fn text_reply(text: &str) -> String {
@@ -22,7 +23,7 @@ fn text_reply(text: &str) -> String {
         json!({"type": "message_stop"}),
     ]
     .iter()
-    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+    .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
     .collect()
 }
 
@@ -48,7 +49,7 @@ impl Root {
         )
         .unwrap();
         let python = kernel::env::python(|name| std::env::var(name).ok());
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude.py");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../session-core/fixtures/ai/claude-subscription/claude.py");
         let wrapper = sandbox.root.join("fake-bin/claude");
         std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
         executable_support::install(
@@ -87,10 +88,10 @@ impl Root {
         let text = std::fs::read_to_string(&files[0]).unwrap();
         let mut lane = Value::Null;
         for line in text.lines() {
-            let record: Value = serde_json::from_str(line).unwrap();
+            let record: Value = ultron_json::from_json_str(line).unwrap();
             for r in record.as_array().cloned().unwrap_or_else(|| vec![record.clone()]) {
-                if r["namespace"] == "ultron.lane.config" && r["key"] == "main" {
-                    lane = r["value"].clone();
+                if r.at("namespace") == "ultron.lane.config" && r.at("key") == "main" {
+                    lane = r.at("value").clone();
                 }
             }
         }
@@ -112,7 +113,7 @@ fn claude_root_resume_moves_the_lane_to_the_root_model() {
     let (code, stderr) = root.run(&["-c", "--model", "claude-subscription/claude-opus-5-5"], "plain");
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(
-        root.lane()["model"],
+        root.lane().at("model"),
         json!({"provider": "anthropic", "modelId": "claude-sonnet-4-5"})
     );
     // `--claude -c`: the lane moves to the root model; its thinking level stays.
@@ -120,7 +121,7 @@ fn claude_root_resume_moves_the_lane_to_the_root_model() {
     assert_eq!(code, Some(0), "{stderr}");
     let lane = root.lane();
     assert_eq!(
-        (&lane["model"], &lane["thinkingLevel"]),
+        (lane.at("model").as_value(), lane.at("thinkingLevel").as_value()),
         (
             &json!({"provider": "claude-subscription", "modelId": "claude-opus-5-5"}),
             &json!("low")
@@ -129,9 +130,9 @@ fn claude_root_resume_moves_the_lane_to_the_root_model() {
     // Already on the root's provider: `--claude --model sonnet -c` keeps the lane's own Claude model.
     let (code, stderr) = root.run(&["--claude", "--model", "sonnet", "-c"], "again");
     assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(root.lane()["model"]["modelId"], "claude-opus-5-5");
+    assert_eq!(root.lane().at("model").at("modelId"), "claude-opus-5-5");
     let requests = seen.lock().unwrap().requests.clone();
-    let models: Vec<&str> = requests.iter().map(|r| r["body"]["model"].as_str().unwrap()).collect();
+    let models: Vec<&str> = requests.iter().map(|r| r.at("body").at("model").as_str().unwrap()).collect();
     assert_eq!(
         models,
         [

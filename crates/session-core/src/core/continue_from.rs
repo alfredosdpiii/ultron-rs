@@ -1,5 +1,6 @@
 //! [`Op::ContinueFrom`]: a new session continues an old one by searching its log (crate::continuation).
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl Core {
@@ -12,7 +13,7 @@ impl Core {
             if session
                 .branch_entry_refs(MAIN_LANE)?
                 .iter()
-                .any(|entry| entry["type"] == "message")
+                .any(|entry| entry.at("type").as_str() == Some("message"))
             {
                 return Err("Only a new session can continue another: this one already has messages".into());
             }

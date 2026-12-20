@@ -1,21 +1,23 @@
-//! `fork-policy.ts` and `jsonl/fork.ts`: copy a session's tree (every branch) or one branch path into a new
-//! format-4 file. Entries keep their ids and sequences; current values are projected (lane state reset to idle,
-//! labels of copied entries, the session name); operation, pending, result and usage state are dropped.
+//! `fork-policy.ts` and `jsonl/fork.ts`: copy a session's tree (every branch) or one branch path
+//! into a new format-4 file. Entries keep their ids and sequences; current values are projected
+//! (lane state reset to idle, labels of copied entries, the session name); operation, pending,
+//! result and usage state are dropped.
 
 use crate::codec::{self, ParsedHeader};
 use crate::io;
 use crate::legacy_v3::LegacyV3Source;
 use crate::ns::{BRANCH_TIP, ENTRY_LABEL, LANE_CONFIG, LANE_STATE, OP_RESULT, SESSION_NAME};
 use crate::state::{seq_of, str_of};
-use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ForkOptions {
     /// Every entry and branch tip.
     Tree,
-    /// The path of `branch` up to `entry_id` (default: its tip), including the entry unless `before`.
+    /// The path of `branch` up to `entry_id` (default: its tip), including the entry unless
+    /// `before`.
     Branch {
         branch: String,
         entry_id: Option<String>,
@@ -81,7 +83,9 @@ pub fn select_branch_fork(
         return Err(format!("Unknown source branch: {branch}"));
     };
     let requested = entry_id.clone().or_else(|| tip.clone());
-    let start = if *any_tree_entry && let Some(requested) = &requested {
+    let start = if *any_tree_entry
+        && let Some(requested) = &requested
+    {
         if parent_of(requested).is_none() {
             return Err(format!("Unknown fork entry {requested}"));
         }
@@ -89,12 +93,13 @@ pub fn select_branch_fork(
     } else {
         tip
     };
-    let (found, destination_tip) = walk_branch_ancestors(start, requested.as_deref(), *before, parent_of, select)?;
+    let (found, destination_tip) =
+        walk_branch_ancestors(start, requested.as_deref(), *before, parent_of, select)?;
     if !found {
         return Err(format!(
             "Fork entry {} is not on source branch {}",
             requested.as_deref().unwrap_or("null"),
-            serde_json::to_string(branch).unwrap_or_default()
+            jsrt::json::stringify(&Value::from(branch.as_str()))
         ));
     }
     Ok(Plan::Branch {
@@ -118,7 +123,12 @@ fn project_branch_tip(write: &Value, key: &str, plan: &Plan) -> Option<Value> {
             destination_tip,
         } => (key == branch).then(|| {
             let mut w = write.clone();
-            w["value"] = destination_tip.clone().map_or(Value::Null, Value::from);
+            if let Some(obj) = w.as_object_mut() {
+                obj.insert(
+                    "value".into(),
+                    destination_tip.clone().map_or(Value::Null, Value::from),
+                );
+            }
             w
         }),
     }
@@ -126,12 +136,23 @@ fn project_branch_tip(write: &Value, key: &str, plan: &Plan) -> Option<Value> {
 
 fn reset_lane_state(write: &Value) -> Value {
     let mut w = write.clone();
-    w["value"] = json!({"currentOperationId": null, "lastOperationId": null, "inbox": []});
+    if let Some(obj) = w.as_object_mut() {
+        obj.insert(
+            "value".into(),
+            json_object!(
+                "currentOperationId" => Value::Null,
+                "lastOperationId" => Value::Null,
+                "inbox" => Value::Array(Vec::new()),
+            ),
+        );
+    }
     w
 }
 
 fn is_transient_namespace(namespace: &str) -> bool {
-    namespace == OP_RESULT || namespace.starts_with("ultron.op.") || namespace.starts_with("ultron.pending.")
+    namespace == OP_RESULT
+        || namespace.starts_with("ultron.op.")
+        || namespace.starts_with("ultron.pending.")
 }
 
 fn project_lane_write(namespace: &str, write: &Value, plan: &Plan) -> Option<Value> {
@@ -199,8 +220,11 @@ impl Index {
         let lane = str_of(write, "key").to_string();
         match str_of(write, "namespace") {
             BRANCH_TIP if set => {
-                self.branch_tips
-                    .insert(lane, write["value"].as_str().map(str::to_string));
+                let tip = write
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                self.branch_tips.insert(lane, tip);
             }
             BRANCH_TIP => {
                 self.branch_tips.remove(&lane);
@@ -211,26 +235,28 @@ impl Index {
         }
     }
 
+    fn apply_one(&mut self, write: &Value) {
+        let key = physical_key(write);
+        let set = matches!(str_of(write, "op"), "set" | "append");
+        match str_of(write, "kind") {
+            "entry" => {
+                let parent = write.get("parentId").and_then(Value::as_str).map(str::to_string);
+                self.parents.insert(str_of(write, "id").into(), parent);
+            }
+            "value" => self.apply_value(write, key, set),
+            "list" if set => {
+                self.first_list_seqs.entry(key).or_insert(seq_of(write));
+            }
+            "list" => {
+                self.first_list_seqs.remove(&key);
+            }
+            _ => {}
+        }
+    }
+
     fn apply(&mut self, writes: &[Value]) {
         for write in writes {
-            let key = physical_key(write);
-            let set = matches!(str_of(write, "op"), "set" | "append");
-            match str_of(write, "kind") {
-                "entry" => {
-                    self.parents.insert(
-                        str_of(write, "id").into(),
-                        write.get("parentId").and_then(Value::as_str).map(str::to_string),
-                    );
-                }
-                "value" => self.apply_value(write, key, set),
-                "list" if set => {
-                    self.first_list_seqs.entry(key).or_insert(seq_of(write));
-                }
-                "list" => {
-                    self.first_list_seqs.remove(&key);
-                }
-                _ => {}
-            }
+            self.apply_one(write);
         }
     }
 }
@@ -247,9 +273,9 @@ pub enum ForkInput<'a> {
 }
 
 /// A format-4 file's header and its complete transactions.
-type Transactions = (Map<String, Value>, Vec<Vec<Value>>);
+type Transactions = (Map, Vec<Vec<Value>>);
 
-fn parse_v4_header(path: &Path, first: Option<&str>, id: &str, cwd: &str) -> Result<Map<String, Value>, String> {
+fn parse_v4_header(path: &Path, first: Option<&str>, id: &str, cwd: &str) -> Result<Map, String> {
     let Some(first) = first.filter(|l| !l.is_empty()) else {
         return Err(format!("Invalid JSONL storage {}: missing header", path.display()));
     };
@@ -261,9 +287,16 @@ fn parse_v4_header(path: &Path, first: Option<&str>, id: &str, cwd: &str) -> Res
                 path.display()
             ));
         }
-        Err(_) => return Err(format!("Invalid JSONL storage {}: invalid header", path.display())),
+        Err(_) => {
+            return Err(format!(
+                "Invalid JSONL storage {}: invalid header",
+                path.display()
+            ));
+        }
     };
-    if codec::header_str(&header, "id") != Some(id) || codec::header_str(&header, "cwd") != Some(cwd) {
+    if codec::header_str(&header, "id") != Some(id)
+        || codec::header_str(&header, "cwd") != Some(cwd)
+    {
         return Err(format!("Session identity does not match header: {id}"));
     }
     let version = codec::header_i64(&header, "storageVersion").unwrap_or(0);
@@ -274,7 +307,12 @@ fn parse_v4_header(path: &Path, first: Option<&str>, id: &str, cwd: &str) -> Res
 }
 
 /// Complete transactions after the header, stopping at the sequence boundary.
-fn v4_transactions(path: &Path, id: &str, cwd: &str, stop_before: Option<i64>) -> Result<Transactions, String> {
+fn v4_transactions(
+    path: &Path,
+    id: &str,
+    cwd: &str,
+    stop_before: Option<i64>,
+) -> Result<Transactions, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to open JSONL fork source {}: {e}", path.display()))?;
     let lines = io::complete_lines(&content);
@@ -282,7 +320,8 @@ fn v4_transactions(path: &Path, id: &str, cwd: &str, stop_before: Option<i64>) -
     let mut transactions = Vec::new();
     for line in &lines[1..] {
         let writes = codec::parse_transaction(line)?;
-        if let (Some(stop), Some(first), Some(last)) = (stop_before, writes.first(), writes.last()) {
+        if let (Some(stop), Some(first), Some(last)) = (stop_before, writes.first(), writes.last())
+        {
             if seq_of(first) >= stop {
                 break;
             }
@@ -318,17 +357,18 @@ fn load_fork_source(input: &ForkInput<'_>, index: &mut Index) -> Result<(Vec<Val
                     highest = seq_of(last);
                 }
             }
-            let next = next_seq.unwrap_or_else(|| {
-                codec::header_i64(&source_header, "nextSeq")
-                    .unwrap_or(1)
-                    .max(highest + 1)
-            });
+            let fallback = codec::header_i64(&source_header, "nextSeq").unwrap_or(1);
+            let next = next_seq.unwrap_or_else(|| fallback.max(highest + 1));
             Ok((transactions.into_iter().flatten().collect(), next))
         }
     }
 }
 
-fn resolve_fork_plan(input: &ForkInput<'_>, options: &ForkOptions, index: &mut Index) -> Result<Plan, String> {
+fn resolve_fork_plan(
+    input: &ForkInput<'_>,
+    options: &ForkOptions,
+    index: &mut Index,
+) -> Result<Plan, String> {
     let mut options = options.clone();
     if let (
         ForkInput::LegacyV3(source),
@@ -356,7 +396,7 @@ fn resolve_fork_plan(input: &ForkInput<'_>, options: &ForkOptions, index: &mut I
     if !(index.lane_configs.contains(branch) && index.lane_states.contains(branch)) {
         return Err(format!(
             "Source branch {} is not a configured AgentLane",
-            serde_json::to_string(branch).unwrap_or_default()
+            jsrt::json::stringify(&Value::from(branch.as_str()))
         ));
     }
     Ok(plan)
@@ -396,7 +436,7 @@ fn project_fork_write(
 pub fn run_fork(
     input: &ForkInput<'_>,
     destination: &Path,
-    mut header: Map<String, Value>,
+    mut header: Map,
     options: &ForkOptions,
 ) -> Result<(), String> {
     let mut index = Index::default();

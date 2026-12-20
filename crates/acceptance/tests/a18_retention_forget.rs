@@ -10,7 +10,8 @@ use kernel::store::MemoryDocumentStore;
 use kernel_apis::MemoryService;
 use kernel_apis::memory::MemoryBackend;
 use memory_support::*;
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,9 +30,9 @@ fn acceptance_a18_accepted_stays_distinct_from_stored_through_receipt_failure_an
         .unwrap();
     assert_match(
         &accepted,
-        &json!({"state": "accepted", "operationIds": [accepted["id"]]}),
+        &json!({"state": "accepted", "operationIds": [accepted.at("id")]}),
     );
-    let memory_id = accepted["memoryId"].as_str().unwrap().to_string();
+    let memory_id = accepted.at("memoryId").as_str().unwrap().to_string();
 
     // Restart: acceptance is still only acceptance, and no document read is attempted.
     let mut memory = open(&hindsight, &store, keep_gate());
@@ -47,7 +48,7 @@ fn acceptance_a18_accepted_stays_distinct_from_stored_through_receipt_failure_an
     );
     memory = open(&hindsight, &store, keep_gate());
     assert_eq!(
-        find(&memory.list().unwrap(), |op| op["id"] == accepted["id"])["state"],
+        find(&memory.list().unwrap(), |op| op.at("id") == accepted.at("id")).at("state"),
         "accepted"
     );
 
@@ -55,13 +56,13 @@ fn acceptance_a18_accepted_stays_distinct_from_stored_through_receipt_failure_an
     hindsight
         .lock()
         .operations
-        .insert(accepted["id"].as_str().unwrap().into(), "completed".into());
+        .insert(accepted.at("id").as_str().unwrap().into(), "completed".into());
     let got = memory.get(&p(json!({"id": memory_id})), &sig()).unwrap();
     assert_match(&got, &json!({"state": "stored", "content": "fact A"}));
     let reopened = open(&hindsight, &store, keep_gate()).list().unwrap();
     assert_match(
-        &find(&reopened, |op| op["id"] == accepted["id"]),
-        &json!({"state": "stored", "receipts": [{"id": accepted["id"], "status": "completed"}]}),
+        &find(&reopened, |op| op.at("id") == accepted.at("id")),
+        &json!({"state": "stored", "receipts": [{"id": accepted.at("id"), "status": "completed"}]}),
     );
 
     // A failed background ingestion is reported as failed, never as stored.
@@ -69,9 +70,9 @@ fn acceptance_a18_accepted_stays_distinct_from_stored_through_receipt_failure_an
     let failed = memory
         .propose(&p(json!({"text": "fact B", "evidence": [{"ref": "task:2"}]})), &sig())
         .unwrap();
-    assert_eq!(failed["state"], "accepted");
+    assert_eq!(failed.at("state"), "accepted");
     let got = open(&hindsight, &store, keep_gate())
-        .get(&p(json!({"id": failed["memoryId"]})), &sig())
+        .get(&p(json!({"id": failed.at("memoryId")})), &sig())
         .unwrap();
     assert_match(&got, &json!({"state": "failed", "content": null}));
 
@@ -85,12 +86,12 @@ fn acceptance_a18_accepted_stays_distinct_from_stored_through_receipt_failure_an
     let retains_before = hindsight.retains().len();
     memory = open(&hindsight, &store, keep_gate());
     let lost = find(&memory.list().unwrap(), |op| {
-        op["kind"] == "propose" && op["state"] == "unknown"
+        op.at("kind") == "propose" && op.at("state") == "unknown"
     });
     assert_match(&lost, &json!({"phase": "backend", "error": {"code": "HTTP_ERROR"}}));
     let error = memory
         .correct(
-            &p(json!({"id": lost["memoryId"], "text": "fact C'", "evidence": [{"ref": "task:4"}]})),
+            &p(json!({"id": lost.at("memoryId"), "text": "fact C'", "evidence": [{"ref": "task:4"}]})),
             &sig(),
         )
         .unwrap_err();
@@ -108,7 +109,7 @@ impl MemoryBackend for Held {
     fn namespace(&self) -> String {
         self.inner.namespace()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         self.inner.scope_tags()
     }
     fn recall(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
@@ -161,7 +162,7 @@ fn acceptance_a18_crash_during_dispatch_reopens_as_unknown_with_no_replay() {
 
     let restarted_store = Arc::new(MemoryDocumentStore::new(Some(snapshot)));
     let restarted = open(&hindsight, &restarted_store, keep_gate());
-    let op = find(&restarted.list().unwrap(), |op| op["kind"] == "propose");
+    let op = find(&restarted.list().unwrap(), |op| op.at("kind") == "propose");
     assert_match(
         &op,
         &json!({"state": "unknown", "phase": "backend", "error": {"code": "OWNER_ENDED"}}),
@@ -185,8 +186,8 @@ fn acceptance_a18_forget_persists_across_restart_and_outranks_a_backend_still_re
             &sig(),
         )
         .unwrap();
-    let doomed_id = doomed["memoryId"].as_str().unwrap().to_string();
-    memory.get(&p(json!({"id": kept["memoryId"]})), &sig()).unwrap();
+    let doomed_id = doomed.at("memoryId").as_str().unwrap().to_string();
+    memory.get(&p(json!({"id": kept.at("memoryId")})), &sig()).unwrap();
     memory.get(&p(json!({"id": doomed_id})), &sig()).unwrap();
     let forgotten = memory.forget(&p(json!({"id": doomed_id})), &sig()).unwrap();
     assert_match(
@@ -199,7 +200,7 @@ fn acceptance_a18_forget_persists_across_restart_and_outranks_a_backend_still_re
     // The backend misbehaves: its index still returns the deleted unit and the document reappears.
     {
         let mut state = hindsight.lock();
-        let metadata = json!({"ultron_operation": doomed["id"], "ultron_evidence_class": "hypothesis"});
+        let metadata = json!({"ultron_operation": doomed.at("id"), "ultron_evidence_class": "hypothesis"});
         state.stale.push(json!({
             "id": "ghost-unit", "text": "secret-ish launcher detail", "tags": tags("session"), "type": "world",
             "document_id": doomed_id, "metadata": metadata,
@@ -237,20 +238,20 @@ fn acceptance_a18_forget_persists_across_restart_and_outranks_a_backend_still_re
     let prepared = memory
         .prepare(&p(json!({"query": "launcher", "taskId": "task-after"})), &sig())
         .unwrap();
-    let ids: Vec<Value> = prepared["results"]
+    let ids: Vec<Value> = prepared.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["memoryId"].clone())
+        .map(|r| r.at("memoryId").clone())
         .collect();
-    assert_eq!(ids, vec![kept["memoryId"].clone()]);
-    assert!(!prepared["context"].as_str().unwrap().contains("secret-ish"));
-    let why = memory.why(&json!("task-after")).unwrap()[0].clone();
-    let excluded = why["excluded"].as_array().unwrap();
+    assert_eq!(ids, vec![kept.at("memoryId").clone()]);
+    assert!(!prepared.at("context").as_str().unwrap().contains("secret-ish"));
+    let why = memory.why(&json!("task-after")).unwrap().idx(0).clone();
+    let excluded = why.at("excluded").as_array().unwrap();
     assert_eq!(excluded.len(), 2);
-    assert!(excluded[0]["id"].as_str().unwrap().contains(&doomed_id));
-    assert_eq!(excluded[0]["memoryId"], doomed_id.as_str());
-    assert_eq!(excluded[0]["reason"], "forgotten");
+    assert!(excluded[0].at("id").as_str().unwrap().contains(&doomed_id));
+    assert_eq!(excluded[0].at("memoryId"), doomed_id.as_str());
+    assert_eq!(excluded[0].at("reason"), "forgotten");
     assert_eq!(
         excluded[1],
         json!({"id": "ghost-unit", "memoryId": doomed_id, "reason": "forgotten"})
@@ -269,7 +270,7 @@ fn acceptance_a18_failed_forget_is_unknown_and_still_withholds_after_restart() {
             &sig(),
         )
         .unwrap();
-    let id = item["memoryId"].as_str().unwrap().to_string();
+    let id = item.at("memoryId").as_str().unwrap().to_string();
     memory.get(&p(json!({"id": id})), &sig()).unwrap();
     hindsight.lock().fail_next.push("DELETE /documents/".into());
     assert_eq!(
@@ -278,7 +279,7 @@ fn acceptance_a18_failed_forget_is_unknown_and_still_withholds_after_restart() {
     );
 
     memory = open(&hindsight, &store, keep_gate());
-    let forget = find(&memory.list().unwrap(), |op| op["kind"] == "forget");
+    let forget = find(&memory.list().unwrap(), |op| op.at("kind") == "forget");
     assert_match(&forget, &json!({"state": "unknown", "phase": "backend"}));
     // Reporting honesty: the read says unknown with no content.
     let got = memory.get(&p(json!({"id": id})), &sig()).unwrap();
@@ -292,11 +293,11 @@ fn acceptance_a18_failed_forget_is_unknown_and_still_withholds_after_restart() {
     let prepared = memory
         .prepare(&p(json!({"query": "anything", "taskId": "task-x"})), &sig())
         .unwrap();
-    assert_eq!(prepared["results"], json!([]));
-    let excluded = memory.why(&json!("task-x")).unwrap()[0]["excluded"].clone();
+    assert_eq!(prepared.at("results"), json!([]));
+    let excluded = memory.why(&json!("task-x")).unwrap().idx(0).at("excluded").clone();
     assert_eq!(excluded.as_array().unwrap().len(), 1);
-    assert!(excluded[0]["id"].is_string());
-    assert_eq!(excluded[0]["memoryId"], id.as_str());
-    assert_eq!(excluded[0]["reason"], "forgotten");
-    assert_eq!(excluded[0].as_object().unwrap().len(), 3);
+    assert!(excluded.idx(0).at("id").is_string());
+    assert_eq!(excluded.idx(0).at("memoryId"), id.as_str());
+    assert_eq!(excluded.idx(0).at("reason"), "forgotten");
+    assert_eq!(excluded.idx(0).as_object().unwrap().len(), 3);
 }

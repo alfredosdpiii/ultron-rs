@@ -1,0 +1,69 @@
+# Golden FFI axiom boundary for Track A (`ultron.verdict.axioms`).
+# Every `extern "C"` symbol imported by the `ultron` binary MUST originate strictly
+# from these 4 audited FFI leaves; zero `unsafe` exists in `libs/*` or `crates/*`.
+
+# 1. ffi/linux_shim (eliminated automatically when targeting Rattle `os::linux`)
+ffi/linux_shim::epoll_create1
+ffi/linux_shim::epoll_ctl
+ffi/linux_shim::epoll_pwait
+ffi/linux_shim::timerfd_create
+ffi/linux_shim::timerfd_settime
+ffi/linux_shim::eventfd
+ffi/linux_shim::fcntl
+ffi/linux_shim::read
+ffi/linux_shim::write
+ffi/linux_shim::close
+
+# 2. ffi/proc_shim (POSIX process spawn with arbitrary fds, waitid, kill, signals, termios)
+ffi/proc_shim::posix_spawn
+ffi/proc_shim::posix_spawn_file_actions_init
+ffi/proc_shim::posix_spawn_file_actions_destroy
+ffi/proc_shim::posix_spawn_file_actions_adddup2
+ffi/proc_shim::posix_spawn_file_actions_addclose
+ffi/proc_shim::posix_spawn_file_actions_addchdir_np
+ffi/proc_shim::posix_spawnattr_init
+ffi/proc_shim::posix_spawnattr_destroy
+ffi/proc_shim::posix_spawnattr_setpgroup
+ffi/proc_shim::posix_spawnattr_setflags
+ffi/proc_shim::posix_spawnattr_setsigdefault
+ffi/proc_shim::posix_spawnattr_setsigmask
+ffi/proc_shim::sigfillset
+ffi/proc_shim::sigemptyset
+ffi/proc_shim::sigaddset
+ffi/proc_shim::sigaction
+ffi/proc_shim::pthread_sigmask
+ffi/proc_shim::waitid
+ffi/proc_shim::kill
+ffi/proc_shim::killpg
+ffi/proc_shim::raise
+ffi/proc_shim::getuid
+ffi/proc_shim::getgid
+ffi/proc_shim::getpgrp
+ffi/proc_shim::access
+ffi/proc_shim::tcgetattr
+ffi/proc_shim::tcsetattr
+ffi/proc_shim::cfmakeraw
+ffi/proc_shim::pipe2
+
+# 3. ffi/sqlite_shim (SQLite C API with SQLITE_MAX_MMAP_SIZE=0)
+ffi/sqlite_shim::sqlite3_open_v2
+ffi/sqlite_shim::sqlite3_close
+ffi/sqlite_shim::sqlite3_exec
+ffi/sqlite_shim::sqlite3_prepare_v2
+ffi/sqlite_shim::sqlite3_step
+ffi/sqlite_shim::sqlite3_finalize
+ffi/sqlite_shim::sqlite3_bind_*
+ffi/sqlite_shim::sqlite3_column_*
+ffi/sqlite_shim::sqlite3_busy_timeout
+ffi/sqlite_shim::sqlite3_changes
+ffi/sqlite_shim::sqlite3_last_insert_rowid
+ffi/sqlite_shim::sqlite3_errmsg
+ffi/sqlite_shim::sqlite3_free
+
+# 4. ffi/tls_crypto_shim (OpenSSL TLS 1.3 + EVP_DigestSign RS256)
+ffi/tls_crypto_shim::SSL_CTX_*
+ffi/tls_crypto_shim::SSL_*
+ffi/tls_crypto_shim::TLS_client_method
+ffi/tls_crypto_shim::EVP_*
+ffi/tls_crypto_shim::BIO_*
+ffi/tls_crypto_shim::PEM_read_bio_PrivateKey

@@ -1,8 +1,15 @@
 //! The `ultron` command line: argument parsing (`cli/args.ts`), help, version, `--list-models` (`cli/list-models.ts`)
 //! native session selection (`native-command.ts`) and prompted runs (`-p`, `--mode json`, see [`print_mode`]).
 
+use crate::json_ext::JsonExt;
 /// The `claude-subscription` provider's inert MCP inventory server (`ultron __internal inert-mcp`).
 pub use ai::claude_subscription::inert_mcp;
+
+#[macro_use]
+mod json_macro;
+mod json_ext;
+#[cfg(test)]
+pub(crate) mod test_temp;
 
 pub mod acp;
 pub mod args;
@@ -625,10 +632,10 @@ fn resolve_selection(
 }
 
 fn streaming_listener() -> crate::client::runtime::EventListener {
-    std::sync::Arc::new(|event: &serde_json::Value| {
-        if event["type"] == "message_update"
-            && event["frame"]["type"] == "text_delta"
-            && let Some(delta) = event["frame"]["delta"].as_str()
+    std::sync::Arc::new(|event: &ultron_json::JsonValue| {
+        if event.at("type").as_str() == Some("message_update")
+            && event.at("frame").at("type").as_str() == Some("text_delta")
+            && let Some(delta) = event.at("frame").at("delta").as_str()
         {
             let mut stdout = std::io::stdout();
             let _ = stdout.write_all(delta.as_bytes());

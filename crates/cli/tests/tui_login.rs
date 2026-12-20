@@ -3,7 +3,7 @@
 //! gateway would still answer later polls. Waits on the runner's own events (120 s hang guard).
 
 use interactive::lane::{LaneEvent, LoginEvent, LoginPrompt, LoginStep};
-use serde_json::json;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, mpsc};
@@ -77,7 +77,7 @@ fn gateway_env(tmp: &std::path::Path) -> (cli::Env, std::path::PathBuf) {
 
 #[test]
 fn cli_tui_login_esc_stops_the_flow_and_saves_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let (env, agent) = gateway_env(tmp.path());
     assert!(cli::tui_login::supported(&env, "gw"));
     let (tx, rx) = mpsc::channel::<LaneEvent>();
@@ -129,7 +129,7 @@ fn cli_tui_login_esc_stops_the_flow_and_saves_nothing() {
 /// the first's end dropped the second's pending prompt).
 #[test]
 fn cli_tui_login_two_logins_are_kept_apart() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let (env, _agent) = gateway_env(tmp.path());
     let (tx, rx) = mpsc::channel::<LaneEvent>();
     let tx = std::sync::Mutex::new(tx);

@@ -3,10 +3,11 @@
 //! the skill's test, run by the host in a fresh kernel, finds the fake tool and not a tool only the process PATH has.
 //! The session actor against a scripted provider on loopback. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool, tool_results};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::os::unix::fs::PermissionsExt;
 
 const RESULT: &str = "skill-result.json";
@@ -23,7 +24,7 @@ fn session_core_w17e_a_code_skill_test_kernel_sees_the_session_path_not_the_proc
         std::env::split_paths(&process_path).any(|dir| dir.join("sh").is_file()),
         "this process's PATH has no sh: {process_path}"
     );
-    let bin = tempfile::tempdir().unwrap();
+    let bin = crate::common::tempdir().unwrap();
     let bin_dir = bin.path().canonicalize().unwrap();
     let fake = bin_dir.join(TOOL);
     std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
@@ -46,12 +47,12 @@ fn session_core_w17e_a_code_skill_test_kernel_sees_the_session_path_not_the_proc
         },
     );
     let ended = a.prompt("propose a skill");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let written = std::fs::read_to_string(a.cwd.join(RESULT)).unwrap_or_else(|_| {
         let results: Vec<Value> = a.requests().iter().flat_map(tool_results).collect();
         panic!("the cell wrote no result: {results:?}")
     });
-    let result: Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(result["status"], "active", "{result}");
-    assert_eq!(result["test"]["passed"], true, "{result}");
+    let result: Value = ultron_json::from_json_str(&written).unwrap();
+    assert_eq!(result.at("status").as_str(), Some("active"), "{result}");
+    assert_eq!(result.at("test").at("passed").as_bool(), Some(true), "{result}");
 }

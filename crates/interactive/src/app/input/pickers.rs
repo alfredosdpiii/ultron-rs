@@ -152,7 +152,7 @@ impl App {
     /// `/learning` (or `/learning switch`): pick a saved topic from `~/.ultron/learning/` or start a new one.
     pub(in crate::app) fn open_learning_picker(&mut self) {
         let dir = crate::learning_topics::learning_dir();
-        let topics = dir.map_or_default(|path| crate::learning_topics::list_topics(&path));
+        let topics = dir.map_or_else(Default::default, |path| crate::learning_topics::list_topics(&path));
         let active_value = topics
             .iter()
             .find(|topic| topic.active)

@@ -1,12 +1,13 @@
 //! A damaged `index.v2` must never panic the store; it is discarded and the index rebuilt from the event log.
 
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+mod common;
+
 use std::fs;
 use std::path::Path;
 
+use common::TempDir;
 use memory_log::{MemoryStore, NewEvent, SearchHit};
-use serde_json::{Map, Value};
-use tempfile::tempdir;
+use ultron_json::{JsonMap, JsonValue as Value};
 
 const CASES: u64 = 600;
 const WORDS: &[&str] = &[
@@ -26,9 +27,9 @@ fn event(n: usize) -> NewEvent {
         .map(|i| WORDS[(n * 7 + i * 3) % WORDS.len()])
         .collect::<Vec<_>>()
         .join(" ");
-    let mut meta = Map::new();
+    let mut meta = JsonMap::new();
     if n % 5 == 0 {
-        meta.insert("document_id".into(), Value::String(format!("doc-{}", n % 3)));
+        meta.insert("document_id".into(), Value::from(format!("doc-{}", n % 3)));
     }
     NewEvent {
         ts_ms: 1_000 + n as i64,
@@ -108,8 +109,8 @@ fn damage(rng: &mut Rng, pristine: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn damaged_snapshot_is_rebuilt_without_panicking() {
-    let base = tempdir().unwrap();
+fn damaged_index_rebuilds_cleanly() {
+    let base = TempDir::new("corrupt");
     let pristine_root = base.path().join("pristine");
     build_store(&pristine_root);
     let expected = results(&MemoryStore::open(&pristine_root).unwrap());
@@ -147,8 +148,8 @@ fn damaged_snapshot_is_rebuilt_without_panicking() {
 }
 
 #[test]
-fn stale_idx_after_crash_between_jsonl_and_idx_rebuilds_and_preserves_seq() {
-    let dir = tempdir().unwrap();
+fn stale_idx_after_crash_preserves_seq() {
+    let dir = TempDir::new("stale");
     let root = dir.path();
 
     let mut store = MemoryStore::open(root).unwrap();
@@ -160,7 +161,7 @@ fn stale_idx_after_crash_between_jsonl_and_idx_rebuilds_and_preserves_seq() {
                 role: "user".into(),
                 kind: "message".into(),
                 text: "alpha baseline event".into(),
-                meta: Map::new(),
+                meta: JsonMap::new(),
             },
         )
         .unwrap();
@@ -172,7 +173,7 @@ fn stale_idx_after_crash_between_jsonl_and_idx_rebuilds_and_preserves_seq() {
                 role: "user".into(),
                 kind: "message".into(),
                 text: "quasar crash survivor event".into(),
-                meta: Map::new(),
+                meta: JsonMap::new(),
             },
         )
         .unwrap();
@@ -202,7 +203,7 @@ fn stale_idx_after_crash_between_jsonl_and_idx_rebuilds_and_preserves_seq() {
                 role: "user".into(),
                 kind: "message".into(),
                 text: "nebula third event".into(),
-                meta: Map::new(),
+                meta: JsonMap::new(),
             },
         )
         .unwrap();

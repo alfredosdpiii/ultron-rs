@@ -1,19 +1,15 @@
-//! typebox 1.3's `Value.Check` / `Value.Errors` (`typebox/build/schema/engine`): every keyword evaluated in
-//! typebox's order, its `en_US` messages, and its eight-errors-per-call cap (`Settings.maxErrors`, which the
-//! compiled validator of `validateToolArguments` uses too). Strings are measured in typebox's grapheme count,
-//! `pattern` and `patternProperties` are ECMAScript `u` regular expressions ([`crate::formats::js_regex`]), and
-//! `format` is every format typebox registers ([`crate::formats`]). Object keys are visited in JavaScript property
-//! order. Not evaluated: `$ref`/`$dynamicRef` (refused by the meta-check) and `unevaluated*` (refused by
-//! [`crate::unchecked_keyword`]).
+//! TypeBox 1.3 `Value.Check` / `Value.Errors`: every keyword evaluated in TypeBox's order,
+//! `en_US` messages, and the 8-error cap (`Settings.maxErrors`).
+
+use jsrt::json::object_entries;
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 use crate::formats::{self, js_regex};
-use jsrt::json::object_entries;
-use serde_json::{Map, Value, json};
 
-/// typebox `Settings.maxErrors`.
+/// TypeBox `Settings.maxErrors`.
 const MAX_ERRORS: usize = 8;
 
-/// One typebox validation error (`TLocalizedValidationError` without `schemaPath`).
+/// One TypeBox validation error (`TLocalizedValidationError` without `schemaPath`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchemaError {
     pub keyword: String,
@@ -24,25 +20,29 @@ pub struct SchemaError {
 
 impl SchemaError {
     pub fn to_json(&self) -> Value {
-        json!({ "keyword": self.keyword, "instancePath": self.instance_path, "params": self.params,
-                "message": self.message })
+        json_object!(
+            "keyword" => self.keyword.clone(),
+            "instancePath" => self.instance_path.clone(),
+            "params" => self.params.clone(),
+            "message" => self.message.clone(),
+        )
     }
 }
 
-/// typebox `Value.Check(schema, value)`.
+/// TypeBox `Value.Check(schema, value)`.
 pub fn check(schema: &Value, value: &Value) -> bool {
     let mut context = Context::checking();
     eval(schema, value, "", &mut context)
 }
 
-/// typebox `Value.Errors(schema, value)`, in typebox's order (empty when the value checks).
+/// TypeBox `Value.Errors(schema, value)`, in TypeBox's order.
 pub fn errors(schema: &Value, value: &Value) -> Vec<SchemaError> {
     let mut context = Context::collecting();
     eval(schema, value, "", &mut context);
     context.errors.unwrap_or_default()
 }
 
-/// An error context: `None` errors when only checking.
+/// An error context: `None` when only checking.
 struct Context {
     errors: Option<Vec<SchemaError>>,
 }
@@ -51,21 +51,25 @@ impl Context {
     fn checking() -> Self {
         Context { errors: None }
     }
+
     fn collecting() -> Self {
         Context {
             errors: Some(Vec::new()),
         }
     }
-    /// A fresh context of the same mode (typebox's per-operand context of anyOf, allOf, oneOf, if).
+
     fn nested(&self) -> Self {
         Context {
             errors: self.errors.as_ref().map(|_| Vec::new()),
         }
     }
+
     fn at_capacity(&self) -> bool {
-        self.errors.as_ref().is_some_and(|errors| errors.len() >= MAX_ERRORS)
+        self.errors
+            .as_ref()
+            .is_some_and(|errors| errors.len() >= MAX_ERRORS)
     }
-    /// `AddError`: records the error (under the cap) and returns false.
+
     fn add(&mut self, keyword: &str, path: &str, params: Value) -> bool {
         if let Some(errors) = self.errors.as_mut()
             && errors.len() < MAX_ERRORS
@@ -80,6 +84,7 @@ impl Context {
         }
         false
     }
+
     fn absorb(&mut self, other: Context) {
         for error in other.errors.into_iter().flatten() {
             if let Some(errors) = self.errors.as_mut()
@@ -91,17 +96,24 @@ impl Context {
     }
 }
 
+fn prop<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&Value::Null)
+}
+
 fn joined(value: &Value) -> String {
-    value.as_array().map_or_default(|items| {
-        items
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => text.clone(),
-                other => jsrt::value::string(Some(other)),
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    })
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| match item {
+                    Value::String(text) => text.clone(),
+                    other => jsrt::value::string(Some(other)),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 const STATIC_MESSAGES: &[(&str, &str)] = &[
@@ -133,25 +145,25 @@ const PARAM_MESSAGES: &[(&str, &str, &str, &str)] = &[
 ];
 
 fn param_text(params: &Value, key: &str) -> String {
-    match &params[key] {
+    match prop(params, key) {
         Value::String(text) => text.clone(),
         other => jsrt::value::string(Some(other)),
     }
 }
 
 fn type_message(params: &Value) -> String {
-    match &params["type"] {
+    match prop(params, "type") {
         Value::String(name) => format!("must be {name}"),
-        names => format!(
-            "must be either {}",
-            names
+        names => {
+            let joined_names = names
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
-                .join(" or ")
-        ),
+                .join(" or ");
+            format!("must be either {joined_names}")
+        }
     }
 }
 
@@ -159,7 +171,7 @@ fn relational_message(keyword: &str, params: &Value) -> Option<String> {
     match keyword {
         "dependencies" | "dependentRequired" => Some(format!(
             "must have properties {} when property {} is present",
-            joined(&params["dependencies"]),
+            joined(prop(params, "dependencies")),
             param_text(params, "property")
         )),
         "exclusiveMaximum" | "exclusiveMinimum" | "maximum" | "minimum" => Some(format!(
@@ -169,45 +181,58 @@ fn relational_message(keyword: &str, params: &Value) -> Option<String> {
         )),
         "propertyNames" => Some(format!(
             "property names {} are invalid",
-            joined(&params["propertyNames"])
+            joined(prop(params, "propertyNames"))
         )),
         "required" => Some(format!(
             "must have required properties {}",
-            joined(&params["requiredProperties"])
+            joined(prop(params, "requiredProperties"))
         )),
         "type" => Some(type_message(params)),
         _ => None,
     }
 }
 
-/// typebox's `en_US` locale.
+/// TypeBox's `en_US` locale.
 fn message(keyword: &str, params: &Value) -> String {
-    if let Some((_, text)) = STATIC_MESSAGES.iter().find(|(k, _)| *k == keyword) {
+    if let Some((_, text)) = STATIC_MESSAGES.iter().find(|(key, _)| *key == keyword) {
         return (*text).into();
     }
-    if let Some((_, cmp, unit)) = LIMIT_MESSAGES.iter().find(|(k, _, _)| *k == keyword) {
+    if let Some((_, cmp, unit)) = LIMIT_MESSAGES.iter().find(|(key, _, _)| *key == keyword) {
         return format!("must {cmp} {} {unit}", param_text(params, "limit"));
     }
-    if let Some((_, prefix, key, suffix)) = PARAM_MESSAGES.iter().find(|(k, _, _, _)| *k == keyword) {
+    if let Some((_, prefix, key, suffix)) =
+        PARAM_MESSAGES.iter().find(|(k, _, _, _)| *k == keyword)
+    {
         return format!("{prefix}{}{suffix}", param_text(params, key));
     }
-    relational_message(keyword, params).unwrap_or_else(|| "an unknown validation error occurred".into())
+    relational_message(keyword, params)
+        .unwrap_or_else(|| "an unknown validation error occurred".into())
 }
 
-/// JSON equality with JavaScript number semantics and unordered object keys (typebox `IsDeepEqual`).
-pub fn json_equal(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| json_equal(x, y)),
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| json_equal(v, w)))
+/// JSON equality with JavaScript number semantics and unordered object keys.
+pub fn json_equal(lhs: &Value, rhs: &Value) -> bool {
+    match (lhs, rhs) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left.iter().zip(right).all(|(a, b)| json_equal(a, b))
         }
-        _ => a == b,
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, val)| right.get(key).is_some_and(|other| json_equal(val, other)))
+        }
+        _ => lhs == rhs,
     }
 }
 
 fn is_integer(value: &Value) -> bool {
-    value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|n| n.fract() == 0.0 && n.is_finite())
+    value.as_i64().is_some()
+        || value.as_u64().is_some()
+        || value
+            .as_f64()
+            .is_some_and(|num| num.fract() == 0.0 && num.is_finite())
 }
 
 fn type_matches(name: &str, value: &Value) -> bool {
@@ -262,11 +287,12 @@ fn skip_grapheme_modifiers(units: &[u16], mut index: usize) -> usize {
     index
 }
 
-/// typebox's `GraphemeCount` (its own segmentation over UTF-16 code units).
+/// TypeBox's `GraphemeCount` (its own segmentation over UTF-16 code units).
 pub fn grapheme_count(text: &str) -> usize {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut count = 0;
     let mut index = 0;
+
     while index < units.len() {
         let start = utf16_code_point(&units, index);
         let mut end = skip_grapheme_modifiers(&units, index + utf16_width(start));
@@ -274,7 +300,10 @@ pub fn grapheme_count(text: &str) -> usize {
             let next = utf16_code_point(&units, end + 1);
             end = skip_grapheme_modifiers(&units, end + 1 + utf16_width(next));
         }
-        if is_regional_indicator(start) && end < units.len() && is_regional_indicator(utf16_code_point(&units, end)) {
+        if is_regional_indicator(start)
+            && end < units.len()
+            && is_regional_indicator(utf16_code_point(&units, end))
+        {
             end += utf16_width(utf16_code_point(&units, end));
         }
         index = end;
@@ -288,91 +317,97 @@ fn multiple_of(dividend: f64, divisor: f64) -> bool {
         return true;
     }
     let modulo = dividend % divisor;
-    modulo.abs().min((modulo - divisor).abs()).min((modulo + divisor).abs()) < 1e-10
+    modulo
+        .abs()
+        .min((modulo - divisor).abs())
+        .min((modulo + divisor).abs())
+        < 1e-10
 }
 
-/// `new RegExp(pattern, "u").test(text)` (typebox's `UnicodeRegExp`); a pattern that does not compile matches nothing.
 fn regex_test(pattern: &str, text: &str) -> bool {
-    js_regex(pattern).is_some_and(|regex| regex.is_match(text).unwrap_or(false))
+    js_regex(pattern).is_some_and(|regex| regex.is_match(text))
 }
 
-/// `GetPropertiesPattern`: a key covered by `properties` or a `patternProperties` pattern.
-fn declared(schema: &Map<String, Value>, key: &str) -> bool {
-    schema
+fn declared(schema: &Map, key: &str) -> bool {
+    let in_props = schema
         .get("properties")
         .and_then(Value::as_object)
-        .is_some_and(|properties| properties.contains_key(key))
-        || schema
-            .get("patternProperties")
-            .and_then(Value::as_object)
-            .is_some_and(|patterns| patterns.keys().any(|pattern| regex_test(pattern, key)))
+        .is_some_and(|properties| properties.contains_key(key));
+    let in_patterns = schema
+        .get("patternProperties")
+        .and_then(Value::as_object)
+        .is_some_and(|patterns| patterns.keys().any(|pattern| regex_test(pattern, key)));
+    in_props || in_patterns
 }
 
-fn eval_type(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_type(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     let Some(types) = schema.get("type") else {
         return true;
     };
     let matches = match types {
         Value::Array(names) => names
             .iter()
-            .any(|name| name.as_str().is_some_and(|name| type_matches(name, value))),
+            .any(|name| name.as_str().is_some_and(|kind| type_matches(kind, value))),
         Value::String(name) => type_matches(name, value),
         _ => true,
     };
     if matches {
         true
     } else {
-        context.add("type", path, json!({ "type": types }))
+        context.add("type", path, json_object!("type" => types.clone()))
     }
 }
 
-fn eval_value_kind(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_value_kind(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     match value {
         Value::Object(object) => eval_object(schema, object, path, context),
         Value::Array(items) => eval_array(schema, items, path, context),
         Value::String(text) => eval_string(schema, text, path, context),
-        Value::Number(number) => eval_number(schema, number.as_f64().unwrap_or(f64::NAN), path, context),
+        Value::Number(num) => eval_number(schema, num.as_f64().unwrap_or(f64::NAN), path, context),
         _ => true,
     }
 }
 
-fn eval_const_enum(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_const_enum(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     let mut ok = true;
     if let Some(constant) = schema.get("const")
         && !json_equal(value, constant)
     {
-        ok &= context.add("const", path, json!({ "allowedValue": constant }));
+        ok &= context.add("const", path, json_object!("allowedValue" => constant.clone()));
     }
     if let Some(options) = schema.get("enum").and_then(Value::as_array)
         && !options.iter().any(|option| json_equal(value, option))
     {
-        ok &= context.add("enum", path, json!({ "allowedValues": options }));
+        let allowed = Value::Array(options.clone());
+        ok &= context.add("enum", path, json_object!("allowedValues" => allowed));
     }
     ok
 }
 
-fn eval_conditional_and_not(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_conditional_and_not(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     let mut ok = true;
     if let Some(condition) = schema.get("if") {
-        let then = schema.get("then").unwrap_or(&Value::Bool(true));
-        let otherwise = schema.get("else").unwrap_or(&Value::Bool(true));
+        let then_branch = schema.get("then").unwrap_or(&Value::Bool(true));
+        let else_branch = schema.get("else").unwrap_or(&Value::Bool(true));
         let mut inner = context.nested();
         let passed = if eval(condition, value, path, &mut inner) {
-            eval(then, value, path, &mut inner) || context.add("if", path, json!({ "failingKeyword": "then" }))
+            eval(then_branch, value, path, &mut inner)
+                || context.add("if", path, json_object!("failingKeyword" => "then"))
         } else {
-            eval(otherwise, value, path, context) || context.add("if", path, json!({ "failingKeyword": "else" }))
+            eval(else_branch, value, path, context)
+                || context.add("if", path, json_object!("failingKeyword" => "else"))
         };
         ok &= passed;
     }
     if let Some(negated) = schema.get("not")
         && eval(negated, value, path, &mut Context::checking())
     {
-        ok &= context.add("not", path, json!({}));
+        ok &= context.add("not", path, json_object!());
     }
     ok
 }
 
-fn eval_all_of(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_all_of(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     let Some(options) = schema.get("allOf").and_then(Value::as_array) else {
         return true;
     };
@@ -392,7 +427,7 @@ fn eval_all_of(schema: &Map<String, Value>, value: &Value, path: &str, context: 
     false
 }
 
-fn eval_any_of(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_any_of(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     let Some(options) = schema.get("anyOf").and_then(Value::as_array) else {
         return true;
     };
@@ -412,19 +447,19 @@ fn eval_any_of(schema: &Map<String, Value>, value: &Value, path: &str, context: 
     for inner in failed {
         context.absorb(inner);
     }
-    context.add("anyOf", path, json!({}))
+    context.add("anyOf", path, json_object!())
 }
 
-fn eval_one_of(schema: &Map<String, Value>, value: &Value, path: &str, context: &mut Context) -> bool {
+fn eval_one_of(schema: &Map, value: &Value, path: &str, context: &mut Context) -> bool {
     let Some(options) = schema.get("oneOf").and_then(Value::as_array) else {
         return true;
     };
     let mut failed = Vec::new();
-    let mut passing = Vec::new();
+    let mut passing: Vec<Value> = Vec::new();
     for (index, option) in options.iter().enumerate() {
         let mut inner = context.nested();
         if eval(option, value, path, &mut inner) {
-            passing.push(index);
+            passing.push(Value::from(index as u64));
         } else {
             failed.push(inner);
         }
@@ -437,17 +472,17 @@ fn eval_one_of(schema: &Map<String, Value>, value: &Value, path: &str, context: 
             context.absorb(inner);
         }
     }
-    context.add("oneOf", path, json!({ "passingSchemas": passing }))
+    context.add("oneOf", path, json_object!("passingSchemas" => Value::Array(passing)))
 }
 
-/// `ErrorSchema` / `CheckSchema`: every keyword is evaluated (typebox's bitwise `&`), in typebox's order.
+/// `ErrorSchema` / `CheckSchema`: every keyword evaluated in TypeBox order.
 fn eval(schema: &Value, value: &Value, path: &str, context: &mut Context) -> bool {
     if context.at_capacity() {
         return false;
     }
     let schema = match schema {
         Value::Bool(true) => return true,
-        Value::Bool(false) => return context.add("boolean", path, json!({})),
+        Value::Bool(false) => return context.add("boolean", path, json_object!()),
         Value::Object(schema) => schema,
         _ => return true,
     };
@@ -462,34 +497,39 @@ fn eval(schema: &Value, value: &Value, path: &str, context: &mut Context) -> boo
     ok
 }
 
-fn eval_required(schema: &Map<String, Value>, object: &Map<String, Value>, path: &str, context: &mut Context) -> bool {
+fn eval_required(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(required) = schema.get("required").and_then(Value::as_array) else {
         return true;
     };
-    let missing: Vec<&Value> = required
+    let missing: Vec<Value> = required
         .iter()
-        .filter(|key| key.as_str().is_some_and(|key| !object.contains_key(key)))
+        .filter(|key| key.as_str().is_some_and(|name| !object.contains_key(name)))
+        .cloned()
         .collect();
     if missing.is_empty() {
         true
     } else {
-        context.add("required", path, json!({ "requiredProperties": missing }))
+        context.add(
+            "required",
+            path,
+            json_object!("requiredProperties" => Value::Array(missing)),
+        )
     }
 }
 
 fn eval_additional_properties(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
+    schema: &Map,
+    object: &Map,
     path: &str,
     context: &mut Context,
 ) -> bool {
     let Some(additional) = schema.get("additionalProperties") else {
         return true;
     };
-    let mut rejected = Vec::new();
+    let mut rejected: Vec<Value> = Vec::new();
     for (key, item) in object_entries(object) {
         if !declared(schema, key) && !eval(additional, item, &format!("{path}/{key}"), context) {
-            rejected.push(key.clone());
+            rejected.push(Value::String(key.clone()));
         }
     }
     if rejected.is_empty() {
@@ -498,7 +538,7 @@ fn eval_additional_properties(
         context.add(
             "additionalProperties",
             path,
-            json!({ "additionalProperties": rejected }),
+            json_object!("additionalProperties" => Value::Array(rejected)),
         )
     }
 }
@@ -507,28 +547,23 @@ fn eval_dependency_array(
     key: &str,
     dependency: &Value,
     keys: &[Value],
-    object: &Map<String, Value>,
+    object: &Map,
     path: &str,
     context: &mut Context,
 ) -> bool {
     for needed in keys {
-        if !needed.as_str().is_some_and(|needed| object.contains_key(needed)) {
-            return context.add(
-                "dependencies",
-                path,
-                json!({ "property": key, "dependencies": dependency }),
+        if !needed.as_str().is_some_and(|name| object.contains_key(name)) {
+            let params = json_object!(
+                "property" => key.to_string(),
+                "dependencies" => dependency.clone(),
             );
+            return context.add("dependencies", path, params);
         }
     }
     true
 }
 
-fn eval_dependencies(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
-    path: &str,
-    context: &mut Context,
-) -> bool {
+fn eval_dependencies(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(dependencies) = schema.get("dependencies").and_then(Value::as_object) else {
         return true;
     };
@@ -538,7 +573,9 @@ fn eval_dependencies(
             continue;
         }
         match dependency {
-            Value::Array(keys) => every &= eval_dependency_array(key, dependency, keys, object, path, context),
+            Value::Array(keys) => {
+                every &= eval_dependency_array(key, dependency, keys, object, path, context);
+            }
             nested => every &= eval(nested, &Value::Object(object.clone()), path, context),
         }
     }
@@ -548,29 +585,24 @@ fn eval_dependencies(
 fn eval_dependent_required_entry(
     key: &str,
     keys: &Value,
-    object: &Map<String, Value>,
+    object: &Map,
     path: &str,
     context: &mut Context,
 ) -> bool {
     let mut every = true;
     for needed in keys.as_array().into_iter().flatten() {
-        if !needed.as_str().is_some_and(|needed| object.contains_key(needed)) {
-            every &= context.add(
-                "dependentRequired",
-                path,
-                json!({ "property": key, "dependencies": keys }),
+        if !needed.as_str().is_some_and(|name| object.contains_key(name)) {
+            let params = json_object!(
+                "property" => key.to_string(),
+                "dependencies" => keys.clone(),
             );
+            every &= context.add("dependentRequired", path, params);
         }
     }
     every
 }
 
-fn eval_dependent_required(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
-    path: &str,
-    context: &mut Context,
-) -> bool {
+fn eval_dependent_required(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(dependencies) = schema.get("dependentRequired").and_then(Value::as_object) else {
         return true;
     };
@@ -583,12 +615,7 @@ fn eval_dependent_required(
     object.is_empty() || every
 }
 
-fn eval_dependent_schemas(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
-    path: &str,
-    context: &mut Context,
-) -> bool {
+fn eval_dependent_schemas(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(dependents) = schema.get("dependentSchemas").and_then(Value::as_object) else {
         return true;
     };
@@ -601,12 +628,7 @@ fn eval_dependent_schemas(
     object.is_empty() || every
 }
 
-fn eval_pattern_properties(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
-    path: &str,
-    context: &mut Context,
-) -> bool {
+fn eval_pattern_properties(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(patterns) = schema.get("patternProperties").and_then(Value::as_object) else {
         return true;
     };
@@ -621,12 +643,7 @@ fn eval_pattern_properties(
     ok
 }
 
-fn eval_properties(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
-    path: &str,
-    context: &mut Context,
-) -> bool {
+fn eval_properties(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
         return true;
     };
@@ -639,31 +656,31 @@ fn eval_properties(
     ok
 }
 
-fn eval_property_names(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
-    path: &str,
-    context: &mut Context,
-) -> bool {
+fn eval_property_names(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let Some(names) = schema.get("propertyNames") else {
         return true;
     };
-    let mut rejected = Vec::new();
+    let mut rejected: Vec<Value> = Vec::new();
     for (key, _) in object_entries(object) {
-        if !eval(names, &Value::String(key.clone()), &format!("{path}/{key}"), context) {
-            rejected.push(key.clone());
+        let key_val = Value::String(key.clone());
+        if !eval(names, &key_val, &format!("{path}/{key}"), context) {
+            rejected.push(key_val);
         }
     }
     if rejected.is_empty() {
         true
     } else {
-        context.add("propertyNames", path, json!({ "propertyNames": rejected }))
+        context.add(
+            "propertyNames",
+            path,
+            json_object!("propertyNames" => Value::Array(rejected)),
+        )
     }
 }
 
 fn eval_property_count_bounds(
-    schema: &Map<String, Value>,
-    object: &Map<String, Value>,
+    schema: &Map,
+    object: &Map,
     path: &str,
     context: &mut Context,
 ) -> bool {
@@ -671,20 +688,20 @@ fn eval_property_count_bounds(
     let count = object.len() as f64;
     if let Some(limit) = schema
         .get("minProperties")
-        .filter(|l| l.as_f64().is_some_and(|l| count < l))
+        .filter(|val| val.as_f64().is_some_and(|bound| count < bound))
     {
-        ok &= context.add("minProperties", path, json!({ "limit": limit }));
+        ok &= context.add("minProperties", path, json_object!("limit" => limit.clone()));
     }
     if let Some(limit) = schema
         .get("maxProperties")
-        .filter(|l| l.as_f64().is_some_and(|l| count > l))
+        .filter(|val| val.as_f64().is_some_and(|bound| count > bound))
     {
-        ok &= context.add("maxProperties", path, json!({ "limit": limit }));
+        ok &= context.add("maxProperties", path, json_object!("limit" => limit.clone()));
     }
     ok
 }
 
-fn eval_object(schema: &Map<String, Value>, object: &Map<String, Value>, path: &str, context: &mut Context) -> bool {
+fn eval_object(schema: &Map, object: &Map, path: &str, context: &mut Context) -> bool {
     let mut ok = true;
     ok &= eval_required(schema, object, path, context);
     ok &= eval_additional_properties(schema, object, path, context);
@@ -709,8 +726,10 @@ fn count_contains(contains: &Value, items: &[Value], path: &str) -> usize {
         .count()
 }
 
-fn eval_additional_items(schema: &Map<String, Value>, items: &[Value], path: &str, context: &mut Context) -> bool {
-    let (Some(additional), Some(Value::Array(sized))) = (schema.get("additionalItems"), schema.get("items")) else {
+fn eval_additional_items(schema: &Map, items: &[Value], path: &str, context: &mut Context) -> bool {
+    let (Some(additional), Some(Value::Array(sized))) =
+        (schema.get("additionalItems"), schema.get("items"))
+    else {
         return true;
     };
     for (index, item) in items.iter().enumerate().skip(sized.len()) {
@@ -721,7 +740,12 @@ fn eval_additional_items(schema: &Map<String, Value>, items: &[Value], path: &st
     true
 }
 
-fn eval_contains_presence(schema: &Map<String, Value>, items: &[Value], path: &str, context: &mut Context) -> bool {
+fn eval_contains_presence(
+    schema: &Map,
+    items: &[Value],
+    path: &str,
+    context: &mut Context,
+) -> bool {
     let Some(contains) = schema.get("contains") else {
         return true;
     };
@@ -729,7 +753,7 @@ fn eval_contains_presence(schema: &Map<String, Value>, items: &[Value], path: &s
         return true;
     }
     if count_contains(contains, items, path) == 0 {
-        return context.add("contains", path, json!({ "minContains": 1 }));
+        return context.add("contains", path, json_object!("minContains" => 1));
     }
     true
 }
@@ -744,11 +768,14 @@ fn eval_tuple_items(sized: &[Value], items: &[Value], path: &str, context: &mut 
     ok
 }
 
-fn eval_items(schema: &Map<String, Value>, items: &[Value], path: &str, context: &mut Context) -> bool {
+fn eval_items(schema: &Map, items: &[Value], path: &str, context: &mut Context) -> bool {
     match schema.get("items") {
         Some(Value::Array(sized)) => eval_tuple_items(sized, items, path, context),
         Some(each) => {
-            let offset = schema.get("prefixItems").and_then(Value::as_array).map_or(0, Vec::len);
+            let offset = schema
+                .get("prefixItems")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
             let mut ok = true;
             for (index, item) in items.iter().enumerate().skip(offset) {
                 ok &= eval(each, item, &item_path(path, index), context);
@@ -760,58 +787,59 @@ fn eval_items(schema: &Map<String, Value>, items: &[Value], path: &str, context:
 }
 
 fn eval_max_contains_and_max_items(
-    schema: &Map<String, Value>,
+    schema: &Map,
     items: &[Value],
     path: &str,
     context: &mut Context,
 ) -> bool {
     let mut ok = true;
     if let Some(contains) = schema.get("contains")
-        && let Some(limit) = schema.get("maxContains").and_then(Value::as_f64)
+        && let Some(max_val) = schema.get("maxContains")
+        && let Some(limit) = max_val.as_f64()
         && count_contains(contains, items, path) as f64 > limit
     {
-        let min = schema.get("minContains").cloned().unwrap_or(json!(1));
-        ok &= context.add(
-            "contains",
-            path,
-            json!({ "minContains": min, "maxContains": schema["maxContains"] }),
-        );
+        let min = schema.get("minContains").cloned().unwrap_or(Value::from(1));
+        let params = json_object!("minContains" => min, "maxContains" => max_val.clone());
+        ok &= context.add("contains", path, params);
     }
+
     let length = items.len() as f64;
     if let Some(limit) = schema
         .get("maxItems")
-        .filter(|l| l.as_f64().is_some_and(|l| length > l))
+        .filter(|val| val.as_f64().is_some_and(|bound| length > bound))
     {
-        ok &= context.add("maxItems", path, json!({ "limit": limit }));
+        ok &= context.add("maxItems", path, json_object!("limit" => limit.clone()));
     }
     ok
 }
 
 fn eval_min_contains_and_min_items(
-    schema: &Map<String, Value>,
+    schema: &Map,
     items: &[Value],
     path: &str,
     context: &mut Context,
 ) -> bool {
     let mut ok = true;
     if let Some(contains) = schema.get("contains")
-        && let Some(limit) = schema.get("minContains").and_then(Value::as_f64)
+        && let Some(min_val) = schema.get("minContains")
+        && let Some(limit) = min_val.as_f64()
         && (count_contains(contains, items, path) as f64) < limit
     {
-        ok &= context.add("contains", path, json!({ "minContains": schema["minContains"] }));
+        ok &= context.add("contains", path, json_object!("minContains" => min_val.clone()));
     }
+
     let length = items.len() as f64;
     if let Some(limit) = schema
         .get("minItems")
-        .filter(|l| l.as_f64().is_some_and(|l| length < l))
+        .filter(|val| val.as_f64().is_some_and(|bound| length < bound))
     {
-        ok &= context.add("minItems", path, json!({ "limit": limit }));
+        ok &= context.add("minItems", path, json_object!("limit" => limit.clone()));
     }
     ok
 }
 
 fn eval_prefix_and_unique_items(
-    schema: &Map<String, Value>,
+    schema: &Map,
     items: &[Value],
     path: &str,
     context: &mut Context,
@@ -826,18 +854,24 @@ fn eval_prefix_and_unique_items(
             }
         }
     }
+
     if schema.get("uniqueItems") == Some(&Value::Bool(true)) {
-        let duplicates: Vec<usize> = (0..items.len())
-            .filter(|&i| items[..i].iter().any(|seen| json_equal(seen, &items[i])))
+        let duplicates: Vec<Value> = (0..items.len())
+            .filter(|&idx| items[..idx].iter().any(|seen| json_equal(seen, &items[idx])))
+            .map(|idx| Value::from(idx as u64))
             .collect();
         if !duplicates.is_empty() {
-            ok &= context.add("uniqueItems", path, json!({ "duplicateItems": duplicates }));
+            ok &= context.add(
+                "uniqueItems",
+                path,
+                json_object!("duplicateItems" => Value::Array(duplicates)),
+            );
         }
     }
     ok
 }
 
-fn eval_array(schema: &Map<String, Value>, items: &[Value], path: &str, context: &mut Context) -> bool {
+fn eval_array(schema: &Map, items: &[Value], path: &str, context: &mut Context) -> bool {
     let mut ok = true;
     ok &= eval_additional_items(schema, items, path, context);
     ok &= eval_contains_presence(schema, items, path, context);
@@ -848,56 +882,60 @@ fn eval_array(schema: &Map<String, Value>, items: &[Value], path: &str, context:
     ok
 }
 
-fn eval_string(schema: &Map<String, Value>, text: &str, path: &str, context: &mut Context) -> bool {
+fn eval_string(schema: &Map, text: &str, path: &str, context: &mut Context) -> bool {
     let mut ok = true;
     let length = || grapheme_count(text) as f64;
     if let Some(limit) = schema
         .get("maxLength")
-        .filter(|l| l.as_f64().is_some_and(|l| length() > l))
+        .filter(|val| val.as_f64().is_some_and(|bound| length() > bound))
     {
-        ok &= context.add("maxLength", path, json!({ "limit": limit }));
+        ok &= context.add("maxLength", path, json_object!("limit" => limit.clone()));
     }
     if let Some(limit) = schema
         .get("minLength")
-        .filter(|l| l.as_f64().is_some_and(|l| length() < l))
+        .filter(|val| val.as_f64().is_some_and(|bound| length() < bound))
     {
-        ok &= context.add("minLength", path, json!({ "limit": limit }));
+        ok &= context.add("minLength", path, json_object!("limit" => limit.clone()));
     }
     if let Some(format) = schema.get("format").and_then(Value::as_str)
         && !formats::matches(format, text)
     {
-        ok &= context.add("format", path, json!({ "format": format }));
+        ok &= context.add("format", path, json_object!("format" => format));
     }
     if let Some(pattern) = schema.get("pattern").and_then(Value::as_str)
         && !regex_test(pattern, text)
     {
-        ok &= context.add("pattern", path, json!({ "pattern": pattern }));
+        ok &= context.add("pattern", path, json_object!("pattern" => pattern));
     }
     ok
 }
 
-/// A numeric bound keyword, its comparison, and whether a value satisfies it.
 type Bound = (&'static str, &'static str, fn(f64, f64) -> bool);
 
-fn eval_number(schema: &Map<String, Value>, n: f64, path: &str, context: &mut Context) -> bool {
+fn eval_number(schema: &Map, num: f64, path: &str, context: &mut Context) -> bool {
     let mut ok = true;
     let bounds: [Bound; 4] = [
-        ("exclusiveMaximum", "<", |n, b| n < b),
-        ("exclusiveMinimum", ">", |n, b| n > b),
-        ("maximum", "<=", |n, b| n <= b),
-        ("minimum", ">=", |n, b| n >= b),
+        ("exclusiveMaximum", "<", |val, bound| val < bound),
+        ("exclusiveMinimum", ">", |val, bound| val > bound),
+        ("maximum", "<=", |val, bound| val <= bound),
+        ("minimum", ">=", |val, bound| val >= bound),
     ];
     for (keyword, comparison, holds) in bounds {
         if let Some(limit) = schema.get(keyword)
-            && !limit.as_f64().is_some_and(|b| holds(n, b))
+            && !limit.as_f64().is_some_and(|bound| holds(num, bound))
         {
-            ok &= context.add(keyword, path, json!({ "comparison": comparison, "limit": limit }));
+            let params = json_object!("comparison" => comparison, "limit" => limit.clone());
+            ok &= context.add(keyword, path, params);
         }
     }
     if let Some(divisor) = schema.get("multipleOf")
-        && !divisor.as_f64().is_some_and(|d| multiple_of(n, d))
+        && !divisor.as_f64().is_some_and(|div| multiple_of(num, div))
     {
-        ok &= context.add("multipleOf", path, json!({ "multipleOf": divisor }));
+        ok &= context.add(
+            "multipleOf",
+            path,
+            json_object!("multipleOf" => divisor.clone()),
+        );
     }
     ok
 }
@@ -905,69 +943,69 @@ fn eval_number(schema: &Map<String, Value>, n: f64, path: &str, context: &mut Co
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use ultron_json::parse;
 
     #[test]
-    fn test_if_then_else_absorption() {
-        let schema = json!({
-            "if": { "type": "number" },
-            "then": { "minimum": 10 },
-            "else": { "minLength": 3 }
-        });
-        let then_errs = errors(&schema, &json!(5));
+    fn if_then_else_absorption() {
+        let schema = parse(
+            r#"{"if": {"type": "number"}, "then": {"minimum": 10}, "else": {"minLength": 3}}"#,
+        )
+        .unwrap();
+        let then_errs = errors(&schema, &Value::from(5));
         assert_eq!(then_errs.len(), 1);
         assert_eq!(then_errs[0].keyword, "if");
-        assert_eq!(then_errs[0].params, json!({ "failingKeyword": "then" }));
+        assert_eq!(then_errs[0].params, json_object!("failingKeyword" => "then"));
 
-        let else_errs = errors(&schema, &json!("ab"));
+        let else_errs = errors(&schema, &Value::from("ab"));
         assert_eq!(else_errs.len(), 2);
         assert_eq!(else_errs[0].keyword, "minLength");
         assert_eq!(else_errs[1].keyword, "if");
-        assert_eq!(else_errs[1].params, json!({ "failingKeyword": "else" }));
+        assert_eq!(else_errs[1].params, json_object!("failingKeyword" => "else"));
     }
 
     #[test]
-    fn test_dependencies_vs_dependent_required() {
-        let deps_schema = json!({ "dependencies": { "a": ["b", "c"] } });
-        let dep_errs = errors(&deps_schema, &json!({ "a": 1 }));
+    fn dependencies_and_dependent_required() {
+        let deps_schema = parse(r#"{"dependencies": {"a": ["b", "c"]}}"#).unwrap();
+        let dep_errs = errors(&deps_schema, &json_object!("a" => 1));
         assert_eq!(dep_errs.len(), 1);
         assert_eq!(dep_errs[0].keyword, "dependencies");
 
-        let req_schema = json!({ "dependentRequired": { "a": ["b", "c"] } });
-        let req_errs = errors(&req_schema, &json!({ "a": 1 }));
+        let req_schema = parse(r#"{"dependentRequired": {"a": ["b", "c"]}}"#).unwrap();
+        let req_errs = errors(&req_schema, &json_object!("a" => 1));
         assert_eq!(req_errs.len(), 2);
         assert_eq!(req_errs[0].keyword, "dependentRequired");
         assert_eq!(req_errs[1].keyword, "dependentRequired");
     }
 
     #[test]
-    fn test_array_contains_item_order() {
-        let schema = json!({
-            "contains": { "type": "number" },
-            "maxContains": 1,
-            "maxItems": 1,
-            "minItems": 4
-        });
-        let errs = errors(&schema, &json!([1, 2]));
-        let keywords: Vec<&str> = errs.iter().map(|e| e.keyword.as_str()).collect();
+    fn array_contains_item_order() {
+        let schema = parse(
+            r#"{"contains": {"type": "number"}, "maxContains": 1, "maxItems": 1, "minItems": 4}"#,
+        )
+        .unwrap();
+        let errs = errors(&schema, &parse("[1, 2]").unwrap());
+        let keywords: Vec<&str> = errs.iter().map(|err| err.keyword.as_str()).collect();
         assert_eq!(keywords, vec!["contains", "maxItems", "minItems"]);
     }
 
     #[test]
-    fn test_grapheme_count_clusters() {
+    fn grapheme_count_clusters() {
         assert_eq!(grapheme_count("e\u{0301}"), 1);
         assert_eq!(grapheme_count("\u{1F1FA}\u{1F1F8}"), 1);
         assert_eq!(grapheme_count("\u{1F469}\u{200D}\u{1F52C}"), 1);
     }
 
     #[test]
-    fn test_message_formats() {
-        let msg = message("type", &json!({ "type": ["string", "number"] }));
-        assert_eq!(msg, "must be either string or number");
+    fn message_formats() {
+        let type_params = parse(r#"{"type": ["string", "number"]}"#).unwrap();
+        assert_eq!(message("type", &type_params), "must be either string or number");
         assert_eq!(
-            message("maxItems", &json!({ "limit": 3 })),
+            message("maxItems", &json_object!("limit" => 3)),
             "must not have more than 3 items"
         );
-        assert_eq!(message("unknown", &json!({})), "an unknown validation error occurred");
+        assert_eq!(
+            message("unknown", &json_object!()),
+            "an unknown validation error occurred"
+        );
     }
 }

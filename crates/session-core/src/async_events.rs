@@ -23,8 +23,9 @@
 //! The dispatcher is one thread: publications, run ends and drains are commands it handles in order, and each lane's
 //! batch is delivered after its coalescing deadline, so delivery decisions never race each other.
 
+use crate::json_ext::JsonExt;
 use jsrt::sync;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -217,13 +218,13 @@ impl Chains {
             return Chains::default();
         };
         Chains {
-            aborted: value["abortedRoots"]
+            aborted: value.at("abortedRoots")
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|root| root.as_str().map(str::to_string))
                 .collect(),
-            runs: value["chainRuns"]
+            runs: value.at("chainRuns")
                 .as_object()
                 .into_iter()
                 .flatten()
@@ -233,7 +234,7 @@ impl Chains {
     }
 
     pub fn to_value(&self) -> Value {
-        json!({"version": 1, "abortedRoots": self.aborted, "chainRuns": self.runs})
+        json!({"version": 1, "abortedRoots": self.aborted.iter().cloned().collect::<Vec<_>>(), "chainRuns": self.runs})
     }
 }
 
@@ -553,14 +554,14 @@ impl Worker {
             .map(|e| e.id.as_str())
             .collect();
         if let (Some(note), false) = (&self.options.note, cells.is_empty()) {
-            let text = message["content"].as_str().unwrap_or_default().to_string();
+            let text = message.at("content").as_str().unwrap_or_default().to_string();
             let line = self
                 .notes
                 .entry(cells.join("\n"))
                 .or_insert_with(|| note(lane, &text))
                 .clone();
             if let Some(line) = line {
-                message["content"] = Value::String(format!("{text}\n{line}"));
+                message.set("content", Value::String(format!("{text}\n{line}")));
             }
         }
         message

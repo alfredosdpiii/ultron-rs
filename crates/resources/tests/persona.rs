@@ -1,29 +1,38 @@
-//! The persona (resources::persona): the auto-nudge rule replayed against fixtures/persona-nudge.json (recorded from
-//! the user's Claude Code hook's rule by generate-persona-nudge.py; its transcripts are claude-root's), the decision's conditions one by one, the
-//! chain's count, the prompt's persona section, and engineering mode's proactive skills note.
+//! Persona tests: auto-nudge rule replayed against `fixtures/persona-nudge.json`,
+//! decision conditions, chain count, persona prompt section, and proactive skills note.
 
+use crate::common::{TempDir, obj};
 use resources::persona::{
     Chain, MAX_NUDGES, NUDGE_TEXT, TurnEnd, decide, nudge_message, read_personality, should_nudge,
 };
 use resources::skills::{Skill, bundled_skills_note};
 use resources::system_prompt::{BuildOptions, build_system_prompt};
-use serde_json::{Value, json};
+use ultron_json::JsonValue;
 
-fn fixture() -> Value {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/persona-nudge.json")).unwrap();
-    serde_json::from_str(&text).unwrap()
+fn fixture() -> JsonValue {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/persona-nudge.json"
+    ))
+    .unwrap();
+    ultron_json::parse(&text).unwrap()
 }
 
 #[test]
-fn resources_persona_nudge_rule_matches_the_recorded_hook() {
+fn persona_nudge_matches_hook_fixture() {
     let fixture = fixture();
-    assert_eq!(fixture["nudge"], NUDGE_TEXT);
-    assert_eq!(fixture["maxNudges"], MAX_NUDGES);
-    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(fixture.get("nudge").and_then(JsonValue::as_str), Some(NUDGE_TEXT));
+    assert_eq!(
+        fixture.get("maxNudges").and_then(JsonValue::as_u64),
+        Some(u64::from(MAX_NUDGES))
+    );
+    let cases = fixture.get("cases").and_then(JsonValue::as_array).unwrap();
     assert!(cases.len() > 100);
     for case in cases {
-        let (text, tools) = (case["text"].as_str().unwrap(), case["tools"].as_u64().unwrap() as usize);
-        assert_eq!(should_nudge(text, tools), case["nudge"] == true, "{case}");
+        let text = case.get("text").and_then(JsonValue::as_str).unwrap();
+        let tools = case.get("tools").and_then(JsonValue::as_u64).unwrap() as usize;
+        let expected = case.get("nudge") == Some(&JsonValue::Bool(true));
+        assert_eq!(should_nudge(text, tools), expected, "{case}");
     }
 }
 
@@ -40,20 +49,29 @@ fn due() -> TurnEnd<'static> {
 }
 
 #[test]
-fn resources_persona_decide_requires_every_condition() {
+fn persona_decide_checks_all_fields() {
     assert!(decide(&due()));
     let off = [
         TurnEnd {
             persona: false,
             ..due()
         },
-        TurnEnd { aborted: true, ..due() },
-        TurnEnd { failed: true, ..due() },
+        TurnEnd {
+            aborted: true,
+            ..due()
+        },
+        TurnEnd {
+            failed: true,
+            ..due()
+        },
         TurnEnd {
             pending_input: true,
             ..due()
         },
-        TurnEnd { tool_calls: 0, ..due() },
+        TurnEnd {
+            tool_calls: 0,
+            ..due()
+        },
         TurnEnd {
             text: "Next I'll run the tests. Shall I?",
             ..due()
@@ -70,7 +88,6 @@ fn resources_persona_decide_requires_every_condition() {
     for (index, end) in off.iter().enumerate() {
         assert!(!decide(end), "case {index}: {end:?}");
     }
-    // The cap: the fifth nudge is still sent, a sixth is not.
     assert!(decide(&TurnEnd { nudges: 4, ..due() }));
     assert!(decide(&TurnEnd {
         text: "LET ME check that.",
@@ -78,14 +95,26 @@ fn resources_persona_decide_requires_every_condition() {
     }));
 }
 
-fn assistant(text: &str, calls: usize) -> Value {
-    let mut content = vec![json!({"type": "text", "text": text})];
-    content.extend((0..calls).map(|i| json!({"type": "toolCall", "id": format!("t{i}"), "name": "rlm"})));
-    json!({"role": "assistant", "content": content})
+fn assistant(text: &str, calls: usize) -> JsonValue {
+    let mut content = vec![obj([
+        ("type", JsonValue::from("text")),
+        ("text", JsonValue::from(text)),
+    ])];
+    content.extend((0..calls).map(|idx| {
+        obj([
+            ("type", JsonValue::from("toolCall")),
+            ("id", JsonValue::from(format!("t{idx}"))),
+            ("name", JsonValue::from("rlm")),
+        ])
+    }));
+    obj([
+        ("role", JsonValue::from("assistant")),
+        ("content", JsonValue::Array(content)),
+    ])
 }
 
 #[test]
-fn resources_persona_chain_counts_to_the_cap_resets_on_input_and_an_abort_ends_it() {
+fn persona_chain_counts_and_resets() {
     let mut chain = Chain::default();
     let turn = |chain: &mut Chain| {
         chain.run_started();
@@ -101,7 +130,7 @@ fn resources_persona_chain_counts_to_the_cap_resets_on_input_and_an_abort_ends_i
     chain.user_input();
     turn(&mut chain);
     assert_eq!(chain.run_ended(true, false, false, false), Some(1));
-    // An abort ends the chain until the user's next input.
+
     turn(&mut chain);
     assert_eq!(chain.run_ended(true, true, false, false), None);
     turn(&mut chain);
@@ -109,36 +138,48 @@ fn resources_persona_chain_counts_to_the_cap_resets_on_input_and_an_abort_ends_i
     chain.user_input();
     turn(&mut chain);
     assert_eq!(chain.run_ended(true, false, false, false), Some(1));
-    // A queued message wins; the count is unchanged.
+
     turn(&mut chain);
     assert_eq!(chain.run_ended(true, false, false, true), None);
     assert_eq!(chain.nudges, 1);
-    // The run's own calls and last text count: a later message without text keeps the text, a new run starts over.
+
     chain.run_started();
     chain.assistant_message(&assistant("I'll fix it.", 2));
-    chain.assistant_message(&json!({"role": "assistant", "content": [{"type": "toolCall", "id": "x"}]}));
+    chain.assistant_message(&obj([
+        ("role", JsonValue::from("assistant")),
+        (
+            "content",
+            JsonValue::Array(vec![obj([
+                ("type", JsonValue::from("toolCall")),
+                ("id", JsonValue::from("x")),
+            ])]),
+        ),
+    ]));
     assert_eq!((chain.tool_calls, chain.text.as_str()), (3, "I'll fix it."));
     chain.run_started();
     chain.assistant_message(&assistant("Let me look.", 0));
-    assert_eq!(
-        chain.run_ended(true, false, false, false),
-        None,
-        "no rlm call in this run"
-    );
+    assert_eq!(chain.run_ended(true, false, false, false), None);
 }
 
 #[test]
-fn resources_persona_nudge_message_is_a_displayed_custom_message() {
-    assert_eq!(
-        nudge_message(2, 7),
-        json!({"role": "custom", "customType": "ultron.nudge", "content": NUDGE_TEXT, "display": true,
-               "details": {"nudge": 2, "max": 5}, "timestamp": 7})
-    );
+fn persona_nudge_message_shape() {
+    let expected = obj([
+        ("role", JsonValue::from("custom")),
+        ("customType", JsonValue::from("ultron.nudge")),
+        ("content", JsonValue::from(NUDGE_TEXT)),
+        ("display", JsonValue::from(true)),
+        (
+            "details",
+            obj([("nudge", JsonValue::from(2)), ("max", JsonValue::from(5))]),
+        ),
+        ("timestamp", JsonValue::from(7)),
+    ]);
+    assert_eq!(nudge_message(2, 7), expected);
 }
 
 #[test]
-fn resources_persona_personality_is_read_trimmed_and_a_missing_file_is_a_warning() {
-    let dir = tempfile::tempdir().unwrap();
+fn persona_reads_personality_file() {
+    let dir = TempDir::new("persona");
     let warning = read_personality(dir.path()).unwrap_err();
     assert!(
         warning.starts_with(&format!(
@@ -157,7 +198,7 @@ fn resources_persona_personality_is_read_trimmed_and_a_missing_file_is_a_warning
 }
 
 #[test]
-fn resources_system_prompt_persona_section_sits_after_the_context_files_and_before_the_skills() {
+fn persona_section_order_in_prompt() {
     let options = BuildOptions {
         selected_tools: vec!["rlm".into()],
         context_files: vec![resources::context_files::ContextFile {
@@ -169,16 +210,14 @@ fn resources_system_prompt_persona_section_sits_after_the_context_files_and_befo
         ..BuildOptions::new("/p")
     };
     let prompt = build_system_prompt(&options, None).unwrap();
-    let (context, persona, skills) = (
-        prompt.find("<project_context>").unwrap(),
-        prompt
-            .find(&format!(
-                "<persona>\nYou are Ultron.\n\n{}\n</persona>",
-                resources::persona::GUARDRAILS
-            ))
-            .unwrap(),
-        prompt.find("<skills>").unwrap(),
-    );
+    let context = prompt.find("<project_context>").unwrap();
+    let persona = prompt
+        .find(&format!(
+            "<persona>\nYou are Ultron.\n\n{}\n</persona>",
+            resources::persona::GUARDRAILS
+        ))
+        .unwrap();
+    let skills = prompt.find("<skills>").unwrap();
     assert!(context < persona && persona < skills, "{prompt}");
     let without = build_system_prompt(
         &BuildOptions {
@@ -204,19 +243,28 @@ fn skill(path: &str, hidden: bool) -> Skill {
 }
 
 #[test]
-fn resources_bundled_skills_note_is_proactive_only_when_asked() {
+fn bundled_skills_note_proactive_mode() {
     let skills = [skill("/b/pstack/plan/SKILL.md", true)];
     let reactive = bundled_skills_note(&skills, Some("/b"), false);
     assert_eq!(
         reactive,
-        "Bundled skills in /b (<source>/<name>/SKILL.md). Read one only when the user asks for it or the task plainly calls for that workflow; ordinary coding needs none. The principles pstack's skills cite are pstack/principle-<name>/SKILL.md.\n- pstack/plan: Plan the work."
+        concat!(
+            "Bundled skills in /b (<source>/<name>/SKILL.md). Read one only when the user ",
+            "asks for it or the task plainly calls for that workflow; ordinary coding needs ",
+            "none. The principles pstack's skills cite are ",
+            "pstack/principle-<name>/SKILL.md.\n- pstack/plan: Plan the work."
+        )
     );
     let proactive = bundled_skills_note(&skills, Some("/b"), true);
     assert_eq!(
         proactive,
-        "Bundled skills in /b (<source>/<name>/SKILL.md). Use them on your own: when a task fits one, read it and follow it without being asked, and say which in one line. The principles pstack's skills cite are pstack/principle-<name>/SKILL.md.\n- pstack/plan: Plan the work."
+        concat!(
+            "Bundled skills in /b (<source>/<name>/SKILL.md). Use them on your own: when a ",
+            "task fits one, read it and follow it without being asked, and say which in one ",
+            "line. The principles pstack's skills cite are ",
+            "pstack/principle-<name>/SKILL.md.\n- pstack/plan: Plan the work."
+        )
     );
-    // Through the prompt builder.
     let options = |proactive_skills| BuildOptions {
         selected_tools: vec!["rlm".into()],
         skills: skills.to_vec(),
@@ -234,7 +282,6 @@ fn resources_bundled_skills_note_is_proactive_only_when_asked() {
             .unwrap()
             .contains("Read one only when")
     );
-    // Bundled principle-* skills surface as a compact line in proactive mode unless situational-principles is always-on.
     let mut with_principle = vec![
         skill("/b/pstack/plan/SKILL.md", true),
         skill("/b/pstack/principle-subtract-before-you-add/SKILL.md", true),

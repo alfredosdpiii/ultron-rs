@@ -3,10 +3,11 @@
 //! exit, and its scheduled prompts keep firing; its sessions have the Ultron persona on by default; an idle durable
 //! server starts no run of its own; a project client keeps its own server as before.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use common::{HANG_GUARD, Home, assert_none_mentioning, provider, sse, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -98,11 +99,11 @@ fn workers(root: &Path) -> usize {
 }
 
 fn system_text(request: &Value) -> String {
-    match &request["system"] {
+    match request.at("system").as_value() {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
-            .filter_map(|b| b["text"].as_str())
+            .filter_map(|b| b.at("text").as_str())
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -110,13 +111,13 @@ fn system_text(request: &Value) -> String {
 }
 
 fn last_user_text(request: &Value) -> String {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .rfind(|t| !t.starts_with("[clock]"))
         .unwrap_or_default()
 }
@@ -146,9 +147,9 @@ fn cli_durable_clients_attach_exit_and_leave_the_server_and_its_schedules_runnin
     // A second client (json) attaches to the same generation: no second server.
     let (code, out, err) = run(&home, &clock, &["durable", "--mode", "json", "again"]);
     assert_eq!(code, 0, "{err}");
-    let result: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(result["text"], "second answer");
-    assert_eq!(result["serverId"], first[0]["serverId"]);
+    let result: Value = ultron_json::from_json_str(out.trim()).unwrap();
+    assert_eq!(result.at("text"), "second answer");
+    assert_eq!(result.at("serverId"), first[0].at("serverId"));
     assert_eq!(generations(&durable_dir(&home)), first);
     // The durable instance's sessions have the persona on by default (no setting says so).
     let requests = provider.requests.lock().unwrap().clone();
@@ -172,9 +173,9 @@ fn cli_durable_clients_attach_exit_and_leave_the_server_and_its_schedules_runnin
     // A project client keeps its own server (gone when it exits), without the persona.
     let (code, out, err) = run(&home, &clock, &["--mode", "json", "project"]);
     assert_eq!(code, 0, "{err}");
-    let result: Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(result["text"], "project answer");
-    assert_ne!(result["serverId"], first[0]["serverId"]);
+    let result: Value = ultron_json::from_json_str(out.trim()).unwrap();
+    assert_eq!(result.at("text"), "project answer");
+    assert_ne!(result.at("serverId"), first[0].at("serverId"));
     assert_eq!(project_generations(&home), 0);
     let requests = provider.requests.lock().unwrap().clone();
     assert!(!system_text(&requests[4]).contains("<persona>"));

@@ -10,12 +10,13 @@
 //! - print and RPC clients whose coordinator is killed reconnect to a restarted server and finish the session;
 //! - SIGINT aborts a print run (exit 130); SIGTERM shuts the coordinator and a server down with socket cleanup.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::{CallError, Connection};
 use common::{Home, assert_no_processes, processes_mentioning, text_reply};
 use protocol::RpcTarget;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -75,7 +76,7 @@ fn provider(replies: Vec<(String, Duration)>) -> Provider {
                 }
                 seen.lock()
                     .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    .push(ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null));
                 std::thread::sleep(delay);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -124,13 +125,13 @@ fn wait_until(timeout: Duration, what: &str, mut done: impl FnMut() -> bool) {
 
 /// The user texts of a provider request body, in order.
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .filter(|t| !t.starts_with("[clock]"))
         .collect()
 }
@@ -192,7 +193,7 @@ fn create(connection: &Connection) -> String {
         )
         .unwrap()
         .unwrap();
-    created["sessionId"].as_str().unwrap().to_string()
+    created.at("sessionId").as_str().unwrap().to_string()
 }
 
 fn attach(connection: &Connection, id: &str) -> Result<RpcTarget, CallError> {
@@ -224,8 +225,8 @@ fn worker_pid(home: &Home, session_id: &str) -> Option<u32> {
     internal_pid(home, "session-worker", session_id)
 }
 
-fn signal(pid: u32, signal: rustix::process::Signal) {
-    rustix::process::kill_process(rustix::process::Pid::from_raw(pid as i32).unwrap(), signal).unwrap();
+fn signal(pid: u32, signal: i32) {
+    proc_shim::kill(pid as i32, signal).unwrap();
 }
 
 /// The session file whose header names `id`.
@@ -249,7 +250,7 @@ fn writes(path: &Path) -> Vec<Value> {
     complete
         .lines()
         .skip(1)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| ultron_json::parse(l).ok())
         .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
         .collect()
 }
@@ -258,19 +259,19 @@ fn writes(path: &Path) -> Vec<Value> {
 fn transcript(path: &Path) -> Vec<String> {
     writes(path)
         .iter()
-        .filter(|w| w["kind"] == "entry" && w["type"] == "message")
+        .filter(|w| w.at("kind") == "entry" && w.at("type") == "message")
         .map(|e| {
-            let message = &e["message"];
-            let text: String = message["content"]
+            let message = e.at("message").as_value();
+            let text: String = message.at("content")
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|c| c["text"].as_str())
+                .filter_map(|c| c.at("text").as_str())
                 .collect();
-            let error = message["errorMessage"]
+            let error = message.at("errorMessage")
                 .as_str()
                 .map_or(String::new(), |e| format!(" [{e}]"));
-            format!("{}: {text}{error}", message["role"].as_str().unwrap_or_default())
+            format!("{}: {text}{error}", message.at("role").as_str().unwrap_or_default())
         })
         .collect()
 }
@@ -279,11 +280,11 @@ fn transcript(path: &Path) -> Vec<String> {
 fn results(path: &Path) -> Vec<(String, Option<String>)> {
     writes(path)
         .iter()
-        .filter(|w| w["namespace"] == session_journal::ns::OP_RESULT && w["op"] == "set")
+        .filter(|w| w.at("namespace") == session_journal::ns::OP_RESULT && w.at("op") == "set")
         .map(|w| {
             (
-                w["value"]["status"].as_str().unwrap_or_default().to_string(),
-                w["value"]["error"]["code"].as_str().map(str::to_string),
+                w.at("value").at("status").as_str().unwrap_or_default().to_string(),
+                w.at("value").at("error").at("code").as_str().map(str::to_string),
             )
         })
         .collect()
@@ -318,7 +319,7 @@ fn cli_durable_killed_worker_restarts_by_itself_and_runs_the_queued_follow_up() 
     )
     .unwrap();
     let worker = worker_pid(&home, &id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     // The prompt in flight fails as lost; nothing else is asked of the client.
     match connection.wait(&prompting) {
         Err(CallError::Server(error)) => {
@@ -347,7 +348,7 @@ fn cli_durable_killed_worker_restarts_by_itself_and_runs_the_queued_follow_up() 
         op(&connection, &session, json!({"op": "state"}))
             .ok()
             .flatten()
-            .is_some_and(|s| s["isStreaming"] == false && s["pendingMessageCount"] == 0)
+            .is_some_and(|s| s.at("isStreaming") == false && s.at("pendingMessageCount") == 0)
     });
     let requests = provider.requests.lock().unwrap().clone();
     // The durable generation resends the request it had pinned, byte for byte; the follow-up comes after.
@@ -403,7 +404,7 @@ fn cli_durable_busy_worker_without_clients_is_restarted_and_finishes() {
         .unwrap();
     connection.disconnect();
     let worker = worker_pid(&home, &id).expect("the busy worker keeps running");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     provider.wait_for(2, "the restarted worker continued the run");
     let file = session_file(&home, &id);
     wait_until(HANG_GUARD, "the run committed", || {
@@ -436,7 +437,7 @@ fn cli_durable_worker_that_stops_answering_heartbeats_is_killed_and_restarted() 
     provider.wait_for(1, "the turn reached the provider");
     let worker = worker_pid(&home, &id).unwrap();
     // A stopped process is alive but answers nothing.
-    signal(worker, rustix::process::Signal::STOP);
+    signal(worker, 19);
     wait_until(HANG_GUARD, "a new worker", || {
         worker_pid(&home, &id).is_some_and(|pid| pid != worker)
     });
@@ -530,12 +531,12 @@ fn cli_durable_stuck_run_is_reported_and_aborted_through_session_ops() {
             .unwrap()
     };
     wait_until(HANG_GUARD, "the run is reported stuck", || {
-        health(&connection)["stuck"] == true
+        health(&connection).at("stuck") == true
     });
     let reported = health(&connection);
-    assert_eq!(reported["running"], true);
-    assert_eq!(reported["stuckAfterMs"], 500);
-    assert!(reported["idleMs"].as_u64().unwrap() >= 500);
+    assert_eq!(reported.at("running"), true);
+    assert_eq!(reported.at("stuckAfterMs"), 500);
+    assert!(reported.at("idleMs").as_u64().unwrap() >= 500);
     let log_path = home.server_dir().join(format!("server-{}.log", common::SERVER_ID));
     wait_until(HANG_GUARD, "the server logs the stuck run", || {
         std::fs::read_to_string(&log_path).is_ok_and(|l| l.contains("made no progress"))
@@ -544,12 +545,12 @@ fn cli_durable_stuck_run_is_reported_and_aborted_through_session_ops() {
         .call(session.clone(), protocol::names::SESSION_OPS, "abortStuck", json!([]))
         .unwrap()
         .unwrap();
-    assert_eq!(aborted["aborted"], true);
-    assert_eq!(aborted["restarted"], false);
-    assert_eq!(aborted["runId"], reported["runId"]);
+    assert_eq!(aborted.at("aborted"), true);
+    assert_eq!(aborted.at("restarted"), false);
+    assert_eq!(aborted.at("runId"), reported.at("runId"));
     let response = connection.wait(&prompting).unwrap().unwrap();
-    assert_eq!(response["accepted"], true);
-    assert_eq!(health(&connection)["running"], false);
+    assert_eq!(response.at("accepted"), true);
+    assert_eq!(health(&connection).at("running"), false);
     assert_eq!(results(&session_file(&home, &id)), [("aborted".to_string(), None)]);
     let nothing = connection
         .call(session, protocol::names::SESSION_OPS, "abortStuck", json!([]))
@@ -587,19 +588,19 @@ fn cli_durable_print_client_rejoins_after_its_coordinator_is_killed() {
         &stderr_path,
     );
     let coordinator = coordinator_pid(&home).expect("the coordinator runs");
-    signal(coordinator, rustix::process::Signal::KILL);
+    signal(coordinator, 9);
     let output = client.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "stderr: {}",
         std::fs::read_to_string(&stderr_path).unwrap_or_default()
     );
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["kind"], "prompted");
-    assert_eq!(result["text"], "Recovered.");
+    let result: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(result.at("kind"), "prompted");
+    assert_eq!(result.at("text"), "Recovered.");
     let replaced = coordinator_pid(&home);
     assert_ne!(replaced, Some(coordinator));
-    let id = result["sessionId"].as_str().unwrap();
+    let id = result.at("sessionId").as_str().unwrap();
     let file = session_file(&home, id);
     assert_eq!(transcript(&file), ["user: first", "assistant: Recovered."]);
     let requests = provider.requests.lock().unwrap().clone();
@@ -611,7 +612,7 @@ fn cli_durable_print_client_rejoins_after_its_coordinator_is_killed() {
 fn read_until(lines: &mut impl Iterator<Item = std::io::Result<String>>, done: impl Fn(&Value) -> bool) -> Vec<Value> {
     let mut seen = Vec::new();
     for line in lines.by_ref() {
-        let value: Value = serde_json::from_str(&line.unwrap()).unwrap_or(Value::Null);
+        let value: Value = ultron_json::from_json_str(&line.unwrap()).unwrap_or(Value::Null);
         let finished = done(&value);
         seen.push(value);
         if finished {
@@ -647,25 +648,25 @@ fn cli_durable_rpc_client_rejoins_after_its_coordinator_is_killed() {
     });
     let mut lines = std::iter::from_fn(|| rx.recv_timeout(HANG_GUARD).ok());
     writeln!(stdin, r#"{{"id":"1","type":"prompt","message":"one"}}"#).unwrap();
-    read_until(&mut lines, |v| v["type"] == "agent_end");
+    read_until(&mut lines, |v| v.at("type") == "agent_end");
     let coordinator = coordinator_pid(&home).expect("the coordinator runs");
-    signal(coordinator, rustix::process::Signal::KILL);
+    signal(coordinator, 9);
     wait_until(HANG_GUARD, "a new coordinator", || {
         coordinator_pid(&home).is_some_and(|pid| pid != coordinator)
     });
     // The link rejoined the session on a new server: the next prompt runs with the whole transcript.
     writeln!(stdin, r#"{{"id":"2","type":"prompt","message":"two"}}"#).unwrap();
-    let seen = read_until(&mut lines, |v| v["type"] == "agent_end");
+    let seen = read_until(&mut lines, |v| v.at("type") == "agent_end");
     assert_eq!(
-        seen.iter().filter(|v| v["type"] == "agent_end").count(),
+        seen.iter().filter(|v| v.at("type") == "agent_end").count(),
         1,
         "only the new run ends: {seen:?}"
     );
-    let response = seen.iter().find(|v| v["id"] == "2").expect("the prompt is answered");
-    assert_eq!(response["success"], true, "{response}");
+    let response = seen.iter().find(|v| v.at("id") == "2").expect("the prompt is answered");
+    assert_eq!(response.at("success"), true, "{response}");
     assert!(
         seen.iter()
-            .any(|v| v["type"] == "message_end" && v["message"]["content"][0]["text"] == "Two."),
+            .any(|v| v.at("type") == "message_end" && v.at("message").at("content").idx(0).at("text") == "Two."),
         "{seen:?}"
     );
     let requests = provider.requests.lock().unwrap().clone();
@@ -694,7 +695,7 @@ fn cli_durable_sigint_aborts_the_print_turn() {
         &home.root,
         &stderr_path,
     );
-    signal(client.id(), rustix::process::Signal::INT);
+    signal(client.id(), 2);
     let output = client.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(130));
     let sessions = std::fs::read_dir(home.sessions())
@@ -733,7 +734,7 @@ fn cli_durable_sigterm_shuts_the_coordinator_and_a_server_down_with_socket_clean
     // 250 ms grace, which a loaded machine can spend before the checks below: a connection to its control socket
     // (a startup lease, as `ensure_coordinator` holds) keeps it until it is signalled.
     let _lease = std::os::unix::net::UnixStream::connect(home.server_dir().join(format!("control-{id}.sock"))).unwrap();
-    signal(server.child.id(), rustix::process::Signal::TERM);
+    signal(server.child.id(), 15);
     let status = server.child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
     assert!(!sockets().iter().any(|n| n.starts_with("server-")), "{:?}", sockets());
@@ -741,7 +742,7 @@ fn cli_durable_sigterm_shuts_the_coordinator_and_a_server_down_with_socket_clean
     let mut expected = vec![format!("{id}.sock"), format!("control-{id}.sock")];
     expected.sort();
     assert_eq!(sockets(), expected);
-    signal(coordinator, rustix::process::Signal::TERM);
+    signal(coordinator, 15);
     wait_until(HANG_GUARD, "the coordinator exits", || coordinator_pid(&home).is_none());
     assert!(sockets().is_empty(), "{:?}", sockets());
     assert_no_processes(&home.root, HANG_GUARD);
@@ -796,26 +797,26 @@ fn wait_idle(connection: &Connection, id: &str) {
                 op(connection, &session, json!({"op": "state"}))
                     .ok()
                     .flatten()
-                    .is_some_and(|s| s["isStreaming"] == false && s["pendingMessageCount"] == 0)
+                    .is_some_and(|s| s.at("isStreaming") == false && s.at("pendingMessageCount") == 0)
             })
     });
 }
 
 /// The last tool result message of a request body (Anthropic `tool_result` blocks), as text.
 fn tool_result_text(body: &Value) -> String {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .rfind(|c| c["type"] == "tool_result")
-        .map_or_default(|c| match &c["content"] {
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .rfind(|c| c.at("type") == "tool_result")
+        .map_or_default(|c| match c.at("content").as_value() {
             Value::String(text) => text.clone(),
             blocks => blocks
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect(),
         })
 }
@@ -832,7 +833,7 @@ fn cli_durable_kill_during_model_call_resends_the_pinned_request_once() {
     let run = prompted(&home, &[], "first");
     provider.wait_for(1, "the turn reached the provider");
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     assert!(
         run.connection.wait(&run.prompting).is_err(),
         "the prompt in flight is lost"
@@ -883,7 +884,7 @@ fn cli_durable_kill_during_a_cell_reports_it_interrupted_with_its_partial_output
         file_of().is_some_and(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("partial-42")))
     });
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     provider.wait_for(2, "the turn continued after the restart");
     wait_idle(&run.connection, &run.id);
     let requests = provider.requests.lock().unwrap().clone();
@@ -932,7 +933,7 @@ fn cli_durable_kill_during_a_cell_keeps_its_printed_output() {
         text.contains("printed-42") && text.contains("err-42")
     });
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     provider.wait_for(2, "the turn continued after the restart");
     wait_idle(&run.connection, &run.id);
     let requests = provider.requests.lock().unwrap().clone();
@@ -985,7 +986,7 @@ fn cli_durable_a_signalled_worker_hands_its_running_shell_job_to_its_successor()
     wait_idle(&run.connection, &run.id);
     assert!(tool_result_text(&provider.requests.lock().unwrap()[1]).contains("JOB running"));
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::TERM);
+    signal(worker, 15);
     wait_until(HANG_GUARD, "a successor worker runs", || {
         worker_pid(&home, &run.id).is_some_and(|pid| pid != worker)
     });
@@ -1017,7 +1018,7 @@ fn cli_durable_a_signalled_worker_hands_its_running_shell_job_to_its_successor()
 /// reopened session projects the committed answer once and asks the model nothing more.
 #[test]
 fn cli_durable_kill_after_the_answer_commits_keeps_it_once_without_asking_again() {
-    let marker = tempfile::tempdir().unwrap();
+    let marker = crate::test_temp::tempdir().unwrap();
     let crash = format!("answer:{}", marker.path().join("crashed").display());
     let provider = provider(vec![(text_reply("Committed once."), Duration::ZERO)]);
     let home = Home::new(provider.port);
@@ -1042,7 +1043,7 @@ fn cli_durable_kill_after_the_answer_commits_keeps_it_once_without_asking_again(
 /// is projected once, and the turn continues with one more request.
 #[test]
 fn cli_durable_kill_after_a_cell_result_commits_keeps_it_once() {
-    let marker = tempfile::tempdir().unwrap();
+    let marker = crate::test_temp::tempdir().unwrap();
     let crash = format!("result:{}", marker.path().join("crashed").display());
     let code = "open('runs', 'a').write('x')\n6 * 7";
     let provider = provider(vec![
@@ -1100,8 +1101,8 @@ fn overflow_reply() -> String {
 fn compactions(path: &Path) -> Vec<String> {
     writes(path)
         .iter()
-        .filter(|w| w["kind"] == "entry" && w["type"] == "compaction")
-        .map(|e| e["summary"].as_str().unwrap_or_default().to_string())
+        .filter(|w| w.at("kind") == "entry" && w.at("type") == "compaction")
+        .map(|e| e.at("summary").as_str().unwrap_or_default().to_string())
         .collect()
 }
 
@@ -1109,15 +1110,15 @@ fn compactions(path: &Path) -> Vec<String> {
 fn open_preparations(path: &Path) -> usize {
     let ops: Vec<Value> = writes(path)
         .iter()
-        .filter(|w| w["namespace"] == "ultron.op.preparation")
-        .map(|w| w["op"].clone())
+        .filter(|w| w.at("namespace") == "ultron.op.preparation")
+        .map(|w| w.at("op").clone())
         .collect();
-    ops.iter().filter(|op| *op == "set").count() - ops.iter().filter(|op| *op == "delete").count()
+    ops.iter().filter(|op| op.as_str() == Some("set")).count() - ops.iter().filter(|op| op.as_str() == Some("delete")).count()
 }
 
 /// Whether a request is a compaction's summary request.
 fn summary_request(body: &Value) -> bool {
-    body["system"].to_string().contains("context summarization assistant")
+    body.at("system").to_string().contains("context summarization assistant")
 }
 
 /// Kill point: during a threshold auto-compaction (its summary request in flight). The run's operation was inside
@@ -1138,7 +1139,7 @@ fn cli_durable_kill_during_auto_compaction_compacts_again_after_the_restart() {
     let file = session_file(&home, &run.id);
     assert!(compactions(&file).is_empty(), "killed before the compaction committed");
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     assert!(
         run.connection.wait(&run.prompting).is_err(),
         "the prompt in flight is lost"
@@ -1173,7 +1174,7 @@ fn cli_durable_kill_during_overflow_compaction_compacts_and_retries_after_the_re
     provider.wait_for(2, "the overflow compaction's summary request");
     assert!(summary_request(&provider.requests.lock().unwrap()[1]));
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     assert!(
         run.connection.wait(&run.prompting).is_err(),
         "the prompt in flight is lost"
@@ -1186,7 +1187,7 @@ fn cli_durable_kill_during_overflow_compaction_compacts_and_retries_after_the_re
     assert_eq!(requests.len(), 4);
     assert!(summary_request(&requests[2]));
     assert!(!summary_request(&requests[3]));
-    let retried = requests[3]["messages"].to_string();
+    let retried = requests[3].at("messages").to_string();
     assert!(retried.contains("Summary after the restart."), "{retried}");
     assert_eq!(user_texts(&requests[3]).last().map(String::as_str), Some("first"));
     assert!(!retried.contains("prompt is too long"), "{retried}");
@@ -1202,11 +1203,11 @@ fn cli_durable_kill_during_overflow_compaction_compacts_and_retries_after_the_re
     // It keeps what the compaction the overflow started would have: the branch before the overflowed answer.
     let kept: Vec<Value> = writes(&file)
         .iter()
-        .filter(|w| w["kind"] == "entry" && w["type"] == "compaction")
-        .flat_map(|e| e["retainedTail"].as_array().cloned().unwrap_or_default())
+        .filter(|w| w.at("kind") == "entry" && w.at("type") == "compaction")
+        .flat_map(|e| e.at("retainedTail").as_array().cloned().unwrap_or_default())
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!(kept[0]["role"], "user");
+    assert_eq!(kept[0].at("role"), "user");
     assert_eq!(results(&file), [("completed".to_string(), None)]);
     assert_eq!(open_preparations(&file), 0);
     run.connection.disconnect();
@@ -1238,7 +1239,7 @@ fn cli_durable_kill_after_a_steer_is_taken_delivers_it_exactly_once() {
     std::fs::write(home.cwd().join("go"), "").unwrap();
     provider.wait_for(2, "the generation that takes the steer reached the provider");
     let worker = worker_pid(&home, &run.id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     provider.wait_for(3, "the restarted worker resent the request");
     wait_idle(&run.connection, &run.id);
     let requests = provider.requests.lock().unwrap().clone();
@@ -1287,35 +1288,35 @@ fn cli_durable_two_conversations_progress_together_and_both_resume_after_a_kill(
         )
         .unwrap()
         .unwrap();
-        conversations.push(started["conversationId"].as_u64().unwrap());
+        conversations.push(started.at("conversationId").as_u64().unwrap());
     }
     assert_ne!(conversations[0], conversations[1]);
     // Both conversations are at their model call at the same time.
     provider.wait_for(2, "both conversations reached the provider");
     let worker = worker_pid(&home, &id).expect("the worker runs");
-    signal(worker, rustix::process::Signal::KILL);
+    signal(worker, 9);
     provider.wait_for(4, "both conversations resent their requests");
     let views = || -> Option<Vec<Value>> {
         let session = connection.session_target().ok()?;
         let all = op(&connection, &session, json!({"op": "conversations"})).ok()??;
-        Some(all["conversations"].as_array()?.clone())
+        Some(all.at("conversations").as_array()?.clone())
     };
     wait_until(HANG_GUARD, "both conversations answered", || {
         views().is_some_and(|all| {
             all.len() == 2
                 && all
                     .iter()
-                    .all(|c| c["busy"] == false && c["messages"].as_array().is_some_and(|m| m.len() == 2))
+                    .all(|c| c.at("busy") == false && c.at("messages").as_array().is_some_and(|m| m.len() == 2))
         })
     });
     let all = views().unwrap();
     let mut answers: Vec<String> = all
         .iter()
         .map(|c| {
-            let messages = c["messages"].as_array().unwrap();
-            assert_eq!(messages[0]["role"], "user");
-            assert_eq!(messages[1]["role"], "assistant");
-            messages[1]["text"].as_str().unwrap().to_string()
+            let messages = c.at("messages").as_array().unwrap();
+            assert_eq!(messages[0].at("role"), "user");
+            assert_eq!(messages[1].at("role"), "assistant");
+            messages[1].at("text").as_str().unwrap().to_string()
         })
         .collect();
     answers.sort();

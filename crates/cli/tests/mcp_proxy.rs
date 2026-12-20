@@ -30,14 +30,14 @@ fn run(base: &std::path::Path, proxy: (&str, String), args: &[&str]) -> std::pro
 
 #[test]
 fn cli_mcp_proxy_list_and_login_go_through_the_run_proxy() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     for dir in ["agent", "cwd", "bin"] {
         std::fs::create_dir_all(base.join(dir)).unwrap();
     }
     std::fs::write(
         base.join("agent/mcp.json"),
-        serde_json::json!({"mcpServers": {"remote": {"url": "http://mcp.invalid/mcp"}}}).to_string(),
+        json!({"mcpServers": {"remote": {"url": "http://mcp.invalid/mcp"}}}).to_string(),
     )
     .unwrap();
     let proxy = FakeProxy::requiring_auth();
@@ -65,7 +65,7 @@ fn cli_mcp_proxy_list_and_login_go_through_the_run_proxy() {
 /// commands reach a 127.0.0.1 server directly and the proxy sees nothing.
 #[test]
 fn cli_mcp_proxy_all_proxy_is_not_an_undici_variable() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     for dir in ["agent", "cwd", "bin"] {
         std::fs::create_dir_all(base.join(dir)).unwrap();
@@ -74,7 +74,7 @@ fn cli_mcp_proxy_all_proxy_is_not_an_undici_variable() {
     let url = format!("http://127.0.0.1:{}/mcp", server.port);
     std::fs::write(
         base.join("agent/mcp.json"),
-        serde_json::json!({"mcpServers": {
+        json!({"mcpServers": {
             "remote": {"url": url},
             // A server with its own Authorization header is probed without OAuth.
             "keyed": {"url": url, "headers": {"Authorization": "Bearer fixture-token"}},

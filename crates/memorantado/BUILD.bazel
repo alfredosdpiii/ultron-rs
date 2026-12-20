@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "memorantado",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/blocking-http:blocking_http",
+        "//crates/config",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//crates/kernel-apis:kernel_apis",
+        "//libs/ultron_encoding",
+        "//libs/ultron_json",
+    ],
+)

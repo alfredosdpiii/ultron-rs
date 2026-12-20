@@ -1,5 +1,6 @@
 //! Command-group handlers for [`LinkSession`] (session lifecycle, tree/agents, auth/settings, tools/reports).
 
+use crate::json_ext::JsonExt;
 use super::link::LinkSession;
 use super::support::{
     bash_result, catalog, credentials_saved, export_session, fork_to, import_pi, login_options, pi_agent_dir,
@@ -9,7 +10,7 @@ use super::support::{
 use super::{mark_checkpoints, user_keybindings};
 use interactive::lane::{AgentAction, CatalogRefresh, ForkMessage, LaneCommand, LaneEvent, SessionListing};
 use interactive::run::UiEvent;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::sync::Arc;
 
@@ -111,8 +112,8 @@ impl LinkSession {
                     .into_iter()
                     .flatten()
                     .map(|m| ForkMessage {
-                        entry_id: m["entryId"].as_str().unwrap_or_default().to_string(),
-                        text: m["text"].as_str().unwrap_or_default().to_string(),
+                        entry_id: m.at("entryId").as_str().unwrap_or_default().to_string(),
+                        text: m.at("text").as_str().unwrap_or_default().to_string(),
                     })
                     .collect(),
             )),
@@ -184,7 +185,7 @@ impl LinkSession {
         let leaf = self
             .link
             .op(&Op::Entries { since: None })
-            .map(|e| e.unwrap_or_default()["leafId"].clone());
+            .map(|e| e.unwrap_or_default().at("leafId").clone());
         match leaf {
             Ok(Value::Null) => self.send(LaneEvent::Status("Nothing to clone yet".into())),
             Ok(_) => match fork_to(&mut self.link, json!({"position": "at"})) {
@@ -221,7 +222,7 @@ impl LinkSession {
                 });
                 self.send(LaneEvent::FilesRestored(restored.map(|answer| {
                     answer
-                        .and_then(|a| a["message"].as_str().map(str::to_string))
+                        .and_then(|a| a.at("message").as_str().map(str::to_string))
                         .unwrap_or_default()
                 })));
             }
@@ -293,7 +294,7 @@ impl LinkSession {
                 self.send(LaneEvent::AgentTranscript {
                     id,
                     messages: read.map(|read| {
-                        read.unwrap_or_default()["messages"]
+                        read.unwrap_or_default().at("messages")
                             .as_array()
                             .cloned()
                             .unwrap_or_default()
@@ -311,8 +312,8 @@ impl LinkSession {
                 let read = read.unwrap_or_default();
                 let checkpoints = self.link.op(&Op::Checkpoints).ok().flatten().unwrap_or_default();
                 self.send(LaneEvent::Tree {
-                    tree: mark_checkpoints(read["tree"].clone(), &checkpoints),
-                    leaf: read["leafId"].as_str().map(str::to_string),
+                    tree: mark_checkpoints(read.at("tree").clone(), &checkpoints),
+                    leaf: read.at("leafId").as_str().map(str::to_string),
                 });
             }
             Err(error) => self.send(LaneEvent::Status(format!("Error: {error}"))),
@@ -338,7 +339,7 @@ impl LinkSession {
             self.open();
         }
         self.send(LaneEvent::Navigated(result.map(|answer| {
-            answer.and_then(|a| a["editorText"].as_str().map(str::to_string))
+            answer.and_then(|a| a.at("editorText").as_str().map(str::to_string))
         })));
     }
 
@@ -439,7 +440,7 @@ impl LinkSession {
             Ok(stored) => self.send(LaneEvent::Credentials(
                 stored
                     .into_iter()
-                    .map(|(id, c)| (id, c["type"].as_str().unwrap_or("api_key").to_string()))
+                    .map(|(id, c)| (id, c.at("type").as_str().unwrap_or("api_key").to_string()))
                     .collect(),
             )),
             Err(error) => self.send(LaneEvent::Status(format!(
@@ -653,7 +654,7 @@ impl LinkSession {
             match run {
                 Ok(result) => {
                     let result = result.unwrap_or_default();
-                    for notification in result["notifications"].as_array().into_iter().flatten() {
+                    for notification in result.at("notifications").as_array().into_iter().flatten() {
                         send(LaneEvent::Status(notification.as_str().unwrap_or_default().to_string()));
                     }
                 }

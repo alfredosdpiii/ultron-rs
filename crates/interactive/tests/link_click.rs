@@ -11,8 +11,8 @@ use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneEvent, ModelInfo, SessionOpened};
 use interactive::qol::QolSettings;
 use interactive::render_settings::{self, RenderSettings};
-use serde_json::json;
-use tui::strip_terminal_sequences;
+
+use tui::utils::strip_terminal_sequences;
 
 const URL: &str = "https://example.com/docs?q=1";
 const W: usize = 60;
@@ -52,7 +52,7 @@ fn app(qol: QolSettings, text: &str) -> App {
 }
 
 /// An opener that records the URLs it was asked to open.
-fn recording_opener() -> (tui::UrlOpener, Arc<Mutex<Vec<String>>>) {
+fn recording_opener() -> (tui::fullscreen::UrlOpener, Arc<Mutex<Vec<String>>>) {
     let opened = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&opened);
     (

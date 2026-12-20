@@ -13,11 +13,12 @@
 
 use crate::schedules::SchedulesModule;
 use crate::tasks::TaskHost;
-use serde_json::Value;
+use crate::util::JsonExt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use ultron_json::JsonValue;
 
 /// After a tick that failed (a store write failed) or settled nothing, wait this long before trying again.
 pub const RETRY_MS: i64 = 1000;
@@ -39,7 +40,9 @@ impl TickClock for SystemTickClock {
     }
 
     fn wait_limit(&self, deadline: i64) -> Option<Duration> {
-        Some(Duration::from_millis(deadline.saturating_sub(self.now()).max(0) as u64))
+        Some(Duration::from_millis(
+            deadline.saturating_sub(self.now()).max(0) as u64,
+        ))
     }
 }
 
@@ -81,7 +84,7 @@ impl TickClock for ManualTickClock {
 }
 
 /// Observes every tick's report (`{fired, failed}`) or error.
-pub type TickObserver = Arc<dyn Fn(&Result<Value, String>) + Send + Sync>;
+pub type TickObserver = Arc<dyn Fn(&Result<JsonValue, String>) + Send + Sync>;
 
 #[derive(Default)]
 struct Flags {
@@ -125,7 +128,15 @@ impl ScheduleTicker {
         let (thread_shared, thread_module) = (shared.clone(), module.clone());
         let thread = std::thread::Builder::new()
             .name("ultron-schedule-tick".into())
-            .spawn(move || run(&thread_shared, &thread_module, host.as_ref(), clock.as_ref(), observer))
+            .spawn(move || {
+                run(
+                    &thread_shared,
+                    &thread_module,
+                    host.as_ref(),
+                    clock.as_ref(),
+                    observer,
+                )
+            })
             .ok();
         ScheduleTicker {
             shared,
@@ -172,9 +183,12 @@ fn step_tick(
         Ok(Some(next)) if next <= clock.now() => {
             let report = module.tick(host);
             let settled = report.as_ref().is_ok_and(|report| {
-                ["fired", "failed"]
-                    .iter()
-                    .any(|key| report[*key].as_array().is_some_and(|items| !items.is_empty()))
+                ["fired", "failed"].iter().any(|key| {
+                    report
+                        .at(key)
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                })
             });
             if let Some(observer) = observer {
                 observer(&report);
@@ -190,26 +204,32 @@ fn step_tick(
     }
 }
 
+fn wait_once<'a>(
+    shared: &Shared,
+    flags: std::sync::MutexGuard<'a, Flags>,
+    limit: Option<Duration>,
+) -> std::sync::MutexGuard<'a, Flags> {
+    match limit {
+        None => shared
+            .bell
+            .wait(flags)
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        Some(limit) => shared
+            .bell
+            .wait_timeout(flags, limit)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0,
+    }
+}
+
 fn wait_for_deadline(shared: &Shared, clock: &dyn TickClock, deadline: Option<i64>) {
     let mut flags = jsrt::sync::lock(&shared.flags);
     while !flags.woken && !flags.closed {
-        let limit = deadline.map(|deadline| clock.wait_limit(deadline));
-        match limit {
-            None | Some(None) => {
-                flags = shared
-                    .bell
-                    .wait(flags)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            Some(Some(limit)) if limit.is_zero() => break,
-            Some(Some(limit)) => {
-                flags = shared
-                    .bell
-                    .wait_timeout(flags, limit)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .0;
-            }
+        let limit = deadline.and_then(|deadline| clock.wait_limit(deadline));
+        if limit.is_some_and(|duration| duration.is_zero()) {
+            break;
         }
+        flags = wait_once(shared, flags, limit);
     }
     flags.woken = false;
 }

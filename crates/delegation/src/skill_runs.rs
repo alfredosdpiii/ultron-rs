@@ -26,6 +26,7 @@
 //! `procedure.coverage` summarizes them; `procedure.propose` keeps a proposed procedure skill for the user's
 //! approval ([`crate::procedure::proposals`]).
 
+use crate::json_ext::JsonExt;
 use crate::procedure::{self, Procedure, Step};
 use crate::spawn_contract::{CheckPlace, CheckRunner, Hop, HostCheck, SpawnContract};
 use crate::workspace::{WorkspaceSnapshot, diff_snapshots, snapshot_workspace};
@@ -33,10 +34,10 @@ use host::file_hooks::{CellChanges, CellObserver, inside};
 use kernel::Signal;
 use kernel_apis::util::Clock;
 use kernel_apis::{ApiModule, PinnedSkill, Request, SkillsModule, TaskHost};
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// The record list of the skills module document that holds runs.
 pub const RUNS: &str = "runs";
@@ -89,10 +90,12 @@ impl RunBook {
 
 impl CellObserver for RunBook {
     fn enabled(&self) -> bool {
-        jsrt::sync::lock(&self.runs).values().any(|slot| match slot {
-            Slot::Ready(run) => run.procedure.segments[run.index].writes.is_some(),
-            Slot::Stepping { .. } => false,
-        })
+        jsrt::sync::lock(&self.runs)
+            .values()
+            .any(|slot| match slot {
+                Slot::Ready(run) => run.procedure.segments[run.index].writes.is_some(),
+                Slot::Stepping { .. } => false,
+            })
     }
 
     fn cell_changed(&self, changes: &CellChanges, cwd: &Path, lane: &str) -> Vec<String> {
@@ -152,7 +155,9 @@ pub struct SkillRuns {
 
 fn tail(text: &str) -> String {
     let count = text.chars().count();
-    text.chars().skip(count.saturating_sub(OUTPUT_CHARS)).collect()
+    text.chars()
+        .skip(count.saturating_sub(OUTPUT_CHARS))
+        .collect()
 }
 
 /// What a step decided: passed, failed (a try), or the run must stop for a person.
@@ -170,7 +175,11 @@ impl SkillRuns {
             .ok_or_else(|| "skill procedures are not available in this host".to_string())
     }
 
-    fn place<'a>(&'a self, diff: Option<&'a crate::workspace::WorkspaceDiff>, signal: &'a Signal) -> CheckPlace<'a> {
+    fn place<'a>(
+        &'a self,
+        diff: Option<&'a crate::workspace::WorkspaceDiff>,
+        signal: &'a Signal,
+    ) -> CheckPlace<'a> {
         CheckPlace {
             cwd: Some(&self.cwd),
             env: &self.env,
@@ -218,13 +227,23 @@ impl SkillRuns {
                 hop: Hop::Report,
             }
             .evaluate(None, &self.place(None, signal), &self.runner()?);
-            if report["verdict"] != "verified" {
-                let evidence = report["checks"][0]["evidence"].as_str().unwrap_or_default();
-                return Err(format!("segment {} requires files: {evidence}", segment.name));
+            if report.at("verdict").as_str() != Some("verified") {
+                let evidence = report
+                    .at("checks")
+                    .idx(0)
+                    .at("evidence")
+                    .as_str()
+                    .unwrap_or_default();
+                return Err(format!(
+                    "segment {} requires files: {evidence}",
+                    segment.name
+                ));
             }
         }
         if let Some(needed) = segment.budget_usd {
-            let left = host.usage()?.and_then(|status| status["cost"]["remainingUsd"].as_f64());
+            let left = host
+                .usage()?
+                .and_then(|status| status.at("cost").at("remainingUsd").as_f64());
             if let Some(left) = left.filter(|left| *left < needed) {
                 return Err(format!(
                     "segment {} requires ${needed} of budget and ${left} is left",
@@ -254,9 +273,16 @@ impl SkillRuns {
 
     /// End `run` with `outcome`: its record is completed and the lane is free again. A record that cannot be
     /// written leaves the run in the book (its record still says running), so it can be ended again.
-    fn finish(&self, lane: &str, mut run: Run, outcome: &str, reason: Option<String>) -> Result<Value, String> {
+    fn finish(
+        &self,
+        lane: &str,
+        mut run: Run,
+        outcome: &str,
+        reason: Option<String>,
+    ) -> Result<Value, String> {
         let ended = (self.now)();
-        let outputs = jsrt::hash::sha256_hex(serde_json::to_string(&run.results).unwrap_or_default());
+        let outputs =
+            jsrt::hash::sha256_hex(ultron_json::stringify(&Value::from(run.results.clone())));
         let recorded = self.record(
             &run,
             json!({"outcome": outcome, "reason": reason, "segments": run.results, "output_digest": outputs,
@@ -269,8 +295,8 @@ impl SkillRuns {
         jsrt::sync::lock(&self.book.runs).remove(lane);
         run.stepped = false;
         let mut status = self.status(&run, outcome);
-        status["reason"] = json!(reason);
-        status["output_digest"] = json!(outputs);
+        status.set("reason", json!(reason));
+        status.set("output_digest", json!(outputs));
         Ok(status)
     }
 
@@ -280,8 +306,14 @@ impl SkillRuns {
             return Ok(());
         };
         let (skill, id, segment) = match slot {
-            Slot::Ready(run) => (&run.skill.name, &run.id, &run.procedure.segments[run.index].name),
-            Slot::Stepping { id, skill, segment, .. } => (skill, id, segment),
+            Slot::Ready(run) => (
+                &run.skill.name,
+                &run.id,
+                &run.procedure.segments[run.index].name,
+            ),
+            Slot::Stepping {
+                id, skill, segment, ..
+            } => (skill, id, segment),
         };
         Err(format!(
             "This lane is running skill {skill} (run {id}, segment {segment}): finish it or abort it first"
@@ -316,9 +348,11 @@ impl SkillRuns {
         input: &Value,
     ) -> Result<(PinnedSkill, Procedure), String> {
         let skill = self.skills.pinned_skill(name, version)?;
-        let raw = procedure::raw_of(&skill.content)?
-            .ok_or_else(|| format!("Skill {name} has no procedure: read it with skills.load and follow its steps"))?;
-        let procedure = procedure::parse(&raw, input).map_err(|error| format!("Skill {name}: {error}"))?;
+        let raw = procedure::raw_of(&skill.content)?.ok_or_else(|| {
+            format!("Skill {name} has no procedure: read it with skills.load and follow its steps")
+        })?;
+        let procedure =
+            procedure::parse(&raw, input).map_err(|error| format!("Skill {name}: {error}"))?;
         Ok((skill, procedure))
     }
 
@@ -340,7 +374,7 @@ impl SkillRuns {
             "path": run.skill.file_path,
             "lane": request.lane,
             "caller_task_id": request.caller_task,
-            "input_digest": jsrt::hash::sha256_hex(serde_json::to_string(&input).unwrap_or_default()),
+            "input_digest": jsrt::hash::sha256_hex(ultron_json::stringify(&input)),
             "outcome": "running",
             "segments": [],
         });
@@ -353,9 +387,19 @@ impl SkillRuns {
         Ok(status)
     }
 
-    fn judge(&self, run: &Run, request: &Request<'_>, state: Option<&Value>) -> Result<Decision, String> {
+    fn judge(
+        &self,
+        run: &Run,
+        request: &Request<'_>,
+        state: Option<&Value>,
+    ) -> Result<Decision, String> {
         let segment = &run.procedure.segments[run.index];
-        let Step::Judge { kind, questions, pass } = &segment.step else {
+        let Step::Judge {
+            kind,
+            questions,
+            pass,
+        } = &segment.step
+        else {
             unreachable!("a judge step")
         };
         let statement = match state {
@@ -370,10 +414,11 @@ impl SkillRuns {
         };
         let state = json!({"skill": run.skill.name, "segment": segment.name, "goal": segment.goal,
                            "statement": statement, "evidence": run.evidence});
-        let payload: Map<String, Value> = json!({"state": state.to_string(), "questions": questions, "kind": kind})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let payload: Map =
+            json!({"state": state.to_string(), "questions": questions, "kind": kind})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
         let verdict = self.judge.handle(&Request {
             kind: "judge.decide",
             payload: &payload,
@@ -382,15 +427,15 @@ impl SkillRuns {
             host: request.host,
             signal: request.signal,
         })?;
-        let rung = verdict["rung"].as_str().unwrap_or("abstained");
-        let summary = json!({"rung": rung, "backend": verdict["backend"], "model": verdict["model"],
-                             "answers": verdict["answers"], "reason": verdict["reason"], "pass": pass});
-        if verdict["settled"] != true {
+        let rung = verdict.at("rung").as_str().unwrap_or("abstained");
+        let summary = json!({"rung": rung, "backend": verdict.at("backend"), "model": verdict.at("model"),
+                             "answers": verdict.at("answers"), "reason": verdict.at("reason"), "pass": pass});
+        if verdict.at("settled").as_bool() != Some(true) {
             return Ok(Decision::Review(summary));
         }
         let holds = pass
             .iter()
-            .all(|(question, wanted)| &verdict["answers"][question]["value"] == wanted);
+            .all(|(question, wanted)| verdict.at("answers").at(question).at("value") == wanted);
         Ok(match holds {
             true => Decision::Pass(summary),
             false => Decision::Fail(summary),
@@ -399,7 +444,12 @@ impl SkillRuns {
 
     fn agent(&self, run: &Run, request: &Request<'_>) -> Result<Decision, String> {
         let segment = &run.procedure.segments[run.index];
-        let Step::Agent { brief, model, checks } = &segment.step else {
+        let Step::Agent {
+            brief,
+            model,
+            checks,
+        } = &segment.step
+        else {
             unreachable!("an agent step")
         };
         let mut prompt = format!("{brief}\n\nGoal: {}", segment.goal);
@@ -408,10 +458,10 @@ impl SkillRuns {
             prompt.push_str(&format!(
                 "\n\nWhen you end, the host checks your work itself: {}{}",
                 json!(described),
-                segment
-                    .writes
-                    .as_ref()
-                    .map_or_default(|globs| format!("; change only files matching {}", json!(globs)))
+                segment.writes.as_ref().map_or_else(Default::default, |globs| format!(
+                    "; change only files matching {}",
+                    json!(globs)
+                ))
             ));
         }
         let task = request.host.spawn(
@@ -423,13 +473,20 @@ impl SkillRuns {
             }),
             request.caller_task,
         )?;
-        let task_id = task["id"].as_str().unwrap_or_default().to_string();
+        let task_id = task.at("id").as_str().unwrap_or_default().to_string();
         let result = request.host.result(&task_id)?;
-        let report = self.evaluate(&segment.writes, checks.clone(), &run.baseline, request.signal)?;
-        let summary = json!({"task_id": task_id, "model": model, "status": result["status"],
-                             "value": result["value"], "contract": report});
+        let report = self.evaluate(
+            &segment.writes,
+            checks.clone(),
+            &run.baseline,
+            request.signal,
+        )?;
+        let summary = json!({"task_id": task_id, "model": model, "status": result.at("status"),
+                             "value": result.at("value"), "contract": report});
         Ok(
-            match result["status"] == "succeeded" && report["verdict"] == "verified" {
+            match result.at("status").as_str() == Some("succeeded")
+                && report.at("verdict").as_str() == Some("verified")
+            {
                 true => Decision::Pass(summary),
                 false => Decision::Fail(summary),
             },
@@ -499,15 +556,16 @@ impl SkillRuns {
         signal: &Signal,
     ) -> Result<Decision, String> {
         let report = self.evaluate(&segment.writes, vec![check.clone()], &run.baseline, signal)?;
-        let entry = report["checks"]
+        let entry = report
+            .at("checks")
             .as_array()
             .and_then(|checks| checks.last())
             .cloned()
             .unwrap_or(Value::Null);
-        run.evidence = json!({"segment": segment.name, "check": entry["check"], "exit_code": entry["exit_code"],
-                              "stdout": tail(entry["stdout"].as_str().unwrap_or_default()),
-                              "stderr": tail(entry["stderr"].as_str().unwrap_or_default())});
-        Ok(match report["verdict"] == "verified" {
+        run.evidence = json!({"segment": segment.name, "check": entry.at("check"), "exit_code": entry.at("exit_code"),
+                              "stdout": tail(entry.at("stdout").as_str().unwrap_or_default()),
+                              "stderr": tail(entry.at("stderr").as_str().unwrap_or_default())});
+        Ok(match report.at("verdict").as_str() == Some("verified") {
             true => Decision::Pass(report),
             false => Decision::Fail(report),
         })
@@ -523,8 +581,9 @@ impl SkillRuns {
         let decision = self.judge(run, request, state)?;
         match (decision, &segment.writes) {
             (Decision::Pass(summary), Some(_)) => {
-                let report = self.evaluate(&segment.writes, Vec::new(), &run.baseline, request.signal)?;
-                Ok(match report["verdict"] == "verified" {
+                let report =
+                    self.evaluate(&segment.writes, Vec::new(), &run.baseline, request.signal)?;
+                Ok(match report.at("verdict").as_str() == Some("verified") {
                     true => Decision::Pass(summary),
                     false => Decision::Fail(json!({"judge": summary, "contract": report})),
                 })
@@ -534,7 +593,12 @@ impl SkillRuns {
     }
 
     /// The segment's step, then the boundary violations the lane's cells showed since its last step.
-    fn decide(&self, run: &mut Run, request: &Request<'_>, state: Option<&Value>) -> Result<Decision, String> {
+    fn decide(
+        &self,
+        run: &mut Run,
+        request: &Request<'_>,
+        state: Option<&Value>,
+    ) -> Result<Decision, String> {
         let segment = run.procedure.segments[run.index].clone();
         let decision = match &segment.step {
             Step::Check(check) => self.decide_check_step(run, &segment, check, request.signal)?,
@@ -563,13 +627,13 @@ impl SkillRuns {
         let step = json!({"passed": true, "evidence": evidence});
         if run.index + 1 == run.procedure.segments.len() {
             let mut status = self.final_check(lane, run, request.signal)?;
-            status["step"] = step;
+            status.set("step", step);
             return Ok(status);
         }
         run.index += 1;
         if let Err(reason) = self.enter(&mut run, request.host, request.signal) {
             let mut status = self.finish(lane, run, "blocked", Some(reason))?;
-            status["step"] = step;
+            status.set("step", step);
             return Ok(status);
         }
         let recorded = self.record(
@@ -577,12 +641,17 @@ impl SkillRuns {
             json!({"at_segment": run.procedure.segments[run.index].name, "segments": run.results}),
         );
         let mut status = self.status(&run, "running");
-        status["step"] = step;
+        status.set("step", step);
         self.book.put(lane, run);
         recorded.map(|()| status)
     }
 
-    fn advance(&self, request: &Request<'_>, mut run: Run, decision: Decision) -> Result<Value, String> {
+    fn advance(
+        &self,
+        request: &Request<'_>,
+        mut run: Run,
+        decision: Decision,
+    ) -> Result<Value, String> {
         let lane = request.lane;
         let segment = run.procedure.segments[run.index].clone();
         run.tries += 1;
@@ -595,22 +664,33 @@ impl SkillRuns {
         match decision {
             Decision::Review(_) => {
                 run.results.push(result);
-                let mut status = self.finish(lane, run, "needs_review", Some("the judge is unsure".into()))?;
-                status["step"] = json!({"passed": false, "evidence": evidence});
+                let mut status = self.finish(
+                    lane,
+                    run,
+                    "needs_review",
+                    Some("the judge is unsure".into()),
+                )?;
+                status.set("step", json!({"passed": false, "evidence": evidence}));
                 Ok(status)
             }
             Decision::Fail(_) if run.tries < segment.max_iters => {
-                let recorded = self.record(&run, json!({"at_segment": segment.name, "segments": run.results}));
+                let recorded = self.record(
+                    &run,
+                    json!({"at_segment": segment.name, "segments": run.results}),
+                );
                 let mut status = self.status(&run, "running");
-                status["step"] = json!({"passed": false, "evidence": evidence});
+                status.set("step", json!({"passed": false, "evidence": evidence}));
                 self.book.put(lane, run);
                 recorded.map(|()| status)
             }
             Decision::Fail(_) => {
                 run.results.push(result);
-                let reason = format!("segment {} failed {} times", segment.name, segment.max_iters);
+                let reason = format!(
+                    "segment {} failed {} times",
+                    segment.name, segment.max_iters
+                );
                 let mut status = self.finish(lane, run, "failed", Some(reason))?;
-                status["step"] = json!({"passed": false, "evidence": evidence});
+                status.set("step", json!({"passed": false, "evidence": evidence}));
                 Ok(status)
             }
             Decision::Pass(_) => self.advance_pass(request, run, result, evidence),
@@ -619,7 +699,11 @@ impl SkillRuns {
 
     /// The host runs the final check again; the run passes only if it passes again.
     fn final_check(&self, lane: &str, run: Run, signal: &Signal) -> Result<Value, String> {
-        let Some((index, check)) = run.procedure.final_check().map(|(index, check)| (index, check.clone())) else {
+        let Some((index, check)) = run
+            .procedure
+            .final_check()
+            .map(|(index, check)| (index, check.clone()))
+        else {
             return self.finish(lane, run, "passed", None);
         };
         let report = SpawnContract {
@@ -629,13 +713,13 @@ impl SkillRuns {
             hop: Hop::Report,
         }
         .evaluate(None, &self.place(None, signal), &self.runner()?);
-        if report["verdict"] == "verified" {
+        if report.at("verdict").as_str() == Some("verified") {
             return self.finish(lane, run, "passed", None);
         }
         let segment = run.procedure.segments[index].name.clone();
         let reason = format!(
             "segment {segment}'s check passed during the run but not when the host ran it again at the end: {}",
-            report["failed"]
+            report.at("failed")
         );
         self.finish(lane, run, "final_check_mismatch", Some(reason))
     }
@@ -662,7 +746,10 @@ impl SkillRuns {
                     ..
                 }) if *stepping == id => {
                     *abort = Some(reason.clone());
-                    return Ok(json!({"run": id, "name": skill, "outcome": "aborting", "reason": reason}));
+                    let skill_name = skill.as_str();
+                    return Ok(
+                        json!({"run": id, "name": skill_name, "outcome": "aborting", "reason": reason}),
+                    );
                 }
                 _ => return Err(format!("No skill run {id} is in progress on this lane")),
             }
@@ -699,13 +786,17 @@ impl SkillRuns {
         let ended = (self.now)();
         let mut marked = 0;
         for record in self.skills.records(RUNS)? {
-            let Some(id) = record["id"].as_str().filter(|id| !live.iter().any(|live| live == id)) else {
+            let Some(id) = record
+                .at("id")
+                .as_str()
+                .filter(|id| !live.iter().any(|live| live == id))
+            else {
                 continue;
             };
-            if record["outcome"] != "running" {
+            if record.at("outcome").as_str() != Some("running") {
                 continue;
             }
-            let at = record["at"].as_i64().unwrap_or(ended);
+            let at = record.at("at").as_i64().unwrap_or(ended);
             self.skills.upsert(
                 RUNS,
                 &json!({"id": id}),
@@ -721,7 +812,11 @@ impl SkillRuns {
         kernel::ops::fields("procedure.propose", request.payload)?;
         let name = jsrt::payload::nonempty_string(request.payload.get("name"), "name")?;
         let content = jsrt::payload::nonempty_string(request.payload.get("content"), "content")?;
-        let evidence = request.payload.get("evidence").cloned().unwrap_or(Value::Null);
+        let evidence = request
+            .payload
+            .get("evidence")
+            .cloned()
+            .unwrap_or(Value::Null);
         procedure::proposals::propose(
             &self.proposals,
             &name,
@@ -734,7 +829,7 @@ impl SkillRuns {
 
     fn mined_list(&self, request: &Request<'_>) -> Result<Value, String> {
         kernel::ops::fields("procedure.mined", request.payload)?;
-        let procedures: Vec<Value> = self.mined.as_ref().map_or_default(|store| {
+        let procedures: Vec<Value> = self.mined.as_ref().map_or_else(Default::default, |store| {
             store
                 .list()
                 .iter()

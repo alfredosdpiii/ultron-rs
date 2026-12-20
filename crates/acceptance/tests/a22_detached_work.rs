@@ -12,7 +12,8 @@
 use crate::common;
 
 use common::{Install, Provider, Reply, Request, rpc_tool_results};
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -76,13 +77,13 @@ fn owned(needle: &Path) -> Vec<(u32, String)> {
 }
 
 fn text_of(message: &Value) -> String {
-    match &message["content"] {
+    match message.at("content").as_value() {
         Value::String(text) => text.clone(),
         content => content
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|c| c["text"].as_str())
+            .filter_map(|c| c.at("text").as_str())
             .collect(),
     }
 }
@@ -168,9 +169,9 @@ impl Fixture {
                 .find(|u| !u.starts_with("[clock] "))
                 .cloned()
                 .unwrap_or_default();
-            let last_role = request.body["messages"].as_array().unwrap().last().unwrap()["role"].clone();
+            let last_role = request.body.at("messages").as_array().unwrap().last().unwrap().at("role").clone();
             if users.iter().any(|u| u == LONG_PROMPT) {
-                if last_role == "tool" {
+                if last_role.as_str() == Some("tool") {
                     let mut state = long_state.0.lock().unwrap();
                     state.tool_results += 1;
                     state.completed = true;
@@ -193,7 +194,7 @@ impl Fixture {
                 return reply;
             }
             let last = users.last().cloned().unwrap_or_default();
-            if last_role == "tool" {
+            if last_role.as_str() == Some("tool") {
                 return Reply::Text("turn done".into());
             }
             if last == ROOT_PROMPT {
@@ -254,7 +255,7 @@ impl Fixture {
     fn expect_long_turn_completed(&self, messages: &[Value]) {
         let answers: Vec<String> = messages
             .iter()
-            .filter(|m| m["role"] == "assistant")
+            .filter(|m| m.at("role") == "assistant")
             .map(text_of)
             .collect();
         assert!(
@@ -283,7 +284,7 @@ impl Fixture {
         let mut first = self.client();
         first.mark();
         first
-            .send(serde_json::json!({"type": "prompt", "message": ROOT_PROMPT}))
+            .send(json!({"type": "prompt", "message": ROOT_PROMPT}))
             .unwrap();
         poll(HANG, || self.child_requests(), |n| *n == 1);
         assert_eq!(self.child_requests(), 1);
@@ -298,7 +299,7 @@ impl Fixture {
             Option::is_some,
         )
         .expect("a JOB line");
-        let job: Value = serde_json::from_str(&line[4..]).unwrap();
+        let job: Value = ultron_json::parse(&line[4..]).unwrap();
         let workers = worker_pids(self.root());
         assert_eq!(workers.len(), 1, "{workers:?}");
 
@@ -315,7 +316,7 @@ impl Fixture {
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(worker_pids(self.root()), workers);
         assert!(!self.child_completed());
-        (job["id"].as_str().unwrap().to_string(), workers[0])
+        (job.at("id").as_str().unwrap().to_string(), workers[0])
     }
 
     /// Read the child's durable result through a scripted `rlm` call in `client`.
@@ -327,9 +328,9 @@ impl Fixture {
             .flat_map(|t| t.lines().map(str::to_string).collect::<Vec<_>>())
             .rfind(|l| l.starts_with("RESULT "))
             .unwrap_or_else(|| panic!("no RESULT line in {tools:?}"));
-        let result: Value = serde_json::from_str(&line[7..]).unwrap();
+        let result: Value = ultron_json::parse(&line[7..]).unwrap();
         assert_eq!(
-            (&result["status"], &result["value"]),
+            (result.at("status").as_value(), result.at("value").as_value()),
             (&"succeeded".into(), &CHILD_RESULT.into())
         );
     }
@@ -346,7 +347,7 @@ impl Fixture {
                 .iter()
                 .rfind(|l| l.starts_with(prefix))
                 .unwrap_or_else(|| panic!("no {prefix} line in {lines:?}"));
-            serde_json::from_str(&line[prefix.len()..]).unwrap()
+            ultron_json::parse(&line[prefix.len()..]).unwrap()
         };
         (find("RESULTS "), find("LIST "))
     }
@@ -394,7 +395,7 @@ fn acceptance_a22_a_background_child_keeps_running_after_its_client_quits_and_a_
     // Its completion continues the root's run (a child_done event). Wait for this client to see that run settle:
     // the client refuses a prompt while it still sees a run, and `get_state` (the worker's view) can say idle
     // before the run's end reaches the client, which then refused the prompt as "already processing".
-    second.wait_for(&|l| l["type"] == "agent_settled", HANG).unwrap();
+    second.wait_for(&|l| l.at("type") == "agent_settled", HANG).unwrap();
     f.collect(&mut second, &id);
     f.quit_and_expect_clean(second, Duration::from_secs(15));
 }
@@ -414,7 +415,7 @@ fn acceptance_a22_detached_work_finishes_with_no_client_retires_and_stays_durabl
     let messages = later.get_messages().unwrap();
     let event = messages
         .iter()
-        .filter(|m| m["role"] == "user" || m["role"] == "custom")
+        .filter(|m| m.at("role") == "user" || m.at("role") == "custom")
         .map(Value::to_string)
         .find(|m| m.contains("child_done"))
         .unwrap_or_else(|| panic!("no child_done event in {messages:#?}"));
@@ -445,7 +446,7 @@ fn root_turn_in_flight_when_its_client_quits(quit: &str, session: &str) {
     let f = Fixture::new(session);
     let mut first = f.client();
     first
-        .send(serde_json::json!({"type": "prompt", "message": LONG_PROMPT}))
+        .send(json!({"type": "prompt", "message": LONG_PROMPT}))
         .unwrap();
     poll(HANG, || f.long().0, |n| *n == 1);
     let workers = worker_pids(f.root());
@@ -478,7 +479,7 @@ fn root_turn_in_flight_when_its_client_quits(quit: &str, session: &str) {
             |messages| {
                 messages
                     .iter()
-                    .any(|m| m["role"] == "assistant" && text_of(m).starts_with(LONG_RESULT))
+                    .any(|m| m.at("role") == "assistant" && text_of(m).starts_with(LONG_RESULT))
             },
         );
         f.expect_long_turn_completed(&messages);
@@ -517,13 +518,13 @@ fn acceptance_a22_an_explicit_abort_still_stops_the_root_turn() {
     let f = Fixture::new("a22a22a2-0000-4000-8000-000000000014");
     let mut client = f.client();
     client
-        .send(serde_json::json!({"type": "prompt", "message": LONG_PROMPT}))
+        .send(json!({"type": "prompt", "message": LONG_PROMPT}))
         .unwrap();
     poll(HANG, || f.long().0, |n| *n == 1);
-    client.send(serde_json::json!({"type": "abort"})).unwrap();
+    client.send(json!({"type": "abort"})).unwrap();
     assert!(poll(
         Duration::from_secs(10),
-        || client.get_state().unwrap()["isStreaming"] == false,
+        || client.get_state().unwrap().at("isStreaming") == false,
         |idle| *idle
     ));
     f.release_long.open();
@@ -534,7 +535,7 @@ fn acceptance_a22_an_explicit_abort_still_stops_the_root_turn() {
     assert!(
         !messages
             .iter()
-            .any(|m| m["role"] == "assistant" && text_of(m).contains(LONG_RESULT)),
+            .any(|m| m.at("role") == "assistant" && text_of(m).contains(LONG_RESULT)),
         "{messages:?}"
     );
     f.quit_and_expect_clean(client, Duration::from_secs(5));
@@ -582,7 +583,7 @@ fn acceptance_a22_a_client_restarted_right_after_a_hard_kill_reattaches_to_the_b
     f.release.open();
     assert!(poll(HANG, || f.child_completed(), |d| *d));
     // The child_done run settles in this client before it prompts (see the reattach test).
-    second.wait_for(&|l| l["type"] == "agent_settled", HANG).unwrap();
+    second.wait_for(&|l| l.at("type") == "agent_settled", HANG).unwrap();
     f.collect(&mut second, &id);
     assert_eq!(f.child_requests(), 1);
     f.quit_and_expect_clean(second, Duration::from_secs(15));
@@ -614,7 +615,7 @@ fn acceptance_a22_a_running_child_survives_a_worker_kill_and_its_result_stays_co
     let f = Fixture::new("a22a22a2-0000-4000-8000-000000000019");
     let mut client = f.client();
     client
-        .send(serde_json::json!({"type": "prompt", "message": ROOT_PROMPT}))
+        .send(json!({"type": "prompt", "message": ROOT_PROMPT}))
         .unwrap();
     poll(HANG, || f.child_requests(), |n| *n == 1);
     let id = poll(
@@ -628,7 +629,7 @@ fn acceptance_a22_a_running_child_survives_a_worker_kill_and_its_result_stays_co
         Option::is_some,
     )
     .map(|line| {
-        serde_json::from_str::<Value>(&line[4..]).unwrap()["id"]
+        ultron_json::parse(&line[4..]).unwrap().at("id").as_value()
             .as_str()
             .unwrap()
             .to_string()
@@ -667,20 +668,20 @@ fn acceptance_a22_a_running_child_survives_a_worker_kill_and_its_result_stays_co
         |messages| {
             messages
                 .iter()
-                .any(|m| (m["role"] == "user" || m["role"] == "custom") && m.to_string().contains("child_done"))
-                && messages.last().is_some_and(|m| m["role"] == "assistant")
+                .any(|m| (m.at("role") == "user" || m.at("role") == "custom") && m.to_string().contains("child_done"))
+                && messages.last().is_some_and(|m| m.at("role") == "assistant")
         },
     );
     let event = messages
         .iter()
-        .filter(|m| m["role"] == "user" || m["role"] == "custom")
+        .filter(|m| m.at("role") == "user" || m.at("role") == "custom")
         .map(Value::to_string)
         .find(|m| m.contains("child_done"))
         .unwrap_or_else(|| panic!("no child_done event in {messages:#?}"));
     assert!(event.contains(&id) && event.contains(CHILD_RESULT), "{event}");
     poll(
         HANG,
-        || client.get_state().is_ok_and(|s| s["isStreaming"] == false),
+        || client.get_state().is_ok_and(|s| s.at("isStreaming") == false),
         |idle| *idle,
     );
     f.collect(&mut client, &id);
@@ -691,8 +692,8 @@ fn acceptance_a22_a_running_child_survives_a_worker_kill_and_its_result_stays_co
     );
     let listed = list.as_array().unwrap();
     assert_eq!(listed.len(), 1, "{list}");
-    assert_eq!(listed[0]["id"], id);
-    assert_eq!(listed[0]["result"]["value"], CHILD_RESULT);
+    assert_eq!(listed[0].at("id"), id);
+    assert_eq!(listed[0].at("result").at("value"), CHILD_RESULT);
     assert_eq!(f.child_requests(), 2);
     f.quit_and_expect_clean(client, Duration::from_secs(15));
 }

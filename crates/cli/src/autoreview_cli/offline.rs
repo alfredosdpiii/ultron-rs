@@ -1,5 +1,6 @@
 //! Offline review, benchmark eval, JSON formatting, and label/register commands for `ultron autoreview`.
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 /// `describeModels`: the model each stage runs on, with its thinking level.
@@ -44,7 +45,7 @@ pub fn describe_models(config: &AutoreviewConfig) -> Vec<String> {
 }
 
 /// `describeStages`: "; map 1 s, tests 20 s, find 31 s" from the per-stage milliseconds (zero stages left out).
-pub fn describe_stages(stages: Option<&Map<String, Value>>) -> String {
+pub fn describe_stages(stages: Option<&Map>) -> String {
     let Some(stages) = stages else {
         return String::new();
     };
@@ -64,28 +65,28 @@ pub fn describe_stages(stages: Option<&Map<String, Value>>) -> String {
 }
 
 /// Present (even null): the TS `x === undefined ? {} : {key: x}`.
-fn put_present(out: &mut Map<String, Value>, key: &str, from: &Map<String, Value>, field: &str) {
+fn put_present(out: &mut Map, key: &str, from: &Map, field: &str) {
     if let Some(value) = from.get(field) {
         out.insert(key.into(), value.clone());
     }
 }
 
 /// `from[key]` copied when `wanted` says it carries something.
-fn put_when(out: &mut Map<String, Value>, key: &str, from: &Map<String, Value>, wanted: impl Fn(&Value) -> bool) {
+fn put_when(out: &mut Map, key: &str, from: &Map, wanted: impl Fn(&Value) -> bool) {
     if let Some(value) = from.get(key).filter(|value| wanted(value)) {
         out.insert(key.into(), value.clone());
     }
 }
 
 /// `x ?? fallback`: a missing or null value takes the fallback.
-fn or_else(from: &Map<String, Value>, field: &str, fallback: Value) -> Value {
+fn or_else(from: &Map, field: &str, fallback: Value) -> Value {
     match from.get(field) {
         None | Some(Value::Null) => fallback,
         Some(value) => value.clone(),
     }
 }
 
-fn object<'a>(value: Option<&'a Value>, empty: &'a Map<String, Value>) -> &'a Map<String, Value> {
+fn object<'a>(value: Option<&'a Value>, empty: &'a Map) -> &'a Map {
     value.and_then(Value::as_object).unwrap_or(empty)
 }
 
@@ -102,7 +103,7 @@ fn format_offline_finding(
     inline: &HashSet<usize>,
     in_body: &HashSet<usize>,
     ranks: &HashMap<usize, usize>,
-    empty: &Map<String, Value>,
+    empty: &Map,
 ) -> Value {
     let finding = object(Some(finding), empty);
     let text = |field: &str| finding.get(field).and_then(Value::as_str);
@@ -150,7 +151,7 @@ fn format_offline_finding(
     Value::Object(out)
 }
 
-fn format_offline_dropped(result: &Map<String, Value>, empty: &Map<String, Value>) -> Map<String, Value> {
+fn format_offline_dropped(result: &Map, empty: &Map) -> Map {
     let dropped_in = object(result.get("dropped"), empty);
     let mut dropped = Map::new();
     put_present(&mut dropped, "rejected", dropped_in, "rejected");
@@ -168,7 +169,7 @@ fn format_offline_dropped(result: &Map<String, Value>, empty: &Map<String, Value
     dropped
 }
 
-fn format_offline_timing(timing_in: &Map<String, Value>, startup_ms: Option<u64>) -> Map<String, Value> {
+fn format_offline_timing(timing_in: &Map, startup_ms: Option<u64>) -> Map {
     let mut timing = Map::new();
     for key in ["totalMs", "scopeMs", "findMs", "verifyMs"] {
         put_present(&mut timing, key, timing_in, key);
@@ -190,7 +191,7 @@ fn format_offline_timing(timing_in: &Map<String, Value>, startup_ms: Option<u64>
     timing
 }
 
-fn format_offline_usage(result: &Map<String, Value>, empty: &Map<String, Value>) -> Map<String, Value> {
+fn format_offline_usage(result: &Map, empty: &Map) -> Map {
     let usage_in = object(result.get("usage"), empty);
     let mut usage = Map::new();
     put_present(&mut usage, "inputTokens", usage_in, "inputTokens");
@@ -201,7 +202,7 @@ fn format_offline_usage(result: &Map<String, Value>, empty: &Map<String, Value>)
         usage.insert("byPhase".into(), by_phase.clone());
     }
     put_when(&mut usage, "judge", usage_in, |judge| {
-        judge["calls"].as_u64().is_some_and(|n| n > 0)
+        judge.at("calls").as_u64().is_some_and(|n| n > 0)
     });
     usage
 }
@@ -242,7 +243,7 @@ pub fn offline_json(
     let findings: Vec<Value> = result
         .get("findings")
         .and_then(Value::as_array)
-        .map_or_default(Vec::as_slice)
+        .map_or(&[][..], Vec::as_slice)
         .iter()
         .enumerate()
         .map(|(index, finding)| format_offline_finding(index, finding, &inline, &in_body, &ranks, &empty))
@@ -254,7 +255,7 @@ pub fn offline_json(
     let assurance: Vec<String> = result
         .get("assurance")
         .and_then(Value::as_array)
-        .map_or_default(|items| items.iter().map(js_text).collect());
+        .map_or_else(Default::default, |items| items.iter().map(js_text).collect());
     let program = match result.get("program") {
         None | Some(Value::Null) => Value::Null,
         Some(program) => {
@@ -264,7 +265,7 @@ pub fn offline_json(
         }
     };
     let mut out = Map::new();
-    out.insert("verdict".into(), serde_json::to_value(verdict).unwrap_or(Value::Null));
+    out.insert("verdict".into(), ultron_json::JsonEncode::to_json(&verdict));
     put_present(&mut out, "complete", result, "complete");
     out.insert("findings".into(), Value::Array(findings));
     put_present(&mut out, "preexisting", result, "preexisting");
@@ -302,11 +303,11 @@ pub fn offline_json(
     }
     out.insert("program".into(), program);
     put_when(&mut out, "static", result, |found| {
-        found["findings"].as_u64().is_some_and(|n| n > 0)
-            || found["contradicted"].as_array().is_some_and(|items| !items.is_empty())
+        found.at("findings").as_u64().is_some_and(|n| n > 0)
+            || found.at("contradicted").as_array().is_some_and(|items| !items.is_empty())
     });
     put_when(&mut out, "blind", result, |blind| {
-        blind["asked"].as_u64().is_some_and(|n| n > 0)
+        blind.at("asked").as_u64().is_some_and(|n| n > 0)
     });
     out.insert("notChecked".into(), array_copy(result.get("notChecked")));
     Ok(Value::Object(out))
@@ -363,7 +364,7 @@ fn write_register_proposals(
         let written = json!({
             "note": "Loki rules proposed from review rules that findings keep citing and people keep accepting. \
                      Nothing here is applied: add an approved tuple to loki-guardrails rules.",
-            "proposals": proposals,
+            "proposals": proposals.to_vec(),
         });
         std::fs::create_dir_all(&paths.dir).map_err(io)?;
         std::fs::write(&file, jsrt::json::stringify_indented(&written, " ")).map_err(io)?;
@@ -446,14 +447,14 @@ fn load_label_cases(
 ) -> Result<Vec<(review::eval_labels::LabelCase, review::eval_labels::Recorded)>, Failure> {
     let text = std::fs::read_to_string(path).map_err(|error| Failure::Error(format!("{}: {error}", path.display())))?;
     let labels: review::eval_labels::Labels =
-        serde_json::from_str(&text).map_err(|error| Failure::Error(format!("{}: {error}", path.display())))?;
-    let base = path.parent().map_or_default(PathBuf::from);
+        ultron_json::from_json_str(&text).map_err(|error| Failure::Error(format!("{}: {error}", path.display())))?;
+    let base = path.parent().map_or_else(PathBuf::new, PathBuf::from);
     let mut cases = Vec::new();
     for case in labels.cases {
         let file = base.join(&case.record);
         let raw: Value = std::fs::read_to_string(&file)
             .map_err(|error| error.to_string())
-            .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
+            .and_then(|text| ultron_json::from_json_str(&text).map_err(|error| error.to_string()))
             .map_err(|error| Failure::Error(format!("{}: {error}", file.display())))?;
         let recorded = review::eval_labels::parse_record(&raw)
             .map_err(|error| Failure::Error(format!("{}: {error}", file.display())))?;
@@ -558,7 +559,7 @@ fn filter_eval_cases(cases: &mut Vec<review::eval::Case>, only: Option<&[String]
 fn write_eval_list(parsed: &Parsed, cases: &[review::eval::Case], out: &mut dyn Write) -> Result<i32, Failure> {
     let io = |error: std::io::Error| Failure::Error(error.to_string());
     if parsed.json {
-        writeln!(out, "{}", json!({ "cases": cases })).map_err(io)?;
+        writeln!(out, "{}", json!({ "cases": cases.to_vec() })).map_err(io)?;
         return Ok(0);
     }
     for case in cases {
@@ -661,15 +662,15 @@ fn score_eval_results(
     let mut scored = Vec::new();
     let mut rows = Vec::new();
     for (case, result) in cases.iter().zip(results) {
-        let mut row = serde_json::to_value(case).unwrap_or(Value::Null);
+        let mut row = ultron_json::JsonEncode::to_json(case);
         match result {
             Some(Ok(typed)) => {
                 let got = review::eval::score(case, &typed, block_at);
-                row["score"] = serde_json::to_value(&got).unwrap_or(Value::Null);
+                row.set("score", ultron_json::JsonEncode::to_json(&got));
                 scored.push((case.clone(), got));
             }
-            Some(Err(error)) => row["error"] = error.into(),
-            None => row["error"] = "not reviewed".into(),
+            Some(Err(error)) => row.set("error", error.into()),
+            None => row.set("error", "not reviewed".into()),
         }
         rows.push(row);
     }
@@ -700,7 +701,7 @@ fn write_eval_report(
         .map_err(io)?;
     if parsed.json {
         let mut shown = document;
-        shown["report"] = report.display().to_string().into();
+        shown.set("report", report.display().to_string().into());
         writeln!(out, "{shown}").map_err(io)?;
     } else {
         write_lines(out, review::eval::summary_lines(totals, &config.block_at))?;
@@ -778,7 +779,7 @@ pub(super) fn eval_command(
 }
 
 fn insert_test_env(
-    spec: &mut Map<String, Value>,
+    spec: &mut Map,
     parsed: &Parsed,
     env: &Env,
     repo_dir: &Path,
@@ -801,7 +802,7 @@ fn insert_test_env(
         spec.insert("testToolchain".into(), Value::Array(paths));
         spec.insert("testEnvKind".into(), "prepared".into());
         if !prepared.failures.is_empty() {
-            spec.insert("testEnvFailures".into(), prepared.failures.clone().into());
+            spec.insert("testEnvFailures".into(), json!(prepared.failures));
         }
     } else {
         let checkout = lent.map_or_else(|| repo_dir.display().to_string(), String::from);
@@ -823,8 +824,10 @@ pub(super) fn offline_spec(
     spec.insert("repoDir".into(), repo_dir.display().to_string().into());
     spec.insert("base".into(), parsed.base.clone().unwrap_or_default().into());
     spec.insert("head".into(), parsed.head.clone().unwrap_or_default().into());
-    if let Ok(Value::Object(settings)) = serde_json::to_value(engine_settings(config)) {
-        spec.extend(settings);
+    if let Value::Object(settings) = ultron_json::JsonEncode::to_json(&engine_settings(config)) {
+        for (k, v) in settings {
+            spec.insert(k, v);
+        }
     }
     let run_tests = config.mode != "fast" && parsed.run_tests.unwrap_or(config.run_tests);
     spec.insert("runTests".into(), run_tests.into());

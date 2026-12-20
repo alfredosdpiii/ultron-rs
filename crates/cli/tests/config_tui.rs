@@ -2,31 +2,32 @@
 //! from the TypeScript resource selector by `fixtures/config_tui.mjs`, and compares every screen and the settings
 //! files the run leaves (local resources only: Pi packages are not supported by ultron-rs).
 
+use crate::json_ext::JsonExt;
 use crate::tui_harness;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use tui_harness::{TempDir, Tui};
 
 fn fixture() -> &'static Value {
     static FIXTURE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/config_tui.json")).unwrap())
+    FIXTURE.get_or_init(|| ultron_json::from_json_str(include_str!("../fixtures/config_tui.json")).unwrap())
 }
 
 fn replay(name: &str) {
     let fixture = fixture();
-    let scenario = fixture["scenarios"]
+    let scenario = fixture.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap();
     let tmp = TempDir::new();
-    for (rel, text) in scenario["files"].as_object().unwrap() {
+    for (rel, text) in scenario.at("files").as_object().unwrap() {
         let path = tmp.0.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text.as_str().unwrap()).unwrap();
     }
-    let args: Vec<&str> = scenario["args"]
+    let args: Vec<&str> = scenario.at("args")
         .as_array()
         .unwrap()
         .iter()
@@ -35,30 +36,30 @@ fn replay(name: &str) {
     let tui = Tui::start_at(
         &tmp.0,
         9,
-        fixture["cols"].as_u64().unwrap(),
-        fixture["rows"].as_u64().unwrap(),
+        fixture.at("cols").as_u64().unwrap(),
+        fixture.at("rows").as_u64().unwrap(),
         &args,
         &[("PATH", "/usr/bin:/bin"), (config::env::OFFLINE_ENV, "1")],
     );
     let mut screens = Vec::new();
-    for step in scenario["steps"].as_array().unwrap() {
-        if let Some(text) = step["type"].as_str() {
+    for step in scenario.at("steps").as_array().unwrap() {
+        if let Some(text) = step.at("type").as_str() {
             tui.send_text(text);
         }
-        if let Some(keys) = step["keys"].as_array() {
+        if let Some(keys) = step.at("keys").as_array() {
             let keys: Vec<&str> = keys.iter().map(|k| k.as_str().unwrap()).collect();
             tui.send_keys(&keys);
         }
-        let mut screen = tui.wait(step["wait"].as_str().unwrap());
-        if let Some(gone) = step["gone"].as_str() {
+        let mut screen = tui.wait(step.at("wait").as_str().unwrap());
+        if let Some(gone) = step.at("gone").as_str() {
             while screen.contains(gone) {
                 screen = tui.wait_change(&screen);
             }
         }
-        let want = scenario["captures"][screens.len()].as_str().unwrap_or_default();
+        let want = scenario.at("captures").idx(screens.len()).as_str().unwrap_or_default();
         screens.push(tui.wait_screen(screen, want));
     }
-    let expected: Vec<&str> = scenario["captures"]
+    let expected: Vec<&str> = scenario.at("captures")
         .as_array()
         .unwrap()
         .iter()
@@ -69,7 +70,7 @@ fn replay(name: &str) {
         assert_eq!(got, want, "{name} step {}", index + 1);
     }
     let root = tmp.0.display().to_string();
-    for (rel, want) in scenario["artifacts"].as_object().unwrap() {
+    for (rel, want) in scenario.at("artifacts").as_object().unwrap() {
         let got = std::fs::read_to_string(tmp.0.join(rel))
             .ok()
             .map(|t| t.replace(&root, "<TMP>"));

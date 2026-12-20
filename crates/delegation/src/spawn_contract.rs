@@ -22,15 +22,16 @@
 //! child up to N more times with the failures appended to its brief; `{"review": brief}` spawns a reviewer child
 //! (named `<name>-review`) with the brief, the result and the failures, its handle in `check.contract.hop`.
 
+use crate::json_ext::JsonExt;
 use crate::workspace::WorkspaceDiff;
 use jsonschema::{errors as schema_errors, unchecked_keyword, validate_json_schema};
 use kernel::Signal;
 use kernel_apis::memory_records::Glob;
-use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Most checks one contract may list.
 pub const MAX_CHECKS: usize = 16;
@@ -119,7 +120,7 @@ pub struct SpawnContract {
 /// The keys of `rlm.spawn` (and of `rlm-child@1` workflow nodes) this module reads.
 pub const SPAWN_KEYS: [&str; 3] = ["role", "contract", "hop"];
 
-fn only(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), String> {
+fn only(map: &Map, allowed: &[&str], what: &str) -> Result<(), String> {
     match map.keys().find(|key| !allowed.contains(&key.as_str())) {
         Some(key) => Err(format!("Unknown {what} field: {key}")),
         None => Ok(()),
@@ -128,7 +129,9 @@ fn only(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), St
 
 fn text(value: &Value, what: &str) -> Result<String, String> {
     match value {
-        Value::String(text) if !text.trim().is_empty() && text.chars().count() <= MAX_TEXT => Ok(text.clone()),
+        Value::String(text) if !text.trim().is_empty() && text.chars().count() <= MAX_TEXT => {
+            Ok(text.clone())
+        }
         _ => Err(format!(
             "{what} must be a nonempty string of at most {MAX_TEXT} characters"
         )),
@@ -141,17 +144,24 @@ fn strings(value: &Value, what: &str) -> Result<Vec<String>, String> {
             .iter()
             .map(|item| match item.as_str().map(str::trim) {
                 Some(text) if !text.is_empty() => Ok(text.to_string()),
-                _ => Err(format!("{what} must be a nonempty list of nonempty strings")),
+                _ => Err(format!(
+                    "{what} must be a nonempty list of nonempty strings"
+                )),
             })
             .collect(),
-        _ => Err(format!("{what} must be a nonempty list of at most 100 strings")),
+        _ => Err(format!(
+            "{what} must be a nonempty list of at most 100 strings"
+        )),
     }
 }
 
 fn integer(value: &Value) -> Option<i64> {
-    value
-        .as_i64()
-        .or_else(|| value.as_f64().filter(|v| v.fract() == 0.0).map(|v| v as i64))
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|v| v.fract() == 0.0)
+            .map(|v| v as i64)
+    })
 }
 
 fn expect_error(at: &str) -> String {
@@ -160,7 +170,7 @@ fn expect_error(at: &str) -> String {
     )
 }
 
-fn parse_expect_object(map: &Map<String, Value>, at: &str) -> Result<Expect, String> {
+fn parse_expect_object(map: &Map, at: &str) -> Result<Expect, String> {
     if map.len() != 1 {
         return Err(expect_error(at));
     }
@@ -169,7 +179,9 @@ fn parse_expect_object(map: &Map<String, Value>, at: &str) -> Result<Expect, Str
             .and_then(|code| i32::try_from(code).ok())
             .map(Expect::Exit)
             .ok_or_else(|| expect_error(at)),
-        (None, Some(Value::String(part))) if !part.is_empty() => Ok(Expect::StdoutContains(part.clone())),
+        (None, Some(Value::String(part))) if !part.is_empty() => {
+            Ok(Expect::StdoutContains(part.clone()))
+        }
         _ => Err(expect_error(at)),
     }
 }
@@ -184,39 +196,44 @@ fn parse_expect(value: Option<&Value>, at: &str) -> Result<Expect, String> {
                 .strip_prefix("exit")
                 .map(str::trim)
                 .ok_or_else(|| expect_error(at))?;
-            code.parse::<i32>().map(Expect::Exit).map_err(|_| expect_error(at))
+            code.parse::<i32>()
+                .map(Expect::Exit)
+                .map_err(|_| expect_error(at))
         }
         Some(Value::Object(map)) => parse_expect_object(map, at),
         Some(_) => Err(expect_error(at)),
     }
 }
 
-fn parse_run_check(map: &Map<String, Value>, at: &str) -> Result<HostCheck, String> {
+fn parse_run_check(map: &Map, at: &str) -> Result<HostCheck, String> {
     only(map, &["run", "expect", "timeout_ms"], "contract check")?;
     let timeout_ms = match map.get("timeout_ms") {
         None | Some(Value::Null) => DEFAULT_CHECK_TIMEOUT_MS,
         Some(value) => integer(value)
             .filter(|ms| (1..=MAX_CHECK_TIMEOUT_MS as i64).contains(ms))
-            .ok_or_else(|| format!("{at}.timeout_ms must be an integer from 1 to {MAX_CHECK_TIMEOUT_MS}"))?
-            as u64,
+            .ok_or_else(|| {
+                format!("{at}.timeout_ms must be an integer from 1 to {MAX_CHECK_TIMEOUT_MS}")
+            })? as u64,
     };
     Ok(HostCheck::Run {
-        command: text(&map["run"], &format!("{at}.run"))?,
+        command: text(map.at("run"), &format!("{at}.run"))?,
         expect: parse_expect(map.get("expect"), at)?,
         timeout_ms,
     })
 }
 
-fn parse_changed_files_check(map: &Map<String, Value>, globs: &Value, at: &str) -> Result<HostCheck, String> {
+fn parse_changed_files_check(map: &Map, globs: &Value, at: &str) -> Result<HostCheck, String> {
     only(map, &["changed_files_within"], "contract check")?;
     let globs = strings(globs, &format!("{at}.changed_files_within"))?;
     if let Some(bad) = globs.iter().find(|glob| Glob::new(glob).is_err()) {
-        return Err(format!("{at}.changed_files_within has an invalid glob: {bad}"));
+        return Err(format!(
+            "{at}.changed_files_within has an invalid glob: {bad}"
+        ));
     }
     Ok(HostCheck::ChangedFilesWithin(globs))
 }
 
-fn parse_no_deps_check(map: &Map<String, Value>, flag: &Value, at: &str) -> Result<HostCheck, String> {
+fn parse_no_deps_check(map: &Map, flag: &Value, at: &str) -> Result<HostCheck, String> {
     only(map, &["no_new_dependencies"], "contract check")?;
     if flag != &Value::Bool(true) {
         return Err(format!("{at}.no_new_dependencies must be true"));
@@ -224,7 +241,7 @@ fn parse_no_deps_check(map: &Map<String, Value>, flag: &Value, at: &str) -> Resu
     Ok(HostCheck::NoNewDependencies)
 }
 
-fn parse_files_exist_check(map: &Map<String, Value>, paths: &Value, at: &str) -> Result<HostCheck, String> {
+fn parse_files_exist_check(map: &Map, paths: &Value, at: &str) -> Result<HostCheck, String> {
     only(map, &["files_exist"], "contract check")?;
     let paths = strings(paths, &format!("{at}.files_exist"))?;
     if let Some(bad) = paths
@@ -242,7 +259,9 @@ impl HostCheck {
     /// One check as written; `index` names it in errors.
     pub fn parse(value: &Value, index: usize) -> Result<HostCheck, String> {
         let at = format!("contract.checks[{index}]");
-        let map = value.as_object().ok_or_else(|| format!("{at} must be an object"))?;
+        let map = value
+            .as_object()
+            .ok_or_else(|| format!("{at} must be an object"))?;
         if map.contains_key("run") {
             return parse_run_check(map, &at);
         }
@@ -285,7 +304,9 @@ impl HostCheck {
     pub fn label(&self) -> String {
         match self {
             HostCheck::Run { command, .. } => format!("run {}", Value::from(command.as_str())),
-            HostCheck::ChangedFilesWithin(globs) => format!("changed_files_within {}", json!(globs)),
+            HostCheck::ChangedFilesWithin(globs) => {
+                format!("changed_files_within {}", json!(globs))
+            }
             HostCheck::NoNewDependencies => "no_new_dependencies".into(),
             HostCheck::FilesExist(paths) => format!("files_exist {}", json!(paths)),
         }
@@ -295,19 +316,23 @@ impl HostCheck {
 impl Hop {
     pub fn parse(value: Option<&Value>) -> Result<Hop, String> {
         let wrong = || {
-            format!("hop must be \"report\", {{\"retry\": N}} (N from 1 to {MAX_RETRIES}) or {{\"review\": \"brief\"}}")
+            format!(
+                "hop must be \"report\", {{\"retry\": N}} (N from 1 to {MAX_RETRIES}) or {{\"review\": \"brief\"}}"
+            )
         };
         match value {
             None | Some(Value::Null) => Ok(Hop::Report),
             Some(Value::String(name)) if name == "report" => Ok(Hop::Report),
-            Some(Value::Object(map)) if map.len() == 1 => match (map.get("retry"), map.get("review")) {
-                (Some(count), None) => integer(count)
-                    .filter(|n| (1..=i64::from(MAX_RETRIES)).contains(n))
-                    .map(|n| Hop::Retry(n as u32))
-                    .ok_or_else(wrong),
-                (None, Some(brief)) => text(brief, "hop.review").map(Hop::Review),
-                _ => Err(wrong()),
-            },
+            Some(Value::Object(map)) if map.len() == 1 => {
+                match (map.get("retry"), map.get("review")) {
+                    (Some(count), None) => integer(count)
+                        .filter(|n| (1..=i64::from(MAX_RETRIES)).contains(n))
+                        .map(|n| Hop::Retry(n as u32))
+                        .ok_or_else(wrong),
+                    (None, Some(brief)) => text(brief, "hop.review").map(Hop::Review),
+                    _ => Err(wrong()),
+                }
+            }
             Some(_) => Err(wrong()),
         }
     }
@@ -342,7 +367,9 @@ fn parse_contract_checks(value: Option<&Value>) -> Result<Vec<HostCheck>, String
             .enumerate()
             .map(|(index, item)| HostCheck::parse(item, index))
             .collect(),
-        Some(_) => Err(format!("contract.checks must be a list of at most {MAX_CHECKS} checks")),
+        Some(_) => Err(format!(
+            "contract.checks must be a list of at most {MAX_CHECKS} checks"
+        )),
     }
 }
 
@@ -378,10 +405,10 @@ fn parse_contract_spec(value: Option<&Value>) -> Result<(Vec<HostCheck>, Option<
 
 impl SpawnContract {
     /// The contract of a spawn's options (`role`, `contract`, `hop`); `None` when it names none of them.
-    pub fn parse(kwargs: &Map<String, Value>) -> Result<Option<SpawnContract>, String> {
+    pub fn parse(kwargs: &Map) -> Result<Option<SpawnContract>, String> {
         if !SPAWN_KEYS
             .iter()
-            .any(|key| kwargs.get(*key).is_some_and(|v| !v.is_null()))
+            .any(|key| kwargs.get(key).is_some_and(|v| !v.is_null()))
         {
             return Ok(None);
         }
@@ -405,10 +432,19 @@ impl SpawnContract {
     /// A contract kept as [`SpawnContract::describe`] wrote it (the session journal keeps it so; a reattached child
     /// is checked as it was spawned). Parsed as a spawn's options again, so a kept contract is held to the same rules.
     pub fn from_described(described: &Value) -> Result<SpawnContract, String> {
-        let map = described.as_object().ok_or("a kept contract must be an object")?;
-        only(map, &["role", "checks", "returns", "hop", "baseline"], "kept contract")?;
+        let map = described
+            .as_object()
+            .ok_or("a kept contract must be an object")?;
+        only(
+            map,
+            &["role", "checks", "returns", "hop", "baseline"],
+            "kept contract",
+        )?;
         let mut kwargs = Map::new();
-        kwargs.insert("role".into(), map.get("role").cloned().unwrap_or(Value::Null));
+        kwargs.insert(
+            "role".into(),
+            map.get("role").cloned().unwrap_or(Value::Null),
+        );
         kwargs.insert(
             "contract".into(),
             json!({
@@ -422,9 +458,12 @@ impl SpawnContract {
 
     /// Whether a check compares the working directory with how it was when the child started.
     pub fn needs_baseline(&self) -> bool {
-        self.checks
-            .iter()
-            .any(|check| matches!(check, HostCheck::ChangedFilesWithin(_) | HostCheck::NoNewDependencies))
+        self.checks.iter().any(|check| {
+            matches!(
+                check,
+                HostCheck::ChangedFilesWithin(_) | HostCheck::NoNewDependencies
+            )
+        })
     }
 
     /// Whether anything is checked when the child ends.
@@ -449,7 +488,11 @@ impl SpawnContract {
             lines.push(format!("Role: {role}"));
         }
         if !self.checks.is_empty() {
-            let checks: Vec<String> = self.checks.iter().map(|c| c.describe().to_string()).collect();
+            let checks: Vec<String> = self
+                .checks
+                .iter()
+                .map(|c| c.describe().to_string())
+                .collect();
             lines.push(format!(
                 "Contract: when you finish, the host itself runs these checks in your working directory: {}",
                 checks.join("; ")
@@ -486,19 +529,28 @@ impl SpawnContract {
 
     /// Run every check on a child that ended (`verdict`: its recorded `rlm.finish` payload, if any). Returns the
     /// report: `{"verdict": "verified" | "contract_failed", "checks": [...], "failed": [...]}`.
-    pub fn evaluate(&self, verdict: Option<&Value>, place: &CheckPlace<'_>, runner: &CheckRunner) -> Value {
+    pub fn evaluate(
+        &self,
+        verdict: Option<&Value>,
+        place: &CheckPlace<'_>,
+        runner: &CheckRunner,
+    ) -> Value {
         let mut entries = Vec::new();
         let mut failed = Vec::new();
         if self.returns.is_some() {
             let (ok, evidence) = match verdict {
                 None => (
                     false,
-                    "the child ended without rlm.finish, so its outputs were never given".to_string(),
+                    "the child ended without rlm.finish, so its outputs were never given"
+                        .to_string(),
                 ),
                 Some(verdict) => {
-                    let problems = self.returns_problems(&verdict["outputs"]);
+                    let problems = self.returns_problems(verdict.at("outputs"));
                     match problems.is_empty() {
-                        true => (true, "rlm.finish outputs match contract.returns".to_string()),
+                        true => (
+                            true,
+                            "rlm.finish outputs match contract.returns".to_string(),
+                        ),
                         false => (false, problems.join("; ")),
                     }
                 }
@@ -506,18 +558,20 @@ impl SpawnContract {
             if !ok {
                 failed.push(format!("returns: {evidence}"));
             }
-            entries.push(json!({ "check": {"returns": self.returns}, "ok": ok, "evidence": evidence }));
+            entries.push(
+                json!({ "check": {"returns": self.returns}, "ok": ok, "evidence": evidence }),
+            );
         }
         for check in &self.checks {
             let mut entry = run_check(check, place, runner);
-            if entry["ok"] != true {
+            if entry.at("ok").as_bool() != Some(true) {
                 failed.push(format!(
                     "{}: {}",
                     check.label(),
-                    entry["evidence"].as_str().unwrap_or_default()
+                    entry.at("evidence").as_str().unwrap_or_default()
                 ));
             }
-            entry["check"] = check.describe();
+            entry.set("check", check.describe());
             entries.push(entry);
         }
         json!({
@@ -640,15 +694,26 @@ fn format_command_end(outcome: &CommandOutcome, timeout_ms: u64) -> String {
 
 fn evaluate_expect(expect: &Expect, outcome: &CommandOutcome, ended: String) -> (bool, String) {
     match expect {
-        Expect::Exit(code) => (outcome.error.is_none() && outcome.exit == Some(*code), ended),
+        Expect::Exit(code) => (
+            outcome.error.is_none() && outcome.exit == Some(*code),
+            ended,
+        ),
         Expect::Fail => (
             outcome.error.is_none() && outcome.exit.is_some_and(|code| code != 0),
             format!("{ended} (expected to fail)"),
         ),
         Expect::StdoutContains(part) => {
-            let found = outcome.error.is_none() && outcome.exit.is_some() && outcome.stdout.contains(part);
-            let said = if found { "contains" } else { "does not contain" };
-            (found, format!("{ended}; stdout {said} {}", Value::from(part.as_str())))
+            let found =
+                outcome.error.is_none() && outcome.exit.is_some() && outcome.stdout.contains(part);
+            let said = if found {
+                "contains"
+            } else {
+                "does not contain"
+            };
+            (
+                found,
+                format!("{ended}; stdout {said} {}", Value::from(part.as_str())),
+            )
         }
     }
 }
@@ -664,7 +729,9 @@ fn run_command_check(
         Some(cwd) => cwd.to_path_buf(),
         None => match std::env::current_dir() {
             Ok(cwd) => cwd,
-            Err(error) => return json!({ "ok": false, "evidence": format!("no working directory: {error}") }),
+            Err(error) => {
+                return json!({ "ok": false, "evidence": format!("no working directory: {error}") });
+            }
         },
     };
     let outcome = runner(&CommandCheck {
@@ -674,7 +741,10 @@ fn run_command_check(
         timeout: Duration::from_millis(timeout_ms),
         signal: place.signal.clone(),
     });
-    let (stdout, stderr) = (tail(&outcome.stdout, OUTPUT_CHARS), tail(&outcome.stderr, OUTPUT_CHARS));
+    let (stdout, stderr) = (
+        tail(&outcome.stdout, OUTPUT_CHARS),
+        tail(&outcome.stderr, OUTPUT_CHARS),
+    );
     let ended = format_command_end(&outcome, timeout_ms);
     let (ok, evidence) = evaluate_expect(expect, &outcome, ended);
     let mut entry = json!({ "ok": ok, "evidence": evidence, "exit_code": outcome.exit, "stdout": stdout,
@@ -687,7 +757,7 @@ fn run_command_check(
         };
         let shown = tail(shown.trim(), 500);
         if !shown.is_empty() {
-            entry["evidence"] = json!(format!("{evidence}: {shown}"));
+            entry.set("evidence", json!(format!("{evidence}: {shown}")));
         }
     }
     entry
@@ -704,12 +774,13 @@ fn run_changed_files_within(globs: &[String], place: &CheckPlace<'_>) -> Value {
         .filter(|path| !compiled.iter().any(|glob| glob.matches(path)))
         .cloned()
         .collect();
+    let globs_json = json!(globs.to_vec());
     match outside.is_empty() {
         true => {
-            json!({ "ok": true, "evidence": format!("{} changed file(s), all within {}", diff.changed.len(), json!(globs)), "changed": diff.changed })
+            json!({ "ok": true, "evidence": format!("{} changed file(s), all within {globs_json}", diff.changed.len()), "changed": diff.changed })
         }
         false => {
-            json!({ "ok": false, "evidence": format!("changed outside {}: {}", json!(globs), listed(&outside)), "outside": outside })
+            json!({ "ok": false, "evidence": format!("changed outside {globs_json}: {}", listed(&outside)), "outside": outside })
         }
     }
 }
@@ -718,7 +789,12 @@ fn run_no_new_dependencies(place: &CheckPlace<'_>) -> Value {
     let Some(diff) = place.diff else {
         return no_diff_outcome();
     };
-    let touched: Vec<String> = diff.changed.iter().filter(|p| is_dependency_file(p)).cloned().collect();
+    let touched: Vec<String> = diff
+        .changed
+        .iter()
+        .filter(|p| is_dependency_file(p))
+        .cloned()
+        .collect();
     match touched.is_empty() {
         true => json!({ "ok": true, "evidence": "no dependency manifest or lockfile changed" }),
         false => {
@@ -761,7 +837,7 @@ fn run_check(check: &HostCheck, place: &CheckPlace<'_>, runner: &CheckRunner) ->
 
 /// What a retried child's brief gains: the failed checks of its previous attempt.
 pub fn retry_note(report: &Value, attempt: u32) -> String {
-    let failed: Vec<String> = report["failed"].as_array().map_or_default(|items| {
+    let failed: Vec<String> = report.at("failed").as_array().map_or_else(Default::default, |items| {
         items
             .iter()
             .filter_map(Value::as_str)
@@ -776,25 +852,31 @@ pub fn retry_note(report: &Value, attempt: u32) -> String {
 
 /// A reviewer child's brief: the review brief, the child's result and its failed checks.
 pub fn review_brief(brief: &str, name: &str, id: &str, result: &Value, report: &Value) -> String {
-    let summary = result["verdict"]["summary"]
+    let summary = result
+        .at("verdict")
+        .at("summary")
         .as_str()
         .map(String::from)
-        .or_else(|| result["value"].as_str().map(String::from))
+        .or_else(|| result.at("value").as_str().map(String::from))
         .unwrap_or_default();
-    let failed: Vec<String> = report["failed"].as_array().map_or_default(|items| {
+    let failed: Vec<String> = report.at("failed").as_array().map_or_else(Default::default, |items| {
         items
             .iter()
             .filter_map(Value::as_str)
             .map(|f| format!("- {f}"))
             .collect()
     });
-    let changed = result["verdict"]["changed_files"].as_array().map_or_default(|files| {
-        files
-            .iter()
-            .filter_map(Value::as_str)
-            .map(String::from)
-            .collect::<Vec<_>>()
-    });
+    let changed = result
+        .at("verdict")
+        .at("changed_files")
+        .as_array()
+        .map_or_else(Default::default, |files| {
+            files
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect::<Vec<_>>()
+        });
     format!(
         "{brief}\n\n[Contract review] Subagent \"{name}\" ({id}) ended; its contract failed the host's checks:\n{}\nIts summary: {}\nFiles it declared changed: {}",
         failed.join("\n"),
@@ -844,14 +926,14 @@ pub fn enforce_after(
 ) -> Option<Value> {
     let mut attempts: Vec<Value> = Vec::new();
     loop {
-        if !(contract.checks_anything() && result["status"] == "succeeded") {
+        if !(contract.checks_anything() && result.at("status").as_str() == Some("succeeded")) {
             return Some(result);
         }
         let report = (enforcer.check)()?;
         attempts.push(report.clone());
         let attempt = used + attempts.len() as u32;
         if let Hop::Retry(retries) = contract.hop
-            && report["verdict"] != "verified"
+            && report.at("verdict").as_str() != Some("verified")
             && attempt <= retries
             && let Some(next) = (enforcer.retry)(&retry_note(&report, attempt))?
         {
@@ -879,39 +961,50 @@ fn contract_result(
         return result;
     };
     let mut report = last.clone();
-    report["attempts"] = json!(used as usize + attempts.len());
+    report.set("attempts", json!(used as usize + attempts.len()));
     if attempts.len() > 1 {
-        report["previous"] = json!(
-            attempts[..attempts.len() - 1]
-                .iter()
-                .map(|a| a["failed"].clone())
-                .collect::<Vec<_>>()
+        report.set(
+            "previous",
+            json!(
+                attempts[..attempts.len() - 1]
+                    .iter()
+                    .map(|a| a.at("failed").clone())
+                    .collect::<Vec<_>>()
+            ),
         );
     }
-    report["hop"] = contract.hop.describe();
-    let failed = report["verdict"] != "verified";
+    report.set("hop", contract.hop.describe());
+    let failed = report.at("verdict").as_str() != Some("verified");
     if failed && let Hop::Review(brief) = &contract.hop {
         let name = format!("{child_name}-review");
         let prompt = review_brief(brief, child_name, id, &result, &report);
-        report["hop"] = match (enforcer.review)(&name, &prompt) {
-            Ok(handle) => json!({ "review": { "rlm_child_id": handle["rlm_child_id"], "name": name } }),
-            Err(error) => json!({ "review": { "error": error } }),
-        };
+        report.set(
+            "hop",
+            match (enforcer.review)(&name, &prompt) {
+                Ok(handle) => {
+                    json!({ "review": { "rlm_child_id": handle.at("rlm_child_id"), "name": name } })
+                }
+                Err(error) => json!({ "review": { "error": error } }),
+            },
+        );
     }
     if failed {
-        let names: Vec<&str> = report["failed"]
+        let names: Vec<&str> = report
+            .at("failed")
             .as_array()
-            .map_or_default(|f| f.iter().filter_map(Value::as_str).collect());
+            .map_or_else(Default::default, |f| f.iter().filter_map(Value::as_str).collect());
         let mut error = format!("Contract failed: {}", names.join("; "));
-        if let Some(reviewer) = report["hop"]["review"]["rlm_child_id"].as_str() {
+        if let Some(reviewer) = report.at("hop").at("review").at("rlm_child_id").as_str() {
             error.push_str(&format!(" (reviewer {reviewer} spawned)"));
         }
-        result["status"] = json!("failed");
-        result["error"] = json!(error);
+        result.set("status", json!("failed"));
+        result.set("error", json!(error));
     }
-    if !result["check"].is_object() {
-        result["check"] = json!({});
+    if !result.at("check").is_object() {
+        result.set("check", json!({}));
     }
-    result["check"]["contract"] = report;
+    if let Some(check_obj) = result.get_mut("check") {
+        check_obj.set("contract", report);
+    }
     result
 }

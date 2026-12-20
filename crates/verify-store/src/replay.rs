@@ -4,25 +4,71 @@
 //! current repository and blocks PRs when exit code or normalized stdout drifts from golden output.
 
 use crate::repo_id::StorePaths;
-use serde::{Deserialize, Serialize};
+use crate::toml_parse::from_toml_str;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, optional_field,
+    optional_field_or, require_field,
+};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct ReplayManifest {
-    #[serde(default)]
     pub case: Vec<ReplayCase>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+impl JsonEncode for ReplayManifest {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(1);
+        map.insert("case".to_string(), self.case.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for ReplayManifest {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            case: optional_field_or(obj, "case", Vec::new())?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ReplayCase {
     pub name: String,
     pub command: String,
-    #[serde(default)]
     pub stdin_file: Option<String>,
     pub expected_stdout_file: String,
-    #[serde(default)]
     pub expected_exit: i32,
+}
+
+impl JsonEncode for ReplayCase {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(5);
+        map.insert("name".to_string(), self.name.to_json());
+        map.insert("command".to_string(), self.command.to_json());
+        map.insert("stdin_file".to_string(), self.stdin_file.to_json());
+        map.insert(
+            "expected_stdout_file".to_string(),
+            self.expected_stdout_file.to_json(),
+        );
+        map.insert("expected_exit".to_string(), self.expected_exit.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for ReplayCase {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            name: require_field(obj, "name")?,
+            command: require_field(obj, "command")?,
+            stdin_file: optional_field(obj, "stdin_file")?,
+            expected_stdout_file: require_field(obj, "expected_stdout_file")?,
+            expected_exit: optional_field_or(obj, "expected_exit", 0)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -48,16 +94,34 @@ fn run_one_case(repo_root: &Path, replay_dir: &Path, case: &ReplayCase) -> Resul
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    if let Some(stdin_rel) = &case.stdin_file {
+    let stdin_bytes = if let Some(stdin_rel) = &case.stdin_file {
         let stdin_path = replay_dir.join(stdin_rel);
-        let file =
-            std::fs::File::open(&stdin_path).map_err(|err| format!("open stdin {}: {err}", stdin_path.display()))?;
-        cmd.stdin(Stdio::from(file));
+        let bytes = std::fs::read(&stdin_path)
+            .map_err(|err| format!("open stdin {}: {err}", stdin_path.display()))?;
+        cmd.stdin(Stdio::piped());
+        Some(bytes)
     } else {
         cmd.stdin(Stdio::null());
-    }
+        None
+    };
 
-    let output = cmd.output().map_err(|err| format!("spawn replay command: {err}"))?;
+    let output = if let Some(bytes) = stdin_bytes {
+        use std::io::Write;
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| format!("spawn replay command: {err}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&bytes);
+            });
+        }
+        child
+            .wait_with_output()
+            .map_err(|err| format!("wait replay command: {err}"))?
+    } else {
+        cmd.output()
+            .map_err(|err| format!("spawn replay command: {err}"))?
+    };
     let got_exit = output.status.code().unwrap_or(1);
     if got_exit != case.expected_exit {
         return Err(format!(
@@ -86,7 +150,7 @@ pub fn run_replay_gate(repo_root: &Path, paths: &StorePaths) -> ReplayOutcome {
             .push("verify/replay: cannot read replay/manifest.toml".to_string());
         return outcome;
     };
-    let manifest: ReplayManifest = match toml::from_str(&text) {
+    let manifest: ReplayManifest = match from_toml_str(&text) {
         Ok(parsed) => parsed,
         Err(err) => {
             outcome
@@ -98,7 +162,9 @@ pub fn run_replay_gate(repo_root: &Path, paths: &StorePaths) -> ReplayOutcome {
     for case in &manifest.case {
         match run_one_case(repo_root, &paths.replay, case) {
             Ok(()) => outcome.passed.push(case.name.clone()),
-            Err(err) => outcome.blocking.push(format!("verify/replay ({}): {err}", case.name)),
+            Err(err) => outcome
+                .blocking
+                .push(format!("verify/replay ({}): {err}", case.name)),
         }
     }
     outcome

@@ -5,10 +5,11 @@
 //! again with its failures, a review hop spawns the reviewer, `returns` reads the verdict of that answer's own
 //! `rlm.finish`. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool, tool_results, user_texts};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 const RESULT: &str = "kept-result.json";
 const BRIEF: &str = "KEPT: fix status";
@@ -24,11 +25,11 @@ fn texts(request: &Value) -> Vec<String> {
 
 /// Whether the request's last message carries a tool result (the model answers it).
 fn answering(request: &Value) -> bool {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .and_then(|m| m.last())
-        .and_then(|m| m["content"].as_array())
-        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"))
+        .and_then(|m| m.at("content").as_array())
+        .is_some_and(|blocks| blocks.iter().any(|b| b.at("type").as_str() == Some("tool_result")))
 }
 
 /// A child cell writing `status` to status.txt (and `extra.txt` when asked), then a passed verdict.
@@ -104,7 +105,7 @@ fn run(
     });
     let a = actor(script, Setup::default());
     let ended = a.prompt("ROOT: keep a child under contract");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let written = std::fs::read_to_string(a.cwd.join(RESULT)).unwrap_or_else(|_| {
         let results: Vec<Value> = a.requests().iter().flat_map(tool_results).collect();
         panic!("the root cell wrote no result: {results:#?}")
@@ -119,7 +120,7 @@ fn run(
         })
         .collect();
     Run {
-        out: serde_json::from_str(&written).unwrap(),
+        out: ultron_json::from_json_str(&written).unwrap(),
         child_texts: child.iter().flat_map(texts).collect(),
         child_results: child.iter().flat_map(tool_results).collect(),
     }
@@ -136,27 +137,27 @@ fn session_core_w18s_kept_child_each_answer_is_held_to_its_contract() {
             _ => work("broken", false, FINISH),
         })
     });
-    let first = &r.out["first"];
-    assert_eq!(first["status"], "succeeded", "{first}");
-    assert_eq!(first["check"]["contract"]["verdict"], "verified", "{first}");
-    assert_eq!(first["check"]["contract"]["hop"], "report", "{first}");
-    assert_eq!(first["check"]["contract"]["attempts"], 1, "{first}");
+    let first = r.out.at("first");
+    assert_eq!(first.at("status").as_str(), Some("succeeded"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("hop").as_str(), Some("report"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("attempts").as_u64(), Some(1), "{first}");
     // The child's own claim stays beside the host's verdict.
-    assert_eq!(first["verdict"]["status"], "passed", "{first}");
+    assert_eq!(first.at("verdict").at("status").as_str(), Some("passed"), "{first}");
     // Checked once: the next collect reports the same checked answer.
-    assert_eq!(r.out["again"], *first);
-    let good = &r.out["asks"][0];
-    assert_eq!(good["status"], "succeeded", "{good}");
-    assert_eq!(good["value"], "answered", "{good}");
-    assert_eq!(good["check"]["contract"]["verdict"], "verified", "{good}");
-    assert!(good["id"].is_string(), "{good}");
-    let bad = &r.out["asks"][1];
-    assert_eq!(bad["status"], "failed", "{bad}");
+    assert_eq!(r.out.at("again"), first);
+    let good = r.out.at("asks").idx(0);
+    assert_eq!(good.at("status").as_str(), Some("succeeded"), "{good}");
+    assert_eq!(good.at("value").as_str(), Some("answered"), "{good}");
+    assert_eq!(good.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{good}");
+    assert!(good.at("id").is_string(), "{good}");
+    let bad = r.out.at("asks").idx(1);
+    assert_eq!(bad.at("status").as_str(), Some("failed"), "{bad}");
     assert_eq!(
-        bad["error"], "Contract failed: run \"grep -q fixed status.txt\": exit 1",
+        bad.at("error").as_str(), Some("Contract failed: run \"grep -q fixed status.txt\": exit 1"),
         "{bad}"
     );
-    assert_eq!(bad["check"]["contract"]["verdict"], "contract_failed", "{bad}");
+    assert_eq!(bad.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{bad}");
     // The brief is led by what the host will check.
     assert!(
         r.child_texts[0].starts_with("Contract: when you finish, the host itself runs these checks in your working directory: {\"run\":\"grep -q fixed status.txt\""),
@@ -180,15 +181,15 @@ fn session_core_w21c_kept_child_attempts_are_bounded_and_the_last_failure_is_fin
             _ => work("wrong", false, FINISH),
         })
     });
-    let first = &r.out["first"];
-    assert_eq!(first["status"], "failed", "{first}");
-    assert_eq!(first["check"]["contract"]["attempts"], 2, "{first}");
-    assert_eq!(first["check"]["contract"]["verdict"], "contract_failed", "{first}");
-    let fixed = &r.out["asks"][0];
-    assert_eq!(fixed["status"], "failed", "{fixed}");
-    assert_eq!(fixed["error"], first["error"], "{fixed}");
-    assert_eq!(fixed["check"]["contract"], first["check"]["contract"], "{fixed}");
-    assert_eq!(fixed["value"], "answered", "{fixed}");
+    let first = r.out.at("first");
+    assert_eq!(first.at("status").as_str(), Some("failed"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("attempts").as_u64(), Some(2), "{first}");
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{first}");
+    let fixed = r.out.at("asks").idx(0);
+    assert_eq!(fixed.at("status").as_str(), Some("failed"), "{fixed}");
+    assert_eq!(fixed.at("error"), first.at("error"), "{fixed}");
+    assert_eq!(fixed.at("check").at("contract"), first.at("check").at("contract"), "{fixed}");
+    assert_eq!(fixed.at("value").as_str(), Some("answered"), "{fixed}");
     let said = r
         .child_results
         .iter()
@@ -222,17 +223,16 @@ fn session_core_w21c_kept_child_report_hop_failure_is_final_after_verified_answe
             _ => work("fixed", false, FINISH),
         })
     });
-    assert_eq!(r.out["first"]["check"]["contract"]["verdict"], "verified", "{}", r.out);
-    assert_eq!(
-        r.out["asks"][0]["check"]["contract"]["verdict"], "verified",
+    assert_eq!(r.out.at("first").at("check").at("contract").at("verdict").as_str(), Some("verified"), "{}", r.out);
+    assert_eq!(r.out.at("asks").idx(0).at("check").at("contract").at("verdict").as_str(), Some("verified"),
         "{}",
         r.out
     );
-    let bad = &r.out["asks"][1];
-    assert_eq!(bad["check"]["contract"]["verdict"], "contract_failed", "{bad}");
-    let fixed = &r.out["asks"][2];
-    assert_eq!(fixed["status"], "failed", "{fixed}");
-    assert_eq!(fixed["check"]["contract"], bad["check"]["contract"], "{fixed}");
+    let bad = r.out.at("asks").idx(1);
+    assert_eq!(bad.at("check").at("contract").at("verdict").as_str(), Some("contract_failed"), "{bad}");
+    let fixed = r.out.at("asks").idx(2);
+    assert_eq!(fixed.at("status").as_str(), Some("failed"), "{fixed}");
+    assert_eq!(fixed.at("check").at("contract"), bad.at("check").at("contract"), "{fixed}");
     assert!(
         r.child_results.iter().any(|t| t
             .to_string()
@@ -273,12 +273,12 @@ fn session_core_w21c_kept_child_rejected_finishes_are_bounded_per_answer() {
         assert!(said.contains(line), "{line} in {said}");
     }
     // The retry's finish was accepted: the answer is verified on the second attempt.
-    let first = &r.out["first"];
-    assert_eq!(first["check"]["contract"]["verdict"], "verified", "{first}");
-    assert_eq!(first["check"]["contract"]["attempts"], 2, "{first}");
-    let again = &r.out["asks"][0];
-    assert_eq!(again["check"]["contract"]["verdict"], "verified", "{again}");
-    assert_eq!(again["verdict"]["outputs"], json!({"n": 2}), "{again}");
+    let first = r.out.at("first");
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("attempts").as_u64(), Some(2), "{first}");
+    let again = r.out.at("asks").idx(0);
+    assert_eq!(again.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{again}");
+    assert_eq!(*(again.at("verdict").at("outputs")), json!({"n": 2}), "{again}");
 }
 
 #[test]
@@ -289,14 +289,12 @@ fn session_core_w18s_kept_child_retry_hop_asks_it_again_with_its_failures() {
             _ => work("wrong", false, FINISH),
         })
     });
-    let first = &r.out["first"];
-    assert_eq!(first["status"], "succeeded", "{first}");
-    assert_eq!(first["check"]["contract"]["verdict"], "verified", "{first}");
-    assert_eq!(first["check"]["contract"]["attempts"], 2, "{first}");
-    assert_eq!(first["check"]["contract"]["hop"], json!({"retry": 1}), "{first}");
-    assert_eq!(
-        first["check"]["contract"]["previous"],
-        json!([["run \"grep -q fixed status.txt\": exit 1"]]),
+    let first = r.out.at("first");
+    assert_eq!(first.at("status").as_str(), Some("succeeded"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{first}");
+    assert_eq!(first.at("check").at("contract").at("attempts").as_u64(), Some(2), "{first}");
+    assert_eq!(*(first.at("check").at("contract").at("hop")), json!({"retry": 1}), "{first}");
+    assert_eq!(*(first.at("check").at("contract").at("previous")), json!([["run \"grep -q fixed status.txt\": exit 1"]]),
         "{first}"
     );
     let note = r
@@ -332,15 +330,13 @@ fn session_core_w18s_kept_child_returns_reads_each_answers_own_verdict() {
         rejected.contains("REJECTED - outputs: must have required properties n (contract.returns)"),
         "{rejected}"
     );
-    let first = &r.out["first"];
-    assert_eq!(first["check"]["contract"]["verdict"], "verified", "{first}");
-    assert_eq!(first["verdict"]["outputs"], json!({"n": 1}), "{first}");
+    let first = r.out.at("first");
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{first}");
+    assert_eq!(*(first.at("verdict").at("outputs")), json!({"n": 1}), "{first}");
     // The question's answer had no rlm.finish of its own: the first answer's verdict does not count for it.
-    let ask = &r.out["asks"][0];
-    assert_eq!(ask["status"], "failed", "{ask}");
-    assert_eq!(
-        ask["check"]["contract"]["failed"],
-        json!(["returns: the child ended without rlm.finish, so its outputs were never given"]),
+    let ask = r.out.at("asks").idx(0);
+    assert_eq!(ask.at("status").as_str(), Some("failed"), "{ask}");
+    assert_eq!(*(ask.at("check").at("contract").at("failed")), json!(["returns: the child ended without rlm.finish, so its outputs were never given"]),
         "{ask}"
     );
 }
@@ -353,21 +349,20 @@ fn session_core_w18s_kept_child_review_hop_spawns_the_reviewer() {
         true,
         |_| Some(work("wrong", false, FINISH)),
     );
-    let first = &r.out["first"];
-    assert_eq!(first["status"], "failed", "{first}");
-    let reviewer = first["check"]["contract"]["hop"]["review"]["rlm_child_id"]
+    let first = r.out.at("first");
+    assert_eq!(first.at("status").as_str(), Some("failed"), "{first}");
+    let reviewer = first.at("check").at("contract").at("hop").at("review").at("rlm_child_id")
         .as_str()
         .unwrap();
-    assert_eq!(
-        first["check"]["contract"]["hop"]["review"]["name"], "k-review",
+    assert_eq!(first.at("check").at("contract").at("hop").at("review").at("name").as_str(), Some("k-review"),
         "{first}"
     );
     assert_eq!(
-        first["error"],
-        format!("Contract failed: run \"grep -q fixed status.txt\": exit 1 (reviewer {reviewer} spawned)"),
+        first.at("error").as_str(),
+        Some(format!("Contract failed: run \"grep -q fixed status.txt\": exit 1 (reviewer {reviewer} spawned)").as_str()),
         "{first}"
     );
-    assert_eq!(r.out["reviewer"]["value"], "reviewed", "{}", r.out);
+    assert_eq!(r.out.at("reviewer").at("value").as_str(), Some("reviewed"), "{}", r.out);
 }
 
 #[test]
@@ -379,17 +374,15 @@ fn session_core_w18s_kept_child_workspace_checks_compare_with_its_spawn() {
             _ => work("fixed", true, FINISH),
         })
     });
-    let first = &r.out["first"];
-    assert_eq!(first["check"]["contract"]["verdict"], "verified", "{first}");
+    let first = r.out.at("first");
+    assert_eq!(first.at("check").at("contract").at("verdict").as_str(), Some("verified"), "{first}");
     assert_eq!(
-        first["check"]["contract"]["checks"][0]["evidence"], "1 changed file(s), all within [\"status.txt\"]",
+        first.at("check").at("contract").at("checks").idx(0).at("evidence").as_str(), Some("1 changed file(s), all within [\"status.txt\"]"),
         "{first}"
     );
     // Cumulative since the spawn: the question's answer added extra.txt.
-    let more = &r.out["asks"][0];
-    assert_eq!(
-        more["check"]["contract"]["failed"],
-        json!(["changed_files_within [\"status.txt\"]: changed outside [\"status.txt\"]: extra.txt"]),
+    let more = r.out.at("asks").idx(0);
+    assert_eq!(*(more.at("check").at("contract").at("failed")), json!(["changed_files_within [\"status.txt\"]: changed outside [\"status.txt\"]: extra.txt"]),
         "{more}"
     );
 }

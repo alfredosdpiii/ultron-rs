@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "tui",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/tui-ansi:tui_ansi",
+        "//crates/tui-highlight:tui_highlight",
+        "//crates/tui-input:tui_input",
+        "//crates/tui-widgets:tui_widgets",
+    ],
+)

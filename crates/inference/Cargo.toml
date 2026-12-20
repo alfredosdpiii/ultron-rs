@@ -1,29 +1,23 @@
 [package]
 name = "ultron-inference"
 version.workspace = true
-description = "Host side of rlm.infer (and rlm.load): budgets, contract validation with bounded re-asks, Incomplete results"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "inference"
 
 [dependencies]
-agent = { package = "ultron-agent-core", path = "../agent", version = "=1.0.2" }
-ai = { package = "ultron-ai", path = "../ai", version = "=1.0.2" }
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-jsonschema = { package = "ultron-jsonschema", path = "../jsonschema", version = "=1.0.2" }
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
-model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-tokio = { version = "=1.53.2", features = ["macros", "rt", "sync", "time"] }
-
-[dev-dependencies]
-host = { package = "ultron-host", path = "../host" }
-tempfile = "=3.27.0"
+agent = { package = "ultron-agent-core", path = "../agent" }
+ai = { package = "ultron-ai", path = "../ai" }
+config = { package = "ultron-config", path = "../config" }
+jsonschema = { package = "ultron-jsonschema", path = "../jsonschema" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+kernel = { package = "ultron-kernel", path = "../kernel" }
+model-scope = { package = "ultron-model-scope", path = "../model-scope" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [lints]
 workspace = true

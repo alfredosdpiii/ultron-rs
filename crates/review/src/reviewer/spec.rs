@@ -1,6 +1,6 @@
 //! Test-environment resolution and engine-spec construction for pull-request reviews.
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonEncode, JsonMap as Map, JsonValue as Value};
 
 use super::diffs::{PreparedDiffs, changed_lines, unapproved_sources};
 use super::knowledge::{backfill_notes, index_knowledge, learned_guide, repo_key, repo_ledger};
@@ -126,13 +126,13 @@ fn other_review_comments(review_comments: &[Comment], me: &str) -> Vec<Value> {
         .filter(|comment| comment.user.to_lowercase() != me && comment.path.is_some())
         .map(|comment| {
             let mut item = Map::new();
-            item.insert("author".into(), json!(comment.user));
-            item.insert("body".into(), json!(comment.body));
+            item.insert("author".into(), comment.user.to_json());
+            item.insert("body".into(), comment.body.to_json());
             if let Some(path) = &comment.path {
-                item.insert("path".into(), json!(path));
+                item.insert("path".into(), path.to_json());
             }
             if let Some(line) = comment.line {
-                item.insert("line".into(), json!(line));
+                item.insert("line".into(), line.to_json());
             }
             Value::Object(item)
         })
@@ -140,7 +140,7 @@ fn other_review_comments(review_comments: &[Comment], me: &str) -> Vec<Value> {
 }
 
 fn insert_checkout_and_promotion(
-    spec: &mut Map<String, Value>,
+    spec: &mut Map,
     deps: &ReviewerDeps,
     github: &GitHub,
     r: &PullRef,
@@ -149,8 +149,8 @@ fn insert_checkout_and_promotion(
     name: &str,
 ) {
     if let Some(checkout) = checkout {
-        spec.insert("workDir".into(), json!(checkout.work_dir));
-        spec.insert("baseSha".into(), json!(checkout.merge_base));
+        spec.insert("workDir".into(), checkout.work_dir.to_json());
+        spec.insert("baseSha".into(), checkout.merge_base.to_json());
         if let Some(knowledge) = index_knowledge(deps, &repo_key(r), &checkout.work_dir, "HEAD") {
             spec.insert("knowledge".into(), knowledge);
             if deps.config.learn {
@@ -161,33 +161,33 @@ fn insert_checkout_and_promotion(
     if let Some(delta) = diffs.promotion.as_ref().filter(|delta| changed_lines(&delta.diff) == 0) {
         let unapproved = unapproved_sources(github, r, &diffs.promotion_inputs, &delta.sources);
         if unapproved.is_empty() {
-            spec.insert("carried".into(), json!(true));
+            spec.insert("carried".into(), Value::Bool(true));
         } else {
             (deps.log)(&format!(
                 "{name}: carries only reviewed lines, but {} not approved: no approval",
                 unapproved.join(", ")
             ));
-            spec.insert("unapprovedSources".into(), json!(unapproved));
+            spec.insert("unapprovedSources".into(), unapproved.to_json());
         }
     }
 }
 
-fn insert_test_env_spec(spec: &mut Map<String, Value>, env_setup: &TestEnvSetup) {
-    spec.insert("runTests".into(), json!(env_setup.run_tests));
+fn insert_test_env_spec(spec: &mut Map, env_setup: &TestEnvSetup) {
+    spec.insert("runTests".into(), Value::Bool(env_setup.run_tests));
     if let Some(test_env) = env_setup.test_env.as_ref().filter(|_| env_setup.run_tests) {
-        spec.insert("testEnv".into(), json!(test_env));
-        spec.insert("testEnvKind".into(), json!("testEnv"));
+        spec.insert("testEnv".into(), test_env.to_json());
+        spec.insert("testEnvKind".into(), Value::String("testEnv".into()));
     }
     let use_prepared = env_setup.prepared_env.as_ref().filter(|env| !env.prepared.is_empty());
     if let Some(test_checkout) = &env_setup.test_checkout {
-        spec.insert("testCheckout".into(), json!(test_checkout));
+        spec.insert("testCheckout".into(), test_checkout.to_json());
         let kind = if use_prepared.is_some() { "prepared" } else { "checkout" };
-        spec.insert("testEnvKind".into(), json!(kind));
+        spec.insert("testEnvKind".into(), Value::String(kind.into()));
     }
     if let Some(env) = use_prepared {
-        spec.insert("testToolchain".into(), json!(env.toolchain));
+        spec.insert("testToolchain".into(), env.toolchain.to_json());
         if !env.failures.is_empty() {
-            spec.insert("testEnvFailures".into(), json!(env.failures));
+            spec.insert("testEnvFailures".into(), env.failures.to_json());
         }
     }
 }
@@ -196,18 +196,17 @@ fn earlier_spec_items(earlier: &[PostedFinding], review_comments: &[Comment], me
     earlier
         .iter()
         .map(|finding| {
-            let mut item = json!({
-                "id": finding.id,
-                "file": finding.file,
-                "line": finding.line,
-                "severity": finding.severity,
-                "claim": finding.claim,
-            });
+            let mut item = Map::new();
+            item.insert("id".into(), finding.id.to_json());
+            item.insert("file".into(), finding.file.to_json());
+            item.insert("line".into(), finding.line.to_json());
+            item.insert("severity".into(), finding.severity.to_json());
+            item.insert("claim".into(), finding.claim.to_json());
             let replies = finding_replies(finding, review_comments, me);
             if !replies.is_empty() {
-                item["replies"] = Value::Array(replies);
+                item.insert("replies".into(), Value::Array(replies));
             }
-            item
+            Value::Object(item)
         })
         .collect()
 }
@@ -220,10 +219,10 @@ fn finding_replies(finding: &PostedFinding, review_comments: &[Comment], me: &st
         .iter()
         .filter(|comment| comment.in_reply_to == Some(root) && comment.user.to_lowercase() != me)
         .map(|comment| {
-            json!({
-                "author": comment.user,
-                "body": jsrt::utf16::head(&comment.body, MAX_REPLY_CHARS)
-            })
+            let mut item = Map::new();
+            item.insert("author".into(), comment.user.to_json());
+            item.insert("body".into(), Value::String(jsrt::utf16::head(&comment.body, MAX_REPLY_CHARS).to_string()));
+            Value::Object(item)
         })
         .collect()
 }
@@ -255,7 +254,7 @@ pub(super) fn build_engine_spec(
     insert_checkout_and_promotion(&mut spec, deps, github, r, checkout, diffs, name);
     insert_test_env_spec(&mut spec, env_setup);
     if prepared.recheck_only {
-        spec.insert("recheckOnly".into(), json!(true));
+        spec.insert("recheckOnly".into(), Value::Bool(true));
     }
     let mut guides: Vec<String> = deps
         .config
@@ -265,20 +264,22 @@ pub(super) fn build_engine_spec(
         .collect();
     guides.extend(learned_guide(deps, &repo_key(r), scratch));
     if !guides.is_empty() {
-        spec.insert("guides".into(), json!(guides));
+        spec.insert("guides".into(), guides.to_json());
     }
-    spec.insert("repo".into(), json!(format!("{}/{}", r.owner, r.repo)));
-    spec.insert("diffPath".into(), json!(diffs.diff_path));
-    spec.insert("postDiffPath".into(), json!(diffs.post_diff_path));
-    spec.insert("label".into(), json!(format!("{}/{}#{}", r.owner, r.repo, r.number)));
-    if let Ok(Value::Object(settings)) = serde_json::to_value(engine_settings(&deps.config)) {
-        spec.extend(settings);
+    spec.insert("repo".into(), Value::String(format!("{}/{}", r.owner, r.repo)));
+    spec.insert("diffPath".into(), diffs.diff_path.to_json());
+    spec.insert("postDiffPath".into(), diffs.post_diff_path.to_json());
+    spec.insert("label".into(), Value::String(format!("{}/{}#{}", r.owner, r.repo, r.number)));
+    if let Value::Object(settings) = engine_settings(&deps.config).to_json() {
+        for (key, value) in settings {
+            spec.insert(key, value);
+        }
     }
     let mut context = Map::new();
-    context.insert("title".into(), json!(pull.title));
-    context.insert("description".into(), json!(pull.body));
+    context.insert("title".into(), pull.title.to_json());
+    context.insert("description".into(), pull.body.to_json());
     if let Some(ci) = ci {
-        context.insert("ci".into(), json!(ci));
+        context.insert("ci".into(), Value::String(ci.to_string()));
     }
     context.insert(
         "comments".into(),
@@ -286,7 +287,7 @@ pub(super) fn build_engine_spec(
     );
     spec.insert("context".into(), Value::Object(context));
     if !lessons.is_empty() {
-        spec.insert("lessons".into(), serde_json::to_value(&lessons).unwrap_or(Value::Null));
+        spec.insert("lessons".into(), lessons.to_json());
     }
     if !earlier.is_empty() {
         spec.insert(
@@ -294,7 +295,7 @@ pub(super) fn build_engine_spec(
             Value::Array(earlier_spec_items(earlier, review_comments, me)),
         );
         if diffs.has_earlier_diff {
-            spec.insert("earlierDiffPath".into(), json!(diffs.earlier_diff_path));
+            spec.insert("earlierDiffPath".into(), diffs.earlier_diff_path.to_json());
         }
     }
     Value::Object(spec)

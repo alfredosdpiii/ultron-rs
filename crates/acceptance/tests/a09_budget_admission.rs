@@ -10,7 +10,8 @@ use agents_support::{Fixture, Options, burst, fixture, lock, wait_for};
 use delegation::agents::Agents;
 use delegation::usage::{Measurement, ReserveRequest, UsageLedger, UsageLimits};
 use kernel::Signal;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,7 +89,7 @@ fn budget(limits: UsageLimits) -> Budget {
 fn spawn(agents: &Agents, prompt: &str, key: Option<&str>) -> Result<Value, String> {
     let mut payload = json!({ "definition": "rlm-child@1", "input": { "prompt": prompt } });
     if let Some(key) = key {
-        payload["key"] = json!(key);
+        payload.set("key", json!(key));
     }
     agents.handle("agents.spawn", payload, "main", None)
 }
@@ -101,7 +102,7 @@ fn rejected_with(results: &[Result<Value, String>], message: &str) -> usize {
 }
 
 fn all_completed(fixture: &Fixture) -> bool {
-    fixture.journal().iter().all(|t| t["state"] == "completed")
+    fixture.journal().iter().all(|t| t.at("state") == "completed")
 }
 
 fn limits(max_admitted_tasks: Option<u64>, max_wall_ms: Option<u64>) -> UsageLimits {
@@ -120,16 +121,16 @@ fn acceptance_a09_a_burst_of_concurrent_spawns_admits_exactly_the_limit_and_reje
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 3);
     assert_eq!(rejected_with(&results, LIMIT_ERROR), 17);
     assert_eq!(run.fixture.journal().len(), 3);
-    assert_eq!(run.usage.status(None).unwrap()["admittedTasks"], 3);
+    assert_eq!(run.usage.status(None).unwrap().at("admittedTasks"), 3);
     wait_for("three prompts", WAIT, || run.fixture.prompt_count() == 3);
     run.gate.abort("open");
     wait_for("all completed", WAIT, || all_completed(&run.fixture));
     assert!(run.peak.load(Ordering::SeqCst) <= 3);
     // Finished tasks release their slots; the limit is on unfinished work in the tree.
     wait_for("slots released", WAIT, || {
-        run.usage.status(None).unwrap()["admittedTasks"] == 0
+        run.usage.status(None).unwrap().at("admittedTasks") == 0
     });
-    assert!(spawn(&run.fixture.agents, "fresh", None).unwrap()["id"].is_string());
+    assert!(spawn(&run.fixture.agents, "fresh", None).unwrap().at("id").is_string());
     run.fixture.agents.close();
 }
 
@@ -147,11 +148,11 @@ fn acceptance_a09_nested_children_spawned_from_child_lanes_share_the_root_tree_b
     assert_eq!(tasks.len(), 4);
     let children: Vec<&Value> = tasks.iter().filter(|t| t.get("parentId").is_some()).collect();
     assert_eq!(children.len(), 2);
-    let parent_ids: Vec<&Value> = parents.iter().map(|p| &p["id"]).collect();
+    let parent_ids: Vec<&Value> = parents.iter().map(|p| p.at("id").as_value()).collect();
     for child in children {
-        assert!(parent_ids.contains(&&child["parentId"]));
+        assert!(parent_ids.contains(&child.at("parentId").as_value()));
     }
-    assert_eq!(run.usage.status(None).unwrap()["admittedTasks"], 4);
+    assert_eq!(run.usage.status(None).unwrap().at("admittedTasks"), 4);
     // The root is refused too while its descendants hold the tree's slots.
     assert!(
         spawn(&run.fixture.agents, "hold", None)
@@ -161,7 +162,7 @@ fn acceptance_a09_nested_children_spawned_from_child_lanes_share_the_root_tree_b
     run.gate.abort("open");
     wait_for("all completed", WAIT, || all_completed(&run.fixture));
     wait_for("slots released", WAIT, || {
-        run.usage.status(None).unwrap()["admittedTasks"] == 0
+        run.usage.status(None).unwrap().at("admittedTasks") == 0
     });
     run.fixture.agents.close();
 }
@@ -174,10 +175,10 @@ fn acceptance_a09_idempotent_retries_neither_consume_a_slot_nor_release_the_live
     let agents = run.fixture.agents.clone();
     let retries = burst(10, move |_| spawn(&agents, "hold", Some("retry-key")).unwrap());
     for retry in &retries {
-        assert_eq!(retry["id"], original["id"]);
+        assert_eq!(retry.at("id"), original.at("id"));
     }
     // Retrying must not have settled the original's reservation: the tree is still full.
-    assert_eq!(run.usage.status(None).unwrap()["admittedTasks"], 2);
+    assert_eq!(run.usage.status(None).unwrap().at("admittedTasks"), 2);
     assert!(
         spawn(&run.fixture.agents, "hold", None)
             .unwrap_err()
@@ -192,9 +193,9 @@ fn acceptance_a09_idempotent_retries_neither_consume_a_slot_nor_release_the_live
     run.gate.abort("open");
     wait_for("all completed", WAIT, || all_completed(&run.fixture));
     wait_for("slots released", WAIT, || {
-        run.usage.status(None).unwrap()["admittedTasks"] == 0
+        run.usage.status(None).unwrap().at("admittedTasks") == 0
     });
-    let before = run.usage.status(None).unwrap()["usage"].clone();
+    let before = run.usage.status(None).unwrap().at("usage").clone();
     // A retry after completion returns the durable result and records no new task call.
     assert_eq!(
         run.fixture
@@ -205,7 +206,7 @@ fn acceptance_a09_idempotent_retries_neither_consume_a_slot_nor_release_the_live
             .unwrap(),
         json!({ "status": "succeeded", "value": "done", "verification": "unverified", "verdict": null, "unverified": true })
     );
-    assert_eq!(run.usage.status(None).unwrap()["usage"], before);
+    assert_eq!(run.usage.status(None).unwrap().at("usage"), before);
     assert_eq!(
         lock(&run.fixture.prompts).iter().filter(|(_, p)| p == "hold").count(),
         2
@@ -221,7 +222,7 @@ fn acceptance_a09_the_root_wall_deadline_caps_child_deadlines_and_refuses_admiss
     let second = spawn(&run.fixture.agents, "hold", None).unwrap();
     for task in [first, second] {
         assert_eq!(
-            run.fixture.call("agents.result", json!({ "id": task["id"] })).unwrap(),
+            run.fixture.call("agents.result", json!({ "id": task.at("id") })).unwrap(),
             json!({ "status": "cancelled", "error": "Ultron root wall deadline exceeded", "verification": "unverified" })
         );
     }
@@ -231,9 +232,9 @@ fn acceptance_a09_the_root_wall_deadline_caps_child_deadlines_and_refuses_admiss
             .contains("Usage wall deadline exceeded")
     );
     let status = run.usage.status(None).unwrap();
-    assert_eq!(status["remainingWallMs"], 0);
-    assert_eq!(status["activeReservations"], 0);
-    assert_eq!(status["usage"]["taskCalls"], 2);
+    assert_eq!(status.at("remainingWallMs"), 0);
+    assert_eq!(status.at("activeReservations"), 0);
+    assert_eq!(status.at("usage").at("taskCalls"), 2);
     run.fixture.agents.close();
 }
 
@@ -242,19 +243,19 @@ fn acceptance_a09_missing_usage_and_unknown_pricing_stay_unknown_never_zero() {
     let run = budget(UsageLimits::default());
     run.gate.abort("open");
     let task = spawn(&run.fixture.agents, "hold", None).unwrap();
-    run.fixture.call("agents.result", json!({ "id": task["id"] })).unwrap();
+    run.fixture.call("agents.result", json!({ "id": task.at("id") })).unwrap();
     // The fake lane reports no usage: task and model calls are recorded as unknown.
-    let recorded = run.usage.status(None).unwrap()["usage"].clone();
+    let recorded = run.usage.status(None).unwrap().at("usage").clone();
     for (key, want) in [
         ("calls", json!(2)),
         ("taskCalls", json!(1)),
         ("modelCalls", json!(1)),
         ("unknownCalls", json!(2)),
     ] {
-        assert_eq!(recorded[key], want, "{key}");
+        assert_eq!(recorded.at(key), want, "{key}");
     }
     for key in ["inputTokens", "outputTokens", "totalTokens", "cost"] {
-        assert_eq!(recorded[key], Value::Null, "{key}");
+        assert_eq!(recorded.at(key), Value::Null, "{key}");
     }
     run.fixture.agents.close();
 
@@ -275,7 +276,7 @@ fn acceptance_a09_missing_usage_and_unknown_pricing_stay_unknown_never_zero() {
     ledger
         .settle(&unpriced, Some("succeeded"), Some(&measured(20.0, 5.0, 25.0, None)))
         .unwrap();
-    let usage = ledger.status(None).unwrap()["usage"].clone();
+    let usage = ledger.status(None).unwrap().at("usage").clone();
     for (key, want) in [
         ("inputTokens", json!(30)),
         ("outputTokens", json!(10)),
@@ -283,7 +284,7 @@ fn acceptance_a09_missing_usage_and_unknown_pricing_stay_unknown_never_zero() {
         ("cost", Value::Null),
         ("unknownCalls", json!(1)),
     ] {
-        assert_eq!(usage[key], want, "{key}");
+        assert_eq!(usage.at(key), want, "{key}");
     }
     let invalid = ledger.reserve(&ReserveRequest::model("invalid")).unwrap();
     let nan = Measurement {
@@ -311,10 +312,10 @@ fn acceptance_a09_direct_ledger_reservations_race_to_exactly_the_limit() {
     );
     // A retried request key reuses its reservation instead of taking another slot; task-0 may have lost the race,
     // so retry one that won.
-    let won = results.iter().flatten().next().unwrap().0["requestKey"].clone();
+    let won = results.iter().flatten().next().unwrap().0.at("requestKey").clone();
     let retried = ledger.reserve(&ReserveRequest::task(won.as_str().unwrap())).unwrap();
-    assert_eq!(retried.0["requestKey"], won);
-    assert_eq!(ledger.status(None).unwrap()["admittedTasks"], 5);
+    assert_eq!(retried.0.at("requestKey"), won);
+    assert_eq!(ledger.status(None).unwrap().at("admittedTasks"), 5);
 }
 
 #[test]
@@ -351,23 +352,23 @@ fn acceptance_a09_a_cancelled_task_settles_its_model_reservation_before_its_resu
     });
     let task = spawn(&fixture.agents, "hold", None).unwrap();
     assert!(entered.wait(WAIT), "the run never started");
-    assert_eq!(usage.status(None).unwrap()["activeReservations"], 2);
+    assert_eq!(usage.status(None).unwrap().at("activeReservations"), 2);
     assert_eq!(
-        fixture.call("agents.cancel", json!({ "id": task["id"] })).unwrap(),
+        fixture.call("agents.cancel", json!({ "id": task.at("id") })).unwrap(),
         json!({ "cancelled": true })
     );
     assert_eq!(
-        fixture.call("agents.result", json!({ "id": task["id"] })).unwrap()["status"],
+        fixture.call("agents.result", json!({ "id": task.at("id") })).unwrap().at("status"),
         "cancelled"
     );
     let status = usage.status(None).unwrap();
-    assert_eq!(status["activeReservations"], 0);
-    assert_eq!(status["usage"]["taskCalls"], 1);
-    assert_eq!(status["usage"]["modelCalls"], 1);
+    assert_eq!(status.at("activeReservations"), 0);
+    assert_eq!(status.at("usage").at("taskCalls"), 1);
+    assert_eq!(status.at("usage").at("modelCalls"), 1);
     release.abort("released");
     wait_for("the run unwound", WAIT, || fixture.prompt_count() == 1);
     // The run's own settle after the task ended is a no-op: still one model call.
     fixture.agents.close();
-    assert_eq!(usage.status(None).unwrap()["usage"]["modelCalls"], 1);
-    assert_eq!(usage.status(None).unwrap()["activeReservations"], 0);
+    assert_eq!(usage.status(None).unwrap().at("usage").at("modelCalls"), 1);
+    assert_eq!(usage.status(None).unwrap().at("activeReservations"), 0);
 }

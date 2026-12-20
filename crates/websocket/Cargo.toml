@@ -1,18 +1,16 @@
 [package]
 name = "ultron-websocket"
 version.workspace = true
-description = "RFC 6455 WebSocket framing without I/O: frames, a validating message decoder, close payloads, the handshake accept key"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "websocket"
 
 [dependencies]
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-ring = "=0.17.14"
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+ultron_hash = { path = "../../libs/ultron_hash" }
 
 [lints]
 workspace = true

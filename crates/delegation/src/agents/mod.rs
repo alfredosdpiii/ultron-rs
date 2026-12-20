@@ -17,6 +17,7 @@ use crate::DEFAULT_TIMEOUT_MS;
 use crate::contract::Brief;
 use crate::definitions::{Definition, DefinitionRegistry, Strategy};
 use crate::estimate::Pricing;
+use crate::json_ext::JsonExt;
 use crate::task_store::TaskJournal;
 use crate::usage::{Measurement, Reservation, ReserveRequest, UsageLedger};
 use harness::task_store::task_fingerprint;
@@ -24,11 +25,11 @@ use jsrt::payload::nonempty_string;
 use jsrt::{json, random, string, sync, utf16};
 use kernel::Signal;
 use kernel::store::DocumentStore;
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 mod dispatch;
 mod execution;
@@ -41,8 +42,8 @@ mod workflow_parse;
 
 use execution::{bound_value, condition_met, json_from, object_input, text_of, verdict_gate};
 use graph_view::{
-    GRAPH_PREVIEW_CHARS, GRAPH_TEXT_CHARS, GRAPH_WORKFLOW_LIMIT, GRAPH_WORKFLOW_NODE_LIMIT, fetch_hint, public_record,
-    public_task,
+    GRAPH_PREVIEW_CHARS, GRAPH_TEXT_CHARS, GRAPH_WORKFLOW_LIMIT, GRAPH_WORKFLOW_NODE_LIMIT,
+    fetch_hint, public_record, public_task,
 };
 use managed_workflow::ManagedWorkflow;
 pub use predict::{Complete, Completion, PREDICT_SYSTEM_PROMPT, PredictCall, predict_adapter};
@@ -135,7 +136,7 @@ pub type RefinementsHook = Arc<dyn Fn(&str) -> Result<Vec<Value>, String> + Send
 /// A task's durable end, with its cost and model when known.
 pub type TaskEndHook = Arc<dyn Fn(&Value, Option<f64>, Option<&str>) + Send + Sync>;
 /// Extra `agents.status` fields for a calling lane.
-pub type StatusExtras = Arc<dyn Fn(&str) -> Map<String, Value> + Send + Sync>;
+pub type StatusExtras = Arc<dyn Fn(&str) -> Map + Send + Sync>;
 /// A lane and a message or holder, answered yes or no (steering, pinning).
 pub type LaneMessage = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 /// A lane and a holder (unpinning).
@@ -323,7 +324,7 @@ fn definition_key(value: Option<&Value>) -> Result<String, String> {
 }
 
 /// `taskOptions`: model, key and timeout of a request.
-fn task_options(payload: &Map<String, Value>) -> Result<(Option<String>, Option<String>, u64), String> {
+fn task_options(payload: &Map) -> Result<(Option<String>, Option<String>, u64), String> {
     let model = match payload.get("model") {
         None | Some(Value::Null) => None,
         Some(model) => Some(model_scope::model_ref(model)?),
@@ -495,7 +496,10 @@ impl Agents {
     pub fn usage_root_for_lane(&self, lane: &str, run_id: &str) -> Option<String> {
         let state = self.state();
         if lane == "main" {
-            return self.inner.root_turns.then(|| Self::root_of_run(&state, run_id));
+            return self
+                .inner
+                .root_turns
+                .then(|| Self::root_of_run(&state, run_id));
         }
         let task = state.lane_tasks.get(lane)?;
         state
@@ -534,8 +538,11 @@ impl Agents {
     }
 
     /// `request(payload)` of `agents.spawn` / `agents.invoke`.
-    fn request(&self, payload: &Map<String, Value>, parent: Option<&str>) -> Result<TaskRequest, String> {
-        jsrt::payload::fields(payload, &["definition", "input", "model", "key", "timeout_ms", "brief"])?;
+    fn request(&self, payload: &Map, parent: Option<&str>) -> Result<TaskRequest, String> {
+        jsrt::payload::fields(
+            payload,
+            &["definition", "input", "model", "key", "timeout_ms", "brief"],
+        )?;
         let definition = definition_key(payload.get("definition"))?;
         let Some(input) = payload.get("input") else {
             return Err("Agent input is not JSON".into());
@@ -587,16 +594,24 @@ impl Agents {
             .map(|(id, _)| id)
     }
 
-    fn find_idempotent_task(&self, key: &str, fingerprint: &str) -> Result<Option<(String, Value)>, String> {
+    fn find_idempotent_task(
+        &self,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Option<(String, Value)>, String> {
         let mut state = self.state();
-        let prior = state.journal.list()?.into_iter().find(|t| t["key"] == key);
+        let prior = state
+            .journal
+            .list()?
+            .into_iter()
+            .find(|t| t.at("key").as_str() == Some(key));
         let Some(prior) = prior else {
             return Ok(None);
         };
-        if prior["fingerprint"] != fingerprint {
+        if prior.at("fingerprint").as_str() != Some(fingerprint) {
             return Err("Idempotency key reused for a different task".into());
         }
-        let id = prior["id"].as_str().unwrap_or_default().to_string();
+        let id = prior.at("id").as_str().unwrap_or_default().to_string();
         Self::adopt(&mut state, prior);
         let record = state.task(&id).map_or(Value::Null, |t| t.record.clone());
         Ok(Some((id, record)))
@@ -750,7 +765,9 @@ impl Agents {
             if Self::ancestor_cancelled(&state, parent) {
                 Err("Parent task is already ended or cancelled".to_string())
             } else {
-                state.journal.admit(&request.definition, &fingerprint, &key, parent)
+                state
+                    .journal
+                    .admit(&request.definition, &fingerprint, &key, parent)
             }
         };
         let (record, created) = match admitted {
@@ -760,7 +777,7 @@ impl Agents {
                 return Err(error);
             }
         };
-        let id = record["id"].as_str().unwrap_or_default().to_string();
+        let id = record.at("id").as_str().unwrap_or_default().to_string();
         if !created {
             self.settle_reservation(reservation.as_ref(), "succeeded");
             Self::adopt(&mut self.state(), record);
@@ -785,13 +802,13 @@ impl Agents {
 
     /// A journal record this owner did not start (an earlier owner's, or a retried key's) joins the task table.
     fn adopt(state: &mut State, record: Value) {
-        let id = record["id"].as_str().unwrap_or_default().to_string();
+        let id = record.at("id").as_str().unwrap_or_default().to_string();
         if state.task(&id).is_some() {
             return;
         }
         state.tasks.push(Task {
-            parent_id: record["parentId"].as_str().map(String::from),
-            definition: record["definition"].as_str().unwrap_or_default().into(),
+            parent_id: record.at("parentId").as_str().map(String::from),
+            definition: record.at("definition").as_str().unwrap_or_default().into(),
             outcome: record.get("result").cloned().map(Ok),
             record,
             id,
@@ -805,7 +822,9 @@ impl Agents {
             let mut state = self.state();
             match state.journal.transition(id, "running", None) {
                 Ok(record) => {
-                    let finishing = state.task(id).is_none_or(|t| t.finishing || t.outcome.is_some());
+                    let finishing = state
+                        .task(id)
+                        .is_none_or(|t| t.finishing || t.outcome.is_some());
                     if let Some(task) = state.task_mut(id)
                         && !finishing
                     {
@@ -843,16 +862,16 @@ impl Agents {
     /// `withLimitReason`: a task that failed once its root's tree ran out of turns, tokens or cost fails with the
     /// limit message.
     fn with_limit_reason(&self, id: &str, result: Value) -> Value {
-        if result["status"] != "failed" {
+        if result.at("status").as_str() != Some("failed") {
             return result;
         }
         let (Some(usage), root) = (&self.inner.usage, self.root_of_task(id)) else {
             return result;
         };
         match usage.turn_budget_exhausted(root.as_deref()) {
-            Ok(Some(reason)) if result["error"] != reason.as_str() => {
+            Ok(Some(reason)) if result.at("error").as_str() != Some(reason.as_str()) => {
                 let mut result = result;
-                result["error"] = json!(reason);
+                result.set("error", json!(reason));
                 result
             }
             _ => result,
@@ -894,7 +913,8 @@ impl Agents {
             parent_task_id: Some(id.into()),
             task_id: Some(id.into()),
             request_key: Some(request_key),
-            timeout_ms: (deadline.is_none() && !request.untimed).then_some(request.timeout_ms as f64),
+            timeout_ms: (deadline.is_none() && !request.untimed)
+                .then_some(request.timeout_ms as f64),
             deadline_at: deadline,
             ..ReserveRequest::default()
         })?;
@@ -936,7 +956,7 @@ fn request_fingerprint(request: &TaskRequest) -> String {
         "timeout_ms": request.timeout_ms,
     });
     if let Some(brief) = &request.brief {
-        fingerprinted["brief"] = brief.to_value();
+        fingerprinted.set("brief", brief.to_value());
     }
     task_fingerprint(&fingerprinted)
 }

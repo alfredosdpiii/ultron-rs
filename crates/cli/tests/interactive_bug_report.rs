@@ -11,9 +11,10 @@
 //!
 //! No real endpoint is contacted: the model and the gateway are 127.0.0.1 fakes, and nothing opens a browser.
 
+use crate::json_ext::JsonExt;
 use crate::tui_harness;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -60,7 +61,7 @@ fn gateway(status: u16, body: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
             requests
                 .lock()
                 .unwrap()
-                .push(json!({"path": path, "authorization": authorization, "body": String::from_utf8_lossy(&data)}));
+                .push(json!({"path": path, "authorization": authorization, "body": String::from_utf8_lossy(&data).into_owned()}));
             let reason = if status == 200 { "OK" } else { "Payload Too Large" };
             let _ = write!(
                 stream,
@@ -73,7 +74,7 @@ fn gateway(status: u16, body: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
 }
 
 /// The archive's files, read by the tests' Python.
-fn unzip(path: &Path) -> serde_json::Map<String, Value> {
+fn unzip(path: &Path) -> ultron_json::JsonMap {
     let out = std::process::Command::new(python())
         .args([
             "-I",
@@ -84,7 +85,7 @@ fn unzip(path: &Path) -> serde_json::Map<String, Value> {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    serde_json::from_slice::<Value>(&out.stdout)
+    ultron_json::parse(&String::from_utf8_lossy(&out.stdout))
         .unwrap()
         .as_object()
         .unwrap()
@@ -170,39 +171,39 @@ fn cli_interactive_bug_report_exports_a_zip_with_the_transcript() {
     let files = unzip(&zips[0]);
     let names: Vec<&String> = files.keys().collect();
     assert_eq!(names, ["report.json", "diagnostics.json", "session.jsonl"]);
-    let report: Value = serde_json::from_str(files["report.json"].as_str().unwrap()).unwrap();
-    let id = report["id"].as_str().unwrap();
+    let report: Value = ultron_json::from_json_str(files.at("report.json").as_str().unwrap()).unwrap();
+    let id = report.at("id").as_str().unwrap();
     assert_eq!(
         zips[0].file_name().unwrap().to_string_lossy(),
         format!("pi-bug-report-{id}.zip")
     );
-    assert_eq!(report["hint"], "the cell crashed");
-    assert_eq!(report["session"]["included"], true);
-    assert_eq!(report["session"]["summaryIncluded"], false);
-    assert_eq!(report["session"]["cwd"], cwd.display().to_string());
-    assert_eq!(report["model"]["id"], "claude-sonnet-4-5");
-    let session = files["session.jsonl"].as_str().unwrap();
-    let lines: Vec<Value> = session.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(lines[0]["type"], "session");
+    assert_eq!(report.at("hint"), "the cell crashed");
+    assert_eq!(report.at("session").at("included"), true);
+    assert_eq!(report.at("session").at("summaryIncluded"), false);
+    assert_eq!(report.at("session").at("cwd"), cwd.display().to_string());
+    assert_eq!(report.at("model").at("id"), "claude-sonnet-4-5");
+    let session = files.at("session.jsonl").as_str().unwrap();
+    let lines: Vec<Value> = session.lines().map(|l| ultron_json::from_json_str(l).unwrap()).collect();
+    assert_eq!(lines[0].at("type"), "session");
     assert!(
         session.contains("hi there") && session.contains("Hello back."),
         "{session}"
     );
     // `serializeSessionBranch` re-chains the branch: each entry's parent is the line before it.
-    assert_eq!(lines[1]["parentId"], Value::Null, "{session}");
+    assert_eq!(lines[1].at("parentId"), Value::Null, "{session}");
     for pair in lines[1..].windows(2) {
-        assert_eq!(pair[1]["parentId"], pair[0]["id"], "{session}");
+        assert_eq!(pair[1].at("parentId"), pair[0].at("id"), "{session}");
     }
     let share = lines.last().unwrap();
     assert_eq!(
-        (&share["type"], &share["customType"]),
+        (share.at("type").as_value(), share.at("customType").as_value()),
         (&json!("custom"), &json!("ultron.share"))
     );
     assert!(
-        share["data"]["systemPrompt"].as_str().unwrap().contains("rlm"),
+        share.at("data").at("systemPrompt").as_str().unwrap().contains("rlm"),
         "{share}"
     );
-    assert_eq!(share["data"]["tools"][0]["name"], "rlm");
+    assert_eq!(share.at("data").at("tools").idx(0).at("name"), "rlm");
     // Recorded in the session (`recordInSession`).
     let journal = journals(&tmp.0);
     assert!(
@@ -259,13 +260,13 @@ fn cli_interactive_bug_report_uploads_a_model_summary_instead_of_the_transcript(
 
     let requests = seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["path"], "/v1/bug-reports");
+    assert_eq!(requests[0].at("path"), "/v1/bug-reports");
     assert_eq!(
-        requests[0]["authorization"],
+        requests[0].at("authorization"),
         Value::Null,
         "anonymous without a Radius login"
     );
-    let body = requests[0]["body"].as_str().unwrap();
+    let body = requests[0].at("body").as_str().unwrap();
     for name in ["report.json", "diagnostics.json", "summary.md"] {
         assert!(
             body.contains(&format!("name=\"{name}\"; filename=\"{name}\"")),

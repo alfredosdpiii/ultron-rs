@@ -1,10 +1,10 @@
-//! The parts of `ultron/session-stats.ts` the report reads: which REPL APIs a cell names, which steer a message is,
-//! and the stored runtime counters (`ultron.module/stats`).
+//! The parts of `ultron/session-stats.ts` the report reads: which REPL APIs a cell names, which
+//! steer a message is, and the stored runtime counters (`ultron.module/stats`).
 
-use indexmap::IndexMap;
-use regex::Regex;
-use serde_json::{Map, Value, json};
+use ai_types::OrderedMap;
 use std::sync::LazyLock;
+use ultron_json::{JsonMap, JsonValue, json_object};
+use ultron_regex::Regex;
 
 /// The module name: the session value `ultron.module/stats`.
 pub const SESSION_STATS_MODULE: &str = "stats";
@@ -34,12 +34,15 @@ pub const CELL_APIS: [&str; 16] = [
 static API_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     let bare = |name: &str| format!(r"(?:^|[^A-Za-z0-9_.]){name}\s*\(");
     let dotted = |name: &str| format!(r"(?:^|[^A-Za-z0-9_]){}\s*\(", name.replace('.', r"\."));
+
     CELL_APIS
         .iter()
         .map(|&name| {
             let pattern = match name {
                 "bash" | "read" | "edit" | "write" | "view_image" => bare(name),
-                "agents.*" => r"(?:^|[^A-Za-z0-9_])agents\.(?:spawn|invoke|register)\s*\(".to_string(),
+                "agents.*" => {
+                    r"(?:^|[^A-Za-z0-9_])agents\.(?:spawn|invoke|register)\s*\(".to_string()
+                }
                 _ => dotted(name),
             };
             (name, Regex::new(&pattern).expect("API pattern compiles"))
@@ -47,8 +50,8 @@ static API_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
-/// The REPL APIs a cell's code names (each at most once): a static read of the source, so a call inside a function
-/// the cell only defines counts too, and a call made through an alias does not.
+/// The REPL APIs a cell's code names (each at most once): a static read of the source, so a call
+/// inside a function the cell only defines counts too, and a call made through an alias does not.
 pub fn cell_apis(code: &str) -> Vec<&'static str> {
     API_PATTERNS
         .iter()
@@ -58,34 +61,41 @@ pub fn cell_apis(code: &str) -> Vec<&'static str> {
 }
 
 static NUDGES: LazyLock<[(&'static str, Regex); 3]> = LazyLock::new(|| {
-    let re = |p: &str| Regex::new(p).expect("nudge pattern compiles");
+    let compile = |pattern: &str| Regex::new(pattern).expect("nudge pattern compiles");
     [
         (
             "skill",
-            re(r"^\[Ultron\] [0-9]+ tool rounds in a row succeeded(?-u:\b)"),
+            compile(r"^\[Ultron\] [0-9]+ tool rounds in a row succeeded(?:$|[^A-Za-z0-9_])"),
         ),
         (
             "wait",
-            re(
-                r"^\[Ultron\] (?:1 subagent or task you started is|[0-9]+ subagents or tasks you started are) still running(?-u:\b)",
-            ),
+            compile(concat!(
+                r"^\[Ultron\] (?:1 subagent or task you started is|",
+                r"[0-9]+ subagents or tasks you started are) still running(?:$|[^A-Za-z0-9_])",
+            )),
         ),
         (
             "toolRounds",
-            re(r"^\[Ultron\] You have (?:now )?used [0-9]+ rounds of tool calls(?-u:\b)"),
+            compile(
+                r"^\[Ultron\] You have (?:now )?used [0-9]+ rounds of tool calls(?:$|[^A-Za-z0-9_])",
+            ),
         ),
     ]
 });
 
-/// Which steer a `[Ultron] ...` message is (`skill`, `wait` or `toolRounds`; see crate::nudge), or None.
+/// Which steer a `[Ultron] ...` message is (`skill`, `wait` or `toolRounds`), or `None`.
 pub fn classify_nudge(text: &str) -> Option<&'static str> {
     if !text.starts_with("[Ultron] ") {
         return None;
     }
-    NUDGES.iter().find(|(_, re)| re.is_match(text)).map(|(kind, _)| *kind)
+    NUDGES
+        .iter()
+        .find(|(_, pattern)| pattern.is_match(text))
+        .map(|(kind, _)| *kind)
 }
 
-/// Which counter a lane's cells go to: the root lane, `rlm.spawn` subagents, or anything else (typed agents, jobs).
+/// Which counter a lane's cells go to: the root lane, `rlm.spawn` subagents, or anything else
+/// (typed agents, jobs).
 pub fn stats_lane(lane: &str) -> &'static str {
     if lane == "main" {
         "root"
@@ -103,7 +113,7 @@ pub fn stats_lane(lane: &str) -> &'static str {
 pub struct Cells {
     pub count: f64,
     pub failed: f64,
-    pub apis: IndexMap<String, f64>,
+    pub apis: OrderedMap<String, f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -123,59 +133,85 @@ pub struct Stats {
     pub since: f64,
     pub updated_at: f64,
     pub cells: [Cells; 3],
-    pub host_calls: IndexMap<String, f64>,
+    pub host_calls: OrderedMap<String, f64>,
     pub secrets_masked: f64,
-    pub guards: IndexMap<String, Guard>,
+    pub guards: OrderedMap<String, Guard>,
     /// toolRounds, wait, skill.
     pub nudges: [f64; 3],
     pub usage_limit_blocks: f64,
-    pub merges: IndexMap<String, String>,
-    pub child_models: IndexMap<String, String>,
+    pub merges: OrderedMap<String, String>,
+    pub child_models: OrderedMap<String, String>,
     pub external_turns: (f64, f64),
+}
+
+fn numbers_map(map: &OrderedMap<String, f64>) -> JsonMap {
+    map.iter()
+        .map(|(key, value)| (key.clone(), jsrt::json::number(*value)))
+        .collect()
+}
+
+fn texts_map(map: &OrderedMap<String, String>) -> JsonMap {
+    map.iter()
+        .map(|(key, value)| (key.clone(), JsonValue::String(value.clone())))
+        .collect()
+}
+
+fn cells_to_json(cells: &Cells) -> JsonValue {
+    json_object!(
+        "count" => jsrt::json::number(cells.count),
+        "failed" => jsrt::json::number(cells.failed),
+        "apis" => numbers_map(&cells.apis),
+    )
+}
+
+fn guard_to_json(guard: &Guard) -> JsonValue {
+    json_object!(
+        "checks" => jsrt::json::number(guard.checks),
+        "blocked" => jsrt::json::number(guard.blocked),
+        "unchecked" => jsrt::json::number(guard.unchecked),
+        "afterChecks" => jsrt::json::number(guard.after_checks),
+        "afterFindings" => jsrt::json::number(guard.after_findings),
+        "ms" => jsrt::json::number(guard.ms),
+    )
 }
 
 impl Stats {
     /// The stored document (`SessionStatsDocument`), every field present.
-    pub fn to_json(&self) -> Value {
-        let number = jsrt::json::number;
-        let numbers = |map: &IndexMap<String, f64>| -> Map<String, Value> {
-            map.iter().map(|(k, v)| (k.clone(), number(*v))).collect()
-        };
-        let texts = |map: &IndexMap<String, String>| -> Map<String, Value> {
-            map.iter().map(|(k, v)| (k.clone(), json!(v))).collect()
-        };
-        let cells = |c: &Cells| json!({"count": number(c.count), "failed": number(c.failed), "apis": numbers(&c.apis)});
-        let guards: Map<String, Value> = self
+    pub fn to_json(&self) -> JsonValue {
+        let guards: JsonMap = self
             .guards
             .iter()
-            .map(|(name, g)| {
-                let guard = json!({
-                    "checks": number(g.checks),
-                    "blocked": number(g.blocked),
-                    "unchecked": number(g.unchecked),
-                    "afterChecks": number(g.after_checks),
-                    "afterFindings": number(g.after_findings),
-                    "ms": number(g.ms),
-                });
-                (name.clone(), guard)
-            })
+            .map(|(name, guard)| (name.clone(), guard_to_json(guard)))
             .collect();
         let [tool_rounds, wait, skill] = self.nudges;
-        json!({
-            "version": STATS_VERSION,
-            "root": if self.external { "external" } else { "lane" },
-            "since": number(self.since),
-            "updatedAt": number(self.updated_at),
-            "cells": {"root": cells(&self.cells[0]), "subagents": cells(&self.cells[1]), "other": cells(&self.cells[2])},
-            "hostCalls": numbers(&self.host_calls),
-            "secretsMasked": number(self.secrets_masked),
-            "guards": guards,
-            "nudges": {"toolRounds": number(tool_rounds), "wait": number(wait), "skill": number(skill)},
-            "usageLimitBlocks": number(self.usage_limit_blocks),
-            "merges": texts(&self.merges),
-            "childModels": texts(&self.child_models),
-            "externalTurns": {"count": number(self.external_turns.0), "wallMs": number(self.external_turns.1)},
-        })
+        let root_mode = if self.external { "external" } else { "lane" };
+
+        json_object!(
+            "version" => STATS_VERSION,
+            "root" => root_mode,
+            "since" => jsrt::json::number(self.since),
+            "updatedAt" => jsrt::json::number(self.updated_at),
+            "cells" => json_object!(
+                "root" => cells_to_json(&self.cells[0]),
+                "subagents" => cells_to_json(&self.cells[1]),
+                "other" => cells_to_json(&self.cells[2]),
+            ),
+            "hostCalls" => numbers_map(&self.host_calls),
+            "secretsMasked" => jsrt::json::number(self.secrets_masked),
+            "guards" => guards,
+            "nudges" => json_object!(
+                "toolRounds" => jsrt::json::number(tool_rounds),
+                "wait" => jsrt::json::number(wait),
+                "skill" => jsrt::json::number(skill),
+            ),
+            "usageLimitBlocks" => jsrt::json::number(self.usage_limit_blocks),
+            "merges" => texts_map(&self.merges),
+            "childModels" => texts_map(&self.child_models),
+            "externalTurns" => json_object!(
+                "count" => jsrt::json::number(self.external_turns.0),
+                "wallMs" => jsrt::json::number(self.external_turns.1),
+            ),
+        )
     }
 
     /// `emptySessionStats("lane", now)`.
@@ -185,102 +221,121 @@ impl Stats {
             since: now,
             updated_at: now,
             cells: Default::default(),
-            host_calls: IndexMap::new(),
+            host_calls: OrderedMap::new(),
             secrets_masked: 0.0,
-            guards: IndexMap::new(),
+            guards: OrderedMap::new(),
             nudges: [0.0; 3],
             usage_limit_blocks: 0.0,
-            merges: IndexMap::new(),
-            child_models: IndexMap::new(),
+            merges: OrderedMap::new(),
+            child_models: OrderedMap::new(),
             external_turns: (0.0, 0.0),
         }
     }
 }
 
-fn count(value: Option<&Value>) -> f64 {
-    match value.and_then(Value::as_f64) {
-        Some(n) if n.is_finite() && n >= 0.0 => n,
+fn count(value: Option<&JsonValue>) -> f64 {
+    match value.and_then(JsonValue::as_f64) {
+        Some(num) if num.is_finite() && num >= 0.0 => num,
         _ => 0.0,
     }
 }
 
-fn object(value: Option<&Value>) -> Option<&Map<String, Value>> {
-    value.and_then(Value::as_object)
+fn object(value: Option<&JsonValue>) -> Option<&JsonMap> {
+    value.and_then(JsonValue::as_object)
 }
 
-fn counts(value: Option<&Value>) -> IndexMap<String, f64> {
-    object(value).map_or_default(|m| {
-        jsrt::json::object_entries(m)
+fn counts(value: Option<&JsonValue>) -> OrderedMap<String, f64> {
+    object(value).map_or_else(OrderedMap::new, |map| {
+        jsrt::json::object_entries(map)
             .into_iter()
-            .filter(|(_, v)| count(Some(v)) > 0.0)
-            .map(|(k, v)| (k.clone(), count(Some(v))))
+            .filter(|(_, val)| count(Some(val)) > 0.0)
+            .map(|(key, val)| (key.clone(), count(Some(val))))
             .collect()
     })
 }
 
-fn strings(value: Option<&Value>) -> IndexMap<String, String> {
-    object(value).map_or_default(|m| {
-        jsrt::json::object_entries(m)
+fn strings(value: Option<&JsonValue>) -> OrderedMap<String, String> {
+    object(value).map_or_else(OrderedMap::new, |map| {
+        jsrt::json::object_entries(map)
             .into_iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .filter_map(|(key, val)| Some((key.clone(), val.as_str()?.to_string())))
             .collect()
     })
 }
 
-/// `parseSessionStats`: None when `saved` is not a stats document of version 1. Unknown fields are dropped and
-/// malformed counters read as zero. A value that is not an object (`null` included) reads as an empty part.
-pub fn parse_session_stats(saved: Option<&Value>) -> Option<Stats> {
+fn parse_guards(value: Option<&JsonValue>) -> OrderedMap<String, Guard> {
+    let mut guards = OrderedMap::new();
+    let Some(map) = object(value) else {
+        return guards;
+    };
+
+    for (name, entry) in jsrt::json::object_entries(map) {
+        let field = |key: &str| {
+            count(
+                Some(entry)
+                    .filter(|val| !val.is_null())
+                    .and_then(|val| val.get(key)),
+            )
+        };
+        guards.insert(
+            name.clone(),
+            Guard {
+                checks: field("checks"),
+                blocked: field("blocked"),
+                unchecked: field("unchecked"),
+                after_checks: field("afterChecks"),
+                after_findings: field("afterFindings"),
+                ms: field("ms"),
+            },
+        );
+    }
+
+    guards
+}
+
+/// `parseSessionStats`: `None` when `saved` is not a stats document of version 1. Unknown fields
+/// are dropped and malformed counters read as zero. A value that is not an object (`null`
+/// included) reads as an empty part.
+pub fn parse_session_stats(saved: Option<&JsonValue>) -> Option<Stats> {
     let item = object(saved)?;
     if let Some(version) = item.get("version")
         && version.as_f64() != Some(STATS_VERSION as f64)
     {
         return None;
     }
-    let part = |key: &str| item.get(key).filter(|v| !v.is_null());
+
+    let part = |key: &str| item.get(key).filter(|val| !val.is_null());
     let cells = part("cells");
     let cells_of = |name: &str| {
-        let c = cells.and_then(|c| c.get(name)).filter(|v| !v.is_null());
+        let lane_cells = cells
+            .and_then(|val| val.get(name))
+            .filter(|val| !val.is_null());
         Cells {
-            count: count(c.and_then(|c| c.get("count"))),
-            failed: count(c.and_then(|c| c.get("failed"))),
-            apis: counts(c.and_then(|c| c.get("apis"))),
+            count: count(lane_cells.and_then(|val| val.get("count"))),
+            failed: count(lane_cells.and_then(|val| val.get("failed"))),
+            apis: counts(lane_cells.and_then(|val| val.get("apis"))),
         }
     };
-    let mut guards = IndexMap::new();
-    if let Some(map) = object(item.get("guards")) {
-        for (name, value) in jsrt::json::object_entries(map) {
-            let g = |k: &str| count(Some(value).filter(|v| !v.is_null()).and_then(|v| v.get(k)));
-            guards.insert(
-                name.clone(),
-                Guard {
-                    checks: g("checks"),
-                    blocked: g("blocked"),
-                    unchecked: g("unchecked"),
-                    after_checks: g("afterChecks"),
-                    after_findings: g("afterFindings"),
-                    ms: g("ms"),
-                },
-            );
-        }
-    }
+
     let nudges = part("nudges");
-    let nudge = |k: &str| count(nudges.and_then(|n| n.get(k)));
+    let nudge = |key: &str| count(nudges.and_then(|val| val.get(key)));
     let turns = part("externalTurns");
+
     Some(Stats {
-        external: item.get("root").and_then(Value::as_str) == Some("external"),
+        external: item.get("root").and_then(JsonValue::as_str) == Some("external"),
         since: count(item.get("since")),
         updated_at: count(item.get("updatedAt")),
         cells: [cells_of("root"), cells_of("subagents"), cells_of("other")],
         host_calls: counts(item.get("hostCalls")),
         secrets_masked: count(item.get("secretsMasked")),
-        guards,
+        guards: parse_guards(item.get("guards")),
         nudges: [nudge("toolRounds"), nudge("wait"), nudge("skill")],
         usage_limit_blocks: count(item.get("usageLimitBlocks")),
         merges: strings(item.get("merges")),
         child_models: strings(item.get("childModels")),
         external_turns: (
-            count(turns.and_then(|t| t.get("count"))),
-            count(turns.and_then(|t| t.get("wallMs"))),
+            count(turns.and_then(|val| val.get("count"))),
+            count(turns.and_then(|val| val.get("wallMs"))),
         ),
     })
 }

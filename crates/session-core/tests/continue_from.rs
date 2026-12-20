@@ -3,10 +3,11 @@
 //! Refused for the session itself, an unknown id, and a session that already has messages. New in Rust: literal
 //! expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, user_texts};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 
 #[test]
@@ -24,12 +25,12 @@ fn session_core_continue_from_opens_with_a_note_that_points_at_the_old_session()
     .unwrap();
     old.append_message(
         session_journal::run::MAIN_LANE,
-        serde_json::json!({"role": "user", "content": "OLD-SECRET-PLAN", "timestamp": 1}),
+        json!({"role": "user", "content": "OLD-SECRET-PLAN", "timestamp": 1}),
     )
     .unwrap();
     let old_id = old.id().to_string();
     drop(old);
-    let own = a.call(Op::State).unwrap().unwrap()["sessionId"]
+    let own = a.call(Op::State).unwrap().unwrap().at("sessionId")
         .as_str()
         .unwrap()
         .to_string();
@@ -44,9 +45,9 @@ fn session_core_continue_from_opens_with_a_note_that_points_at_the_old_session()
         Err("No session no-such-session".into())
     );
     let answer = continue_from(&old_id).unwrap().unwrap();
-    assert_eq!(answer["session"], old_id.as_str());
+    assert_eq!(answer.at("session").as_str(), Some(old_id.as_str()));
     let ended = a.prompt("pick up where we left off");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let texts: Vec<String> = user_texts(&a.requests()[0])
         .iter()
         .filter_map(|t| t.as_str().map(str::to_string))

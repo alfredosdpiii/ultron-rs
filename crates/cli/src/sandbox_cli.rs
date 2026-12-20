@@ -2,6 +2,7 @@
 //! (`sandbox.*` settings), and the self-check that tries the escapes it must stop (crates/sandbox `doctor`).
 //! Prints the report as JSON; exits 0 when isolation holds (or the sandbox is off), 1 otherwise.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use sandbox::launcher::{Launcher, Policy};
 use session_core::compose::Config;
@@ -26,9 +27,9 @@ pub fn run(argv: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             let launcher = launcher(env);
             let report = sandbox::doctor::doctor(&launcher);
             let _ = std::fs::remove_dir_all(&launcher.policy.tmp);
-            let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            let text = ultron_json::to_json_string_pretty(&report);
             writeln!(out, "{text}").map_err(io)?;
-            Ok(i32::from(report["ok"] != true))
+            Ok(i32::from(report.at("ok").as_bool() != Some(true)))
         }
         Some("--help" | "-h") | None => {
             out.write_all(USAGE.as_bytes()).map_err(io)?;

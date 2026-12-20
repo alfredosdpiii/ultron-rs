@@ -9,7 +9,8 @@ use crate::visualizer::{RlmStyle, format_duration};
 
 use super::build::is_active;
 use super::{
-    DagNode, DagRun, RlmPaneState, RunCounts, RunKind, current_run, node_order, run_counts, selected_node, summarized,
+    DagNode, DagRun, RlmPaneState, RunCounts, RunKind, current_run, node_order, run_counts,
+    selected_node, summarized,
 };
 
 fn pad_to(text: &str, width: usize) -> String {
@@ -33,32 +34,28 @@ fn elapsed_of(node: &DagNode, now: f64) -> Option<String> {
     crate::graph::elapsed(node.started_at, node.ended_at, node.status(), now)
 }
 
+fn status_parts(status: GraphStatus) -> (&'static str, &'static str) {
+    match status {
+        GraphStatus::Running => ("●", "● Running"),
+        GraphStatus::Pending => ("○", "○ Pending"),
+        GraphStatus::Done => ("✓", "✓ Done"),
+        GraphStatus::Failed => ("✗", "✗ Failed"),
+        GraphStatus::Cancelled => ("⊘", "⊘ Cancelled"),
+        GraphStatus::Incomplete => ("◐", "◐ Incomplete"),
+    }
+}
+
 pub fn status_word(node: &DagNode) -> &'static str {
-    match node.status() {
-        GraphStatus::Running => "● Running",
-        GraphStatus::Pending => "○ Pending",
-        GraphStatus::Done => "✓ Done",
-        GraphStatus::Failed => "✗ Failed",
-        GraphStatus::Cancelled => {
-            if node.note.as_deref().is_some_and(|n| n.starts_with("skipped")) {
-                "⊘ Skipped"
-            } else {
-                "⊘ Cancelled"
-            }
-        }
-        GraphStatus::Incomplete => "◐ Incomplete",
+    let skipped = node.note.as_deref().is_some_and(|n| n.starts_with("skipped"));
+    if node.status() == GraphStatus::Cancelled && skipped {
+        "⊘ Skipped"
+    } else {
+        status_parts(node.status()).1
     }
 }
 
 fn dot(status: GraphStatus) -> &'static str {
-    match status {
-        GraphStatus::Running => "●",
-        GraphStatus::Pending => "○",
-        GraphStatus::Done => "✓",
-        GraphStatus::Failed => "✗",
-        GraphStatus::Cancelled => "⊘",
-        GraphStatus::Incomplete => "◐",
-    }
+    status_parts(status).0
 }
 
 fn tone(status: GraphStatus) -> Fg {
@@ -73,7 +70,10 @@ fn progress_line(p: &GraphProgress, width: usize) -> String {
     let finished = p.done + p.failed + p.incomplete;
     let text = format!("{finished}/{}", p.total);
     let cells = (width as isize - visible_width(&text) as isize - 1).clamp(3, 10) as usize;
-    format!("{} {text}", bar(finished as f64 / p.total.max(1) as f64, cells))
+    format!(
+        "{} {text}",
+        bar(finished as f64 / p.total.max(1) as f64, cells)
+    )
 }
 
 const GAP: usize = 2;
@@ -97,7 +97,10 @@ pub fn wave_geometry(count: usize, width: usize, natural: usize) -> (usize, usiz
 }
 
 fn names(run: &DagRun) -> HashMap<&str, &str> {
-    run.nodes.iter().map(|n| (n.key.as_str(), n.name.as_str())).collect()
+    run.nodes
+        .iter()
+        .map(|n| (n.key.as_str(), n.name.as_str()))
+        .collect()
 }
 
 fn sub_of(node: &DagNode, run: &DagRun) -> String {
@@ -123,7 +126,13 @@ fn natural_box_width(node: &DagNode, run: &DagRun) -> usize {
         + 4
 }
 
-fn draw_box(lines: &[String], width: usize, border: Fg, style: &RlmStyle, bold: bool) -> Vec<String> {
+fn draw_box(
+    lines: &[String],
+    width: usize,
+    border: Fg,
+    style: &RlmStyle,
+    bold: bool,
+) -> Vec<String> {
     if width < 5 {
         return lines.iter().map(|l| pad_to(l, width)).collect();
     }
@@ -155,7 +164,12 @@ fn node_status_line(node: &DagNode, inner: usize, color: Fg, style: &RlmStyle, n
 
 fn node_sub_line(node: &DagNode, run: &DagRun, inner: usize, style: &RlmStyle) -> String {
     match &node.progress {
-        Some(p) if matches!(node.kind(), GraphKind::Fanout | GraphKind::Workflow | GraphKind::Tools) => {
+        Some(p)
+            if matches!(
+                node.kind(),
+                GraphKind::Fanout | GraphKind::Workflow | GraphKind::Tools
+            ) =>
+        {
             style.fg(tone(node.status()), &progress_line(p, inner))
         }
         _ if !node.depends_on.is_empty() => style.fg(Fg::Muted, &sub_of(node, run)),
@@ -188,7 +202,10 @@ fn node_box(
     let border = if selected { Fg::Accent } else { Fg::Dim };
     if folded {
         let glyph = style.fg(color, dot(node.status()));
-        let head = cut(&format!("{marker} {fold} {name}"), inner.saturating_sub(2).max(1));
+        let head = cut(
+            &format!("{marker} {fold} {name}"),
+            inner.saturating_sub(2).max(1),
+        );
         return draw_box(&[format!("{head} {glyph}")], width, border, style, selected);
     }
     let status = node_status_line(node, inner, color, style, now);
@@ -231,7 +248,10 @@ fn card_body_line(node: &DagNode, width: usize, style: &RlmStyle) -> String {
 fn card_stats_line(node: &DagNode, run: &DagRun, style: &RlmStyle, now: f64) -> String {
     let mut stats = Vec::new();
     if node.status() == GraphStatus::Pending {
-        let waited = run.started_at.filter(|s| now >= *s).map(|s| format_duration(now - s));
+        let waited = run
+            .started_at
+            .filter(|s| now >= *s)
+            .map(|s| format_duration(now - s));
         stats.push(waited.map_or("waiting".to_string(), |w| format!("waiting {w}")));
     } else if let Some(t) = elapsed_of(node, now) {
         stats.push(t);
@@ -258,7 +278,14 @@ fn card_stats_line(node: &DagNode, run: &DagRun, style: &RlmStyle, now: f64) -> 
     style.fg(Fg::Dim, &joined)
 }
 
-fn card_lines(node: &DagNode, run: &DagRun, width: usize, selected: bool, style: &RlmStyle, now: f64) -> Vec<String> {
+fn card_lines(
+    node: &DagNode,
+    run: &DagRun,
+    width: usize,
+    selected: bool,
+    style: &RlmStyle,
+    now: f64,
+) -> Vec<String> {
     let color = tone(node.status());
     let marker = if selected {
         format!("{} ", style.fg(Fg::Accent, ">"))
@@ -357,20 +384,13 @@ fn append_wave_rows(
             .iter()
             .map(|k| by_key[k.as_str()])
             .collect();
-        let boxes: Vec<Vec<String>> = row
-            .iter()
-            .map(|n| {
-                node_box(
-                    n,
-                    run,
-                    box_width,
-                    Some(&n.key) == selected,
-                    state.folded.contains(&n.key),
-                    style,
-                    now,
-                )
-            })
-            .collect();
+        let render_box = |node: &&DagNode| {
+            let is_selected = Some(&node.key) == selected;
+            let folded = state.folded.contains(&node.key);
+            node_box(node, run, box_width, is_selected, folded, style, now)
+        };
+        let boxes: Vec<Vec<String>> = row.iter().map(render_box).collect();
+
         let height = boxes.iter().map(Vec::len).max().unwrap_or(0);
         let row_width = row.len() * box_width + GAP * (row.len() - 1);
         let indent = " ".repeat((bound as isize - row_width as isize).max(0) as usize / 2);
@@ -378,7 +398,11 @@ fn append_wave_rows(
         for line in 0..height {
             let joined = boxes
                 .iter()
-                .map(|b| b.get(line).cloned().unwrap_or_else(|| " ".repeat(box_width)))
+                .map(|b| {
+                    b.get(line)
+                        .cloned()
+                        .unwrap_or_else(|| " ".repeat(box_width))
+                })
                 .collect::<Vec<_>>()
                 .join(&" ".repeat(GAP));
             lines.push(cut(&format!("{indent}{joined}"), bound));
@@ -429,7 +453,13 @@ fn append_dependencies(
 }
 
 /// The scrolled body of the pane: waves of boxes with arrows, the dependencies, and the node cards.
-pub fn render_dag_body(run: &DagRun, state: &RlmPaneState, width: usize, style: &RlmStyle, now: f64) -> Body {
+pub fn render_dag_body(
+    run: &DagRun,
+    state: &RlmPaneState,
+    width: usize,
+    style: &RlmStyle,
+    now: f64,
+) -> Body {
     let bound = width.max(1);
     let selected = selected_node(run, state);
     let by_key: HashMap<&str, &DagNode> = run.nodes.iter().map(|n| (n.key.as_str(), n)).collect();
@@ -462,7 +492,14 @@ pub fn render_dag_body(run: &DagRun, state: &RlmPaneState, width: usize, style: 
         lines.push(style.bold(&style.fg(Fg::Text, "Node details")));
         for key in node_order(run) {
             let node = by_key[key.as_str()];
-            for l in card_lines(node, run, bound, Some(&key) == selected.as_ref(), style, now) {
+            for l in card_lines(
+                node,
+                run,
+                bound,
+                Some(&key) == selected.as_ref(),
+                style,
+                now,
+            ) {
                 lines.push(cut(&l, bound));
             }
         }
@@ -523,7 +560,12 @@ fn run_status_badge(c: &RunCounts) -> (&'static str, Fg) {
     }
 }
 
-fn pane_header(runs: &[DagRun], run: Option<&DagRun>, bound: usize, o: &DagRenderOptions) -> Vec<String> {
+fn pane_header(
+    runs: &[DagRun],
+    run: Option<&DagRun>,
+    bound: usize,
+    o: &DagRenderOptions,
+) -> Vec<String> {
     let style = &o.style;
     let Some(run) = run else {
         return vec![
@@ -534,7 +576,10 @@ fn pane_header(runs: &[DagRun], run: Option<&DagRun>, bound: usize, o: &DagRende
     let c = run_counts(run);
     let index = runs.iter().position(|r| r.key == run.key).unwrap_or(0) + 1;
     let counter = format!("{index}/{}", runs.len());
-    let title = cut(&run.title, bound.saturating_sub(visible_width(&counter) + 2).max(1));
+    let title = cut(
+        &run.title,
+        bound.saturating_sub(visible_width(&counter) + 2).max(1),
+    );
     let (word, color) = run_status_badge(&c);
     let mut extra = vec![format!("Done {}/{}", c.done, c.total)];
     if c.running > 0 {
@@ -544,6 +589,11 @@ fn pane_header(runs: &[DagRun], run: Option<&DagRun>, bound: usize, o: &DagRende
         extra.push(format!("{} failed", c.failed));
     }
     extra.push(format!("wave {}/{}", c.wave, c.waves));
+    let kind_label = if run.kind == RunKind::Turn {
+        "turn"
+    } else {
+        "workflow"
+    };
     vec![
         format!(
             "{} {} {}",
@@ -553,13 +603,7 @@ fn pane_header(runs: &[DagRun], run: Option<&DagRun>, bound: usize, o: &DagRende
         ),
         format!(
             "{}  {}",
-            style.fg(
-                Fg::Muted,
-                &format!(
-                    "RLM pane / {}",
-                    if run.kind == RunKind::Turn { "turn" } else { "workflow" }
-                )
-            ),
+            style.fg(Fg::Muted, &format!("RLM pane / {kind_label}")),
             style.fg(Fg::Dim, &format!("Tasks ({})", o.task_count))
         ),
         format!(
@@ -576,7 +620,12 @@ fn pane_header(runs: &[DagRun], run: Option<&DagRun>, bound: usize, o: &DagRende
     ]
 }
 
-fn pane_body(run: Option<&DagRun>, state: &RlmPaneState, bound: usize, o: &DagRenderOptions) -> Body {
+fn pane_body(
+    run: Option<&DagRun>,
+    state: &RlmPaneState,
+    bound: usize,
+    o: &DagRenderOptions,
+) -> Body {
     let style = &o.style;
     match run {
         None => Body {
@@ -606,13 +655,23 @@ fn pane_footer_chrome(
             Fg::Error,
             &format!(
                 "● {}",
-                cut(&format!("Inspection failed: {e}"), bound.saturating_sub(14).max(1))
+                cut(
+                    &format!("Inspection failed: {e}"),
+                    bound.saturating_sub(14).max(1)
+                )
             ),
         ),
         None => style.fg(Fg::Success, "● Connected"),
     };
-    let hint_fg = if o.focused == Some(false) { Fg::Dim } else { Fg::Muted };
-    let mut footer_hints: Vec<String> = pack_hints(&hints, bound).iter().map(|l| style.fg(hint_fg, l)).collect();
+    let hint_fg = if o.focused == Some(false) {
+        Fg::Dim
+    } else {
+        Fg::Muted
+    };
+    let mut footer_hints: Vec<String> = pack_hints(&hints, bound)
+        .iter()
+        .map(|l| style.fg(hint_fg, l))
+        .collect();
     let mut separator = vec![style.fg(Fg::Dim, &"─".repeat(bound))];
     let mut blank = vec![String::new()];
     if rows < header_len + 1 + 2 + footer_hints.len() + 6 {
@@ -627,7 +686,12 @@ fn pane_footer_chrome(
     (blank, separator, footer_hints, connection)
 }
 
-fn compute_pane_scroll(body: &Body, state: &RlmPaneState, selected: Option<&String>, room: usize) -> usize {
+fn compute_pane_scroll(
+    body: &Body,
+    state: &RlmPaneState,
+    selected: Option<&String>,
+    room: usize,
+) -> usize {
     let max_scroll = body.lines.len().saturating_sub(room);
     let mut scroll = state.scroll.min(max_scroll);
     if !state.reveal {
@@ -658,18 +722,25 @@ pub fn render_rlm_pane(
     let run = current_run(runs, state);
     let header = pane_header(runs, run, bound, o);
     let body = pane_body(run, state, bound, o);
-    let (blank, separator, footer_hints, connection) = pane_footer_chrome(header.len(), rows, bound, o);
+    let (blank, separator, footer_hints, connection) =
+        pane_footer_chrome(header.len(), rows, bound, o);
+
     let fixed = header.len() + blank.len() + separator.len() + 1 + footer_hints.len();
     let room = (rows as isize - fixed as isize).max(1) as usize;
     let selected = run.and_then(|r| selected_node(r, state));
     let scroll = compute_pane_scroll(&body, state, selected.as_ref(), room);
+
     let total = body.lines.len();
     let position = if total == 0 {
         "0/0".to_string()
     } else {
         format!("{}-{}/{total}", scroll + 1, total.min(scroll + room))
     };
-    let status = cut(&format!("{connection}  {}", style.fg(Fg::Dim, &position)), bound);
+    let status = cut(
+        &format!("{connection}  {}", style.fg(Fg::Dim, &position)),
+        bound,
+    );
+
     let body_start_row = header.len() + blank.len();
     let mut lines: Vec<String> = header;
     lines.extend(blank);
@@ -712,7 +783,7 @@ fn wave_node_tail_and_said(node: &DagNode, run: &DagRun, now: f64) -> (String, O
         let waited = run
             .started_at
             .filter(|s| now >= *s)
-            .map_or_default(|s| format!(" {}", format_duration(now - s)));
+            .map_or_else(String::new, |s| format!(" {}", format_duration(now - s)));
         return (format!(" · waiting{waited}"), None);
     }
     let said = if node.status() == GraphStatus::Failed {
@@ -724,13 +795,23 @@ fn wave_node_tail_and_said(node: &DagNode, run: &DagRun, now: f64) -> (String, O
                 .flatten()
         })
     };
-    (elapsed_of(node, now).map_or_default(|t| format!(" · {t}")), said)
+    (
+        elapsed_of(node, now).map_or_else(String::new, |t| format!(" · {t}")),
+        said,
+    )
 }
 
-fn wave_summary_node_line(node: &DagNode, run: &DagRun, bound: usize, style: &RlmStyle, now: f64) -> String {
+fn wave_summary_node_line(
+    node: &DagNode,
+    run: &DagRun,
+    bound: usize,
+    style: &RlmStyle,
+    now: f64,
+) -> String {
     let head = format!("{} · category:{}", node.name, node.category);
     let (tail, said) = wave_node_tail_and_said(node, run, now);
-    let room = bound as isize - 4 - visible_width(&head) as isize - visible_width(&tail) as isize - 3;
+    let room =
+        bound as isize - 4 - visible_width(&head) as isize - visible_width(&tail) as isize - 3;
     let text = match said {
         Some(s) if room >= 8 => format!(" · {}", cut(&s, room as usize)),
         _ => String::new(),
@@ -757,13 +838,19 @@ fn wave_summary_node_line(node: &DagNode, run: &DagRun, bound: usize, style: &Rl
 
 /// "▶ <title> running wave i/N  d/T done, r running" and one line per node, while a run's children or workflow
 /// nodes run or wait; empty otherwise.
-pub fn render_wave_summary(runs: &[DagRun], width: usize, style: &RlmStyle, now: f64, max_nodes: usize) -> Vec<String> {
+pub fn render_wave_summary(
+    runs: &[DagRun],
+    width: usize,
+    style: &RlmStyle,
+    now: f64,
+    max_nodes: usize,
+) -> Vec<String> {
     let bound = width.max(1);
-    let Some(run) = runs
-        .iter()
-        .rev()
-        .find(|r| r.nodes.iter().any(|n| summarized(n.kind()) && is_active(n.status())))
-    else {
+    let Some(run) = runs.iter().rev().find(|r| {
+        r.nodes
+            .iter()
+            .any(|n| summarized(n.kind()) && is_active(n.status()))
+    }) else {
         return Vec::new();
     };
     let c = run_counts(run);

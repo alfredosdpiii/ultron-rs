@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "agent",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-types:ai_types",
+        "//crates/jsonschema",
+        "//crates/jsrt",
+        "//libs/ultron_json",
+    ],
+)

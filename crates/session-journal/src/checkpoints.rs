@@ -1,17 +1,19 @@
-//! Working-tree checkpoints of a session (Rust-only; no TypeScript reference): one scalar value per checkpoint in
-//! the `ultron.checkpoint` namespace, so a TypeScript host reading the file keeps them as opaque values.
+//! Working-tree checkpoints of a session (Rust-only; no TypeScript reference): one scalar value
+//! per checkpoint in the `ultron.checkpoint` namespace, so a TypeScript host reading the file
+//! keeps them as opaque values.
 //!
-//! A turn checkpoint is keyed by the root user turn's prompt entry id and records the working tree as it was when
-//! that turn started (`kind: "turn"`); a restore first saves the files it replaces as a `kind: "restore"` checkpoint
-//! keyed `restore:<id>`, attached to the branch tip of the moment (`entryId`), so the restore is itself undoable. A
-//! turn whose tree could not be recorded keeps a value with `skipped` (the note) and no commit.
+//! A turn checkpoint is keyed by the root user turn's prompt entry id and records the working tree
+//! as it was when that turn started (`kind: "turn"`); a restore first saves the files it replaces
+//! as a `kind: "restore"` checkpoint keyed `restore:<id>`, attached to the branch tip of the
+//! moment (`entryId`), so the restore is itself undoable. A turn whose tree could not be recorded
+//! keeps a value with `skipped` (the note) and no commit.
 //!
 //! Value: `{kind, entryId, vcs, root, head, commit, tree?, excluded, createdAt, skipped?, restoredTo?}`.
 
 use crate::ns::CHECKPOINTS;
 use crate::session::Session;
 use crate::state::Write;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 pub const RESTORE_PREFIX: &str = "restore:";
 
@@ -37,23 +39,29 @@ pub fn latest_taken(session: &Session) -> Option<Value> {
         .into_iter()
         .rev()
         .map(|(_, value)| value)
-        .find(|value| value["commit"].is_string())
+        .find(|value| value.get("commit").is_some_and(Value::is_string))
 }
 
-/// The checkpoint that describes the files at `entry_id`: the newest one attached to it, else to the nearest entry
-/// above it (the start of the turn it belongs to). `None`: no checkpoint on its path.
+/// The checkpoint that describes the files at `entry_id`: the newest one attached to it, else to
+/// the nearest entry above it (the start of the turn it belongs to). `None`: no checkpoint on its
+/// path.
 pub fn for_entry(session: &Session, entry_id: &str) -> Option<(String, Value)> {
     let all = list(session);
     let state = session.state();
     let mut current = Some(entry_id.to_string());
     for _ in 0..=state.entries().len() {
         let id = current?;
-        if let Some(found) = all.iter().rev().find(|(_, value)| value["entryId"] == id.as_str()) {
+        let found = all
+            .iter()
+            .rev()
+            .find(|(_, value)| value.get("entryId").and_then(Value::as_str) == Some(id.as_str()));
+        if let Some(found) = found {
             return Some(found.clone());
         }
         current = state
             .entry(&id)
-            .and_then(|entry| entry["parentId"].as_str())
+            .and_then(|entry| entry.get("parentId"))
+            .and_then(Value::as_str)
             .map(str::to_string);
     }
     None

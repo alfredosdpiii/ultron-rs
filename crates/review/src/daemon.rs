@@ -27,8 +27,48 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use indexmap::{IndexMap, IndexSet};
-use regex::Regex;
+use ai::OrderedMap;
+use ultron_regex::Regex;
+
+/// Insertion-ordered set backed by [`OrderedMap`].
+struct OrderedSet<T>(OrderedMap<T, ()>);
+
+impl<T: Eq + std::hash::Hash + Clone> OrderedSet<T> {
+    fn new() -> Self {
+        Self(OrderedMap::new())
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains(&self, value: &T) -> bool {
+        self.0.contains_key(value)
+    }
+
+    fn insert(&mut self, value: T) -> bool {
+        self.0.insert(value, ()).is_none()
+    }
+
+    fn shift_remove(&mut self, value: &T) -> bool {
+        self.0.shift_remove(value).is_some()
+    }
+
+    fn shift_remove_first(&mut self) {
+        let first = self.0.keys().next().cloned();
+        if let Some(first) = first {
+            self.0.shift_remove(&first);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        self.0.keys()
+    }
+}
 
 use crate::accounts::{Account, account_key};
 use crate::ban::{BanList, banned_author, banned_reason};
@@ -135,27 +175,35 @@ pub fn blocked_pulls(state: &AutoreviewState, account: &Account) -> Vec<PullRef>
             continue;
         }
         if let Some(found) = pattern.captures(rest)
-            && let Ok(number) = found[3].parse()
+            && let (Some(owner), Some(repo), Some(num)) = (found.get(1), found.get(2), found.get(3))
+            && let Ok(number) = num.as_str().parse()
         {
-            out.push(PullRef::new(&account.host, &found[1], &found[2], number));
+            out.push(PullRef::new(&account.host, owner.as_str(), repo.as_str(), number));
         }
     }
     out
 }
 
 fn add_discovered(
-    found: &mut IndexMap<String, Discovered>,
+    found: &mut OrderedMap<String, Discovered>,
     pull: PullRef,
     reason: &str,
     updated_at: Option<&str>,
     author: Option<String>,
 ) {
-    let entry = found.entry(pull_key(&pull)).or_insert_with(|| Discovered {
-        pull,
-        reasons: Vec::new(),
-        notified_at: None,
-        author: None,
-    });
+    let key = pull_key(&pull);
+    if !found.contains_key(&key) {
+        found.insert(
+            key.clone(),
+            Discovered {
+                pull,
+                reasons: Vec::new(),
+                notified_at: None,
+                author: None,
+            },
+        );
+    }
+    let entry = found.get_mut(&key).expect("just inserted");
     if let Some(author) = author.filter(|author| !author.is_empty()) {
         entry.author = Some(author);
     }
@@ -173,7 +221,7 @@ fn discover_search(
     github: &GitHub,
     now: i64,
     blocked: &[PullRef],
-    found: &mut IndexMap<String, Discovered>,
+    found: &mut OrderedMap<String, Discovered>,
 ) -> Result<(), Error> {
     let login = github.account.login.clone();
     let day = jsrt::date::iso_string(now - SEARCH_WINDOW_MS)[..10].to_string();
@@ -201,7 +249,7 @@ pub fn discover(
     search: bool,
     blocked: &[PullRef],
 ) -> Result<(Vec<Discovered>, AccountState), Error> {
-    let mut found: IndexMap<String, Discovered> = IndexMap::new();
+    let mut found: OrderedMap<String, Discovered> = OrderedMap::new();
     let last = state.last_poll_at.as_deref().and_then(jsrt::date::parse_date);
     let since = jsrt::date::iso_string(last.map_or(now - FIRST_POLL_WINDOW_MS, |last| last - SINCE_OVERLAP_MS));
     let page = github.notifications(&since, state.last_modified.as_deref(), None)?;
@@ -269,7 +317,7 @@ pub fn record_daemon_start(
             pid: Num(f64::from(pid)),
             started_at: jsrt::date::iso_string(started_at),
             engine_start_ms: engine_start_ms.map(Num),
-            extra: IndexMap::new(),
+            extra: OrderedMap::new(),
         });
     })
 }
@@ -319,12 +367,12 @@ struct Waiting {
 
 struct Inner {
     /// Found by discovery, not yet decided.
-    candidates: IndexMap<String, Waiting>,
+    candidates: OrderedMap<String, Waiting>,
     /// Being decided and acknowledged; not limited by the review concurrency.
-    preparing: IndexSet<String>,
+    preparing: OrderedSet<String>,
     /// Due and acknowledged, waiting for a review slot.
-    queue: IndexMap<String, Prepared>,
-    running: IndexSet<String>,
+    queue: OrderedMap<String, Prepared>,
+    running: OrderedSet<String>,
     /// The running reviews that are large ([`is_large`]).
     large: HashSet<String>,
     /// Resume time (epoch ms) by account key.
@@ -337,11 +385,11 @@ struct Inner {
     /// The banned pull requests already logged, by task key: logged once, not every poll.
     banned_noted: HashSet<String>,
     /// Bot-authored pull requests already skipped, by task key: bypassed if @mentioned.
-    bot_skipped: IndexSet<String>,
+    bot_skipped: OrderedSet<String>,
     /// Last logged skip reason per task key, so unchanged skips are logged once.
-    last_skip_reason: IndexMap<String, String>,
+    last_skip_reason: OrderedMap<String, String>,
     /// Merged or closed pull requests already skipped, by pull key: not re-fetched on subsequent polls.
-    terminal_pulls: IndexSet<String>,
+    terminal_pulls: OrderedSet<String>,
     /// Bumped by every finished task, ended sleep and stop: what the loop waits on.
     events: u64,
     stopped: bool,
@@ -357,7 +405,7 @@ impl Inner {
             return;
         }
         if self.terminal_pulls.len() >= MAX_TERMINAL_PULLS {
-            self.terminal_pulls.shift_remove_index(0);
+            self.terminal_pulls.shift_remove_first();
         }
         self.terminal_pulls.insert(key);
     }
@@ -367,7 +415,7 @@ impl Inner {
             return false;
         }
         if self.bot_skipped.len() >= MAX_TERMINAL_PULLS {
-            self.bot_skipped.shift_remove_index(0);
+            self.bot_skipped.shift_remove_first();
         }
         self.bot_skipped.insert(key)
     }
@@ -377,7 +425,10 @@ impl Inner {
             return false;
         }
         if !self.last_skip_reason.contains_key(&key) && self.last_skip_reason.len() >= MAX_TERMINAL_PULLS {
-            self.last_skip_reason.shift_remove_index(0);
+            let oldest = self.last_skip_reason.keys().next().cloned();
+            if let Some(oldest) = oldest {
+                self.last_skip_reason.shift_remove(&oldest);
+            }
         }
         self.last_skip_reason.insert(key, reason.to_string());
         true
@@ -478,7 +529,10 @@ impl Shared {
             self.log(&format!("{key}: {message}"));
         }
         let _ = self.deps.reviewer.store.update(|all| {
-            let state = all.accounts.entry(key.clone()).or_default();
+            if !all.accounts.contains_key(&key) {
+                all.accounts.insert(key.clone(), AccountState::default());
+            }
+            let state = all.accounts.get_mut(&key).expect("just inserted");
             state.last_error = Some(jsrt::utf16::head(&message, 300).to_string());
             if let Error::RateLimit { resume_at, .. } = error {
                 state.paused_until = Some(jsrt::date::iso_string(*resume_at as i64));
@@ -587,7 +641,7 @@ impl Shared {
             }
             Ok(Preparation::Due(prepared)) => {
                 let mut inner = self.lock();
-                inner.last_skip_reason.shift_remove(key);
+                inner.last_skip_reason.shift_remove(&key.to_string());
                 inner
                     .authors
                     .insert(pull_key(&prepared.candidate.pull), prepared.pull.author.clone());
@@ -649,10 +703,10 @@ impl Daemon {
             shared: Arc::new(Shared {
                 deps,
                 inner: Mutex::new(Inner {
-                    candidates: IndexMap::new(),
-                    preparing: IndexSet::new(),
-                    queue: IndexMap::new(),
-                    running: IndexSet::new(),
+                    candidates: OrderedMap::new(),
+                    preparing: OrderedSet::new(),
+                    queue: OrderedMap::new(),
+                    running: OrderedSet::new(),
                     large: HashSet::new(),
                     paused: HashMap::new(),
                     cycles: 0,
@@ -660,9 +714,9 @@ impl Daemon {
                     pruned_at: None,
                     authors: HashMap::new(),
                     banned_noted: HashSet::new(),
-                    bot_skipped: IndexSet::new(),
-                    last_skip_reason: IndexMap::new(),
-                    terminal_pulls: IndexSet::new(),
+                    bot_skipped: OrderedSet::new(),
+                    last_skip_reason: OrderedMap::new(),
+                    terminal_pulls: OrderedSet::new(),
                     events: 0,
                     stopped: false,
                 }),

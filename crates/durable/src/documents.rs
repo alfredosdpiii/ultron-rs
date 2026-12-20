@@ -6,13 +6,13 @@
 
 use crate::session::SessionError;
 use crate::{
-    DocumentAddress, DocumentCreate, DocumentFork, DocumentHistory, DocumentId, DocumentScope, JsonObject,
-    StoredDocument,
+    DocumentAddress, DocumentCreate, DocumentFork, DocumentHistory, DocumentId, DocumentScope,
+    JsonObject, StoredDocument,
 };
 use chord_delta::Op;
-use serde_json::{Value, json};
 use std::fmt;
 use std::sync::Arc;
+use ultron_json::{JsonEncode, JsonValue as Value};
 
 /// Ownership and lifetime of a document; only conversation documents declare history and fork behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +34,8 @@ pub struct CheckpointInfo {
 
 type Initial = dyn Fn(&Value) -> Value + Send + Sync;
 type Migrate = dyn Fn(&JsonObject, u64) -> Result<Value, String> + Send + Sync;
-type CheckpointWhen = dyn Fn(&DocDefinition, &Value, &[Op], CheckpointInfo) -> Result<bool, String> + Send + Sync;
+type CheckpointWhen =
+    dyn Fn(&DocDefinition, &Value, &[Op], CheckpointInfo) -> Result<bool, String> + Send + Sync;
 
 /// A document definition. `initial` receives `null` (upstream's family seed) and runs only when the document is
 /// absent; `migrate` converts a stored value of an older version; `checkpoint_when` returning true
@@ -87,7 +88,10 @@ impl DocDefinition {
 
     pub fn checkpoint_when(
         mut self,
-        predicate: impl Fn(&DocDefinition, &Value, &[Op], CheckpointInfo) -> Result<bool, String> + Send + Sync + 'static,
+        predicate: impl Fn(&DocDefinition, &Value, &[Op], CheckpointInfo) -> Result<bool, String>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         self.checkpoint_when = Some(Box::new(predicate));
         self
@@ -137,7 +141,10 @@ pub(crate) struct Resolved {
     pub id: String,
 }
 
-pub(crate) fn resolve_address(definition: &DocDefinition, owner: Owner) -> Result<Resolved, SessionError> {
+pub(crate) fn resolve_address(
+    definition: &DocDefinition,
+    owner: Owner,
+) -> Result<Resolved, SessionError> {
     let scope = match (definition.semantics, owner) {
         (DocSemantics::Session, Owner::Session) => DocumentScope::Session,
         (DocSemantics::Conversation { .. }, Owner::Conversation(conversation_id)) => {
@@ -164,10 +171,18 @@ pub(crate) fn resolve_address(definition: &DocDefinition, owner: Owner) -> Resul
 pub(crate) fn address_id(address: &DocumentAddress) -> String {
     let (scope, owner) = match address.scope {
         DocumentScope::Session => ("session", Value::Null),
-        DocumentScope::Conversation { conversation_id } => ("conversation", json!(conversation_id.0)),
-        DocumentScope::Task { task_id } => ("task", json!(task_id.0)),
+        DocumentScope::Conversation { conversation_id } => {
+            ("conversation", Value::from(conversation_id.0))
+        }
+        DocumentScope::Task { task_id } => ("task", Value::from(task_id.0)),
     };
-    json!([address.kind, scope, owner, address.key]).to_string()
+    Value::Array(vec![
+        Value::from(address.kind.as_str()),
+        Value::from(scope),
+        owner,
+        address.key.to_json(),
+    ])
+    .to_string()
 }
 
 pub(crate) fn address_of(record: &DocumentCreate) -> DocumentAddress {
@@ -178,7 +193,11 @@ pub(crate) fn address_of(record: &DocumentCreate) -> DocumentAddress {
     }
 }
 
-pub(crate) fn document_create(definition: &DocDefinition, address: &DocumentAddress, id: DocumentId) -> DocumentCreate {
+pub(crate) fn document_create(
+    definition: &DocDefinition,
+    address: &DocumentAddress,
+    id: DocumentId,
+) -> DocumentCreate {
     let (history, fork) = match definition.semantics {
         DocSemantics::Conversation { history, fork } => (Some(history), Some(fork)),
         _ => (None, None),
@@ -194,9 +213,13 @@ pub(crate) fn document_create(definition: &DocDefinition, address: &DocumentAddr
 }
 
 /// Reject typed access whose definition disagrees with the persisted scope, history, or fork semantics.
-pub(crate) fn check_record_scope(definition: &DocDefinition, record: &DocumentCreate) -> Result<(), SessionError> {
+pub(crate) fn check_record_scope(
+    definition: &DocDefinition,
+    record: &DocumentCreate,
+) -> Result<(), SessionError> {
     let matches = match (definition.semantics, record.scope) {
-        (DocSemantics::Session, DocumentScope::Session) | (DocSemantics::Task, DocumentScope::Task { .. }) => true,
+        (DocSemantics::Session, DocumentScope::Session)
+        | (DocSemantics::Task, DocumentScope::Task { .. }) => true,
         (DocSemantics::Conversation { history, fork }, DocumentScope::Conversation { .. }) => {
             record.history == Some(history) && record.fork == Some(fork)
         }
@@ -234,8 +257,16 @@ pub(crate) fn check_record_version(
 }
 
 /// Validate and materialize a stored value for typed access.
-pub(crate) fn materialize_document(definition: &DocDefinition, stored: &StoredDocument) -> Result<Value, SessionError> {
-    materialize_value(definition, &stored.record.identity, stored.version, &stored.value)
+pub(crate) fn materialize_document(
+    definition: &DocDefinition,
+    stored: &StoredDocument,
+) -> Result<Value, SessionError> {
+    materialize_value(
+        definition,
+        &stored.record.identity,
+        stored.version,
+        &stored.value,
+    )
 }
 
 /// Validate and materialize one stored value, migrating an older version.
@@ -250,8 +281,14 @@ pub(crate) fn materialize_value(
     if version == definition.version {
         return Ok(Value::Object(value.clone()));
     }
-    let migrate = definition.migrate.as_ref().expect("checked by check_record_version");
-    object(migrate(value, version).map_err(SessionError::Error)?, &definition.kind)
+    let migrate = definition
+        .migrate
+        .as_ref()
+        .expect("checked by check_record_version");
+    object(
+        migrate(value, version).map_err(SessionError::Error)?,
+        &definition.kind,
+    )
 }
 
 /// A document value must be a JSON object.

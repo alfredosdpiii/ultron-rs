@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ultron_http",
+    const_eval = True,
+    crate_features = ["rattle"],
+    deps = [
+        "@rattle//library/std",
+        "//ffi/tls_crypto_shim",
+        "//libs/ultron_encoding",
+    ],
+)

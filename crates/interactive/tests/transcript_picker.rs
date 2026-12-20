@@ -10,9 +10,10 @@ use interactive::copy_targets::TranscriptEntry;
 use interactive::keybindings::Platform;
 use interactive::keybindings::native_app_keybindings;
 use interactive::transcript_picker::{PickerEvent, PickerMode, PickerOptions, TranscriptPicker};
-use serde_json::json;
-use tui::KeybindingsManager;
-use tui::{strip_terminal_sequences, visible_width};
+
+use tui::keybindings::KeybindingsManager;
+use tui::visible_width;
+use tui::utils::strip_terminal_sequences;
 
 const W: usize = 72;
 const H: usize = 60;

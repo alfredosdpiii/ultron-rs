@@ -18,8 +18,8 @@ fn cli_interactive_mcp_status_and_menu_in_the_tui() {
     let agent = tmp.0.join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mcp/fixtures/fake_gateway_server.py");
-    let config = serde_json::json!({ "mcpServers": {
-        "beta": { "command": python(), "args": [server, "beta", "-"] },
+    let config = json!({ "mcpServers": {
+        "beta": { "command": python(), "args": [server.display().to_string(), "beta", "-"] },
     }});
     std::fs::write(agent.join("mcp.json"), config.to_string()).unwrap();
     let tui = Tui::start_at(

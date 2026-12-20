@@ -10,14 +10,13 @@
 //! symbols of the same revision.
 //!
 //! SQL is scanned, not parsed: PL/pgSQL bodies (`$$ ... $$`) defeat SQL grammars, and the statements that matter
-//! (triggers, row-level security, grants, constraints) are recognisable from their keywords. TypeScript, JavaScript
-//! and Python are parsed with tree-sitter.
+//! (triggers, row-level security, grants, constraints) are recognisable from their keywords. TypeScript, JavaScript,
+//! Python, Rust, Elixir, and Go are extracted with pure-Rust scanners.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use regex::Regex;
-use tree_sitter::{Language, Node, Parser};
+use ultron_regex::Regex;
 
 /// The version of the extraction rules. Bump it whenever what is extracted changes: the indexer then reads every
 /// blob again instead of keeping constructs the new rules would not produce.
@@ -34,7 +33,7 @@ pub const MAX_CALLS: usize = 4000;
 pub const MAX_IMPORTS: usize = 400;
 
 /// Characters of a call's receiver kept (`this.db` in `this.db.runWithBypass(...)`).
-const RECEIVER_CHARS: usize = 60;
+pub(crate) const RECEIVER_CHARS: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -151,16 +150,16 @@ pub struct Extracted {
     pub imports: Vec<Import>,
 }
 
-/// What a tree-sitter walk collects besides constructs.
+/// What a language extractor collects besides constructs.
 #[derive(Default)]
-struct Graph {
-    symbols: Vec<Symbol>,
-    calls: Vec<Call>,
-    imports: Vec<Import>,
+pub(crate) struct Graph {
+    pub(crate) symbols: Vec<Symbol>,
+    pub(crate) calls: Vec<Call>,
+    pub(crate) imports: Vec<Import>,
 }
 
 impl Graph {
-    fn call(&mut self, callee: &str, receiver: Option<String>, line: i64) {
+    pub(crate) fn call(&mut self, callee: &str, receiver: Option<String>, line: i64) {
         if self.calls.len() < MAX_CALLS {
             self.calls.push(Call {
                 caller: None,
@@ -171,7 +170,7 @@ impl Graph {
         }
     }
 
-    fn import(&mut self, module: &str, name: Option<&str>, line: i64) {
+    pub(crate) fn import(&mut self, module: &str, name: Option<&str>, line: i64) {
         if self.imports.len() < MAX_IMPORTS && !module.is_empty() {
             self.imports.push(Import {
                 module: module.to_string(),
@@ -183,7 +182,7 @@ impl Graph {
 
     /// Sets each symbol's parent and each call's caller: the innermost symbol whose lines contain it. A Python
     /// function directly in a class is a method.
-    fn nest(mut self, python: bool) -> (Vec<Symbol>, Vec<Call>, Vec<Import>) {
+    pub(crate) fn nest(mut self, python: bool) -> (Vec<Symbol>, Vec<Call>, Vec<Import>) {
         let spans: Vec<(i64, i64, String, String)> = self
             .symbols
             .iter()
@@ -199,12 +198,13 @@ impl Graph {
         };
         for index in 0..self.symbols.len() {
             let (line, end) = (self.symbols[index].line, self.symbols[index].end_line);
-            if let Some((name, kind)) = innermost(line, end, Some(index)) {
-                if python && kind == "class" && self.symbols[index].kind == "function" {
-                    self.symbols[index].kind = "method".into();
-                }
-                self.symbols[index].parent = Some(name);
+            let Some((name, kind)) = innermost(line, end, Some(index)) else {
+                continue;
+            };
+            if python && kind == "class" && self.symbols[index].kind == "function" {
+                self.symbols[index].kind = "method".into();
             }
+            self.symbols[index].parent = Some(name);
         }
         for call in &mut self.calls {
             call.caller = innermost(call.line, call.line, None).map(|(name, _)| name);
@@ -215,16 +215,16 @@ impl Graph {
 
 /// Collects constructs: each kind once, at its first line, counted.
 #[derive(Default)]
-struct Kinds(BTreeMap<String, (i64, i64)>);
+pub(crate) struct Kinds(BTreeMap<String, (i64, i64)>);
 
 impl Kinds {
-    fn add(&mut self, kind: String, line: i64) {
+    pub(crate) fn add(&mut self, kind: String, line: i64) {
         let entry = self.0.entry(kind).or_insert((line, 0));
         entry.0 = entry.0.min(line);
         entry.1 += 1;
     }
 
-    fn into_constructs(self) -> Vec<Construct> {
+    pub(crate) fn into_constructs(self) -> Vec<Construct> {
         let mut constructs: Vec<Construct> = self
             .0
             .into_iter()
@@ -239,35 +239,28 @@ impl Kinds {
     }
 }
 
-/// Reads files; keeps one parser per grammar.
-pub struct Extractor {
-    typescript: Parser,
-    tsx: Parser,
-    python: Parser,
+/// A name worth keying a construct on: an identifier, not an expression.
+pub(crate) fn plain_name(name: &str) -> Option<&str> {
+    let valid_chars = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    (!name.is_empty() && name.len() <= 80 && valid_chars).then_some(name)
 }
+
+/// Reads files and extracts constructs, symbols, calls, and imports.
+#[derive(Default)]
+pub struct Extractor;
 
 impl Extractor {
     pub fn new() -> Result<Self, String> {
-        let parser = |language: Language| -> Result<Parser, String> {
-            let mut parser = Parser::new();
-            parser
-                .set_language(&language)
-                .map_err(|error| format!("tree-sitter: {error}"))?;
-            Ok(parser)
-        };
-        Ok(Self {
-            typescript: parser(Language::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT))?,
-            tsx: parser(Language::new(tree_sitter_typescript::LANGUAGE_TSX))?,
-            python: parser(Language::new(tree_sitter_python::LANGUAGE))?,
-        })
+        Ok(Self)
     }
 
     pub fn extract(&mut self, lang: Lang, text: &str) -> Extracted {
         match lang {
             Lang::Sql => sql(text),
-            Lang::TypeScript => tree(&mut self.typescript, text, typescript_node, false),
-            Lang::Tsx => tree(&mut self.tsx, text, typescript_node, false),
-            Lang::Python => tree(&mut self.python, text, python_node, true),
+            Lang::TypeScript | Lang::Tsx => crate::ts_extract::extract_typescript(text),
+            Lang::Python => crate::py_extract::extract_python(text),
             Lang::Rust => crate::rust_extract::extract_rust(text),
             Lang::Elixir => crate::polyglot_extract::extract_elixir(text),
             Lang::Go => crate::polyglot_extract::extract_go(text),
@@ -400,15 +393,21 @@ static SQL_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
 });
 
 static TRIGGER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b").expect("a valid trigger pattern")
+    let pat = r"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b";
+    Regex::new(pat).expect("a valid trigger pattern")
 });
-static TIMING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(BEFORE|AFTER|INSTEAD\s+OF)\b").expect("a valid timing pattern"));
-static EVENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(INSERT|UPDATE|DELETE|TRUNCATE)\b").expect("a valid event pattern"));
-static ON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bON\b").expect("a valid ON pattern"));
-static FOR_EACH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bFOR\s+EACH\s+(ROW|STATEMENT)\b").expect("a valid FOR EACH pattern"));
+static TIMING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(BEFORE|AFTER|INSTEAD\s+OF)\b").expect("a valid timing pattern")
+});
+static EVENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(INSERT|UPDATE|DELETE|TRUNCATE)\b").expect("a valid event pattern")
+});
+static ON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bON\b").expect("a valid ON pattern")
+});
+static FOR_EACH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bFOR\s+EACH\s+(ROW|STATEMENT)\b").expect("a valid FOR EACH pattern")
+});
 
 fn sql(text: &str) -> Extracted {
     let code = sql_code(text);
@@ -423,8 +422,11 @@ fn sql(text: &str) -> Extracted {
         let statement = &code[found.start()..];
         let statement = &statement[..statement.find(';').unwrap_or(statement.len())];
         kinds.add("sql:trigger".into(), line);
-        if let Some(timing) = TIMING.captures(statement) {
-            let when = timing[1]
+        if let Some(timing) = TIMING.captures(statement)
+            && let Some(when_match) = timing.get(1)
+        {
+            let when = when_match
+                .as_str()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join("-")
@@ -432,316 +434,23 @@ fn sql(text: &str) -> Extracted {
             let after_timing = &statement[timing.get(0).map_or(0, |m| m.end())..];
             let events = &after_timing[..ON.find(after_timing).map_or(after_timing.len(), |m| m.start())];
             for event in EVENT.captures_iter(events) {
-                kinds.add(format!("sql:trigger:{when}-{}", event[1].to_lowercase()), line);
+                if let Some(event_match) = event.get(1) {
+                    kinds.add(format!("sql:trigger:{when}-{}", event_match.as_str().to_lowercase()), line);
+                }
             }
         }
-        if let Some(each) = FOR_EACH.captures(statement) {
-            kinds.add(format!("sql:trigger:for-each-{}", each[1].to_lowercase()), line);
+        if let Some(each) = FOR_EACH.captures(statement)
+            && let Some(each_match) = each.get(1)
+        {
+            kinds.add(
+                format!("sql:trigger:for-each-{}", each_match.as_str().to_lowercase()),
+                line,
+            );
         }
     }
     Extracted {
         constructs: kinds.into_constructs(),
         ..Extracted::default()
-    }
-}
-
-type Visit = fn(&Node, &[u8], &mut Kinds, &mut Graph);
-
-fn tree(parser: &mut Parser, text: &str, visit: Visit, python: bool) -> Extracted {
-    let Some(tree) = parser.parse(text, None) else {
-        return Extracted::default();
-    };
-    let source = text.as_bytes();
-    let mut kinds = Kinds::default();
-    let mut graph = Graph::default();
-    let mut cursor = tree.walk();
-    'walk: loop {
-        visit(&cursor.node(), source, &mut kinds, &mut graph);
-        if cursor.goto_first_child() {
-            continue;
-        }
-        loop {
-            if cursor.goto_next_sibling() {
-                continue 'walk;
-            }
-            if !cursor.goto_parent() {
-                break 'walk;
-            }
-        }
-    }
-    let (symbols, calls, imports) = graph.nest(python);
-    Extracted {
-        constructs: kinds.into_constructs(),
-        symbols,
-        calls,
-        imports,
-    }
-}
-
-fn text_of<'a>(node: &Node, source: &'a [u8]) -> &'a str {
-    node.utf8_text(source).unwrap_or("")
-}
-
-fn line_of(node: &Node) -> i64 {
-    node.start_position().row as i64 + 1
-}
-
-/// A name worth keying a construct on: an identifier, not an expression.
-fn plain_name(name: &str) -> Option<&str> {
-    let ok =
-        !name.is_empty() && name.len() <= 80 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-    ok.then_some(name)
-}
-
-/// The receiver of a member callee (`a.b` of `a.b.m`), on one line and bounded.
-fn receiver_of(callee: &Node, source: &[u8], member: &str, object: &str) -> Option<String> {
-    if callee.kind() != member {
-        return None;
-    }
-    let text = text_of(&callee.child_by_field_name(object)?, source);
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!flat.is_empty()).then(|| flat.chars().take(RECEIVER_CHARS).collect())
-}
-
-/// The called name of a callee: `f` for `f(...)`, `m` for `a.b.m(...)`.
-fn callee_name<'a>(callee: &Node, source: &'a [u8], member: &str, property: &str) -> Option<&'a str> {
-    if callee.kind() == member {
-        return callee
-            .child_by_field_name(property)
-            .and_then(|name| plain_name(text_of(&name, source)));
-    }
-    plain_name(text_of(callee, source))
-}
-
-fn typescript_decorator(node: &Node, source: &[u8], line: i64, kinds: &mut Kinds) {
-    let Some(expression) = node.named_child(0) else {
-        return;
-    };
-    let callee = if expression.kind() == "call_expression" {
-        expression.child_by_field_name("function")
-    } else {
-        Some(expression)
-    };
-    if let Some(name) = callee.and_then(|callee| callee_name(&callee, source, "member_expression", "property")) {
-        kinds.add(format!("ts:decorator:{name}"), line);
-    }
-}
-
-fn typescript_call(
-    node: &Node,
-    source: &[u8],
-    field: &str,
-    prefix: &str,
-    line: i64,
-    kinds: &mut Kinds,
-    graph: &mut Graph,
-) {
-    if let Some(callee) = node.child_by_field_name(field)
-        && let Some(name) = callee_name(&callee, source, "member_expression", "property")
-    {
-        kinds.add(format!("{prefix}:{name}"), line);
-        graph.call(name, receiver_of(&callee, source, "member_expression", "object"), line);
-    }
-}
-
-fn is_external_ts_import(node: &Node, module: &str) -> bool {
-    node.kind() == "import_statement" && !module.is_empty() && !module.starts_with('.') && !module.starts_with('/')
-}
-
-fn typescript_import_export(node: &Node, source: &[u8], line: i64, kinds: &mut Kinds, graph: &mut Graph) {
-    let Some(source_node) = node.child_by_field_name("source") else {
-        return;
-    };
-    let module = text_of(&source_node, source).trim_matches(|c| c == '"' || c == '\'' || c == '`');
-    if is_external_ts_import(node, module) {
-        kinds.add(format!("ts:import:{module}"), line);
-    }
-    let names = typescript_imported(node, source);
-    if names.is_empty() {
-        graph.import(module, None, line);
-    }
-    for name in names {
-        graph.import(module, Some(&name), line);
-    }
-}
-
-fn typescript_symbol(node: &Node, source: &[u8], graph: &mut Graph) {
-    match node.kind() {
-        "function_declaration" | "generator_function_declaration" => symbol(node, source, "function", graph),
-        "class_declaration" | "abstract_class_declaration" => symbol(node, source, "class", graph),
-        "method_definition" => symbol(node, source, "method", graph),
-        "variable_declarator" => {
-            let is_function = node
-                .child_by_field_name("value")
-                .is_some_and(|value| matches!(value.kind(), "arrow_function" | "function_expression" | "function"));
-            if is_function {
-                symbol(node, source, "function", graph);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn typescript_node(node: &Node, source: &[u8], kinds: &mut Kinds, graph: &mut Graph) {
-    let line = line_of(node);
-    match node.kind() {
-        "decorator" => typescript_decorator(node, source, line, kinds),
-        "call_expression" => typescript_call(node, source, "function", "ts:call", line, kinds, graph),
-        "new_expression" => typescript_call(node, source, "constructor", "ts:new", line, kinds, graph),
-        "import_statement" | "export_statement" => typescript_import_export(node, source, line, kinds, graph),
-        _ => typescript_symbol(node, source, graph),
-    }
-}
-
-fn visit_ts_import_node(current: &Node, source: &[u8], names: &mut Vec<String>) -> bool {
-    match current.kind() {
-        "import_specifier" | "export_specifier" => {
-            if let Some(name) = current
-                .child_by_field_name("name")
-                .and_then(|name| plain_name(text_of(&name, source)))
-            {
-                names.push(name.to_string());
-            }
-            false
-        }
-        "namespace_import" | "namespace_export" => {
-            names.push("*".into());
-            false
-        }
-        "import_clause" => {
-            let mut cursor = current.walk();
-            if current
-                .named_children(&mut cursor)
-                .any(|child| child.kind() == "identifier")
-            {
-                names.push("default".into());
-            }
-            true
-        }
-        "string" => false,
-        _ => true,
-    }
-}
-
-fn has_wildcard_export(node: &Node) -> bool {
-    let mut cursor = node.walk();
-    node.kind() == "export_statement" && node.children(&mut cursor).any(|child| child.kind() == "*")
-}
-
-/// The names an import or re-export brings in: `{ A, B as C }` gives A and B, a default import `default`, a
-/// namespace import `*`; a side-effect import none.
-fn typescript_imported(node: &Node, source: &[u8]) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut stack = vec![*node];
-    while let Some(current) = stack.pop() {
-        if !visit_ts_import_node(&current, source, &mut names) {
-            continue;
-        }
-        let mut cursor = current.walk();
-        let children: Vec<Node> = current.named_children(&mut cursor).collect();
-        stack.extend(children.into_iter().rev());
-    }
-    if names.is_empty() && has_wildcard_export(node) {
-        names.push("*".into());
-    }
-    names
-}
-
-fn python_decorator(node: &Node, source: &[u8], line: i64, kinds: &mut Kinds) {
-    let Some(expression) = node.named_child(0) else {
-        return;
-    };
-    let callee = if expression.kind() == "call" {
-        expression.child_by_field_name("function")
-    } else {
-        Some(expression)
-    };
-    if let Some(name) = callee.and_then(|callee| callee_name(&callee, source, "attribute", "attribute")) {
-        kinds.add(format!("py:decorator:{name}"), line);
-    }
-}
-
-fn python_call(node: &Node, source: &[u8], line: i64, kinds: &mut Kinds, graph: &mut Graph) {
-    if let Some(callee) = node.child_by_field_name("function")
-        && let Some(name) = callee_name(&callee, source, "attribute", "attribute")
-    {
-        kinds.add(format!("py:call:{name}"), line);
-        graph.call(name, receiver_of(&callee, source, "attribute", "object"), line);
-    }
-}
-
-fn python_import_name<'a>(node: &Node, source: &'a [u8]) -> Option<&'a str> {
-    let name = if node.kind() == "aliased_import" {
-        node.child_by_field_name("name").map(|inner| text_of(&inner, source))
-    } else {
-        Some(text_of(node, source))
-    };
-    name.filter(|text| !text.is_empty())
-}
-
-fn python_import(node: &Node, source: &[u8], line: i64, kinds: &mut Kinds, graph: &mut Graph) {
-    let mut cursor = node.walk();
-    for name in node.children_by_field_name("name", &mut cursor) {
-        if let Some(module) = python_import_name(&name, source) {
-            kinds.add(format!("py:import:{module}"), line);
-            graph.import(module, None, line);
-        }
-    }
-}
-
-fn python_import_from(node: &Node, source: &[u8], line: i64, kinds: &mut Kinds, graph: &mut Graph) {
-    let Some(module_node) = node.child_by_field_name("module_name") else {
-        return;
-    };
-    let module = text_of(&module_node, source);
-    if !module.is_empty() && !module.starts_with('.') {
-        kinds.add(format!("py:import:{module}"), line);
-    }
-    let mut cursor = node.walk();
-    let mut names: Vec<&str> = node
-        .children_by_field_name("name", &mut cursor)
-        .filter_map(|name| python_import_name(&name, source))
-        .collect();
-    let mut cursor = node.walk();
-    if node
-        .children(&mut cursor)
-        .any(|child| child.kind() == "wildcard_import")
-    {
-        names.push("*");
-    }
-    if names.is_empty() {
-        graph.import(module, None, line);
-    }
-    for name in names {
-        graph.import(module, Some(name), line);
-    }
-}
-
-fn python_node(node: &Node, source: &[u8], kinds: &mut Kinds, graph: &mut Graph) {
-    let line = line_of(node);
-    match node.kind() {
-        "decorator" => python_decorator(node, source, line, kinds),
-        "call" => python_call(node, source, line, kinds, graph),
-        "import_statement" => python_import(node, source, line, kinds, graph),
-        "import_from_statement" => python_import_from(node, source, line, kinds, graph),
-        "function_definition" => symbol(node, source, "function", graph),
-        "class_definition" => symbol(node, source, "class", graph),
-        _ => {}
-    }
-}
-
-fn symbol(node: &Node, source: &[u8], kind: &str, graph: &mut Graph) {
-    if let Some(name) = node
-        .child_by_field_name("name")
-        .and_then(|name| plain_name(text_of(&name, source)))
-    {
-        graph.symbols.push(Symbol {
-            name: name.to_string(),
-            kind: kind.to_string(),
-            line: line_of(node),
-            end_line: node.end_position().row as i64 + 1,
-            parent: None,
-        });
     }
 }
 
@@ -754,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn sql_triggers_name_their_timing_events_and_granularity() {
+    fn sql_triggers_timing_and_events() {
         let text = "\
 -- BEFORE DELETE in a comment is not a trigger
 CREATE TABLE \"t\" (id int);
@@ -786,14 +495,14 @@ CREATE TRIGGER \"t_no_update\"
     }
 
     #[test]
-    fn sql_string_literals_and_comments_are_not_code() {
+    fn sql_ignores_strings_and_comments() {
         let text = "SELECT 'CREATE TRIGGER x BEFORE TRUNCATE ON t'; /* REVOKE ALL */ -- GRANT\n";
         let extracted = Extractor::new().unwrap().extract(Lang::Sql, text);
         assert!(extracted.constructs.is_empty(), "{:?}", extracted.constructs);
     }
 
     #[test]
-    fn typescript_decorators_calls_imports_and_symbols() {
+    fn ts_extracts_constructs_and_symbols() {
         let text = "\
 import { Controller, Get } from '@nestjs/common';
 import { local } from './local';
@@ -835,7 +544,7 @@ export const helper = () => new Error('x');
     }
 
     #[test]
-    fn python_decorators_calls_imports_and_symbols() {
+    fn py_extracts_constructs_and_symbols() {
         let text = "\
 import os, sqlalchemy.orm as orm
 from fastapi import APIRouter
@@ -885,7 +594,7 @@ class Store:
     }
 
     #[test]
-    fn typescript_graph_has_ranges_callers_and_imported_names() {
+    fn ts_graph_ranges_callers_imports() {
         let text = "\
 import { Controller, Get as G } from '@nestjs/common';
 import prisma from '../prisma';
@@ -949,7 +658,7 @@ audit.log();
     }
 
     #[test]
-    fn python_graph_has_methods_callers_and_imported_names() {
+    fn py_graph_methods_callers_imports() {
         let text = "\
 import os.path
 from .models import Topic, Version as V

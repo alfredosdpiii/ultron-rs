@@ -1,18 +1,17 @@
 [package]
 name = "ultron-theme"
 version.workspace = true
-description = "Ultron themes: the theme document schema, the built-in dark and light themes, color resolution and conversion, ANSI palettes, text styles, the theme registry, and choosing a theme from the setting and the terminal's background"
+description = "Ultron themes: schema, built-in dark/light themes, color resolution, ANSI palettes, styles, and registry"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "theme"
 
 [dependencies]
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [lints]
 workspace = true

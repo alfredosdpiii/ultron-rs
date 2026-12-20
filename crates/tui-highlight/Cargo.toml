@@ -1,0 +1,18 @@
+[package]
+name = "ultron-tui-highlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tui_highlight"
+
+[dependencies]
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+theme = { package = "ultron-theme", path = "../theme" }
+tui_ansi = { package = "ultron-tui-ansi", path = "../tui-ansi" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+ultron_unicode = { path = "../../libs/ultron_unicode" }
+
+[lints]
+workspace = true

@@ -10,7 +10,7 @@
 //! temp dir), 0700, the socket itself 0600. Each server also writes `<name>.json` there (pid, Claude Code session id,
 //! cwd, socket), which is how hooks and the viewer find a server they were not told about.
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -39,7 +39,7 @@ pub const MAX_CONTROL_LINE: usize = 4 * 1024 * 1024;
 /// The per-user directory for control sockets and registry files (created 0700, owned by this user).
 pub fn control_dir(var: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    let uid = rustix::process::getuid().as_raw();
+    let uid = proc_shim::getuid();
     let dir = match var("XDG_RUNTIME_DIR")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -133,7 +133,7 @@ pub fn list_servers(dir: &Path) -> Vec<ServerRecord> {
         }
         let Some(record) = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|text| ultron_json::parse(&text).ok())
             .and_then(|value| ServerRecord::from_json(&value))
         else {
             continue;
@@ -175,7 +175,7 @@ pub fn find_server(query: &ServerQuery, dir: &Path) -> Option<ServerRecord> {
 }
 
 /// Answers one request (`op` and its fields); `Err` becomes `{"ok": false, "error": ...}`.
-pub type ControlHandler = Arc<dyn Fn(Map<String, Value>) -> Result<Value, String> + Send + Sync>;
+pub type ControlHandler = Arc<dyn Fn(Map) -> Result<Value, String> + Send + Sync>;
 
 #[cfg(unix)]
 fn file_identity(path: &Path) -> Option<(u64, u64)> {
@@ -301,7 +301,7 @@ fn serve_connection(stream: UnixStream, handle: ControlHandler) {
         if text.trim().is_empty() {
             continue;
         }
-        let request = match serde_json::from_str::<Value>(text.trim_end_matches('\n')) {
+        let request = match ultron_json::parse(text.trim_end_matches('\n')) {
             Ok(Value::Object(request)) => request,
             Ok(_) | Err(_) => {
                 write_line(&writer, &json!({"id": null, "ok": false, "error": "invalid JSON"}));
@@ -361,7 +361,7 @@ impl ControlClient {
     }
 
     /// Send `op` with `fields` and wait (up to `timeout`) for its response.
-    pub fn request(&mut self, op: &str, fields: Map<String, Value>, timeout: Duration) -> Result<Value, String> {
+    pub fn request(&mut self, op: &str, fields: Map, timeout: Duration) -> Result<Value, String> {
         let id = self.next;
         self.next += 1;
         let mut request = fields;
@@ -386,16 +386,18 @@ impl ControlClient {
                 }
                 Err(e) => return Err(e.to_string()),
             }
-            let Ok(response) = serde_json::from_str::<Value>(&line) else {
+            let Ok(response) = ultron_json::parse(&line) else {
                 continue;
             };
             if response.get("id") != Some(&Value::from(id)) {
                 continue;
             }
-            return if response["ok"] == true {
+            use crate::json_ext::JsonExt;
+            return if response.at("ok").as_bool() == Some(true) {
                 Ok(response.get("result").cloned().unwrap_or(Value::Null))
             } else {
-                Err(response["error"]
+                Err(response
+                    .at("error")
                     .as_str()
                     .unwrap_or("control request failed")
                     .to_string())
@@ -411,7 +413,7 @@ mod tests {
 
     #[test]
     fn close_preserves_rebound_socket() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_tmp::tempdir().unwrap();
         let socket = socket_path_for("restart-test", dir.path());
         let first_record = ServerRecord {
             name: "restart-test".into(),

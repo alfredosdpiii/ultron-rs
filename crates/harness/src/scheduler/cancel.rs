@@ -33,7 +33,9 @@ pub struct Cancel(Arc<CancelInner>);
 
 impl std::fmt::Debug for Cancel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Cancel").field("reason", &self.reason()).finish()
+        f.debug_struct("Cancel")
+            .field("reason", &self.reason())
+            .finish()
     }
 }
 
@@ -102,7 +104,10 @@ impl Cancel {
     }
 
     /// Register `callback` for the cancellation; `None` (and the callback dropped) when already cancelled.
-    pub(crate) fn on_cancel(&self, callback: impl FnOnce(&HarnessError) + Send + 'static) -> Option<u64> {
+    pub(crate) fn on_cancel(
+        &self,
+        callback: impl FnOnce(&HarnessError) + Send + 'static,
+    ) -> Option<u64> {
         let mut state = lock(&self.0.state);
         if state.reason.is_some() {
             return None;
@@ -114,7 +119,9 @@ impl Cancel {
     }
 
     pub(crate) fn off(&self, id: u64) {
-        lock(&self.0.state).callbacks.retain(|(each, _)| *each != id);
+        lock(&self.0.state)
+            .callbacks
+            .retain(|(each, _)| *each != id);
     }
 
     /// `AbortSignal.any(signals)`: cancelled with the first reason of any of them. The links drop with the result.

@@ -28,7 +28,11 @@ struct ReviewEnv<'a> {
 }
 
 impl<'a> ReviewEnv<'a> {
-    fn open(repo_root: &'a Path, agent_dir: &Path, request: &ReviewScopeRequest) -> Result<Self, Error> {
+    fn open(
+        repo_root: &'a Path,
+        agent_dir: &Path,
+        request: &ReviewScopeRequest,
+    ) -> Result<Self, Error> {
         Ok(Self {
             repo_root,
             repo_name: repo_name_for(repo_root),
@@ -50,7 +54,8 @@ impl<'a> ReviewEnv<'a> {
     /// Revision component of the progress key; working-tree reviews are pinned to their content.
     fn revision_key(&self) -> String {
         if self.resolved.scope.kind == ReviewScopeKind::WorkingTree {
-            let fingerprint = git::working_tree_fingerprint(self.repo_root, &self.resolved.changed_files);
+            let fingerprint =
+                git::working_tree_fingerprint(self.repo_root, &self.resolved.changed_files);
             return format!("worktree:{fingerprint}");
         }
         self.head_sha().to_string()
@@ -115,7 +120,8 @@ impl<'a> ReviewEnv<'a> {
         Vec<ReviewCaptureEvidence>,
         Vec<EvidenceGap>,
     ) {
-        let linked_tests = evidence::find_linked_tests(self.repo_root, &story.files, changed_symbols);
+        let linked_tests =
+            evidence::find_linked_tests(self.repo_root, &story.files, changed_symbols);
         let ael = contracts::resolve_story_ael(
             self.repo_root,
             self.base_sha(),
@@ -155,15 +161,17 @@ impl<'a> ReviewEnv<'a> {
                 omitted.push(summary.path.clone());
                 continue;
             }
-            if let Some(&raw) = raw_by_path.get(summary.path.as_str()) {
-                file_diffs.push(analysis::analyze_file_diff(
-                    self.repo_root,
-                    self.base_sha(),
-                    self.head_sha(),
-                    raw,
-                    self.spec.as_ref(),
-                ));
-            }
+            let Some(&raw) = raw_by_path.get(summary.path.as_str()) else {
+                continue;
+            };
+            let diff = analysis::analyze_file_diff(
+                self.repo_root,
+                self.base_sha(),
+                self.head_sha(),
+                raw,
+                self.spec.as_ref(),
+            );
+            file_diffs.push(diff);
         }
         (file_diffs, omitted)
     }
@@ -185,6 +193,7 @@ pub fn load_review_session(
         env.revision_key()
     );
     let progress = load_progress_state(&env.store, &progress_key, &scope_key)?;
+
     let (mut since_review, since_set) = compute_since_last_review(&env, &scope_key)?;
     let stories = env.build_stories(&since_set);
     if let Some(ref mut since) = since_review {
@@ -194,11 +203,13 @@ pub fn load_review_session(
             .map(|s| s.id.clone())
             .collect();
     }
+
     let initial_detail = stories.first().map(|first| env.build_detail(first));
     let total_additions = env.resolved.changed_files.iter().map(|f| f.additions).sum();
     let total_deletions = env.resolved.changed_files.iter().map(|f| f.deletions).sum();
     let changed_file_count = env.resolved.changed_files.len();
     let active_story_id = stories.first().map(|s| s.id.clone());
+
     Ok(ReviewSession {
         repo_name: env.repo_name,
         availability: env.resolved.availability,
@@ -394,17 +405,23 @@ fn compute_since_last_review(
     if cp.head_sha == current_head || git::verify_rev(env.repo_root, &cp.head_sha).is_none() {
         return Ok((None, BTreeSet::new()));
     }
-    let changed_files: Vec<String> =
-        git::git_stdout(env.repo_root, &["diff", "--name-only", &cp.head_sha, current_head])
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
+    let changed_files: Vec<String> = git::git_stdout(
+        env.repo_root,
+        &["diff", "--name-only", &cp.head_sha, current_head],
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(str::trim)
+    .filter(|l| !l.is_empty())
+    .map(str::to_string)
+    .collect();
     let new_commit_count = git::git_stdout(
         env.repo_root,
-        &["rev-list", "--count", &format!("{}..{current_head}", cp.head_sha)],
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..{current_head}", cp.head_sha),
+        ],
     )
     .and_then(|s| s.trim().parse::<usize>().ok())
     .unwrap_or(0);

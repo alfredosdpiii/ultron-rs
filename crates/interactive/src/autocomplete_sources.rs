@@ -11,17 +11,37 @@
 //! falls through to file completion.
 
 use std::collections::{HashMap, HashSet};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tui::{AbortSignal, AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions, Completion, SuggestionsJob};
-use tui::{ServiceThread, fuzzy_filter};
+use tui::autocomplete::{AbortSignal, Autocomplete as AutocompleteProvider, AutocompleteItem, AutocompleteSuggestions, Completion, SuggestionsJob};
+use tui::fuzzy::fuzzy_filter;
+use tui::service::ServiceThread;
 
 type Buckets = HashMap<String, Vec<(String, String)>>;
 
 fn buckets() -> &'static Buckets {
     static B: OnceLock<Buckets> = OnceLock::new();
-    B.get_or_init(|| serde_json::from_str(include_str!("data/emojis.json")).unwrap_or_default())
+    B.get_or_init(|| {
+        let mut map = HashMap::new();
+        if let Ok(ultron_json::JsonValue::Object(obj)) = ultron_json::parse(include_str!("data/emojis.json")) {
+            for (key, value) in obj {
+                let mut pairs = Vec::new();
+                if let Some(items) = value.as_array() {
+                    for pair in items {
+                        if let (Some(a), Some(b)) = (
+                            pair.get_index(0).and_then(ultron_json::JsonValue::as_str),
+                            pair.get_index(1).and_then(ultron_json::JsonValue::as_str),
+                        ) {
+                            pairs.push((a.to_string(), b.to_string()));
+                        }
+                    }
+                }
+                map.insert(key, pairs);
+            }
+        }
+        map
+    })
 }
 
 /// Longest first, so `:-)` wins over `:)`.
@@ -557,7 +577,7 @@ impl AutocompleteProvider for ChainProvider {
         let i = self.last.get().min(self.providers.len().saturating_sub(1));
         match self.providers.get(i) {
             Some(p) => p.apply_completion(lines, line, col, item, prefix),
-            None => tui::apply_completion(lines, line, col, item, prefix),
+            None => tui::autocomplete::apply_completion(lines, line, col, item, prefix),
         }
     }
     fn should_trigger_file_completion(&self, lines: &[String], line: usize, col: usize) -> bool {

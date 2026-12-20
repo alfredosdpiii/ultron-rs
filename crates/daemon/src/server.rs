@@ -10,7 +10,7 @@ use crate::routed::Hub;
 use crate::sockets;
 use crate::workers::{Manager, WorkerModel};
 use protocol::Route;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -126,7 +126,7 @@ pub struct Lifetime {
     idle_grace: Duration,
     state: Mutex<LifetimeState>,
     retire: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    me: std::sync::Weak<Lifetime>,
+    me: std::sync::OnceLock<std::sync::Weak<Lifetime>>,
 }
 
 impl Lifetime {
@@ -135,7 +135,7 @@ impl Lifetime {
     }
 
     pub fn with_graces(keep_alive: bool, startup_grace: Duration, idle_grace: Duration) -> Arc<Lifetime> {
-        Arc::new_cyclic(|me| Lifetime {
+        let lifetime = Arc::new(Lifetime {
             keep_alive,
             startup_grace,
             idle_grace,
@@ -144,8 +144,14 @@ impl Lifetime {
                 ..Default::default()
             }),
             retire: Mutex::new(None),
-            me: me.clone(),
-        })
+            me: std::sync::OnceLock::new(),
+        });
+        let _ = lifetime.me.set(Arc::downgrade(&lifetime));
+        lifetime
+    }
+
+    fn me(&self) -> std::sync::Weak<Lifetime> {
+        self.me.get().cloned().unwrap_or_default()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, LifetimeState> {
@@ -155,7 +161,7 @@ impl Lifetime {
     pub fn start(&self, retire: Box<dyn Fn() + Send + Sync>) {
         *self.retire.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(retire);
         if self.lock().startup_held {
-            let me = self.me.clone();
+            let me = self.me();
             std::thread::spawn(move || {
                 let Some(grace) = me.upgrade().map(|m| m.startup_grace) else {
                     return;
@@ -225,7 +231,7 @@ impl Lifetime {
         }
         let token = state.timer;
         state.armed = Some(token);
-        let (me, grace) = (self.me.clone(), self.idle_grace);
+        let (me, grace) = (self.me(), self.idle_grace);
         std::thread::spawn(move || {
             std::thread::sleep(grace);
             let Some(me) = me.upgrade() else { return };
@@ -409,7 +415,7 @@ fn build_schedule_manager(
 ) -> Arc<crate::prompt_schedules::Scheduler> {
     let schedule_log = error_log_path(&options.directory, server_id);
     let schedule_clock = kernel_apis::prompt_schedule::clock_for(&|key| std::env::var(key).ok());
-    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
+    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let schedules = crate::prompt_schedules::Scheduler::new(
         schedule_clock.clone(),
         Arc::new(crate::dream::QuietDreams {
@@ -653,7 +659,7 @@ fn activation_command(
 fn wait_for_activation(
     routes: &[Route],
     pid: u32,
-    exited: std::sync::mpsc::Receiver<Option<std::process::ExitStatus>>,
+    exited: std::sync::mpsc::Receiver<Option<proc_shim::command::ExitStatus>>,
 ) -> io::Result<Route> {
     let deadline = Instant::now() + ACTIVATION_TIMEOUT;
     loop {
@@ -668,7 +674,7 @@ fn wait_for_activation(
             None
         };
         if let Some(message) = failure {
-            process::kill(pid, rustix::process::Signal::KILL);
+            process::kill(pid, crate::process::Signal::KILL);
             return Err(io::Error::other(message));
         }
         std::thread::sleep(ACTIVATION_RETRY);
@@ -707,7 +713,7 @@ fn parse_model(value: Option<&String>) -> Result<WorkerModel, String> {
         return Ok(WorkerModel::default());
     };
     let invalid = || "Internal server received invalid model options".to_string();
-    let parsed: Value = serde_json::from_str(value).map_err(|_| invalid())?;
+    let parsed: Value = ultron_json::parse(value).map_err(|_| invalid())?;
     let map = parsed.as_object().ok_or_else(invalid)?;
     if map.keys().any(|k| k != "provider" && k != "model") {
         return Err(invalid());

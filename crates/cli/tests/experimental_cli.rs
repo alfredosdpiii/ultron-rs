@@ -3,15 +3,16 @@
 //! `--connect` transport addresses, each parsed exactly as TypeScript does (the command's keys in its order, or its
 //! errors in its order).
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 
 #[test]
 fn cli_experimental_command_lines_parse_like_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/experimental_cli.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/experimental_cli.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert!(cases.len() >= 100);
     for case in cases {
-        let argv: Vec<String> = case["argv"]
+        let argv: Vec<String> = case.at("argv")
             .as_array()
             .unwrap()
             .iter()
@@ -23,7 +24,7 @@ fn cli_experimental_command_lines_parse_like_typescript() {
             Err(errors) => json!({"ok": false, "errors": errors}),
         };
         // Compared as text: the keys' order is part of the answer.
-        assert_eq!(got.to_string(), case["result"].to_string(), "argv {argv:?}");
+        assert_eq!(got.to_string(), case.at("result").to_string(), "argv {argv:?}");
     }
 }
 

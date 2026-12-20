@@ -3,11 +3,12 @@
 //! key): `session_core::frame_models::resolver` resolves the built-in catalog and models.json, and the request goes
 //! out with the models.json headers and key. Private temp profile, injected environment, in-memory transport.
 
+use crate::common::JsonExt;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::{Body, HttpRequest, HttpResponse, Transport};
 use inference::Inference;
 use kernel::{EchoHandler, HostHandler, Signal};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::compose::Config;
 use session_core::{ModelFlags, RunEnv, lane};
 use std::collections::HashMap;
@@ -81,7 +82,7 @@ impl Transport for Completions {
 
 #[test]
 fn session_core_frame_models_resolve_the_catalog_and_models_json_with_the_providers_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let env = env(dir.path(), &[("STUB_KEY", "k-1"), ("DEEPSEEK_API_KEY", "ds")]);
     let resolve = session_core::frame_models::resolver(Arc::new(Config::from_env(&env)));
     let (model, key) = resolve("stubproxy/sol").unwrap();
@@ -99,7 +100,7 @@ fn session_core_frame_models_resolve_the_catalog_and_models_json_with_the_provid
 
 #[test]
 fn session_core_frame_naming_a_models_json_model_sends_its_headers_and_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let env = env(dir.path(), &[("STUB_KEY", "k-1"), ("PROXY_TOKEN", "tok")]);
     let own = lane::catalog_model("stubproxy", "plain", &env).unwrap();
     let transport = Completions::default();
@@ -115,7 +116,7 @@ fn session_core_frame_naming_a_models_json_model_sends_its_headers_and_key() {
         unreachable!()
     };
     let observed = handler.handle("rlm.infer", payload, &Signal::new()).unwrap();
-    assert_eq!(observed["value"], "ok", "{observed}");
+    assert_eq!(observed.at("value").as_str(), Some("ok"), "{observed}");
     let requests = transport.requests.lock().unwrap();
     let request = &requests[0];
     assert_eq!(request.url, "http://127.0.0.1:9/v1/chat/completions");
@@ -129,6 +130,6 @@ fn session_core_frame_naming_a_models_json_model_sends_its_headers_and_key() {
     assert_eq!(header("authorization"), Some("Bearer k-1"));
     assert_eq!(header("x-proxy-token"), Some("tok"));
     assert_eq!(header("x-model"), Some("sol"));
-    let body: Value = serde_json::from_str(&request.body).unwrap();
-    assert_eq!(body["model"], "sol");
+    let body: Value = ultron_json::from_json_str(&request.body).unwrap();
+    assert_eq!(body.at("model").as_str(), Some("sol"));
 }

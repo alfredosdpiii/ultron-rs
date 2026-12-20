@@ -3,9 +3,10 @@
 //! bash, each output chunk streamed (`bash_execution_update`). The result is recorded as a `bashExecution` message.
 //! (Pi extensions' `user_bash` handlers are not supported by ultron-rs.)
 
+use crate::json_ext::JsonExt;
 use host::Host;
 use kernel::Signal;
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Run `command` as a user's command: the shell runs it after the `shellCommandPrefix` setting (`prefix`; output
 /// chunks to `on_chunk`); its `BashResult`.
@@ -30,8 +31,8 @@ pub(super) fn pi_result(result: &Value) -> Value {
         ("truncated", "truncated"),
         ("full_output_path", "fullOutputPath"),
     ] {
-        if !result[from].is_null() {
-            data.insert(to.into(), result[from].clone());
+        if !result.at(from).is_null() {
+            data.insert(to.into(), result.at(from).clone());
         }
     }
     Value::Object(data)
@@ -43,12 +44,12 @@ pub(super) fn bash_message(command: &str, result: &Value, exclude: bool, timesta
     let mut message = Map::new();
     message.insert("role".into(), "bashExecution".into());
     message.insert("command".into(), command.into());
-    message.insert("output".into(), result["output"].clone());
+    message.insert("output".into(), result.at("output").clone());
     if let Some(code) = result.get("exitCode") {
         message.insert("exitCode".into(), code.clone());
     }
-    message.insert("cancelled".into(), result["cancelled"].clone());
-    message.insert("truncated".into(), result["truncated"].clone());
+    message.insert("cancelled".into(), result.at("cancelled").clone());
+    message.insert("truncated".into(), result.at("truncated").clone());
     if let Some(path) = result.get("fullOutputPath") {
         message.insert("fullOutputPath".into(), path.clone());
     }
@@ -62,7 +63,7 @@ pub(super) fn bash_message(command: &str, result: &Value, exclude: bool, timesta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    
 
     /// recordBashResult over a local result (rpc_pi_events.json `m1`): the cancelled command's absent exit code
     /// stays absent; a given result's `null` exit code and path are kept as given.

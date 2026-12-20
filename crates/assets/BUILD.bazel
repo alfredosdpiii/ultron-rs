@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ultron_assets",
+    srcs = glob(["src/**/*.rs", "src/*.json"]),
+    const_eval = True,
+    crate_features = ["rattle"],
+    deps = [
+        "@rattle//library/std",
+    ],
+)

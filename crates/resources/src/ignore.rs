@@ -1,13 +1,7 @@
-//! The `ignore` package (7.x) as the package manager uses it: `.gitignore`-style rules, matched case-insensitively
-//! (its default), the last matching rule winning, and a path ignored when any of its parent directories is.
-//! Each rule becomes a regular expression the way `ignore` builds one: a leading `/` or an inner slash anchors it,
-//! `**/`, `/**/` and a trailing `/**` match directory runs, `*` and `?` stay inside one segment, a trailing `/`
-//! matches directories only, and a pattern without one also matches a directory of that name.
-//!
-//! Evidence: `crates/cli/fixtures/packages.mjs` records `ignore().add(rules).ignores(path)` over a matrix;
-//! `tests/packages_units.rs` replays it. The skill loader (crate::skills) and the package manager both use it.
+//! `.gitignore`-style rules matching the `ignore` 7.x package: case-insensitive by default,
+//! last matching rule wins, and a path is ignored when any parent directory is ignored.
 
-use regex::Regex;
+use ultron_regex::Regex;
 
 struct Rule {
     negative: bool,
@@ -23,7 +17,7 @@ pub struct Ignore {
 /// `checkPattern`: blank lines, comments and a lone trailing backslash are not rules.
 fn is_rule(pattern: &str) -> bool {
     !pattern.is_empty()
-        && !pattern.bytes().all(|b| b == b' ')
+        && !pattern.bytes().all(|byte| byte == b' ')
         && !pattern.starts_with('#')
         && !(pattern.ends_with('\\') && !pattern.ends_with("\\\\"))
 }
@@ -34,7 +28,7 @@ fn trim_trailing_spaces(body: &str) -> String {
     if trimmed.len() == body.len() {
         return body.to_string();
     }
-    let backslashes = trimmed.chars().rev().take_while(|c| *c == '\\').count();
+    let backslashes = trimmed.chars().rev().take_while(|ch| *ch == '\\').count();
     if backslashes % 2 == 1 {
         format!("{} ", &trimmed[..trimmed.len() - 1])
     } else {
@@ -57,19 +51,24 @@ const POSIX: [(&str, &str); 12] = [
     ("xdigit", "0-9A-Fa-f"),
 ];
 
-fn class_member(c: char) -> String {
-    if "\\]^-[&~".contains(c) {
-        format!("\\{c}")
+fn class_member(ch: char) -> String {
+    if "\\]^-[&~".contains(ch) {
+        format!("\\{ch}")
     } else {
-        c.to_string()
+        ch.to_string()
     }
 }
 
-fn range_start(chars: &[char], index: usize, c: char, prev: Option<char>) -> Option<char> {
-    prev.filter(|_| c == '-' && chars.get(index + 1).is_some_and(|&next| next != ']'))
+fn range_start(chars: &[char], index: usize, ch: char, prev: Option<char>) -> Option<char> {
+    prev.filter(|_| ch == '-' && chars.get(index + 1).is_some_and(|&next| next != ']'))
 }
 
-fn scan_bracket_range(chars: &[char], index: &mut usize, prev: char, body: &mut String) -> Option<()> {
+fn scan_bracket_range(
+    chars: &[char],
+    index: &mut usize,
+    prev: char,
+    body: &mut String,
+) -> Option<()> {
     *index += 1;
     let mut to = chars[*index];
     if to == '\\' {
@@ -85,16 +84,21 @@ fn scan_bracket_range(chars: &[char], index: &mut usize, prev: char, body: &mut 
 
 fn scan_posix_class(chars: &[char], start: usize) -> Option<Option<(&'static str, usize)>> {
     let name_start = start + 2;
-    let end = (name_start..chars.len()).find(|&i| chars[i] == ']')?;
+    let end = (name_start..chars.len()).find(|&idx| chars[idx] == ']')?;
     if end > name_start && chars[end - 1] == ':' {
         let name: String = chars[name_start..end - 1].iter().collect();
-        let expanded = POSIX.iter().find(|(n, _)| *n == name)?.1;
+        let expanded = POSIX.iter().find(|(class_name, _)| *class_name == name)?.1;
         return Some(Some((expanded, end)));
     }
     Some(None)
 }
 
-fn scan_bracket_escape(chars: &[char], index: &mut usize, prev: &mut Option<char>, body: &mut String) -> Option<()> {
+fn scan_bracket_escape(
+    chars: &[char],
+    index: &mut usize,
+    prev: &mut Option<char>,
+    body: &mut String,
+) -> Option<()> {
     let escaped = *chars.get(*index + 1)?;
     body.push_str(&class_member(escaped));
     *prev = Some(escaped);
@@ -102,7 +106,12 @@ fn scan_bracket_escape(chars: &[char], index: &mut usize, prev: &mut Option<char
     Some(())
 }
 
-fn scan_bracket_posix(chars: &[char], index: &mut usize, prev: &mut Option<char>, body: &mut String) -> Option<bool> {
+fn scan_bracket_posix(
+    chars: &[char],
+    index: &mut usize,
+    prev: &mut Option<char>,
+    body: &mut String,
+) -> Option<bool> {
     if chars.get(*index + 1) != Some(&':') {
         return Some(false);
     }
@@ -115,21 +124,26 @@ fn scan_bracket_posix(chars: &[char], index: &mut usize, prev: &mut Option<char>
     Some(true)
 }
 
-fn scan_bracket_step(chars: &[char], index: &mut usize, prev: &mut Option<char>, body: &mut String) -> Option<()> {
-    let c = *chars.get(*index)?;
-    if c == '\\' {
+fn scan_bracket_step(
+    chars: &[char],
+    index: &mut usize,
+    prev: &mut Option<char>,
+    body: &mut String,
+) -> Option<()> {
+    let ch = *chars.get(*index)?;
+    if ch == '\\' {
         return scan_bracket_escape(chars, index, prev, body);
     }
-    if let Some(from) = range_start(chars, *index, c, *prev) {
+    if let Some(from) = range_start(chars, *index, ch, *prev) {
         scan_bracket_range(chars, index, from, body)?;
         *prev = None;
         return Some(());
     }
-    if c == '[' && scan_bracket_posix(chars, index, prev, body)? {
+    if ch == '[' && scan_bracket_posix(chars, index, prev, body)? {
         return Some(());
     }
-    body.push_str(&class_member(c));
-    *prev = Some(c);
+    body.push_str(&class_member(ch));
+    *prev = Some(ch);
     Some(())
 }
 
@@ -137,12 +151,11 @@ fn format_bracket(body: &str, negated: bool) -> String {
     if negated {
         format!("[^/{body}]")
     } else {
-        format!("[{body}&&[^/]]")
+        format!("(?!/)[{body}]")
     }
 }
 
-/// `scanBracket`: a `[...]` class at `start`, as a regex class that never matches `/`, and the index of its `]`.
-/// None: it never closes (the rule then matches nothing).
+/// `scanBracket`: a `[...]` class at `start` that never matches `/`, and the index of its `]`.
 fn scan_bracket(chars: &[char], start: usize) -> Option<(String, usize)> {
     let mut index = start + 1;
     let negated = matches!(chars.get(index), Some('!' | '^'));
@@ -160,41 +173,48 @@ fn scan_bracket(chars: &[char], start: usize) -> Option<(String, usize)> {
     }
 }
 
-fn trailing_star(glob: &[char], i: usize, last_of_pattern: bool, after_slash: bool) -> Option<&'static str> {
-    if !last_of_pattern || !glob[i..].iter().all(|c| *c == '*') {
+fn trailing_star(
+    glob: &[char],
+    index: usize,
+    last_of_pattern: bool,
+    after_slash: bool,
+) -> Option<&'static str> {
+    if !last_of_pattern || !glob[index..].iter().all(|ch| *ch == '*') {
         return None;
     }
-    Some(if after_slash && i == 0 {
+    Some(if after_slash && index == 0 {
         "[^/]+(?:$|/$)"
     } else {
         "[^/]*(?:$|/$)"
     })
 }
 
-fn segment_token(glob: &[char], i: usize) -> Option<(String, usize)> {
-    match glob[i] {
-        '\\' if i + 1 < glob.len() => Some((regex::escape(&glob[i + 1].to_string()), i + 1)),
-        '*' => Some(("[^/]*".to_string(), i)),
-        '?' => Some(("[^/]".to_string(), i)),
-        '[' => scan_bracket(glob, i),
-        other => Some((regex::escape(&other.to_string()), i)),
+fn segment_token(glob: &[char], index: usize) -> Option<(String, usize)> {
+    match glob[index] {
+        '\\' if index + 1 < glob.len() => {
+            Some((ultron_regex::escape(&glob[index + 1].to_string()), index + 1))
+        }
+        '*' => Some(("[^/]*".to_string(), index)),
+        '?' => Some(("[^/]".to_string(), index)),
+        '[' => scan_bracket(glob, index),
+        other => Some((ultron_regex::escape(&other.to_string()), index)),
     }
 }
 
 /// The regex of one segment's glob (no `/` inside). None: an unclosed class (never matches).
 fn segment(glob: &[char], last_of_pattern: bool, after_slash: bool) -> Option<String> {
     let mut out = String::new();
-    let mut i = 0;
-    while i < glob.len() {
-        if glob[i] == '*'
-            && let Some(tail) = trailing_star(glob, i, last_of_pattern, after_slash)
+    let mut index = 0;
+    while index < glob.len() {
+        if glob[index] == '*'
+            && let Some(tail) = trailing_star(glob, index, last_of_pattern, after_slash)
         {
             out.push_str(tail);
             return Some(out);
         }
-        let (piece, end) = segment_token(glob, i)?;
+        let (piece, end) = segment_token(glob, index)?;
         out.push_str(&piece);
-        i = end + 1;
+        index = end + 1;
     }
     Some(out)
 }
@@ -299,7 +319,7 @@ impl Ignore {
     fn test(&self, path: &str) -> bool {
         let mut ignored = false;
         for rule in &self.rules {
-            if rule.regex.as_ref().is_some_and(|r| r.is_match(path)) {
+            if rule.regex.as_ref().is_some_and(|regex| regex.is_match(path)) {
                 ignored = !rule.negative;
             }
         }
@@ -309,19 +329,19 @@ impl Ignore {
     /// `ignores(path)` for a relative POSIX path (`dir/` for a directory).
     pub fn ignores(&self, path: &str) -> bool {
         let trimmed = path.strip_suffix('/').unwrap_or(path);
-        let mut at = 0;
-        while let Some(slash) = trimmed[at..].find('/') {
-            let parent = &trimmed[..at + slash + 1];
+        let mut offset = 0;
+        while let Some(slash) = trimmed[offset..].find('/') {
+            let parent = &trimmed[..offset + slash + 1];
             if self.test(parent) {
                 return true;
             }
-            at += slash + 1;
+            offset += slash + 1;
         }
         self.test(path)
     }
 }
 
-/// `prefixIgnorePattern`: a rule of an ignore file in a subdirectory, made relative to the walk's root.
+/// `prefixIgnorePattern`: a rule of an ignore file in a subdirectory, relative to the walk's root.
 pub fn prefix_ignore_pattern(line: &str, prefix: &str) -> Option<String> {
     let trimmed = line.trim();
     if trimmed.is_empty() || (trimmed.starts_with('#') && !trimmed.starts_with("\\#")) {
@@ -338,11 +358,15 @@ pub fn prefix_ignore_pattern(line: &str, prefix: &str) -> Option<String> {
         pattern = rest;
     }
     let prefixed = format!("{prefix}{pattern}");
-    Some(if negated { format!("!{prefixed}") } else { prefixed })
+    Some(if negated {
+        format!("!{prefixed}")
+    } else {
+        prefixed
+    })
 }
 
-/// `addIgnoreRules`: `.gitignore`, `.ignore` and `.fdignore` of `dir`, prefixed with its path under `root`.
-pub fn add_ignore_rules(ig: &mut Ignore, dir: &str, root: &str) {
+/// `addIgnoreRules`: `.gitignore`, `.ignore` and `.fdignore` of `dir`, prefixed under `root`.
+pub fn add_ignore_rules(ignore: &mut Ignore, dir: &str, root: &str) {
     let rel = jsrt::path::relative(root, dir);
     let prefix = if rel.is_empty() {
         String::new()
@@ -355,11 +379,11 @@ pub fn add_ignore_rules(ig: &mut Ignore, dir: &str, root: &str) {
         };
         let patterns: Vec<String> = content
             .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
             .filter_map(|line| prefix_ignore_pattern(line, &prefix))
             .collect();
         if !patterns.is_empty() {
-            ig.add(&patterns);
+            ignore.add(&patterns);
         }
     }
 }

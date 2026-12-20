@@ -5,10 +5,11 @@
 //! files back after saving the current files as another checkpoint, and never touches HEAD, the index or ignored
 //! files.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Actor, Setup, actor, in_order, text};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::path::Path;
 use std::process::Command;
@@ -49,7 +50,7 @@ fn read(cwd: &Path, name: &str) -> Option<String> {
 fn checkpoints(a: &Actor) -> Vec<Value> {
     a.writes()
         .into_iter()
-        .filter(|w| w["namespace"] == session_journal::ns::CHECKPOINTS && w["op"] == "set")
+        .filter(|w| w.at("namespace").as_str() == Some(session_journal::ns::CHECKPOINTS) && w.at("op").as_str() == Some("set"))
         .collect()
 }
 
@@ -57,8 +58,8 @@ fn checkpoints(a: &Actor) -> Vec<Value> {
 fn prompt_entries(a: &Actor) -> Vec<String> {
     a.writes()
         .into_iter()
-        .filter(|w| w["kind"] == "entry" && w["message"]["role"] == "user")
-        .map(|w| w["id"].as_str().unwrap().to_string())
+        .filter(|w| w.at("kind").as_str() == Some("entry") && w.at("message").at("role").as_str() == Some("user"))
+        .map(|w| w.at("id").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -71,7 +72,7 @@ fn restore_entry(a: &Actor, entry: &str) -> Result<Option<Value>, String> {
 
 fn prompt_ok(a: &Actor, text: &str) {
     let ran = a.prompt(text);
-    assert_eq!(ran["error"], Value::Null, "{ran}");
+    assert_eq!(ran.at("error"), &Value::Null, "{ran}");
 }
 
 /// Each root turn records the tree as it was before the turn ran (a file the "model" writes while the first request
@@ -106,16 +107,16 @@ fn session_core_checkpoints_record_each_turn_and_restore_is_undoable() {
     let stored = checkpoints(&a);
     assert_eq!(stored.len(), 2, "{stored:?}");
     for (value, prompt) in stored.iter().zip(&prompts) {
-        assert_eq!(value["key"], prompt.as_str());
-        assert_eq!(value["value"]["kind"], "turn");
-        assert_eq!(value["value"]["entryId"], prompt.as_str());
-        assert_eq!(value["value"]["vcs"], "git");
-        assert_eq!(value["value"]["head"], head.as_str());
-        assert_eq!(value["value"]["root"], a.cwd.display().to_string());
+        assert_eq!(value.at("key").as_str(), Some(prompt.as_str()));
+        assert_eq!(value.at("value").at("kind").as_str(), Some("turn"));
+        assert_eq!(value.at("value").at("entryId").as_str(), Some(prompt.as_str()));
+        assert_eq!(value.at("value").at("vcs").as_str(), Some("git"));
+        assert_eq!(value.at("value").at("head").as_str(), Some(head.as_str()));
+        assert_eq!(value.at("value").at("root").as_str(), Some(a.cwd.display().to_string().as_str()));
     }
     // The first turn's tree is HEAD's (nothing was dirty): the checkpoint is HEAD itself, no new commit.
-    assert_eq!(stored[0]["value"]["commit"], head.as_str());
-    let second = stored[1]["value"]["commit"].as_str().unwrap().to_string();
+    assert_eq!(stored[0].at("value").at("commit").as_str(), Some(head.as_str()));
+    let second = stored[1].at("value").at("commit").as_str().unwrap().to_string();
     assert_ne!(second, head);
     // The second checkpoint holds the files as they were before the second turn, including during.txt.
     let listed = git(&a.cwd, &["ls-tree", "-r", "--name-only", &second]);
@@ -130,30 +131,30 @@ fn session_core_checkpoints_record_each_turn_and_restore_is_undoable() {
     std::fs::create_dir_all(a.cwd.join("sub/deep")).unwrap();
     std::fs::write(a.cwd.join("sub/deep/d.txt"), "dee").unwrap();
     let restored = restore_entry(&a, &prompts[0]).unwrap().unwrap();
-    assert_eq!(restored["checkpoint"], prompts[0].as_str());
-    assert_eq!(restored["commit"], head.as_str());
+    assert_eq!(restored.at("checkpoint").as_str(), Some(prompts[0].as_str()));
+    assert_eq!(restored.at("commit").as_str(), Some(head.as_str()));
     assert_eq!(read(&a.cwd, "a.txt").as_deref(), Some("one"));
     for gone in ["b.txt", "c.txt", "during.txt", "sub/deep/d.txt"] {
         assert_eq!(read(&a.cwd, gone), None, "{gone}");
     }
     assert!(!a.cwd.join("sub").exists());
-    assert_eq!(restored["written"], 1);
-    assert_eq!(restored["deleted"], 4);
+    assert_eq!(restored.at("written").as_u64(), Some(1));
+    assert_eq!(restored.at("deleted").as_u64(), Some(4));
     assert_eq!(git(&a.cwd, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&a.cwd, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert_eq!(std::fs::read(a.cwd.join(".git/index")).unwrap(), index_before);
 
     // The files from before the restore are a checkpoint on the tip.
-    let safety_key = restored["safety"]["key"].as_str().unwrap().to_string();
+    let safety_key = restored.at("safety").at("key").as_str().unwrap().to_string();
     assert!(safety_key.starts_with("restore:"), "{safety_key}");
     let safety = checkpoints(&a).pop().unwrap();
-    assert_eq!(safety["key"], safety_key.as_str());
-    assert_eq!(safety["value"]["kind"], "restore");
-    assert_eq!(safety["value"]["restoredTo"], prompts[0].as_str());
-    let tip = a.call(Op::Tree).unwrap().unwrap()["leafId"].clone();
-    assert_eq!(safety["value"]["entryId"], tip);
+    assert_eq!(safety.at("key").as_str(), Some(safety_key.as_str()));
+    assert_eq!(safety.at("value").at("kind").as_str(), Some("restore"));
+    assert_eq!(safety.at("value").at("restoredTo").as_str(), Some(prompts[0].as_str()));
+    let tip = a.call(Op::Tree).unwrap().unwrap().at("leafId").clone();
+    assert_eq!(*safety.at("value").at("entryId"), tip);
     assert!(
-        restored["message"]
+        restored.at("message")
             .as_str()
             .unwrap()
             .starts_with(&format!("Restored files to checkpoint {}", &head[..12])),
@@ -162,7 +163,7 @@ fn session_core_checkpoints_record_each_turn_and_restore_is_undoable() {
 
     // Undo: restoring the tip brings every file back.
     let undone = restore_entry(&a, tip.as_str().unwrap()).unwrap().unwrap();
-    assert_eq!(undone["checkpoint"], safety_key.as_str());
+    assert_eq!(undone.at("checkpoint").as_str(), Some(safety_key.as_str()));
     assert_eq!(read(&a.cwd, "a.txt").as_deref(), Some("three"));
     assert_eq!(read(&a.cwd, "b.txt").as_deref(), Some("bee"));
     assert_eq!(read(&a.cwd, "c.txt").as_deref(), Some("sea"));
@@ -171,32 +172,32 @@ fn session_core_checkpoints_record_each_turn_and_restore_is_undoable() {
 
     // An entry inside a turn restores that turn's start: the first turn's answer means the first checkpoint.
     let entries = a.call(Op::Entries { since: None }).unwrap().unwrap();
-    let first_answer = entries["entries"]
+    let first_answer = entries.at("entries")
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
-        .unwrap()["id"]
+        .find(|e| e.at("type").as_str() == Some("message") && e.at("message").at("role").as_str() == Some("assistant"))
+        .unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
     let by_answer = restore_entry(&a, &first_answer).unwrap().unwrap();
-    assert_eq!(by_answer["checkpoint"], prompts[0].as_str());
+    assert_eq!(by_answer.at("checkpoint").as_str(), Some(prompts[0].as_str()));
     assert_eq!(read(&a.cwd, "a.txt").as_deref(), Some("one"));
     assert_eq!(read(&a.cwd, "c.txt"), None);
     // The second prompt's checkpoint: its own files.
     let by_second = restore_entry(&a, &prompts[1]).unwrap().unwrap();
-    assert_eq!(by_second["commit"], second.as_str());
+    assert_eq!(by_second.at("commit").as_str(), Some(second.as_str()));
     assert_eq!(read(&a.cwd, "a.txt").as_deref(), Some("two"));
     assert_eq!(read(&a.cwd, "b.txt").as_deref(), Some("bee"));
     // Restoring the same point again changes nothing and records nothing.
     let count = checkpoints(&a).len();
     let again = restore_entry(&a, &prompts[1]).unwrap().unwrap();
-    assert_eq!(again["written"], 0);
-    assert_eq!(again["safety"], Value::Null);
+    assert_eq!(again.at("written").as_u64(), Some(0));
+    assert_eq!(again.at("safety"), &Value::Null);
     assert_eq!(
-        again["message"],
-        format!("Files already match checkpoint {}", &second[..12])
+        again.at("message").as_str(),
+        Some(format!("Files already match checkpoint {}", &second[..12]).as_str())
     );
     assert_eq!(checkpoints(&a).len(), count);
 }
@@ -212,16 +213,16 @@ fn session_core_checkpoints_unchanged_tree_reuses_the_last_commit() {
     prompt_ok(&a, "second");
     let stored = checkpoints(&a);
     assert_eq!(stored.len(), 2);
-    assert_eq!(stored[0]["value"]["commit"], stored[1]["value"]["commit"]);
-    assert_eq!(stored[0]["value"]["unchanged"], Value::Null);
-    assert_eq!(stored[1]["value"]["unchanged"], true);
+    assert_eq!(stored[0].at("value").at("commit"), stored[1].at("value").at("commit"));
+    assert_eq!(stored[0].at("value").at("unchanged"), &Value::Null);
+    assert_eq!(stored[1].at("value").at("unchanged").as_bool(), Some(true));
     let listed = a.call(Op::Checkpoints).unwrap().unwrap();
-    assert_eq!(listed["enabled"], true);
-    let items = listed["checkpoints"].as_array().unwrap();
+    assert_eq!(listed.at("enabled").as_bool(), Some(true));
+    let items = listed.at("checkpoints").as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[1]["unchanged"], true);
-    assert_eq!(items[0]["kind"], "turn");
-    assert_eq!(items[0]["entryId"], prompt_entries(&a)[0].as_str());
+    assert_eq!(items[1].at("unchanged").as_bool(), Some(true));
+    assert_eq!(items[0].at("kind").as_str(), Some("turn"));
+    assert_eq!(items[0].at("entryId").as_str(), Some(prompt_entries(&a)[0].as_str()));
 }
 
 /// No checkpoint outside a Git working tree, none with `checkpoints.enabled: false`, none while the shell sandbox is
@@ -247,7 +248,7 @@ fn session_core_checkpoints_are_off_outside_git_when_disabled_and_in_the_sandbox
     init_repo(&disabled.cwd);
     prompt_ok(&disabled, "first");
     assert!(checkpoints(&disabled).is_empty());
-    assert_eq!(disabled.call(Op::Checkpoints).unwrap().unwrap()["enabled"], false);
+    assert_eq!(disabled.call(Op::Checkpoints).unwrap().unwrap().at("enabled").as_bool(), Some(false));
 
     let sandboxed = actor(
         in_order(vec![text("A.")]),
@@ -284,8 +285,8 @@ fn session_core_checkpoints_bound_huge_trees_and_large_files() {
     let stored = checkpoints(&few);
     assert_eq!(stored.len(), 1);
     let note = "the working tree lists 3 files, more than checkpoints.maxFiles (2)";
-    assert_eq!(stored[0]["value"]["skipped"], note);
-    assert_eq!(stored[0]["value"]["commit"], Value::Null);
+    assert_eq!(stored[0].at("value").at("skipped").as_str(), Some(note));
+    assert_eq!(stored[0].at("value").at("commit"), &Value::Null);
     let entry = prompt_entries(&few).remove(0);
     assert_eq!(
         restore_entry(&few, &entry).unwrap_err(),
@@ -303,9 +304,9 @@ fn session_core_checkpoints_bound_huge_trees_and_large_files() {
     std::fs::write(small.cwd.join("big.bin"), "0123456789ABCDEF").unwrap();
     std::fs::write(small.cwd.join("small.txt"), "tiny").unwrap();
     prompt_ok(&small, "first");
-    let value = checkpoints(&small).remove(0)["value"].clone();
-    assert_eq!(value["excluded"], json!(["big.bin"]));
-    let commit = value["commit"].as_str().unwrap();
+    let value = checkpoints(&small).remove(0).at("value").clone();
+    assert_eq!(*(value.at("excluded")), json!(["big.bin"]));
+    let commit = value.at("commit").as_str().unwrap();
     let listed = git(&small.cwd, &["ls-tree", "-r", "--name-only", commit]);
     assert_eq!(listed.lines().collect::<Vec<_>>(), ["a.txt", "small.txt"]);
     // Restoring keeps the excluded file (neither side holds it).
@@ -375,7 +376,7 @@ fn session_core_checkpoints_restore_waits_for_the_run() {
 /// `jj restore --from <commit>`. Without `jj` on the session's PATH the Git checkpoint is used.
 #[test]
 fn session_core_checkpoints_use_jj_from_the_session_path() {
-    let bin = tempfile::tempdir().unwrap();
+    let bin = crate::common::tempdir().unwrap();
     let log = bin.path().join("jj.log");
     let script = format!(
         "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n  *--no-integrate-operation*) n=$(grep -c no-integrate '{}'); echo \"snap$n\" ;;\n  *--ignore-working-copy*) echo head1 ;;\nesac\n",
@@ -394,13 +395,13 @@ fn session_core_checkpoints_use_jj_from_the_session_path() {
     );
     std::fs::create_dir_all(a.cwd.join(".jj")).unwrap();
     prompt_ok(&a, "first");
-    let value = checkpoints(&a).remove(0)["value"].clone();
-    assert_eq!(value["vcs"], "jj");
-    assert_eq!(value["head"], "head1");
-    assert_eq!(value["commit"], "snap1");
-    assert_eq!(value["root"], a.cwd.display().to_string());
+    let value = checkpoints(&a).remove(0).at("value").clone();
+    assert_eq!(value.at("vcs").as_str(), Some("jj"));
+    assert_eq!(value.at("head").as_str(), Some("head1"));
+    assert_eq!(value.at("commit").as_str(), Some("snap1"));
+    assert_eq!(value.at("root").as_str(), Some(a.cwd.display().to_string().as_str()));
     let restored = restore_entry(&a, &prompt_entries(&a)[0]).unwrap().unwrap();
-    assert_eq!(restored["safety"]["commit"], "snap2");
+    assert_eq!(restored.at("safety").at("commit").as_str(), Some("snap2"));
     let calls = std::fs::read_to_string(&log).unwrap();
     let calls: Vec<&str> = calls.lines().collect();
     assert_eq!(calls.len(), 5, "{calls:?}");
@@ -415,5 +416,5 @@ fn session_core_checkpoints_use_jj_from_the_session_path() {
     init_repo(&git_only.cwd);
     std::fs::create_dir_all(git_only.cwd.join(".jj")).unwrap();
     prompt_ok(&git_only, "first");
-    assert_eq!(checkpoints(&git_only).remove(0)["value"]["vcs"], "git");
+    assert_eq!(checkpoints(&git_only).remove(0).at("value").at("vcs").as_str(), Some("git"));
 }

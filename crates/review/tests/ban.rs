@@ -2,6 +2,7 @@
 //! request, and does not act on a banned login's review request or mention. Against the fake hub and a scripted
 //! engine; concurrency waits on events (an engine gate, the queue in the state), every deadline is a hang guard.
 
+use crate::common::JsonIndexExt;
 use crate::github_common;
 
 use std::sync::mpsc;
@@ -13,7 +14,7 @@ use review::accounts::Account;
 use review::ban::{ALL, BanList, Bans, add_ban, remove_ban};
 use review::daemon::{Daemon, DaemonDeps, Reported};
 use review::reviewer::{Outcome, ReviewOptions, review_pull};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 const GUARD: Duration = Duration::from_secs(120);
 const BANNED: &str = "lepmoran-boostkh";
@@ -143,7 +144,7 @@ fn review_ban_list_matches_accounts_and_logins_case_insensitively() {
 
 #[test]
 fn review_ban_add_and_remove_keep_the_other_keys() {
-    let mut ban: Map<String, Value> = serde_json::from_value(json!({ "Bryandlp-Boost": ["a"], "other": 3 })).unwrap();
+    let mut ban: Map = ultron_json::JsonDecode::from_json(&json!({ "Bryandlp-Boost": ["a"], "other": 3 })).unwrap();
     assert!(add_ban(&mut ban, "bryandlp-boost", "lepmoran-boostkh"));
     assert!(!add_ban(&mut ban, "BRYANDLP-BOOST", "Lepmoran-Boostkh"));
     assert!(add_ban(&mut ban, "other", "b"));
@@ -318,7 +319,7 @@ fn review_ban_added_while_queued_drops_it_before_its_model_turn() {
     });
     let specs = engine.specs();
     assert_eq!(specs.len(), 1);
-    assert_eq!(specs[0]["label"], format!("o/r#{running}"));
+    assert_eq!(specs[0].k("label"), format!("o/r#{running}"));
     assert_eq!(
         context
             .hub

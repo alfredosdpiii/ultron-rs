@@ -1,10 +1,11 @@
+use crate::json_ext::JsonExt;
 use super::{LocalServices, fields};
 use kernel_apis::store::read_versioned;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::ns::EXPERIMENTS;
 use std::collections::HashSet;
 
-fn valid_experiment_metadata(map: &Map<String, Value>) -> bool {
+fn valid_experiment_metadata(map: &Map) -> bool {
     let outcome = map.get("outcome").and_then(Value::as_str);
     map.get("variant").is_some_and(Value::is_string)
         && map.get("fixtureHash").is_some_and(Value::is_string)
@@ -50,15 +51,15 @@ fn experiment(value: &Value) -> Result<(), String> {
 
 fn parse_experiment_runs(stored: &Value) -> Result<Vec<Value>, String> {
     let document = fields(stored, &["formatVersion", "runs"], &[])?;
-    let list = document["runs"].as_array();
-    if document["formatVersion"].as_f64() != Some(1.0) || list.is_none() {
+    let list = document.at("runs").as_array();
+    if document.at("formatVersion").as_f64() != Some(1.0) || list.is_none() {
         return Err("Invalid experiment document".into());
     }
     let mut runs = Vec::new();
     let mut seen = HashSet::new();
     for run in list.into_iter().flatten() {
         experiment(run)?;
-        if !seen.insert(run["id"].as_str().unwrap_or_default().to_string()) {
+        if !seen.insert(run.at("id").as_str().unwrap_or_default().to_string()) {
             return Err("Duplicate experiment ID".into());
         }
         runs.push(run.clone());
@@ -68,11 +69,11 @@ fn parse_experiment_runs(stored: &Value) -> Result<Vec<Value>, String> {
 
 fn compare_experiments(runs: &[Value], payload: &Value) -> Result<Value, String> {
     let map = fields(payload, &["baseline", "candidate"], &[])?;
-    let find = |id: &Value| runs.iter().find(|run| run["id"] == *id);
-    let (Some(baseline), Some(candidate)) = (find(&map["baseline"]), find(&map["candidate"])) else {
+    let find = |id: &Value| runs.iter().find(|run| run.at("id") == id);
+    let (Some(baseline), Some(candidate)) = (find(map.at("baseline")), find(map.at("candidate"))) else {
         return Err("Unknown experiment".into());
     };
-    if baseline["fixtureHash"] != candidate["fixtureHash"] {
+    if baseline.at("fixtureHash") != candidate.at("fixtureHash") {
         return Err("Different fixtures cannot form a matched comparison".into());
     }
     Ok(json!({
@@ -97,7 +98,7 @@ impl LocalServices {
         persist: &mut dyn FnMut(&str, &Value) -> Result<(), String>,
     ) -> Result<Value, String> {
         let map = fields(payload, &["run"], &[])?;
-        let mut value = map["run"].as_object().cloned().ok_or("Invalid experiment run")?;
+        let mut value = map.at("run").as_object().cloned().ok_or("Invalid experiment run")?;
         value.insert("id".into(), (self.options.ids)().into());
         value.insert("recordedAt".into(), self.now().into());
         let value = Value::Object(value);

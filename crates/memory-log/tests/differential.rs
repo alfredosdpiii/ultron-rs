@@ -1,14 +1,15 @@
 //! Differential test: the store's search must match a frozen copy of the original in-heap BM25 index.
 
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
+mod common;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+use common::TempDir;
 use memory_log::{BulkWriter, Event, MemoryStore, NewEvent, SearchHit, SessionSummary};
-use serde_json::{Map, Value};
-use tempfile::tempdir;
+use ultron_json::{JsonMap, JsonValue as Value};
 
 /// In-memory mirror of the L2 log, so the reference never reads through the code under test.
 #[derive(Default)]
@@ -197,7 +198,13 @@ impl RefIndex {
         scores
     }
 
-    fn build_hit(&self, log: &MirrorLog, doc_id: u32, score: f64, query_terms: &[String]) -> Option<SearchHit> {
+    fn build_hit(
+        &self,
+        log: &MirrorLog,
+        doc_id: u32,
+        score: f64,
+        query_terms: &[String],
+    ) -> Option<SearchHit> {
         let doc = self.docs[doc_id as usize];
         let session_id = &self.session_names[doc.session_idx as usize];
         let event = log.event(session_id, doc.seq)?;
@@ -411,14 +418,14 @@ fn random_text(rng: &mut Rng) -> String {
 }
 
 fn random_event(rng: &mut Rng, ts_ms: i64) -> NewEvent {
-    let mut meta = Map::new();
+    let mut meta = JsonMap::new();
     let kind = if rng.chance(10) {
         "tombstone"
     } else {
         ["message", "note", "tool"][rng.below(3)]
     };
     if rng.chance(35) {
-        meta.insert("document_id".into(), Value::String(format!("doc-{}", rng.below(12))));
+        meta.insert("document_id".into(), Value::from(format!("doc-{}", rng.below(12))));
     }
     NewEvent {
         ts_ms,
@@ -568,7 +575,7 @@ fn search_matches_reference_index() {
     let mut total_ops = 0;
     let mut total_searches = 0;
     for seed in 0..SEEDS {
-        let dir = tempdir().unwrap();
+        let dir = TempDir::new("differential");
         let root = dir.path();
         let mut rng = Rng::new(seed);
         let mut harness = Harness {
@@ -594,10 +601,12 @@ fn search_matches_reference_index() {
                 }
                 75..=81 => {
                     harness.stores[slot].save_index().unwrap();
+
                     harness.saved = Some(harness.refs[slot].live.clone());
                 }
                 82..=87 => {
                     let eager = rng.chance(60);
+
                     harness.reopen(slot, eager);
                 }
                 88..=90 => harness.ensure(slot),

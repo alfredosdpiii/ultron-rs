@@ -4,19 +4,21 @@
 //! instead, and goes back to the lane (closing idle side lanes) once it is free. `rlm.cancel(id)` cancels another
 //! lane's cell. Against the real runtime.py; every wait is on a condition, with a 120 s hang guard.
 
+use crate::common::JsonExt;
 use delegation::host::{ChildRunner, Delegation, DelegationOptions};
 use kernel::{ExecutionResult, Kernel, KernelOptions, Status};
 use lanes::{CellEnd, CellOutcome, Lanes, LanesOptions, Started, side_lane_note};
-use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 const HANG_GUARD: Duration = Duration::from_secs(120);
 
 fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 /// A child gate the test opens: spawned children wait until then.
@@ -36,7 +38,12 @@ impl Gate {
                 if run.signal.is_aborted() {
                     return Err("aborted".into());
                 }
-                open = gate.0.1.wait_timeout(open, Duration::from_millis(50)).unwrap().0;
+                open = gate
+                    .0
+                    .1
+                    .wait_timeout(open, Duration::from_millis(50))
+                    .unwrap()
+                    .0;
             }
             Ok("reply".into())
         })
@@ -44,7 +51,7 @@ impl Gate {
 }
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
     lanes: Lanes,
     ends: Receiver<CellEnd>,
     gate: Gate,
@@ -53,7 +60,7 @@ struct Root {
 }
 
 fn root(max_lanes: usize, cancel_grace: Duration) -> Root {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let gate = Gate::default();
     let (host, _events) = Delegation::new(DelegationOptions::new(gate.runner()));
     let cwd = dir.path().to_path_buf();
@@ -64,11 +71,17 @@ fn root(max_lanes: usize, cancel_grace: Duration) -> Root {
         create: Arc::new(move |_lane| {
             let mut options = KernelOptions::new(cwd.clone(), runtime());
             options.env = vec![
-                (config::paths::ENV_AGENT_DIR.into(), private.display().to_string()),
-                (config::paths::ENV_SERVER_DIR.into(), private.display().to_string()),
+                (
+                    config::paths::ENV_AGENT_DIR.into(),
+                    private.display().to_string(),
+                ),
+                (
+                    config::paths::ENV_SERVER_DIR.into(),
+                    private.display().to_string(),
+                ),
             ];
             let null: Arc<dyn kernel::HostHandler> =
-                Arc::new(|_: &str, _: Map<String, Value>, _: &kernel::Signal| Ok(Value::Null));
+                Arc::new(|_: &str, _: Map, _: &kernel::Signal| Ok(Value::Null));
             Kernel::new(options, null).map_err(|e| e.message().to_string())
         }),
         handlers: Arc::new(move |lane, signal, park| {
@@ -130,7 +143,10 @@ impl Root {
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "{what}: not reached in {HANG_GUARD:?}");
+        assert!(
+            Instant::now() < deadline,
+            "{what}: not reached in {HANG_GUARD:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -141,7 +157,7 @@ fn lane_names(lanes: &Lanes) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|l| l["lane"].as_str().unwrap().to_string())
+        .map(|l| l.at("lane").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -163,12 +179,18 @@ fn delegation_busy_lane_runs_the_next_cell_in_a_side_lane_with_the_note_and_goes
     let note = side.note.unwrap();
     // `started Ns ago`: the stuck cell's age when the call came, a whole number of seconds.
     let secs: u64 = note
-        .strip_prefix(&format!("[lane main is still running {} (started ", stuck.cell))
+        .strip_prefix(&format!(
+            "[lane main is still running {} (started ",
+            stuck.cell
+        ))
         .and_then(|rest| rest.split_once("s ago)"))
         .map(|(secs, _)| secs.parse().unwrap())
         .unwrap();
     assert!(secs <= before.elapsed().as_secs(), "{note}");
-    assert_eq!(note, side_lane_note("main", &stuck.cell, secs, "main-side-1"));
+    assert_eq!(
+        note,
+        side_lane_note("main", &stuck.cell, secs, "main-side-1")
+    );
     assert_eq!(
         note,
         format!(
@@ -179,7 +201,10 @@ fn delegation_busy_lane_runs_the_next_cell_in_a_side_lane_with_the_note_and_goes
     // Its own kernel, without main's variables; its host requests are main's.
     let side_result = result.result.unwrap();
     assert!(side_result.starts_with("(False, "), "{side_result}");
-    assert!(!side_result.contains(&main_pid), "{side_result} vs {main_pid}");
+    assert!(
+        !side_result.contains(&main_pid),
+        "{side_result} vs {main_pid}"
+    );
     assert_eq!(r.handler_lanes.lock().unwrap().last().unwrap(), "main");
 
     // The stuck cell's waiting call returned as detached: its end is an event of lane main.
@@ -201,7 +226,10 @@ fn delegation_busy_lane_runs_the_next_cell_in_a_side_lane_with_the_note_and_goes
 
     r.release("stuck");
     let end = r.ends.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!((end.cell.as_str(), end.lane.as_str()), (stuck.cell.as_str(), "main"));
+    assert_eq!(
+        (end.cell.as_str(), end.lane.as_str()),
+        (stuck.cell.as_str(), "main")
+    );
     assert_eq!(end.outcome.unwrap().stdout, "stuck done\n");
     // Main is free: calls go back to it (its variables intact) and the idle side lane is closed.
     let (back, result) = r.run("main", "x");
@@ -221,7 +249,12 @@ fn delegation_a_side_lane_busy_too_opens_another_and_its_detached_end_is_its_lan
     r.began("side");
     let third = r.start("main", "3");
     assert_eq!(third.lane, "main-side-2");
-    assert!(third.note.unwrap().contains(&format!("still running {}", stuck.cell)));
+    assert!(
+        third
+            .note
+            .unwrap()
+            .contains(&format!("still running {}", stuck.cell))
+    );
     assert_eq!(
         r.lanes.wait(&third.cell, HANG_GUARD).unwrap(),
         CellOutcome::Done(Ok(ok_result("3")))
@@ -237,10 +270,16 @@ fn delegation_a_side_lane_busy_too_opens_another_and_its_detached_end_is_its_lan
     assert_eq!(r.lanes.detach(&side.cell).unwrap(), None);
     r.release("side");
     let end = r.ends.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!((end.cell.as_str(), end.lane.as_str()), (side.cell.as_str(), "main"));
+    assert_eq!(
+        (end.cell.as_str(), end.lane.as_str()),
+        (side.cell.as_str(), "main")
+    );
     r.release("stuck");
     let end = r.ends.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!((end.cell.as_str(), end.lane.as_str()), (stuck.cell.as_str(), "main"));
+    assert_eq!(
+        (end.cell.as_str(), end.lane.as_str()),
+        (stuck.cell.as_str(), "main")
+    );
     let (back, _) = r.run("main", "1");
     assert_eq!(back.lane, "main");
     assert_eq!(lane_names(&r.lanes), ["main"]);
@@ -267,7 +306,10 @@ fn delegation_rlm_cancel_from_a_side_lane_stops_the_stuck_cell_and_frees_its_lan
     r.lanes.wait(&side.cell, HANG_GUARD).unwrap();
     let (side, cancelled) = r.run("main", &format!("await rlm.cancel({:?})", stuck.cell));
     assert_eq!(side.lane, "main-side-1");
-    assert_eq!(cancelled.result.unwrap(), "{'cancelled': True, 'status': 'error'}");
+    assert_eq!(
+        cancelled.result.unwrap(),
+        "{'cancelled': True, 'status': 'error'}"
+    );
     // A cancelled cell's end is the canceller's, not an event.
     assert!(r.ends.try_recv().is_err());
     let (back, result) = r.run("main", "z");
@@ -280,7 +322,10 @@ fn delegation_rlm_cancel_from_a_side_lane_stops_the_stuck_cell_and_frees_its_lan
         "main",
         "import time\nwhile True:\n    try:\n        time.sleep(3600)\n    except BaseException:\n        pass",
     );
-    let (_, killed) = r.run("main", &format!("await rlm.cancel({:?})", uninterruptible.cell));
+    let (_, killed) = r.run(
+        "main",
+        &format!("await rlm.cancel({:?})", uninterruptible.cell),
+    );
     assert_eq!(
         killed.result.unwrap(),
         "{'cancelled': True, 'status': 'error', 'error': 'cancelled from another cell'}"
@@ -312,7 +357,9 @@ fn delegation_a_cell_being_cancelled_is_waited_for_not_routed_around() {
     let (lanes, id) = (r.lanes.clone(), cell.cell);
     let cancel = std::thread::spawn(move || lanes.cancel(&id, "esc"));
     let caught = r.path("caught");
-    wait_until("the cancelled cell caught it", || Path::new(&caught).exists());
+    wait_until("the cancelled cell caught it", || {
+        Path::new(&caught).exists()
+    });
     // The next call waits for the cancelled cell to end, then runs in main.
     let lanes = r.lanes.clone();
     let next = std::thread::spawn(move || lanes.start_routed("main", "2"));
@@ -381,7 +428,14 @@ fn delegation_a_cancelled_cells_waiting_call_gets_its_outcome_too() {
     let cancel = std::thread::spawn(move || lanes.cancel(&id, "esc"));
     // `rlm.cells` shows it being cancelled; it ends within its grace (here: when the test lets it).
     wait_until("the cell is being cancelled", || {
-        r.lanes.request("rlm.cells", Map::new(), None).unwrap()["cells"][0]["cancelling"] == true
+        r.lanes
+            .request("rlm.cells", Map::new(), None)
+            .unwrap()
+            .at("cells")
+            .idx(0)
+            .at("cancelling")
+            .as_bool()
+            == Some(true)
     });
     r.release("slow");
     let outcome = cancel.join().unwrap().unwrap().unwrap();
@@ -391,7 +445,10 @@ fn delegation_a_cancelled_cells_waiting_call_gets_its_outcome_too() {
         other => panic!("{other:?}"),
     }
     assert!(
-        r.lanes.request("rlm.cells", Map::new(), None).unwrap()["cells"]
+        r.lanes
+            .request("rlm.cells", Map::new(), None)
+            .unwrap()
+            .at("cells")
             .as_array()
             .unwrap()
             .is_empty()

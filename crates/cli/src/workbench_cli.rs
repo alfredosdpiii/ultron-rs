@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use proc_shim::command::Command;
 
 use crate::Env;
 
@@ -49,7 +49,7 @@ fn run_inner(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Writ
 fn run_scan(repo_root: &Path, agent_dir: &Path, as_json: bool, out: &mut dyn Write) -> Result<i32, String> {
     let snapshot = workbench::scan_repo(repo_root, agent_dir, true).map_err(|e| e.to_string())?;
     if as_json {
-        let text = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(&snapshot);
         let _ = writeln!(out, "{text}");
         return Ok(0);
     }
@@ -84,7 +84,7 @@ fn run_diff(
 ) -> Result<i32, String> {
     let delta = workbench::diff_revisions(repo_root, agent_dir, base, head).map_err(|e| e.to_string())?;
     if as_json {
-        let text = serde_json::to_string_pretty(&delta).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(&delta);
         let _ = writeln!(out, "{text}");
         return Ok(0);
     }
@@ -107,7 +107,7 @@ fn run_capture(repo_root: &Path, agent_dir: &Path, as_json: bool, out: &mut dyn 
     let script_opt = script.exists().then_some(script.as_path());
     let entries = workbench::capture_overlays(repo_root, agent_dir, script_opt).map_err(|e| e.to_string())?;
     if as_json {
-        let text = serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(&entries);
         let _ = writeln!(out, "{text}");
     } else {
         let _ = writeln!(out, "Captured {} overlay(s).", entries.len());
@@ -177,7 +177,7 @@ fn run_ael(sub_args: &[String], ctx: &CliCtx<'_>, out: &mut dyn Write, err: &mut
     };
 
     if ctx.as_json {
-        let text = serde_json::to_string_pretty(&ael).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(&ael);
         let _ = writeln!(out, "{text}");
     } else {
         let mode_label = if ael.spec_present { "committed" } else { "synthesized" };
@@ -290,7 +290,7 @@ fn run_projections_show(
         .filter(|p| kind_filter.is_none_or(|k| p.kind == k))
         .collect();
     if ctx.as_json {
-        let text = serde_json::to_string_pretty(&items).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(&items);
         let _ = writeln!(out, "{text}");
     } else {
         for proj in &items {
@@ -326,7 +326,7 @@ fn run_projections_compare(
         }
     };
     if ctx.as_json {
-        let text = serde_json::to_string_pretty(&comparisons).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(&comparisons);
         let _ = writeln!(out, "{text}");
     } else {
         for cmp in &comparisons {
@@ -471,7 +471,9 @@ fn resolve_dist_dir(explicit: Option<&Path>, cwd: &Path, repo_root: &Path) -> Re
             candidates.push(ancestor.join("apps/workbench/dist"));
         }
     }
-    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/workbench/dist"));
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        candidates.push(Path::new(manifest_dir).join("../../apps/workbench/dist"));
+    }
 
     for candidate in candidates {
         if candidate.join("index.html").is_file() {

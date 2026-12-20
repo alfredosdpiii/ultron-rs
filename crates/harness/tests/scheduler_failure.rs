@@ -3,10 +3,12 @@
 //! JavaScript promise containment have no counterpart in the thread-based runtime and are not ported.
 
 use crate::support;
+use crate::support::JsonAt;
 
 use durable::{EntryDraft, SessionEnd, SessionError, StorageError, TaskId, TaskStatus};
-use harness::scheduler::{Extension, Harness, HarnessError, HarnessOptions, Registry, Task, safe_now};
-use serde_json::{Value, json};
+use harness::scheduler::{
+    Extension, Harness, HarnessError, HarnessOptions, Registry, Task, safe_now,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use support::*;
@@ -37,47 +39,80 @@ fn waiting(signals: &Arc<Mutex<Vec<String>>>) -> Task {
 }
 
 fn note(harness: &Harness, conversation: durable::ConversationId) -> Result<(), HarnessError> {
-    harness.commit(|tx| Ok(tx.append_entry(conversation, EntryDraft::new("note")).map(drop)?))
+    harness.commit(|tx| {
+        Ok(tx
+            .append_entry(conversation, EntryDraft::new("note"))
+            .map(drop)?)
+    })
 }
 
 fn running(harness: &Harness, id: TaskId) {
     eventually(|| harness.get_task(id).unwrap().unwrap().state.status() == TaskStatus::Running);
 }
 
+fn open_failing_close(backend: Backend, close_error: StorageError) -> (Opened, Controlled) {
+    let storage = Controlled::new(backend);
+    storage.fail_close(close_error);
+    let opened = open_tasks(storage.clone(), vec![], OpenOptions::default()).unwrap();
+    (opened, storage)
+}
+
+fn assert_failed_with(opened: &Opened, err: StorageError) {
+    assert_eq!(
+        opened.harness.closed(),
+        SessionEnd::Failed(SessionError::Storage(err.clone()))
+    );
+    assert_eq!(reports(opened), vec![storage_error(err)]);
+}
+
 #[test]
-fn harness_failure_ends_everything_with_the_first_error() {
+fn failure_ends_all_with_first_error() {
     each_backend(|backend| {
         let signals: Arc<Mutex<Vec<String>>> = Arc::default();
         let task = waiting(&signals);
-        let (opened, root, storage) = open_root(backend, vec![task.clone()], OpenOptions::default());
+        let (opened, root, storage) =
+            open_root(backend, vec![task.clone()], OpenOptions::default());
         let harness = opened.harness.clone();
         let id = start(&root, &task, false);
         harness.resume().unwrap();
         running(&harness, id);
+
         // The task wait registers on the Session line before the failure: queue it behind a held commit, then run
         // one more line job, which (FIFO) ends after the registration.
         let held = storage.hold_commits();
         let h = harness.clone();
         let blocker = spawn(move || note(&h, root.id));
         held.wait_entered();
+
         let h = harness.clone();
         let task_wait = spawn(move || h.wait_for_task(id, &bg()));
         line_reaches(&harness, 2);
         held.release();
         blocker.join().unwrap().unwrap();
         harness.get_task(id).unwrap();
+
         // A wait for idle registers off the line; one that starts after the failure gets the same error.
         let h = harness.clone();
         let idle = spawn(move || h.wait_for_idle(&bg()));
         storage.fail_next_commit(disk_gone());
+
         // The call that hit it gets the storage error itself.
-        assert_eq!(note(&harness, root.id).unwrap_err(), storage_error(disk_gone()));
+        assert_eq!(
+            note(&harness, root.id).unwrap_err(),
+            storage_error(disk_gone())
+        );
         assert_eq!(task_wait.join().unwrap().unwrap_err(), failed(disk_gone()));
         assert_eq!(idle.join().unwrap().unwrap_err(), failed(disk_gone()));
-        // Every later call, and a wait that starts now.
+
         assert_eq!(harness.get_task(id).unwrap_err(), failed(disk_gone()));
-        assert_eq!(harness.wait_for_idle(&bg()).unwrap_err(), failed(disk_gone()));
-        assert_eq!(harness.closed(), SessionEnd::Failed(SessionError::Storage(disk_gone())));
+        assert_eq!(
+            harness.wait_for_idle(&bg()).unwrap_err(),
+            failed(disk_gone())
+        );
+        assert_eq!(
+            harness.closed(),
+            SessionEnd::Failed(SessionError::Storage(disk_gone()))
+        );
         assert_eq!(*signals.lock().unwrap(), vec!["aborted"]);
         assert_eq!(reports(&opened), vec![storage_error(disk_gone())]);
         harness.close().unwrap();
@@ -85,44 +120,44 @@ fn harness_failure_ends_everything_with_the_first_error() {
 }
 
 #[test]
-fn harness_failure_when_storage_cannot_close_an_earlier_failure_stays_the_cause() {
+fn close_error_preserves_earlier_failure() {
     each_backend(|backend| {
         let close_error = StorageError::Failed("close failed".into());
-        let storage = Controlled::new(backend);
-        storage.fail_close(close_error.clone());
-        let healthy = open_tasks(storage, vec![], OpenOptions::default()).unwrap();
-        assert_eq!(healthy.harness.close().unwrap_err(), storage_error(close_error.clone()));
+        let (healthy, _) = open_failing_close(backend, close_error.clone());
         assert_eq!(
-            healthy.harness.closed(),
-            SessionEnd::Failed(SessionError::Storage(close_error.clone()))
+            healthy.harness.close().unwrap_err(),
+            storage_error(close_error.clone())
         );
-        assert_eq!(reports(&healthy), vec![storage_error(close_error.clone())]);
+        assert_failed_with(&healthy, close_error.clone());
 
-        let storage = Controlled::new(backend);
-        storage.fail_close(close_error);
-        let opened = open_tasks(storage.clone(), vec![], OpenOptions::default()).unwrap();
+        let (opened, storage) = open_failing_close(backend, close_error);
         let root = opened.harness.root().unwrap();
         storage.fail_next_commit(disk_gone());
-        assert_eq!(note(&opened.harness, root.id).unwrap_err(), storage_error(disk_gone()));
         assert_eq!(
-            opened.harness.closed(),
-            SessionEnd::Failed(SessionError::Storage(disk_gone()))
+            note(&opened.harness, root.id).unwrap_err(),
+            storage_error(disk_gone())
         );
-        assert_eq!(reports(&opened), vec![storage_error(disk_gone())]);
+        assert_failed_with(&opened, disk_gone());
     });
 }
 
 #[test]
-fn harness_failure_rejects_the_harnesss_own_calls_with_session_failed() {
+fn failure_rejects_harness_calls() {
     each_backend(|backend| {
         let (opened, root, storage) = open_root(backend, vec![], OpenOptions::default());
         storage.fail_next_commit(disk_gone());
-        assert_eq!(note(&opened.harness, root.id).unwrap_err(), storage_error(disk_gone()));
+        assert_eq!(
+            note(&opened.harness, root.id).unwrap_err(),
+            storage_error(disk_gone())
+        );
         let harness = &opened.harness;
         assert_eq!(harness.resume().unwrap_err(), failed(disk_gone()));
         assert_eq!(harness.resume().unwrap_err().name(), "SessionFailed");
         assert_eq!(harness.root().err().unwrap(), failed(disk_gone()));
-        assert_eq!(harness.conversation(root.id).err().unwrap(), failed(disk_gone()));
+        assert_eq!(
+            harness.conversation(root.id).err().unwrap(),
+            failed(disk_gone())
+        );
         assert_eq!(
             harness
                 .create_conversation(durable::ConversationOwnership::Ownerless)
@@ -135,11 +170,14 @@ fn harness_failure_rejects_the_harnesss_own_calls_with_session_failed() {
 }
 
 #[test]
-fn harness_failure_from_a_failed_id_mint() {
+fn failure_from_failed_id_mint() {
     each_backend(|backend| {
         let (opened, root, storage) = open_root(backend, vec![], OpenOptions::default());
         storage.fail_next_mint(disk_gone());
-        assert_eq!(note(&opened.harness, root.id).unwrap_err(), storage_error(disk_gone()));
+        assert_eq!(
+            note(&opened.harness, root.id).unwrap_err(),
+            storage_error(disk_gone())
+        );
         assert_eq!(
             opened.harness.closed(),
             SessionEnd::Failed(SessionError::Storage(disk_gone()))
@@ -149,7 +187,7 @@ fn harness_failure_from_a_failed_id_mint() {
 }
 
 #[test]
-fn harness_failure_does_not_commit_what_a_callback_did_after_it_caught_a_failed_read() {
+fn failure_aborts_after_read_error() {
     each_backend(|backend| {
         let (opened, root, storage) = open_root(backend, vec![], OpenOptions::default());
         let written = storage.commit_count();
@@ -166,7 +204,7 @@ fn harness_failure_does_not_commit_what_a_callback_did_after_it_caught_a_failed_
 }
 
 #[test]
-fn harness_failure_for_a_storage_request_error_from_a_commit_whose_effect_is_unknown() {
+fn failure_from_commit_request_error() {
     each_backend(|backend| {
         let (opened, root, storage) = open_root(backend, vec![], OpenOptions::default());
         let rejection = StorageError::Request("bad batch".into());
@@ -184,7 +222,7 @@ fn harness_failure_for_a_storage_request_error_from_a_commit_whose_effect_is_unk
 }
 
 #[test]
-fn harness_failure_for_a_storage_error_during_a_host_close_before_the_backend_closes() {
+fn failure_during_host_close() {
     each_backend(|backend| {
         let (opened, root, storage) = open_root(backend, vec![], OpenOptions::default());
         let held = storage.hold_commits();
@@ -197,7 +235,10 @@ fn harness_failure_for_a_storage_error_during_a_host_close_before_the_backend_cl
         // The close has queued behind the held commit.
         line_reaches(&opened.harness, 2);
         held.release();
-        assert_eq!(committing.join().unwrap().unwrap_err(), storage_error(disk_gone()));
+        assert_eq!(
+            committing.join().unwrap().unwrap_err(),
+            storage_error(disk_gone())
+        );
         let _ = closing.join().unwrap();
         assert_eq!(
             opened.harness.closed(),
@@ -208,7 +249,7 @@ fn harness_failure_for_a_storage_error_during_a_host_close_before_the_backend_cl
 }
 
 #[test]
-fn harness_failure_ends_an_abort_that_joins_a_run_ignoring_its_signal_and_a_reentrant_report_finds_it_failed() {
+fn failure_ends_abort_and_reentry() {
     each_backend(|backend| {
         let (release, entered) = (Deferred::new(), Deferred::new());
         let (r, e) = (release.clone(), entered.clone());
@@ -219,14 +260,17 @@ fn harness_failure_ends_an_abort_that_joins_a_run_ignoring_its_signal_and_a_reen
                 Ok(())
             })
             .build();
+
         let storage = Controlled::new(backend);
         let registry = Registry::new();
         registry
             .install(Extension::tasks("tasks", vec![stubborn.clone()]))
             .unwrap();
+
         let harness_slot: Arc<Mutex<Option<Harness>>> = Arc::default();
         let reentered: Arc<Mutex<Option<Result<(), HarnessError>>>> = Arc::default();
         let (slot, re) = (harness_slot.clone(), reentered.clone());
+
         let mut options = HarnessOptions::new(Arc::new(registry));
         options.on_report = Some(Arc::new(move |_| {
             let harness = slot.lock().unwrap().clone().unwrap();
@@ -235,32 +279,37 @@ fn harness_failure_ends_an_abort_that_joins_a_run_ignoring_its_signal_and_a_reen
                 *reentered = Some(harness.wait_for_idle(&bg()));
             }
         }));
+
         let harness = Harness::open(storage.clone(), options).unwrap();
         *harness_slot.lock().unwrap() = Some(harness.clone());
         let root = harness.root().unwrap();
         let id = start(&root, &stubborn, false);
         harness.resume().unwrap();
         entered.wait();
+
         let h = harness.clone();
         let aborting = spawn(move || h.abort_task(id, &bg()));
         // The abort mark commits and the abort joins the run, which ignores its signal; then the Session fails.
         eventually(|| harness.get_task(id).unwrap().unwrap().abort_requested);
         // Settle only: an abort that has not joined the run yet when the Session fails ends with the same error.
         flush();
+
         storage.fail_next_commit(disk_gone());
-        assert_eq!(note(&harness, root.id).unwrap_err(), storage_error(disk_gone()));
-        assert_eq!(aborting.join().unwrap().unwrap_err(), failed(disk_gone()));
         assert_eq!(
-            reentered.lock().unwrap().clone().unwrap().unwrap_err(),
-            failed(disk_gone())
+            note(&harness, root.id).unwrap_err(),
+            storage_error(disk_gone())
         );
+        assert_eq!(aborting.join().unwrap().unwrap_err(), failed(disk_gone()));
+
+        let reentered_result = reentered.lock().unwrap().clone().unwrap();
+        assert_eq!(reentered_result.unwrap_err(), failed(disk_gone()));
         release.resolve();
         harness.close().unwrap();
     });
 }
 
 #[test]
-fn harness_failure_reports_a_failing_clock_once_also_when_the_report_handler_reads_it_again() {
+fn failing_clock_reported_once() {
     let reports: Arc<Mutex<Vec<String>>> = Arc::default();
     let clock_slot: Arc<Mutex<Option<harness::scheduler::Clock>>> = Arc::default();
     let (sink, slot) = (reports.clone(), clock_slot.clone());
@@ -286,30 +335,41 @@ fn harness_failure_reports_a_failing_clock_once_also_when_the_report_handler_rea
 }
 
 #[test]
-fn harness_failure_keeps_working_when_on_report_panics_and_falls_back_to_the_wall_clock() {
+fn report_panic_uses_wall_clock() {
     each_backend(|backend| {
         let signals: Arc<Mutex<Vec<String>>> = Arc::default();
         let task = waiting(&signals);
         let registry = Registry::new();
-        registry.install(Extension::tasks("tasks", vec![task.clone()])).unwrap();
+        registry
+            .install(Extension::tasks("tasks", vec![task.clone()]))
+            .unwrap();
+
         let mut options = HarnessOptions::new(Arc::new(registry));
         options.now = Some(Arc::new(|| Err(HarnessError::msg("clock broke"))));
+
         let reported = Arc::new(AtomicUsize::new(0));
-        let r = reported.clone();
+        let count = reported.clone();
         options.on_report = Some(Arc::new(move |_| {
-            r.fetch_add(1, Ordering::SeqCst);
+            count.fetch_add(1, Ordering::SeqCst);
             panic!("report broke");
         }));
+
         let harness = Harness::open(Controlled::new(backend), options).unwrap();
         let root = harness.root().unwrap();
         let id = start(&root, &task, false);
         harness.resume().unwrap();
         running(&harness, id);
-        assert!(harness.get_task(id).unwrap().unwrap().started_at.unwrap() > 0);
+
+        let task_record = harness.get_task(id).unwrap().unwrap();
+        assert!(task_record.started_at.unwrap() > 0);
         harness.abort_task(id, &bg()).unwrap();
-        assert_eq!(outcome(&harness.wait_for_task(id, &bg()).unwrap())["status"], "aborted");
+        assert_eq!(
+            outcome(&harness.wait_for_task(id, &bg()).unwrap())
+                .at("status")
+                .as_str(),
+            Some("aborted")
+        );
         assert_eq!(reported.load(Ordering::SeqCst), 1);
         harness.close().unwrap();
-        let _ = Value::Null;
     });
 }

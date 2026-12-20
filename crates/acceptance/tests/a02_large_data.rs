@@ -48,7 +48,7 @@ fn write_dataset(dir: &std::path::Path) -> Dataset {
 }
 
 fn kernel_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let data = write_dataset(dir.path());
     assert!(data.bytes > 8 * 1024 * 1024);
     let kernel = kernel_in(dir.path(), null_handler());
@@ -69,7 +69,7 @@ fn kernel_part() {
         assert!(!text.contains(HIDDEN_SENTINEL));
         text
     };
-    let path = serde_json::to_string(&dir.path().join("large.csv")).unwrap();
+    let path = ultron_json::to_json_string(&dir.path().join("large.csv").display().to_string());
     let loaded = tool(&format!(
         "import sys\nraw = open({path}).read()\nrows = [line.split(',') for line in raw.splitlines()[1:]]\nprint(raw)\nprint(raw, file=sys.stderr)\nrows"
     ));

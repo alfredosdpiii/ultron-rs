@@ -14,6 +14,7 @@
 //! derived context equal `applyContextEdits` of the branch, so the lane's next request, and nothing else, sees it.
 //! Collapse on return stays on the root lane, as in TypeScript.
 
+use crate::json_ext::JsonExt;
 use super::context_lane::RootBranches;
 use crate::durable_store::{SharedSession, lock as lock_session};
 use crate::subagents::{CONVERSATION_LANE_PREFIX, DurableChildren};
@@ -22,7 +23,7 @@ use harness::chat::SubmissionDraft;
 use jsrt::sync;
 use kernel_apis::ContextControl;
 use kernel_apis::context_control::{CONTEXT_NOTE_CUSTOM_TYPE, ContextBranches, project_note};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::context::{CONTEXT_EDIT_CUSTOM_TYPE, CONTEXT_OMITTED_CUSTOM_TYPE};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -37,8 +38,8 @@ fn stored_custom(entry: &EntryRecord) -> Option<(String, Value)> {
         return None;
     }
     let data = entry.data.as_ref()?;
-    let custom: Value = serde_json::from_str(data["entry"].as_str()?).ok()?;
-    Some((data["lane"].as_str()?.to_string(), custom))
+    let custom: Value = ultron_json::from_json_str(data.at("entry").as_str()?).ok()?;
+    Some((data.at("lane").as_str()?.to_string(), custom))
 }
 
 /// A child conversation's visible entries as the Pi branch `ContextControl` reads, in append order:
@@ -67,7 +68,7 @@ pub(crate) fn pi_entries(entries: &[EntryRecord]) -> Vec<(Value, u64)> {
             } else {
                 id.to_string()
             };
-            let timestamp = message["timestamp"].clone();
+            let timestamp = message.at("timestamp").clone();
             out.push((
                 json!({"id": pi_id, "parentId": null, "type": "message", "timestamp": timestamp, "message": message}),
                 id,
@@ -91,7 +92,7 @@ pub(crate) struct Translated {
 pub(crate) fn durable_edits(path: &[Value], durable: &[Option<u64>]) -> Translated {
     let start = path
         .iter()
-        .rposition(|entry| entry["type"] == "compaction")
+        .rposition(|entry| entry.at("type").as_str() == Some("compaction"))
         .map_or(0, |i| i + 1);
     let applied = session_journal::context::apply_context_edits_marked(&path[start..]);
     let mut groups: Vec<(u64, bool, Vec<Value>)> = Vec::new();
@@ -100,7 +101,7 @@ pub(crate) fn durable_edits(path: &[Value], durable: &[Option<u64>]) -> Translat
         let visible = visible_entry_messages(&item.entry);
         match durable[start + offset] {
             None => {
-                if path[start + offset]["customType"] == CONTEXT_NOTE_CUSTOM_TYPE && item.changed {
+                if path[start + offset].at("customType").as_str() == Some(CONTEXT_NOTE_CUSTOM_TYPE) && item.changed {
                     waiting.push((start + offset, session_journal::context::convert_to_llm(&visible)));
                 }
             }
@@ -116,12 +117,12 @@ pub(crate) fn durable_edits(path: &[Value], durable: &[Option<u64>]) -> Translat
 }
 
 fn visible_entry_messages(entry: &Value) -> Vec<Value> {
-    if entry["customType"] == CONTEXT_OMITTED_CUSTOM_TYPE {
+    if entry.at("customType").as_str() == Some(CONTEXT_OMITTED_CUSTOM_TYPE) {
         return Vec::new();
     }
-    match entry["type"].as_str() {
-        Some("message") => vec![entry["message"].clone()],
-        Some("custom") if entry["customType"] == CONTEXT_NOTE_CUSTOM_TYPE => project_note(entry),
+    match entry.at("type").as_str() {
+        Some("message") => vec![entry.at("message").clone()],
+        Some("custom") if entry.at("customType").as_str() == Some(CONTEXT_NOTE_CUSTOM_TYPE) => project_note(entry),
         _ => Vec::new(),
     }
 }
@@ -160,7 +161,7 @@ fn custom_write(lane: &str, custom: &Value, model: Option<Vec<Value>>) -> Value 
         "data": {"lane": lane, "entry": custom.to_string()},
     });
     if let Some(model) = model.filter(|m| !m.is_empty()) {
-        stored["model"] = model.into();
+        stored.set("model", model.into());
     }
     stored
 }
@@ -233,7 +234,7 @@ impl ChildContext {
         let tokens = i64::try_from(tokens).unwrap_or(i64::MAX);
         let threshold = i64::try_from(threshold).unwrap_or(i64::MAX);
         let declined = context.before_compaction(&lane, "threshold", tokens, Some(threshold), 0);
-        let captured = sync::lock(&self.capture).take().map_or_default(|(_, writes)| writes);
+        let captured = sync::lock(&self.capture).take().map_or_else(Vec::new, |(_, writes)| writes);
         if declined == Ok(true) { captured } else { Vec::new() }
     }
 
@@ -259,7 +260,7 @@ impl ChildContext {
         let converted = session_journal::context::convert_to_llm(std::slice::from_ref(kept));
         if let Some(message) = converted
             .into_iter()
-            .find_map(|m| serde_json::from_value::<ai::Message>(m).ok())
+            .find_map(|m| <ai::Message as ultron_json::JsonDecode>::from_json(&m).ok())
         {
             messages.insert(index + 1, message);
         }
@@ -274,7 +275,7 @@ impl ChildContext {
             return None;
         }
         let message = head.model?.into_iter().next()?;
-        serde_json::from_value(message).ok()
+        ultron_json::JsonDecode::from_json(&message).ok()
     }
 
     fn conversation(&self, lane: &str) -> Result<harness::chat::Conversation, String> {
@@ -294,8 +295,8 @@ impl ChildContext {
     fn branch(&self, lane: &str) -> Result<(harness::chat::Conversation, Vec<(Value, u64)>), String> {
         let conversation = self.conversation(lane)?;
         let entries = pi_entries(&conversation.entries().map_err(|e| e.to_string())?);
-        let landed: HashSet<&str> = entries.iter().filter_map(|(entry, _)| entry["id"].as_str()).collect();
-        sync::lock(&self.queued).retain(|q| !q.entry["id"].as_str().is_some_and(|id| landed.contains(id)));
+        let landed: HashSet<&str> = entries.iter().filter_map(|(entry, _)| entry.at("id").as_str()).collect();
+        sync::lock(&self.queued).retain(|q| !q.entry.at("id").as_str().is_some_and(|id| landed.contains(id)));
         Ok((conversation, entries))
     }
 
@@ -348,7 +349,7 @@ impl ChildContext {
             let (path, durable, submissions) = self.collect_edit_path(lane, entries, custom);
             let translated = durable_edits(&path, &durable);
             if !translated.edits.is_empty() {
-                stored["edits"] = translated.edits.into();
+                stored.set("edits", translated.edits.into());
             }
             let withdrawn = self.requeue_edited_notes(lane, &conversation, &path, &submissions, translated.waiting)?;
             if withdrawn || attempt == 3 {
@@ -431,7 +432,7 @@ impl ChildContext {
             .branch(lane)?
             .1
             .last()
-            .and_then(|(entry, _)| entry["id"].as_str().map(str::to_string)))
+            .and_then(|(entry, _)| entry.at("id").as_str().map(str::to_string)))
     }
 }
 

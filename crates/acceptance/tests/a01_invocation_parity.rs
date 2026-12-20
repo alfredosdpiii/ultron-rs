@@ -10,7 +10,8 @@ use crate::common;
 use agents_support::{Fixture, Options, definition, fixture, input_of, lock};
 use common::{kernel_in, null_handler, run};
 use kernel::{Kernel, Status};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use std::sync::Arc;
 fn doubler() -> Fixture {
     let fixture = fixture(Options {
         script: Some(Arc::new(|_, prompt, _, _| {
-            let n = input_of(prompt)["n"].as_i64().unwrap();
+            let n = input_of(prompt).at("n").as_i64().unwrap();
             Ok(if n < 0 {
                 json!({ "doubled": "not a number" }).to_string()
             } else {
@@ -53,7 +54,7 @@ fn graph(fixture: &Fixture, input: Value) -> Result<Value, String> {
             "workflows.run",
             json!({ "nodes": [{ "id": "only", "definition": "doubler@1", "input": input }] }),
         )
-        .map(|out| out["only"].clone())
+        .map(|out| out.at("only").clone())
 }
 
 fn rlm(kernel: &Kernel, input: Value) -> Result<Value, String> {
@@ -66,7 +67,7 @@ fn rlm(kernel: &Kernel, input: Value) -> Result<Value, String> {
         let error = result.error.unwrap();
         return Err(format!("{}: {}", error.ename, error.evalue));
     }
-    Ok(serde_json::from_str(result.stdout.trim()).unwrap())
+    Ok(ultron_json::parse(result.stdout.trim()).unwrap())
 }
 
 #[test]
@@ -80,14 +81,14 @@ fn acceptance_a01_the_same_definition_yields_the_same_validated_result_and_durab
     let tasks = fixture.journal();
     assert_eq!(tasks.len(), 3);
     for task in &tasks {
-        assert_eq!(task["definition"], "doubler@1");
-        assert_eq!(task["state"], "completed");
-        assert_eq!(task["result"], expected);
+        assert_eq!(task.at("definition"), "doubler@1");
+        assert_eq!(task.at("state"), "completed");
+        assert_eq!(task.at("result"), expected);
         assert!(task.get("parentId").is_none());
     }
     // Same definition, input, model, and timeout: one fingerprint, three distinct task identities.
-    let fingerprints: HashSet<String> = tasks.iter().map(|t| t["fingerprint"].to_string()).collect();
-    let ids: HashSet<String> = tasks.iter().map(|t| t["id"].to_string()).collect();
+    let fingerprints: HashSet<String> = tasks.iter().map(|t| t.at("fingerprint").to_string()).collect();
+    let ids: HashSet<String> = tasks.iter().map(|t| t.at("id").to_string()).collect();
     assert_eq!((fingerprints.len(), ids.len()), (1, 3));
     // Each path executed the identical definition prompt on its own lane.
     let prompts = lock(&fixture.prompts).clone();
@@ -114,11 +115,11 @@ fn acceptance_a01_schema_invalid_output_fails_identically_on_all_three_paths_and
     }
     let tasks = fixture.journal();
     assert_eq!(
-        tasks.iter().map(|t| t["state"].clone()).collect::<Vec<_>>(),
+        tasks.iter().map(|t| t.at("state").clone()).collect::<Vec<_>>(),
         vec![json!("failed"); 3]
     );
     for task in &tasks {
-        assert_eq!(task["result"], expected);
+        assert_eq!(task.at("result"), expected);
     }
     kernel.shutdown();
     fixture.agents.close();

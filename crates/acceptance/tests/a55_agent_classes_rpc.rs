@@ -6,7 +6,8 @@
 use crate::common;
 
 use common::{Install, Provider, Reply, Request};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 
 const DEFINE_AND_CALL: &str = r#"import json
 from dataclasses import dataclass
@@ -86,7 +87,7 @@ fn results(messages: &[Value]) -> Vec<Value> {
         .flat_map(|text| text.lines().map(str::to_string).collect::<Vec<_>>())
         .filter_map(|line| {
             line.strip_prefix("RESULT ")
-                .map(|json| serde_json::from_str(json).unwrap())
+                .map(|json| ultron_json::parse(json).unwrap())
         })
         .collect()
 }
@@ -136,7 +137,7 @@ fn acceptance_a55_a_class_defined_in_a_cell_is_invokable_typed_end_to_end_keeps_
 
     // A bad return raises with the schema error; state is unchanged; the journal records a failure.
     assert_eq!(
-        bad["outcome"],
+        bad.at("outcome"),
         json!({
             "raised": true,
             "message": "Triage.classify (triage--classify@1) failed: triage--classify@1 output does not match its schema: $.kind must be equal to one of the allowed values (\"bug\", \"feature\")",
@@ -144,14 +145,14 @@ fn acceptance_a55_a_class_defined_in_a_cell_is_invokable_typed_end_to_end_keeps_
             "verification": "unverified",
         })
     );
-    assert_eq!(bad["seen"], 2);
-    let tasks = bad["tasks"].as_array().unwrap();
+    assert_eq!(bad.at("seen"), 2);
+    let tasks = bad.at("tasks").as_array().unwrap();
     let states: Vec<(String, String)> = tasks
         .iter()
         .map(|t| {
             (
-                t["definition"].as_str().unwrap().into(),
-                t["state"].as_str().unwrap().into(),
+                t.at("definition").as_str().unwrap().into(),
+                t.at("state").as_str().unwrap().into(),
             )
         })
         .collect();
@@ -164,9 +165,9 @@ fn acceptance_a55_a_class_defined_in_a_cell_is_invokable_typed_end_to_end_keeps_
         ]
     );
     for task in tasks {
-        assert_eq!(task["result"]["verification"], "unverified");
+        assert_eq!(task.at("result").at("verification"), "unverified");
     }
-    assert!(tasks[2]["result"].get("value").is_none());
+    assert!(tasks[2].at("result").get("value").is_none());
     let (_, code) = client.finish(common::HANG);
     assert_eq!(code, Some(0));
 }

@@ -2,11 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use knowledge::extract::language;
-use sha2::{Digest, Sha256};
+use ultron_hash::{Sha256, hex};
 
 use crate::model::Provenance;
 use crate::review::git::{RawChangedFile, read_file_at_rev};
-use crate::review::types::{ReviewCommit, ReviewFileSummary, ReviewScopeKind, ReviewStory, WorktreeChangeState};
+use crate::review::types::{
+    ReviewCommit, ReviewFileSummary, ReviewScopeKind, ReviewStory, WorktreeChangeState,
+};
 use crate::spec::ArchitectureSpec;
 
 const LARGE_COMMIT_THRESHOLD: usize = 16;
@@ -32,7 +34,12 @@ pub fn build_stories(ctx: &StoryBuildContext<'_>) -> Vec<ReviewStory> {
         return build_worktree_stories(&summaries);
     }
     if ctx.commits.len() == 1 {
-        return build_single_commit_stories(ctx.repo_root, ctx.head_sha, &ctx.commits[0], &summaries);
+        return build_single_commit_stories(
+            ctx.repo_root,
+            ctx.head_sha,
+            &ctx.commits[0],
+            &summaries,
+        );
     }
     if ctx.commits.len() <= LARGE_COMMIT_THRESHOLD {
         return build_per_commit_stories(ctx.commits, &summaries);
@@ -40,7 +47,9 @@ pub fn build_stories(ctx: &StoryBuildContext<'_>) -> Vec<ReviewStory> {
     build_topic_grouped_stories(ctx.commits, &summaries)
 }
 
-pub(crate) fn build_summary_map(ctx: &StoryBuildContext<'_>) -> BTreeMap<String, ReviewFileSummary> {
+pub(crate) fn build_summary_map(
+    ctx: &StoryBuildContext<'_>,
+) -> BTreeMap<String, ReviewFileSummary> {
     let mut map = BTreeMap::new();
     for raw in ctx.changed_files {
         let lang = language(&raw.path).map(|l| format!("{l:?}").to_ascii_lowercase());
@@ -92,13 +101,14 @@ pub fn infer_component_id(rel_path: &str, spec: Option<&ArchitectureSpec>) -> St
         }
     }
     let parts: Vec<&str> = rel_path.split('/').collect();
-    let group = if parts.len() >= 2 && matches!(parts[0], "crates" | "packages" | "apps" | "services") {
-        parts[1]
-    } else if parts.len() >= 2 {
-        parts[0]
-    } else {
-        "root"
-    };
+    let group =
+        if parts.len() >= 2 && matches!(parts[0], "crates" | "packages" | "apps" | "services") {
+            parts[1]
+        } else if parts.len() >= 2 {
+            parts[0]
+        } else {
+            "root"
+        };
     let slug: String = group
         .chars()
         .map(|ch| {
@@ -121,7 +131,11 @@ struct StorySpec<'a> {
     reason: &'a str,
 }
 
-fn new_story(spec: StorySpec<'_>, commits: Vec<ReviewCommit>, mut files: Vec<ReviewFileSummary>) -> ReviewStory {
+fn new_story(
+    spec: StorySpec<'_>,
+    commits: Vec<ReviewCommit>,
+    mut files: Vec<ReviewFileSummary>,
+) -> ReviewStory {
     files.sort_by(|a, b| {
         a.is_test
             .cmp(&b.is_test)
@@ -129,16 +143,18 @@ fn new_story(spec: StorySpec<'_>, commits: Vec<ReviewCommit>, mut files: Vec<Rev
     });
     let total_additions = files.iter().map(|f| f.additions).sum();
     let total_deletions = files.iter().map(|f| f.deletions).sum();
-    let changed_since_last_review = files.iter().any(|f| f.changed_since_last_review);
+    let changed_recently = files.iter().any(|f| f.changed_since_last_review);
+
     let mut hasher = Sha256::new();
     hasher.update(spec.seed.as_bytes());
     for file in files.iter().take(8) {
         hasher.update(b"\0");
         hasher.update(file.path.as_bytes());
     }
-    let hex = format!("{:x}", hasher.finalize());
+    let digest = hex(&hasher.finalize());
+
     ReviewStory {
-        id: format!("story:{}", &hex[..10]),
+        id: format!("story:{}", &digest[..10]),
         title: spec.title,
         intent: spec.intent,
         intent_source: spec.source,
@@ -148,11 +164,13 @@ fn new_story(spec: StorySpec<'_>, commits: Vec<ReviewCommit>, mut files: Vec<Rev
         files,
         total_additions,
         total_deletions,
-        changed_since_last_review,
+        changed_since_last_review: changed_recently,
     }
 }
 
-pub(crate) fn build_worktree_stories(summaries: &BTreeMap<String, ReviewFileSummary>) -> Vec<ReviewStory> {
+pub(crate) fn build_worktree_stories(
+    summaries: &BTreeMap<String, ReviewFileSummary>,
+) -> Vec<ReviewStory> {
     let mut stories = Vec::new();
     let (staged, unstaged): (Vec<_>, Vec<_>) = summaries
         .values()
@@ -210,7 +228,8 @@ pub(crate) fn build_single_commit_stories(
             "",
         )];
     }
-    let (code_files, verify_files): (Vec<_>, Vec<_>) = all_files.into_iter().partition(|f| !is_verify_file(f));
+    let (code_files, verify_files): (Vec<_>, Vec<_>) =
+        all_files.into_iter().partition(|f| !is_verify_file(f));
     if code_files.is_empty() {
         return vec![commit_story(
             commit,
@@ -235,12 +254,22 @@ pub(crate) fn build_single_commit_stories(
         } else {
             "Independent file changed in commit"
         };
-        stories.push(commit_story(commit, title, reason, cluster, &format!("-c{idx}")));
+        stories.push(commit_story(
+            commit,
+            title,
+            reason,
+            cluster,
+            &format!("-c{idx}"),
+        ));
     }
     if !verify_files.is_empty() {
         let title = format!("Tests & config ({} files)", verify_files.len());
-        let intent = extract_verification_bullet(&commit.body)
-            .unwrap_or_else(|| format!("Tests and tooling configuration accompanying {}", commit.short_sha));
+        let intent = extract_verification_bullet(&commit.body).unwrap_or_else(|| {
+            format!(
+                "Tests and tooling configuration accompanying {}",
+                commit.short_sha
+            )
+        });
         let seed = format!("commit-{}-verify", commit.short_sha);
         let spec = StorySpec {
             seed: &seed,
@@ -303,12 +332,13 @@ pub(crate) fn cluster_coupled_files(
     let mut parent: Vec<usize> = (0..files.len()).collect();
     for i in 0..files.len() {
         for j in (i + 1)..files.len() {
-            if files_are_coupled(&stems[i], &contents[i], &stems[j], &contents[j]) {
-                let ra = find_root(&mut parent, i);
-                let rb = find_root(&mut parent, j);
-                if ra != rb {
-                    parent[rb] = ra;
-                }
+            if !files_are_coupled(&stems[i], &contents[i], &stems[j], &contents[j]) {
+                continue;
+            }
+            let ra = find_root(&mut parent, i);
+            let rb = find_root(&mut parent, j);
+            if ra != rb {
+                parent[rb] = ra;
             }
         }
     }
@@ -325,7 +355,9 @@ pub(crate) fn cluster_coupled_files(
 }
 
 fn files_are_coupled(stem_a: &str, body_a: &str, stem_b: &str, body_b: &str) -> bool {
-    if (stem_b.len() >= 4 && body_a.contains(stem_b)) || (stem_a.len() >= 4 && body_b.contains(stem_a)) {
+    if (stem_b.len() >= 4 && body_a.contains(stem_b))
+        || (stem_a.len() >= 4 && body_b.contains(stem_a))
+    {
         return true;
     }
     let a_tokens: BTreeSet<&str> = stem_a.split(['-', '_']).filter(|t| t.len() >= 4).collect();
@@ -400,24 +432,29 @@ pub(crate) fn build_topic_grouped_stories(
     summaries: &BTreeMap<String, ReviewFileSummary>,
 ) -> Vec<ReviewStory> {
     let (buckets, file_owner) = collect_topic_buckets(commits, summaries);
+
     let mut stories: Vec<ReviewStory> = buckets
         .into_iter()
         .filter(|(_, b)| !b.file_paths.is_empty())
         .map(|(key, b)| build_topic_story(&key, b, summaries))
         .collect();
+
     stories.sort_by(|a, b| {
         let a_ts = a.commits.iter().map(|c| c.timestamp).max().unwrap_or(0);
         let b_ts = b.commits.iter().map(|c| c.timestamp).max().unwrap_or(0);
         b_ts.cmp(&a_ts).then_with(|| b.files.len().cmp(&a.files.len()))
     });
+
     let unclaimed: Vec<_> = summaries
         .iter()
         .filter(|(p, _)| !file_owner.contains_key(*p))
         .map(|(_, s)| s.clone())
         .collect();
+
     if !unclaimed.is_empty() {
         stories.push(unclaimed_story("topic-remaining", unclaimed));
     }
+
     stories
 }
 
@@ -462,7 +499,11 @@ fn unclaimed_story(seed: &str, files: Vec<ReviewFileSummary>) -> ReviewStory {
     new_story(spec, Vec::new(), files)
 }
 
-fn build_topic_story(key: &str, bucket: TopicBucket, summaries: &BTreeMap<String, ReviewFileSummary>) -> ReviewStory {
+fn build_topic_story(
+    key: &str,
+    bucket: TopicBucket,
+    summaries: &BTreeMap<String, ReviewFileSummary>,
+) -> ReviewStory {
     let files: Vec<ReviewFileSummary> = bucket
         .file_paths
         .iter()
@@ -528,7 +569,9 @@ fn extract_commit_topic(subject: &str) -> (String, String) {
 }
 
 fn strip_conventional_prefix(subject: &str) -> &str {
-    subject.split_once(": ").map_or(subject.trim(), |(_, rest)| rest.trim())
+    subject
+        .split_once(": ")
+        .map_or(subject.trim(), |(_, rest)| rest.trim())
 }
 
 fn format_commit_intent(commit: &ReviewCommit) -> String {
@@ -544,7 +587,10 @@ fn extract_verification_bullet(body: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| {
             let l = line.to_ascii_lowercase();
-            l.contains("test") || l.contains("e2e") || l.contains("playwright") || l.contains("bunfig")
+            l.contains("test")
+                || l.contains("e2e")
+                || l.contains("playwright")
+                || l.contains("bunfig")
         })
         .map(str::to_string)
 }

@@ -1,8 +1,9 @@
 //! The language servers Ultron knows: which files each checks, where its project root is, and how mise installs it.
 //! Every row was verified against the real language server.
 
+use crate::json_ext::JsonExt;
 use crate::lsp::client::Diagnostic;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::path::{Path, PathBuf};
 
 pub struct Spec {
@@ -209,8 +210,8 @@ fn project_dirs<'a>(root: &'a Path, file: &'a Path) -> Vec<&'a Path> {
 
 fn typescript_major(dir: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(dir.join("node_modules/typescript/package.json")).ok()?;
-    let package = serde_json::from_str::<Value>(&text).ok()?;
-    package["version"].as_str()?.split('.').next()?.parse::<u32>().ok()
+    let package = ultron_json::from_json_str::<Value>(&text).ok()?;
+    package.at("version").as_str()?.split('.').next()?.parse::<u32>().ok()
 }
 
 /// The server for `root` where `spec` is the server of `file`'s extension: a project whose `tsconfig.json` (checked

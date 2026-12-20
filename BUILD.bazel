@@ -1,0 +1,31 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "phase1_libs",
+    srcs = [
+        "//libs/ultron_async:ultron_async",
+        "//libs/ultron_encoding:ultron_encoding",
+        "//libs/ultron_hash:ultron_hash",
+        "//libs/ultron_http:ultron_http",
+        "//libs/ultron_json:ultron_json",
+        "//libs/ultron_loki:ultron_loki",
+        "//libs/ultron_regex:ultron_regex",
+        "//libs/ultron_sqlite:ultron_sqlite",
+        "//libs/ultron_unicode:ultron_unicode",
+    ],
+)
+
+filegroup(
+    name = "ffi_leaves",
+    srcs = [
+        "//ffi/linux_shim:linux_shim",
+        "//ffi/proc_shim:proc_shim",
+        "//ffi/sqlite_shim:sqlite_shim",
+        "//ffi/tls_crypto_shim:tls_crypto_shim",
+    ],
+)
+
+alias(
+    name = "ultron",
+    actual = "//crates/cli:ultron",
+)

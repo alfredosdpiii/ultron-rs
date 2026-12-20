@@ -1,40 +1,34 @@
-//! An open lane is not a live kernel: the TS session's rlm tool admits a kernel only for a cell (`kernels.use` in
-//! session-worker.ts), so `rlm.pool` (the footer's kernel strip) shows 0 of 16 before the first cell. Replays
-//! fixtures/idle-pool.json (generate-idle-pool.mjs: the TypeScript tool's `poolStats()` right after creation), then
-//! checks admission with the first cell and the capacity refusal at open, with the real runtime.py.
+//! An open lane is not a live kernel: `rlm.pool` shows 0 of 16 before the first cell.
+//! Replays `fixtures/idle-pool.json`, then checks admission with the first cell and the capacity
+//! refusal at open against the real `runtime.py`.
 
-use kernel::{HostHandler, Kernel, KernelOptions, Status};
-use lanes::{CellOutcome, Lanes, LanesOptions, PoolLimits};
-use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kernel::{Kernel, Status};
+use lanes::{CellOutcome, Lanes, LanesOptions, PoolLimits};
+use ultron_json::JsonValue;
+
+use crate::common::{TempDir, null_handler, test_options};
+
 const HANG_GUARD: Duration = Duration::from_secs(120);
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/idle-pool.json")).unwrap()
+fn fixture() -> JsonValue {
+    ultron_json::parse(include_str!("../fixtures/idle-pool.json")).unwrap()
 }
 
-fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
-}
-
-fn lanes(dir: &Path, max_live: usize) -> Lanes {
+fn create_lanes(dir: &Path, max_live: usize) -> Lanes {
     let cwd = dir.to_path_buf();
-    let null: Arc<dyn HostHandler> =
-        Arc::new(|_: &str, _: serde_json::Map<String, Value>, _: &kernel::Signal| Ok(Value::Null));
+    let null = null_handler();
     let (lanes, _ends) = Lanes::new(LanesOptions {
         create: Arc::new(move |_| {
-            Kernel::new(KernelOptions::new(cwd.clone(), runtime()), null.clone()).map_err(|e| e.message().to_string())
+            Kernel::new(test_options(cwd.clone()), null.clone())
+                .map_err(|error| error.message().to_string())
         }),
-        handlers: Arc::new(|_, _, _| {
-            Arc::new(|_: &str, _: serde_json::Map<String, Value>, _: &kernel::Signal| Ok(Value::Null))
-                as Arc<dyn HostHandler>
-        }),
+        handlers: Arc::new(|_, _, _| null_handler()),
         max_lanes: 4,
         cancel_grace: Duration::from_secs(120),
-        // Every kernel pinnable, so a test can fill the pool with pins.
         pool: Some(PoolLimits {
             max_pinned: Some(max_live),
             ..PoolLimits::new(max_live, None)
@@ -44,7 +38,7 @@ fn lanes(dir: &Path, max_live: usize) -> Lanes {
     lanes
 }
 
-fn run(lanes: &Lanes, lane: &str) {
+fn run_cell(lanes: &Lanes, lane: &str) {
     match lanes.run(lane, "1", HANG_GUARD).unwrap() {
         CellOutcome::Done(Ok(result)) => assert_eq!(result.status, Status::Ok),
         other => panic!("{other:?}"),
@@ -52,48 +46,64 @@ fn run(lanes: &Lanes, lane: &str) {
 }
 
 fn live_lanes(lanes: &Lanes) -> Vec<String> {
-    lanes.pool_stats()["lanes"]
-        .as_array()
+    lanes
+        .pool_stats()
+        .get("lanes")
+        .and_then(JsonValue::as_array)
         .unwrap()
         .iter()
-        .map(|l| l["lane"].as_str().unwrap().to_string())
+        .map(|item| item.get("lane").and_then(JsonValue::as_str).unwrap().to_string())
         .collect()
 }
 
 #[test]
-fn delegation_idle_pool_counts_no_kernel_for_an_open_lane_like_ts() {
-    let dir = tempfile::tempdir().unwrap();
-    let lanes = lanes(dir.path(), 16);
-    // The session opens its root lane at start; before its first cell the pool is what TypeScript reports.
+fn idle_pool_starts_empty() {
+    let dir = TempDir::new("lanes-idle-pool");
+    let lanes = create_lanes(dir.path(), 16);
+
     lanes.open("main").unwrap();
-    assert_eq!(lanes.pool_stats(), fixture()["idle"]["stats"]);
-    // The first cell admits the lane's kernel; it stays live (idle) after the cell.
-    run(&lanes, "main");
+    let expected = fixture()
+        .get("idle")
+        .and_then(|idle| idle.get("stats"))
+        .cloned()
+        .unwrap();
+    assert_eq!(lanes.pool_stats(), expected);
+
+    run_cell(&lanes, "main");
     let stats = lanes.pool_stats();
-    assert_eq!((&stats["live"], &stats["maxLive"]), (&json!(1), &json!(16)));
+    assert_eq!(stats.get("live").and_then(JsonValue::as_u64), Some(1));
+    assert_eq!(stats.get("maxLive").and_then(JsonValue::as_u64), Some(16));
     assert_eq!(live_lanes(&lanes), ["main"]);
     lanes.close();
 }
 
 #[test]
-fn delegation_idle_pool_open_evicts_nothing_and_refuses_only_a_full_pool() {
-    let dir = tempfile::tempdir().unwrap();
-    let lanes = lanes(dir.path(), 1);
+fn open_refuses_only_when_pool_full() {
+    let dir = TempDir::new("lanes-idle-evict");
+    let lanes = create_lanes(dir.path(), 1);
     lanes.open("a").unwrap();
-    run(&lanes, "a");
-    // Room can be made (a is idle): b opens, and a keeps its kernel until b's first cell needs the room.
+    run_cell(&lanes, "a");
+
     lanes.open("b").unwrap();
     assert_eq!(live_lanes(&lanes), ["a"]);
-    assert_eq!(lanes.pool_stats()["evictions"], 0);
-    run(&lanes, "b");
+    assert_eq!(
+        lanes.pool_stats().get("evictions").and_then(JsonValue::as_u64),
+        Some(0)
+    );
+
+    run_cell(&lanes, "b");
     assert_eq!(live_lanes(&lanes), ["b"]);
-    assert_eq!(lanes.pool_stats()["evictions"], 1);
-    // Every live kernel pinned: a new lane is refused with the pool's capacity error; an open one is not.
+    assert_eq!(
+        lanes.pool_stats().get("evictions").and_then(JsonValue::as_u64),
+        Some(1)
+    );
+
     assert!(lanes.pin("b", "instance:x"));
     assert_eq!(
         lanes.open("c").unwrap_err(),
         "RLM kernel capacity exhausted: 1/1 kernels are running or pinned"
     );
+
     lanes.open("b").unwrap();
     lanes.unpin("b", "instance:x");
     lanes.open("c").unwrap();

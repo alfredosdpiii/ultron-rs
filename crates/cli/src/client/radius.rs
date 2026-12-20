@@ -106,14 +106,7 @@ fn run_radius_transport_thread(
     thread_closed: Arc<AtomicBool>,
     mut handlers: Box<dyn ByteTransportHandlers>,
 ) {
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = opened_tx.send(Err(error.to_string()));
-            return;
-        }
-    };
-    runtime.block_on(async move {
+    ultron_async::block_on(async move {
         let socket = radius_ws::connect(&url, RADIUS_RELAY_CLIENT_SUBPROTOCOL, &authorization, MAX_PENDING_BYTES).await;
         let mut socket = match socket {
             Ok(socket) => socket,
@@ -662,7 +655,7 @@ impl RadiusReopen {
                     connection.server_target(),
                     protocol::names::SESSION_MANAGEMENT,
                     "attach",
-                    serde_json::json!([id]),
+                    json!([id]),
                 )
                 .and_then(|_| connection.wait_attachment(|a| a.is_some_and(|a| a.session_id == id)))
                 .map_err(|e| attaching.failed(e.to_string()))

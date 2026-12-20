@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "workbench",
+    const_eval = True,
+    crate_env = {
+        "CARGO_MANIFEST_DIR": "crates/workbench",
+    },
+    deps = [
+        "@rattle//library/std",
+        "//crates/jsrt",
+        "//crates/knowledge",
+        "//ffi/proc_shim",
+        "//libs/ultron_hash",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+        "//libs/ultron_sqlite",
+    ],
+)

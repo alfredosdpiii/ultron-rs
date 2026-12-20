@@ -1,6 +1,7 @@
 //! Integration tests for `ultron loki` CLI subcommands (`pre-pr`, `attest`, `conventions`, `explain`, `leases`).
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -23,8 +24,8 @@ fn ultron_in(cwd: &Path, home: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn setup_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+fn setup_repo() -> (crate::test_temp::TempDir, PathBuf, PathBuf) {
+    let tmp = crate::test_temp::tempdir().unwrap();
     let home = tmp.path().join("home");
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&home).unwrap();
@@ -61,7 +62,7 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 fn loki_cli_help_lists_subcommands() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let out = ultron_in(tmp.path(), tmp.path(), &["loki", "--help"]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     let text = stdout(&out);
@@ -82,10 +83,10 @@ fn loki_cli_pre_pr_runs_writes_attestation_and_blocks_unpaired_prod_diff() {
         stdout(&pass),
         stderr(&pass)
     );
-    let doc: Value = serde_json::from_str(&stdout(&pass)).expect("valid pre-pr json");
-    assert_eq!(doc["passed"], true, "{doc}");
+    let doc: Value = ultron_json::from_json_str(&stdout(&pass)).expect("valid pre-pr json");
+    assert_eq!(doc.at("passed"), true, "{doc}");
     assert!(
-        doc["tree_sha256"].as_str().is_some_and(|s| !s.is_empty()),
+        doc.at("tree_sha256").as_str().is_some_and(|s| !s.is_empty()),
         "missing tree_sha256: {doc}"
     );
 
@@ -95,7 +96,7 @@ fn loki_cli_pre_pr_runs_writes_attestation_and_blocks_unpaired_prod_diff() {
         "expected attestation at {}",
         attestation_path.display()
     );
-    let envelope: Value = serde_json::from_str(&std::fs::read_to_string(&attestation_path).unwrap()).unwrap();
+    let envelope: Value = ultron_json::from_json_str(&std::fs::read_to_string(&attestation_path).unwrap()).unwrap();
     let policy_sha = loki::attest::policy_bundle_sha256(&repo);
     let verified = loki::attest::verify_envelope(&envelope, None, Some(&policy_sha)).expect("valid attestation");
     assert!(verified.passed);
@@ -234,7 +235,7 @@ fn loki_cli_conventions_and_explain_succeed() {
 
     let conv = ultron_in(&repo, &home, &["loki", "conventions", "--json"]);
     assert_eq!(conv.status.code(), Some(0), "stderr: {}", stderr(&conv));
-    let _: Value = serde_json::from_str(&stdout(&conv)).expect("conventions --json should output valid JSON");
+    let _: Value = ultron_json::from_json_str(&stdout(&conv)).expect("conventions --json should output valid JSON");
 
     let explain = ultron_in(&repo, &home, &["loki", "explain", "--limit", "5"]);
     assert_eq!(explain.status.code(), Some(0), "stderr: {}", stderr(&explain));

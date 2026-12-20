@@ -3,6 +3,9 @@
 //! `process::exit`) stays a test binary of its own in Cargo.toml. `crates/workspace-checks` keeps both lists whole.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+mod common;
+
 #[path = "demand_ledger.rs"]
 mod demand_ledger;
 #[path = "dream.rs"]

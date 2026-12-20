@@ -15,18 +15,19 @@
 //! - Storage writes own copies of document values; published values are shared (`Arc`) with snapshots.
 
 use crate::documents::{
-    Doc, DocDefinition, Owner, check_record_scope, check_record_version, materialize_document, resolve_address,
+    Doc, DocDefinition, Owner, check_record_scope, check_record_version, materialize_document,
+    resolve_address,
 };
 use crate::transaction::{Tx, TxScope};
 use crate::{
-    ConversationId, DocumentAddress, DocumentCopySource, DocumentPoint, DocumentRecord, Seq, Storage, StorageError,
-    StorageWrite,
+    ConversationId, DocumentAddress, DocumentCopySource, DocumentPoint, DocumentRecord, Seq,
+    Storage, StorageError, StorageWrite,
 };
 use chord_delta::{DeltaError, Op, Tracker};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use ultron_json::JsonValue as Value;
 
 /// A Session operation failure. `name()` is the upstream error class name.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,9 +65,14 @@ impl SessionError {
 impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SessionError::Failed(_) => f.write_str("Session failed after a storage error; close and reopen it"),
+            SessionError::Failed(_) => {
+                f.write_str("Session failed after a storage error; close and reopen it")
+            }
             SessionError::ReadAfterWrite(method) => {
-                write!(f, "Tx.{method}() cannot read tables after the first table write")
+                write!(
+                    f,
+                    "Tx.{method}() cannot read tables after the first table write"
+                )
             }
             SessionError::Busy(id) => write!(f, "Conversation {} is busy", id.0),
             SessionError::Closed => f.write_str("Session is closed"),
@@ -271,15 +277,16 @@ impl Session {
         storage: impl Storage + Send + 'static,
         now: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> Session {
+        let line_state = LineState {
+            storage: Box::new(storage),
+            storage_closed: false,
+        };
         Session {
             inner: Arc::new(Inner {
                 line: Line {
                     turn: Mutex::new((0, 0)),
                     advanced: Condvar::new(),
-                    state: Mutex::new(LineState {
-                        storage: Box::new(storage),
-                        storage_closed: false,
-                    }),
+                    state: Mutex::new(line_state),
                 },
                 documents: Mutex::new(HashMap::new()),
                 listeners: Mutex::new(Listeners::default()),
@@ -296,7 +303,11 @@ impl Session {
     }
 
     /// `commit` with defaults: the conversation of `Tx::create_task` and the task stamped on appended entries.
-    pub fn commit_with<T>(&self, scope: TxScope, change: impl FnOnce(&mut Tx<'_>) -> Result<T>) -> Result<T> {
+    pub fn commit_with<T>(
+        &self,
+        scope: TxScope,
+        change: impl FnOnce(&mut Tx<'_>) -> Result<T>,
+    ) -> Result<T> {
         self.inner.assert_usable()?;
         let mut line = self.inner.line.enter();
         self.inner.assert_healthy()?;
@@ -329,7 +340,9 @@ impl Session {
             })
             .cloned()
             .collect();
-        let seq = self.inner.guard(&mut line, false, |storage| storage.commit(writes))?;
+        let seq = self
+            .inner
+            .guard(&mut line, false, |storage| storage.commit(writes))?;
         let documents = match crate::transaction::adopt(&self.inner, plans, seq) {
             Ok(documents) => documents,
             Err(error) => {
@@ -349,7 +362,8 @@ impl Session {
         let definition = doc.definition();
         let resolved = resolve_address(definition, owner)?;
         let cached = lock(&self.inner.documents).get(&resolved.id).cloned();
-        let loaded = match cached.filter(|loaded| lock(loaded).value_version == definition.version) {
+        let loaded = match cached.filter(|loaded| lock(loaded).value_version == definition.version)
+        {
             Some(loaded) => Some(loaded),
             None => {
                 let mut line = self.inner.line.enter();
@@ -358,7 +372,9 @@ impl Session {
                     .load(&mut line, definition, &resolved.id, &resolved.address)?
             }
         };
-        let Some(loaded) = loaded else { return Ok(None) };
+        let Some(loaded) = loaded else {
+            return Ok(None);
+        };
         let loaded = lock(&loaded);
         check_record_scope(definition, &loaded.record.identity)?;
         check_record_version(definition, &loaded.record.identity, loaded.stored_version)?;
@@ -390,7 +406,10 @@ impl Session {
     }
 
     /// Observe close synchronously when it begins, also when a failed Storage call closes the Session.
-    pub fn subscribe_close(&self, listener: impl Fn() + Send + Sync + 'static) -> Result<Subscription> {
+    pub fn subscribe_close(
+        &self,
+        listener: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Subscription> {
         self.inner.assert_usable()?;
         let mut listeners = lock(&self.inner.listeners);
         listeners.next += 1;
@@ -561,7 +580,10 @@ impl Inner {
             return Ok(None);
         };
         let id = record.identity.id;
-        let Some(stored) = self.guard(line, true, |storage| storage.document(id, DocumentPoint::Current))? else {
+        let Some(stored) = self.guard(line, true, |storage| {
+            storage.document(id, DocumentPoint::Current)
+        })?
+        else {
             return Err(SessionError::Error(format!(
                 "Current document {} ({}) cannot be read",
                 id.0, record.identity.kind

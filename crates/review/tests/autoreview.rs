@@ -1,6 +1,7 @@
 //! Replays crates/review/fixtures/{settings,prepare,plan}.json, recorded from autoreview/config.ts, prepare.ts and
 //! plan.ts (fixtures/generate.mjs), and requires identical outputs.
 
+use crate::common::JsonIndexExt;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -16,19 +17,19 @@ use review::settings::{
     AutoreviewSettings, Mise, ModelFallbacks, Stage, autoreview_paths, engine_settings, resolve_config, tests_eligible,
     thinking_default,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
-    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("fixture json")
+    ultron_json::parse(&std::fs::read_to_string(path).expect("fixture")).expect("fixture json")
 }
 
-fn from<T: serde::de::DeserializeOwned>(value: &Value) -> T {
-    serde_json::from_value(value.clone()).expect("fixture shape")
+fn from<T: ultron_json::JsonDecode>(value: &Value) -> T {
+    T::from_json(value).expect("fixture shape")
 }
 
-fn json<T: serde::Serialize>(value: T) -> Value {
-    serde_json::to_value(value).expect("json")
+fn json<T: ultron_json::JsonEncode>(value: T) -> Value {
+    value.to_json()
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -38,10 +39,10 @@ fn text(value: &Value) -> Option<String> {
 #[test]
 fn review_settings_resolve_like_config_ts() {
     let fx = fixture("settings.json");
-    let logo = fx["logo"].as_str().expect("logo");
-    for case in fx["settings"].as_array().expect("settings") {
-        let settings: AutoreviewSettings = from(&case["settings"]);
-        let f = &case["fallbacks"];
+    let logo = fx.k("logo").as_str().expect("logo");
+    for case in fx.k("settings").as_array().expect("settings") {
+        let settings: AutoreviewSettings = from(&case.k("settings"));
+        let f = &case.k("fallbacks");
         let available: Option<Vec<String>> = f.get("hasModel").map(from);
         let has = |model: &str| {
             available
@@ -49,46 +50,46 @@ fn review_settings_resolve_like_config_ts() {
                 .is_some_and(|list| list.iter().any(|item| item == model))
         };
         let fallbacks = ModelFallbacks {
-            review_model: text(&f["reviewModel"]),
-            frame_model: text(&f["rlm"]["frameModel"]),
-            default_provider: text(&f["defaultProvider"]),
-            default_model: text(&f["defaultModel"]),
+            review_model: text(&f.k("reviewModel")),
+            frame_model: text(&f.k("rlm").k("frameModel")),
+            default_provider: text(&f.k("defaultProvider")),
+            default_model: text(&f.k("defaultModel")),
             has_model: available.is_some().then_some(&has as &dyn Fn(&str) -> bool),
         };
         let config = resolve_config(&settings, &fallbacks, logo);
-        assert_eq!(json(&config), case["config"], "{}", case["settings"]);
-        assert_eq!(json(engine_settings(&config)), case["engine"], "{}", case["settings"]);
+        assert_eq!(json(&config), case.k("config"), "{}", case.k("settings"));
+        assert_eq!(json(engine_settings(&config)), case.k("engine"), "{}", case.k("settings"));
         let eligible: Vec<bool> = [("o", true), ("O", false), ("acme", false), ("me", false)]
             .iter()
             .map(|(owner, push)| tests_eligible(&config, owner, *push))
             .collect();
-        assert_eq!(json(eligible), case["eligible"], "{}", case["settings"]);
+        assert_eq!(json(eligible), case.k("eligible"), "{}", case.k("settings"));
     }
-    for case in fx["thinking"].as_array().expect("thinking") {
-        let model = case["model"].as_str();
+    for case in fx.k("thinking").as_array().expect("thinking") {
+        let model = case.k("model").as_str();
         let levels: Vec<&str> = ["finders", "verifier", "investigators", "planner", "asks"]
             .iter()
             .map(|stage| thinking_default(Stage::parse(stage).expect("stage"), model))
             .collect();
-        assert_eq!(json(levels), case["levels"], "{model:?}");
+        assert_eq!(json(levels), case.k("levels"), "{model:?}");
     }
-    for case in fx["paths"].as_array().expect("paths") {
-        let env: HashMap<String, String> = from(&case["env"]);
-        let paths = autoreview_paths(case["agentDir"].as_str().expect("dir"), &env, "/home/u");
-        assert_eq!(json(paths), case["paths"], "{}", case["agentDir"]);
+    for case in fx.k("paths").as_array().expect("paths") {
+        let env: HashMap<String, String> = from(&case.k("env"));
+        let paths = autoreview_paths(case.k("agentDir").as_str().expect("dir"), &env, "/home/u");
+        assert_eq!(json(paths), case.k("paths"), "{}", case.k("agentDir"));
     }
 }
 
 fn build(base: &Path, tree: &Value) {
     for entry in tree.as_array().expect("tree") {
-        let path = base.join(entry["path"].as_str().expect("path"));
+        let path = base.join(entry.k("path").as_str().expect("path"));
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        if entry["dir"] == Value::Bool(true) {
+        if entry.k("dir") == Value::Bool(true) {
             std::fs::create_dir_all(&path).expect("mkdir");
-        } else if let Some(target) = entry["link"].as_str() {
+        } else if let Some(target) = entry.k("link").as_str() {
             std::os::unix::fs::symlink(target, &path).expect("symlink");
         } else {
-            std::fs::write(&path, entry["content"].as_str().expect("content")).expect("write");
+            std::fs::write(&path, entry.k("content").as_str().expect("content")).expect("write");
         }
     }
 }
@@ -96,58 +97,58 @@ fn build(base: &Path, tree: &Value) {
 #[test]
 fn review_prepare_discovers_dependencies_like_prepare_ts() {
     let fx = fixture("prepare.json");
-    for case in fx["repos"].as_array().expect("repos") {
-        let repo = tempfile::tempdir().expect("tempdir");
-        build(repo.path(), &case["tree"]);
-        assert_eq!(json(detect_ecosystems(repo.path())), case["detect"], "{}", case["tree"]);
+    for case in fx.k("repos").as_array().expect("repos") {
+        let repo = crate::common::tempdir().expect("tempdir");
+        build(repo.path(), &case.k("tree"));
+        assert_eq!(json(detect_ecosystems(repo.path())), case.k("detect"), "{}", case.k("tree"));
         assert_eq!(
             json(toolchain_requests(repo.path())),
-            case["requests"],
+            case.k("requests"),
             "{}",
-            case["tree"]
+            case.k("tree")
         );
         assert_eq!(
             json(environment_hash(repo.path(), None)),
-            case["hash"],
+            case.k("hash"),
             "{}",
-            case["tree"]
+            case.k("tree")
         );
         assert_eq!(
             json(environment_hash(repo.path(), Some("3.13"))),
-            case["hashPython"],
+            case.k("hashPython"),
             "{}",
-            case["tree"]
+            case.k("tree")
         );
     }
-    let root = tempfile::tempdir().expect("tempdir");
-    build(root.path(), &fx["miseTree"]);
+    let root = crate::common::tempdir().expect("tempdir");
+    build(root.path(), &fx.k("miseTree"));
     let base = root.path().to_str().expect("utf-8 temp dir");
-    for case in fx["mise"].as_array().expect("mise") {
+    for case in fx.k("mise").as_array().expect("mise") {
         let mut env = HashMap::new();
-        if let Some(path) = case["path"].as_str() {
+        if let Some(path) = case.k("path").as_str() {
             env.insert("PATH".to_string(), path.replace("<root>", base));
         }
-        let setting: Option<Mise> = from(&case["setting"]);
+        let setting: Option<Mise> = from(&case.k("setting"));
         let found =
             find_mise(&env, &format!("{base}/fakehome"), setting.as_ref()).map(|path| path.replace(base, "<root>"));
-        assert_eq!(json(found), case["found"], "{case}");
+        assert_eq!(json(found), case.k("found"), "{case}");
     }
-    let entries: Vec<ToolchainEntry> = serde_json::from_value(serde_json::json!([
+    let entries: Vec<ToolchainEntry> = crate::common::from_value(json!([
         { "tool": "python", "version": "3.12.9", "path": "/m/python/3.12.9", "source": "mise" },
         { "tool": "node", "version": "20.0", "path": "/m/node/20.0", "source": "mise", "installed": true },
         { "tool": "python", "version": "", "path": "/usr", "source": "system" },
         { "tool": "node", "version": "18", "path": "/u", "source": "uv", "installed": false },
     ]))
     .expect("entries");
-    assert_eq!(json(describe_toolchain(&entries)), fx["describe"]);
+    assert_eq!(json(describe_toolchain(&entries)), fx.k("describe"));
 }
 
 #[test]
 fn review_plan_posts_like_plan_ts() {
     let fx = fixture("plan.json");
-    for (number, case) in fx["plans"].as_array().expect("plans").iter().enumerate() {
-        let result: EngineResult = from(&case["result"]);
-        let options: PlanOptions = from(&case["options"]);
+    for (number, case) in fx.k("plans").as_array().expect("plans").iter().enumerate() {
+        let result: EngineResult = from(&case.k("result"));
+        let options: PlanOptions = from(&case.k("options"));
         let verdict = decide_verdict_in(
             &result,
             options.self_authored,
@@ -156,40 +157,40 @@ fn review_plan_posts_like_plan_ts() {
             None,
             options.max_pr_lines,
         );
-        assert_eq!(json(&verdict), case["verdict"], "case {number}");
-        assert_eq!(json(rank_findings(&result)), case["ranked"], "case {number}");
+        assert_eq!(json(&verdict), case.k("verdict"), "case {number}");
+        assert_eq!(json(rank_findings(&result)), case.k("ranked"), "case {number}");
         let plan = plan_review(&result, &options);
-        assert_eq!(json(&plan), case["plan"], "case {number}");
+        assert_eq!(json(&plan), case.k("plan"), "case {number}");
         assert_eq!(
             json(without_inline(&plan, &result)),
-            case["withoutInline"],
+            case.k("withoutInline"),
             "case {number}"
         );
         let texts: Vec<String> = result.findings.iter().map(comment_text).collect();
-        assert_eq!(json(texts), case["comments"], "case {number}");
+        assert_eq!(json(texts), case.k("comments"), "case {number}");
     }
     let ranges = [(10, 20), (40, 45)];
-    for place in fx["places"].as_array().expect("places") {
-        let line = place[0].as_i64().expect("line");
-        assert_eq!(json(place_line(Some(&ranges), line)), place[1], "line {line}");
+    for place in fx.k("places").as_array().expect("places") {
+        let line = place.i(0).as_i64().expect("line");
+        assert_eq!(json(place_line(Some(&ranges), line)), place.i(1), "line {line}");
     }
     assert_eq!(place_line(Some(&[]), 3), None);
     assert_eq!(place_line(None, 3), None);
-    assert_eq!(fx["emptyPlace"], Value::Null);
-    for pair in fx["levels"].as_array().expect("levels") {
-        let finding = &pair[0];
+    assert_eq!(fx.k("emptyPlace"), Value::Null);
+    for pair in fx.k("levels").as_array().expect("levels") {
+        let finding = &pair.i(0);
         assert_eq!(
-            level_of(finding["level"].as_str(), finding["severity"].as_str()),
-            pair[1],
+            level_of(finding.k("level").as_str(), finding.k("severity").as_str()),
+            pair.i(1),
             "{finding}"
         );
     }
     let severities: Vec<&str> = LEVELS.iter().map(|level| severity_of(level)).collect();
-    assert_eq!(json(severities), fx["severities"]);
-    assert_eq!(comment_marker("k-1"), fx["marker"]);
+    assert_eq!(json(severities), fx.k("severities"));
+    assert_eq!(comment_marker("k-1"), fx.k("marker"));
     // An EngineFinding without optional fields deserializes (the old-scale engines' shape).
     let finding: EngineFinding =
-        from(&serde_json::json!({ "file": "a", "line": 1, "claim": "c", "verification": "confirmed" }));
+        from(&json!({ "file": "a", "line": 1, "claim": "c", "verification": "confirmed" }));
     assert_eq!(finding.level(), "low");
 }
 
@@ -300,10 +301,10 @@ fn review_plan_blocks_pull_requests_over_the_size_limit() {
 
 #[test]
 fn review_prepare_discovers_nested_node_manifests_and_uv_lock() {
-    let repo = tempfile::tempdir().expect("tempdir");
+    let repo = crate::common::tempdir().expect("tempdir");
     build(
         repo.path(),
-        &serde_json::json!([
+        &json!([
             { "path": "backend/package.json", "content": "{\"name\":\"backend\"}" },
             { "path": "backend/package-lock.json", "content": "{\"lockfileVersion\":3}" },
             { "path": "frontend/package.json", "content": "{\"name\":\"frontend\"}" },

@@ -7,14 +7,14 @@ use crate::Env;
 use kernel_apis::MemoryBackend;
 use kernel_apis::memory_import::{self, Action, Harness, Imported, Planned};
 use kernel_apis::memory_records::RecordIndex;
-use serde_json::{Map, Value};
+use ultron_json::JsonMap as Map;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
 pub const USAGE: &str = "Usage: ultron memory import --from claude-code|codex [--dry-run]\n\nImports the memory notes another harness keeps as typed Ultron memory records:\n  claude-code  every ~/.claude/projects/<project>/memory/*.md note (CLAUDE_CONFIG_DIR moves ~/.claude)\n  codex        ~/.codex/memories/memory_summary.md and MEMORY.md (CODEX_HOME moves ~/.codex)\nEach record keeps its source file; a note holding a secret is refused. Running it again replaces changed notes\nand leaves unchanged ones. --dry-run prints what would be imported and writes nothing.\n";
 
-fn scope_tags(env: &Env, project: Option<&Path>) -> Map<String, Value> {
+fn scope_tags(env: &Env, project: Option<&Path>) -> Map {
     let cwd = project.unwrap_or(&env.cwd);
     kernel_apis::memory::worker_scope_tags("import", &cwd.display().to_string(), &env.home.display().to_string())
 }

@@ -2,10 +2,11 @@
 //! from the first prompt and a model-made title, `-n`, `-r <name|id>`, and `ultron -r` listing this directory's
 //! sessions. Every run uses private ULTRON_CODING_AGENT_DIR / ULTRON_SERVER_DIR dirs and a scripted provider.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use common::{Naming, Sandbox, anthropic_text, mock_server, session_files};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_journal::names;
 use std::process::Output;
 use std::time::{Duration, Instant};
@@ -45,7 +46,7 @@ fn records(path: &std::path::Path) -> Vec<Value> {
         .unwrap()
         .lines()
         .skip(1)
-        .flat_map(|l| match serde_json::from_str::<Value>(l).unwrap() {
+        .flat_map(|l| match ultron_json::parse(l).unwrap() {
             Value::Array(items) => items,
             one => vec![one],
         })
@@ -53,8 +54,8 @@ fn records(path: &std::path::Path) -> Vec<Value> {
 }
 
 fn session_id(output: &Output) -> String {
-    let printed: Value = serde_json::from_str(&stdout(output)).unwrap();
-    printed["sessionId"].as_str().unwrap().to_string()
+    let printed: Value = ultron_json::from_json_str(&stdout(output)).unwrap();
+    printed.at("sessionId").as_str().unwrap().to_string()
 }
 
 #[test]
@@ -97,35 +98,35 @@ fn cli_sessions_model_title_replaces_the_automatic_name() {
     assert!(list[0].automatic_name, "a model title is still an automatic name");
     let naming = seen.lock().unwrap().naming.clone();
     assert_eq!(naming.len(), 1);
-    let body = &naming[0]["body"];
-    assert_eq!(body["max_tokens"], 24);
+    let body = naming[0].at("body").as_value();
+    assert_eq!(body.at("max_tokens"), 24);
     assert_eq!(
-        body["system"][0]["text"],
+        body.at("system").idx(0).at("text"),
         "Name this coding session in 3-6 words. Reply with the title only."
     );
-    let sent = body["messages"][0]["content"][0]["text"].as_str().unwrap();
+    let sent = body.at("messages").idx(0).at("content").idx(0).at("text").as_str().unwrap();
     assert_eq!(
         sent.chars().count(),
         2000,
         "the first prompt is cut to 2,000 characters"
     );
     assert!(
-        body.get("thinking").is_none() || body["thinking"]["type"] == "disabled",
+        body.get("thinking").is_none() || body.at("thinking").at("type") == "disabled",
         "thinking off: {}",
-        body["thinking"]
+        body.at("thinking")
     );
     // The cheapest Anthropic catalog model that can run without thinking (none is non-reasoning), not the session
     // model.
-    assert_eq!(body["model"], "claude-haiku-4-5");
+    assert_eq!(body.at("model"), "claude-haiku-4-5");
     // Its usage is recorded as a usage row of its own.
     let file = &session_files(&sandbox.sessions_dir())[0];
-    let rows: Vec<Value> = records(file).into_iter().filter(|r| r["kind"] == "usage").collect();
+    let rows: Vec<Value> = records(file).into_iter().filter(|r| r.at("kind") == "usage").collect();
     let naming_row = rows
         .iter()
-        .find(|r| r["details"]["source"] == "session-naming")
+        .find(|r| r.at("details").at("source") == "session-naming")
         .unwrap();
-    assert_eq!(naming_row["usage"]["totalTokens"], 15);
-    assert_eq!(naming_row["adjustment"], false);
+    assert_eq!(naming_row.at("usage").at("totalTokens"), 15);
+    assert_eq!(naming_row.at("adjustment"), false);
     assert_eq!(session_id(&output), list[0].metadata.id);
 }
 
@@ -156,7 +157,7 @@ fn cli_sessions_naming_setting_selects_the_model() {
     .unwrap();
     let output = run(&sandbox, &["-p", "--model", MODEL, "name me"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(seen.lock().unwrap().naming[0]["body"]["model"], "claude-sonnet-4-5");
+    assert_eq!(seen.lock().unwrap().naming[0].at("body").at("model"), "claude-sonnet-4-5");
     assert_eq!(listings(&sandbox)[0].name.as_deref(), Some("Chosen"));
 }
 
@@ -241,9 +242,9 @@ fn cli_sessions_resume_by_name_id_and_prefix() {
     assert_eq!(resumed("investigate memory growth"), auto, "an automatic name");
     assert_eq!(resumed(&beta_old), beta_old, "an id");
     assert_eq!(resumed(&alpha[..13]), alpha, "an id prefix");
-    let history = seen.lock().unwrap().requests.last().unwrap()["body"]["messages"].clone();
+    let history = seen.lock().unwrap().requests.last().unwrap().at("body").at("messages").clone();
     assert_eq!(
-        history[1]["content"][0]["text"], "a",
+        history.idx(1).at("content").idx(0).at("text"), "a",
         "the resumed session's history is sent"
     );
 

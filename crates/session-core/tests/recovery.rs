@@ -4,7 +4,8 @@
 //! harness does (`drive/recovery.ts`: interrupted assistant from the committed frame prefix, no provider call, no
 //! cell replay) and hands back queued messages.
 
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonValue as Value};
 use session_core::recovery::{
     CONTINUE_PROMPT, INTERRUPTED_ASSISTANT, INTERRUPTED_CELL, MAX_RECOVERY_DEPTH, RECOVERY_DEPTH, Recovered,
     interrupted_assistant, reduce_frames, settle,
@@ -39,7 +40,7 @@ fn branch(session: &Session) -> Vec<Value> {
         .branch_entries("main")
         .unwrap()
         .into_iter()
-        .map(|e| e["message"].clone())
+        .map(|e| e.at("message").clone())
         .collect()
 }
 
@@ -49,7 +50,7 @@ fn reopened(dir: &std::path::Path, session: &Session) -> Session {
 
 #[test]
 fn session_core_recovery_settles_an_interrupted_stream_from_its_committed_frames() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut session, user("hi"));
     run.begin_assistant(&mut session, 1000, 200_000).unwrap();
@@ -82,16 +83,16 @@ fn session_core_recovery_settles_an_interrupted_stream_from_its_committed_frames
     );
     let messages = branch(&session);
     assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0]["content"][0]["text"], "hi");
+    assert_eq!(messages[0].at("content").idx(0).at("text").as_str(), Some("hi"));
     let assistant = &messages[1];
-    assert_eq!(assistant["content"], json!([{"type": "text", "text": "Hello"}]));
-    assert_eq!(assistant["stopReason"], "error");
-    assert_eq!(assistant["errorMessage"], INTERRUPTED_ASSISTANT);
-    assert_eq!(assistant["usage"]["totalTokens"], 0);
-    assert_eq!(assistant["provider"], "anthropic");
+    assert_eq!(*(assistant.at("content")), json!([{"type": "text", "text": "Hello"}]));
+    assert_eq!(assistant.at("stopReason").as_str(), Some("error"));
+    assert_eq!(assistant.at("errorMessage").as_str(), Some(INTERRUPTED_ASSISTANT));
+    assert_eq!(assistant.at("usage").at("totalTokens").as_u64(), Some(0));
+    assert_eq!(assistant.at("provider").as_str(), Some("anthropic"));
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(result["status"], "failed");
-    assert_eq!(result["error"]["code"], "interrupted");
+    assert_eq!(result.at("status").as_str(), Some("failed"));
+    assert_eq!(result.at("error").at("code").as_str(), Some("interrupted"));
     assert!(session.value(OP_META, &operation).is_none());
     assert!(session.value(OP_STATE, &operation).is_none());
     assert!(
@@ -110,7 +111,7 @@ fn session_core_recovery_settles_an_interrupted_stream_from_its_committed_frames
 
 #[test]
 fn session_core_recovery_gives_running_cells_unknown_outcomes_and_keeps_finished_ones() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut session, user("work"));
     run.begin_assistant(&mut session, 1000, 200_000).unwrap();
@@ -120,7 +121,7 @@ fn session_core_recovery_gives_running_cells_unknown_outcomes_and_keeps_finished
         {"type": "toolCall", "id": "call_b", "name": "rlm", "arguments": {"code": "2"}},
     ]);
     let mut answer = partial(calls);
-    answer["stopReason"] = json!("toolUse");
+    answer.set("stopReason", json!("toolUse"));
     assert!(run.commit_assistant(&mut session, answer).unwrap());
     run.tool_started(&mut session, "call_a", json!({"code": "1"})).unwrap();
     run.tool_started(&mut session, "call_b", json!({"code": "2"})).unwrap();
@@ -134,19 +135,19 @@ fn session_core_recovery_gives_running_cells_unknown_outcomes_and_keeps_finished
     assert_eq!(recovered.interrupted_calls, 1);
     assert!(recovered.resume);
     let messages = branch(&session);
-    let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    let roles: Vec<&str> = messages.iter().map(|m| m.at("role").as_str().unwrap()).collect();
     assert_eq!(roles, ["user", "assistant", "toolResult", "toolResult"]);
     assert_eq!(messages[2], done, "a cell that finished keeps its result");
     let lost = &messages[3];
-    assert_eq!(lost["toolCallId"], "call_b");
-    assert_eq!(lost["toolName"], "rlm");
-    assert_eq!(lost["isError"], true);
-    assert_eq!(lost["content"], json!([{"type": "text", "text": INTERRUPTED_CELL}]));
+    assert_eq!(lost.at("toolCallId").as_str(), Some("call_b"));
+    assert_eq!(lost.at("toolName").as_str(), Some("rlm"));
+    assert_eq!(lost.at("isError").as_bool(), Some(true));
+    assert_eq!(*(lost.at("content")), json!([{"type": "text", "text": INTERRUPTED_CELL}]));
     assert!(session.state().scan_values(PENDING_ENTRY, "").is_empty());
     assert!(session.state().scan_values(OP_TOOL_ARGS, &operation).is_empty());
     assert_eq!(
         session.branch_tip("main").flatten(),
-        session.state().entries().last().unwrap()["id"]
+        session.state().entries().last().unwrap().at("id")
             .as_str()
             .map(str::to_string)
     );
@@ -154,13 +155,13 @@ fn session_core_recovery_gives_running_cells_unknown_outcomes_and_keeps_finished
 
 #[test]
 fn session_core_recovery_completes_an_answered_run_and_aborts_a_cancelled_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     // The final answer committed; only the terminal transaction was lost.
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut session, user("q"));
     run.begin_assistant(&mut session, 1000, 200_000).unwrap();
     let mut answer = partial(json!([{"type": "text", "text": "A."}]));
-    answer["stopReason"] = json!("stop");
+    answer.set("stopReason", json!("stop"));
     assert!(!run.commit_assistant(&mut session, answer).unwrap());
     let operation = run.operation_id().to_string();
     drop(run);
@@ -168,12 +169,12 @@ fn session_core_recovery_completes_an_answered_run_and_aborts_a_cancelled_one() 
     assert_eq!(recovered.status.as_deref(), Some("completed"));
     assert!(!recovered.resume);
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(result["status"], "completed");
+    assert_eq!(result.at("status").as_str(), Some("completed"));
     assert!(result.get("error").is_none());
     assert_eq!(branch(&session).len(), 2);
 
     // A cancel request was journaled before the worker died.
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::common::tempdir().unwrap();
     let mut cancelled = repo(other.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut cancelled, user("stop me"));
     run.begin_assistant(&mut cancelled, 1000, 200_000).unwrap();
@@ -184,23 +185,23 @@ fn session_core_recovery_completes_an_answered_run_and_aborts_a_cancelled_one() 
     assert!(!recovered.resume);
     // The in-flight request still becomes an (empty) interrupted message.
     let messages = branch(&cancelled);
-    assert_eq!(messages[1]["errorMessage"], INTERRUPTED_ASSISTANT);
-    assert_eq!(messages[1]["content"], json!([]));
-    assert_eq!(messages[1]["model"], "claude-sonnet-4-5");
+    assert_eq!(messages[1].at("errorMessage").as_str(), Some(INTERRUPTED_ASSISTANT));
+    assert_eq!(*(messages[1].at("content")), json!([]));
+    assert_eq!(messages[1].at("model").as_str(), Some("claude-sonnet-4-5"));
 }
 
 #[test]
 fn session_core_recovery_hands_back_queued_messages_and_stops_resuming_after_repeated_crashes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut prompt = user(CONTINUE_PROMPT);
-    prompt[RECOVERY_DEPTH] = json!(MAX_RECOVERY_DEPTH);
+    prompt.set(RECOVERY_DEPTH, json!(MAX_RECOVERY_DEPTH));
     let mut run = admit(&mut session, prompt);
     // A follow-up waits in the lane's inbox, as the session actor enqueues it.
     let follow = user("and then this");
     let mut lane = session.value(LANE_STATE, "main").unwrap().clone();
-    lane["inbox"] = json!([{"entryId": "q-1", "kind": "followUp"}]);
-    run.set_inbox(lane["inbox"].clone());
+    lane.set("inbox", json!([{"entryId": "q-1", "kind": "followUp"}]));
+    run.set_inbox(lane.at("inbox").clone());
     session
         .commit(&[
             Write::set(PENDING_ENTRY, "q-1", json!({"type": "message", "payload": follow})),
@@ -220,7 +221,7 @@ fn session_core_recovery_hands_back_queued_messages_and_stops_resuming_after_rep
     assert_eq!(recovered.queued[0].kind, "followUp");
     assert_eq!(recovered.queued[0].message, follow);
     assert_eq!(
-        session.value(LANE_STATE, "main").unwrap()["inbox"],
+        *session.value(LANE_STATE, "main").unwrap().at("inbox"),
         json!([{"entryId": "q-1", "kind": "followUp"}]),
         "the inbox keeps the waiting message"
     );
@@ -231,7 +232,7 @@ fn session_core_recovery_hands_back_queued_messages_and_stops_resuming_after_rep
 /// long session's journal): the frames committed before the kill replay to the same partial answer.
 #[test]
 fn session_core_recovery_settles_a_stream_whose_deltas_were_joined() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let config = run::lane_config("anthropic", "claude-sonnet-4-5", "medium", &["rlm"]);
     let mut run = Run::admit(&mut session, config, run::default_settings(), user("hi")).unwrap();
@@ -255,23 +256,23 @@ fn session_core_recovery_settles_a_stream_whose_deltas_were_joined() {
         .filter(|(ns, _, _)| ns == PENDING_FRAMES)
         .flat_map(|(_, _, items)| items.iter().map(|e| e.value.clone()))
         .collect();
-    let kinds: Vec<&str> = frames.iter().map(|f| f["type"].as_str().unwrap()).collect();
+    let kinds: Vec<&str> = frames.iter().map(|f| f.at("type").as_str().unwrap()).collect();
     assert_eq!(kinds, ["start", "text_start", "text_delta", "thinking_start"]);
-    assert_eq!(frames[2]["delta"], "Hello you");
+    assert_eq!(frames[2].at("delta").as_str(), Some("Hello you"));
     // The worker died here.
     drop(run);
     let mut session = reopened(dir.path(), &session);
     settle(&mut session).unwrap();
     let messages = branch(&session);
-    assert_eq!(messages[1]["content"][0], json!({"type": "text", "text": "Hello you"}));
-    assert_eq!(messages[1]["errorMessage"], INTERRUPTED_ASSISTANT);
+    assert_eq!(*(messages[1].at("content").idx(0)), json!({"type": "text", "text": "Hello you"}));
+    assert_eq!(messages[1].at("errorMessage").as_str(), Some(INTERRUPTED_ASSISTANT));
 }
 
 /// A stream that stalls mid-answer leaves its last deltas held; the worker flushes them when they are due, so a
 /// kill during the stall keeps the text the user saw.
 #[test]
 fn session_core_recovery_keeps_held_deltas_flushed_during_a_stall() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let config = run::lane_config("anthropic", "claude-sonnet-4-5", "medium", &["rlm"]);
     let mut run = Run::admit(&mut session, config, run::default_settings(), user("hi")).unwrap();
@@ -294,9 +295,7 @@ fn session_core_recovery_keeps_held_deltas_flushed_during_a_stall() {
     let mut session = reopened(dir.path(), &session);
     settle(&mut session).unwrap();
     let messages = branch(&session);
-    assert_eq!(
-        messages[1]["content"][0],
-        json!({"type": "text", "text": "Here is the plan"})
+    assert_eq!(*(messages[1].at("content").idx(0)), json!({"type": "text", "text": "Here is the plan"})
     );
 }
 
@@ -313,14 +312,12 @@ fn session_core_recovery_reduces_frames_to_text_and_thinking() {
         json!({"type": "toolcall_start", "contentIndex": 2, "toolCall": {"type": "toolCall", "id": "c"}}),
     ];
     let reduced = reduce_frames(&frames).unwrap();
-    assert_eq!(
-        reduced["content"],
-        json!([{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "ab"}])
+    assert_eq!(*(reduced.at("content")), json!([{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "ab"}])
     );
     assert_eq!(reduce_frames(&frames[1..]), None, "no start frame, no partial");
     let empty = interrupted_assistant(&json!({"provider": "p", "modelId": "m"}), None);
     assert_eq!(
-        (&empty["provider"], &empty["model"], &empty["api"], &empty["content"]),
+        (empty.at("provider"), empty.at("model"), empty.at("api"), empty.at("content")),
         (&json!("p"), &json!("m"), &json!("unknown"), &json!([]))
     );
 }
@@ -329,16 +326,16 @@ fn session_core_recovery_reduces_frames_to_text_and_thinking() {
 /// terminal transaction leaves that answer and a failed run, not an interrupted partial that is resumed.
 #[test]
 fn session_core_recovery_keeps_the_error_answer_a_run_ended_with() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut session, user("q"));
     run.begin_assistant(&mut session, 1000, 200_000).unwrap();
     let mut answer = partial(json!([]));
-    answer["stopReason"] = json!("error");
-    answer["errorMessage"] = json!("401 invalid key");
+    answer.set("stopReason", json!("error"));
+    answer.set("errorMessage", json!("401 invalid key"));
     assert!(!run.commit_assistant(&mut session, answer).unwrap());
     let operation = run.operation_id().to_string();
-    assert_eq!(session.value(OP_STATE, &operation).unwrap()["at"], "assistant.failed");
+    assert_eq!(session.value(OP_STATE, &operation).unwrap().at("at").as_str(), Some("assistant.failed"));
     drop(run);
     let mut session = reopened(dir.path(), &session);
     let recovered = settle(&mut session).unwrap();
@@ -346,32 +343,30 @@ fn session_core_recovery_keeps_the_error_answer_a_run_ended_with() {
     assert!(!recovered.resume, "a run that failed on its answer is not continued");
     let messages = branch(&session);
     assert_eq!(messages.len(), 2);
-    assert_eq!(messages[1]["errorMessage"], "401 invalid key");
+    assert_eq!(messages[1].at("errorMessage").as_str(), Some("401 invalid key"));
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(
-        result["error"],
-        json!({"code": "assistant_error", "message": "401 invalid key"})
+    assert_eq!(*(result.at("error")), json!({"code": "assistant_error", "message": "401 invalid key"})
     );
 }
 
 /// A live run that ends on its error answer leaves the same journal: the answer is the tip, the run failed.
 #[test]
 fn session_core_recovery_an_error_answer_is_the_tip_of_the_run_that_ends_with_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut session, user("q"));
     run.begin_assistant(&mut session, 1000, 200_000).unwrap();
     let mut answer = partial(json!([]));
-    answer["stopReason"] = json!("error");
-    answer["errorMessage"] = json!("boom");
+    answer.set("stopReason", json!("error"));
+    answer.set("errorMessage", json!("boom"));
     run.commit_assistant(&mut session, answer).unwrap();
     let operation = run.operation_id().to_string();
     let answer_id = session.branch_tip("main").flatten().unwrap();
     run.finish(&mut session, Some(("assistant_error", "boom"))).unwrap();
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(result["status"], "failed");
-    assert_eq!(result["tipId"], answer_id.as_str());
-    assert_eq!(branch(&session)[1]["errorMessage"], "boom");
+    assert_eq!(result.at("status").as_str(), Some("failed"));
+    assert_eq!(result.at("tipId").as_str(), Some(answer_id.as_str()));
+    assert_eq!(branch(&session)[1].at("errorMessage").as_str(), Some("boom"));
 }
 
 /// Every state the writers produce is named by `OpAt`; a state this build does not know is settled `failed`
@@ -381,21 +376,21 @@ fn session_core_recovery_does_not_resume_an_operation_in_an_unknown_state() {
     for at in run::OpAt::ALL {
         assert_eq!(run::OpAt::parse(at.as_str()), Some(at));
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let run = admit(&mut session, user("q"));
     let operation = run.operation_id().to_string();
     let mut state = session.value(OP_STATE, &operation).unwrap().clone();
-    state["at"] = json!("assistant.someday");
+    state.set("at", json!("assistant.someday"));
     session.commit(&[Write::set(OP_STATE, &operation, state)]).unwrap();
     drop(run);
     let recovered = settle(&mut session).unwrap();
     assert_eq!(recovered.status.as_deref(), Some("failed"));
     assert!(!recovered.resume);
-    let error = &session.value(OP_RESULT, &operation).unwrap()["error"];
-    assert_eq!(error["code"], "interrupted");
+    let error = session.value(OP_RESULT, &operation).unwrap().at("error");
+    assert_eq!(error.at("code").as_str(), Some("interrupted"));
     assert!(
-        error["message"].as_str().unwrap().contains("assistant.someday"),
+        error.at("message").as_str().unwrap().contains("assistant.someday"),
         "{error}"
     );
 }
@@ -405,17 +400,17 @@ fn session_core_recovery_does_not_resume_an_operation_in_an_unknown_state() {
 /// `NotFailedWhenFinished`).
 #[test]
 fn session_core_recovery_completes_a_finished_run_that_died_in_its_last_compaction() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let mut run = admit(&mut session, user("q"));
     run.begin_assistant(&mut session, 1000, 200_000).unwrap();
     let mut answer = partial(json!([{"type": "text", "text": "A."}]));
-    answer["stopReason"] = json!("stop");
+    answer.set("stopReason", json!("stop"));
     assert!(!run.commit_assistant(&mut session, answer).unwrap());
     run.begin_compaction(&mut session, "threshold", json!({"kind": "compaction"}), None)
         .unwrap();
     let operation = run.operation_id().to_string();
-    assert_eq!(session.value(OP_STATE, &operation).unwrap()["at"], "summary.deciding");
+    assert_eq!(session.value(OP_STATE, &operation).unwrap().at("at").as_str(), Some("summary.deciding"));
     drop(run);
     let mut session = reopened(dir.path(), &session);
     let recovered = settle(&mut session).unwrap();
@@ -442,7 +437,7 @@ fn read_only(path: &std::path::Path, read_only: bool) {
 #[test]
 fn session_core_recovery_a_run_whose_journal_write_failed_still_ends_once() {
     use session_core::journal::RunJournal;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let mut session = repo(dir.path()).create("/w", None, None).unwrap();
     let config = run::lane_config("anthropic", "claude-sonnet-4-5", "medium", &["rlm"]);
     let mut journal = RunJournal::admit(
@@ -468,11 +463,11 @@ fn session_core_recovery_a_run_whose_journal_write_failed_still_ends_once() {
     journal.finish(Some(&mut session), None).unwrap();
     let session = reopened(dir.path(), &session);
     let result = session.value(OP_RESULT, &operation).unwrap();
-    assert_eq!(result["status"], "failed");
-    assert_eq!(result["error"]["code"], "journal_write_failed");
+    assert_eq!(result.at("status").as_str(), Some("failed"));
+    assert_eq!(result.at("error").at("code").as_str(), Some("journal_write_failed"));
     assert!(session.value(OP_META, &operation).is_none());
     assert_eq!(
-        session.value(LANE_STATE, "main").unwrap()["currentOperationId"],
+        *session.value(LANE_STATE, "main").unwrap().at("currentOperationId"),
         Value::Null
     );
     let mut session = session;
@@ -488,8 +483,8 @@ fn session_core_recovery_a_run_whose_journal_write_failed_still_ends_once() {
 #[test]
 fn session_core_usage_store_does_not_put_back_a_root_the_ledger_folded() {
     use kernel::store::DocumentStore;
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
+    
+    let dir = crate::common::tempdir().unwrap();
     let session = repo(dir.path()).create("/w", None, None).unwrap();
     let session = std::sync::Arc::new(std::sync::Mutex::new(session));
     let store = session_core::subagents::SessionUsageStore::new(session.clone());
@@ -502,8 +497,8 @@ fn session_core_usage_store_does_not_put_back_a_root_the_ledger_folded() {
         let writes = session_journal::ledger::root_writes(&journal, "turn:x", root("turn:x"));
         journal.commit(&writes).unwrap();
     }
-    let ids = |document: &serde_json::Value| -> Vec<String> {
-        document["roots"].as_object().unwrap().keys().cloned().collect()
+    let ids = |document: &ultron_json::JsonValue| -> Vec<String> {
+        document.at("roots").as_object().unwrap().keys().cloned().collect()
     };
     // The ledger read before the journal's root was written, then folds job:a.
     store
@@ -511,7 +506,7 @@ fn session_core_usage_store_does_not_put_back_a_root_the_ledger_folded() {
         .unwrap();
     let read = store.read().unwrap().unwrap();
     assert_eq!(ids(&read), ["job:b", "turn:x"]);
-    assert_eq!(read["history"]["roots"], 1);
+    assert_eq!(read.at("history").at("roots").as_u64(), Some(1));
     let all = session_journal::ledger::read_all(&session.lock().unwrap()).unwrap();
     assert_eq!(ids(&all), ["job:a", "job:b", "turn:x"]);
 }

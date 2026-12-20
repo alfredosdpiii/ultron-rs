@@ -28,10 +28,11 @@
 //!   is set explicitly (`ULTRON_HINDSIGHT_URL`, or the global `hindsightUrl` setting): the default URL alone is a
 //!   guess, and a test's empty home must not reach a developer's real memory bank.
 
+use crate::json_ext::JsonExt;
 use crate::compose::Stack;
 use kernel::Signal;
 use kernel_apis::MemoryService;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
@@ -89,7 +90,7 @@ impl AutoMemory {
     /// From the merged `settings` (`memory.autoRecall`, `memory.autoRetain`: a boolean decides) and whether the
     /// Hindsight server was set explicitly (the default for both).
     pub fn new(settings: &Value, explicit_server: bool) -> AutoMemory {
-        let on = |key: &str| settings["memory"][key].as_bool().unwrap_or(explicit_server);
+        let on = |key: &str| settings.at("memory").at(key).as_bool().unwrap_or(explicit_server);
         AutoMemory {
             recall: on("autoRecall"),
             retain: on("autoRetain"),
@@ -164,7 +165,7 @@ impl AutoMemory {
                 Recalled {
                     found: found
                         .into_iter()
-                        .filter(|item| item["id"].as_str().is_some_and(|id| !shown.ids.contains(id)))
+                        .filter(|item| item.at("id").as_str().is_some_and(|id| !shown.ids.contains(id)))
                         .take(RECALL_LIMIT)
                         .collect(),
                     briefs,
@@ -203,12 +204,12 @@ pub fn worth_recalling(text: &str) -> bool {
 pub fn shown(entries: &[Value]) -> Shown {
     let mut shown = Shown::default();
     for details in session_journal::context::custom_details_since_compaction(entries, RECALLED_MEMORY) {
-        for id in details["ids"].as_array().into_iter().flatten() {
+        for id in details.at("ids").as_array().into_iter().flatten() {
             if let Some(id) = id.as_str() {
                 shown.ids.insert(id.to_string());
             }
         }
-        shown.digest |= details["digest"].is_string() || details["digest"].is_array();
+        shown.digest |= details.at("digest").is_string() || details.at("digest").is_array();
     }
     shown
 }
@@ -231,7 +232,7 @@ pub fn recall_message(recalled: &Recalled, timestamp: u64) -> Option<Value> {
         `memory.invalidate` its [fact <id>] with the reason, or `memory.correct` / `memory.forget` its \
         [memory <id>]. `memory.reflect` asks memory a broader question."
         .to_string();
-    let stale = recalled.found.iter().filter(|item| item["stale"].is_string()).count();
+    let stale = recalled.found.iter().filter(|item| item.at("stale").is_string()).count();
     if stale > 0 {
         content.push_str(
             " An entry marked stale quoted file text that is no longer there: check it, then correct, invalidate \
@@ -253,17 +254,17 @@ pub fn recall_message(recalled: &Recalled, timestamp: u64) -> Option<Value> {
 
 fn append_recall_briefs(content: &mut String, briefs: &[Value]) {
     for brief in briefs {
-        let title = match brief["id"].as_str() {
+        let title = match brief.at("id").as_str() {
             Some(id) if id.starts_with("ultron-user-") => "User brief (across projects)",
             _ => "Project brief",
         };
-        let refreshed = brief["refreshedAt"].as_str().map(|at| &at[..at.len().min(10)]);
-        let writer = brief["writer"].as_str().unwrap_or("Hindsight");
+        let refreshed = brief.at("refreshedAt").as_str().map(|at| &at[..at.len().min(10)]);
+        let writer = brief.at("writer").as_str().unwrap_or("Hindsight");
         content.push_str(&match refreshed {
             Some(at) => format!("\n\n{title} (written by {writer} from memory, {at}):\n"),
             None => format!("\n\n{title} (written by {writer} from memory):\n"),
         });
-        content.push_str(&cut(brief["content"].as_str().unwrap_or("").trim(), DIGEST_CHARS));
+        content.push_str(&cut(brief.at("content").as_str().unwrap_or("").trim(), DIGEST_CHARS));
     }
 }
 
@@ -272,28 +273,28 @@ fn append_recall_items(content: &mut String, found: &[Value], has_briefs: bool) 
         content.push_str("\n\nRecalled:");
     }
     for item in found {
-        let text = cut(item["text"].as_str().unwrap_or("").trim(), ENTRY_CHARS);
-        let scope = item["scope"].as_str().unwrap_or("memory");
-        content.push_str(&match (item["memoryId"].as_str(), item["id"].as_str()) {
+        let text = cut(item.at("text").as_str().unwrap_or("").trim(), ENTRY_CHARS);
+        let scope = item.at("scope").as_str().unwrap_or("memory");
+        content.push_str(&match (item.at("memoryId").as_str(), item.at("id").as_str()) {
             (Some(id), _) => format!("\n- ({scope}) {text} [memory {id}]"),
             (None, Some(id)) => format!("\n- ({scope}) {text} [fact {id}]"),
             (None, None) => format!("\n- ({scope}) {text}"),
         });
-        if let Some(why) = item["stale"].as_str() {
+        if let Some(why) = item.at("stale").as_str() {
             content.push_str(&format!(" (stale: {why})"));
         }
     }
 }
 
 fn build_recall_details(recalled: &Recalled, stale: usize) -> Value {
-    let ids: Vec<&Value> = recalled.found.iter().map(|item| &item["id"]).collect();
-    let scopes: Vec<&Value> = recalled.found.iter().map(|item| &item["scope"]).collect();
+    let ids: Vec<&Value> = recalled.found.iter().map(|item| item.at("id")).collect();
+    let scopes: Vec<&Value> = recalled.found.iter().map(|item| item.at("scope")).collect();
     let mut details = json!({"ids": ids, "scopes": scopes});
     if !recalled.briefs.is_empty() {
-        details["digest"] = recalled.briefs.iter().map(|brief| brief["id"].clone()).collect();
+        details.set("digest", Value::Array(recalled.briefs.iter().map(|brief| brief.at("id").clone()).collect()));
     }
     if stale > 0 {
-        details["stale"] = stale.into();
+        details.set("stale", stale.into());
     }
     details
 }
@@ -319,8 +320,8 @@ const TAIL_MESSAGE_CHARS: usize = 1_500;
 /// (an assistant message that ended its run, not one that called a tool), oldest first; never tool output, custom
 /// messages (recalled memory among them) or thinking. `None` with fewer than [`TAIL_MIN_MESSAGES`] user messages.
 pub fn session_tail(entries: &[Value]) -> Option<Tail> {
-    let start = entries.iter().rposition(|entry| entry["type"] == "compaction");
-    let after = start.and_then(|at| entries[at]["id"].as_str().map(str::to_string));
+    let start = entries.iter().rposition(|entry| entry.at("type").as_str() == Some("compaction"));
+    let after = start.and_then(|at| entries[at].at("id").as_str().map(str::to_string));
     let mut lines = Vec::new();
     let mut users = 0;
     let mut through = None;
@@ -330,7 +331,7 @@ pub fn session_tail(entries: &[Value]) -> Option<Tail> {
         };
         users += usize::from(who == "User");
         lines.push(line);
-        through = entry["id"].as_str().map(str::to_string);
+        through = entry.at("id").as_str().map(str::to_string);
     }
     if users < TAIL_MIN_MESSAGES {
         return None;
@@ -344,16 +345,16 @@ pub fn session_tail(entries: &[Value]) -> Option<Tail> {
 }
 
 fn tail_entry_line(entry: &Value) -> Option<(&'static str, String)> {
-    if entry["type"] != "message" {
+    if entry.at("type").as_str() != Some("message") {
         return None;
     }
-    let message = &entry["message"];
-    let who = match message["role"].as_str() {
+    let message = &entry.at("message");
+    let who = match message.at("role").as_str() {
         Some("user") => "User",
-        Some("assistant") if message["stopReason"] == "stop" => "Agent",
+        Some("assistant") if message.at("stopReason").as_str() == Some("stop") => "Agent",
         _ => return None,
     };
-    let text = protocol::pi_message::content_text(&message["content"], "\n");
+    let text = protocol::pi_message::content_text(message.at("content"), "\n");
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -472,20 +473,20 @@ pub fn distill(reply: &str, source: &str) -> Option<Distilled> {
         (Some(start), Some(end)) if start < end => &reply[start..=end],
         _ => return None,
     };
-    let value: Value = serde_json::from_str(json).ok()?;
-    let facts = value["facts"]
+    let value: Value = ultron_json::from_json_str(json).ok()?;
+    let facts = value.at("facts")
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let text = item["text"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");
-            let quote = item["quote"].as_str()?;
+            let text = item.at("text").as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");
+            let quote = item.at("quote").as_str()?;
             let verbatim = quote.trim().chars().count() >= MIN_QUOTE_CHARS && source.contains(quote);
             (!text.is_empty() && text.chars().count() <= ENTRY_CHARS && verbatim).then_some(text)
         })
         .take(MAX_FACTS)
         .collect();
-    let used = value["used"]
+    let used = value.at("used")
         .as_array()
         .into_iter()
         .flatten()
@@ -497,7 +498,7 @@ pub fn distill(reply: &str, source: &str) -> Option<Distilled> {
 fn prompt(keep: &Keep) -> String {
     let source = &keep.source;
     let recalled = &keep.recalled_text;
-    let ids = serde_json::to_string(&keep.recalled_ids).unwrap_or_default();
+    let ids = ultron_json::to_json_string(&keep.recalled_ids);
     format!(
         "<source>\n{source}\n</source>\n\n<recalled>\n{recalled}\n</recalled>\n\n\
          Propose at most {MAX_FACTS} facts the agent should remember for future sessions: durable ones a future \
@@ -515,16 +516,16 @@ fn prompt(keep: &Keep) -> String {
 pub fn recalled_since_compaction(entries: &[Value]) -> (Vec<String>, String) {
     let start = entries
         .iter()
-        .rposition(|entry| entry["type"] == "compaction")
+        .rposition(|entry| entry.at("type").as_str() == Some("compaction"))
         .map_or(0, |at| at + 1);
     let mut ids: Vec<String> = Vec::new();
     let mut texts = Vec::new();
     for entry in &entries[start..] {
-        let message = &entry["message"];
-        if entry["type"] != "message" || message["role"] != "custom" || message["customType"] != RECALLED_MEMORY {
+        let message = &entry.at("message");
+        if entry.at("type").as_str() != Some("message") || message.at("role").as_str() != Some("custom") || message.at("customType").as_str() != Some(RECALLED_MEMORY) {
             continue;
         }
-        for id in message["details"]["ids"]
+        for id in message.at("details").at("ids")
             .as_array()
             .into_iter()
             .flatten()
@@ -534,7 +535,7 @@ pub fn recalled_since_compaction(entries: &[Value]) -> (Vec<String>, String) {
                 ids.push(id.to_string());
             }
         }
-        texts.push(message["content"].as_str().unwrap_or_default().to_string());
+        texts.push(message.at("content").as_str().unwrap_or_default().to_string());
     }
     (ids, texts.join("\n\n"))
 }
@@ -564,10 +565,10 @@ pub fn tail_keep(session_id: &str, cwd: &str, entries: &[Value]) -> Option<Keep>
 
 /// The keep of the newest compaction's summary, with the memories the segment it summarized showed.
 pub fn summary_keep(session_id: &str, cwd: &str, entries: &[Value]) -> Option<Keep> {
-    let at = entries.iter().rposition(|entry| entry["type"] == "compaction")?;
+    let at = entries.iter().rposition(|entry| entry.at("type").as_str() == Some("compaction"))?;
     let compaction = &entries[at];
-    let id = compaction["id"].as_str()?;
-    let summary = compaction["summary"]
+    let id = compaction.at("id").as_str()?;
+    let summary = compaction.at("summary")
         .as_str()
         .filter(|summary| !summary.trim().is_empty())?;
     let (recalled_ids, recalled_text) = recalled_since_compaction(&entries[..at]);
@@ -781,16 +782,16 @@ mod tests {
             briefs: Vec::new(),
         };
         let message = recall_message(&recalled, 7).unwrap();
-        let content = message["content"].as_str().unwrap();
+        let content = message.at("content").as_str().unwrap();
         let lines: Vec<&str> = content.lines().skip(1).collect();
         assert_eq!(lines[0], "- (project) Short. [memory m1]");
         assert_eq!(lines[1], format!("- (global) {}… [fact f2]", "x".repeat(ENTRY_CHARS)));
         assert_eq!(
-            message["details"],
+            *message.at("details"),
             json!({"ids": ["f1", "f2"], "scopes": ["project", "global"]})
         );
         assert_eq!(
-            (message["customType"].as_str(), message["timestamp"].as_u64()),
+            (message.at("customType").as_str(), message.at("timestamp").as_u64()),
             (Some(RECALLED_MEMORY), Some(7))
         );
         assert_eq!(recall_message(&Recalled::default(), 7), None);
@@ -806,7 +807,7 @@ mod tests {
             briefs: vec![project.clone(), user],
         };
         let message = recall_message(&recalled, 7).unwrap();
-        let content = message["content"].as_str().unwrap();
+        let content = message.at("content").as_str().unwrap();
         let (_, rest) = content.split_once("\n\n").unwrap();
         assert_eq!(
             rest,
@@ -815,14 +816,14 @@ mod tests {
              Recalled:\n- (project) Tests run under nice. [fact f1]"
         );
         assert_eq!(
-            message["details"],
+            *message.at("details"),
             json!({"ids": ["f1"], "scopes": ["project"], "digest": ["ultron-project-p1", "ultron-user-home"]})
         );
         let brief_only = Recalled {
             found: Vec::new(),
             briefs: vec![project],
         };
-        let content = recall_message(&brief_only, 7).unwrap()["content"].clone();
+        let content = recall_message(&brief_only, 7).unwrap().at("content").clone();
         assert!(content.as_str().unwrap().ends_with("- cargo nextest run"));
         let shown_now = shown(&[json!({"type": "message", "message": message})]);
         assert!(shown_now.digest, "a message with briefs counts as showing them");
@@ -839,7 +840,7 @@ mod tests {
             briefs: Vec::new(),
         };
         let message = recall_message(&recalled, 7).unwrap();
-        let content = message["content"].as_str().unwrap();
+        let content = message.at("content").as_str().unwrap();
         let mut lines = content.lines();
         assert!(lines.next().unwrap().ends_with(
             "An entry marked stale quoted file text that is no longer there: check it, then correct, invalidate or \
@@ -853,7 +854,7 @@ mod tests {
                 "- (project) Fresh. [fact f2]"
             ]
         );
-        assert_eq!(message["details"]["stale"], 1);
+        assert_eq!(message.at("details").at("stale").as_u64(), Some(1));
     }
 
     fn message(id: &str, message: Value) -> Value {
@@ -933,7 +934,7 @@ mod tests {
         assert_eq!(tail.through, "e39");
     }
 
-    use serde_json::Map;
+    use ultron_json::JsonMap as Map;
 
     const SOURCE: &str = "User: always run scripts/nextest.sh, never cargo test.\n\nAgent: Done.";
 
@@ -947,14 +948,14 @@ mod tests {
         fn namespace(&self) -> String {
             "fake://distill".into()
         }
-        fn scope_tags(&self) -> Map<String, Value> {
+        fn scope_tags(&self) -> Map {
             json!({"project": ["ultron:project:p1"]}).as_object().unwrap().clone()
         }
         fn recall(&self, _: &Value, _: &Signal) -> Result<Value, String> {
             Ok(json!({"results": []}))
         }
         fn retain(&self, request: &Value, _: &Signal) -> Result<Value, String> {
-            self.retains.lock().unwrap().push(request["items"][0].clone());
+            self.retains.lock().unwrap().push(request.at("items").idx(0).clone());
             Ok(json!({"success": true, "async": false}))
         }
         fn get(&self, document_id: &str, _: &Signal) -> Result<Value, String> {
@@ -964,9 +965,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .rev()
-                .find(|item| item["document_id"] == document_id)
+                .find(|item| item.at("document_id").as_str() == Some(document_id))
                 .cloned();
-            Ok(kept.map_or(Value::Null, |item| json!({"document_metadata": item["metadata"]})))
+            Ok(kept.map_or(Value::Null, |item| json!({"document_metadata": item.at("metadata")})))
         }
         fn delete(&self, _: &str, _: &Signal) -> Result<Value, String> {
             Err("UNSUPPORTED_API".into())
@@ -1091,8 +1092,8 @@ mod tests {
         let later = distill_and_store(&memory, &keep_of("e5", &[]), asked(reply, &count), &Signal::new());
         assert_eq!(later, Outcome::Kept(1), "a session that went on is distilled again");
         assert_eq!(
-            bank.retains.lock().unwrap()[0]["content"],
-            "- Run tests with scripts/nextest.sh."
+            bank.retains.lock().unwrap()[0].at("content").as_str(),
+            Some("- Run tests with scripts/nextest.sh.")
         );
     }
 

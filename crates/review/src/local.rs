@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use regex::Regex;
+use ultron_regex::Regex;
 
 use crate::github::PullRef;
 use crate::plan::{PlannedComment, ReviewPlan};
@@ -49,8 +49,11 @@ pub fn remote_matches(url: &str, host: &str, owner: &str, repo: &str) -> bool {
     let Some(found) = full.captures(url).or_else(|| scp.captures(url)) else {
         return false;
     };
-    found[1].to_lowercase() == host.to_lowercase()
-        && found[2].to_lowercase() == format!("{owner}/{repo}").to_lowercase()
+    let (Some(found_host), Some(found_repo)) = (found.get(1), found.get(2)) else {
+        return false;
+    };
+    found_host.as_str().to_lowercase() == host.to_lowercase()
+        && found_repo.as_str().to_lowercase() == format!("{owner}/{repo}").to_lowercase()
 }
 
 /// An existing local checkout of the repository under one of `roots` (`<root>/<repo>`), accepted only when one of
@@ -111,7 +114,10 @@ pub fn guide_mentions(text: &str, guide_names: &[String]) -> Vec<String> {
             if needle.contains('/') {
                 return lower.contains(&needle);
             }
-            let pattern = format!("(?:^|[^a-z0-9_.-]){}(?:$|[^a-z0-9_-])", regex::escape(&needle));
+            let pattern = format!(
+                "(?:^|[^a-z0-9_.-]){}(?:$|[^a-z0-9_-])",
+                ultron_regex::escape(&needle)
+            );
             Regex::new(&pattern).is_ok_and(|pattern| pattern.is_match(&lower))
         })
         .cloned()

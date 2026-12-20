@@ -3,13 +3,14 @@
 //! commands of the checkout). Every call is recorded with its argv, environment and stdin. No process is run.
 #![allow(dead_code, reason = "shared test helper used across integration test binaries")]
 
+use crate::common::JsonIndexExt;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use indexmap::IndexMap;
-use regex::Regex;
-use serde_json::{Value, json};
+use ai::OrderedMap as IndexMap;
+use ultron_regex::Regex;
+use ultron_json::JsonValue as Value;
 
 use review::accounts::{Account, TokenStore};
 use review::ban::{BanList, Bans};
@@ -200,19 +201,22 @@ impl FakePull {
     }
 
     fn json(&self) -> Value {
+        use crate::common::JsonIndexExt;
         let mut value = self.plain_json();
-        if !self.default_branch.is_empty() {
-            value["base"]["repo"] = json!({ "default_branch": self.default_branch });
+        if !self.default_branch.is_empty()
+            && let Some(base) = value.as_object_mut().and_then(|m| m.get_mut("base"))
+        {
+            base.set("repo", json!({ "default_branch": self.default_branch }));
         }
         if let Some(sha) = &self.merge_commit_sha {
-            value["merge_commit_sha"] = json!(sha);
+            value.set("merge_commit_sha", json!(sha));
         }
         if let Some(at) = &self.merged_at {
-            value["merged_at"] = json!(at);
+            value.set("merged_at", json!(at));
         }
         if self.additions + self.deletions > 0 {
-            value["additions"] = json!(self.additions);
-            value["deletions"] = json!(self.deletions);
+            value.set("additions", json!(self.additions));
+            value.set("deletions", json!(self.deletions));
         }
         value
     }
@@ -474,7 +478,7 @@ impl FakeHub {
                 body: call
                     .input
                     .as_ref()
-                    .map(|input| serde_json::from_str(input).expect("json input")),
+                    .map(|input| ultron_json::parse(input).expect("json input")),
                 env: call.env.clone(),
             });
         }
@@ -491,12 +495,15 @@ impl FakeHub {
             Some("status") => {
                 let mut hosts: IndexMap<String, Vec<Value>> = IndexMap::new();
                 for (login, host, _, active) in &state.accounts {
+                    if !hosts.contains_key(host) {
+                        hosts.insert(host.clone(), Vec::new());
+                    }
                     hosts
-                        .entry(host.clone())
-                        .or_default()
+                        .get_mut(host)
+                        .expect("just inserted")
                         .push(json!({ "login": login, "host": host, "state": "success", "active": active }));
                 }
-                ok(json!({ "hosts": hosts }).to_string())
+                ok(ultron_json::stringify_exact(&json!({ "hosts": hosts })))
             }
             Some("token") => {
                 let after = |flag: &str| {
@@ -558,7 +565,7 @@ impl FakeHub {
         let body: Value = options
             .input
             .as_ref()
-            .map_or(json!({}), |input| serde_json::from_str(input).expect("json input"));
+            .map_or(json!({}), |input| ultron_json::parse(input).expect("json input"));
         let page: u32 = query
             .split('&')
             .find_map(|pair| pair.strip_prefix("page="))
@@ -628,8 +635,12 @@ impl FakeHub {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                for pull in state.pulls.values_mut() {
-                    if pull.threads.values().any(|t| *t == id) && !pull.resolved.contains(&id) {
+                let pull_keys: Vec<String> = state.pulls.keys().cloned().collect();
+                for pull_key in pull_keys {
+                    if let Some(pull) = state.pulls.get_mut(&pull_key)
+                        && pull.threads.values().any(|t| *t == id)
+                        && !pull.resolved.contains(&id)
+                    {
                         pull.resolved.push(id.clone());
                     }
                 }
@@ -641,9 +652,9 @@ impl FakeHub {
             }
             let key = format!(
                 "{}/{}#{}",
-                variables["owner"].as_str().unwrap_or(""),
-                variables["repo"].as_str().unwrap_or(""),
-                variables["number"]
+                variables.k("owner").as_str().unwrap_or(""),
+                variables.k("repo").as_str().unwrap_or(""),
+                variables.k("number")
             );
             let notes = body
                 .get("query")
@@ -676,20 +687,24 @@ impl FakeHub {
         if let Some(found) = repository.captures(path) {
             return respond(
                 200,
-                Some(json!({ "full_name": format!("{}/{}", &found[1], &found[2]),
+                Some(json!({ "full_name": format!("{}/{}", found.get(1).unwrap().as_str(), found.get(2).unwrap().as_str()),
                     "permissions": { "pull": true, "push": state.can_push, "admin": false } })),
                 &[],
             );
         }
         let membership = Regex::new(r"^orgs/([^/]+)/teams/([^/]+)/memberships/([^/]+)$").expect("pattern");
         if let Some(found) = membership.captures(path) {
-            return match state.teams.get(&format!("{}/{}", &found[1], &found[2])) {
+            return match state.teams.get(&format!(
+                "{}/{}",
+                found.get(1).unwrap().as_str(),
+                found.get(2).unwrap().as_str()
+            )) {
                 None => respond(
                     403,
                     Some(json!({ "message": "Must have admin rights or read:org" })),
                     &[],
                 ),
-                Some(members) if members.iter().any(|m| *m == found[3]) => {
+                Some(members) if members.iter().any(|m| m == found.get(3).unwrap().as_str()) => {
                     respond(200, Some(json!({ "state": "active", "role": "member" })), &[])
                 }
                 Some(_) => respond(404, Some(json!({ "message": "Not Found" })), &[]),
@@ -700,7 +715,12 @@ impl FakeHub {
         let Some(found) = resource.captures(path) else {
             return respond(404, Some(json!({ "message": "Not Found" })), &[]);
         };
-        let (owner, repo, kind, id) = (&found[1], &found[2], &found[3], &found[4]);
+        let (owner, repo, kind, id) = (
+            found.get(1).unwrap().as_str(),
+            found.get(2).unwrap().as_str(),
+            found.get(3).unwrap().as_str(),
+            found.get(4).unwrap().as_str(),
+        );
         let rest = found.get(5).map_or("", |m| m.as_str());
         if kind == "commits" && rest == "pulls" {
             // The merged pull requests that brought the commit in: those it is the merge commit of.
@@ -746,7 +766,7 @@ impl FakeHub {
                     pull.issue_comments.push(FakeComment::new(
                         new_id,
                         &account,
-                        body["body"].as_str().unwrap_or(""),
+                        body.k("body").as_str().unwrap_or(""),
                         &stamp,
                     ));
                     respond(201, Some(json!({ "id": new_id })), &[])
@@ -770,7 +790,7 @@ impl FakeHub {
                     .collect(),
             )
         } else if rest == "reviews" && method == "POST" {
-            let event = body["event"].as_str().unwrap_or("").to_string();
+            let event = body.k("event").as_str().unwrap_or("").to_string();
             ids += 1;
             let review_id = ids;
             pull.reviews.push(FakeReview {
@@ -780,16 +800,16 @@ impl FakeHub {
                     .iter()
                     .find(|(e, _)| *e == event)
                     .map_or(event.clone(), |(_, s)| s.to_string()),
-                commit_id: body["commit_id"].as_str().unwrap_or("").into(),
+                commit_id: body.k("commit_id").as_str().unwrap_or("").into(),
                 submitted_at: stamp.clone(),
-                body: body["body"].as_str().unwrap_or("").into(),
+                body: body.k("body").as_str().unwrap_or("").into(),
             });
             pull.requested_reviewers.retain(|login| *login != account);
-            for item in body["comments"].as_array().cloned().unwrap_or_default() {
+            for item in body.k("comments").as_array().cloned().unwrap_or_default() {
                 let (path, line, text) = (
-                    item["path"].as_str().unwrap_or(""),
-                    item["line"].as_i64().unwrap_or(0),
-                    item["body"].as_str().unwrap_or(""),
+                    item.k("path").as_str().unwrap_or(""),
+                    item.k("line").as_i64().unwrap_or(0),
+                    item.k("body").as_str().unwrap_or(""),
                 );
                 if !can_keep(path, line, text) {
                     continue;
@@ -840,10 +860,10 @@ impl FakeHub {
             pull.review_comments.push(FakeComment {
                 id: new_id,
                 user: account.clone(),
-                body: body["body"].as_str().unwrap_or("").into(),
+                body: body.k("body").as_str().unwrap_or("").into(),
                 created_at: stamp,
-                path: body["path"].as_str().map(String::from),
-                line: body["line"].as_i64(),
+                path: body.k("path").as_str().map(String::from),
+                line: body.k("line").as_i64(),
                 ..FakeComment::default()
             });
             pull.threads.insert(new_id, format!("PRRT_{new_id}"));
@@ -1025,7 +1045,9 @@ pub fn engine_result(partial: Value) -> Value {
         "diffLines": { "calc.py": [[1, 6]] },
     });
     if let (Value::Object(base), Value::Object(partial)) = (&mut base, partial) {
-        base.extend(partial);
+        for (k, v) in partial {
+            base.insert(k, v);
+        }
     }
     base
 }
@@ -1088,9 +1110,10 @@ impl ReviewEngine for FakeEngine {
                 .and_then(Value::as_str)
                 .map(|p| std::fs::read_to_string(p).expect("diff"))
         };
-        recorded["diff"] = json!(read("diffPath").unwrap_or_default());
+        use crate::common::JsonIndexExt;
+        recorded.set("diff", json!(read("diffPath").unwrap_or_default()));
         if let Some(earlier) = read("earlierDiffPath") {
-            recorded["earlierDiff"] = json!(earlier);
+            recorded.set("earlierDiff", json!(earlier));
         }
         self.specs.lock().expect("specs").push(recorded);
         if let Some(hook) = self.on_review.lock().expect("hook").as_ref() {
@@ -1106,7 +1129,7 @@ impl ReviewEngine for FakeEngine {
 }
 
 pub struct Context {
-    pub dir: tempfile::TempDir,
+    pub dir: crate::common::TempDir,
     pub hub: Arc<FakeHub>,
     pub token: String,
     pub engine: Arc<FakeEngine>,
@@ -1143,13 +1166,13 @@ impl Context {
 /// The recorded Ultron logo (`fixtures/settings.json`).
 pub fn logo() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/settings.json");
-    let settings: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("settings.json")).expect("json");
-    settings["logo"].as_str().expect("logo").to_string()
+    let settings: Value = ultron_json::parse(&std::fs::read_to_string(path).expect("settings.json")).expect("json");
+    settings.k("logo").as_str().expect("logo").to_string()
 }
 
 /// The TypeScript test's `setup()`: a fake hub with the reviewing account, a scripted engine, state in a temp dir.
 pub fn setup(settings: Value, engine: Option<Arc<FakeEngine>>) -> Context {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::common::tempdir().expect("tempdir");
     let hub = FakeHub::new();
     let token = hub.add_account(BOT, "github.com", true);
     let engine = engine.unwrap_or_else(|| FakeEngine::new(Vec::new()));
@@ -1167,7 +1190,7 @@ pub fn setup(settings: Value, engine: Option<Arc<FakeEngine>>) -> Context {
             }
         }
     }
-    let settings: AutoreviewSettings = serde_json::from_value(merged).expect("settings");
+    let settings: AutoreviewSettings = crate::common::from_value(merged).expect("settings");
     let config = resolve_config(&settings, &ModelFallbacks::default(), &logo());
     let logs = Arc::new(Mutex::new(Vec::new()));
     let sink = logs.clone();

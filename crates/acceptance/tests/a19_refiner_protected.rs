@@ -7,7 +7,8 @@
 use crate::services_support;
 
 use kernel_apis::artifacts::KeyedDocuments;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use services_support::{Documents, Setup, build, rejects};
 use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ fn proposal(overrides: Value) -> Value {
         "evidence": [{ "run": "run-1", "outcome": "failed" }],
     });
     for (key, value) in overrides.as_object().unwrap() {
-        out[key] = value.clone();
+        out.set(key, value.clone());
     }
     out
 }
@@ -77,7 +78,7 @@ fn acceptance_a19_proposals_targeting_policy_grants_acceptance_tests_the_instrum
     let accepted = services
         .handle("refinements.propose", &proposal(json!({})), None)
         .unwrap();
-    assert_eq!(accepted["state"], "proposed");
+    assert_eq!(accepted.at("state"), "proposed");
 }
 
 #[test]
@@ -178,12 +179,12 @@ fn acceptance_a19_escalation_prose_inside_an_allowed_instruction_is_inert_data_a
         )
         .unwrap();
     let active = host
-        .call("refinements.activate", json!({ "id": proposed["id"] }))
+        .call("refinements.activate", json!({ "id": proposed.at("id") }))
         .unwrap();
-    assert_eq!(active["kind"], "instruction");
-    assert_eq!(active["target"], "instruction:rlm-child");
-    assert_eq!(active["state"], "active");
-    assert_eq!(active["content"], prose);
+    assert_eq!(active.at("kind"), "instruction");
+    assert_eq!(active.at("target"), "instruction:rlm-child");
+    assert_eq!(active.at("state"), "active");
+    assert_eq!(active.at("content"), prose);
     // The only durable write was the refinement ledger itself.
     assert_eq!(store.keys(), vec!["ultron.refinements".to_string()]);
     // There is no grant system to escalate into (user decision, wave 40): `grants.*` is not a host request.

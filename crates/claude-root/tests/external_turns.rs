@@ -8,7 +8,8 @@
 use ai::AbortSignal;
 use claude_root::external_root::{CellRunner, EventSource, ExternalRoot, RootHost};
 use delegation::host::{ChildRun, Delegation, DelegationOptions};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -79,7 +80,7 @@ fn controller(running: u64, exhausted: Option<&str>, nudge: u64, skill: u64) -> 
 }
 
 fn text(result: &claude_root::external_root::CellResult) -> String {
-    result.content[0]["text"].as_str().unwrap().to_string()
+    result.content[0].at("text").as_str().unwrap().to_string()
 }
 
 #[test]
@@ -224,7 +225,7 @@ fn claude_root_subagent_root_spawns_only_within_its_allowance_and_relays_its_ver
     let runs: Runs = Arc::default();
     let no_depth = host(Arc::clone(&runs));
     no_depth.set_root_spawn(1, Some(0));
-    let relayed: Arc<Mutex<Vec<Map<String, Value>>>> = Arc::default();
+    let relayed: Arc<Mutex<Vec<Map>>> = Arc::default();
     let seen = relayed.clone();
     no_depth.set_root_finish(Arc::new(move |payload| {
         seen.lock().unwrap().push(payload);
@@ -262,11 +263,11 @@ fn claude_root_subagent_root_spawns_only_within_its_allowance_and_relays_its_ver
             .contains("too deep here: at most 1")
     );
     assert_eq!(
-        spawn(&with_depth, json!({"name": "x", "depth": 1})).unwrap()["name"],
-        "x"
+        spawn(&with_depth, json!({"name": "x", "depth": 1})).unwrap().at("name").as_str(),
+        Some("x")
     );
     // The child is two levels down (one above the root) and may create one more.
-    let id = spawn(&with_depth, json!({"name": "y", "depth": 1})).unwrap()["rlm_child_id"].clone();
+    let id = spawn(&with_depth, json!({"name": "y", "depth": 1})).unwrap().at("rlm_child_id").clone();
     with_depth.wait(&[id.as_str().unwrap().to_string()], None);
     assert!(
         runs.lock().unwrap().contains(&("y".into(), 2, 1, None)),
@@ -296,11 +297,11 @@ fn claude_root_harness_lane_children_get_the_configured_child_model() {
     let host = host(Arc::clone(&runs));
     host.set_child_model(Arc::new(|| Some("cliproxyapi/glm-5.3-flash".into())));
     assert_eq!(
-        spawn(&host, json!({"name": "x"})).unwrap()["model"],
-        "cliproxyapi/glm-5.3-flash"
+        spawn(&host, json!({"name": "x"})).unwrap().at("model").as_str(),
+        Some("cliproxyapi/glm-5.3-flash")
     );
     assert_eq!(
-        spawn(&host, json!({"name": "y", "model": "other/m"})).unwrap()["model"],
-        "other/m"
+        spawn(&host, json!({"name": "y", "model": "other/m"})).unwrap().at("model").as_str(),
+        Some("other/m")
     );
 }

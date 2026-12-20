@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn claude_root_cancelled_child_returns_once_claude_exits_on_sigterm() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let claude = dir.path().join("claude");
     // Reads its prompt, writes one stream line, then waits as `claude -p` would for a model reply (SIGTERM ends it).
     std::fs::write(

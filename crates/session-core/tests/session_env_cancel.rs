@@ -13,8 +13,9 @@
 //! second FIFO nobody writes. Nothing here signals a process: the host stops what it started, and a command still
 //! blocked when a test fails is released by opening its FIFO (the reader then sees end of file).
 
+use crate::common::JsonExt;
 use lanes::CellOutcome;
-use serde_json::json;
+
 use session_core::RunEnv;
 use session_core::compose::{CELL_CANCELLED_SHELL, Runtime, Services, Stack};
 use std::io::Read;
@@ -72,7 +73,7 @@ fn stack(root: &Path) -> Arc<Stack> {
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     let model = ai::models::builtin_models("anthropic").next().unwrap().clone();
@@ -175,7 +176,7 @@ fn cancel_while_blocked(stack: &Stack, code: &str, blocker: &Blocker) -> (String
 
 #[test]
 fn session_core_w16f_kernel_cell_bash_and_host_bash_take_path_from_the_session_env() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let stack = stack(&root);
     let bin = root.join("bin").display().to_string();
@@ -232,13 +233,13 @@ fn session_core_w16f_kernel_cell_bash_and_host_bash_take_path_from_the_session_e
         .host
         .user_bash("w16tool; command -v ls || echo missing", &signal, &mut |_| {})
         .unwrap();
-    assert_eq!(ran["output"], "fake-session-tool\nmissing\n");
+    assert_eq!(ran.at("output").as_str(), Some("fake-session-tool\nmissing\n"));
     stack.close();
 }
 
 #[test]
 fn session_core_w16f_cancelling_a_cell_stops_its_blocking_bash_and_keeps_the_lane_kernel_and_variables() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let stack = stack(&root);
     let kernel_pid = run(&stack, "main", "import os\nx = 41\nos.getpid()");
@@ -263,7 +264,7 @@ fn session_core_w16f_cancelling_a_cell_stops_its_blocking_bash_and_keeps_the_lan
 
 #[test]
 fn session_core_w16f_cancelling_a_cell_stops_a_default_bash_and_a_job_it_waits_on() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let stack = stack(&root);
     let kernel_pid = run(&stack, "main", "import os\nx = 1\nos.getpid()");
@@ -298,7 +299,7 @@ fn session_core_w16f_cancelling_a_cell_stops_a_default_bash_and_a_job_it_waits_o
 
 #[test]
 fn session_core_w16f_a_job_of_a_cell_that_ended_keeps_running_when_a_later_cell_is_cancelled() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let stack = stack(&root);
     let kept = Blocker::new(&root, "kept");

@@ -8,30 +8,30 @@
 //! - the image budget (`ULTRON_CONTEXT_IMAGES`) replaces the oldest tool-result images of a request by a note;
 //! - the tool-round nudge (`ULTRON_TOOL_ROUNDS_NUDGE`) steers the root after its third tool round.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
-use base64::Engine;
+
 use p_session_support::{Setup, actor, in_order, invalid, overloaded, text, tool, tool_results, user_texts};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::sync::LazyLock;
 
 static FIXTURE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../fixtures/session_features.json")).expect("fixture parses"));
+    LazyLock::new(|| ultron_json::from_json_str(include_str!("../fixtures/session_features.json")).expect("fixture parses"));
 
 fn case(name: &str) -> &'static Value {
-    &FIXTURE["cases"][name]
+    FIXTURE.at("cases").at(name)
 }
 
 /// The files a case wrote in the working directory, as recorded.
 fn files(name: &str) -> Vec<(&'static str, Vec<u8>)> {
-    case(name)["files"]
+    case(name).at("files")
         .as_object()
         .into_iter()
         .flatten()
         .map(|(file, data)| {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data.as_str().unwrap())
+            let bytes = ultron_encoding::base64::decode_standard(data.as_str().unwrap())
                 .unwrap();
             (&*Box::leak(file.clone().into_boxed_str()), bytes)
         })
@@ -43,15 +43,15 @@ fn rpc_retry_events(a: &p_session_support::Actor) -> Vec<Value> {
     a.events
         .all()
         .iter()
-        .filter_map(|e| match e["type"].as_str() {
+        .filter_map(|e| match e.at("type").as_str() {
             Some("retry_scheduled") => Some(json!({
-                "type": "auto_retry_start", "attempt": e["attempt"], "maxAttempts": e["maxAttempts"],
-                "delayMs": e["delayMs"], "errorMessage": e["errorMessage"],
+                "type": "auto_retry_start", "attempt": e.at("attempt"), "maxAttempts": e.at("maxAttempts"),
+                "delayMs": e.at("delayMs"), "errorMessage": e.at("errorMessage"),
             })),
             Some("retry_end") => {
-                let mut end = json!({"type": "auto_retry_end", "success": e["success"], "attempt": e["attempt"]});
+                let mut end = json!({"type": "auto_retry_end", "success": e.at("success"), "attempt": e.at("attempt")});
                 if let Some(error) = e.get("finalError") {
-                    end["finalError"] = error.clone();
+                    end.set("finalError", error.clone());
                 }
                 Some(end)
             }
@@ -63,10 +63,10 @@ fn rpc_retry_events(a: &p_session_support::Actor) -> Vec<Value> {
 /// The ids of a retry-wait state become placeholders (checked separately), its time 0.
 fn scrub_wait(wait: &Value) -> Value {
     let mut wait = wait.clone();
-    wait["notBefore"] = json!(0);
-    wait["latestAssistantEntryId"] = json!("<answer>");
-    wait["generationContext"]["stepId"] = json!("<step>");
-    wait["generationContext"]["triggerEntryId"] = json!("<prompt>");
+    wait.set("notBefore", json!(0));
+    wait.set("latestAssistantEntryId", json!("<answer>"));
+    if let Some(gc) = wait.get_mut("generationContext") { gc.set("stepId", json!("<step>")); }
+    if let Some(gc) = wait.get_mut("generationContext") { gc.set("triggerEntryId", json!("<prompt>")); }
     wait
 }
 
@@ -88,9 +88,9 @@ fn retry_case(name: &str, replies: Vec<String>, set_off: bool) {
         a.call(Op::SetAutoRetry(false)).unwrap();
     }
     a.prompt("hello");
-    assert_eq!(json!(rpc_retry_events(&a)), expected["events"], "{name}: events");
+    assert_eq!(&json!(rpc_retry_events(&a)), expected.at("events"), "{name}: events");
     let states = a.op_states();
-    let mut ats: Vec<Value> = states.iter().map(|s| s["at"].clone()).collect();
+    let mut ats: Vec<Value> = states.iter().map(|s| s.at("at").clone()).collect();
     // The error answer the run ends with commits with Rust's own last state (`assistant.failed`); TypeScript holds
     // it for the terminal transaction.
     if name != "retry-then-answer" {
@@ -100,33 +100,33 @@ fn retry_case(name: &str, replies: Vec<String>, set_off: bool) {
             "{name}: the error answer commits"
         );
     }
-    assert_eq!(json!(ats), expected["states"], "{name}: states");
-    let waits: Vec<&Value> = states.iter().filter(|s| s["at"] == "assistant.retry_wait").collect();
-    let expected_waits = expected["retryWaits"].as_array().unwrap();
+    assert_eq!(&json!(ats), expected.at("states"), "{name}: states");
+    let waits: Vec<&Value> = states.iter().filter(|s| s.at("at").as_str() == Some("assistant.retry_wait")).collect();
+    let expected_waits = expected.at("retryWaits").as_array().unwrap();
     assert_eq!(waits.len(), expected_waits.len(), "{name}: waits");
     for (wait, expected) in waits.iter().zip(expected_waits) {
         assert_eq!(scrub_wait(wait), scrub_wait(expected), "{name}: retry wait");
         // The same step is retried: the attempt before and after the wait share its step id.
         let steps: Vec<&Value> = states
             .iter()
-            .filter(|s| s["at"] == "assistant.effect_pending")
-            .map(|s| &s["generationContext"]["stepId"])
+            .filter(|s| s.at("at").as_str() == Some("assistant.effect_pending"))
+            .map(|s| s.at("generationContext").at("stepId"))
             .collect();
         assert!(
-            steps.iter().all(|s| **s == wait["generationContext"]["stepId"]),
+            steps.iter().all(|s| *s == wait.at("generationContext").at("stepId")),
             "{steps:?}"
         );
         // The answer it waits after is the error that committed.
         let writes = a.writes();
         assert!(
             writes.iter().any(
-                |w| w.to_string().contains(wait["latestAssistantEntryId"].as_str().unwrap())
+                |w| w.to_string().contains(wait.at("latestAssistantEntryId").as_str().unwrap())
                     && w.to_string().contains("\"stopReason\":\"error\"")
             ),
             "{name}: the waited-after answer is the error entry"
         );
     }
-    if let Some(requests) = expected["requests"].as_u64() {
+    if let Some(requests) = expected.at("requests").as_u64() {
         assert_eq!(a.requests().len() as u64, requests, "{name}: requests");
     }
     if let Some(answer) = expected.get("answer") {
@@ -180,11 +180,11 @@ fn session_core_abort_retry_aborts_a_run_waiting_to_retry() {
     };
     let scheduled = a.wait_event("retry_scheduled");
     // `retryDelayMs` caps the wait at `maxAgentDelayMs`.
-    assert_eq!(scheduled["delayMs"], 60000);
+    assert_eq!(scheduled.at("delayMs").as_u64(), Some(60000));
     a.call(Op::AbortRetry).unwrap();
     let ended = done.recv_timeout(p_session_support::HANG).unwrap().unwrap().unwrap();
-    assert_eq!(ended["error"], Value::Null, "{ended}");
-    assert_eq!(a.events("run_end").pop().unwrap()["status"], "aborted");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
+    assert_eq!(a.events("run_end").pop().unwrap().at("status").as_str(), Some("aborted"));
     assert_eq!(a.requests().len(), 1);
     assert!(a.events("retry_start").is_empty());
 }
@@ -200,10 +200,10 @@ fn session_core_find_models_answers_the_available_models_like_typescript() {
     let (host, found) = output.split_once('\n').unwrap();
     // The host's answer matches TypeScript's; the fixture's second line is TypeScript's `[]` (it read `models` from
     // a plain list), which `rlm.find_models` no longer copies.
-    let recorded = case("find-models")["toolResults"][0].as_str().unwrap();
+    let recorded = case("find-models").at("toolResults").idx(0).as_str().unwrap();
     assert_eq!(host, recorded.split_once('\n').unwrap().0);
-    let all: Vec<Value> = serde_json::from_str(host).unwrap();
-    let found: Vec<Value> = serde_json::from_str(found.trim_end()).unwrap();
+    let all: Vec<Value> = ultron_json::from_json_str(host).unwrap();
+    let found: Vec<Value> = ultron_json::from_json_str(found.trim_end()).unwrap();
     assert!(!found.is_empty());
     assert_eq!(found, all[..8.min(all.len())]);
 }
@@ -219,15 +219,15 @@ fn session_core_find_models_filters_by_every_query_word() {
         .as_str()
         .unwrap()
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect();
     assert_eq!(lines[0].len(), 2, "{:?}", lines[0]);
     assert!(
-        lines[0].iter().all(|m| m["id"].as_str().unwrap().contains("opus")),
+        lines[0].iter().all(|m| m.at("id").as_str().unwrap().contains("opus")),
         "{:?}",
         lines[0]
     );
-    let ids: Vec<&str> = lines[1].iter().map(|m| m["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = lines[1].iter().map(|m| m.at("id").as_str().unwrap()).collect();
     assert_eq!(ids, ["claude-sonnet-5-5"]);
 }
 
@@ -262,19 +262,17 @@ fn session_core_view_image_attaches_the_image_to_the_tool_result_like_typescript
         },
     );
     a.prompt("look at chart.png");
-    assert_eq!(json!(tool_results(&a.requests()[1])), case("view-image")["toolResults"]);
+    assert_eq!(&json!(tool_results(&a.requests()[1])), case("view-image").at("toolResults"));
     // The transcript keeps Pi's shape: the text, then the image.
     let messages = a.call(Op::Messages).unwrap().unwrap();
     let result = messages
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["role"] == "toolResult")
+        .find(|m| m.at("role").as_str() == Some("toolResult"))
         .unwrap()
         .clone();
-    assert_eq!(
-        result["content"][1],
-        json!({"type": "image", "data": case("view-image")["png"], "mimeType": "image/png"})
+    assert_eq!(*(result.at("content").idx(1)), json!({"type": "image", "data": case("view-image").at("png"), "mimeType": "image/png"})
     );
 }
 
@@ -296,7 +294,7 @@ fn session_core_image_budget_replaces_the_oldest_images_like_typescript() {
     a.prompt("look at the images");
     assert_eq!(
         json!(tool_results(&a.requests()[3])),
-        case("image-budget")["toolResults"]
+        *case("image-budget").at("toolResults")
     );
 }
 
@@ -317,6 +315,6 @@ fn session_core_tool_round_nudge_steers_the_root_to_answer_like_typescript() {
     a.prompt("research something open-ended");
     let expected = case("tool-round-nudge");
     let texts: Vec<Value> = a.requests().iter().map(|r| json!(user_texts(r))).collect();
-    assert_eq!(json!(texts), expected["userTexts"]);
-    assert_eq!(a.last_text(), expected["answer"]);
+    assert_eq!(&json!(texts), expected.at("userTexts"));
+    assert_eq!(&a.last_text(), expected.at("answer"));
 }

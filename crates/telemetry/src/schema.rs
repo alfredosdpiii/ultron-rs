@@ -1,6 +1,7 @@
-use rusqlite::Connection;
 use std::path::Path;
-use std::time::Duration;
+use ultron_sqlite::Connection;
+
+const BUSY_TIMEOUT_MS: usize = 5_000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS ingested_files (
@@ -65,18 +66,28 @@ CREATE INDEX IF NOT EXISTS actions_normalized_command ON actions(normalized_comm
 CREATE INDEX IF NOT EXISTS ingested_files_session ON ingested_files(session_id);
 ";
 
-pub(crate) fn db(error: rusqlite::Error) -> String {
+pub(crate) fn db(error: ultron_sqlite::Error) -> String {
     format!("Telemetry database error: {error}")
 }
 
-/// The telemetry store at `path` (created with its parent directories), in WAL mode with the schema in place.
+macro_rules! sql_params {
+    ($($value:expr),* $(,)?) => {
+        &[$(ultron_sqlite::Value::from($value)),*]
+    };
+}
+
+pub(crate) use sql_params;
+
+/// Opens the telemetry store at `path`, creating parent directories and enabling WAL mode.
 pub fn open(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
     }
+
     let conn = Connection::open(path).map_err(db)?;
-    conn.busy_timeout(Duration::from_secs(5)).map_err(db)?;
-    conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
+    conn.busy_timeout(BUSY_TIMEOUT_MS).map_err(db)?;
+    conn.query_row("PRAGMA journal_mode=WAL", &[], |row| row.get::<String>(0))
         .map_err(db)?;
     init(&conn)?;
     Ok(conn)

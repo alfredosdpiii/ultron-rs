@@ -14,7 +14,8 @@
 use crate::common;
 
 use common::{HANG, Install, Provider, Reply, Request};
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 use std::time::Duration;
 
@@ -38,9 +39,9 @@ fn last_user(request: &Request) -> String {
 
 /// The text of the last message when it is a tool result.
 fn last_tool_result(request: &Request) -> Option<String> {
-    let messages = request.body["messages"].as_array()?;
+    let messages = request.body.at("messages").as_array()?;
     let last = messages.last()?;
-    (last["role"] == "tool").then(|| request.tool_results().last().cloned().unwrap_or_default())
+    (last.at("role") == "tool").then(|| request.tool_results().last().cloned().unwrap_or_default())
 }
 
 /// Model turns already in the request (its assistant messages).
@@ -86,7 +87,7 @@ fn job_script(request: &Request) -> Reply {
 }
 
 fn count(client: &cli::rpc::client::RpcClient, kind: &str) -> usize {
-    client.transcript.iter().filter(|l| l["type"] == kind).count()
+    client.transcript.iter().filter(|l| l.at("type") == kind).count()
 }
 
 /// Read RPC lines until `n` events of `kind` arrived in total.
@@ -94,7 +95,7 @@ fn wait_events(client: &mut cli::rpc::client::RpcClient, kind: &str, n: usize) {
     while count(client, kind) < n {
         client.mark();
         client
-            .wait_for(&|l| l["type"] == kind, HANG)
+            .wait_for(&|l| l.at("type") == kind, HANG)
             .unwrap_or_else(|e| panic!("waiting for {kind} #{n}: {e}"));
     }
 }
@@ -106,7 +107,7 @@ fn settled(install: &Install, client: &mut cli::rpc::client::RpcClient) {
     common::wait_until("the session has no pending work", || {
         client
             .get_state()
-            .is_ok_and(|s| s["isStreaming"] == false && s["pendingMessageCount"] == 0)
+            .is_ok_and(|s| s.at("isStreaming") == false && s.at("pendingMessageCount") == 0)
     });
 }
 
@@ -151,7 +152,7 @@ fn acceptance_a56_a_slow_job_does_not_block_the_turn_and_its_completion_event_re
     assert!(
         messages
             .iter()
-            .any(|m| m["role"] == "custom" && m["customType"] == "ultron-runtime-event" && m["display"] == true),
+            .any(|m| m.at("role") == "custom" && m.at("customType") == "ultron-runtime-event" && m.at("display") == true),
         "{messages:#?}"
     );
     // Nothing loops: no further runs after the model answered the event.
@@ -271,10 +272,10 @@ fn acceptance_a56_each_root_request_extends_the_previous_one_byte_for_byte_event
     let bodies: Vec<&Value> = requests.iter().map(|r| &r.body).collect();
     for index in 1..bodies.len() {
         let (previous, current) = (bodies[index - 1], bodies[index]);
-        assert_eq!(current["tools"].to_string(), previous["tools"].to_string());
+        assert_eq!(current.at("tools").to_string(), previous.at("tools").to_string());
         let (old, new) = (
-            previous["messages"].as_array().unwrap(),
-            current["messages"].as_array().unwrap(),
+            previous.at("messages").as_array().unwrap(),
+            current.at("messages").as_array().unwrap(),
         );
         assert!(new.len() > old.len(), "request {index} does not extend the previous");
         let prefix: Vec<String> = new[..old.len()].iter().map(Value::to_string).collect();
@@ -282,7 +283,7 @@ fn acceptance_a56_each_root_request_extends_the_previous_one_byte_for_byte_event
         assert_eq!(prefix, before, "request {index} rewrote earlier messages");
     }
     // The serialized request itself shares the prefix up to the end of the previous request's messages.
-    let last_previous = bodies[3]["messages"].as_array().unwrap().last().unwrap().to_string();
+    let last_previous = bodies[3].at("messages").as_array().unwrap().last().unwrap().to_string();
     let (raw3, raw4) = (&requests[3].raw, &requests[4].raw);
     let at4 = raw4
         .find(&last_previous)
@@ -312,13 +313,13 @@ fn acceptance_a56_a_completion_during_a_running_turn_is_delivered_at_the_next_bo
     let mut client = install.rpc(&["--no-session"], &[]);
     client.mark();
     client
-        .send(serde_json::json!({"type": "prompt", "message": "STEER: start a job, then do other work"}))
+        .send(json!({"type": "prompt", "message": "STEER: start a job, then do other work"}))
         .unwrap();
     client
         .wait_for(
             &|l| {
-                l["type"] == "queue_update"
-                    && l["steering"]
+                l.at("type") == "queue_update"
+                    && l.at("steering")
                         .as_array()
                         .is_some_and(|s| s.iter().any(|m| m.to_string().contains("job_done")))
             },
@@ -333,8 +334,8 @@ fn acceptance_a56_a_completion_during_a_running_turn_is_delivered_at_the_next_bo
     );
     // The event followed the second cell's result in the same run.
     let requests = provider.requests();
-    let last = requests.last().unwrap().body["messages"].as_array().unwrap().clone();
-    assert_eq!(last[last.len() - 2]["role"], "tool", "{last:#?}");
+    let last = requests.last().unwrap().body.at("messages").as_array().unwrap().clone();
+    assert_eq!(last[last.len() - 2].at("role"), "tool", "{last:#?}");
     settled(&install, &mut client);
     assert_eq!(count(&client, "agent_start"), 1);
     assert_eq!(provider.requests().len(), 3);
@@ -373,7 +374,7 @@ fn acceptance_a56_a_spent_turn_budget_turns_the_reinvocation_into_quiet_delivery
     common::wait_until("the event is kept for the next run", || {
         client
             .get_messages()
-            .is_ok_and(|m| m.iter().any(|m| m["customType"] == "ultron-runtime-event"))
+            .is_ok_and(|m| m.iter().any(|m| m.at("customType") == "ultron-runtime-event"))
     });
     settled(&install, &mut client);
     assert_eq!(count(&client, "agent_start"), 1);
@@ -407,7 +408,7 @@ fn acceptance_a56_esc_on_the_turn_stops_its_job_and_the_completion_never_restart
     let mut client = install.rpc(&["--no-session"], &[]);
     client.mark();
     client
-        .send(serde_json::json!({"type": "prompt", "message": "ABORT: start a long job then wait"}))
+        .send(json!({"type": "prompt", "message": "ABORT: start a long job then wait"}))
         .unwrap();
     let waiting = install.project().join("waiting");
     let deadline = std::time::Instant::now() + HANG;
@@ -426,7 +427,7 @@ fn acceptance_a56_esc_on_the_turn_stops_its_job_and_the_completion_never_restart
         .find(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c == b"sleep\x003017\x00"))
         .expect("the job's process");
     assert!(alive(pid));
-    client.send(serde_json::json!({"type": "abort"})).unwrap();
+    client.send(json!({"type": "abort"})).unwrap();
     wait_events(&mut client, "agent_end", 1);
     common::wait_until("the job's process is gone", || !alive(pid));
     settled(&install, &mut client);

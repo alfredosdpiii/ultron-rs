@@ -2,8 +2,9 @@
 //! state.ts, state-codec.ts, wire.ts): singleton services whose members are methods or replicated JSON states, one
 //! endpoint per consumer owning its subscriptions, and the per-subscription wire encoder the server applies.
 
+use crate::json_ext::JsonExt;
 use chord_delta::{Encoder, Op};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -105,7 +106,7 @@ impl State {
     /// whole branch, and every streamed token changed the lane.
     pub fn change_beside(&self, aside: &str, mutate: impl FnOnce(&mut Value)) {
         let mut inner = self.lock();
-        let Some(kept) = inner.value.pointer_mut(aside).map(Value::take) else {
+        let Some(kept) = inner.value.pointer_mut(aside).map(JsonExt::take_value) else {
             drop(inner);
             return self.change(mutate);
         };
@@ -455,10 +456,11 @@ impl WireEncoder {
         let mut instance = instance.clone();
         if let Some(members) = instance.get_mut("members").and_then(Value::as_array_mut) {
             for member in members {
-                if member["kind"] == "state" {
-                    let name = member["name"].as_str().unwrap_or_default().to_string();
+                if member.at("kind").as_str() == Some("state") {
+                    let name = member.at("name").as_str().unwrap_or_default().to_string();
                     let encoder = self.members.entry(name).or_default();
-                    member["ops"] = encode_ops(encoder, &member["ops"])?;
+                    let ops = encode_ops(encoder, member.at("ops"))?;
+                    member.set("ops", ops);
                 }
             }
         }
@@ -478,18 +480,20 @@ impl WireEncoder {
 
     pub fn encode_update(&mut self, update: &Value) -> Result<Value, String> {
         let mut update = update.clone();
-        match update["type"].as_str() {
+        match update.at("type").as_str() {
             Some("state") => {
-                let member = update["member"].as_str().unwrap_or_default().to_string();
+                let member = update.at("member").as_str().unwrap_or_default().to_string();
                 let encoder = self
                     .members
                     .get_mut(&member)
                     .ok_or_else(|| format!("Unknown service state {member}"))?;
-                update["ops"] = encode_ops(encoder, &update["ops"])?;
+                let ops = encode_ops(encoder, update.at("ops"))?;
+                update.set("ops", ops);
             }
             Some("replaced") => {
                 self.members.clear();
-                update["snapshot"] = self.encode_instance(&update["snapshot"])?;
+                let snap = self.encode_instance(update.at("snapshot"))?;
+                update.set("snapshot", snap);
             }
             Some("unavailable") => self.members.clear(),
             _ => {}

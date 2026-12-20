@@ -1,4 +1,4 @@
-//! Cache path resolution, filesystem stat fingerprints, and bounded parallel work-stealing scanner.
+//! Cache path resolution, filesystem stat fingerprints, and bounded parallel scanner.
 
 use super::{DirFingerprint, FileFingerprint};
 use std::ffi::OsStr;
@@ -92,13 +92,15 @@ fn env_agent_cache_dir(home: Option<&Path>) -> Option<PathBuf> {
 
 fn default_agent_cache_dir(home: Option<&Path>, root_key: &str) -> Option<PathBuf> {
     let default_agent = home?.join(config::paths::AGENT_CONFIG_DIR_NAME).join("agent");
-    let canonical_agent = fs::canonicalize(&default_agent).unwrap_or_else(|_| default_agent.clone());
+    let canonical_agent =
+        fs::canonicalize(&default_agent).unwrap_or_else(|_| default_agent.clone());
     let canonical_root = Path::new(root_key);
-    let under_agent = canonical_root.starts_with(&canonical_agent) || canonical_root.starts_with(&default_agent);
+    let under_agent =
+        canonical_root.starts_with(&canonical_agent) || canonical_root.starts_with(&default_agent);
     under_agent.then(|| default_agent.join("cache").join("session-index"))
 }
 
-/// Keep directories named `sessions` free of non-directory entries (some callers iterate every entry as a dir).
+/// Keep directories named `sessions` free of non-directory entries.
 fn sessions_parent_cache_dir(root: &Path) -> Option<PathBuf> {
     if root.file_name() != Some(OsStr::new("sessions")) {
         return None;
@@ -131,14 +133,18 @@ impl CacheLayout {
     pub(super) fn meta_path(&self) -> PathBuf {
         match self {
             Self::ExternalDir { dir, root_hash } => dir.join(format!("{root_hash}.meta.idx")),
-            Self::RootDotfiles { root, root_hash } => root.join(format!(".ultron-session-meta-{root_hash}.idx")),
+            Self::RootDotfiles { root, root_hash } => {
+                root.join(format!(".ultron-session-meta-{root_hash}.idx"))
+            }
         }
     }
 
     pub(super) fn details_path(&self, dir_name: &str) -> PathBuf {
         let dir_hash = &jsrt::hash::sha256_hex(dir_name.as_bytes())[..16];
         match self {
-            Self::ExternalDir { dir, root_hash } => dir.join(format!("{root_hash}.details.{dir_hash}.idx")),
+            Self::ExternalDir { dir, root_hash } => {
+                dir.join(format!("{root_hash}.details.{dir_hash}.idx"))
+            }
             Self::RootDotfiles { root, root_hash } => {
                 root.join(format!(".ultron-session-details-{root_hash}-{dir_hash}.idx"))
             }
@@ -190,7 +196,10 @@ where
         let handles: Vec<_> = (0..workers)
             .map(|_| scope.spawn(|| worker_loop(&items, &next, &work)))
             .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
     });
     indexed.sort_unstable_by_key(|(idx, _)| *idx);
     indexed.into_iter().map(|(_, val)| val).collect()

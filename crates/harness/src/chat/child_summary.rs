@@ -1,11 +1,7 @@
-//! The summary a conversation's compaction makes, as the TypeScript harness makes it for every lane but the root's
-//! (packages/agent/src/harness/compaction/compaction.ts `compactWithRequest`): the history before the cut is
-//! summarized, as an update of the previous compaction's summary when there is one; a cut inside a turn also
-//! summarizes that turn's prefix on its own; the files read and modified (from `read`/`write`/`edit` calls and the
-//! previous compaction's lists) end the summary.
+//! Compaction summary planning for non-root lanes (mirrors `compactWithRequest` in the TS harness).
 
 use compaction::{CompactOptions, FileOperations, SummaryRequest};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 pub const TURN_PREFIX_SUMMARIZATION_PROMPT: &str =
     "This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is retained.
@@ -38,7 +34,11 @@ pub struct SummaryPlan {
 
 /// The requests of a plan, in order: the history summary (absent for a split turn with no history before it), then
 /// the turn prefix summary of a split turn.
-pub fn summary_requests(plan: &SummaryPlan, reserve_tokens: u64, options: &CompactOptions<'_>) -> Vec<SummaryRequest> {
+pub fn summary_requests(
+    plan: &SummaryPlan,
+    reserve_tokens: u64,
+    options: &CompactOptions<'_>,
+) -> Vec<SummaryRequest> {
     let previous = plan.previous_summary.as_deref();
     let mut requests = Vec::new();
     let split = plan.split && !plan.prefix.is_empty();
@@ -57,9 +57,16 @@ pub fn summary_requests(plan: &SummaryPlan, reserve_tokens: u64, options: &Compa
 }
 
 /// `generateTurnPrefixSummary`'s request: the prefix as a conversation, half the reserve.
-fn turn_prefix_request(messages: &[Value], reserve_tokens: u64, options: &CompactOptions<'_>) -> SummaryRequest {
-    let conversation = compaction::serialize_conversation(&session_journal::context::convert_to_llm(messages));
-    let prompt = format!("<conversation>\n{conversation}\n</conversation>\n\n{TURN_PREFIX_SUMMARIZATION_PROMPT}");
+fn turn_prefix_request(
+    messages: &[Value],
+    reserve_tokens: u64,
+    options: &CompactOptions<'_>,
+) -> SummaryRequest {
+    let conversation =
+        compaction::serialize_conversation(&session_journal::context::convert_to_llm(messages));
+    let prompt = format!(
+        "<conversation>\n{conversation}\n</conversation>\n\n{TURN_PREFIX_SUMMARIZATION_PROMPT}"
+    );
     compaction::turn_prefix_request_of(prompt, reserve_tokens, options)
 }
 
@@ -83,19 +90,24 @@ pub fn compose_summary(plan: &SummaryPlan, texts: &[String]) -> (String, Vec<Str
 
 /// `extractFileOperations`: the previous compaction's lists (`details.readFiles` read, `details.modifiedFiles`
 /// edited), then the `read`/`write`/`edit` calls of the summarized messages and the split turn's prefix.
-pub(crate) fn file_operations(previous_details: Option<&Value>, messages: &[&Value]) -> FileOperations {
+pub(crate) fn file_operations(
+    previous_details: Option<&Value>,
+    messages: &[&Value],
+) -> FileOperations {
     let mut ops = FileOperations::default();
     if let Some(details) = previous_details.filter(|d| d.is_object()) {
-        for path in details["readFiles"]
-            .as_array()
+        for path in details
+            .get("readFiles")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
         {
             ops.read.insert(path.to_string());
         }
-        for path in details["modifiedFiles"]
-            .as_array()
+        for path in details
+            .get("modifiedFiles")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)

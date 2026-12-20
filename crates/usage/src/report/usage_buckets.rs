@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct CollectedUsage<'s> {
     pub(super) buckets: Buckets<'s>,
-    pub(super) root_models: IndexMap<String, f64>,
+    pub(super) root_models: OrderedMap<String, f64>,
     pub(super) child_models: HashMap<String, String>,
     pub(super) process_children: HashSet<String>,
 }
@@ -12,7 +12,7 @@ fn collect_entry_usage<'a>(
     lanes: &[Option<String>],
     lane_models: &HashMap<String, String>,
     buckets: &mut Buckets<'_>,
-    root_models: &mut IndexMap<String, f64>,
+    root_models: &mut OrderedMap<String, f64>,
 ) -> HashSet<&'a str> {
     let mut attributed: HashSet<&'a str> = HashSet::new();
     for (entry, lane) in log.entries.iter().zip(lanes) {
@@ -27,11 +27,11 @@ fn collect_entry_usage<'a>(
             );
             buckets.add(kind, &model, usage, lane);
             if kind == Lane::Root {
-                *root_models.entry(model).or_default() += 1.0;
+                *ordered_entry_mut(root_models, &model) += 1.0;
             }
         } else {
             let model = lane
-                .and_then(|l| lane_models.get(l))
+                .and_then(|name| lane_models.get(name))
                 .map_or("unknown (summaries)", String::as_str);
             buckets.add(kind, model, usage, lane);
         }
@@ -52,53 +52,60 @@ fn collect_usage_rows(
         .entries
         .iter()
         .zip(lanes)
-        .map(|(e, l)| (e.id.as_str(), l.as_deref()))
+        .map(|(entry, lane)| (entry.id.as_str(), lane.as_deref()))
         .collect();
+
     for row in &log.usage_rows {
-        if row.entry_id.as_deref().is_some_and(|id| attributed.contains(id)) {
+        if row
+            .entry_id
+            .as_deref()
+            .is_some_and(|id| attributed.contains(id))
+        {
             continue;
         }
-        match row.entry_id.as_deref().filter(|id| entry_by_id.contains_key(id)) {
-            None => buckets.add(
-                Lane::Other,
-                if row.adjustment {
-                    "imported history"
-                } else {
-                    "unattributed"
-                },
-                &row.usage,
-                None,
-            ),
-            Some(id) => {
-                let lane = lane_of_id.get(id).copied().flatten();
-                let model = lane.and_then(|l| lane_models.get(l)).map_or("unknown", String::as_str);
-                buckets.add(lane_kind(lane), model, &row.usage, lane);
-            }
-        }
+        let entry_id = row
+            .entry_id
+            .as_deref()
+            .filter(|id| entry_by_id.contains_key(id));
+        let Some(id) = entry_id else {
+            let label = if row.adjustment {
+                "imported history"
+            } else {
+                "unattributed"
+            };
+            buckets.add(Lane::Other, label, &row.usage, None);
+            continue;
+        };
+
+        let lane = lane_of_id.get(id).copied().flatten();
+        let model = lane
+            .and_then(|name| lane_models.get(name))
+            .map_or("unknown", String::as_str);
+        buckets.add(lane_kind(lane), model, &row.usage, lane);
     }
 }
 
-fn measured_child_usage(measured: &Map<String, Value>) -> Option<LogUsage> {
-    let mut usage = Map::new();
+fn measured_child_usage(measured: &JsonMap) -> Option<LogUsage> {
+    let mut usage = JsonMap::new();
     for (to, from) in [
         ("input", "inputTokens"),
         ("output", "outputTokens"),
         ("totalTokens", "totalTokens"),
     ] {
-        if let Some(v) = measured.get(from) {
-            usage.insert(to.into(), v.clone());
+        if let Some(val) = measured.get(from) {
+            usage.insert(to.into(), val.clone());
         }
     }
-    if let Some(cost) = measured.get("cost").filter(|c| c.is_number()) {
-        usage.insert("cost".into(), json!({"total": cost}));
+    if let Some(cost) = measured.get("cost").filter(|val| val.is_number()) {
+        usage.insert("cost".into(), json_object!("total" => cost.clone()));
     }
-    log_usage(Some(&Value::Object(usage)))
+    log_usage(Some(&JsonValue::Object(usage)))
 }
 
 fn collect_external_children(
     tasks: &[Task],
     lane_models: &HashMap<String, String>,
-    usage_roots: &Map<String, Value>,
+    usage_roots: &JsonMap,
     external: bool,
     stats: Option<&Stats>,
     buckets: &mut Buckets<'_>,
@@ -108,26 +115,29 @@ fn collect_external_children(
     if !external {
         return (child_models, process_children);
     }
-    let ledger_calls: Vec<&Value> = usage_roots
+
+    let ledger_calls: Vec<&JsonValue> = usage_roots
         .values()
-        .filter_map(|root| root.get("calls").and_then(Value::as_array))
+        .filter_map(|root| root.get("calls").and_then(JsonValue::as_array))
         .flatten()
         .collect();
-    for task in tasks
-        .iter()
-        .filter(|t| t.definition == "rlm-child" && !lane_models.contains_key(child_lane(&t.id).as_str()))
-    {
+    let external_children = tasks.iter().filter(|task| {
+        task.definition == "rlm-child" && !lane_models.contains_key(child_lane(&task.id).as_str())
+    });
+
+    for task in external_children {
         process_children.insert(task.id.clone());
         let model = stats
-            .and_then(|s| s.child_models.get(&task.id).cloned())
+            .and_then(|saved| saved.child_models.get(&task.id).cloned())
             .unwrap_or_else(|| "claude-code/(model not recorded)".into());
         child_models.insert(task.id.clone(), model.clone());
+
         let call = ledger_calls.iter().find(|item| {
-            item.get("kind").and_then(Value::as_str) == Some("model")
-                && item.get("taskId").and_then(Value::as_str) == Some(&task.id)
+            item.get("kind").and_then(JsonValue::as_str) == Some("model")
+                && item.get("taskId").and_then(JsonValue::as_str) == Some(&task.id)
         });
-        let measured =
-            record(call.and_then(|c| c.get("usage"))).filter(|m| m.get("totalTokens").is_some_and(Value::is_number));
+        let measured = record(call.and_then(|item| item.get("usage")))
+            .filter(|obj| obj.get("totalTokens").is_some_and(JsonValue::is_number));
         let Some(measured) = measured else {
             if task.state != "admitted" && task.state != "running" {
                 buckets.unmeasured(Lane::Subagents, &model);
@@ -138,10 +148,15 @@ fn collect_external_children(
             buckets.add(Lane::Subagents, &model, &usage, Some(&child_lane(&task.id)));
         }
     }
+
     (child_models, process_children)
 }
 
-fn collect_durable_responses(log: &SessionLog, subscription: &HashSet<&str>, buckets: &mut Buckets<'_>) -> Bucket {
+fn collect_durable_responses(
+    log: &SessionLog,
+    subscription: &HashSet<&str>,
+    buckets: &mut Buckets<'_>,
+) -> Bucket {
     let mut durable_other = Bucket::default();
     for response in &log.durable_responses {
         let kind = match lane_kind(response.lane.as_deref()) {
@@ -149,7 +164,12 @@ fn collect_durable_responses(log: &SessionLog, subscription: &HashSet<&str>, buc
             _ if response.owned => Lane::Subagents,
             _ => Lane::Other,
         };
-        buckets.add(kind, &response.model, &response.usage, response.lane.as_deref());
+        buckets.add(
+            kind,
+            &response.model,
+            &response.usage,
+            response.lane.as_deref(),
+        );
         if kind == Lane::Other {
             let notional = subscription.contains(provider_of(&response.model));
             durable_other.add(&response.usage, notional);
@@ -159,38 +179,46 @@ fn collect_durable_responses(log: &SessionLog, subscription: &HashSet<&str>, buc
 }
 
 fn reconcile_ledger_usage(
-    usage_roots: &Map<String, Value>,
-    root_models: &IndexMap<String, f64>,
+    usage_roots: &JsonMap,
+    root_models: &OrderedMap<String, f64>,
     durable_other: &Bucket,
     subscription: &HashSet<&str>,
     buckets: &mut Buckets<'_>,
 ) {
-    let field = |root: &Value, name: &str| {
+    let field = |root: &JsonValue, name: &str| {
         root.get("turns")
-            .and_then(|t| t.get(name))
-            .and_then(Value::as_f64)
+            .and_then(|turns| turns.get(name))
+            .and_then(JsonValue::as_f64)
             .unwrap_or(0.0)
     };
     let (ledger_responses, ledger_tokens, ledger_cost) =
-        usage_roots.values().fold((0.0, 0.0, 0.0), |(r, t, c), root| {
-            (
-                r + field(root, "count"),
-                t + field(root, "tokens"),
-                c + field(root, "cost"),
-            )
-        });
+        usage_roots
+            .values()
+            .fold((0.0, 0.0, 0.0), |(responses, tokens, cost), root| {
+                (
+                    responses + field(root, "count"),
+                    tokens + field(root, "tokens"),
+                    cost + field(root, "cost"),
+                )
+            });
+
     let seen = [
         &buckets.lanes[Buckets::index(Lane::Root)],
         &buckets.lanes[Buckets::index(Lane::Frames)],
         &buckets.lanes[Buckets::index(Lane::Subagents)],
         durable_other,
     ];
-    let seen_tokens: f64 = seen.iter().map(|b| b.total_tokens).sum();
-    let seen_responses: f64 = seen.iter().map(|b| b.responses).sum();
+    let seen_tokens: f64 = seen.iter().map(|bucket| bucket.total_tokens).sum();
+    let seen_responses: f64 = seen.iter().map(|bucket| bucket.responses).sum();
     let seen_cost: f64 = seen
         .iter()
-        .map(|b| b.reported_usd.unwrap_or(0.0) + b.subscription_usd.unwrap_or(0.0))
+        .map(|bucket| {
+            let reported = bucket.reported_usd.unwrap_or(0.0);
+            let subscription_usd = bucket.subscription_usd.unwrap_or(0.0);
+            reported + subscription_usd
+        })
         .sum();
+
     if ledger_tokens > seen_tokens && ledger_responses > seen_responses {
         let notional = root_models
             .keys()
@@ -217,7 +245,7 @@ pub(super) fn collect_usage<'s>(
     entry_by_id: &HashMap<&str, &LogEntry>,
     lane_models: &HashMap<String, String>,
     tasks: &[Task],
-    usage_roots: &Map<String, Value>,
+    usage_roots: &JsonMap,
     external: bool,
     stats: Option<&Stats>,
     subscription: &'s HashSet<&'s str>,
@@ -225,19 +253,27 @@ pub(super) fn collect_usage<'s>(
     let mut buckets = Buckets {
         subscription,
         lanes: Default::default(),
-        models: IndexMap::new(),
+        models: OrderedMap::new(),
         by_lane: HashMap::new(),
         total: Bucket::default(),
     };
-    let mut root_models: IndexMap<String, f64> = IndexMap::new();
+    let mut root_models: OrderedMap<String, f64> = OrderedMap::new();
+
     let attributed = collect_entry_usage(log, lanes, lane_models, &mut buckets, &mut root_models);
     collect_usage_rows(log, lanes, entry_by_id, lane_models, &attributed, &mut buckets);
     let (child_models, process_children) =
         collect_external_children(tasks, lane_models, usage_roots, external, stats, &mut buckets);
     let durable_other = collect_durable_responses(log, subscription, &mut buckets);
     if !external {
-        reconcile_ledger_usage(usage_roots, &root_models, &durable_other, subscription, &mut buckets);
+        reconcile_ledger_usage(
+            usage_roots,
+            &root_models,
+            &durable_other,
+            subscription,
+            &mut buckets,
+        );
     }
+
     CollectedUsage {
         buckets,
         root_models,

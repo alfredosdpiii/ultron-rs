@@ -3,27 +3,32 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use knowledge::extract::{Extractor, language, vendored};
-use regex::Regex;
-use walkdir::WalkDir;
+use ultron_regex::Regex;
 
 use crate::model::Provenance;
 use crate::review::git::{RawChangedFile, read_file_at_rev, read_file_unified_hunks};
 use crate::review::stories::{infer_component_id, is_test_path};
 use crate::review::types::{
-    DeltaKind, DiffHunk, DiffLine, DiffLineKind, EffectDelta, ReviewFileDiff, ReviewSymbolChange, TraceDirection,
-    TraceEdge,
+    DeltaKind, DiffHunk, DiffLine, DiffLineKind, EffectDelta, ReviewFileDiff, ReviewSymbolChange,
+    TraceDirection, TraceEdge,
 };
 use crate::spec::ArchitectureSpec;
+use crate::walk::walk_dir;
 
 const MAX_SCAN_SOURCE_FILES: usize = 1500;
 const MAX_TRACE_EDGES: usize = 60;
 
-static SQL_WRITE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE)\s+([a-zA-Z0-9_]+)").ok());
-static FETCH_URL_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"(?:fetch|axios\.(?:get|post|put|patch|delete)|apiMutation)\s*\(\s*['"`]([^'"`]+)['"`]"#).ok()
+static SQL_WRITE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE)\s+([a-zA-Z0-9_]+)").ok()
 });
-static CALL_SITE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(").ok());
+static FETCH_URL_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?:fetch|axios\.(?:get|post|put|patch|delete)|apiMutation)\s*\(\s*['"`]([^'"`]+)['"`]"#,
+    )
+    .ok()
+});
+static CALL_SITE_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(").ok());
 
 #[derive(Clone, Debug)]
 struct ParsedSym {
@@ -54,11 +59,18 @@ pub fn analyze_file_diff(
     if file.is_binary {
         return empty_file_diff(file, component_id, true);
     }
-    let (mut hunks, truncated) =
-        read_file_unified_hunks(repo_root, base_sha, head_sha, &file.path, file.old_path.as_deref());
+    let (mut hunks, truncated) = read_file_unified_hunks(
+        repo_root,
+        base_sha,
+        head_sha,
+        &file.path,
+        file.old_path.as_deref(),
+    );
     let (base_text, head_text) = load_base_and_head_text(repo_root, base_sha, head_sha, file);
-    let changed_symbols = extract_changed_symbols(&file.path, &component_id, &base_text, &head_text, &mut hunks);
-    let effect_deltas = compute_effect_and_failure_deltas(&file.path, &base_text, &head_text, &hunks);
+    let changed_symbols =
+        extract_changed_symbols(&file.path, &component_id, &base_text, &head_text, &mut hunks);
+    let effect_deltas =
+        compute_effect_and_failure_deltas(&file.path, &base_text, &head_text, &hunks);
     let mut diff = empty_file_diff(file, component_id, false);
     diff.truncated = truncated;
     diff.changed_symbols = changed_symbols;
@@ -122,7 +134,7 @@ fn parse_symbols(rel_path: &str, text: &str) -> Vec<ParsedSym> {
         .map(|sym| {
             let sig = lines
                 .get(sym.line.saturating_sub(1) as usize)
-                .map_or_default(|l| l.trim().to_string());
+                .map_or_else(String::new, |l| l.trim().to_string());
             ParsedSym {
                 name: sym.name,
                 kind: sym.kind.as_str().to_string(),
@@ -178,7 +190,12 @@ fn extract_changed_symbols(
         new_changed,
     };
     let mut out = collect_head_symbol_changes(&ctx, &base_syms, &head_syms, hunks);
-    out.extend(collect_removed_symbol_changes(&ctx, &base_syms, &head_syms, hunks));
+    out.extend(collect_removed_symbol_changes(
+        &ctx,
+        &base_syms,
+        &head_syms,
+        hunks,
+    ));
     out
 }
 
@@ -188,7 +205,8 @@ fn collect_head_symbol_changes(
     head_syms: &[ParsedSym],
     hunks: &mut [DiffHunk],
 ) -> Vec<ReviewSymbolChange> {
-    let base_map: BTreeMap<&str, &ParsedSym> = base_syms.iter().map(|s| (s.name.as_str(), s)).collect();
+    let base_map: BTreeMap<&str, &ParsedSym> =
+        base_syms.iter().map(|s| (s.name.as_str(), s)).collect();
     let mut out = Vec::new();
     for sym in head_syms {
         let prev = base_map.get(sym.name.as_str()).copied();
@@ -264,7 +282,10 @@ fn intersecting_hunks(
     old_changed: &BTreeMap<i64, usize>,
     new_changed: &BTreeMap<i64, usize>,
 ) -> Vec<usize> {
-    let mut hits: BTreeSet<usize> = new_changed.range(sym.line..=sym.end_line).map(|(_, &i)| i).collect();
+    let mut hits: BTreeSet<usize> = new_changed
+        .range(sym.line..=sym.end_line)
+        .map(|(_, &i)| i)
+        .collect();
     if let Some(old_sym) = prev {
         for (_, &idx) in old_changed.range(old_sym.line..=old_sym.end_line) {
             hits.insert(idx);
@@ -348,7 +369,8 @@ fn compute_effect_and_failure_deltas(
 ) -> Vec<EffectDelta> {
     let base_effects = scan_side_effects(base_text);
     let head_effects = scan_side_effects(head_text);
-    let mut deltas = collect_effect_side_deltas(rel_path, &head_effects, &base_effects, DeltaKind::Added);
+    let mut deltas =
+        collect_effect_side_deltas(rel_path, &head_effects, &base_effects, DeltaKind::Added);
     deltas.extend(collect_effect_side_deltas(
         rel_path,
         &base_effects,
@@ -369,7 +391,9 @@ fn compute_effect_and_failure_deltas(
 fn count_effect_keys(effects: &[RawEffect]) -> BTreeMap<(&str, &str), usize> {
     let mut counts = BTreeMap::new();
     for eff in effects {
-        *counts.entry((eff.category.as_str(), eff.target.as_str())).or_default() += 1;
+        *counts
+            .entry((eff.category.as_str(), eff.target.as_str()))
+            .or_default() += 1;
     }
     counts
 }
@@ -390,7 +414,9 @@ fn collect_effect_side_deltas(
     let mut out = Vec::new();
     for eff in primary {
         let key = (eff.category.as_str(), eff.target.as_str());
-        let Some(left) = remaining.get_mut(&key) else { continue };
+        let Some(left) = remaining.get_mut(&key) else {
+            continue;
+        };
         if *left == 0 {
             continue;
         }
@@ -422,7 +448,11 @@ fn failure_delta_for_line(rel_path: &str, hunk: &DiffHunk, dl: &DiffLine) -> Opt
     let is_add = dl.kind == DiffLineKind::Add;
     Some(EffectDelta {
         category: "failure_path".to_string(),
-        change_kind: if is_add { DeltaKind::Added } else { DeltaKind::Removed },
+        change_kind: if is_add {
+            DeltaKind::Added
+        } else {
+            DeltaKind::Removed
+        },
         target: label.to_string(),
         file: rel_path.to_string(),
         line: if is_add {
@@ -485,13 +515,12 @@ fn scan_repo_callers(
     edges: &mut Vec<TraceEdge>,
 ) {
     let mut scanned = 0usize;
-    for entry in WalkDir::new(repo_root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| !should_skip_entry(e.file_name().to_str().unwrap_or("")))
-        .flatten()
-    {
-        if !entry.file_type().is_file() || scanned >= MAX_SCAN_SOURCE_FILES || edges.len() >= MAX_TRACE_EDGES {
+    let entries = walk_dir(repo_root, |path, _is_dir| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        !should_skip_entry(name)
+    });
+    for entry in entries {
+        if !entry.is_file() || scanned >= MAX_SCAN_SOURCE_FILES || edges.len() >= MAX_TRACE_EDGES {
             continue;
         }
         let Ok(rel) = entry.path().strip_prefix(repo_root) else {
@@ -518,7 +547,9 @@ fn scan_caller_file(
     sym_lookup: &BTreeMap<&str, &ReviewSymbolChange>,
     edges: &mut Vec<TraceEdge>,
 ) {
-    let Some(re) = CALL_SITE_RE.as_ref() else { return };
+    let Some(re) = CALL_SITE_RE.as_ref() else {
+        return;
+    };
     let lower_body = content.to_ascii_lowercase();
     let in_story = story_set.contains(rel_str);
     for (idx, line) in content.lines().enumerate() {
@@ -526,22 +557,32 @@ fn scan_caller_file(
             return;
         }
         let trimmed = line.trim();
-        if trimmed.starts_with("import ") || trimmed.starts_with("export ") || trimmed.starts_with("fn ") {
+        if trimmed.starts_with("import ")
+            || trimmed.starts_with("export ")
+            || trimmed.starts_with("fn ")
+        {
             continue;
         }
         for caps in re.captures_iter(line) {
-            if let Some(target) = caps.get(1).and_then(|m| sym_lookup.get(m.as_str())).copied()
-                && target.file != rel_str
-            {
-                edges.push(build_caller_edge(
-                    rel_str,
-                    (idx as i64) + 1,
-                    comp_from,
-                    &lower_body,
-                    in_story,
-                    target,
-                ));
+            let Some(target) = caps
+                .get(1)
+                .and_then(|m| sym_lookup.get(m.as_str()))
+                .copied()
+            else {
+                continue;
+            };
+            if target.file == rel_str {
+                continue;
             }
+            let edge = build_caller_edge(
+                rel_str,
+                (idx as i64) + 1,
+                comp_from,
+                &lower_body,
+                in_story,
+                target,
+            );
+            edges.push(edge);
         }
     }
 }
@@ -591,27 +632,40 @@ fn extract_story_callees(
     sym_lookup: &BTreeMap<&str, &ReviewSymbolChange>,
     edges: &mut Vec<TraceEdge>,
 ) {
-    let Some(re) = CALL_SITE_RE.as_ref() else { return };
+    let Some(re) = CALL_SITE_RE.as_ref() else {
+        return;
+    };
     for diff in file_diffs {
         for hunk in &diff.hunks {
-            let caller = hunk
-                .symbol_names
-                .first()
-                .cloned()
-                .unwrap_or_else(|| file_label(&diff.path));
-            let added_lines = hunk.lines.iter().filter(|dl| dl.kind == DiffLineKind::Add);
-            for dl in added_lines {
-                collect_line_callees(
-                    re,
-                    diff,
-                    &caller,
-                    dl.new_line.unwrap_or(hunk.new_start),
-                    &dl.text,
-                    sym_lookup,
-                    edges,
-                );
-            }
+            extract_hunk_callees(re, diff, hunk, sym_lookup, edges);
         }
+    }
+}
+
+fn extract_hunk_callees(
+    re: &Regex,
+    diff: &ReviewFileDiff,
+    hunk: &DiffHunk,
+    sym_lookup: &BTreeMap<&str, &ReviewSymbolChange>,
+    edges: &mut Vec<TraceEdge>,
+) {
+    let caller = hunk
+        .symbol_names
+        .first()
+        .cloned()
+        .unwrap_or_else(|| file_label(&diff.path));
+    let added_lines = hunk.lines.iter().filter(|dl| dl.kind == DiffLineKind::Add);
+
+    for dl in added_lines {
+        collect_line_callees(
+            re,
+            diff,
+            &caller,
+            dl.new_line.unwrap_or(hunk.new_start),
+            &dl.text,
+            sym_lookup,
+            edges,
+        );
     }
 }
 
@@ -625,7 +679,11 @@ fn collect_line_callees(
     edges: &mut Vec<TraceEdge>,
 ) {
     for caps in re.captures_iter(text) {
-        let Some(target) = caps.get(1).and_then(|m| sym_lookup.get(m.as_str())).copied() else {
+        let Some(target) = caps
+            .get(1)
+            .and_then(|m| sym_lookup.get(m.as_str()))
+            .copied()
+        else {
             continue;
         };
         if target.file == diff.path && target.name == caller {

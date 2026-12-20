@@ -1,13 +1,13 @@
-//! Binary codec and atomic persistence for the Tier 1 (`MetaIndex`) and Tier 2 (`DetailsIndex`) session caches.
+//! Binary codec and atomic persistence for the Tier 1 (`MetaIndex`) and Tier 2 (`DetailsIndex`)
+//! session caches.
 //!
 //! Layout: `[8-byte magic][u32 version][i128 saved_at_ns][payload...][u64 checksum_64]`.
-//! Each directory in `MetaIndex` stores its distinct `cwds` and a length-prefixed `files_blob` so cold directories
-//! are skipped in O(1) with zero per-file decoding or heap allocations. Every decoded length is bounded by
-//! remaining input bytes so truncated or corrupt files cleanly return `None`.
+//! Each directory in `MetaIndex` stores its distinct `cwds` and a length-prefixed `files_blob` so
+//! cold directories are skipped in O(1) with zero per-file decoding or heap allocations.
 
 use crate::index::{
-    CachedDetailsEntry, CachedDir, CachedFile, CachedHeader, CachedSummary, DetailsIndex, DirFiles, DirFingerprint,
-    FileFingerprint, MetaIndex,
+    CachedDetailsEntry, CachedDir, CachedFile, CachedHeader, CachedSummary, DetailsIndex,
+    DirFiles, DirFingerprint, FileFingerprint, MetaIndex,
 };
 use std::io::Write;
 use std::path::Path;
@@ -132,7 +132,9 @@ impl<'a> Reader<'a> {
             data: &raw[..body_len],
             pos: 0,
         };
-        if r.take(8)? != expected_magic || r.u32()? != FORMAT_VERSION {
+        let magic = r.take(8)?;
+        let version = r.u32()?;
+        if magic != expected_magic || version != FORMAT_VERSION {
             return None;
         }
         let saved_at_ns = r.i128()?;
@@ -250,7 +252,7 @@ fn write_cached_file(w: &mut Writer, f: &CachedFile) {
             w.i64(h.storage_version);
             w.str(&h.cwd);
             w.opt_str(h.parent_session_id.as_deref());
-            w.opt_str(h.legacy_parent_session_path.as_deref());
+            w.opt_str(h.legacy_parent_path.as_deref());
         }
     }
     match &f.summary {
@@ -273,7 +275,7 @@ fn read_cached_header(r: &mut Reader<'_>) -> Option<Option<CachedHeader>> {
             storage_version: r.i64()?,
             cwd: r.str()?,
             parent_session_id: r.opt_str()?,
-            legacy_parent_session_path: r.opt_str()?,
+            legacy_parent_path: r.opt_str()?,
         })),
         _ => None,
     }
@@ -436,9 +438,8 @@ pub(crate) fn decode_details(raw: &[u8], expected_dir: &str) -> Option<DetailsIn
     })
 }
 
-/// Atomically write `bytes` to `target` using `jsrt::fs::TempFile` (unique sibling dotfile + POSIX rename).
-/// Omits `fsync` because indexes are checksummed reconstructible caches: any torn power-loss write fails checksum
-/// validation and rebuilds transparently without blocking reads on filesystem-wide journal flushes.
+/// Atomically write `bytes` to `target` using `jsrt::fs::TempFile`.
+/// Omits `fsync` because indexes are checksummed reconstructible caches.
 pub(crate) fn persist_atomic(target: &Path, bytes: &[u8]) {
     if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty())
         && std::fs::create_dir_all(parent).is_err()

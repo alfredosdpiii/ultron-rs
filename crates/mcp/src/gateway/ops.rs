@@ -3,7 +3,7 @@ use super::*;
 impl Gateway {
     pub(super) fn gateway_call(
         &self,
-        params: &Map<String, Value>,
+        params: &JsonMap,
         server_param: Option<&str>,
         tool: &str,
         cancel: Option<&CancelToken>,
@@ -11,6 +11,7 @@ impl Gateway {
         let args = parse_args(params.get("args"))?;
         let (connection, found) = self.find_tool(tool, server_param)?;
         self.connect(&connection)?;
+
         let original = tool_name(&found).to_string();
         let result = connection
             .call_tool(&original, &args, cancel)
@@ -22,14 +23,26 @@ impl Gateway {
             connection.has_listed_resources(),
             &save_to_temp_file,
         );
-        let mut details = json!({ "mode": "call", "server": connection.name(), "tool": original });
+
+        let mut details = JsonMap::new();
+        details.insert("mode".into(), JsonValue::from("call"));
+        details.insert("server".into(), JsonValue::from(connection.name()));
+        details.insert("tool".into(), JsonValue::from(original));
         if let Some(structured) = result.get("structuredContent") {
-            details["structuredContent"] = structured.clone();
+            details.insert("structuredContent".into(), structured.clone());
         }
-        if converted["isError"] == true {
-            details["error"] = json!("tool_error");
+        if converted.get("isError").and_then(JsonValue::as_bool) == Some(true) {
+            details.insert("error".into(), JsonValue::from("tool_error"));
         }
-        Ok(json!({ "content": converted["content"], "details": details }))
+
+        let content = converted
+            .get("content")
+            .cloned()
+            .unwrap_or_else(|| JsonValue::Array(Vec::new()));
+        Ok(json_object([
+            ("content", content),
+            ("details", JsonValue::Object(details)),
+        ]))
     }
 
     pub(super) fn gateway_connect(&self, name: &str) -> Outcome {
@@ -41,9 +54,12 @@ impl Gateway {
         }
         let entry = self.entry_named(name)?;
         let count = visible_tools(&entry, Some(&connection)).len();
-        Ok(text(
+        Ok(text_result(
             format!("Connected to {name} ({count} tools)."),
-            json!({ "mode": "connect", "server": name }),
+            json_object([
+                ("mode", JsonValue::from("connect")),
+                ("server", JsonValue::from(name)),
+            ]),
         ))
     }
 
@@ -51,32 +67,40 @@ impl Gateway {
         let (connection, tool) = self.find_tool(name, server_param)?;
         let server = connection.name();
         let original = tool_name(&tool);
-        let description = tool["description"].as_str().unwrap_or_default();
-        let mut described = json!({
-            "name": display_name(server, original),
-            "originalName": original,
-            "description": description,
-        });
+        let description = tool
+            .get("description")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+
+        let mut described = JsonMap::new();
+        described.insert("name".into(), JsonValue::from(display_name(server, original)));
+        described.insert("originalName".into(), JsonValue::from(original));
+        described.insert("description".into(), JsonValue::from(description));
         if let Some(schema) = tool.get("inputSchema") {
-            described["inputSchema"] = schema.clone();
+            described.insert("inputSchema".into(), schema.clone());
         }
         if let Some(schema) = tool.get("outputSchema") {
-            described["outputSchema"] = schema.clone();
+            described.insert("outputSchema".into(), schema.clone());
         }
-        Ok(text(
+
+        Ok(text_result(
             format!(
                 "{}\nServer: {server}\n\n{description}\n\nParameters (JSON schema):\n{}",
                 display_name(server, original),
                 pretty(tool.get("inputSchema"))
             ),
-            json!({ "mode": "describe", "tool": described, "server": server }),
+            json_object([
+                ("mode", JsonValue::from("describe")),
+                ("tool", JsonValue::Object(described)),
+                ("server", JsonValue::from(server)),
+            ]),
         ))
     }
 
     pub(super) fn gateway_search(
         &self,
-        params: &Map<String, Value>,
-        search: &Value,
+        params: &JsonMap,
+        search: &JsonValue,
         server_param: Option<&str>,
     ) -> Outcome {
         let words: Vec<String> = search
@@ -86,47 +110,57 @@ impl Gateway {
             .split_whitespace()
             .map(String::from)
             .collect();
+
         let mut matches: Vec<(u32, String, String, String)> = Vec::new();
         for entry in self.enabled_servers(server_param)? {
             let Ok(connection) = self.connected(&entry.name) else {
                 continue;
             };
-            for tool in visible_tools(&entry, Some(&connection)) {
-                let score = if words.is_empty() {
-                    1
-                } else {
-                    search_score(&words, &entry, &tool)
-                };
-                if score > 0 {
-                    matches.push((
-                        score,
-                        entry.name.clone(),
-                        display_name(&entry.name, tool_name(&tool)),
-                        first_line(tool["description"].as_str().unwrap_or_default()).to_string(),
-                    ));
-                }
-            }
+            collect_search_matches(&words, &entry, &connection, &mut matches);
         }
-        matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| jsrt::collate::locale_compare(&a.2, &b.2)));
+
+        matches.sort_by(|lhs, rhs| {
+            rhs.0
+                .cmp(&lhs.0)
+                .then_with(|| jsrt::collate::locale_compare(&lhs.2, &rhs.2))
+        });
         let limit = params
             .get("limit")
-            .and_then(Value::as_f64)
-            .filter(|l| *l > 0.0)
-            .map_or(20, |l| l.trunc() as usize);
+            .and_then(JsonValue::as_f64)
+            .filter(|limit| *limit > 0.0)
+            .map_or(20, |limit| limit.trunc() as usize);
         let limited: Vec<&(u32, String, String, String)> = matches.iter().take(limit).collect();
+
         let mut lines = vec![format!("Found {} tools", matches.len())];
-        lines.extend(limited.iter().map(|m| format!("{}: {}", m.2, m.3)));
-        let listed: Vec<Value> = limited
+        lines.extend(limited.iter().map(|hit| format!("{}: {}", hit.2, hit.3)));
+        let listed: Vec<JsonValue> = limited
             .iter()
-            .map(|m| json!({ "server": m.1, "tool": m.2, "score": m.0, "description": m.3 }))
+            .map(|hit| {
+                json_object([
+                    ("server", JsonValue::from(hit.1.as_str())),
+                    ("tool", JsonValue::from(hit.2.as_str())),
+                    ("score", JsonValue::from(hit.0)),
+                    ("description", JsonValue::from(hit.3.as_str())),
+                ])
+            })
             .collect();
-        Ok(text(
+
+        Ok(text_result(
             lines.join("\n"),
-            json!({ "mode": "search", "matches": listed, "count": matches.len() }),
+            json_object([
+                ("mode", JsonValue::from("search")),
+                ("matches", JsonValue::Array(listed)),
+                ("count", JsonValue::from(matches.len())),
+            ]),
         ))
     }
 
-    pub(super) fn gateway_read(&self, uri: &str, server_param: Option<&str>, cancel: Option<&CancelToken>) -> Outcome {
+    pub(super) fn gateway_read(
+        &self,
+        uri: &str,
+        server_param: Option<&str>,
+        cancel: Option<&CancelToken>,
+    ) -> Outcome {
         let Some(name) = server_param else {
             return Err(GatewayError::new(
                 "invalid_args",
@@ -135,55 +169,72 @@ impl Gateway {
         };
         self.entry_named(name)?;
         let connection = self.connected(name)?;
-        let result = connection.read_resource(uri, cancel).map_err(GatewayError::other)?;
-        let blocks: Vec<Value> = result["contents"]
-            .as_array()
+
+        let result = connection
+            .read_resource(uri, cancel)
+            .map_err(GatewayError::other)?;
+
+        let blocks: Vec<JsonValue> = result
+            .get("contents")
+            .and_then(JsonValue::as_array)
             .into_iter()
             .flatten()
-            .map(|resource| json!({ "type": "resource", "resource": resource }))
+            .map(|resource| {
+                json_object([
+                    ("type", JsonValue::from("resource")),
+                    ("resource", resource.clone()),
+                ])
+            })
             .collect();
+
         let content = to_model_content(name, &blocks, false, &save_to_temp_file);
-        Ok(json!({ "content": content, "details": { "mode": "read", "server": name, "uri": uri } }))
+        Ok(json_object([
+            ("content", JsonValue::Array(content)),
+            (
+                "details",
+                json_object([
+                    ("mode", JsonValue::from("read")),
+                    ("server", JsonValue::from(name)),
+                    ("uri", JsonValue::from(uri)),
+                ]),
+            ),
+        ]))
     }
 
     pub(super) fn gateway_resources(
         &self,
-        resources: &Value,
+        resources: &JsonValue,
         server_param: Option<&str>,
         cancel: Option<&CancelToken>,
     ) -> Outcome {
         let only = resources.as_str().or(server_param);
         let (mut found, mut templates, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+
         for entry in self.enabled_servers(only)? {
-            let listing = self.connected(&entry.name).and_then(|connection| {
-                let resources = connection.all_resources(cancel).map_err(GatewayError::other)?;
-                let templates = connection.all_resource_templates(cancel).map_err(GatewayError::other)?;
-                Ok((resources, templates))
-            });
-            match listing {
-                Ok((resources, list)) => {
-                    found.extend(
-                        resources
-                            .iter()
-                            .filter(|r| !is_mcp_app_resource(r))
-                            .map(|r| listed(&entry.name, r)),
-                    );
-                    templates.extend(
-                        list.iter()
-                            .filter(|t| !is_mcp_app_resource(t))
-                            .map(|t| listed(&entry.name, t)),
-                    );
+            match self.fetch_server_resources(&entry.name, cancel) {
+                Ok((items, list)) => {
+                    append_listed_resources(&entry.name, &items, &mut found);
+                    append_listed_resources(&entry.name, &list, &mut templates);
                 }
-                Err(error) => errors.push(json!({ "server": entry.name, "error": error.message })),
+                Err(error) => errors.push(resource_error_entry(&entry.name, error.message)),
             }
         }
-        let mut details = json!({ "mode": "resources", "resources": found, "resourceTemplates": templates });
+
+        let mut details = JsonMap::new();
+        details.insert("mode".into(), JsonValue::from("resources"));
+        details.insert("resources".into(), JsonValue::Array(found.clone()));
+        details.insert("resourceTemplates".into(), JsonValue::Array(templates.clone()));
         if !errors.is_empty() {
-            details["errors"] = json!(errors);
+            details.insert("errors".into(), JsonValue::Array(errors));
         }
-        Ok(text(
-            format!("{} resources, {} resource templates", found.len(), templates.len()),
-            details,
+
+        Ok(text_result(
+            format!(
+                "{} resources, {} resource templates",
+                found.len(),
+                templates.len()
+            ),
+            JsonValue::Object(details),
         ))
     }
 
@@ -192,11 +243,22 @@ impl Gateway {
         let connection = self.connected(name)?;
         let tools: Vec<String> = visible_tools(&entry, Some(&connection))
             .iter()
-            .map(|t| display_name(name, tool_name(t)))
+            .map(|tool| display_name(name, tool_name(tool)))
             .collect();
-        Ok(text(
+
+        let tool_values: Vec<JsonValue> = tools
+            .iter()
+            .map(|item| JsonValue::from(item.as_str()))
+            .collect();
+
+        Ok(text_result(
             format!("{name} ({} tools)\n{}", tools.len(), tools.join("\n")),
-            json!({ "mode": "list", "server": name, "tools": tools, "count": tools.len() }),
+            json_object([
+                ("mode", JsonValue::from("list")),
+                ("server", JsonValue::from(name)),
+                ("tools", JsonValue::Array(tool_values)),
+                ("count", JsonValue::from(tools.len())),
+            ]),
         ))
     }
 
@@ -205,7 +267,7 @@ impl Gateway {
         let removed = match (connection.oauth_url(), &self.options.env.credentials) {
             (Some(url), Some(credentials)) => credentials
                 .remove(name, &url)
-                .map_err(|e| GatewayError::other(e.to_string()))?,
+                .map_err(|error| GatewayError::other(error.to_string()))?,
             _ => false,
         };
         connection.sign_out();
@@ -223,7 +285,8 @@ impl Gateway {
         enabled: bool,
     ) -> Result<String, GatewayError> {
         if self.options.servers.is_none() {
-            crate::edit::update_server_enabled(Path::new(&entry.source), name, enabled).map_err(GatewayError::other)?;
+            crate::edit::update_server_enabled(Path::new(&entry.source), name, enabled)
+                .map_err(GatewayError::other)?;
         }
         if !enabled {
             self.disconnect(name);
@@ -231,13 +294,9 @@ impl Gateway {
         if let Some(server) = sync::lock(&self.state)
             .servers
             .iter_mut()
-            .find(|s| s.entry.name == name)
+            .find(|server| server.entry.name == name)
         {
-            if enabled {
-                server.entry.config.shift_remove("enabled");
-            } else {
-                server.entry.config.insert("enabled".into(), json!(false));
-            }
+            set_enabled_flag(&mut server.entry.config, enabled);
         }
         let verb = if enabled { "Enabled" } else { "Disabled" };
         let place = match self.options.servers {
@@ -247,17 +306,91 @@ impl Gateway {
         Ok(format!("{verb} \"{name}\"{place}."))
     }
 
-    pub(super) fn action_list_tools(&self, entry: &ServerEntry, name: &str) -> Result<String, GatewayError> {
+    pub(super) fn action_list_tools(
+        &self,
+        entry: &ServerEntry,
+        name: &str,
+    ) -> Result<String, GatewayError> {
         let connection = self.connected(name)?;
         let tools = visible_tools(entry, Some(&connection));
         let mut lines = vec![format!("{name}: {} tools", tools.len())];
         lines.extend(tools.iter().map(|tool| {
-            format!(
-                "  {}: {}",
-                display_name(name, tool_name(tool)),
-                first_line(tool["description"].as_str().unwrap_or_default())
-            )
+            let summary = first_line(
+                tool.get("description")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default(),
+            );
+            format!("  {}: {summary}", display_name(name, tool_name(tool)))
         }));
         Ok(lines.join("\n"))
+    }
+
+    fn fetch_server_resources(
+        &self,
+        name: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(Vec<JsonValue>, Vec<JsonValue>), GatewayError> {
+        let connection = self.connected(name)?;
+        let items = connection
+            .all_resources(cancel)
+            .map_err(GatewayError::other)?;
+        let templates = connection
+            .all_resource_templates(cancel)
+            .map_err(GatewayError::other)?;
+        Ok((items, templates))
+    }
+}
+
+fn collect_search_matches(
+    words: &[String],
+    entry: &ServerEntry,
+    connection: &Arc<Connection>,
+    matches: &mut Vec<(u32, String, String, String)>,
+) {
+    for tool in visible_tools(entry, Some(connection)) {
+        let score = if words.is_empty() {
+            1
+        } else {
+            search_score(words, entry, &tool)
+        };
+        if score == 0 {
+            continue;
+        }
+        let summary = first_line(
+            tool.get("description")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default(),
+        )
+        .to_string();
+        matches.push((
+            score,
+            entry.name.clone(),
+            display_name(&entry.name, tool_name(&tool)),
+            summary,
+        ));
+    }
+}
+
+fn append_listed_resources(server: &str, items: &[JsonValue], out: &mut Vec<JsonValue>) {
+    out.extend(
+        items
+            .iter()
+            .filter(|item| !is_mcp_app_resource(item))
+            .map(|item| listed(server, item)),
+    );
+}
+
+fn resource_error_entry(server: &str, message: String) -> JsonValue {
+    json_object([
+        ("server", JsonValue::from(server)),
+        ("error", JsonValue::from(message)),
+    ])
+}
+
+fn set_enabled_flag(config: &mut JsonMap, enabled: bool) {
+    if enabled {
+        config.remove("enabled");
+    } else {
+        config.insert("enabled".into(), JsonValue::Bool(false));
     }
 }

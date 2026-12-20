@@ -3,8 +3,9 @@
 //! keeps each document's id as its key, its tags and metadata, makes a summaries document an episode, and a second
 //! run copies nothing new.
 
+use crate::json_ext::JsonExt;
 use crate::memorantado_fake::FakeMemorantado;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -39,7 +40,7 @@ fn hindsight(documents: Vec<Value>) -> String {
                     .iter()
                     .skip(offset)
                     .take(1)
-                    .map(|d| json!({"id": d["id"]}))
+                    .map(|d| json!({"id": d.at("id")}))
                     .collect();
                 (
                     200,
@@ -47,7 +48,7 @@ fn hindsight(documents: Vec<Value>) -> String {
                 )
             } else if let Some(id) = path.strip_prefix("/documents/") {
                 let id = id.replace("%3A", ":");
-                match documents.iter().find(|d| d["id"] == id.as_str()) {
+                match documents.iter().find(|d| d.at("id") == id.as_str()) {
                     Some(document) => (200, document.clone()),
                     None => (404, json!({})),
                 }
@@ -78,7 +79,7 @@ fn env_for(home: &Path, vars: Vec<(&'static str, String)>) -> cli::Env {
         cwd: home.to_path_buf(),
         home: home.to_path_buf(),
         var: Arc::new(move |key| all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     }
 }
 
@@ -91,7 +92,7 @@ fn run(args: &[&str], env: &cli::Env) -> (i32, String, String) {
 
 #[test]
 fn cli_memory_migrate_dry_run_then_copy_then_nothing_new() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::test_temp::tempdir().unwrap();
     let documents = vec![
         json!({"id": "doc-1", "original_text": "Use nextest", "tags": ["ultron:project:p1"],
             "document_metadata": {"ultron_type": "procedure", "ultron_situation": "running tests", "ultron_operation": "op-1"}}),
@@ -131,12 +132,12 @@ fn cli_memory_migrate_dry_run_then_copy_then_nothing_new() {
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert!(out.starts_with("Copied 2, failed 0"), "{out}");
     let claim = fake.active("doc-1").unwrap();
-    assert_eq!(claim["content"], "Use nextest");
-    assert_eq!(claim["tags"], json!(["ultron:project:p1"]));
-    assert_eq!(claim["kind"], "procedure");
-    assert_eq!(claim["subject"], "running tests");
-    assert_eq!(claim["metadata"]["ultron_operation"], "op-1");
-    assert_eq!(fake.lock().episodes[0]["session"], "ultron:session:s1:summaries");
+    assert_eq!(claim.at("content"), "Use nextest");
+    assert_eq!(claim.at("tags"), json!(["ultron:project:p1"]));
+    assert_eq!(claim.at("kind"), "procedure");
+    assert_eq!(claim.at("subject"), "running tests");
+    assert_eq!(claim.at("metadata").at("ultron_operation"), "op-1");
+    assert_eq!(fake.lock().episodes[0].at("session"), "ultron:session:s1:summaries");
 
     let (code, out, _) = run(&["memory", "migrate", "--to", "memorantado"], &env);
     assert_eq!(code, 0);

@@ -4,6 +4,7 @@
 //! whose plain `bash` came back running (past `ULTRON_BASH_YIELD_AFTER`) ends with the `job-detached` line, the next status check of that job in a
 //! following cell earns `poll-loop`, and without `ULTRON_HINTS` nothing is added.
 
+use crate::common::JsonExt;
 use crate::common;
 
 use common::{HANG, Install, Provider, Reply, Request};
@@ -11,8 +12,8 @@ use common::{HANG, Install, Provider, Reply, Request};
 const PROMPT: &str = "HINTS: start the slow tests";
 
 fn last_tool_result(request: &Request) -> Option<String> {
-    let last = request.body["messages"].as_array()?.last()?.clone();
-    (last["role"] == "tool").then(|| request.tool_results().last().cloned().unwrap_or_default())
+    let last = request.body.at("messages").as_array()?.last()?.clone();
+    (last.at("role") == "tool").then(|| request.tool_results().last().cloned().unwrap_or_default())
 }
 
 fn script(request: &Request) -> Reply {
@@ -38,9 +39,9 @@ fn run(env: &[(&str, &str)]) -> Vec<String> {
     let results: Vec<String> = provider.requests().iter().filter_map(last_tool_result).collect();
     // Let the job end so nothing outlives the test; its event re-invokes the root once.
     std::fs::write(install.project().join("go"), "").unwrap();
-    while client.transcript.iter().filter(|l| l["type"] == "agent_end").count() < 2 {
+    while client.transcript.iter().filter(|l| l.at("type") == "agent_end").count() < 2 {
         client.mark();
-        client.wait_for(&|l| l["type"] == "agent_end", HANG).unwrap();
+        client.wait_for(&|l| l.at("type") == "agent_end", HANG).unwrap();
     }
     let (_, code) = client.finish(HANG);
     assert_eq!(code, Some(0));

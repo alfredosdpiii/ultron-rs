@@ -2,15 +2,16 @@
 //! worker (`rlm.merge` says so instead of merging it again), and a reattached child's worktree record names the
 //! worker that now runs it, so that worker's close prunes it.
 
+use crate::common::JsonExt;
 use delegation::host::{ChildRunner, Delegation, DelegationOptions, Reattached};
 use delegation::worktrees as wt;
 use kernel::Signal;
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::JsonValue as Value;
 
 const HANG: Duration = Duration::from_secs(120);
 
@@ -29,7 +30,12 @@ impl DocumentStore for Shared {
 }
 
 fn git(cwd: &Path, args: &[&str]) {
-    let quiet = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+    let quiet = [
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ];
     let out = Command::new("git")
         .args(quiet)
         .args(args)
@@ -39,8 +45,8 @@ fn git(cwd: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}");
 }
 
-fn repo() -> (tempfile::TempDir, PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
+fn repo() -> (crate::common::TempDir, PathBuf) {
+    let temp = crate::common::TempDir::new("test");
     let repo = temp.path().canonicalize().unwrap().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -80,19 +86,25 @@ fn delegation_a_kept_worktree_merged_before_a_restart_stays_merged() {
             "main",
         )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap().to_string();
+    let id = spawned.at("rlm_child_id").as_str().unwrap().to_string();
     first.wait(std::slice::from_ref(&id), Some(HANG));
     let merged = first.handle("rlm.merge", json!({}), "main").unwrap();
-    assert_eq!(merged["results"][0]["status"], "merged", "{merged}");
+    assert_eq!(
+        merged.at("results").idx(0).at("status").as_str(),
+        Some("merged"),
+        "{merged}"
+    );
     drop(first);
 
     let second = host(&store, &repo, writer());
     second.restore(&[], |_| None).unwrap();
-    let again = second.handle("rlm.merge", json!({"selectors": [id]}), "main").unwrap();
+    let again = second
+        .handle("rlm.merge", json!({"selectors": [id]}), "main")
+        .unwrap();
     assert_eq!(
         (
-            again["results"][0]["status"].clone(),
-            again["results"][0]["note"].clone()
+            again.at("results").idx(0).at("status").clone(),
+            again.at("results").idx(0).at("note").clone()
         ),
         (json!("merged"), json!("already merged")),
         "{again}"
@@ -118,7 +130,7 @@ fn delegation_a_reattached_child_worktree_is_owned_by_the_worker_that_runs_it() 
             "main",
         )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap().to_string();
+    let id = spawned.at("rlm_child_id").as_str().unwrap().to_string();
     // The first worker died: its record names a process that is gone.
     let mut record = wt::list_records(&repo)
         .into_iter()

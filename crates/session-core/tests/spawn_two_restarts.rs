@@ -9,12 +9,13 @@
 //!
 //! New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{HANG, Script, text, tool, tool_results, user_texts};
 use reopen_support::{Home, Worker};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -68,17 +69,17 @@ fn prompt(worker: &Worker, message: &str) {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(reply["error"], Value::Null, "{reply}");
+    assert_eq!(reply.at("error"), &Value::Null, "{reply}");
 }
 
 fn result(home: &Home, file: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(home.cwd.join(file)).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(home.cwd.join(file)).unwrap()).unwrap()
 }
 
 /// The subagent journal's last stored state of the child.
 fn stored_state(home: &Home) -> Value {
     let documents = home.values("ultron.tasks");
-    documents.last().unwrap()["tasks"][0]["state"].clone()
+    documents.last().unwrap().at("tasks").idx(0).at("state").clone()
 }
 
 /// Worker 1: the root spawns the child, which is still running its cell when the worker hands over.
@@ -151,19 +152,19 @@ fn spawn_collect_a_child_running_across_two_restarts_keeps_running() {
     let w2 = home.open(second_script(false), &[], None);
     wait_file(&home.cwd.join("started2"));
     // Reattached, the child stays unfinished in the journal.
-    assert_eq!(stored_state(&home), "running");
+    assert_eq!(stored_state(&home).as_str(), Some("running"));
     w2.hand_over();
     std::fs::write(home.cwd.join("release2"), "1").unwrap();
     let w3 = home.open(third_script(1), &[], None);
     prompt(&w3, "ROOT3: collect");
     let result3 = result(&home, "result3.json");
-    assert_eq!(result3["status"], "succeeded", "{result3}");
-    assert_eq!(result3["value"], "child seen by worker 3", "{result3}");
+    assert_eq!(result3.at("status").as_str(), Some("succeeded"), "{result3}");
+    assert_eq!(result3.at("value").as_str(), Some("child seen by worker 3"), "{result3}");
     assert!(
         w3.requests().iter().any(is_child),
         "the third worker never ran the child"
     );
-    assert_eq!(stored_state(&home), "completed");
+    assert_eq!(stored_state(&home).as_str(), Some("completed"));
 }
 
 #[test]
@@ -177,8 +178,8 @@ fn spawn_collect_a_collected_result_reads_the_same_after_the_next_restart() {
     let w2 = home.open(second_script(true), &[], None);
     prompt(&w2, "ROOT2: collect");
     let result2 = result(&home, "result2.json");
-    assert_eq!(result2["status"], "succeeded", "{result2}");
-    assert_eq!(stored_state(&home), "completed");
+    assert_eq!(result2.at("status").as_str(), Some("succeeded"), "{result2}");
+    assert_eq!(stored_state(&home).as_str(), Some("completed"));
     w2.hand_over();
     let w3 = home.open(third_script(2), &[], None);
     prompt(&w3, "ROOT3: collect");

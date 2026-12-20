@@ -4,19 +4,20 @@
 //! generate-review-command.mjs, plus the ported literal expectations of
 //! packages/coding-agent/test/ultron-review.test.ts ("/review command expansion").
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{in_order, text, user_texts};
 use protocol::watch::QueueKind;
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use session_core::review_command::{expand_review_command, review_prompt};
 
 fn cases() -> Vec<Value> {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/review_command.json")).unwrap();
-    fixture["cases"].as_array().unwrap().clone()
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/review_command.json")).unwrap();
+    fixture.at("cases").as_array().unwrap().clone()
 }
 
 #[test]
@@ -24,8 +25,8 @@ fn session_core_review_command_expands_like_the_typescript_controller() {
     let cases = cases();
     assert!(cases.len() >= 80);
     for case in cases {
-        let text = case["text"].as_str().unwrap();
-        assert_eq!(expand_review_command(text), case["message"].as_str().unwrap(), "{case}");
+        let text = case.at("text").as_str().unwrap();
+        assert_eq!(expand_review_command(text), case.at("message").as_str().unwrap(), "{case}");
     }
 }
 
@@ -49,7 +50,7 @@ fn session_core_review_command_is_expanded_by_the_session() {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let texts: Vec<Value> = user_texts(&w.requests()[0])
         .into_iter()
         .filter(|t| !t.as_str().is_some_and(|t| t.starts_with("[clock]")))

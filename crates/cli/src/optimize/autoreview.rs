@@ -8,10 +8,11 @@
 //! Quality is the share of reverted and fix-inducing commits blocked; the penalty, the share of controls blocked (an
 //! upper bound on false alarms).
 
+use crate::json_ext::JsonExt;
 use crate::optimize::point::{Outcome, Point};
 use review::eval::{BugLine, Case, CaseKind, CaseScore, score, summary};
 use review::plan::{EngineFinding, EngineResult, Usage};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 /// One case of a report and how its review went (`None`: the review failed).
 pub struct Row {
@@ -50,26 +51,26 @@ fn strings(value: &Value) -> Vec<String> {
 /// The review result a report row's score stands for: its confirmed findings (all a verdict reads), coverage and
 /// cost.
 fn result_of(score: &Value) -> EngineResult {
-    let findings = score["findings"]
+    let findings = score.at("findings")
         .as_array()
         .into_iter()
         .flatten()
         .map(|f| EngineFinding {
-            file: f["file"].as_str().unwrap_or_default().to_string(),
-            line: f["line"].as_i64().unwrap_or(0),
-            end_line: f["endLine"].as_i64(),
-            level: f["level"].as_str().map(str::to_string),
-            claim: f["claim"].as_str().unwrap_or_default().to_string(),
+            file: f.at("file").as_str().unwrap_or_default().to_string(),
+            line: f.at("line").as_i64().unwrap_or(0),
+            end_line: f.at("endLine").as_i64(),
+            level: f.at("level").as_str().map(str::to_string),
+            claim: f.at("claim").as_str().unwrap_or_default().to_string(),
             verification: "confirmed".into(),
             ..EngineFinding::default()
         })
         .collect();
     EngineResult {
-        complete: score["complete"].as_bool().unwrap_or(false),
+        complete: score.at("complete").as_bool().unwrap_or(false),
         findings,
-        incomplete: strings(&score["incomplete"]),
+        incomplete: strings(score.at("incomplete")),
         usage: Usage {
-            cost_usd: score["costUsd"].as_f64().unwrap_or(0.0),
+            cost_usd: score.at("costUsd").as_f64().unwrap_or(0.0),
             ..Usage::default()
         },
         ..EngineResult::default()
@@ -78,8 +79,8 @@ fn result_of(score: &Value) -> EngineResult {
 
 /// A report `ultron autoreview eval` wrote; `fallback_name` names it when it names no model.
 pub fn parse_report(text: &str, fallback_name: &str) -> Result<Report, String> {
-    let file: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-    let rows = file["cases"]
+    let file: Value = ultron_json::from_json_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    let rows = file.at("cases")
         .as_array()
         .filter(|c| !c.is_empty())
         .ok_or("cases must be a nonempty list")?
@@ -87,21 +88,21 @@ pub fn parse_report(text: &str, fallback_name: &str) -> Result<Report, String> {
         .enumerate()
         .map(|(i, row)| {
             let fields = (
-                row["kind"].as_str().and_then(kind),
-                row["sha"].as_str(),
-                row["parent"].as_str(),
+                row.at("kind").as_str().and_then(kind),
+                row.at("sha").as_str(),
+                row.at("parent").as_str(),
             );
             let (Some(kind), Some(sha), Some(parent)) = fields else {
                 return Err(format!("cases[{i}] needs kind, sha and parent"));
             };
-            let lines = row["lines"]
+            let lines = row.at("lines")
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|l| {
                     Some(BugLine {
-                        path: l["path"].as_str()?.to_string(),
-                        line: l["line"].as_i64()?,
+                        path: l.at("path").as_str()?.to_string(),
+                        line: l.at("line").as_i64()?,
                     })
                 })
                 .collect();
@@ -109,14 +110,14 @@ pub fn parse_report(text: &str, fallback_name: &str) -> Result<Report, String> {
                 kind,
                 sha: sha.to_string(),
                 parent: parent.to_string(),
-                subject: row["subject"].as_str().unwrap_or_default().to_string(),
-                by: strings(&row["by"]),
+                subject: row.at("subject").as_str().unwrap_or_default().to_string(),
+                by: strings(row.at("by")),
                 lines,
             };
-            let result = row["score"].is_object().then(|| result_of(&row["score"]));
+            let result = row.at("score").is_object().then(|| result_of(row.at("score")));
             let error = match &result {
                 Some(_) => None,
-                None => Some(row["error"].as_str().unwrap_or("no score").to_string()),
+                None => Some(row.at("error").as_str().unwrap_or("no score").to_string()),
             };
             Ok(Row { case, result, error })
         })
@@ -127,12 +128,12 @@ pub fn parse_report(text: &str, fallback_name: &str) -> Result<Report, String> {
         .collect();
     list.sort();
     Ok(Report {
-        name: file["model"]
+        name: file.at("model")
             .as_str()
             .filter(|m| !m.is_empty())
             .unwrap_or(fallback_name)
             .to_string(),
-        block_at: file["blockAt"].as_str().unwrap_or("medium").to_string(),
+        block_at: file.at("blockAt").as_str().unwrap_or("medium").to_string(),
         hash: jsrt::hash::sha256_hex(list.join("\n")),
         rows,
     })
@@ -181,7 +182,7 @@ pub fn point(report: &Report, block_at: &str) -> Point {
         .filter_map(|row| Some((row.case.clone(), score(&row.case, row.result.as_ref()?, block_at))))
         .collect();
     let totals = summary(&scored);
-    let count = |kind: &str, key: &str| totals[kind][key].as_u64().unwrap_or(0) as f64;
+    let count = |kind: &str, key: &str| totals.at(kind).at(key).as_u64().unwrap_or(0) as f64;
     let bugs = count("reverted", "cases") + count("fixInducing", "cases");
     let caught = count("reverted", "blocked") + count("fixInducing", "blocked");
     let quality = if bugs > 0.0 { caught / bugs } else { 0.0 };
@@ -194,10 +195,10 @@ pub fn point(report: &Report, block_at: &str) -> Point {
     let failures = collect_failures(&report.rows, &scored);
     let incomplete = report.rows.iter().any(|r| r.error.is_some()) || scored.iter().any(|(_, s)| !s.complete);
     let mut metrics = totals.clone();
-    metrics["quality"] = json!("bugs blocked");
-    metrics["penalty"] = json!("controls blocked");
-    metrics["blockAt"] = json!(block_at);
-    metrics["reviewedWith"] = json!(report.block_at);
+    metrics.set("quality", json!("bugs blocked"));
+    metrics.set("penalty", json!("controls blocked"));
+    metrics.set("blockAt", json!(block_at));
+    metrics.set("reviewedWith", json!(report.block_at));
     Point {
         pipeline: "autoreview",
         variant: String::new(),
@@ -207,7 +208,7 @@ pub fn point(report: &Report, block_at: &str) -> Point {
         outcome: classify_outcome(bugs, controls, quality, penalty, incomplete),
         quality,
         penalty,
-        cost_usd: totals["costUsd"].as_f64(),
+        cost_usd: totals.at("costUsd").as_f64(),
         metrics,
         failures,
     }

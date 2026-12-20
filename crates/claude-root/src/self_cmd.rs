@@ -13,8 +13,8 @@ pub fn self_command(var: &dyn Fn(&str) -> Option<String>) -> Result<SelfCommand,
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
-        let parsed: serde_json::Value =
-            serde_json::from_str(&configured).map_err(|e| format!("ULTRON_SELF_COMMAND: {e}"))?;
+        let parsed: ultron_json::JsonValue =
+            ultron_json::parse(&configured).map_err(|e| format!("ULTRON_SELF_COMMAND: {e}"))?;
         let parts: Option<Vec<String>> = parsed
             .as_array()
             .filter(|a| !a.is_empty())

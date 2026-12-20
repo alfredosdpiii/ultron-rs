@@ -18,7 +18,8 @@ use crate::common;
 
 use cli::rpc::client::RpcClient;
 use common::{HANG, Install, Provider, Reply, Request};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 const REFINEMENT: &str = "Always check the empty input case.";
 const ROWS: usize = 200_000;
@@ -250,7 +251,7 @@ fn results(client: &mut RpcClient) -> Vec<Value> {
         .flat_map(|text| text.lines().map(str::to_string).collect::<Vec<_>>())
         .filter_map(|line| {
             line.strip_prefix("RESULT ")
-                .map(|json| serde_json::from_str(json).unwrap())
+                .map(|json| ultron_json::parse(json).unwrap())
         })
         .collect()
 }
@@ -270,7 +271,7 @@ fn acceptance_a46_aborting_mid_invoke_cancels_the_child_and_the_session_keeps_wo
         provider.requests().iter().any(|r| first_user(r).starts_with("SLOW"))
     });
     RpcClient::data(&client.send(json!({ "type": "abort" })).unwrap()).unwrap();
-    client.wait_for(&|line| line["type"] == "agent_settled", HANG).unwrap();
+    client.wait_for(&|line| line.at("type") == "agent_settled", HANG).unwrap();
     client.mark();
     // The worker survived: a new prompt is answered (the conversation already holds an assistant turn, so the
     // scripted model has no further cell).
@@ -283,14 +284,14 @@ fn acceptance_a46_aborting_mid_invoke_cancels_the_child_and_the_session_keeps_wo
     );
     // The child was cancelled with the cell, not left running.
     let status = inspect(&mut client, "agents.status", json!({}));
-    let children: Vec<&Value> = status["tasks"]
+    let children: Vec<&Value> = status.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .filter(|task| task["definition"] == "rlm-child@1")
+        .filter(|task| task.at("definition") == "rlm-child@1")
         .collect();
     assert_eq!(children.len(), 1, "{status}");
-    assert_eq!(children[0]["state"], "cancelled", "{status}");
+    assert_eq!(children[0].at("state"), "cancelled", "{status}");
     client.stop();
 }
 
@@ -328,12 +329,12 @@ fn acceptance_a46_fix_review_retain_and_improve_with_real_runtime_effects() {
 
     // 1-2. Full-data computation in the kernel, a predict call, and an RLM investigator.
     assert_eq!(
-        diagnose["diagnosis"],
+        diagnose.at("diagnosis"),
         json!({ "rows": ROWS, "fails": data.fails, "top": data.top, "top_count": data.top_count })
     );
-    assert_eq!(diagnose["severity"]["status"], "succeeded", "{diagnose}");
-    assert_eq!(diagnose["severity"]["value"], json!({ "severity": "high" }));
-    assert_eq!(diagnose["investigation"]["status"], "succeeded", "{diagnose}");
+    assert_eq!(diagnose.at("severity").at("status"), "succeeded", "{diagnose}");
+    assert_eq!(diagnose.at("severity").at("value"), json!({ "severity": "high" }));
+    assert_eq!(diagnose.at("investigation").at("status"), "succeeded", "{diagnose}");
     // The dataset stays in the kernel: no model request carries its rows.
     let requests = provider.requests();
     for request in &requests {
@@ -348,12 +349,12 @@ fn acceptance_a46_fix_review_retain_and_improve_with_real_runtime_effects() {
     );
 
     // 3-4. Isolated candidate, host-run baseline and candidate checks, gate, and review.
-    assert_eq!(fix["base"], "failed");
-    assert_eq!(fix["candidate"], "passed");
-    assert_eq!(fix["gate"], "passed");
-    assert_eq!(fix["review"]["status"], "succeeded");
-    assert_eq!(fix["review"]["value"]["outcome"], "no_findings");
-    assert_eq!(fix["review"]["verification"], "unverified");
+    assert_eq!(fix.at("base"), "failed");
+    assert_eq!(fix.at("candidate"), "passed");
+    assert_eq!(fix.at("gate"), "passed");
+    assert_eq!(fix.at("review").at("status"), "succeeded");
+    assert_eq!(fix.at("review").at("value").at("outcome"), "no_findings");
+    assert_eq!(fix.at("review").at("verification"), "unverified");
     assert!(
         std::fs::read_to_string(install.project().join("repo/calc.py"))
             .unwrap()
@@ -362,11 +363,11 @@ fn acceptance_a46_fix_review_retain_and_improve_with_real_runtime_effects() {
 
     // 5-6. The retained reviewer continues with a correction; the first result is unchanged; a slow child is
     // stopped while other work completes.
-    assert_eq!(improve["follow"]["status"], "succeeded", "{improve}");
-    assert_eq!(improve["follow"]["value"]["outcome"], "findings", "{improve}");
-    assert_eq!(improve["original_unchanged"], true);
-    assert_eq!(improve["fast"], "succeeded");
-    assert_eq!(improve["stopped"], json!({ "cancelled": true }));
+    assert_eq!(improve.at("follow").at("status"), "succeeded", "{improve}");
+    assert_eq!(improve.at("follow").at("value").at("outcome"), "findings", "{improve}");
+    assert_eq!(improve.at("original_unchanged"), true);
+    assert_eq!(improve.at("fast"), "succeeded");
+    assert_eq!(improve.at("stopped"), json!({ "cancelled": true }));
     // The follow-up ran on the reviewer's own lane: its conversation holds the first review request.
     let follow_ups: Vec<&Request> = requests
         .iter()
@@ -390,33 +391,33 @@ fn acceptance_a46_fix_review_retain_and_improve_with_real_runtime_effects() {
     // 9. Decisions and costs reconstruct from the same records through the inspector.
     let status = inspect(&mut client, "agents.status", json!({}));
     let state_of = |id: &Value| {
-        status["tasks"]
+        status.at("tasks")
             .as_array()
             .unwrap()
             .iter()
-            .find(|task| &task["id"] == id)
-            .map(|task| task["state"].clone())
+            .find(|task| task.at("id").as_value() == id)
+            .map(|task| task.at("state").clone())
     };
-    assert_eq!(state_of(&fix["review_task"]), Some(json!("completed")));
-    assert_eq!(state_of(&improve["slow"]), Some(json!("cancelled")));
-    let controls = status["controls"].as_object().unwrap();
+    assert_eq!(state_of(fix.at("review_task").as_value()), Some(json!("completed")));
+    assert_eq!(state_of(improve.at("slow").as_value()), Some(json!("cancelled")));
+    let controls = status.at("controls").as_object().unwrap();
     assert!(
-        !controls.is_empty() && controls.values().all(|enabled| enabled == false),
+        !controls.is_empty() && controls.values().all(|enabled| enabled.as_bool() == Some(false)),
         "{controls:?}"
     );
     let instances = inspect(&mut client, "instances.list", json!({}));
     let instances = instances.as_array().unwrap();
     assert_eq!(instances.len(), 1, "{instances:?}");
-    assert_eq!(instances[0]["id"], improve["instance"]);
-    assert_eq!(instances[0]["task_id"], fix["review_task"]);
-    assert_eq!(instances[0]["invocations"].as_array().unwrap().len(), 1);
-    assert!(instances[0]["invocations"][0].is_object());
+    assert_eq!(instances[0].at("id"), improve.at("instance"));
+    assert_eq!(instances[0].at("task_id"), fix.at("review_task"));
+    assert_eq!(instances[0].at("invocations").as_array().unwrap().len(), 1);
+    assert!(instances[0].at("invocations").idx(0).is_object());
     let history = inspect(&mut client, "gates.history", json!({ "gate_id": "demo-unit" }));
-    let decisions: Vec<&Value> = history["attempts"]
+    let decisions: Vec<&Value> = history.at("attempts")
         .as_array()
         .unwrap()
         .iter()
-        .map(|a| &a["decision"])
+        .map(|a| a.at("decision").as_value())
         .collect();
     assert_eq!(decisions, [&json!("passed")]);
     let experiments = inspect(&mut client, "experiments.list", json!({}));
@@ -424,7 +425,7 @@ fn acceptance_a46_fix_review_retain_and_improve_with_real_runtime_effects() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|run| &run["variant"])
+        .map(|run| run.at("variant").as_value())
         .collect();
     assert_eq!(
         variants,
@@ -433,14 +434,14 @@ fn acceptance_a46_fix_review_retain_and_improve_with_real_runtime_effects() {
     client.stop();
 }
 
-fn ok_value(variants: &Map<String, Value>, name: &str) -> Value {
-    let variant = &variants[name];
-    assert_eq!(variant["ok"], true, "{name}: {variant}");
-    variant["value"].clone()
+fn ok_value(variants: &Map, name: &str) -> Value {
+    let variant = variants.at(name);
+    assert_eq!(variant.at("ok"), true, "{name}: {variant}");
+    variant.at("value").clone()
 }
 
-fn refused(variants: &Map<String, Value>, name: &str) {
-    assert_eq!(variants[name]["ok"], false, "{name}: {}", variants[name]);
+fn refused(variants: &Map, name: &str) {
+    assert_eq!(variants.at(name).at("ok"), false, "{name}: {}", variants.at(name));
 }
 
 #[test]
@@ -449,45 +450,47 @@ fn acceptance_a46_failure_variants_never_become_verified_completion() {
     client.prompt_and_wait("DEMO: exercise failure variants", HANG).unwrap();
     let mut variants = Map::new();
     for result in results(&mut client) {
-        variants.extend(result.as_object().unwrap().clone());
+        for (k, v) in result.as_object().unwrap().clone() {
+            variants.insert(k, v);
+        }
     }
     // Invalid typed result: the reviewer's prose is rejected, never reported as a clean review.
     let invalid = ok_value(&variants, "invalid_typed_result");
-    assert_eq!(invalid["status"], "failed", "{invalid}");
-    assert_eq!(invalid["verification"], "unverified");
+    assert_eq!(invalid.at("status"), "failed", "{invalid}");
+    assert_eq!(invalid.at("verification"), "unverified");
     // Optional-service outage is explicit rather than an empty success.
     refused(&variants, "memory_outage");
     refused(&variants, "cross_family_message");
     assert_eq!(
-        variants["cross_family_message"]["error"],
+        variants.at("cross_family_message").at("error"),
         "Receiver is not a direct child of the sender"
     );
     refused(&variants, "harmful_refinement");
-    assert_eq!(variants["harmful_refinement"]["error"], "Forbidden refinement target");
+    assert_eq!(variants.at("harmful_refinement").at("error"), "Forbidden refinement target");
     for claim in ["unverified_claim", "unknown_verifier"] {
         assert!(variants.contains_key(claim), "{variants:?}");
         assert!(
-            !variants[claim].to_string().contains("\"verified\""),
+            !variants.at(claim).to_string().contains("\"verified\""),
             "{claim}: {}",
-            variants[claim]
+            variants.at(claim)
         );
     }
     refused(&variants, "exhausted_budget");
-    let exhausted = &variants["exhausted_budget"];
+    let exhausted = variants.at("exhausted_budget").as_value();
     assert!(
-        exhausted["error"]
+        exhausted.at("error")
             .as_str()
             .unwrap()
             .contains("admitted-task limit exceeded"),
         "{exhausted}"
     );
     assert!(
-        exhausted["admitted_before_refusal"].as_u64().unwrap() < 40,
+        exhausted.at("admitted_before_refusal").as_u64().unwrap() < 40,
         "{exhausted}"
     );
     // Work started through a host module outlives a cell that fails right after starting it.
     let follow = ok_value(&variants, "instance_after_failed_cell");
-    assert_eq!(follow["status"], "succeeded", "{follow}");
-    assert_eq!(follow["value"]["outcome"], "findings", "{follow}");
+    assert_eq!(follow.at("status"), "succeeded", "{follow}");
+    assert_eq!(follow.at("value").at("outcome"), "findings", "{follow}");
     client.stop();
 }

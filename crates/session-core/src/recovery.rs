@@ -8,7 +8,8 @@
 //! operation then ends `failed` with code `interrupted` (a cancel request that was already recorded ends it
 //! `aborted`). Whether the work continues is the caller's choice ([`Recovered::resume`]).
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::Session;
 use session_journal::Write;
 use session_journal::ns::{BRANCH_TIP, LANE_STATE};
@@ -67,16 +68,16 @@ pub fn reduce_frames(frames: &[Value]) -> Option<Value> {
         apply_frame(frame, &mut message, &mut blocks);
     }
     let mut message = message?;
-    message["content"] = Value::Array(blocks.into_values().filter(|b| b["type"] != "toolCall").collect());
+    message.set("content", Value::Array(blocks.into_values().filter(|b| b.at("type").as_str() != Some("toolCall")).collect()));
     Some(message)
 }
 
 fn apply_frame(frame: &Value, message: &mut Option<Value>, blocks: &mut BTreeMap<u64, Value>) {
-    let index = frame["contentIndex"].as_u64().unwrap_or(0);
-    match frame["type"].as_str() {
-        Some("start") => *message = Some(frame["partial"].clone()),
+    let index = frame.at("contentIndex").as_u64().unwrap_or(0);
+    match frame.at("type").as_str() {
+        Some("start") => *message = Some(frame.at("partial").clone()),
         Some("text_start" | "thinking_start") => {
-            blocks.insert(index, frame["content"].clone());
+            blocks.insert(index, frame.at("content").clone());
         }
         Some("text_delta") => append_block_delta(blocks, index, "text", frame),
         Some("thinking_delta") => append_block_delta(blocks, index, "thinking", frame),
@@ -90,18 +91,18 @@ fn append_block_delta(blocks: &mut BTreeMap<u64, Value>, index: u64, key: &str, 
     if let Some(block) = blocks.get_mut(&index) {
         let text = format!(
             "{}{}",
-            block[key].as_str().unwrap_or(""),
-            frame["delta"].as_str().unwrap_or("")
+            block.at(key).as_str().unwrap_or(""),
+            frame.at("delta").as_str().unwrap_or("")
         );
-        block[key] = json!(text);
+        block.set(key, json!(text));
     }
 }
 
 fn set_block_end(blocks: &mut BTreeMap<u64, Value>, index: u64, key: &str, frame: &Value) {
     if let Some(block) = blocks.get_mut(&index)
-        && let Some(content) = frame["content"].as_str()
+        && let Some(content) = frame.at("content").as_str()
     {
-        block[key] = json!(content);
+        block.set(key, json!(content));
     }
 }
 
@@ -109,28 +110,28 @@ fn set_block_end(blocks: &mut BTreeMap<u64, Value>, index: u64, key: &str, frame
 pub fn interrupted_assistant(model: &Value, partial: Option<Value>) -> Value {
     let mut message = partial.unwrap_or_else(|| {
         json!({"role": "assistant", "content": [], "api": "unknown",
-            "provider": model["provider"], "model": model["modelId"]})
+            "provider": model.at("provider"), "model": model.at("modelId")})
     });
-    message["usage"] = session_journal::usage::empty_usage();
-    message["stopReason"] = json!("error");
-    message["errorMessage"] = json!(INTERRUPTED_ASSISTANT);
-    message["timestamp"] = json!(jsrt::date::now_ms());
+    message.set("usage", session_journal::usage::empty_usage());
+    message.set("stopReason", json!("error"));
+    message.set("errorMessage", json!(INTERRUPTED_ASSISTANT));
+    message.set("timestamp", json!(jsrt::date::now_ms()));
     message
 }
 
 /// The lane's queued messages: inbox items whose pending entries are still stored.
 pub fn inbox(session: &Session) -> Vec<Inboxed> {
     let state = session.value(LANE_STATE, MAIN_LANE).cloned().unwrap_or(Value::Null);
-    state["inbox"]
+    state.at("inbox")
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let entry_id = item["entryId"].as_str()?.to_string();
+            let entry_id = item.at("entryId").as_str()?.to_string();
             let pending = session.value(PENDING_ENTRY, &entry_id)?;
             Some(Inboxed {
-                kind: item["kind"].as_str().unwrap_or("followUp").to_string(),
-                message: pending["payload"].clone(),
+                kind: item.at("kind").as_str().unwrap_or("followUp").to_string(),
+                message: pending.at("payload").clone(),
                 entry_id,
             })
         })
@@ -151,17 +152,17 @@ enum Ending {
 
 /// The continuation depth of the run whose operation is `meta`: its prompt's [`RECOVERY_DEPTH`], else 0.
 fn depth(session: &Session, meta: &Value) -> u64 {
-    meta["intent"]["promptEntryIds"][0]
+    meta.at("intent").at("promptEntryIds").idx(0)
         .as_str()
         .and_then(|id| session.state().entry(id))
-        .and_then(|entry| entry["message"][RECOVERY_DEPTH].as_u64())
+        .and_then(|entry| entry.at("message").at(RECOVERY_DEPTH).as_u64())
         .unwrap_or(0)
 }
 
 /// Settle the lane's open operation, if any, in one transaction; report it and the inbox.
 pub fn settle(session: &mut Session) -> Result<Recovered, String> {
     let lane_state = session.value(LANE_STATE, MAIN_LANE).cloned().unwrap_or(Value::Null);
-    let Some(operation) = lane_state["currentOperationId"].as_str().map(str::to_string) else {
+    let Some(operation) = lane_state.at("currentOperationId").as_str().map(str::to_string) else {
         return Ok(Recovered {
             queued: inbox(session),
             ..Recovered::default()
@@ -169,11 +170,11 @@ pub fn settle(session: &mut Session) -> Result<Recovered, String> {
     };
     let state = session.value(OP_STATE, &operation).cloned().unwrap_or(Value::Null);
     let meta = session.value(OP_META, &operation).cloned().unwrap_or(Value::Null);
-    let cancelled = state["control"]["status"] == "cancel_requested";
+    let cancelled = state.at("control").at("status").as_str() == Some("cancel_requested");
     let mut writes = Vec::new();
     let mut tip = session.branch_tip(MAIN_LANE).flatten();
     let mut interrupted_calls = 0;
-    let stored_at = state["at"].as_str().unwrap_or_default().to_string();
+    let stored_at = state.at("at").as_str().unwrap_or_default().to_string();
     let ending = settle_op_state(
         session,
         &operation,
@@ -192,7 +193,7 @@ pub fn settle(session: &mut Session) -> Result<Recovered, String> {
     append_terminal_writes(session, &operation, result, &queued, &mut writes);
     session.commit(&writes)?;
     let depth = depth(session, &meta);
-    let run = meta["intent"]["kind"].as_str().is_none_or(|k| k == "run");
+    let run = meta.at("intent").at("kind").as_str().is_none_or(|k| k == "run");
     Ok(Recovered {
         operation_id: Some(operation),
         status: Some(status.to_string()),
@@ -219,7 +220,7 @@ fn settle_op_state(
         Some(at) if is_may_finish(at, state) => Ending::Completed,
         Some(OpAt::AssistantFailed) => Ending::Failed {
             code: "assistant_error",
-            message: state["errorMessage"].as_str().unwrap_or_default().to_string(),
+            message: state.at("errorMessage").as_str().unwrap_or_default().to_string(),
         },
         Some(
             OpAt::Starting
@@ -236,8 +237,8 @@ fn settle_op_state(
 }
 
 fn is_may_finish(at: OpAt, state: &Value) -> bool {
-    (at == OpAt::Checkpoint && state["continuation"]["kind"] == "may_finish")
-        || (at.is_summary() && state["task"]["boundary"]["resumeAfter"]["continuation"]["kind"] == "may_finish")
+    (at == OpAt::Checkpoint && state.at("continuation").at("kind").as_str() == Some("may_finish"))
+        || (at.is_summary() && state.at("task").at("boundary").at("resumeAfter").at("continuation").at("kind").as_str() == Some("may_finish"))
 }
 
 fn settle_assistant_pending(
@@ -247,7 +248,7 @@ fn settle_assistant_pending(
     writes: &mut Vec<Write>,
     tip: &mut Option<String>,
 ) -> Ending {
-    let response = state["responseEntryId"].as_str().unwrap_or_default().to_string();
+    let response = state.at("responseEntryId").as_str().unwrap_or_default().to_string();
     let key = format!("{operation}:{response}");
     let frames: Vec<Value> = session
         .state()
@@ -255,7 +256,7 @@ fn settle_assistant_pending(
         .into_iter()
         .map(|e| e.value.clone())
         .collect();
-    let model = &state["generationContext"]["configuration"]["model"];
+    let model = &state.at("generationContext").at("configuration").at("model");
     let message = interrupted_assistant(model, reduce_frames(&frames));
     writes.push(Write::message_entry(&response, tip.as_deref(), message));
     writes.push(Write::delete_list(PENDING_FRAMES, &key));
@@ -271,13 +272,13 @@ fn settle_tools_batch(
     tip: &mut Option<String>,
     interrupted_calls: &mut usize,
 ) -> Ending {
-    let batch = &state["batch"];
-    let assistant = batch["assistantEntryId"].as_str().unwrap_or_default();
+    let batch = &state.at("batch");
+    let assistant = batch.at("assistantEntryId").as_str().unwrap_or_default();
     let content = session
         .state()
         .entry(assistant)
-        .map_or(Value::Null, |e| e["message"]["content"].clone());
-    for call in batch["calls"].as_array().into_iter().flatten() {
+        .map_or(Value::Null, |e| e.at("message").at("content").clone());
+    for call in batch.at("calls").as_array().into_iter().flatten() {
         settle_tool_call(
             session,
             operation,
@@ -303,16 +304,16 @@ fn settle_tool_call(
     tip: &mut Option<String>,
     interrupted_calls: &mut usize,
 ) {
-    let result_id = call["resultEntryId"].as_str().unwrap_or_default().to_string();
-    let block = &content[call["sourceIndex"].as_u64().unwrap_or(0) as usize];
+    let result_id = call.at("resultEntryId").as_str().unwrap_or_default().to_string();
+    let block = content.idx(call.at("sourceIndex").as_u64().unwrap_or(0) as usize);
     let result = match session.value(PENDING_ENTRY, &result_id) {
         Some(pending) => {
             writes.push(Write::delete(PENDING_ENTRY, &result_id));
-            pending["payload"].clone()
+            pending.at("payload").clone()
         }
         None => {
             *interrupted_calls += 1;
-            json!({"role": "toolResult", "toolCallId": block["id"], "toolName": block["name"],
+            json!({"role": "toolResult", "toolCallId": block.at("id"), "toolName": block.at("name"),
                 "content": [{"type": "text", "text": INTERRUPTED_CELL}], "isError": true,
                 "timestamp": jsrt::date::now_ms()})
         }
@@ -320,8 +321,8 @@ fn settle_tool_call(
     writes.push(Write::message_entry(&result_id, tip.as_deref(), result));
     let args_key = format!(
         "{operation}:{}:{}",
-        batch["turnId"].as_str().unwrap_or_default(),
-        call["sourceIndex"]
+        batch.at("turnId").as_str().unwrap_or_default(),
+        call.at("sourceIndex")
     );
     if session.value(OP_TOOL_ARGS, &args_key).is_some() {
         writes.push(Write::delete(OP_TOOL_ARGS, &args_key));
@@ -331,12 +332,12 @@ fn settle_tool_call(
 
 fn settle_navigation(state: &Value, cancelled: bool, writes: &mut Vec<Write>, tip: &mut Option<String>) -> Ending {
     if !cancelled {
-        *tip = state["targetId"].as_str().map(str::to_string);
-        let labelled = state["labelEntryId"]
+        *tip = state.at("targetId").as_str().map(str::to_string);
+        let labelled = state.at("labelEntryId")
             .as_str()
             .map(str::to_string)
             .or_else(|| tip.clone());
-        if let (Some(entry), Some(label)) = (labelled, state["label"].as_str()) {
+        if let (Some(entry), Some(label)) = (labelled, state.at("label").as_str()) {
             writes.push(Write::set(session_journal::ns::ENTRY_LABEL, &entry, json!(label)));
         }
         if tip.is_none() {
@@ -364,7 +365,7 @@ fn build_op_result(
 ) -> Value {
     let mut result = Map::new();
     result.insert("operationId".into(), operation.into());
-    result.insert("kind".into(), meta["intent"]["kind"].as_str().unwrap_or("run").into());
+    result.insert("kind".into(), meta.at("intent").at("kind").as_str().unwrap_or("run").into());
     result.insert("status".into(), status.into());
     if status == "failed" {
         let error = match ending {
@@ -376,9 +377,9 @@ fn build_op_result(
         };
         result.insert("error".into(), error);
     }
-    result.insert("fromTipId".into(), meta["sourceTipId"].clone());
+    result.insert("fromTipId".into(), meta.at("sourceTipId").clone());
     result.insert("tipId".into(), tip.map_or(Value::Null, Value::from));
-    result.insert("startedAt".into(), meta["startedAt"].clone());
+    result.insert("startedAt".into(), meta.at("startedAt").clone());
     result.insert("endedAt".into(), json!(jsrt::date::now_ms()));
     Value::Object(result)
 }

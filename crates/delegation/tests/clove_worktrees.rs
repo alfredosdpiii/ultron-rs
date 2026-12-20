@@ -1,14 +1,16 @@
 use delegation::host::merged_setup;
 use delegation::worktrees::clove::{
-    CloveMode, CloveNewRequest, is_clove_managed, parse_clove_new_path, remove_clove_worktree_with, repo_fits_clove,
-    try_create_clove_worktree_with,
+    CloveMode, CloveNewRequest, is_clove_managed, parse_clove_new_path, remove_clove_worktree_with,
+    repo_fits_clove, try_create_clove_worktree_with,
 };
-use delegation::worktrees::{CreateWorktreeOptions, WorktreeSetup, create_child_worktree, remove_child_worktree};
+use delegation::worktrees::{
+    CreateWorktreeOptions, WorktreeSetup, create_child_worktree, remove_child_worktree,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn tempdir() -> tempfile::TempDir {
-    tempfile::tempdir_in(jsrt::fs::temp_dir()).expect("create tempdir")
+fn tempdir() -> crate::common::TempDir {
+    crate::common::TempDir::new_in(&jsrt::fs::temp_dir(), "clove")
 }
 
 #[cfg(unix)]
@@ -16,14 +18,22 @@ fn write_fake_clove(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake clove");
-    let mut perms = std::fs::metadata(&path).expect("stat fake clove").permissions();
+    let mut perms = std::fs::metadata(&path)
+        .expect("stat fake clove")
+        .permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&path, perms).expect("chmod fake clove");
     path
 }
 
 #[cfg(unix)]
-fn write_fake_managed_clove(dir: &Path, name: &str, log_file: &Path, repo: &Path, clone_out: &Path) -> PathBuf {
+fn write_fake_managed_clove(
+    dir: &Path,
+    name: &str,
+    log_file: &Path,
+    repo: &Path,
+    clone_out: &Path,
+) -> PathBuf {
     let canonical_repo = std::fs::canonicalize(repo).unwrap();
     write_fake_clove(
         dir,
@@ -98,7 +108,11 @@ fn repo_fits_clove_distinguishes_js_monorepo_rust_only_and_worktree_count() {
     assert!(!repo_fits_clove(dir.path(), 4));
     assert!(repo_fits_clove(dir.path(), 5));
 
-    std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
     assert!(!repo_fits_clove(dir.path(), 0));
     assert!(!repo_fits_clove(dir.path(), 8));
 
@@ -115,7 +129,10 @@ fn repo_fits_clove_distinguishes_js_monorepo_rust_only_and_worktree_count() {
     ] {
         let sub = tempdir();
         std::fs::write(sub.path().join(marker), "").unwrap();
-        assert!(repo_fits_clove(sub.path(), 0), "expected {marker} to fit clove");
+        assert!(
+            repo_fits_clove(sub.path(), 0),
+            "expected {marker} to fit clove"
+        );
     }
 }
 
@@ -171,7 +188,10 @@ fn fake_clove_happy_path_fallback_and_remove() {
         mode: CloveMode::Auto,
         worktree_count: 0,
     };
-    assert_eq!(try_create_clove_worktree_with(&fake_ok, &req_ok), Some(clone_out));
+    assert_eq!(
+        try_create_clove_worktree_with(&fake_ok, &req_ok),
+        Some(clone_out)
+    );
 
     assert!(remove_clove_worktree_with(&fake_ok, &repo, "id-1", false));
     assert!(remove_clove_worktree_with(&fake_ok, &repo, "id-1", true));
@@ -186,7 +206,9 @@ fn fake_clove_happy_path_fallback_and_remove() {
         "expected --keep-branch when delete_branch=false: {logged}"
     );
     assert!(
-        logged.lines().any(|l| l.starts_with("remove --force --purge -C ")),
+        logged
+            .lines()
+            .any(|l| l.starts_with("remove --force --purge -C ")),
         "expected no --keep-branch when delete_branch=true: {logged}"
     );
 
@@ -223,7 +245,10 @@ exit 1"#,
         mode: CloveMode::Always,
         worktree_count: 10,
     };
-    assert_eq!(try_create_clove_worktree_with(&fake_unmanaged, &req_always), None);
+    assert_eq!(
+        try_create_clove_worktree_with(&fake_unmanaged, &req_always),
+        None
+    );
 }
 
 #[cfg(unix)]
@@ -332,9 +357,15 @@ fn auto_mode_skips_clove_for_non_fitting_rust_repo_and_always_mode_overrides() {
         mode: CloveMode::Always,
         worktree_count: 0,
     };
-    assert_eq!(try_create_clove_worktree_with(&fake, &req_always), Some(clone_out));
+    assert_eq!(
+        try_create_clove_worktree_with(&fake, &req_always),
+        Some(clone_out)
+    );
     let logged = std::fs::read_to_string(&log_file).unwrap();
-    assert!(logged.contains("repos --json"), "expected repos check: {logged}");
+    assert!(
+        logged.contains("repos --json"),
+        "expected repos check: {logged}"
+    );
     assert!(
         logged.contains("new --no-fetch --json -n id-rust-always"),
         "expected new call: {logged}"

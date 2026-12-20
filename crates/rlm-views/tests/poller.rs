@@ -2,7 +2,7 @@
 
 use rlm_views::poller::{Answered, Inspect, RlmPoller, TUI_FRAME_LIMIT, WATCH_FRAME_LIMIT};
 use rlm_views::visualizer::RlmClock;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn sent(poller: &RlmPoller) -> Vec<Inspect> {
     let mut out = Vec::new();
@@ -11,9 +11,12 @@ fn sent(poller: &RlmPoller) -> Vec<Inspect> {
 }
 
 #[test]
-fn rlm_poller_round_asks_every_inspection_with_its_frame_limit() {
+fn poller_round_requests_all() {
     let round = sent(&RlmPoller::new(TUI_FRAME_LIMIT));
-    let asked: Vec<(&str, &str, &Value)> = round.iter().map(|i| (i.tag.as_str(), i.request, &i.payload)).collect();
+    let asked: Vec<(&str, &str, &Value)> = round
+        .iter()
+        .map(|i| (i.tag.as_str(), i.request, &i.payload))
+        .collect();
     assert_eq!(
         asked,
         [
@@ -29,7 +32,7 @@ fn rlm_poller_round_asks_every_inspection_with_its_frame_limit() {
 }
 
 #[test]
-fn rlm_poller_falls_back_to_the_plain_listing_once() {
+fn poller_falls_back_once() {
     let mut poller = RlmPoller::new(TUI_FRAME_LIMIT);
     let mut again = Vec::new();
     let error = "Unknown payload field graph".to_string();
@@ -38,7 +41,10 @@ fn rlm_poller_falls_back_to_the_plain_listing_once() {
         Answered::Agents
     );
     assert_eq!(again.len(), 1);
-    assert_eq!((again[0].request, &again[0].payload), ("agents.status", &json!({})));
+    assert_eq!(
+        (again[0].request, &again[0].payload),
+        ("agents.status", &json!({}))
+    );
     assert_eq!(poller.error(), Some(error.as_str()));
     assert_eq!(sent(&poller)[0].payload, json!({}));
     // Already plain: another rejection is only shown.
@@ -55,7 +61,7 @@ fn rlm_poller_falls_back_to_the_plain_listing_once() {
 }
 
 #[test]
-fn rlm_poller_progress_round_replaces_assessments_when_complete() {
+fn poller_progress_round_replaces() {
     let mut poller = RlmPoller::new(TUI_FRAME_LIMIT);
     let ids: Vec<String> = (0..10).map(|i| format!("t{i}")).collect();
     let mut asked = Vec::new();
@@ -72,7 +78,14 @@ fn rlm_poller_progress_round_replaces_assessments_when_complete() {
             Ok(assessed.clone())
         };
         let answered = poller.answer(&inspect.tag, result, &mut |_| {});
-        assert_eq!(answered, if n == 7 { Answered::Progress } else { Answered::Other });
+        assert_eq!(
+            answered,
+            if n == 7 {
+                Answered::Progress
+            } else {
+                Answered::Other
+            }
+        );
     }
     let progress = poller_snapshot(&poller).progress;
     assert_eq!(progress.len(), 7);
@@ -92,7 +105,7 @@ fn poller_snapshot(poller: &RlmPoller) -> rlm_views::visualizer::RlmSnapshot {
 }
 
 #[test]
-fn rlm_poller_poll_runs_a_blocking_round_and_keeps_answers_across_failures() {
+fn poller_blocking_keeps_answers() {
     let mut poller = RlmPoller::new(WATCH_FRAME_LIMIT);
     let mut asked = Vec::new();
     poller.poll(&mut |request, payload| {
@@ -109,7 +122,13 @@ fn rlm_poller_poll_runs_a_blocking_round_and_keeps_answers_across_failures() {
     });
     assert_eq!(
         asked,
-        ["agents.status", "rlm.frames", "rlm.pool", "ctx.state", "instances.list"]
+        [
+            "agents.status",
+            "rlm.frames",
+            "rlm.pool",
+            "ctx.state",
+            "instances.list"
+        ]
     );
     let snapshot = poller_snapshot(&poller);
     assert_eq!(snapshot.tasks.len(), 1);

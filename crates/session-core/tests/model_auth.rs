@@ -5,11 +5,12 @@
 //! refresh an expired token on their own gateway; Kimi For Coding OAuth authenticates by its `Authorization` header. The gateway is a loopback server in the test; requests to model
 //! providers go to an in-memory transport. Private temp profiles and an injected environment.
 
+use crate::common::JsonExt;
 use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::types::{Message, TranscriptContext, UserMessage, UserMessageContent};
 use ai::{Body, HttpRequest, HttpResponse, SimpleStreamOptions, Transport};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::lane::{self, Provider};
 use session_core::{ModelFlags, RunEnv};
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../ai/fixtures/model-auth.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/ai/model-auth.json")).unwrap()
 }
 
 /// The loopback Radius gateway: answers every token request as the recording's did and keeps what it was sent.
@@ -60,7 +61,7 @@ impl Gateway {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let form: Map<String, Value> = String::from_utf8(body)
+                let form: Map = String::from_utf8(body)
                     .unwrap()
                     .split('&')
                     .filter_map(|pair| pair.split_once('='))
@@ -86,7 +87,7 @@ struct Case {
     env: RunEnv,
     dir: String,
     port: u16,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 impl Case {
@@ -96,23 +97,23 @@ impl Case {
     }
 
     fn name(&self) -> &str {
-        self.spec["name"].as_str().unwrap()
+        self.spec.at("name").as_str().unwrap()
     }
 }
 
 fn case(spec: &Value, port: u16) -> Case {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(tmp.path().join("cwd")).unwrap();
     let dir = agent.display().to_string();
     let fill = |text: String| text.replace("<dir>", &dir).replace("<port>", &port.to_string());
-    std::fs::write(agent.join("models.json"), fill(spec["models"].to_string())).unwrap();
-    std::fs::write(agent.join("auth.json"), spec["auth"].to_string()).unwrap();
-    if !spec["store"].is_null() {
-        std::fs::write(agent.join("models-store.json"), fill(spec["store"].to_string())).unwrap();
+    std::fs::write(agent.join("models.json"), fill(spec.at("models").to_string())).unwrap();
+    std::fs::write(agent.join("auth.json"), spec.at("auth").to_string()).unwrap();
+    if !spec.at("store").is_null() {
+        std::fs::write(agent.join("models-store.json"), fill(spec.at("store").to_string())).unwrap();
     }
-    let mut map: HashMap<String, String> = spec["env"]
+    let mut map: HashMap<String, String> = spec.at("env")
         .as_object()
         .unwrap()
         .iter()
@@ -146,13 +147,13 @@ fn refs(models: &[ai::Model]) -> Vec<String> {
 #[test]
 fn session_core_model_auth_matches_typescript() {
     let fixture = fixture();
-    let cases = fixture["cases"].as_array().unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 11);
     for spec in cases {
         let gateway = Gateway::start();
         let case = case(spec, gateway.port);
         let registry = lane::registry(&case.env);
-        let providers = spec["providers"].as_object().unwrap();
+        let providers = spec.at("providers").as_object().unwrap();
         for (provider, expected) in providers {
             assert_eq!(
                 json!(refs(&registry.models(provider))),
@@ -165,17 +166,17 @@ fn session_core_model_auth_matches_typescript() {
             .into_iter()
             .filter(|r| providers.keys().any(|p| r.starts_with(&format!("{p}/"))))
             .collect();
-        assert_eq!(json!(available), spec["available"], "{}", case.name());
-        for call in spec["calls"].as_array().unwrap() {
-            let (provider, id) = call["model"].as_str().unwrap().split_once('/').unwrap();
+        assert_eq!(&json!(available), spec.at("available"), "{}", case.name());
+        for call in spec.at("calls").as_array().unwrap() {
+            let (provider, id) = call.at("model").as_str().unwrap().split_once('/').unwrap();
             let model = lane::catalog_model(provider, id, &case.env).unwrap();
             assert_eq!(
                 case.unfill(&model.base_url),
-                call["found"]["baseUrl"].as_str().unwrap(),
+                call.at("found").at("baseUrl").as_str().unwrap(),
                 "{}",
                 case.name()
             );
-            for expected in call["results"].as_array().unwrap() {
+            for expected in call.at("results").as_array().unwrap() {
                 // A stored OAuth credential's base URL and headers (Kimi's bearer), resolved once per request.
                 let stored = model
                     .request
@@ -187,12 +188,12 @@ fn session_core_model_auth_matches_typescript() {
                     Ok(None) if stored_headers.is_none() => Value::Null,
                     Ok(key) => {
                         let configured = match &model.request {
-                            Some(request) => request.headers(provider, key.as_deref()).unwrap(),
+                            Some(request) => ai::model_registry::request_config_headers(request, provider, key.as_deref()).unwrap(),
                             None => None,
                         };
                         let configured = ai::auth::merge_headers(stored_headers.as_ref(), configured.as_ref());
                         // The model's own static headers go out with every request (`getAuth` lists them too).
-                        let mut headers: Map<String, Value> = model
+                        let mut headers: Map = model
                             .headers
                             .iter()
                             .flatten()
@@ -211,7 +212,7 @@ fn session_core_model_auth_matches_typescript() {
                     Err(error) => json!({"error": error}),
                 };
                 assert_eq!(
-                    serde_json::from_str::<Value>(&case.unfill(&actual.to_string())).unwrap(),
+                    ultron_json::from_json_str::<Value>(&case.unfill(&actual.to_string())).unwrap(),
                     *expected,
                     "{}",
                     case.name()
@@ -220,25 +221,25 @@ fn session_core_model_auth_matches_typescript() {
         }
         let requests = gateway.requests.lock().unwrap().clone();
         assert_eq!(
-            serde_json::from_str::<Value>(&case.unfill(&json!(requests).to_string())).unwrap(),
-            spec["gatewayRequests"],
+            ultron_json::from_json_str::<Value>(&case.unfill(&json!(requests).to_string())).unwrap(),
+            *spec.at("gatewayRequests"),
             "{}",
             case.name()
         );
         let stored: Value =
-            serde_json::from_str(&std::fs::read_to_string(Path::new(&case.dir).join("auth.json")).unwrap()).unwrap();
-        let credentials: Map<String, Value> = stored
+            ultron_json::from_json_str(&std::fs::read_to_string(Path::new(&case.dir).join("auth.json")).unwrap()).unwrap();
+        let credentials: Map = stored
             .as_object()
             .unwrap()
             .iter()
             .map(|(p, c)| {
                 (
                     p.clone(),
-                    json!({"type": c["type"], "access": c["access"], "refresh": c["refresh"]}),
+                    json!({"type": c.at("type"), "access": c.at("access"), "refresh": c.at("refresh")}),
                 )
             })
             .collect();
-        assert_eq!(Value::Object(credentials), spec["credentials"], "{}", case.name());
+        assert_eq!(&Value::Object(credentials), spec.at("credentials"), "{}", case.name());
     }
 }
 
@@ -284,12 +285,8 @@ fn send(case: &Case, provider: &str, id: &str, transport: &Recorder) -> HttpRequ
     };
     let mut options = SimpleStreamOptions::default();
     options.base.api_key = lane::api_key(&ModelFlags::default(), &case.env, provider);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    runtime.block_on(lane_provider.stream(&model, &context, &options, &mut sink));
+    ultron_async::block_on(lane_provider.stream(&model, &context, &options, &mut sink));
     transport.requests.lock().unwrap().last().cloned().unwrap()
 }
 
@@ -305,7 +302,7 @@ fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
 #[test]
 fn session_core_copilot_oauth_requests_go_to_the_token_endpoint() {
     let fixture = fixture();
-    let case = case(&fixture["cases"][0], 1);
+    let case = case(fixture.at("cases").idx(0), 1);
     let transport = Recorder::default();
     let request = send(&case, "github-copilot", "gpt-5.4", &transport);
     assert!(
@@ -323,7 +320,7 @@ fn session_core_copilot_oauth_requests_go_to_the_token_endpoint() {
 #[test]
 fn session_core_command_headers_run_for_every_request() {
     let fixture = fixture();
-    let case = case(&fixture["cases"][2], 1);
+    let case = case(fixture.at("cases").idx(2), 1);
     let transport = Recorder::default();
     for n in 1..=3 {
         let request = send(&case, "cmdp", "m", &transport);
@@ -342,7 +339,7 @@ fn session_core_command_headers_run_for_every_request() {
 fn session_core_radius_provider_requests_use_the_refreshed_token() {
     let fixture = fixture();
     let gateway = Gateway::start();
-    let case = case(&fixture["cases"][6], gateway.port);
+    let case = case(fixture.at("cases").idx(6), gateway.port);
     let transport = Recorder::default();
     let request = send(&case, "gw", "deep", &transport);
     assert!(
@@ -361,8 +358,8 @@ fn session_core_radius_provider_requests_use_the_refreshed_token() {
 #[test]
 fn session_core_kimi_oauth_requests_carry_the_bearer_header() {
     let fixture = fixture();
-    let spec = &fixture["cases"][10];
-    assert_eq!(spec["name"], "kimi oauth headers go out with the models.json headers");
+    let spec = fixture.at("cases").idx(10);
+    assert_eq!(spec.at("name").as_str(), Some("kimi oauth headers go out with the models.json headers"));
     let case = case(spec, 1);
     let transport = Recorder::default();
     let request = send(&case, "kimi-coding", "k3", &transport);
@@ -371,8 +368,8 @@ fn session_core_kimi_oauth_requests_carry_the_bearer_header() {
         "{}",
         request.url
     );
-    let expected = &spec["calls"][0]["results"][0]["headers"];
-    assert_eq!(header(&request, "authorization"), expected["Authorization"].as_str());
-    assert_eq!(header(&request, "x-kimi"), expected["x-kimi"].as_str());
+    let expected = spec.at("calls").idx(0).at("results").idx(0).at("headers");
+    assert_eq!(header(&request, "authorization"), expected.at("Authorization").as_str());
+    assert_eq!(header(&request, "x-kimi"), expected.at("x-kimi").as_str());
     assert_eq!(header(&request, "x-api-key"), None);
 }

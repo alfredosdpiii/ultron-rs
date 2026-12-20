@@ -3,7 +3,7 @@
 //! by announcing its next step, at most [`resources::persona::MAX_NUDGES`] times since the user's last prompt. The
 //! same rule and text as the user's Claude Code hook (ultron-persona.py), with nothing installed in ~/.claude.
 
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// The Stop hook's answer: `{"decision": "block", "reason": <nudge>}` when a nudge is due (counted in `nudges`),
 /// else `{}`. `transcript` is Claude Code's JSONL transcript; `stop_hook_active` (a stop that a nudge already
@@ -21,7 +21,7 @@ pub fn stop_answer(persona: bool, transcript: &str, nudges: &mut u32) -> Value {
 }
 
 /// The transcript a hook input names (`transcript_path`); "" when there is none or it cannot be read.
-pub fn transcript_of(input: &Map<String, Value>) -> String {
+pub fn transcript_of(input: &Map) -> String {
     input
         .get("transcript_path")
         .and_then(Value::as_str)
@@ -32,13 +32,17 @@ pub fn transcript_of(input: &Map<String, Value>) -> String {
 
 /// Every tool call in Claude Code's transcript (JSONL), whatever turn it belongs to.
 pub fn tool_calls_total(transcript: &str) -> u64 {
+    use crate::json_ext::JsonExt;
     transcript
         .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|entry| entry["type"] == "assistant")
+        .filter_map(|line| ultron_json::parse(line).ok())
+        .filter(|entry| entry.at("type").as_str() == Some("assistant"))
         .map(|entry| {
-            entry["message"]["content"].as_array().map_or(0, |blocks| {
-                blocks.iter().filter(|b| b["type"] == "tool_use").count() as u64
+            entry.at("message").at("content").as_array().map_or(0, |blocks| {
+                blocks
+                    .iter()
+                    .filter(|b| b.at("type").as_str() == Some("tool_use"))
+                    .count() as u64
             })
         })
         .sum()
@@ -125,33 +129,34 @@ pub fn prompt_input(
 pub fn last_turn(jsonl: &str) -> (String, usize) {
     let mut entries = Vec::new();
     for line in jsonl.lines().filter(|l| !l.trim().is_empty()) {
-        match serde_json::from_str::<Value>(line) {
+        match ultron_json::parse(line) {
             Ok(entry) => entries.push(entry),
             Err(_) => return (String::new(), 0),
         }
     }
+    use crate::json_ext::JsonExt;
     let (mut text, mut tools) = (String::new(), 0);
     for entry in entries.iter().rev() {
-        let content = &entry["message"]["content"];
-        if entry["type"] == "user" {
+        let content = entry.at("message").at("content");
+        if entry.at("type").as_str() == Some("user") {
             let prompt = content.is_string()
                 || content
                     .as_array()
-                    .is_some_and(|blocks| blocks.iter().any(|b| b.is_object() && b["type"] == "text"));
+                    .is_some_and(|blocks| blocks.iter().any(|b| b.is_object() && b.at("type").as_str() == Some("text")));
             if prompt {
                 break;
             }
             continue;
         }
-        let Some(blocks) = content.as_array().filter(|_| entry["type"] == "assistant") else {
+        let Some(blocks) = content.as_array().filter(|_| entry.at("type").as_str() == Some("assistant")) else {
             continue;
         };
-        tools += blocks.iter().filter(|b| b["type"] == "tool_use").count();
+        tools += blocks.iter().filter(|b| b.at("type").as_str() == Some("tool_use")).count();
         if text.is_empty() {
             text = blocks
                 .iter()
-                .filter(|b| b["type"] == "text")
-                .map(|b| b["text"].as_str().unwrap_or(""))
+                .filter(|b| b.at("type").as_str() == Some("text"))
+                .map(|b| b.at("text").as_str().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join("\n")
                 .trim()

@@ -1,3 +1,4 @@
+use crate::json_ext::JsonExt;
 use super::*;
 
 /// Lane names as file names (`laneDir` of session-worker.ts).
@@ -56,7 +57,7 @@ impl Stack {
             workspace.host.begin_turn();
         }
         for retired in sync::lock(&self.retired_guards).iter_mut() {
-            retired["turnMs"] = json!(0);
+            retired.set("turnMs", json!(0));
         }
     }
 

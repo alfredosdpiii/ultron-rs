@@ -3,12 +3,13 @@
 //! Everything here is pure; the caller supplies the clock, the report id, host details and the environment.
 //! The model-written summary (`generateBugReportSummary`) needs a model call and is not part of this crate.
 
+use crate::json_ext::JsonExt;
 use crate::telemetry::crash_log::{CrashRecord, Extension};
-use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
-use url::Url;
+use ultron_encoding::Url;
+use ultron_json::{JsonDecode, JsonDecodeError, JsonEncode, JsonMap as Map, JsonValue as Value, expect_object, require_field};
 
 pub const BUG_REPORT_CUSTOM_ENTRY_TYPE: &str = "ultron.bug-report";
 const SCHEMA_VERSION: u64 = 1;
@@ -81,13 +82,12 @@ pub fn redact_url(value: &str) -> String {
         return value.to_owned();
     };
     let mut changed = false;
-    if !url.username().is_empty() || url.password().is_some_and(|p| !p.is_empty()) {
-        let _ = url.set_password(None);
-        let _ = url.set_username("");
+    let strip_userinfo = !url.username().is_empty() || url.password().is_some_and(|p| !p.is_empty());
+    if strip_userinfo {
         changed = true;
     }
     if let Some(query) = url.query() {
-        let mut pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+        let mut pairs: Vec<(String, String)> = ultron_encoding::parse_query_pairs(query);
         let mut modified = false;
         let mut i = 0;
         while i < pairs.len() {
@@ -105,14 +105,22 @@ pub fn redact_url(value: &str) -> String {
             i += 1;
         }
         if modified {
-            let serialized = form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(&pairs)
-                .finish();
+            let serialized = ultron_encoding::encode_query_pairs(&pairs);
             url.set_query(Some(&serialized));
             changed = true;
         }
     }
-    if changed { url.to_string() } else { value.to_owned() }
+    if !changed {
+        return value.to_owned();
+    }
+    let rendered = url.to_string();
+    if strip_userinfo
+        && let Some((prefix, rest)) = rendered.split_once("://")
+        && let Some((_, after_at)) = rest.split_once('@')
+    {
+        return format!("{prefix}://{after_at}");
+    }
+    rendered
 }
 
 fn redact_value(key: &str, value: &Value) -> Value {
@@ -141,7 +149,7 @@ pub fn redact_json_value(value: &Value) -> Value {
 fn redact_settings(settings: &Value) -> Value {
     let mut settings = settings.clone();
     if let Value::Object(map) = &mut settings {
-        map.shift_remove("trackingId");
+        map.remove("trackingId");
     }
     redact_json_value(&settings)
 }
@@ -198,13 +206,13 @@ pub fn collect_environment(host: &Host, env: &BTreeMap<String, String>) -> Value
 }
 
 fn sorted_keys(value: Option<&Value>) -> Value {
-    let mut names: Vec<&String> = value.and_then(Value::as_object).map_or_default(|m| m.keys().collect());
+    let mut names: Vec<&String> = value.and_then(Value::as_object).map_or_else(Vec::new, |m| m.keys().collect());
     jsrt::utf16::sort(&mut names);
     json!(names)
 }
 
 /// Copies `key` when present (JSON.stringify drops undefined, keeps null).
-fn copy(out: &mut Map<String, Value>, from: &Value, key: &str) {
+fn copy(out: &mut Map, from: &Value, key: &str) {
     if let Some(value) = from.get(key) {
         out.insert(key.to_owned(), value.clone());
     }
@@ -298,10 +306,20 @@ pub fn describe_extension(extension: &Extension) -> Value {
     })
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ExtensionError {
     pub path: String,
     pub error: String,
+}
+
+impl JsonDecode for ExtensionError {
+    fn from_json(value: &Value) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            path: require_field(obj, "path")?,
+            error: require_field(obj, "error")?,
+        })
+    }
 }
 
 /// Inputs of `collectBugReportMetadata`. `id` and `created_at` replace the TypeScript `uuidv7()` and clock.
@@ -419,7 +437,7 @@ pub fn collect_bug_report_diagnostics(session_id: &str, entries: &[Value], crash
         .iter()
         .map(|record| {
             let mut fields = record.0.clone();
-            fields.shift_remove("notified");
+            fields.remove("notified");
             Value::Object(fields)
         })
         .collect();
@@ -441,17 +459,26 @@ pub struct BugReportBundle {
     pub summary: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BugReportFile {
     pub name: String,
     pub content_type: String,
     pub data: String,
 }
 
+impl JsonEncode for BugReportFile {
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "contentType": self.content_type,
+            "data": self.data,
+        })
+    }
+}
+
 /// `JSON.stringify(value, null, 2)`.
-pub(crate) fn pretty(value: &impl serde::Serialize) -> String {
-    serde_json::to_value(value).map_or_default(|v| jsrt::json::stringify_pretty(&v))
+pub(crate) fn pretty(value: &impl JsonEncode) -> String {
+    jsrt::json::stringify_pretty(&value.to_json())
 }
 
 /// `bugReportFiles`: the files shared by upload and zip export.
@@ -522,18 +549,18 @@ pub fn multipart(bundle: &BugReportBundle, boundary: &str) -> Vec<u8> {
 
 /// What `uploadBugReport` makes of the gateway's answer: the report id, or its error.
 pub fn upload_answer(status: u16, status_text: &str, body: &str) -> Result<String, String> {
-    let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let json: Value = ultron_json::from_json_str(body).unwrap_or(Value::Null);
     let ok = (200..300).contains(&status);
     if ok
-        && json["ok"] == true
-        && let Some(id) = json["bug_report"]["id"].as_str()
+        && json.at("ok").as_bool() == Some(true)
+        && let Some(id) = json.at("bug_report").at("id").as_str()
     {
         return Ok(id.to_string());
     }
     let truthy = |v: &Value| jsrt::value::truthy(Some(v));
-    let detail = (json.is_object() && !truthy(&json["ok"]))
+    let detail = (json.is_object() && !truthy(json.at("ok")))
         .then(|| {
-            [&json["description"], &json["error"]]
+            [&json.at("description"), &json.at("error")]
                 .into_iter()
                 .find(|v| truthy(v))
                 .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))

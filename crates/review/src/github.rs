@@ -19,9 +19,9 @@ pub use types::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use indexmap::IndexMap;
-use regex::Regex;
-use serde_json::{Value, json};
+use ai::OrderedMap;
+use ultron_json::{JsonEncode, JsonMap, JsonValue as Value};
+use ultron_regex::Regex;
 
 use crate::accounts::Account;
 #[cfg(test)]
@@ -90,7 +90,7 @@ impl GitHub {
         }
         let run = RunOptions {
             env: (self.env)()?,
-            input: options.body.as_ref().map(std::string::ToString::to_string),
+            input: options.body.as_ref().map(ultron_json::stringify_exact),
             ..RunOptions::default()
         };
         for attempt in 0..=TRANSIENT_BACKOFF_MS.len() {
@@ -137,7 +137,7 @@ impl GitHub {
         let body = if jsrt::string::trim(&parsed.text).is_empty() {
             None
         } else {
-            serde_json::from_str::<Value>(&parsed.text).ok()
+            ultron_json::parse(&parsed.text).ok()
         };
         let response = ApiResponse {
             status: parsed.status,
@@ -164,13 +164,13 @@ impl GitHub {
         })
     }
 
-    fn header_resume_at(headers: &IndexMap<String, String>, now: f64) -> Option<f64> {
-        let header = |name: &str| headers.get(name).map_or(f64::NAN, |value| jsrt::number::parse(value));
+    fn header_resume_at(headers: &OrderedMap<String, String>, now: f64) -> Option<f64> {
+        let header = |name: &str| headers.get(&name.to_string()).map_or(f64::NAN, |value| jsrt::number::parse(value));
         let retry_after = header("retry-after");
         if retry_after.is_finite() && retry_after > 0.0 {
             return Some(now + retry_after * 1000.0);
         }
-        if headers.get("x-ratelimit-remaining").map(String::as_str) == Some("0") {
+        if headers.get(&String::from("x-ratelimit-remaining")).map(String::as_str) == Some("0") {
             let reset = header("x-ratelimit-reset");
             if reset.is_finite() && reset > 0.0 {
                 return Some((now + 1000.0).max(reset * 1000.0));
@@ -180,7 +180,7 @@ impl GitHub {
     }
 
     /// When a 403 or 429 is a rate limit: the time to resume at.
-    fn resume_at(&self, status: u16, headers: &IndexMap<String, String>, message: &str) -> Option<f64> {
+    fn resume_at(&self, status: u16, headers: &OrderedMap<String, String>, message: &str) -> Option<f64> {
         if status != 403 && status != 429 {
             return None;
         }
@@ -253,9 +253,9 @@ impl GitHub {
         )?;
         let interval = response
             .headers
-            .get("x-poll-interval")
+            .get(&String::from("x-poll-interval"))
             .map_or(f64::NAN, |v| jsrt::number::parse(v));
-        let header = |name: &str| response.headers.get(name).filter(|value| !value.is_empty()).cloned();
+        let header = |name: &str| response.headers.get(&name.to_string()).filter(|value| !value.is_empty()).cloned();
         let poll_interval = (interval.is_finite() && interval > 0.0).then_some(jsrt::json::Num(interval));
         if response.status == 304 {
             return Ok(NotificationPage {
@@ -325,7 +325,7 @@ impl GitHub {
 
     pub fn pull(&self, r: &PullRef) -> Result<PullRequest, Error> {
         let response = self.get(&format!("{}/pulls/{}", Self::base(r), r.number))?;
-        let item = response.body.unwrap_or(json!({}));
+        let item = response.body.unwrap_or_else(|| Value::Object(JsonMap::new()));
         let head = item.get("head");
         let base = item.get("base");
         let author = login(item.get("user"));
@@ -334,7 +334,7 @@ impl GitHub {
             number: r.number,
             title: text(item.get("title")),
             body: text(item.get("body")),
-            state: if item.get("state") == Some(&json!("open")) {
+            state: if item.get("state").and_then(Value::as_str) == Some("open") {
                 "open"
             } else {
                 "closed"
@@ -344,7 +344,11 @@ impl GitHub {
                 || matches!(item.get("merged_at"), Some(Value::String(_))),
             merged_at: Some(text(item.get("merged_at"))).filter(|at| !at.is_empty()),
             draft: item.get("draft") == Some(&Value::Bool(true)),
-            author_is_bot: item.get("user").and_then(|user| user.get("type")) == Some(&json!("Bot"))
+            author_is_bot: item
+                .get("user")
+                .and_then(|user| user.get("type"))
+                .and_then(Value::as_str)
+                == Some("Bot")
                 || bot.is_match(&author),
             author,
             head_sha: text(head.and_then(|h| h.get("sha"))),
@@ -440,7 +444,7 @@ impl GitHub {
         let me = self.account.login.to_lowercase();
         let mut latest: Option<String> = None;
         for event in events {
-            if event.get("event") != Some(&json!("review_requested")) {
+            if event.get("event").and_then(Value::as_str) != Some("review_requested") {
                 continue;
             }
             if login(event.get("requested_reviewer")).to_lowercase() != me {
@@ -464,7 +468,7 @@ impl GitHub {
         let me = self.account.login.to_lowercase();
         let mut latest: Option<(String, String)> = None;
         for event in events {
-            if event.get("event") != Some(&json!("review_requested")) {
+            if event.get("event").and_then(Value::as_str) != Some("review_requested") {
                 continue;
             }
             let direct = login(event.get("requested_reviewer")).to_lowercase() == me;
@@ -495,7 +499,12 @@ impl GitHub {
         match self.request("GET", &path, &options) {
             Ok(response) if response.status == 404 => Ok(Some(false)),
             Ok(response) => Ok(Some(
-                response.body.as_ref().and_then(|body| body.get("state")) == Some(&json!("active")),
+                response
+                    .body
+                    .as_ref()
+                    .and_then(|body| body.get("state"))
+                    .and_then(Value::as_str)
+                    == Some("active"),
             )),
             Err(error @ Error::RateLimit { .. }) => Err(error),
             Err(_) => Ok(None),
@@ -554,7 +563,7 @@ impl GitHub {
             .lines()
             .map(|line| {
                 let line = ansi.replace_all(line, "");
-                timestamp.replace(&line, "").trim().to_string()
+                timestamp.replace_all(&line, "").trim().to_string()
             })
             .filter(|line| !line.is_empty() && !line.starts_with("##[group]") && !line.starts_with("##[endgroup]"))
             .collect();
@@ -623,7 +632,7 @@ impl GitHub {
         let mut details: Vec<String> = Vec::new();
         let mut log_fetches: usize = 0;
         for run in runs {
-            if run.get("status") != Some(&json!("completed")) {
+            if run.get("status").and_then(Value::as_str) != Some("completed") {
                 pending += 1;
             } else if ["success", "neutral", "skipped"].contains(&text(run.get("conclusion")).as_str()) {
                 passed += 1;
@@ -645,27 +654,32 @@ impl GitHub {
 
     /// Post a comment on the pull request's conversation; returns its id.
     pub fn post_comment(&self, r: &PullRef, body: &str) -> Result<i64, Error> {
+        let mut payload = JsonMap::new();
+        payload.insert("body".into(), Value::String(body.to_string()));
         let response = self.post(
             &format!("{}/issues/{}/comments", Self::base(r), r.number),
-            json!({ "body": body }),
+            Value::Object(payload),
         )?;
         Ok(id_of(response.body.as_ref().and_then(|body| body.get("id"))))
     }
 
     /// Post a review in one request; returns its id.
     pub fn post_review(&self, r: &PullRef, review: &ReviewInput) -> Result<i64, Error> {
-        let body = serde_json::to_value(review).unwrap_or(Value::Null);
+        let body = review.to_json();
         let response = self.post(&format!("{}/pulls/{}/reviews", Self::base(r), r.number), body)?;
         Ok(id_of(response.body.as_ref().and_then(|body| body.get("id"))))
     }
 
     /// Dismiss a review (this account's own, whose block a later review lifted), with the reason shown on it.
     pub fn dismiss_review(&self, r: &PullRef, review_id: i64, message: &str) -> Result<(), Error> {
+        let mut payload = JsonMap::new();
+        payload.insert("message".into(), Value::String(message.to_string()));
+        payload.insert("event".into(), Value::String("DISMISS".into()));
         self.request(
             "PUT",
             &format!("{}/pulls/{}/reviews/{review_id}/dismissals", Self::base(r), r.number),
             &RequestOptions {
-                body: Some(json!({ "message": message, "event": "DISMISS" })),
+                body: Some(Value::Object(payload)),
                 ..RequestOptions::default()
             },
         )
@@ -685,17 +699,26 @@ impl GitHub {
         commit_id: &str,
         comment: &ReviewCommentInput,
     ) -> Result<i64, Error> {
-        let mut body = json!({ "commit_id": commit_id });
-        if let (Value::Object(target), Ok(Value::Object(fields))) = (&mut body, serde_json::to_value(comment)) {
-            target.extend(fields);
+        let mut target = JsonMap::new();
+        target.insert("commit_id".into(), Value::String(commit_id.to_string()));
+        if let Value::Object(fields) = comment.to_json() {
+            for (k, v) in fields {
+                target.insert(k, v);
+            }
         }
-        let response = self.post(&format!("{}/pulls/{}/comments", Self::base(r), r.number), body)?;
+        let response = self.post(
+            &format!("{}/pulls/{}/comments", Self::base(r), r.number),
+            Value::Object(target),
+        )?;
         Ok(id_of(response.body.as_ref().and_then(|body| body.get("id"))))
     }
 
     pub fn graphql(&self, query: &str, variables: Value) -> Result<Value, Error> {
-        let response = self.post("graphql", json!({ "query": query, "variables": variables }))?;
-        let body = response.body.unwrap_or(json!({}));
+        let mut payload = JsonMap::new();
+        payload.insert("query".into(), Value::String(query.to_string()));
+        payload.insert("variables".into(), variables);
+        let response = self.post("graphql", Value::Object(payload))?;
+        let body = response.body.unwrap_or_else(|| Value::Object(JsonMap::new()));
         if let Some(Value::Array(errors)) = body.get("errors")
             && let Some(first) = errors.first()
         {
@@ -706,35 +729,37 @@ impl GitHub {
             });
         }
         Ok(match body.get("data") {
-            None | Some(Value::Null) => json!({}),
+            None | Some(Value::Null) => Value::Object(JsonMap::new()),
             Some(data) => data.clone(),
         })
     }
 
     /// Review threads by the database id of their first comment: id, resolved, the reactions on that comment and
     /// the replies.
-    pub fn review_threads(&self, r: &PullRef) -> Result<IndexMap<i64, ReviewThread>, Error> {
-        let mut out = IndexMap::new();
+    pub fn review_threads(&self, r: &PullRef) -> Result<OrderedMap<i64, ReviewThread>, Error> {
+        let mut out = OrderedMap::new();
         let mut after = Value::Null;
         for _ in 0..10 {
-            let data = self.graphql(
-                THREADS_QUERY,
-                json!({ "owner": r.owner, "repo": r.repo, "number": r.number, "after": after }),
-            )?;
+            let mut vars = JsonMap::new();
+            vars.insert("owner".into(), r.owner.to_json());
+            vars.insert("repo".into(), r.repo.to_json());
+            vars.insert("number".into(), r.number.to_json());
+            vars.insert("after".into(), after.clone());
+            let data = self.graphql(THREADS_QUERY, Value::Object(vars))?;
             let threads = data
                 .get("repository")
                 .and_then(|repo| repo.get("pullRequest"))
                 .and_then(|pull| pull.get("reviewThreads"))
                 .filter(|threads| !threads.is_null())
                 .cloned()
-                .unwrap_or(json!({}));
+                .unwrap_or_else(|| Value::Object(JsonMap::new()));
             for node in items(threads.get("nodes")) {
                 let comments = node
                     .get("comments")
                     .filter(|c| !c.is_null())
                     .cloned()
-                    .unwrap_or(json!({}));
-                let first = comments.get("nodes").and_then(|nodes| nodes.get(0)).cloned();
+                    .unwrap_or_else(|| Value::Object(JsonMap::new()));
+                let first = comments.get("nodes").and_then(|nodes| nodes.get_index(0)).cloned();
                 let (Some(first), Some(Value::String(id))) = (first, node.get("id")) else {
                     continue;
                 };
@@ -744,7 +769,7 @@ impl GitHub {
                 let reactions = |content: &str| -> u32 {
                     items(first.get("reactionGroups"))
                         .iter()
-                        .find(|group| group.get("content") == Some(&json!(content)))
+                        .find(|group| group.get("content").and_then(Value::as_str) == Some(content))
                         .and_then(|group| group.get("reactors"))
                         .and_then(|reactors| reactors.get("totalCount"))
                         .and_then(Value::as_f64)
@@ -773,7 +798,7 @@ impl GitHub {
                 page.and_then(|p| p.get("hasNextPage")),
                 page.and_then(|p| p.get("endCursor")),
             ) {
-                (Some(Value::Bool(true)), Some(Value::String(cursor))) => after = json!(cursor),
+                (Some(Value::Bool(true)), Some(Value::String(cursor))) => after = Value::String(cursor.clone()),
                 _ => break,
             }
         }
@@ -786,22 +811,24 @@ impl GitHub {
         let mut out = Vec::new();
         let mut after = Value::Null;
         for _ in 0..10 {
-            let data = self.graphql(
-                NOTES_QUERY,
-                json!({ "owner": r.owner, "repo": r.repo, "number": r.number, "after": after }),
-            )?;
+            let mut vars = JsonMap::new();
+            vars.insert("owner".into(), r.owner.to_json());
+            vars.insert("repo".into(), r.repo.to_json());
+            vars.insert("number".into(), r.number.to_json());
+            vars.insert("after".into(), after.clone());
+            let data = self.graphql(NOTES_QUERY, Value::Object(vars))?;
             let threads = data
                 .get("repository")
                 .and_then(|repo| repo.get("pullRequest"))
                 .and_then(|pull| pull.get("reviewThreads"))
                 .filter(|threads| !threads.is_null())
                 .cloned()
-                .unwrap_or(json!({}));
+                .unwrap_or_else(|| Value::Object(JsonMap::new()));
             for node in items(threads.get("nodes")) {
                 let Some(first) = node
                     .get("comments")
                     .and_then(|comments| comments.get("nodes"))
-                    .and_then(|nodes| nodes.get(0))
+                    .and_then(|nodes| nodes.get_index(0))
                 else {
                     continue;
                 };
@@ -838,7 +865,8 @@ impl GitHub {
                     human: first
                         .get("author")
                         .and_then(|author| author.get("__typename"))
-                        .is_some_and(|kind| kind == "User"),
+                        .and_then(Value::as_str)
+                        == Some("User"),
                     missed: false,
                 });
             }
@@ -847,7 +875,7 @@ impl GitHub {
                 page.and_then(|p| p.get("hasNextPage")),
                 page.and_then(|p| p.get("endCursor")),
             ) {
-                (Some(Value::Bool(true)), Some(Value::String(cursor))) => after = json!(cursor),
+                (Some(Value::Bool(true)), Some(Value::String(cursor))) => after = Value::String(cursor.clone()),
                 _ => break,
             }
         }
@@ -877,7 +905,9 @@ impl GitHub {
     }
 
     pub fn resolve_thread(&self, thread_id: &str) -> Result<(), Error> {
-        self.graphql(RESOLVE_MUTATION, json!({ "threadId": thread_id }))?;
+        let mut vars = JsonMap::new();
+        vars.insert("threadId".into(), Value::String(thread_id.to_string()));
+        self.graphql(RESOLVE_MUTATION, Value::Object(vars))?;
         Ok(())
     }
 }
@@ -1024,7 +1054,7 @@ mod tests {
     fn json_reply(body: &Value) -> RunResult {
         RunResult {
             code: 0,
-            stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}"),
+            stdout: format!("HTTP/2.0 200 OK\r\n\r\n{}", ultron_json::stringify_exact(body)),
             stderr: String::new(),
         }
     }
@@ -1089,11 +1119,14 @@ mod tests {
 
     #[test]
     fn check_summary_reads_job_log_for_failed_actions_job_without_output() {
-        let runs = json!({ "check_runs": [
+        let runs = ultron_json::parse(
+            r#"{ "check_runs": [
             { "id": 42, "name": "test", "status": "completed", "conclusion": "failure",
               "output": { "title": null, "summary": null } },
-            { "id": 7, "name": "lint", "status": "completed", "conclusion": "success" },
-        ]});
+            { "id": 7, "name": "lint", "status": "completed", "conclusion": "success" }
+        ]}"#,
+        )
+        .expect("runs json");
         let (client, runner, _) = make_client(vec![json_reply(&runs), text_reply(JEST_LOG)]);
         let summary = client.check_summary(&pull(), "abc").expect("summary").expect("some");
         assert!(
@@ -1108,11 +1141,20 @@ mod tests {
     #[test]
     fn check_summary_survives_missing_logs_and_caps_log_fetches() {
         let failed: Vec<Value> = (1..=5)
-            .map(|id| json!({ "id": id, "name": format!("job{id}"), "status": "completed", "conclusion": "failure" }))
+            .map(|id| {
+                let mut m = JsonMap::new();
+                m.insert("id".into(), id.to_json());
+                m.insert("name".into(), Value::String(format!("job{id}")));
+                m.insert("status".into(), Value::String("completed".into()));
+                m.insert("conclusion".into(), Value::String("failure".into()));
+                Value::Object(m)
+            })
             .collect();
+        let mut runs_map = JsonMap::new();
+        runs_map.insert("check_runs".into(), Value::Array(failed));
         let not_found = || status_reply(404, "{\"message\":\"Not Found\"}");
         let (client, runner, _) = make_client(vec![
-            json_reply(&json!({ "check_runs": failed })),
+            json_reply(&Value::Object(runs_map)),
             not_found(),
             text_reply("Error: job2 broke"),
             not_found(),
@@ -1136,12 +1178,12 @@ mod tests {
             (NOTES_QUERY, status_reply(503, "busy")),
             ("  QUERY { viewer { login } }", connect_err_reply()),
         ] {
-            let ok = json_reply(&json!({ "data": { "ok": true } }));
+            let ok = json_reply(&ultron_json::parse(r#"{"data":{"ok":true}}"#).expect("ok json"));
             let (client, runner, sleeps) = make_client(vec![failure, ok]);
             let data = client
-                .graphql(query, json!({}))
+                .graphql(query, Value::Object(JsonMap::new()))
                 .expect("read-only GraphQL query should retry transient failure");
-            assert_eq!(data, json!({ "ok": true }));
+            assert_eq!(data, ultron_json::parse(r#"{"ok":true}"#).expect("expected json"));
             assert_eq!(*runner.attempts.lock().expect("attempts"), 2);
             assert_eq!(*sleeps.lock().expect("sleeps"), vec![500]);
         }
@@ -1149,22 +1191,22 @@ mod tests {
 
     #[test]
     fn graphql_mutations_and_non_graphql_posts_never_retry() {
+        let mut resolve_body = JsonMap::new();
+        resolve_body.insert("query".into(), Value::String(RESOLVE_MUTATION.into()));
+        let mut mutation_body = JsonMap::new();
+        mutation_body.insert("query".into(), Value::String("  MUTATION { noop }".into()));
+        let mut vars_body = JsonMap::new();
+        vars_body.insert("variables".into(), Value::Object(JsonMap::new()));
+        let mut query_body = JsonMap::new();
+        query_body.insert("query".into(), Value::String("query { x }".into()));
         for (path, body, failure) in [
-            (
-                "graphql",
-                Some(json!({ "query": RESOLVE_MUTATION })),
-                connect_err_reply(),
-            ),
-            (
-                "graphql",
-                Some(json!({ "query": "  MUTATION { noop }" })),
-                status_reply(503, "busy"),
-            ),
-            ("graphql", Some(json!({ "variables": {} })), connect_err_reply()),
+            ("graphql", Some(Value::Object(resolve_body)), connect_err_reply()),
+            ("graphql", Some(Value::Object(mutation_body)), status_reply(503, "busy")),
+            ("graphql", Some(Value::Object(vars_body)), connect_err_reply()),
             ("graphql", None, connect_err_reply()),
             (
                 "repos/o/r/pulls/1/reviews",
-                Some(json!({ "query": "query { x }" })),
+                Some(Value::Object(query_body)),
                 connect_err_reply(),
             ),
         ] {
@@ -1183,24 +1225,34 @@ mod tests {
     #[test]
     fn pull_parses_merged_at_without_serializing_it() {
         let (client, _, _) = make_client(vec![
-            json_reply(&json!({
+            json_reply(
+                &ultron_json::parse(
+                    r#"{
                 "number": 1,
                 "state": "closed",
                 "merged": true,
                 "merged_at": "2026-12-15T10:00:00Z"
-            })),
-            json_reply(&json!({
+            }"#,
+                )
+                .expect("merged json"),
+            ),
+            json_reply(
+                &ultron_json::parse(
+                    r#"{
                 "number": 1,
                 "state": "open",
                 "merged": false,
                 "merged_at": null
-            })),
+            }"#,
+                )
+                .expect("open json"),
+            ),
         ]);
         let merged = client.pull(&pull()).expect("merged pull");
         assert_eq!(merged.merged_at.as_deref(), Some("2026-12-15T10:00:00Z"));
-        let serialized = serde_json::to_value(&merged).expect("serialize");
-        assert!(serialized.get("mergedAt").is_none(), "{serialized}");
-        assert!(serialized.get("merged_at").is_none(), "{serialized}");
+        let serialized = merged.to_json();
+        assert!(serialized.get("mergedAt").is_none(), "{serialized:?}");
+        assert!(serialized.get("merged_at").is_none(), "{serialized:?}");
 
         let open = client.pull(&pull()).expect("open pull");
         assert_eq!(open.merged_at, None);

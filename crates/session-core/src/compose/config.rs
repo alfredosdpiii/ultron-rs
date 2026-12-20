@@ -168,9 +168,8 @@ impl Config {
         }
         if !env.iter().any(|(key, _)| key == config::keys::RLM_ROLES_ENV) {
             let roles = config::keys::rlm_model_settings((self.settings_reader())().global_settings()).roles;
-            if !roles.is_empty()
-                && let Ok(encoded) = serde_json::to_string(&roles)
-            {
+            if !roles.is_empty() {
+                let encoded = ultron_json::to_json_string(&roles);
                 env.push((config::keys::RLM_ROLES_ENV.to_string(), encoded));
             }
         }
@@ -333,11 +332,13 @@ impl Config {
     /// `rlm.race_models`: `rlm.raceModels` (/settings -> Models) read now, keeping the refs that name a known model.
     pub fn race_models(&self) -> Value {
         let picked = config::keys::rlm_model_settings((self.settings_reader())().global_settings()).race_models;
-        picked
-            .into_iter()
-            .filter(|spec| spec.split_once('/').is_some_and(|(p, id)| self.model(p, id).is_some()))
-            .map(Value::String)
-            .collect()
+        Value::Array(
+            picked
+                .into_iter()
+                .filter(|spec| spec.split_once('/').is_some_and(|(p, id)| self.model(p, id).is_some()))
+                .map(Value::String)
+                .collect(),
+        )
     }
 
     /// Refuses a spawn's `model=` unless it names a model of the built-in catalog or models.json.
@@ -421,7 +422,7 @@ pub fn mcp_runtime_guide(config: &Config) -> resources::runtime_guide::RuntimeGu
     resources::runtime_guide::RuntimeGuideOptions {
         mcp_servers: tool
             .as_ref()
-            .map_or_default(|t| mcp::gateway::server_names_of(&t.description)),
+            .map_or_else(Default::default, |t| mcp::gateway::server_names_of(&t.description)),
         extension_tools: tool
             .into_iter()
             .map(|t| resources::runtime_guide::ExtensionToolSummary {

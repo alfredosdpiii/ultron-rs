@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use ai::{Message, TextContent, UserContent, UserMessage, UserMessageContent};
+use ai_types::{Message, TextContent, UserContent, UserMessage, UserMessageContent};
 use durable::{ConversationId, Tx};
 
 use super::cell::CellCall;
@@ -63,7 +63,12 @@ pub(crate) const FINAL_TOOL_CHOICE: &str = "none";
 
 /// Apply a final request's gate to what a provider is sent: tool choice `none`, and the note as a user message
 /// after the context (`createCustomMessage(...)` as the model sees it: a user message with one text block).
-pub fn apply_final(note: &str, messages: &mut Vec<Message>, options: &mut ai::SimpleStreamOptions, timestamp: i64) {
+pub fn apply_final(
+    note: &str,
+    messages: &mut Vec<Message>,
+    options: &mut ai_types::SimpleStreamOptions,
+    timestamp: i64,
+) {
     options.tool_choice = Some(FINAL_TOOL_CHOICE.into());
     messages.push(Message::User(UserMessage {
         content: UserMessageContent::Blocks(vec![UserContent::Text(TextContent {

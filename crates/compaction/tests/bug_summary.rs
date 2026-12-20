@@ -1,69 +1,101 @@
-//! Replays fixtures/bug_summary.json (recorded from `generateBugReportSummary` of core/bug-report.ts by
-//! fixtures/bug_summary.mjs): the same conversation, hint, model and thinking level make the same summary request
-//! (system prompt, prompt text, token cap, reasoning, routing session), and the same response gives the same report
-//! text or the same error.
+//! Replays `fixtures/bug_summary.json` (recorded from `generateBugReportSummary` of
+//! `core/bug-report.ts` by `fixtures/bug_summary.mjs`): the same conversation, hint, model and
+//! thinking level make the same summary request, and the same response gives the same report text
+//! or the same error.
 
-use ai::{AssistantMessage, Model};
+use ai_types::{AssistantMessage, Model};
 use compaction::{bug_summary_request, bug_summary_text};
-use serde_json::{Value, json};
+use ultron_json::{JsonDecode, JsonEncode, JsonMap, JsonValue, parse};
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/bug_summary.json")).unwrap()
+fn load_fixture() -> JsonValue {
+    parse(include_str!("../fixtures/bug_summary.json")).expect("parse bug_summary fixture")
+}
+
+fn field<'a>(value: &'a JsonValue, key: &str) -> &'a JsonValue {
+    value.get(key).unwrap_or(&JsonValue::Null)
 }
 
 #[test]
-fn compaction_bug_summary_requests_and_outcomes_match_typescript() {
-    let fixture = fixture();
-    let now = fixture["now"].as_i64().unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+fn bug_summary_matches_typescript() {
+    let fixture = load_fixture();
+    let now = field(&fixture, "now").as_i64().unwrap();
+    let cases = field(&fixture, "cases").as_array().unwrap();
+
     for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let model: Model = serde_json::from_value(case["model"].clone()).unwrap();
+        let name = field(case, "name").as_str().unwrap();
+        let model = Model::from_json(field(case, "model")).unwrap();
         let request = bug_summary_request(
-            case["messages"].as_array().unwrap(),
-            case["hint"].as_str(),
+            field(case, "messages").as_array().unwrap(),
+            field(case, "hint").as_str(),
             &model,
-            case["thinkingLevel"].as_str(),
-            case["sessionId"].as_str(),
+            field(case, "thinkingLevel").as_str(),
+            field(case, "sessionId").as_str(),
             now,
         );
-        // What completeSummarization sends: the caller's options, no cache writes, a fresh routing id without one.
-        let mut options = json!({"maxTokens": request.max_tokens, "apiKey": "key",
-            "sessionId": request.session_id.as_deref().unwrap_or("<fresh>"), "cacheRetention": "none"});
+
+        let mut options = JsonMap::new();
+        options.insert("maxTokens".into(), request.max_tokens.into());
+        options.insert("apiKey".into(), "key".into());
+        options.insert(
+            "sessionId".into(),
+            request.session_id.as_deref().unwrap_or("<fresh>").into(),
+        );
+        options.insert("cacheRetention".into(), "none".into());
         if let Some(reasoning) = &request.reasoning {
-            options["reasoning"] = json!(reasoning);
+            options.insert("reasoning".into(), reasoning.clone().into());
         }
-        let recorded = &case["requests"][0];
-        assert_eq!(case["requests"].as_array().unwrap().len(), 1, "{name}");
+
+        let requests = field(case, "requests").as_array().unwrap();
+        assert_eq!(requests.len(), 1, "{name}");
+        let recorded = &requests[0];
         assert_eq!(
-            serde_json::to_value(&request.context).unwrap(),
-            recorded["context"],
+            request.context.to_json(),
+            *field(recorded, "context"),
             "{name} context"
         );
-        assert_eq!(options, recorded["options"], "{name} options");
-        let response: AssistantMessage = serde_json::from_value(case["response"].clone()).unwrap();
-        let outcome = match bug_summary_text(&response) {
-            Ok(text) => json!({"ok": text}),
-            Err(error) => json!({"error": error}),
-        };
-        assert_eq!(outcome, case["outcome"], "{name} outcome");
+        assert_eq!(
+            JsonValue::Object(options),
+            *field(recorded, "options"),
+            "{name} options"
+        );
+
+        let response = AssistantMessage::from_json(field(case, "response")).unwrap();
+        let mut outcome = JsonMap::new();
+        match bug_summary_text(&response) {
+            Ok(text) => {
+                outcome.insert("ok".into(), text.into());
+            }
+            Err(error) => {
+                outcome.insert("error".into(), error.into());
+            }
+        }
+        assert_eq!(
+            JsonValue::Object(outcome),
+            *field(case, "outcome"),
+            "{name} outcome"
+        );
     }
 }
 
-/// `selectMessages` keeps the newest message even when it alone is over the budget, and notes what it left out.
+/// `selectMessages` keeps the newest message even when it alone is over the budget, and notes
+/// what it left out.
 #[test]
-fn compaction_bug_summary_keeps_the_newest_message_and_notes_the_rest() {
-    let fixture = fixture();
-    let case = fixture["cases"]
+fn bug_summary_keeps_newest_message() {
+    let fixture = load_fixture();
+    let case = field(&fixture, "cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == "newest-only")
+        .find(|item| field(item, "name").as_str() == Some("newest-only"))
         .unwrap();
-    let prompt = case["requests"][0]["context"]["messages"][1]["content"][0]["text"]
-        .as_str()
+    let recorded = &field(case, "requests").as_array().unwrap()[0];
+    let messages = field(field(recorded, "context"), "messages")
+        .as_array()
         .unwrap();
-    assert!(
-        prompt.starts_with("Note: only the last 1 of 3 messages are shown.\n\n<conversation>\n[User]: now it hangs")
-    );
+    let blocks = field(&messages[1], "content").as_array().unwrap();
+    let prompt = field(&blocks[0], "text").as_str().unwrap();
+
+    assert!(prompt.starts_with(
+        "Note: only the last 1 of 3 messages are shown.\n\n<conversation>\n[User]: now it hangs"
+    ));
 }

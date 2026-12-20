@@ -12,7 +12,8 @@ use crate::common;
 use common::runtime;
 use kernel::{ExecutionResult, Kernel, KernelOptions, Status};
 use lanes::kernel_pool::{KernelPool, KernelPoolOptions, PoolableKernel, snapshot_outcome};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +30,7 @@ impl PoolableKernel for Shared {
             .0
             .snapshot(Some(std::path::Path::new(path)))
             .map_err(|error| error.to_string())?;
-        snapshot_outcome(&serde_json::to_value(&reply).map_err(|error| error.to_string())?)
+        snapshot_outcome(&ultron_json::JsonEncode::to_json(&reply))
     }
     fn shutdown(&mut self) {
         self.0.shutdown();
@@ -89,11 +90,11 @@ impl Fixture {
     }
 
     fn live_lanes(&self) -> Vec<String> {
-        let mut lanes: Vec<String> = self.pool.stats()["lanes"]
+        let mut lanes: Vec<String> = self.pool.stats().at("lanes")
             .as_array()
             .unwrap()
             .iter()
-            .map(|lane| lane["lane"].as_str().unwrap().to_string())
+            .map(|lane| lane.at("lane").as_str().unwrap().to_string())
             .collect();
         lanes.sort();
         lanes
@@ -133,10 +134,10 @@ fn acceptance_a43_idle_eviction_skips_a_running_cell_and_a_pinned_lane() {
     assert_eq!(swept.len(), 1);
     assert_eq!(
         (
-            &swept[0]["lane"],
-            &swept[0]["reason"],
-            &swept[0]["evicted"],
-            &swept[0]["restorable"]
+            swept[0].at("lane").as_value(),
+            swept[0].at("reason").as_value(),
+            swept[0].at("evicted").as_value(),
+            swept[0].at("restorable").as_value()
         ),
         (&json!("idle"), &json!("idle"), &json!(true), &json!("none"))
     );
@@ -145,12 +146,12 @@ fn acceptance_a43_idle_eviction_skips_a_running_cell_and_a_pinned_lane() {
     // Explicit eviction is refused, and recorded, while a cell runs or a holder pins the lane.
     let refused = f.pool.evict("running", "explicit");
     assert_eq!(
-        (&refused["evicted"], &refused["refused"]),
+        (refused.at("evicted").as_value(), refused.at("refused").as_value()),
         (&json!(false), &json!("running"))
     );
     let refused = f.pool.evict("pinned", "explicit");
     assert_eq!(
-        (&refused["evicted"], &refused["refused"]),
+        (refused.at("evicted").as_value(), refused.at("refused").as_value()),
         (&json!(false), &json!("pinned"))
     );
     let done = cell.join().unwrap();
@@ -164,19 +165,19 @@ fn acceptance_a43_idle_eviction_skips_a_running_cell_and_a_pinned_lane() {
         .pool
         .sweep()
         .iter()
-        .map(|r| (r["lane"].as_str().unwrap().into(), r["evicted"] == true))
+        .map(|r| (r.at("lane").as_str().unwrap().into(), r.at("evicted") == true))
         .collect();
     later.sort();
     assert_eq!(later, [("pinned".into(), true), ("running".into(), true)]);
-    assert_eq!(f.pool.stats()["live"], 0);
+    assert_eq!(f.pool.stats().at("live"), 0);
     let log: Vec<Value> = f
         .pool
         .evictions()
         .iter()
         .map(|r| {
             json!([
-                r["lane"],
-                r["evicted"],
+                r.at("lane"),
+                r.at("evicted"),
                 r.get("refused").cloned().unwrap_or(Value::Null)
             ])
         })
@@ -204,7 +205,7 @@ fn acceptance_a43_capacity_evicts_the_lru_idle_kernel_else_fails_typed() {
     let evictions = f.pool.evictions().to_vec();
     assert_eq!(evictions.len(), 1);
     assert_eq!(
-        (&evictions[0]["lane"], &evictions[0]["reason"], &evictions[0]["evicted"]),
+        (evictions[0].at("lane").as_value(), evictions[0].at("reason").as_value(), evictions[0].at("evicted").as_value()),
         (&json!("first"), &json!("capacity"), &json!(true))
     );
     assert!(!f.kernels("first")[0].is_running());
@@ -232,7 +233,7 @@ fn acceptance_a43_capacity_evicts_the_lru_idle_kernel_else_fails_typed() {
 
 #[test]
 fn acceptance_a43_snapshot_before_evict_records_non_restorable_names() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::common::temp::tempdir().unwrap();
     let root = directory.path().to_path_buf();
     let mut f = Fixture::new(
         2,
@@ -245,10 +246,10 @@ fn acceptance_a43_snapshot_before_evict_records_non_restorable_names() {
     let record = f.pool.evict("worker", "explicit");
     assert_eq!(
         (
-            &record["evicted"],
-            &record["restorable"],
-            &record["nonRestorable"],
-            &record["snapshotPath"]
+            record.at("evicted").as_value(),
+            record.at("restorable").as_value(),
+            record.at("nonRestorable").as_value(),
+            record.at("snapshotPath").as_value()
         ),
         (
             &json!(true),
@@ -277,10 +278,10 @@ fn acceptance_a43_failed_snapshot_refuses_eviction_and_keeps_state() {
     let swept = f.pool.sweep();
     assert_eq!(swept.len(), 1);
     assert_eq!(
-        (&swept[0]["lane"], &swept[0]["evicted"], &swept[0]["refused"]),
+        (swept[0].at("lane").as_value(), swept[0].at("evicted").as_value(), swept[0].at("refused").as_value()),
         (&json!("only"), &json!(false), &json!("snapshot-failed"))
     );
-    assert!(swept[0]["error"].is_string());
+    assert!(swept[0].at("error").is_string());
     // Capacity cannot evict it either, so the new lane gets a capacity error, not state loss.
     assert_eq!(
         f.pool.acquire("other").unwrap_err(),

@@ -2,14 +2,22 @@
 //! cancelled-request stop. The search itself is session_journal's (crates/session-journal/tests/search.rs). New in
 //! Rust: literal expectations.
 
+use crate::common::JsonExt;
 use kernel::Signal;
 use kernel_apis::{ApiModule, Request, RootOnly, SessionsModule};
-use serde_json::{Value, json};
 use session_journal::{SessionRepo, TestClock, Write};
 use std::sync::Arc;
+use ultron_json::JsonValue;
 
-fn call(module: &SessionsModule, kind: &str, payload: Value, signal: &Signal) -> Result<Value, String> {
-    let host = RootOnly { now: Arc::new(|| 0) };
+fn call(
+    module: &SessionsModule,
+    kind: &str,
+    payload: JsonValue,
+    signal: &Signal,
+) -> Result<JsonValue, String> {
+    let host = RootOnly {
+        now: Arc::new(|| 0),
+    };
     module.handle(&Request {
         kind,
         payload: payload.as_object().unwrap(),
@@ -21,13 +29,17 @@ fn call(module: &SessionsModule, kind: &str, payload: Value, signal: &Signal) ->
 }
 
 #[test]
-fn kernel_apis_sessions_checks_payloads_and_scopes_to_the_cwd() {
-    let dir = tempfile::tempdir().unwrap();
+fn sessions_checks_payloads_and_cwd() {
+    let dir = crate::common::tempdir().unwrap();
     let repo = SessionRepo::new(dir.path(), TestClock::shared(1_790_000_000_000, 1));
     for (cwd, id) in [("/w", "here"), ("/x", "there")] {
         let mut session = repo.create(cwd, Some(id), None).unwrap();
         session
-            .commit(&[Write::set(session_journal::ns::BRANCH_TIP, "main", Value::Null)])
+            .commit(&[Write::set(
+                session_journal::ns::BRANCH_TIP,
+                "main",
+                JsonValue::Null,
+            )])
             .unwrap();
         session
             .append_message("main", json!({"role": "user", "content": "a needle"}))
@@ -41,18 +53,29 @@ fn kernel_apis_sessions_checks_payloads_and_scopes_to_the_cwd() {
         Arc::new(|| 864_000_000),
     );
     let signal = Signal::new();
-    let ids = |reply: &Value, key: &str, field: &str| -> Vec<String> {
-        reply[key]
+    let ids = |reply: &JsonValue, key: &str, field: &str| -> Vec<String> {
+        reply
+            .at(key)
             .as_array()
             .unwrap()
             .iter()
-            .map(|row| row[field].as_str().unwrap().to_string())
+            .map(|row| row.at(field).as_str().unwrap().to_string())
             .collect()
     };
     let listed = call(&module, "sessions.list", json!({}), &signal).unwrap();
-    assert_eq!(ids(&listed, "sessions", "id"), ["here"], "one root listed once");
-    assert_eq!(listed["sessions"][0]["current"], true);
-    assert_eq!(listed["sessions"][0]["first_message"], "a needle");
+    assert_eq!(
+        ids(&listed, "sessions", "id"),
+        ["here"],
+        "one root listed once"
+    );
+    assert_eq!(
+        listed.at("sessions").idx(0).at("current").as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        listed.at("sessions").idx(0).at("first_message").as_str(),
+        Some("a needle")
+    );
     let all = call(
         &module,
         "sessions.list",
@@ -60,7 +83,7 @@ fn kernel_apis_sessions_checks_payloads_and_scopes_to_the_cwd() {
         &signal,
     )
     .unwrap();
-    assert_eq!(all["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(all.at("sessions").as_array().unwrap().len(), 1);
     let found = call(
         &module,
         "sessions.search",
@@ -69,14 +92,23 @@ fn kernel_apis_sessions_checks_payloads_and_scopes_to_the_cwd() {
     )
     .unwrap();
     assert_eq!(ids(&found, "hits", "session"), ["there"]);
-    let span = found["hits"][0]["span"].as_str().unwrap().to_string();
+    let span = found
+        .at("hits")
+        .idx(0)
+        .at("span")
+        .as_str()
+        .unwrap()
+        .to_string();
     let read = call(&module, "sessions.read", json!({"span": span}), &signal).unwrap();
     assert_eq!(
-        (read["span"].as_str(), read["session"]["current"].as_bool()),
+        (
+            read.at("span").as_str(),
+            read.at("session").at("current").as_bool()
+        ),
         (Some(span.as_str()), Some(false))
     );
     let mine = call(&module, "sessions.read", json!({}), &signal).unwrap();
-    assert_eq!(mine["session"]["id"], "here");
+    assert_eq!(mine.at("session").at("id").as_str(), Some("here"));
 
     for (kind, payload, error) in [
         (
@@ -94,8 +126,16 @@ fn kernel_apis_sessions_checks_payloads_and_scopes_to_the_cwd() {
             json!({"limit": 0}),
             "sessions limit must be an integer of at least 1",
         ),
-        ("sessions.list", json!({"bogus": 1}), "Unknown payload field: bogus"),
-        ("sessions.search", json!({}), "sessions.search takes a pattern or terms"),
+        (
+            "sessions.list",
+            json!({"bogus": 1}),
+            "Unknown payload field: bogus",
+        ),
+        (
+            "sessions.search",
+            json!({}),
+            "sessions.search takes a pattern or terms",
+        ),
         (
             "sessions.search",
             json!({"terms": "x"}),
@@ -129,24 +169,49 @@ fn kernel_apis_sessions_checks_payloads_and_scopes_to_the_cwd() {
         );
     }
 
-    let bounded = SessionsModule::new(vec![dir.path().to_path_buf()], "here", "/w", Arc::new(|| 0)).with_max_bytes(1);
+    let bounded =
+        SessionsModule::new(vec![dir.path().to_path_buf()], "here", "/w", Arc::new(|| 0))
+            .with_max_bytes(1);
     let listed = call(&bounded, "sessions.list", json!({}), &signal).unwrap();
     assert_eq!(
-        (&listed["sessions"][0]["id"], &listed["sessions"][0]["first_message"]),
-        (&json!("here"), &Value::Null),
+        (
+            listed.at("sessions").idx(0).at("id"),
+            listed.at("sessions").idx(0).at("first_message")
+        ),
+        (&json!("here"), &JsonValue::Null),
         "a session over the bound is listed from its header"
     );
-    let skipped = call(&bounded, "sessions.search", json!({"terms": ["needle"]}), &signal).unwrap();
-    assert_eq!(skipped["hits"], json!([]));
+    let skipped = call(
+        &bounded,
+        "sessions.search",
+        json!({"terms": ["needle"]}),
+        &signal,
+    )
+    .unwrap();
+    assert_eq!(skipped.at("hits"), &json!([]));
     assert!(
-        skipped["errors"][0].as_str().unwrap().starts_with("here: skipped, "),
+        skipped
+            .at("errors")
+            .idx(0)
+            .as_str()
+            .unwrap()
+            .starts_with("here: skipped, "),
         "{skipped}"
     );
 
     signal.abort("cell ended");
-    let stopped = call(&module, "sessions.search", json!({"pattern": "needle"}), &signal).unwrap();
+    let stopped = call(
+        &module,
+        "sessions.search",
+        json!({"pattern": "needle"}),
+        &signal,
+    )
+    .unwrap();
     assert_eq!(
-        (stopped["searched"].as_u64(), stopped["truncated"].as_bool()),
+        (
+            stopped.at("searched").as_u64(),
+            stopped.at("truncated").as_bool()
+        ),
         (Some(0), Some(true))
     );
 }

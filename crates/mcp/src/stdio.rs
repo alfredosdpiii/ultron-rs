@@ -1,26 +1,25 @@
 //! Newline-delimited JSON-RPC over a child process's stdin/stdout (`transports/stdio.ts`).
 //!
-//! The server runs in its own process group, so closing the transport also ends the processes it started
-//! (`npx`, `uvx` wrappers). Shutdown follows the spec: close stdin, wait, SIGTERM the group, wait, SIGKILL.
+//! The server runs in its own process group, so closing the transport also ends the processes it
+//! started (`npx`, `uvx` wrappers). Shutdown follows the spec: close stdin, wait, SIGTERM the
+//! group, wait, SIGKILL.
 
 use crate::jsonrpc::{Error, parse_message};
 use crate::{Incoming, Sink, Transport};
 use jsrt::sync;
-use rustix::process::{Pid, Signal, kill_process_group};
-use serde_json::Value;
+use proc_shim::command::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use proc_shim::sys::{SIGKILL, SIGTERM};
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::JsonValue;
 
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_STDERR_BYTES: usize = 64 * 1024;
 const DEFAULT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a server gets to exit on its own after stdin closes, before it is sent SIGTERM.
 const STDIN_CLOSE_GRACE: Duration = Duration::from_millis(500);
-
 /// How long the close of an exited server waits for the rest of its stderr.
 const STDERR_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
@@ -55,34 +54,44 @@ pub struct StdioTransport {
     exited: Arc<(Mutex<bool>, Condvar)>,
 }
 
-fn signal_group(pid: u32, signal: Signal) {
-    if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
-        let _ = kill_process_group(pid, signal);
+fn signal_group(pid: u32, signal: i32) {
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        drop(proc_shim::kill_pg(pgid, signal));
     }
 }
 
-/// Splits complete lines off `buffer` and turns each into a message or an error, like `handleStdout`.
+/// Splits complete lines off `buffer` and turns each into a message or an error, like
+/// `handleStdout`.
 fn drain_lines(buffer: &mut Vec<u8>, max: usize, emit: &dyn Fn(Incoming)) {
     loop {
-        let Some(newline) = buffer.iter().position(|&b| b == b'\n') else {
+        let Some(newline) = buffer.iter().position(|&byte| byte == b'\n') else {
             if buffer.len() > max {
                 buffer.clear();
-                emit(Incoming::Error(format!("MCP stdio message exceeds {max} bytes")));
+                emit(Incoming::Error(format!(
+                    "MCP stdio message exceeds {max} bytes"
+                )));
             }
             return;
         };
+
         let line: Vec<u8> = buffer.drain(..=newline).take(newline).collect();
         if line.len() > max {
-            emit(Incoming::Error(format!("MCP stdio message exceeds {max} bytes")));
+            emit(Incoming::Error(format!(
+                "MCP stdio message exceeds {max} bytes"
+            )));
             continue;
         }
+
         let text = String::from_utf8_lossy(&line);
         let text = text.strip_suffix('\r').unwrap_or(&text);
         if text.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<Value>(text)
-            .map_err(|e| Error::Other(e.to_string()))
+
+        match ultron_json::parse(text)
+            .map_err(|error| Error::Other(error.to_string()))
             .and_then(parse_message)
         {
             Ok(message) => emit(Incoming::Message(message)),
@@ -130,7 +139,7 @@ impl StdioTransport {
 }
 
 fn spawn_stderr_reader(
-    mut stderr: std::process::ChildStderr,
+    mut stderr: ChildStderr,
     buffer: Arc<Mutex<Vec<u8>>>,
     max: usize,
     done: std::sync::mpsc::Sender<()>,
@@ -138,9 +147,9 @@ fn spawn_stderr_reader(
     std::thread::spawn(move || {
         let _done = done;
         let mut chunk = [0u8; 8192];
-        while let Ok(n @ 1..) = stderr.read(&mut chunk) {
+        while let Ok(count @ 1..) = stderr.read(&mut chunk) {
             let mut buffer = sync::lock(&buffer);
-            buffer.extend_from_slice(&chunk[..n]);
+            buffer.extend_from_slice(&chunk[..count]);
             if buffer.len() > max {
                 let excess = buffer.len() - max;
                 buffer.drain(..excess);
@@ -149,18 +158,23 @@ fn spawn_stderr_reader(
     });
 }
 
-fn read_stdout_loop(stdout: &mut std::process::ChildStdout, buffer: &mut Vec<u8>, max: usize, sink: &Sink) {
+fn read_stdout_loop(
+    stdout: &mut ChildStdout,
+    buffer: &mut Vec<u8>,
+    max: usize,
+    sink: &Sink,
+) {
     let mut chunk = vec![0u8; 65536];
     loop {
         match stdout.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => {
-                buffer.extend_from_slice(&chunk[..n]);
+            Ok(count) => {
+                buffer.extend_from_slice(&chunk[..count]);
                 drain_lines(buffer, max, &**sink);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => {
-                sink(Incoming::Error(e.to_string()));
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                sink(Incoming::Error(error.to_string()));
                 break;
             }
         }
@@ -168,8 +182,8 @@ fn read_stdout_loop(stdout: &mut std::process::ChildStdout, buffer: &mut Vec<u8>
 }
 
 fn spawn_stdout_reader(
-    mut child: std::process::Child,
-    mut stdout: Option<std::process::ChildStdout>,
+    mut child: Child,
+    mut stdout: Option<ChildStdout>,
     max: usize,
     exited: Arc<(Mutex<bool>, Condvar)>,
     stderr_ended: std::sync::mpsc::Receiver<()>,
@@ -181,13 +195,15 @@ fn spawn_stdout_reader(
         if let Some(stdout) = stdout.as_mut() {
             read_stdout_loop(stdout, &mut buffer, max, &sink);
         }
-        let _ = child.wait();
+
+        drop(child.wait());
         let _ = stderr_ended.recv_timeout(STDERR_DRAIN_GRACE);
         if !String::from_utf8_lossy(&buffer).trim().is_empty() {
             sink(Incoming::Error(
                 "MCP stdio server closed with an incomplete JSON-RPC message".into(),
             ));
         }
+
         let (done, condvar) = &*exited;
         *sync::lock(done) = true;
         condvar.notify_all();
@@ -196,7 +212,7 @@ fn spawn_stdout_reader(
 }
 
 impl StdioTransport {
-    fn spawn_child(&self) -> Result<std::process::Child, Error> {
+    fn spawn_child(&self) -> Result<Child, Error> {
         let mut command = Command::new(&self.options.command);
         command
             .args(&self.options.args)
@@ -204,16 +220,17 @@ impl StdioTransport {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command.process_group(0);
+
         if let Some(cwd) = &self.options.cwd {
             command.current_dir(cwd);
         }
         if self.options.inherit_env == Some(false) {
             command.env_clear();
         }
-        command.envs(self.options.env.iter().map(|(k, v)| (k, v)));
+        command.envs(self.options.env.iter().map(|(key, val)| (key, val)));
         command
             .spawn()
-            .map_err(|e| Error::Other(format!("spawn {} failed: {e}", self.options.command)))
+            .map_err(|error| Error::Other(format!("spawn {} failed: {error}", self.options.command)))
     }
 }
 
@@ -234,31 +251,46 @@ impl Transport for StdioTransport {
 
         let (stderr_done, stderr_ended) = std::sync::mpsc::channel::<()>();
         if let Some(stderr) = child.stderr.take() {
-            let max = self.options.max_stderr_bytes.unwrap_or(DEFAULT_MAX_STDERR_BYTES);
+            let max = self
+                .options
+                .max_stderr_bytes
+                .unwrap_or(DEFAULT_MAX_STDERR_BYTES);
             spawn_stderr_reader(stderr, self.stderr.clone(), max, stderr_done);
         }
+
         let stdout = child.stdout.take();
-        let max = self.options.max_message_bytes.unwrap_or(DEFAULT_MAX_MESSAGE_BYTES);
-        spawn_stdout_reader(child, stdout, max, self.exited.clone(), stderr_ended, sink);
+        let max = self
+            .options
+            .max_message_bytes
+            .unwrap_or(DEFAULT_MAX_MESSAGE_BYTES);
+        spawn_stdout_reader(
+            child,
+            stdout,
+            max,
+            self.exited.clone(),
+            stderr_ended,
+            sink,
+        );
         Ok(())
     }
 
-    fn send(&self, message: &Value) -> Result<(), Error> {
+    fn send(&self, message: &JsonValue) -> Result<(), Error> {
         let mut state = sync::lock(&self.state);
         let ready = state.started && !state.closed;
         let Some(stdin) = state.stdin.as_mut().filter(|_| ready) else {
             return Err(Error::closed());
         };
+
         let mut payload = message.to_string();
         payload.push('\n');
         stdin
             .write_all(payload.as_bytes())
             .and_then(|()| stdin.flush())
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::BrokenPipe {
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
                     Error::closed()
                 } else {
-                    Error::Other(e.to_string())
+                    Error::Other(error.to_string())
                 }
             })
     }
@@ -272,16 +304,19 @@ impl Transport for StdioTransport {
             state.closed = true;
             (state.pid, state.stdin.take())
         };
-        let Some(pid) = pid else { return };
+        let Some(pid) = pid else {
+            return;
+        };
+
         drop(stdin);
         let close_timeout = self.options.close_timeout.unwrap_or(DEFAULT_CLOSE_TIMEOUT);
         if !self.wait_exit(STDIN_CLOSE_GRACE.min(close_timeout)) {
-            signal_group(pid, Signal::TERM);
+            signal_group(pid, SIGTERM);
             if !self.wait_exit(close_timeout) {
-                signal_group(pid, Signal::KILL);
+                signal_group(pid, SIGKILL);
                 while !self.wait_exit(Duration::from_secs(60)) {}
             }
         }
-        signal_group(pid, Signal::TERM);
+        signal_group(pid, SIGTERM);
     }
 }

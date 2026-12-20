@@ -3,14 +3,15 @@
 
 use std::collections::HashMap;
 
-use ai::{AssistantContent, Message, StopReason, TextContent, ToolResultMessage, UserContent};
+use ai_types::{AssistantContent, Message, StopReason, TextContent, ToolResultMessage, UserContent};
 use durable::{ConversationId, Cursor, EntryId, EntryQuery, EntryRecord, ScanOrder, Tx};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 use crate::scheduler::{HarnessError, Result};
 
 const SCAN_PAGE_SIZE: usize = 256;
-const MISSING_RESULT_TEXT: &str = "Tool result unavailable: history ends before this call completed.";
+const MISSING_RESULT_TEXT: &str =
+    "Tool result unavailable: history ends before this call completed.";
 
 /// One committed context: the head marker, the raw active entries, each entry's contributed messages (after edits and
 /// excluded stop reasons, before tool result ordering), and the model messages.
@@ -32,7 +33,8 @@ pub fn entry_messages(entry: &EntryRecord) -> Result<Vec<Message>> {
 }
 
 pub(crate) fn message_of(value: Value) -> Result<Message> {
-    serde_json::from_value(value).map_err(|error| HarnessError::Error(format!("Malformed model message: {error}")))
+    <Message as ultron_json::JsonDecode>::from_json(&value)
+        .map_err(|error| HarnessError::Error(format!("Malformed model message: {error}")))
 }
 
 /// The committed context of one conversation, or of the context cut off at the visible entry `at`. Runs inside a
@@ -72,7 +74,8 @@ pub(crate) fn read_context(
             at
         }
     };
-    let head = tx.committed(|storage| storage.find_latest_head_marker(conversation_id, Some(tail)))?;
+    let head =
+        tx.committed(|storage| storage.find_latest_head_marker(conversation_id, Some(tail)))?;
     let mut entries = Vec::new();
     let query = EntryQuery {
         conversation_id,
@@ -82,7 +85,8 @@ pub(crate) fn read_context(
     };
     let mut cursor: Option<Cursor> = None;
     loop {
-        let page = tx.committed(|storage| storage.scan_entries(&query, SCAN_PAGE_SIZE, cursor.as_ref()))?;
+        let page =
+            tx.committed(|storage| storage.scan_entries(&query, SCAN_PAGE_SIZE, cursor.as_ref()))?;
         entries.extend(page.items);
         match page.next {
             Some(next) => cursor = Some(next),
@@ -97,7 +101,7 @@ pub(crate) fn derive(head: Option<EntryRecord>, range: Vec<EntryRecord>) -> Resu
     let mut edits: HashMap<u64, Value> = HashMap::new();
     for entry in &range {
         for edit in entry.edits.iter().flatten() {
-            if let Some(target) = edit["target"].as_u64() {
+            if let Some(target) = edit.get("target").and_then(Value::as_u64) {
                 edits.insert(target, edit.clone());
             }
         }
@@ -128,22 +132,32 @@ fn excluded(message: &Message) -> bool {
 
 /// One active entry's model messages after its edit and excluded stop reasons, before tool result ordering.
 fn contribute(entry: &EntryRecord, edit: Option<&Value>) -> Result<Vec<Message>> {
-    let messages = match edit.and_then(|edit| edit["action"].as_str()) {
+    let messages = match edit
+        .and_then(|edit| edit.get("action"))
+        .and_then(Value::as_str)
+    {
         Some("omit") => return Ok(Vec::new()),
         Some("replace") => edit
-            .and_then(|edit| edit["messages"].as_array())
+            .and_then(|edit| edit.get("messages"))
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .map(|message| message_of(message.clone()))
             .collect::<Result<Vec<_>>>()?,
         _ => entry_messages(entry)?,
     };
-    Ok(messages.into_iter().filter(|message| !excluded(message)).collect())
+    Ok(messages
+        .into_iter()
+        .filter(|message| !excluded(message))
+        .collect())
 }
 
 /// Move a system message that only user messages precede to the front.
 fn lead_with_system(mut messages: Vec<Message>) -> Vec<Message> {
-    let Some(index) = messages.iter().position(|message| !matches!(message, Message::User(_))) else {
+    let Some(index) = messages
+        .iter()
+        .position(|message| !matches!(message, Message::User(_)))
+    else {
         return messages;
     };
     if index == 0 || !matches!(messages[index], Message::System(_)) {
@@ -166,7 +180,7 @@ pub fn order_tool_results(messages: &[Message]) -> Vec<Message> {
         let Message::Assistant(assistant) = message else {
             continue;
         };
-        let calls: Vec<&ai::ToolCall> = assistant
+        let calls: Vec<&ai_types::ToolCall> = assistant
             .content
             .iter()
             .filter_map(|content| match content {
@@ -188,22 +202,28 @@ pub fn order_tool_results(messages: &[Message]) -> Vec<Message> {
             }
         }
         for call in calls {
-            match results.get(call.id.as_str()) {
-                Some(found) => ordered.push(messages[*found].clone()),
-                None => ordered.push(Message::ToolResult(ToolResultMessage {
-                    tool_call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    content: vec![UserContent::Text(TextContent {
-                        text: MISSING_RESULT_TEXT.into(),
-                        text_signature: None,
-                    })],
-                    details: Some(json!({ "reason": "missing_result" })),
-                    usage: None,
-                    is_error: true,
-                    timestamp: assistant.timestamp,
-                })),
-            }
+            let message = match results.get(call.id.as_str()) {
+                Some(found) => messages[*found].clone(),
+                None => missing_tool_result(&call.id, &call.name, assistant.timestamp),
+            };
+            ordered.push(message);
         }
     }
     ordered
+}
+
+fn missing_tool_result(tool_call_id: &str, tool_name: &str, timestamp: i64) -> Message {
+    let text = TextContent {
+        text: MISSING_RESULT_TEXT.into(),
+        text_signature: None,
+    };
+    Message::ToolResult(ToolResultMessage {
+        tool_call_id: tool_call_id.to_owned(),
+        tool_name: tool_name.to_owned(),
+        content: vec![UserContent::Text(text)],
+        details: Some(json!({ "reason": "missing_result" })),
+        usage: None,
+        is_error: true,
+        timestamp,
+    })
 }

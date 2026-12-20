@@ -5,7 +5,7 @@
 //! host stack as the root lane's requests (the worker's `host.handle(request, payload)`), outside any cell.
 
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Read-only host requests the inspector may issue (`INSPECTION_REQUESTS` of session-control.ts, without
 /// `grants.list`: there is no grant system). None of them

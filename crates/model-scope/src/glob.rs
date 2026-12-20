@@ -20,82 +20,86 @@ pub fn minimatch(text: &str, pattern: &str, nocase: bool) -> bool {
 
 /// `brace-expansion`: every alternative of the first `{...}` group with a top-level comma or a `..` range,
 /// recursively; anything else stays literal.
+fn expand_brace_at(chars: &[char], open: usize) -> Option<Vec<String>> {
+    let close = matching_brace(chars, open)?;
+    let inner: String = chars[open + 1..close].iter().collect();
+    let options = split_top_level(&inner)
+        .filter(|parts| parts.len() > 1)
+        .or_else(|| range(&inner))?;
+    let head: String = chars[..open].iter().collect();
+    let tail: String = chars[close + 1..].iter().collect();
+    let mut out = Vec::new();
+    for option in options {
+        out.extend(brace_expand(&format!("{head}{option}{tail}")));
+    }
+    Some(out)
+}
+
 pub fn brace_expand(pattern: &str) -> Vec<String> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        match chars[i] {
-            '\\' => i += 2,
-            '{' => {
-                if let Some(close) = matching_brace(&chars, i) {
-                    let inner: String = chars[i + 1..close].iter().collect();
-                    let head: String = chars[..i].iter().collect();
-                    let tail: String = chars[close + 1..].iter().collect();
-                    let options = split_top_level(&inner)
-                        .filter(|parts| parts.len() > 1)
-                        .or_else(|| range(&inner));
-                    if let Some(options) = options {
-                        let mut out = Vec::new();
-                        for option in options {
-                            for expanded in brace_expand(&format!("{head}{option}{tail}")) {
-                                out.push(expanded);
-                            }
-                        }
-                        return out;
-                    }
-                }
-                i += 1;
-            }
-            _ => i += 1,
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
         }
+        if chars[i] == '{'
+            && let Some(expanded) = expand_brace_at(&chars, i)
+        {
+            return expanded;
+        }
+        i += 1;
     }
     vec![pattern.to_string()]
 }
 
-fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    let mut i = open;
+fn matching_delim(chars: &[char], start: usize, open_ch: char, close_ch: char) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = start;
     while i < chars.len() {
-        match chars[i] {
-            '\\' => i += 1,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if chars[i] == open_ch {
+            depth += 1;
+        } else if chars[i] == close_ch {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
             }
-            _ => {}
         }
         i += 1;
     }
     None
 }
 
+fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
+    matching_delim(chars, open, '{', '}')
+}
+
 /// The comma-separated parts of a brace body, nested braces kept whole.
 fn split_top_level(inner: &str) -> Option<Vec<String>> {
     let mut parts = Vec::new();
     let mut current = String::new();
-    let mut depth = 0;
+    let mut depth = 0i32;
     let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                current.push(c);
-                if let Some(next) = chars.next() {
-                    current.push(next);
-                }
-                continue;
-            }
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            ',' if depth == 0 => {
-                parts.push(std::mem::take(&mut current));
-                continue;
-            }
-            _ => {}
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            current.push(ch);
+            current.extend(chars.next());
+            continue;
         }
-        current.push(c);
+        if ch == ',' && depth == 0 {
+            parts.push(std::mem::take(&mut current));
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+        }
+        current.push(ch);
     }
     parts.push(current);
     Some(parts)
@@ -178,26 +182,29 @@ fn match_path(text: &str, pattern: &str, nocase: bool) -> bool {
 }
 
 /// `matchOne`: segment by segment; `**` takes zero or more segments, never one starting with `.`.
-fn match_parts(files: &[&str], parts: &[&str], nocase: bool) -> bool {
-    match parts.split_first() {
-        None => files.is_empty(),
-        Some((&"**", rest)) => {
-            for skip in 0..=files.len() {
-                if match_parts(&files[skip..], rest, nocase) {
-                    return true;
-                }
-                match files.get(skip) {
-                    Some(f) if !f.starts_with('.') => {}
-                    _ => return false,
-                }
-            }
-            false
+fn match_globstar(files: &[&str], rest: &[&str], nocase: bool) -> bool {
+    for skip in 0..=files.len() {
+        if match_parts(&files[skip..], rest, nocase) {
+            return true;
         }
-        Some((part, rest)) => match files.split_first() {
-            Some((file, files)) => match_segment(file, part, nocase) && match_parts(files, rest, nocase),
-            None => false,
-        },
+        if !files.get(skip).is_some_and(|seg| !seg.starts_with('.')) {
+            return false;
+        }
     }
+    false
+}
+
+fn match_parts(files: &[&str], parts: &[&str], nocase: bool) -> bool {
+    let Some((part, rest)) = parts.split_first() else {
+        return files.is_empty();
+    };
+    if *part == "**" {
+        return match_globstar(files, rest, nocase);
+    }
+    let Some((file, remaining)) = files.split_first() else {
+        return false;
+    };
+    match_segment(file, part, nocase) && match_parts(remaining, rest, nocase)
 }
 
 #[derive(Debug)]
@@ -290,51 +297,31 @@ fn parse(chars: &[char]) -> Vec<Node> {
 }
 
 fn closing_paren(chars: &[char], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    let mut i = open;
-    while i < chars.len() {
-        match chars[i] {
-            '\\' => i += 1,
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
+    matching_delim(chars, open, '(', ')')
 }
 
 fn split_alternatives(chars: &[char]) -> Vec<Vec<char>> {
     let mut out = vec![Vec::new()];
-    let mut depth = 0;
+    let mut depth = 0i32;
     let mut i = 0;
     while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '\\' if i + 1 < chars.len() => {
-                if let Some(last) = out.last_mut() {
-                    last.extend([c, chars[i + 1]]);
-                }
-                i += 2;
-                continue;
-            }
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            '|' if depth == 0 => {
-                out.push(Vec::new());
-                i += 1;
-                continue;
-            }
-            _ => {}
+        let ch = chars[i];
+        if ch == '\\' && i + 1 < chars.len() {
+            out.last_mut().unwrap().extend([ch, chars[i + 1]]);
+            i += 2;
+            continue;
         }
-        if let Some(last) = out.last_mut() {
-            last.push(c);
+        if ch == '|' && depth == 0 {
+            out.push(Vec::new());
+            i += 1;
+            continue;
         }
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+        }
+        out.last_mut().unwrap().push(ch);
         i += 1;
     }
     out
@@ -396,6 +383,10 @@ fn eq_char(a: char, b: char, nocase: bool) -> bool {
     a == b || nocase && a.to_lowercase().eq(b.to_lowercase())
 }
 
+fn is_posix_blank(ch: char) -> bool {
+    matches!(ch, ' ' | '\t')
+}
+
 type CharPredicate = fn(char) -> bool;
 
 const POSIX_CLASSES: &[(&str, CharPredicate)] = &[
@@ -408,7 +399,7 @@ const POSIX_CLASSES: &[(&str, CharPredicate)] = &[
     ("punct", |c| c.is_ascii_punctuation()),
     ("xdigit", |c| c.is_ascii_hexdigit()),
     ("word", |c| c.is_alphanumeric() || c == '_'),
-    ("blank", |c| c == ' ' || c == '\t'),
+    ("blank", is_posix_blank),
     ("cntrl", char::is_control),
     ("print", |c| !c.is_control()),
     ("graph", |c| !c.is_control() && !c.is_whitespace()),
@@ -457,7 +448,10 @@ fn match_nodes(text: &[char], nodes: &[Node], nocase: bool) -> bool {
         return text.is_empty();
     };
     match node {
-        Node::Lit(c) => text.first().is_some_and(|t| eq_char(*t, *c, nocase)) && match_nodes(&text[1..], rest, nocase),
+        Node::Lit(ch) => {
+            text.first().is_some_and(|cur| eq_char(*cur, *ch, nocase))
+                && match_nodes(&text[1..], rest, nocase)
+        }
         Node::Any => !text.is_empty() && match_nodes(&text[1..], rest, nocase),
         Node::Class { negated, items } => {
             text.first().is_some_and(|t| class_has(items, *t, nocase) != *negated)

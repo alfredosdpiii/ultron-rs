@@ -5,10 +5,16 @@
 //! packages): literal expectations.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+use crate::json_ext::JsonExt;
+#[macro_use]
+mod json_macro;
+mod json_ext;
+mod test_temp;
+
 #[path = "recorded_version/mod.rs"]
 mod recorded_version;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -17,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/packages.json")).expect("fixture parses")
+    ultron_json::from_json_str(include_str!("../fixtures/packages.json")).expect("fixture parses")
 }
 
 /// A registry stand-in: answers each request with the next stub (the last one repeats); counts requests.
@@ -38,11 +44,11 @@ fn registry(stubs: Vec<Value>) -> (u16, Arc<AtomicUsize>) {
             }
             let index = seen.fetch_add(1, Ordering::SeqCst);
             let stub = &stubs[index.min(stubs.len() - 1)];
-            let body = match &stub["body"] {
+            let body = match stub.at("body").as_value() {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            let status = stub["status"].as_u64().unwrap();
+            let status = stub.at("status").as_u64().unwrap();
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -57,7 +63,7 @@ fn registry(stubs: Vec<Value>) -> (u16, Arc<AtomicUsize>) {
 }
 
 fn replay(case: &Value) -> Vec<String> {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let tmp_text = root.display().to_string();
     for d in ["work", "agent", "server"] {
@@ -75,16 +81,16 @@ fn replay(case: &Value) -> Vec<String> {
         config::paths::ENV_SERVER_DIR.into(),
         root.join("server").display().to_string(),
     );
-    for (k, v) in case["env"].as_object().into_iter().flatten() {
+    for (k, v) in case.at("env").as_object().into_iter().flatten() {
         env.insert(k.clone(), v.as_str().unwrap().replace("<TMP>", &tmp_text));
     }
-    let args: Vec<String> = case["args"]
+    let args: Vec<String> = case.at("args")
         .as_array()
         .unwrap()
         .iter()
         .map(|a| a.as_str().unwrap().to_string())
         .collect();
-    let (stdout, stderr, status, requests) = if let Some(stubs) = case["stubs"].as_array() {
+    let (stdout, stderr, status, requests) = if let Some(stubs) = case.at("stubs").as_array() {
         // In process, with the registry URL pointed at the stand-in.
         // A stub that answers with the recorded version says the registry's latest is the running one.
         let stubs = stubs
@@ -137,14 +143,14 @@ fn replay(case: &Value) -> Vec<String> {
     let mut diffs = Vec::new();
     let mut check = |what: &str, got: Value, want: &Value| {
         if got != *want {
-            diffs.push(format!("{} {what}: rust {got}, ts {want}", case["name"]));
+            diffs.push(format!("{} {what}: rust {got}, ts {want}", case.at("name")));
         }
     };
-    let want_stdout = json!(recorded_version::current(case["stdout"].as_str().unwrap()));
+    let want_stdout = json!(recorded_version::current(case.at("stdout").as_str().unwrap()));
     check("stdout", json!(sub(&stdout)), &want_stdout);
-    check("stderr", json!(sub(&stderr)), &case["stderr"]);
-    check("status", json!(status), &case["status"]);
-    check("requests", json!(requests), &case["requests"]);
+    check("stderr", json!(sub(&stderr)), case.at("stderr").as_value());
+    check("status", json!(status), case.at("status").as_value());
+    check("requests", json!(requests), case.at("requests").as_value());
     diffs
 }
 
@@ -153,8 +159,8 @@ fn cli_self_update_check_matches_typescript() {
     let f = fixture();
     let mut diffs = Vec::new();
     let mut seen = 0;
-    for case in f["runs"].as_array().unwrap() {
-        if case["name"].as_str().unwrap().starts_with("update self") {
+    for case in f.at("runs").as_array().unwrap() {
+        if case.at("name").as_str().unwrap().starts_with("update self") {
             seen += 1;
             diffs.extend(replay(case));
         }
@@ -167,7 +173,7 @@ fn cli_self_update_check_matches_typescript() {
 /// before any registry or npm is reached; `update --models` with a positional target is a usage error.
 #[test]
 fn cli_self_update_package_commands_and_targets_are_not_supported() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let agent = root.join("agent").display().to_string();
     let run_env = cli::Env {
@@ -233,7 +239,7 @@ fn cli_self_update_package_commands_and_targets_are_not_supported() {
 /// it, as TypeScript's Bun binary does (`getSelfUpdateUnavailableInstruction` for `bun-binary`).
 #[test]
 fn cli_self_update_points_the_binary_at_the_release_download() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     for (args, version) in [
         (vec!["update", "--self"], "999.0.0".to_string()),

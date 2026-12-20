@@ -12,14 +12,16 @@
 //! source 1 KiB. Records without these fields are untyped and behave exactly as before.
 
 use crate::memory::{ErrorCode, MemoryError};
+use crate::util::JsonExt;
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 
-use fancy_regex::Regex;
-use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue};
+use ultron_regex::Regex;
 
-pub const RECORD_TYPES: [&str; 5] = ["preference", "fact", "procedure", "pitfall", "reference"];
+pub const RECORD_TYPES: [&str; 5] =
+    ["preference", "fact", "procedure", "pitfall", "reference"];
 pub const MAX_SITUATION_BYTES: usize = 200;
 pub const MAX_KEY_BYTES: usize = 64;
 pub const MAX_GLOBS: usize = 16;
@@ -48,8 +50,8 @@ pub struct Typed {
 }
 
 impl Typed {
-    pub fn to_json(&self) -> Value {
-        let mut out = Map::new();
+    pub fn to_json(&self) -> JsonValue {
+        let mut out = JsonMap::new();
         out.insert("type".into(), self.kind.clone().into());
         if let Some(key) = &self.key {
             out.insert("key".into(), key.clone().into());
@@ -59,7 +61,7 @@ impl Typed {
         if let Some(source) = &self.source {
             out.insert("source".into(), source.clone().into());
         }
-        Value::Object(out)
+        JsonValue::Object(out)
     }
 
     /// Every typed text the sensitive check must see besides the content.
@@ -93,46 +95,58 @@ pub fn is_kebab(key: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn parse_optional_key(value: Option<&Value>) -> Result<Option<String>, MemoryError> {
+fn parse_optional_key(value: Option<&JsonValue>) -> Result<Option<String>, MemoryError> {
     match value {
         None => Ok(None),
-        Some(Value::String(key)) if is_kebab(key) => Ok(Some(key.clone())),
+        Some(JsonValue::String(key)) if is_kebab(key) => Ok(Some(key.clone())),
         Some(_) => Err(invalid()),
     }
 }
 
-fn parse_path_globs(value: Option<&Value>) -> Result<Vec<String>, MemoryError> {
-    match value {
-        None => Ok(Vec::new()),
-        Some(Value::Array(items)) if items.len() <= MAX_GLOBS => {
-            let mut globs: Vec<String> = Vec::new();
-            for item in items {
-                let glob = item.as_str().ok_or_else(invalid)?;
-                Glob::new(glob)?;
-                if !globs.iter().any(|seen| seen == glob) {
-                    globs.push(glob.to_string());
-                }
-            }
-            Ok(globs)
+fn parse_path_globs(value: Option<&JsonValue>) -> Result<Vec<String>, MemoryError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(invalid());
+    };
+    if items.len() > MAX_GLOBS {
+        return Err(invalid());
+    }
+
+    let mut globs = Vec::new();
+    for item in items {
+        let glob = item.as_str().ok_or_else(invalid)?;
+        Glob::new(glob)?;
+        if !globs.iter().any(|seen| seen == glob) {
+            globs.push(glob.to_string());
         }
-        Some(_) => Err(invalid()),
     }
+    Ok(globs)
 }
 
-fn parse_optional_source(value: Option<&Value>) -> Result<Option<String>, MemoryError> {
+fn parse_optional_source(value: Option<&JsonValue>) -> Result<Option<String>, MemoryError> {
     match value {
         None => Ok(None),
-        Some(Value::String(source)) if source.len() <= MAX_SOURCE_BYTES && !has_control(source) => {
+        Some(JsonValue::String(source))
+            if source.len() <= MAX_SOURCE_BYTES && !has_control(source) =>
+        {
             Ok(Some(source.clone()))
         }
         Some(_) => Err(invalid()),
     }
 }
 
-fn parse_situation(payload: &Map<String, Value>) -> Result<String, MemoryError> {
-    let situation = payload.get("situation").and_then(Value::as_str).ok_or_else(invalid)?;
+fn parse_situation(payload: &JsonMap) -> Result<String, MemoryError> {
+    let situation = payload
+        .get("situation")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(invalid)?;
     let situation = situation.trim();
-    if situation.is_empty() || situation.len() > MAX_SITUATION_BYTES || has_control(situation) {
+    if situation.is_empty()
+        || situation.len() > MAX_SITUATION_BYTES
+        || has_control(situation)
+    {
         return Err(invalid());
     }
     Ok(situation.to_string())
@@ -140,13 +154,13 @@ fn parse_situation(payload: &Map<String, Value>) -> Result<String, MemoryError> 
 
 /// The typed fields of a propose payload: `None` for an untyped record; INVALID_INPUT when a field is malformed,
 /// `type` or `situation` is missing, or `text` is over the type's cap.
-pub fn typed_fields(payload: &Map<String, Value>, text: &str) -> Result<Option<Typed>, MemoryError> {
-    if !TYPED_FIELDS.iter().any(|field| payload.contains_key(*field)) {
+pub fn typed_fields(payload: &JsonMap, text: &str) -> Result<Option<Typed>, MemoryError> {
+    if !TYPED_FIELDS.iter().any(|field| payload.contains_key(field)) {
         return Ok(None);
     }
     let kind = payload
         .get("type")
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
         .filter(|kind| RECORD_TYPES.contains(kind))
         .ok_or_else(invalid)?
         .to_string();
@@ -194,7 +208,7 @@ impl Glob {
 
     /// Whether the repository-relative `path` (with `/`) matches.
     pub fn matches(&self, path: &str) -> bool {
-        self.regex.is_match(path).unwrap_or(false)
+        self.regex.is_match(path)
     }
 }
 
@@ -254,7 +268,11 @@ fn translate_char_class(chars: &[char], index: usize, out: &mut String) -> Optio
     Some(end + 1)
 }
 
-fn translate_brace_or_literal(ch: char, in_brace: &mut bool, out: &mut String) -> Option<()> {
+fn translate_brace_or_literal(
+    ch: char,
+    in_brace: &mut bool,
+    out: &mut String,
+) -> Option<()> {
     match ch {
         '{' if !*in_brace => {
             *in_brace = true;
@@ -303,11 +321,11 @@ fn translate(pattern: &str) -> Option<String> {
     })
 }
 
-fn json_text(map: &Map<String, Value>, key: &str) -> Option<String> {
-    map.get(key).and_then(Value::as_str).map(str::to_string)
+fn json_text(map: &JsonMap, key: &str) -> Option<String> {
+    map.get(key).and_then(JsonValue::as_str).map(str::to_string)
 }
 
-fn json_strings(map: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
+fn json_strings(map: &JsonMap, key: &str) -> Option<Vec<String>> {
     map.get(key)?
         .as_array()?
         .iter()
@@ -315,9 +333,10 @@ fn json_strings(map: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-fn typed_from_json(map: &Map<String, Value>) -> Option<Typed> {
+fn typed_from_json(map: &JsonMap) -> Option<Typed> {
     Some(Typed {
-        kind: json_text(map, "type").filter(|kind| RECORD_TYPES.contains(&kind.as_str()))?,
+        kind: json_text(map, "type")
+            .filter(|kind| RECORD_TYPES.contains(&kind.as_str()))?,
         key: json_text(map, "key"),
         situation: json_text(map, "situation")?,
         path_globs: json_strings(map, "pathGlobs")?,
@@ -337,20 +356,22 @@ pub struct IndexEntry {
 }
 
 impl IndexEntry {
-    fn to_json(&self) -> Value {
-        let mut out = Map::new();
+    fn to_json(&self) -> JsonValue {
+        let mut out = JsonMap::new();
         out.insert("id".into(), self.id.clone().into());
-        if let Value::Object(typed) = self.typed.to_json() {
-            out.extend(typed);
+        if let JsonValue::Object(typed) = self.typed.to_json() {
+            for (k, v) in typed {
+                out.insert(k, v);
+            }
         }
         out.insert("scope".into(), self.scope.clone().into());
         out.insert("tags".into(), json!(self.tags));
         out.insert("textHash".into(), self.text_hash.clone().into());
         out.insert("updatedAt".into(), self.updated_at.clone().into());
-        Value::Object(out)
+        JsonValue::Object(out)
     }
 
-    fn from_json(value: &Value) -> Option<IndexEntry> {
+    fn from_json(value: &JsonValue) -> Option<IndexEntry> {
         let map = value.as_object()?;
         Some(IndexEntry {
             id: json_text(map, "id")?,
@@ -363,14 +384,15 @@ impl IndexEntry {
     }
 
     /// Whether a session whose scope filters are `filters` sees this record (same scope, same identity tags).
-    pub fn visible(&self, filters: &Map<String, Value>) -> bool {
-        let Some(tags) = filters.get(&self.scope).and_then(Value::as_array) else {
+    pub fn visible(&self, filters: &JsonMap) -> bool {
+        let Some(tags) = filters.get(&self.scope).and_then(JsonValue::as_array) else {
             return false;
         };
         tags.len() == self.tags.len()
-            && tags
-                .iter()
-                .all(|tag| tag.as_str().is_some_and(|tag| self.tags.iter().any(|own| own == tag)))
+            && tags.iter().all(|tag| {
+                tag.as_str()
+                    .is_some_and(|tag| self.tags.iter().any(|own| own == tag))
+            })
     }
 }
 
@@ -414,14 +436,15 @@ impl RecordIndex {
         RecordIndex::file(agent_dir.join("memory").join("records.json"))
     }
 
-    fn parse(document: Option<Value>) -> Result<Vec<IndexEntry>, String> {
+    fn parse(document: Option<JsonValue>) -> Result<Vec<IndexEntry>, String> {
         let Some(document) = document else {
             return Ok(Vec::new());
         };
-        if document["version"] != 1 {
+        if document.at("version").as_i64() != Some(1) {
             return Err("unsupported memory record index".into());
         }
-        Ok(document["records"]
+        Ok(document
+            .at("records")
             .as_array()
             .into_iter()
             .flatten()
@@ -440,43 +463,55 @@ impl RecordIndex {
     }
 
     /// The visible record holding `key` in `scope`.
-    pub fn by_key(&self, key: &str, scope: &str, filters: &Map<String, Value>) -> Result<Option<IndexEntry>, String> {
-        Ok(self
-            .entries()?
-            .into_iter()
-            .find(|entry| entry.scope == scope && entry.typed.key.as_deref() == Some(key) && entry.visible(filters)))
+    pub fn by_key(
+        &self,
+        key: &str,
+        scope: &str,
+        filters: &JsonMap,
+    ) -> Result<Option<IndexEntry>, String> {
+        Ok(self.entries()?.into_iter().find(|entry| {
+            entry.scope == scope
+                && entry.typed.key.as_deref() == Some(key)
+                && entry.visible(filters)
+        }))
+    }
+
+    fn acquire_lock_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        file.lock().map_err(|e| e.to_string())?;
+        Ok(file)
     }
 
     fn change(&self, change: impl FnOnce(&mut Vec<IndexEntry>)) -> Result<(), String> {
         let _local = jsrt::sync::lock(&self.local);
-        let _file = match &self.lock_path {
-            Some(path) => {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                let file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .truncate(false)
-                    .write(true)
-                    .open(path)
-                    .map_err(|e| e.to_string())?;
-                file.lock().map_err(|e| e.to_string())?;
-                Some(file)
-            }
-            None => None,
-        };
+        let _file = self
+            .lock_path
+            .as_deref()
+            .map(Self::acquire_lock_file)
+            .transpose()?;
+
         let mut entries = Self::parse(self.store.read()?)?;
         change(&mut entries);
-        let records: Vec<Value> = entries.iter().map(IndexEntry::to_json).collect();
+        let records: Vec<JsonValue> = entries.iter().map(IndexEntry::to_json).collect();
         self.store.write(&json!({"version": 1, "records": records}))
     }
 
     /// Add `entry`, replacing the record with its id (it keeps its place).
     pub fn upsert(&self, entry: IndexEntry) -> Result<(), String> {
-        self.change(|entries| match entries.iter_mut().find(|e| e.id == entry.id) {
-            Some(existing) => *existing = entry,
-            None => entries.push(entry),
-        })
+        self.change(
+            |entries| match entries.iter_mut().find(|e| e.id == entry.id) {
+                Some(existing) => *existing = entry,
+                None => entries.push(entry),
+            },
+        )
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {

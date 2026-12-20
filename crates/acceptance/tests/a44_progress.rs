@@ -17,7 +17,8 @@ use crate::g3_support;
 use g3_support::{Host, JournalStore, Tasks, lane_name, rejects};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::{ApiModule, ProgressModule, TaskHost};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -37,7 +38,7 @@ fn setup(store: Arc<MemoryDocumentStore>) -> Setup {
     let tasks = Tasks::new(JournalStore::default(), clock.clone());
     let module = ProgressModule::with_limits(store, 60_000, 1000);
     let host = Host::new(tasks.clone(), vec![Arc::new(module) as Arc<dyn ApiModule>]);
-    let running = host.call("background.start", json!({"prompt": "work"})).unwrap()["id"]
+    let running = host.call("background.start", json!({"prompt": "work"})).unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
@@ -70,35 +71,35 @@ fn acceptance_a44_classifies_stalled_progressing_busy_and_finished_from_recorded
     };
 
     let never = assess(&s.running);
-    assert_eq!(never["classification"], "stalled");
-    assert!(never["reasons"][0].as_str().unwrap().contains("never reported"));
+    assert_eq!(never.at("classification"), "stalled");
+    assert!(never.at("reasons").idx(0).as_str().unwrap().contains("never reported"));
 
     let first = report("wrote parser", SHA_A);
-    assert_eq!(first["reporter_task_id"], s.running.as_str());
-    assert_eq!(first["new_evidence"], json!(["file:src/parser.ts"]));
+    assert_eq!(first.at("reporter_task_id"), s.running.as_str());
+    assert_eq!(first.at("new_evidence"), json!(["file:src/parser.ts"]));
     let progressing = assess(&s.running);
-    assert_eq!(progressing["classification"], "progressing");
-    assert_eq!(progressing["receipts"], json!([first["id"]]));
+    assert_eq!(progressing.at("classification"), "progressing");
+    assert_eq!(progressing.at("receipts"), json!([first.at("id")]));
 
     // Past the window, repeating identical evidence is activity, not progress.
     s.clock.fetch_add(61_000, Ordering::SeqCst);
     let repeat = report("still on parser", SHA_A);
-    assert_eq!(repeat["new_evidence"], json!([]));
+    assert_eq!(repeat.at("new_evidence"), json!([]));
     let busy = assess(&s.running);
-    assert_eq!(busy["classification"], "busy");
-    assert_eq!(busy["receipts"], json!([repeat["id"]]));
+    assert_eq!(busy.at("classification"), "busy");
+    assert_eq!(busy.at("receipts"), json!([repeat.at("id")]));
 
     // A changed hash on the same ref is new evidence.
     let changed = report("parser rewritten", SHA_B);
-    assert_eq!(changed["new_evidence"], json!(["file:src/parser.ts"]));
-    assert_eq!(assess(&s.running)["classification"], "progressing");
+    assert_eq!(changed.at("new_evidence"), json!(["file:src/parser.ts"]));
+    assert_eq!(assess(&s.running).at("classification"), "progressing");
 
     s.clock.fetch_add(60_001, Ordering::SeqCst);
     let stalled = assess(&s.running);
-    assert_eq!(stalled["classification"], "stalled");
-    assert!(stalled["reasons"][0].as_str().unwrap().contains("60001ms old"));
+    assert_eq!(stalled.at("classification"), "stalled");
+    assert!(stalled.at("reasons").idx(0).as_str().unwrap().contains("60001ms old"));
 
-    let done = s.host.call("background.start", json!({"prompt": "quick"})).unwrap()["id"]
+    let done = s.host.call("background.start", json!({"prompt": "quick"})).unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
@@ -106,10 +107,10 @@ fn acceptance_a44_classifies_stalled_progressing_busy_and_finished_from_recorded
     let finished = assess(&done);
     assert_eq!(
         (
-            &finished["classification"],
-            &finished["task_state"],
-            &finished["result_status"],
-            &finished["verification"]
+            finished.at("classification").as_value(),
+            finished.at("task_state").as_value(),
+            finished.at("result_status").as_value(),
+            finished.at("verification").as_value()
         ),
         (
             &json!("finished"),
@@ -126,9 +127,9 @@ fn acceptance_a44_takes_the_reporter_from_the_lane_and_rejects_reports_for_unrel
     let child = s
         .host
         .call_in(&s.worker_lane, "background.start", json!({"prompt": "child"}))
-        .unwrap()["id"]
+        .unwrap().at("id")
         .clone();
-    let sibling = s.host.call("background.start", json!({"prompt": "sibling"})).unwrap()["id"].clone();
+    let sibling = s.host.call("background.start", json!({"prompt": "sibling"})).unwrap().at("id").clone();
     let evidence = json!([{"kind": "log", "ref": "run-1"}]);
 
     let for_parent = s
@@ -140,7 +141,7 @@ fn acceptance_a44_takes_the_reporter_from_the_lane_and_rejects_reports_for_unrel
         )
         .unwrap();
     assert_eq!(
-        (&for_parent["task_id"], &for_parent["reporter_task_id"]),
+        (for_parent.at("task_id").as_value(), for_parent.at("reporter_task_id").as_value()),
         (&child, &json!(s.running))
     );
     rejects(
@@ -159,7 +160,7 @@ fn acceptance_a44_takes_the_reporter_from_the_lane_and_rejects_reports_for_unrel
             json!({"task_id": s.running, "summary": "root view", "evidence": evidence}),
         )
         .unwrap();
-    assert_eq!(root_report["reporter_task_id"], Value::Null);
+    assert_eq!(root_report.at("reporter_task_id"), Value::Null);
     rejects(
         s.host.call(
             "progress.report",
@@ -249,7 +250,7 @@ fn acceptance_a44_validates_payloads_strictly_and_bounds_evidence_and_receipts()
             2,
         )) as Arc<dyn ApiModule>],
     );
-    let task = bounded.call("background.start", json!({"prompt": "subject"})).unwrap()["id"].clone();
+    let task = bounded.call("background.start", json!({"prompt": "subject"})).unwrap().at("id").clone();
     let report = || {
         bounded.call(
             "progress.report",
@@ -272,15 +273,15 @@ fn acceptance_a44_always_denies_budget_extension_and_records_the_reason() {
             json!({"task_id": s.running, "extend_budget": {"tasks": 10}}),
         )
         .unwrap();
-    assert_eq!(decision["requester_task_id"], s.running.as_str());
-    assert_eq!(decision["budget"]["decision"], "denied");
+    assert_eq!(decision.at("requester_task_id"), s.running.as_str());
+    assert_eq!(decision.at("budget").at("decision"), "denied");
     assert!(
-        decision["budget"]["reason"]
+        decision.at("budget").at("reason")
             .as_str()
             .unwrap()
             .contains("fixed at admission")
     );
-    assert_eq!(decision["assessment"]["classification"], "stalled");
+    assert_eq!(decision.at("assessment").at("classification"), "stalled");
     let root = s
         .host
         .call(
@@ -288,13 +289,13 @@ fn acceptance_a44_always_denies_budget_extension_and_records_the_reason() {
             json!({"task_id": s.running, "extend_budget": true}),
         )
         .unwrap();
-    assert_eq!(root["budget"]["decision"], "denied");
+    assert_eq!(root.at("budget").at("decision"), "denied");
     let history = s.host.call("progress.history", json!({"task_id": s.running})).unwrap();
-    let decisions: Vec<_> = history["decisions"]
+    let decisions: Vec<_> = history.at("decisions")
         .as_array()
         .unwrap()
         .iter()
-        .map(|d| d["budget"]["decision"].clone())
+        .map(|d| d.at("budget").at("decision").clone())
         .collect();
     assert_eq!(decisions, vec![json!("denied"), json!("denied")]);
 }
@@ -320,7 +321,7 @@ fn acceptance_a44_persists_receipts_and_decisions_across_module_instances_and_se
         .unwrap();
     let mut saved = store.read().unwrap().unwrap();
     // Simulate an owner that died while a verifier was running.
-    saved["decisions"].as_array_mut().unwrap().push(json!({
+    saved.get_mut("decisions").unwrap().as_array_mut().unwrap().push(json!({
         "id": "progress-decision-crashed", "task_id": first.running, "requester_task_id": null, "at": 1,
         "assessment": {"classification": "busy", "reasons": [], "receipts": []},
         "claim": {"claim": "complete", "decision": "pending", "reason": "Verifier running", "verifier": "identity@1"},
@@ -335,24 +336,24 @@ fn acceptance_a44_persists_receipts_and_decisions_across_module_instances_and_se
     let history = reopened
         .call("progress.history", json!({"task_id": first.running}))
         .unwrap();
-    let receipts = history["receipts"].as_array().unwrap();
+    let receipts = history.at("receipts").as_array().unwrap();
     assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0]["metrics"], json!({"passed": 3}));
-    let outcomes: Vec<_> = history["decisions"]
+    assert_eq!(receipts[0].at("metrics"), json!({"passed": 3}));
+    let outcomes: Vec<_> = history.at("decisions")
         .as_array()
         .unwrap()
         .iter()
         .map(|d| {
-            if d["budget"]["decision"].is_null() {
-                d["claim"]["decision"].clone()
+            if d.at("budget").at("decision").is_null() {
+                d.at("claim").at("decision").clone()
             } else {
-                d["budget"]["decision"].clone()
+                d.at("budget").at("decision").clone()
             }
         })
         .collect();
     assert_eq!(outcomes, vec![json!("denied"), json!("unverified")]);
     assert!(
-        history["decisions"][1]["claim"]["reason"]
+        history.at("decisions").idx(1).at("claim").at("reason")
             .as_str()
             .unwrap()
             .contains("Owner ended")
@@ -379,7 +380,7 @@ fn acceptance_a44_a_document_in_a_newer_format_fails_naming_its_namespace_and_ve
 struct Unused;
 
 impl kernel::HostHandler for Unused {
-    fn handle(&self, kind: &str, _: serde_json::Map<String, Value>, _: &kernel::Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _: ultron_json::JsonMap, _: &kernel::Signal) -> Result<Value, String> {
         Err(format!("unexpected host request: {kind}"))
     }
 }
@@ -414,7 +415,7 @@ fn acceptance_a44_never_verifies_a_completion_claim_without_a_passing_verifier()
                 &kernel::Signal::new(),
             )
     };
-    let running = call("background.start", json!({"prompt": "work"}), "main").unwrap()["id"]
+    let running = call("background.start", json!({"prompt": "work"}), "main").unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
@@ -433,77 +434,77 @@ fn acceptance_a44_never_verifies_a_completion_claim_without_a_passing_verifier()
         &worker_lane,
     )
     .unwrap();
-    let done = done["id"].as_str().unwrap().to_string();
+    let done = done.at("id").as_str().unwrap().to_string();
     call("agents.result", json!({"id": done}), "main").unwrap();
     let claim = |extra: Value| -> Value {
         let mut payload = json!({"task_id": done, "claim": "complete"});
         for (key, value) in extra.as_object().unwrap() {
-            payload[key] = value.clone();
+            payload.set(key, value.clone());
         }
-        call("progress.reassess", payload, &worker_lane).unwrap()["claim"].clone()
+        call("progress.reassess", payload, &worker_lane).unwrap().at("claim").clone()
     };
-    let reason = |claim: &Value| claim["reason"].as_str().unwrap_or_default().to_string();
+    let reason = |claim: &Value| claim.at("reason").as_str().unwrap_or_default().to_string();
 
     let none = claim(json!({}));
-    assert_eq!(none["decision"], "unverified");
+    assert_eq!(none.at("decision"), "unverified");
     assert!(reason(&none).contains("No verifier"), "{none}");
 
     let unknown = claim(json!({"verifier": "no-such-check@1"}));
-    assert_eq!(unknown["decision"], "unverified");
+    assert_eq!(unknown.at("decision"), "unverified");
     assert!(reason(&unknown).contains("could not be started"), "{unknown}");
 
     let failing = claim(json!({"verifier": "failing-check@1"}));
     assert_eq!(
-        (&failing["decision"], &failing["verifier_status"]),
+        (failing.at("decision").as_value(), failing.at("verifier_status").as_value()),
         (&json!("unverified"), &json!("failed"))
     );
     assert!(reason(&failing).contains("check exploded"), "{failing}");
 
     let not_passed = claim(json!({"verifier": "identity@1", "verifier_input": {"passed": false}}));
     assert_eq!(
-        (&not_passed["decision"], &not_passed["verifier_status"]),
+        (not_passed.at("decision").as_value(), not_passed.at("verifier_status").as_value()),
         (&json!("unverified"), &json!("succeeded"))
     );
 
     let non_boolean = claim(json!({"verifier": "identity@1", "verifier_input": {"passed": "yes"}}));
-    assert_eq!(non_boolean["decision"], "unverified");
+    assert_eq!(non_boolean.at("decision"), "unverified");
     assert!(reason(&non_boolean).contains("boolean"), "{non_boolean}");
 
     // Default verifier input carries the task result; identity echoes it without a passed field.
     let default_input = claim(json!({"verifier": "identity@1"}));
-    assert_eq!(default_input["decision"], "unverified");
+    assert_eq!(default_input.at("decision"), "unverified");
 
     let verified = claim(json!({"verifier": "identity@1", "verifier_input": {"passed": true}}));
     assert_eq!(
-        (&verified["decision"], &verified["verifier_status"]),
+        (verified.at("decision").as_value(), verified.at("verifier_status").as_value()),
         (&json!("verified"), &json!("succeeded"))
     );
     let tasks = call("agents.tasks", json!({}), "main").unwrap();
-    let verifier = tasks["tasks"]
+    let verifier = tasks.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["id"] == verified["verifier_task_id"])
+        .find(|t| t.at("id") == verified.at("verifier_task_id"))
         .unwrap()
         .clone();
-    assert_eq!(verifier["parentId"], running.as_str());
+    assert_eq!(verifier.at("parentId"), running.as_str());
 
     let on_running = call(
         "progress.reassess",
         json!({"task_id": running, "claim": "complete", "verifier": "identity@1", "verifier_input": {"passed": true}}),
         "main",
     )
-    .unwrap()["claim"]
+    .unwrap().at("claim")
         .clone();
-    assert_eq!(on_running["decision"], "rejected");
+    assert_eq!(on_running.at("decision"), "rejected");
     assert!(reason(&on_running).contains("running"), "{on_running}");
 
     let history = call("progress.history", json!({"task_id": done}), &worker_lane).unwrap();
-    let decisions: Vec<Value> = history["decisions"]
+    let decisions: Vec<&str> = history.at("decisions")
         .as_array()
         .unwrap()
         .iter()
-        .map(|d| d["claim"]["decision"].clone())
+        .map(|d| d.at("claim").at("decision").as_str().unwrap())
         .collect();
     assert_eq!(
         decisions,

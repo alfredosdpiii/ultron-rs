@@ -7,7 +7,8 @@
 use crate::common;
 
 use common::{Install, Provider, Reply, Request, rpc_tool_results};
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -33,8 +34,8 @@ fn derive() -> Vec<String> {
         "best = min(counts, key=lambda w: (-counts[w], w))\nprint('BEST', best)".into(),
         format!(
             "r = await skills.propose_code(\"top_word\", {}, {}, {{\"task\": \"top word of corpus.txt\", \"cells\": 3}})\nprint('PROPOSED', r['status'], r['version'])",
-            serde_json::to_string(SKILL).unwrap(),
-            serde_json::to_string(SKILL_TEST).unwrap()
+            ultron_json::to_json_string(&SKILL),
+            ultron_json::to_json_string(&SKILL_TEST)
         ),
     ]
 }
@@ -42,12 +43,12 @@ fn derive() -> Vec<String> {
 const REUSE: &str = "from code_skills import top_word\nprint('SKILL', top_word.__skill_version__, top_word.top_word(open('corpus.txt').read()))";
 
 fn tool_description(request: &Request) -> String {
-    request.body["tools"]
+    request.body.at("tools")
         .as_array()
         .into_iter()
         .flatten()
-        .find(|tool| tool["function"]["name"] == "rlm")
-        .and_then(|tool| tool["function"]["description"].as_str())
+        .find(|tool| tool.at("function").at("name") == "rlm")
+        .and_then(|tool| tool.at("function").at("description").as_str())
         .unwrap_or_default()
         .to_string()
 }
@@ -115,10 +116,10 @@ fn run_task(provider: &Provider, install: &Install, server: &str) -> Run {
     client.stop();
     let requests: Vec<Request> = provider.requests()[first..].to_vec();
     let mut tools_by_name = BTreeMap::new();
-    for message in requests.last().unwrap().body["messages"].as_array().unwrap() {
-        for call in message["tool_calls"].as_array().into_iter().flatten() {
+    for message in requests.last().unwrap().body.at("messages").as_array().unwrap() {
+        for call in message.at("tool_calls").as_array().into_iter().flatten() {
             *tools_by_name
-                .entry(call["function"]["name"].as_str().unwrap().to_string())
+                .entry(call.at("function").at("name").as_str().unwrap().to_string())
                 .or_insert(0) += 1;
         }
     }
@@ -151,12 +152,12 @@ fn acceptance_a54_the_second_run_imports_the_saved_skill_and_makes_fewer_cheaper
     assert!(!tool_description(&first.requests[0]).contains("- top_word v1:"));
     // The saved skill is on disk in the profile, tested and active.
     let history: Value =
-        serde_json::from_str(&std::fs::read_to_string(install.agent().join("skills/top_word/.history.json")).unwrap())
+        ultron_json::parse(&std::fs::read_to_string(install.agent().join("skills/top_word/.history.json")).unwrap())
             .unwrap();
-    assert_eq!(history["active"], 1);
-    assert_eq!(history["versions"].as_array().unwrap().len(), 1);
-    assert_eq!(history["versions"][0]["state"], "active");
-    assert_eq!(history["versions"][0]["test"]["passed"], true);
+    assert_eq!(history.at("active"), 1);
+    assert_eq!(history.at("versions").as_array().unwrap().len(), 1);
+    assert_eq!(history.at("versions").idx(0).at("state"), "active");
+    assert_eq!(history.at("versions").idx(0).at("test").at("passed"), true);
 
     let second = run_task(&provider, &install, "server-2");
     assert_eq!(second.answer.as_deref(), Some("TOP alpha"));

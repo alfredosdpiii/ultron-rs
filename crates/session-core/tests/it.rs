@@ -5,7 +5,10 @@
 
 // Support modules are declared here, once; the files reach them through `crate::`.
 
-#[path = "../../cli/tests/executable_support/mod.rs"]
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+mod common;
 mod executable_support;
 #[path = "../../mcp/tests/support/fake_proxy.rs"]
 mod fake_proxy;

@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "delegation",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/agent",
+        "//crates/ai",
+        "//crates/harness",
+        "//crates/host",
+        "//crates/jsonschema",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//crates/kernel-apis:kernel_apis",
+        "//crates/lanes",
+        "//crates/model-scope:model_scope",
+        "//crates/resources",
+        "//crates/signals",
+        "//ffi/proc_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+    ],
+)

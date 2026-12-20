@@ -3,11 +3,12 @@
 //! the environment read, the judge (a loopback d1 server) settles the settings lookup it could not, and the
 //! verdict is cached in the knowledge store under the agent directory. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -38,8 +39,8 @@ fn fake_d1() -> (String, Arc<Mutex<Vec<Value>>>) {
             }
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let answers: serde_json::Map<String, Value> = body["questions"]
+            let body: Value = ultron_json::from_json_str(std::str::from_utf8(&body).unwrap_or_default()).unwrap_or(Value::Null);
+            let answers: ultron_json::JsonMap = body.at("questions")
                 .as_object()
                 .into_iter()
                 .flatten()
@@ -81,7 +82,7 @@ fn printed(output: &str, prefix: &str) -> Vec<Value> {
     output
         .lines()
         .filter_map(|l| l.strip_prefix(&format!("{prefix} ")))
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect()
 }
 
@@ -97,21 +98,21 @@ fn session_core_knowledge_relations_settles_with_the_judge_and_caches_it() {
         },
     );
     let ended = a.prompt("relations");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = a.requests().last().map(p_session_support::tool_results).unwrap();
     let output = results[0].as_str().unwrap().to_string();
     let found = &printed(&output, "found")[0];
-    let summary: Vec<String> = found["relations"]
+    let summary: Vec<String> = found.at("relations")
         .as_array()
         .unwrap()
         .iter()
         .map(|r| {
             format!(
                 "{} {} [{} by {}]",
-                r["subject"].as_str().unwrap(),
-                r["object"].as_str().unwrap(),
-                r["status"].as_str().unwrap(),
-                r["checked_by"].as_str().unwrap()
+                r.at("subject").as_str().unwrap(),
+                r.at("object").as_str().unwrap(),
+                r.at("status").as_str().unwrap(),
+                r.at("checked_by").as_str().unwrap()
             )
         })
         .collect();
@@ -123,14 +124,14 @@ fn session_core_knowledge_relations_settles_with_the_judge_and_caches_it() {
         ],
         "{output}"
     );
-    assert_eq!(found["judge"], json!({"calls": 1, "cost_usd": 0.0, "abstained": 0}));
-    assert_eq!(found["mirror"], Value::Null);
+    assert_eq!(*(found.at("judge")), json!({"calls": 1, "cost_usd": 0.0, "abstained": 0}));
+    assert_eq!(found.at("mirror"), &Value::Null);
     let again = &printed(&output, "again")[0];
     assert_eq!(
-        (again["read"].clone(), again["judge"]["calls"].clone()),
+        (again.at("read").clone(), again.at("judge").at("calls").clone()),
         (json!(0), json!(0))
     );
-    assert_eq!(again["relations"][1]["rung"], "first");
+    assert_eq!(again.at("relations").idx(1).at("rung").as_str(), Some("first"));
     assert_eq!(
         printed(&output, "error"),
         [json!(
@@ -140,13 +141,13 @@ fn session_core_knowledge_relations_settles_with_the_judge_and_caches_it() {
     assert_eq!(printed(&output, "doc"), [json!(true)]);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
-    let text = seen[0]["text"].as_str().unwrap();
+    let text = seen[0].at("text").as_str().unwrap();
     assert!(
         text.starts_with("[0] src/lib.rs line 6:\n") && text.contains("settings.get(\"log.level\")"),
         "{text}"
     );
     assert!(
-        seen[0]["questions"]["r0"]["instructions"]
+        seen[0].at("questions").at("r0").at("instructions")
             .as_str()
             .unwrap()
             .starts_with("Snippet [0]: Does")
@@ -156,10 +157,10 @@ fn session_core_knowledge_relations_settles_with_the_judge_and_caches_it() {
     let judged: Vec<Value> = a
         .writes()
         .into_iter()
-        .filter(|w| w["kind"] == "usage" && w["details"]["source"] == "judge")
+        .filter(|w| w.at("kind").as_str() == Some("usage") && w.at("details").at("source").as_str() == Some("judge"))
         .collect();
     assert_eq!(judged.len(), 1);
-    assert_eq!(judged[0]["details"]["kind"], "relation");
+    assert_eq!(judged[0].at("details").at("kind").as_str(), Some("relation"));
 }
 
 #[cfg(unix)]
@@ -277,7 +278,7 @@ print("doc", json.dumps("knowledge.contract" in (type(knowledge).__doc__ or "") 
 #[test]
 fn session_core_knowledge_ael_contract_and_check_end_to_end() {
     if std::env::var_os("ULTRON_TEST_AEL_CHILD").is_none() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::common::tempdir().unwrap();
         let fake_ael = tmp.path().join("fake-ael");
         write_fake_ael_script(&fake_ael);
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -304,7 +305,7 @@ fn session_core_knowledge_ael_contract_and_check_end_to_end() {
         Setup::default(),
     );
     let ended = a.prompt("ael visibility");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = a.requests().last().map(p_session_support::tool_results).unwrap();
     let output = results[0].as_str().unwrap().to_string();
 
@@ -327,27 +328,25 @@ fn session_core_knowledge_ael_contract_and_check_end_to_end() {
     );
 
     let contract = &printed(&output, "contract")[0];
-    assert_eq!(contract["available"], json!(true), "{output}");
-    assert_eq!(contract["reason"], Value::Null, "{output}");
-    let items = contract["contracts"].as_array().unwrap();
+    assert_eq!(*(contract.at("available")), json!(true), "{output}");
+    assert_eq!(contract.at("reason"), &Value::Null, "{output}");
+    let items = contract.at("contracts").as_array().unwrap();
     assert_eq!(items.len(), 2, "{output}");
     let owned = &items[0];
-    assert_eq!(owned["file"], json!("src/owned.ts"));
-    assert_eq!(owned["owned"], json!(true));
-    assert_eq!(owned["owners"], json!(["component.api"]));
-    assert_eq!(owned["boundaries_enforced"], json!(true));
+    assert_eq!(*(owned.at("file")), json!("src/owned.ts"));
+    assert_eq!(*(owned.at("owned")), json!(true));
+    assert_eq!(*(owned.at("owners")), json!(["component.api"]));
+    assert_eq!(*(owned.at("boundaries_enforced")), json!(true));
     assert!(owned.get("invariants").is_none());
     assert!(owned.get("constraints").is_none());
     assert!(owned.get("uses").is_none());
     assert!(owned.get("also_in_scope").is_none());
-    assert_eq!(owned["verifiers"].as_array().unwrap().len(), 2);
-    assert_eq!(owned["verifiers"][0]["scope"], json!("file"));
-    assert_eq!(owned["verifiers"][1]["scope"], json!("component"));
-    assert_eq!(owned["locked_anchors"].as_array().unwrap().len(), 1);
-    assert_eq!(owned["locked_anchors"][0]["symbol"], json!("fetchApi"));
-    assert_eq!(
-        owned["rejected_alternatives"],
-        json!([
+    assert_eq!(owned.at("verifiers").as_array().unwrap().len(), 2);
+    assert_eq!(*(owned.at("verifiers").idx(0).at("scope")), json!("file"));
+    assert_eq!(*(owned.at("verifiers").idx(1).at("scope")), json!("component"));
+    assert_eq!(owned.at("locked_anchors").as_array().unwrap().len(), 1);
+    assert_eq!(*(owned.at("locked_anchors").idx(0).at("symbol")), json!("fetchApi"));
+    assert_eq!(*(owned.at("rejected_alternatives")), json!([
             {"decision": "decision.use_fetch", "alternative": "axios", "reason": "Extra dependency not needed."},
             {"decision": "decision.use_fetch", "alternative": "xml_http", "reason": "Legacy callback API."}
         ])
@@ -355,25 +354,25 @@ fn session_core_knowledge_ael_contract_and_check_end_to_end() {
     assert!(owned.get("error").is_none());
 
     let unowned = &items[1];
-    assert_eq!(unowned["file"], json!("src/proto.ts"));
-    assert_eq!(unowned["owned"], json!(false));
-    assert_eq!(unowned["owners"], json!([]));
+    assert_eq!(*(unowned.at("file")), json!("src/proto.ts"));
+    assert_eq!(*(unowned.at("owned")), json!(false));
+    assert_eq!(*(unowned.at("owners")), json!([]));
     assert!(unowned.get("error").is_none());
 
     let check_all = &printed(&output, "check_all")[0];
-    assert_eq!(check_all["available"], json!(true));
-    assert_eq!(check_all["ok"], json!(false));
-    assert_eq!(check_all["status"], json!("violations"));
-    assert_eq!(check_all["ignored_unowned"], json!(1));
-    assert_eq!(check_all["diagnostics"].as_array().unwrap().len(), 1);
-    assert_eq!(check_all["diagnostics"][0]["rule"], json!("arch/forbidden-dep"));
-    assert_eq!(check_all["diagnostics"][0]["entity"], json!("component.api"));
+    assert_eq!(*(check_all.at("available")), json!(true));
+    assert_eq!(*(check_all.at("ok")), json!(false));
+    assert_eq!(*(check_all.at("status")), json!("violations"));
+    assert_eq!(*(check_all.at("ignored_unowned")), json!(1));
+    assert_eq!(check_all.at("diagnostics").as_array().unwrap().len(), 1);
+    assert_eq!(*(check_all.at("diagnostics").idx(0).at("rule")), json!("arch/forbidden-dep"));
+    assert_eq!(*(check_all.at("diagnostics").idx(0).at("entity")), json!("component.api"));
 
     let check_proto = &printed(&output, "check_proto")[0];
-    assert_eq!(check_proto["ok"], json!(true));
-    assert_eq!(check_proto["status"], json!("ok"));
-    assert_eq!(check_proto["ignored_unowned"], json!(1));
-    assert_eq!(check_proto["diagnostics"], json!([]));
+    assert_eq!(*(check_proto.at("ok")), json!(true));
+    assert_eq!(*(check_proto.at("status")), json!("ok"));
+    assert_eq!(*(check_proto.at("ignored_unowned")), json!(1));
+    assert_eq!(*(check_proto.at("diagnostics")), json!([]));
 
     assert_eq!(printed(&output, "errors")[0], json!(5));
     assert_eq!(printed(&output, "doc")[0], json!(true));
@@ -489,14 +488,14 @@ print("auto_check", json.dumps(res))"#;
         })
         .unwrap()
         .unwrap();
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = worker.requests().last().map(p_session_support::tool_results).unwrap();
     let output = results[0].as_str().unwrap().to_string();
     let check = &printed(&output, "auto_check")[0];
-    assert_eq!(check["available"], json!(true), "{output}");
-    assert_eq!(check["ok"], json!(true), "{output}");
-    assert_eq!(check["status"], json!("ok"), "{output}");
-    assert_eq!(check["ignored_unowned"], json!(1), "{output}");
+    assert_eq!(*(check.at("available")), json!(true), "{output}");
+    assert_eq!(*(check.at("ok")), json!(true), "{output}");
+    assert_eq!(*(check.at("status")), json!("ok"), "{output}");
+    assert_eq!(*(check.at("ignored_unowned")), json!(1), "{output}");
 
     let logged = std::fs::read_to_string(&log_path).unwrap();
     let expected_init = format!("--root {} --no-daemon init", home.cwd.display());

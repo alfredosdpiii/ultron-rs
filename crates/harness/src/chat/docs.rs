@@ -5,20 +5,31 @@
 use std::sync::LazyLock;
 
 use durable::{Doc, DocDefinition, DocSemantics, DocumentFork, DocumentHistory};
-use serde_json::{Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
+
+pub(crate) fn empty_usage() -> Value {
+    let mut map = Map::new();
+    map.insert("models".into(), Value::Object(Map::new()));
+    map.insert("tools".into(), Value::Object(Map::new()));
+    Value::Object(map)
+}
 
 fn conversation(history: DocumentHistory, fork: DocumentFork) -> DocSemantics {
     DocSemantics::Conversation { history, fork }
 }
 
 fn define(definition: DocDefinition) -> Doc {
-    definition.define().expect("built-in document definitions are valid")
+    definition
+        .define()
+        .expect("built-in document definitions are valid")
 }
 
 fn running(slots: Option<&Value>) -> bool {
-    slots
-        .and_then(Value::as_array)
-        .is_some_and(|slots| slots.iter().any(|slot| slot["status"] == "running"))
+    slots.and_then(Value::as_array).is_some_and(|slots| {
+        slots
+            .iter()
+            .any(|slot| slot.get("status").and_then(Value::as_str) == Some("running"))
+    })
 }
 
 /// `ultron.live`: run control (`run`), the current generation attempt, the current tool round, nested calls and
@@ -32,7 +43,9 @@ pub static LIVE: LazyLock<Doc> = LazyLock::new(|| {
             |_| json!({}),
         )
         .checkpoint_when(|_, value, _, _| {
-            Ok(value.get("generation").is_none() && !running(value.get("tools")) && !running(value.get("nestedTools")))
+            Ok(value.get("generation").is_none()
+                && !running(value.get("tools"))
+                && !running(value.get("nestedTools")))
         }),
     )
 });
@@ -46,7 +59,12 @@ pub static INBOX: LazyLock<Doc> = LazyLock::new(|| {
             conversation(DocumentHistory::Latest, DocumentFork::Initial),
             |_| json!({ "items": [] }),
         )
-        .checkpoint_when(|_, value, _, _| Ok(value["items"].as_array().is_none_or(std::vec::Vec::is_empty))),
+        .checkpoint_when(|_, value, _, _| {
+            Ok(value
+                .get("items")
+                .and_then(Value::as_array)
+                .is_none_or(std::vec::Vec::is_empty))
+        }),
     )
 });
 
@@ -57,7 +75,7 @@ pub static USAGE: LazyLock<Doc> = LazyLock::new(|| {
             "ultron.usage",
             1,
             conversation(DocumentHistory::Latest, DocumentFork::Initial),
-            |_| json!({ "models": {}, "tools": {} }),
+            |_| empty_usage(),
         )
         .checkpoint_when(|_, _, _, _| Ok(true)),
     )

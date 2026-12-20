@@ -5,7 +5,8 @@
 //! Claude Code").
 
 use claude_root::external_root::{CellRunner, EventSource, ExternalRoot};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::session_stats::{SessionStats, StatsStore};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,7 +58,7 @@ fn claude_root_external_turns_are_counted_with_their_open_time() {
     now.store(5000, Ordering::SeqCst);
     // A turn still open when the session closes is closed with it.
     stats.close();
-    assert_eq!(stats.snapshot()["externalTurns"], json!({"count": 3, "wallMs": 5000}));
+    assert_eq!(stats.snapshot().at("externalTurns"), &json!({"count": 3, "wallMs": 5000}));
 }
 
 #[test]
@@ -90,12 +91,12 @@ fn claude_root_resumed_session_is_now_driven_by_claude_code() {
     second.attach(store.clone());
     second.cell("main", "y = 2", true, 0);
     let snapshot = second.snapshot();
-    assert_eq!(snapshot["since"], json!(1000));
-    assert_eq!(snapshot["updatedAt"], json!(9000));
-    assert_eq!(snapshot["root"], json!("external"));
-    assert_eq!(snapshot["cells"]["root"]["count"], json!(2));
-    assert_eq!(snapshot["cells"]["root"]["failed"], json!(1));
-    assert_eq!(snapshot["usageLimitBlocks"], json!(1));
+    assert_eq!(snapshot.at("since"), &json!(1000));
+    assert_eq!(snapshot.at("updatedAt"), &json!(9000));
+    assert_eq!(snapshot.at("root"), &json!("external"));
+    assert_eq!(snapshot.at("cells").at("root").at("count"), &json!(2));
+    assert_eq!(snapshot.at("cells").at("root").at("failed"), &json!(1));
+    assert_eq!(snapshot.at("usageLimitBlocks"), &json!(1));
     second.close();
     assert_eq!(store.0.lock().unwrap().clone(), Some(snapshot));
 }

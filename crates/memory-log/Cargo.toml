@@ -4,7 +4,6 @@ version.workspace = true
 description = "Pure-Rust three-tier agent memory (L0 hot cache, L1 BM25 index, L2 immutable JSONL event log)"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
@@ -15,16 +14,12 @@ name = "memory-log-populate"
 path = "src/bin/populate.rs"
 
 [dependencies]
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-regex = "=1.13.1"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-tempfile = "=3.27.0"
 
 [[test]]
 name = "it"

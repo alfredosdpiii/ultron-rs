@@ -3,11 +3,19 @@
 use super::*;
 
 impl Shared {
-    pub(super) fn send(&self, state: &mut State, generation: u64, line: String) -> Result<(), KernelError> {
+    pub(super) fn send(
+        &self,
+        state: &mut State,
+        generation: u64,
+        line: String,
+    ) -> Result<(), KernelError> {
         let closed = state.closed;
         let failure = state.failure.clone();
         match state.current(generation) {
-            Some(current) if !closed => current.writer.send(line).map_err(|_| KernelError::new(NOT_RUNNING)),
+            Some(current) if !closed => current
+                .writer
+                .send(line)
+                .map_err(|_| KernelError::new(NOT_RUNNING)),
             _ => Err(match failure {
                 Some((failed, error)) if failed == generation => error,
                 _ => KernelError::new(NOT_RUNNING),
@@ -15,7 +23,12 @@ impl Shared {
         }
     }
 
-    pub(super) fn handle_data(self: &Arc<Self>, state: &mut State, generation: u64, chunk: &[u8]) {
+    pub(super) fn handle_data(
+        self: &Arc<Self>,
+        state: &mut State,
+        generation: u64,
+        chunk: &[u8],
+    ) {
         let mut offset = 0;
         while offset < chunk.len() {
             let Some(current) = state.current(generation) else {
@@ -26,11 +39,14 @@ impl Shared {
                 .position(|&byte| byte == b'\n')
                 .map(|index| offset + index);
             let end = newline.unwrap_or(chunk.len());
+
             if current.buffer.len() + (end - offset) > MAX_FRAME_BYTES {
-                let error = format!("RLM kernel protocol frame exceeds 1 MiB ({MAX_FRAME_BYTES} bytes)");
-                self.fail(state, generation, KernelError::new(error));
+                let msg =
+                    format!("RLM kernel protocol frame exceeds 1 MiB ({MAX_FRAME_BYTES} bytes)");
+                self.fail(state, generation, KernelError::new(msg));
                 return;
             }
+
             current.buffer.extend_from_slice(&chunk[offset..end]);
             if newline.is_none() {
                 return;
@@ -41,20 +57,26 @@ impl Shared {
                 Err(_) => Err("The encoded data was not valid for encoding utf-8".to_string()),
             };
             if let Err(message) = handled {
-                let error = KernelError::new(format!("RLM kernel invalid protocol frame: {message}"));
+                let error =
+                    KernelError::new(format!("RLM kernel invalid protocol frame: {message}"));
                 self.fail(state, generation, error);
             }
             offset = end + 1;
         }
     }
 
-    pub(super) fn handle_line(self: &Arc<Self>, state: &mut State, generation: u64, line: &str) -> Result<(), String> {
-        let parsed: Value =
-            serde_json::from_str(&replace_lone_surrogates(line)).map_err(|error| format!("invalid JSON: {error}"))?;
-        let Value::Object(frame) = parsed else {
+    pub(super) fn handle_line(
+        self: &Arc<Self>,
+        state: &mut State,
+        generation: u64,
+        line: &str,
+    ) -> Result<(), String> {
+        let parsed = ultron_json::parse(&replace_lone_surrogates(line))
+            .map_err(|error| format!("invalid JSON: {error}"))?;
+        let JsonValue::Object(frame) = parsed else {
             return Err("protocol frame must be a JSON object".into());
         };
-        let Some(Value::String(event)) = frame.get("event") else {
+        let Some(JsonValue::String(event)) = frame.get("event") else {
             return Err("protocol frame is missing event".into());
         };
         if state.current(generation).is_none() {
@@ -75,7 +97,12 @@ impl Shared {
         }
     }
 
-    fn handle_ready_event(&self, state: &mut State, generation: u64, frame: &Map<String, Value>) -> Result<(), String> {
+    fn handle_ready_event(
+        &self,
+        state: &mut State,
+        generation: u64,
+        frame: &JsonMap,
+    ) -> Result<(), String> {
         let Some(current) = state.current(generation) else {
             return Ok(());
         };
@@ -98,11 +125,14 @@ impl Shared {
         state: &mut State,
         generation: u64,
         event: &str,
-        frame: &Map<String, Value>,
+        frame: &JsonMap,
     ) -> Result<(), String> {
-        let id = required_non_empty_string(frame, "id", &format!("{event} event requires an id"))?;
-        let status = frame.get("status").map(Value::as_str);
-        if event == "done" && status.is_some_and(|status| status != Some("ok") && status != Some("error")) {
+        let id =
+            required_non_empty_string(frame, "id", &format!("{event} event requires an id"))?;
+        let status = frame.get("status").map(JsonValue::as_str);
+        if event == "done"
+            && status.is_some_and(|status| status != Some("ok") && status != Some("error"))
+        {
             return Err("done event has invalid status".into());
         }
         let Some(current) = state.current(generation) else {
@@ -113,14 +143,20 @@ impl Shared {
             && current.pending.contains_key(&id)
             && self.tree_memory_exceeded(current)
         {
-            let message = tree_memory::tree_memory_limit_message(self.tree_memory_mb, current.tree_backend);
+            let message =
+                tree_memory::tree_memory_limit_message(self.tree_memory_mb, current.tree_backend);
             self.fail(state, generation, KernelError::new(message));
             return Ok(());
         }
         route_execution_frame(state, generation, &id, event, frame)
     }
 
-    pub(super) fn handle_host_request(self: &Arc<Self>, state: &mut State, generation: u64, request: HostRequest) {
+    pub(super) fn handle_host_request(
+        self: &Arc<Self>,
+        state: &mut State,
+        generation: u64,
+        request: HostRequest,
+    ) {
         let HostRequest {
             id,
             kind,
@@ -131,7 +167,9 @@ impl Shared {
             return;
         };
         if current.host_requests.contains_key(&id) {
-            let error = KernelError::new(format!("RLM kernel protocol duplicate host request id: {id}"));
+            let error = KernelError::new(format!(
+                "RLM kernel protocol duplicate host request id: {id}"
+            ));
             self.fail(state, generation, error);
             return;
         }
@@ -158,37 +196,64 @@ impl Shared {
         generation: u64,
         id: String,
         kind: String,
-        payload: Map<String, Value>,
+        payload: JsonMap,
         handler: Arc<dyn HostHandler>,
         signal: Signal,
     ) {
         let shared = self.clone();
         std::thread::spawn(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler.handle(&kind, payload, &signal)))
-                    .unwrap_or_else(|_| Err(format!("RLM host handler for {kind} panicked")));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                handler.handle(&kind, payload, &signal)
+            }))
+            .unwrap_or_else(|_| Err(format!("RLM host handler for {kind} panicked")));
             shared.with_state(|state| {
-                if state.current(generation).is_some() {
-                    match result {
-                        Ok(value) => {
-                            let reply = object([
-                                ("request", Value::from("host_reply")),
-                                ("id", Value::from(id.clone())),
-                                ("payload", value),
-                            ]);
-                            shared.send_host_reply(state, generation, &id, &reply);
-                        }
-                        Err(message) => shared.send_host_error(state, generation, &id, &message),
-                    }
-                }
-                if let Some(current) = state.current(generation) {
-                    current.host_requests.remove(&id);
-                }
+                shared.complete_host_request(state, generation, &id, result);
             });
         });
     }
 
-    pub(super) fn send_host_reply(&self, state: &mut State, generation: u64, id: &str, reply: &Map<String, Value>) {
+    fn complete_host_request(
+        &self,
+        state: &mut State,
+        generation: u64,
+        id: &str,
+        result: Result<JsonValue, String>,
+    ) {
+        if state.current(generation).is_some() {
+            self.deliver_host_result(state, generation, id, result);
+        }
+        if let Some(current) = state.current(generation) {
+            current.host_requests.remove(id);
+        }
+    }
+
+    fn deliver_host_result(
+        &self,
+        state: &mut State,
+        generation: u64,
+        id: &str,
+        result: Result<JsonValue, String>,
+    ) {
+        match result {
+            Ok(value) => {
+                let reply = object([
+                    ("request", JsonValue::from("host_reply")),
+                    ("id", JsonValue::from(id)),
+                    ("payload", value),
+                ]);
+                self.send_host_reply(state, generation, id, &reply);
+            }
+            Err(message) => self.send_host_error(state, generation, id, &message),
+        }
+    }
+
+    pub(super) fn send_host_reply(
+        &self,
+        state: &mut State,
+        generation: u64,
+        id: &str,
+        reply: &JsonMap,
+    ) {
         let sent = encode_frame(reply).and_then(|line| self.send(state, generation, line));
         if let Err(error) = sent {
             if state.current(generation).is_none() {
@@ -198,16 +263,23 @@ impl Shared {
         }
     }
 
-    pub(super) fn send_host_error(&self, state: &mut State, generation: u64, id: &str, message: &str) {
+    pub(super) fn send_host_error(
+        &self,
+        state: &mut State,
+        generation: u64,
+        id: &str,
+        message: &str,
+    ) {
         if state.current(generation).is_none() {
             return;
         }
         let reply = object([
-            ("request", Value::from("host_reply")),
-            ("id", Value::from(id)),
-            ("error", Value::from(message)),
+            ("request", JsonValue::from("host_reply")),
+            ("id", JsonValue::from(id)),
+            ("error", JsonValue::from(message)),
         ]);
-        if let Err(error) = encode_frame(&reply).and_then(|line| self.send(state, generation, line)) {
+        if let Err(error) = encode_frame(&reply).and_then(|line| self.send(state, generation, line))
+        {
             self.fail(state, generation, error);
         }
     }
@@ -219,7 +291,10 @@ pub(super) fn entry_reject(state: &mut State, op: u64, error: KernelError) {
     }
 }
 
-pub(super) fn read_chunks(mut stream: impl Read, mut handle: impl FnMut(&[u8])) -> std::io::Result<()> {
+pub(super) fn read_chunks(
+    mut stream: impl Read,
+    mut handle: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         match stream.read(&mut buffer) {
@@ -231,24 +306,24 @@ pub(super) fn read_chunks(mut stream: impl Read, mut handle: impl FnMut(&[u8])) 
     }
 }
 
-fn required_non_empty_string(frame: &Map<String, Value>, key: &str, err: &str) -> Result<String, String> {
+fn required_non_empty_string(frame: &JsonMap, key: &str, err: &str) -> Result<String, String> {
     match frame.get(key) {
-        Some(Value::String(value)) if !value.is_empty() => Ok(value.clone()),
+        Some(JsonValue::String(value)) if !value.is_empty() => Ok(value.clone()),
         _ => Err(err.into()),
     }
 }
 
-fn parse_host_request(frame: &Map<String, Value>) -> Result<HostRequest, String> {
+fn parse_host_request(frame: &JsonMap) -> Result<HostRequest, String> {
     let id = required_non_empty_string(frame, "id", "host_request requires an id")?;
     let kind = required_non_empty_string(frame, "type", "host_request requires a type")?;
     let payload = match frame.get("payload") {
-        None => Map::new(),
-        Some(Value::Object(payload)) => payload.clone(),
+        None => JsonMap::new(),
+        Some(JsonValue::Object(payload)) => payload.clone(),
         Some(_) => return Err("host_request payload must be an object".into()),
     };
     let cell = match frame.get("cell") {
         None => None,
-        Some(Value::String(cell)) if !cell.is_empty() => Some(cell.clone()),
+        Some(JsonValue::String(cell)) if !cell.is_empty() => Some(cell.clone()),
         Some(_) => return Err("host_request cell must be a request id".into()),
     };
     Ok(HostRequest {
@@ -259,8 +334,12 @@ fn parse_host_request(frame: &Map<String, Value>) -> Result<HostRequest, String>
     })
 }
 
-fn handle_host_cancel_event(state: &mut State, generation: u64, frame: &Map<String, Value>) -> Result<(), String> {
-    let Some(Value::String(id)) = frame.get("id") else {
+fn handle_host_cancel_event(
+    state: &mut State,
+    generation: u64,
+    frame: &JsonMap,
+) -> Result<(), String> {
+    let Some(JsonValue::String(id)) = frame.get("id") else {
         return Err("host_cancel requires an id".into());
     };
     if let Some(request) = state
@@ -272,13 +351,19 @@ fn handle_host_cancel_event(state: &mut State, generation: u64, frame: &Map<Stri
     Ok(())
 }
 
-fn resolve_host_request_waiter<'a>(current: &'a Generation, cell: Option<&String>) -> Result<&'a Waiter, &'static str> {
+fn resolve_host_request_waiter<'a>(
+    current: &'a Generation,
+    cell: Option<&String>,
+) -> Result<&'a Waiter, &'static str> {
     let waiter = match cell {
         Some(cell) if current.active_cell.as_ref() != Some(cell) => {
             return Err("RLM host request from a cell that has finished");
         }
         Some(cell) => current.pending.get(cell),
-        None => current.active_cell.as_ref().and_then(|cell| current.pending.get(cell)),
+        None => current
+            .active_cell
+            .as_ref()
+            .and_then(|cell| current.pending.get(cell)),
     };
     waiter.ok_or("RLM host request has no active cell")
 }
@@ -292,10 +377,10 @@ fn linked_request_signal(cell_signal: &Signal) -> Signal {
     signal
 }
 
-fn apply_error_frame(result: &mut ExecutionResult, frame: &Map<String, Value>) {
+fn apply_error_frame(result: &mut ExecutionResult, frame: &JsonMap) {
     result.status = Status::Error;
     let traceback = match frame.get("traceback") {
-        Some(Value::Array(lines)) => lines
+        Some(JsonValue::Array(lines)) => lines
             .iter()
             .filter_map(|line| line.as_str().map(String::from))
             .collect(),
@@ -308,8 +393,8 @@ fn apply_error_frame(result: &mut ExecutionResult, frame: &Map<String, Value>) {
     });
 }
 
-fn apply_done_status(result: &mut ExecutionResult, frame: &Map<String, Value>) {
-    if frame.get("status") == Some(&Value::from("error")) {
+fn apply_done_status(result: &mut ExecutionResult, frame: &JsonMap) {
+    if frame.get("status").and_then(JsonValue::as_str) == Some("error") {
         result.status = Status::Error;
     }
     if result.status == Status::Error
@@ -324,7 +409,12 @@ fn apply_done_status(result: &mut ExecutionResult, frame: &Map<String, Value>) {
     }
 }
 
-fn handle_done_frame(state: &mut State, generation: u64, request_id: &str, frame: &Map<String, Value>) {
+fn handle_done_frame(
+    state: &mut State,
+    generation: u64,
+    request_id: &str,
+    frame: &JsonMap,
+) {
     let Some(current) = state.current(generation) else {
         return;
     };
@@ -342,12 +432,18 @@ fn handle_done_frame(state: &mut State, generation: u64, request_id: &str, frame
         current.active_cell = None;
     }
     waiter.controller.abort("RLM cell completed");
-    let Some(output) = current.output.as_mut().filter(|output| output.request_id == request_id) else {
+    let Some(output) = current
+        .output
+        .as_mut()
+        .filter(|output| output.request_id == request_id)
+    else {
         state.resolve(waiter);
         return;
     };
-    let flush = frame.get("flush").and_then(Value::as_object);
-    let flushed = |name: &str| flush.and_then(|flush| flush.get(name)) == Some(&Value::Bool(true));
+    let flush = frame.get("flush").and_then(JsonValue::as_object);
+    let flushed = |name: &str| {
+        flush.and_then(|flush| flush.get(name)).and_then(JsonValue::as_bool) == Some(true)
+    };
     output.awaiting = Some([flushed("stdout"), flushed("stderr")]);
     output.deadline = Some(Instant::now() + RAW_FLUSH_TIMEOUT);
     output.finished = Some(waiter);
@@ -359,13 +455,15 @@ pub(super) fn route_execution_frame(
     generation: u64,
     request_id: &str,
     event: &str,
-    frame: &Map<String, Value>,
+    frame: &JsonMap,
 ) -> Result<(), String> {
     let Some(current) = state.current(generation) else {
         return Ok(());
     };
     let Some(waiter) = current.pending.get_mut(request_id) else {
-        return Err(format!("protocol frame references unknown request id: {request_id}"));
+        return Err(format!(
+            "protocol frame references unknown request id: {request_id}"
+        ));
     };
     let result = &mut waiter.state.result;
     match event {
@@ -378,7 +476,7 @@ pub(super) fn route_execution_frame(
     Ok(())
 }
 
-/// The cell owns fd 1 and fd 2 output from now on, and reports the output from outside a cell that came before it.
+/// Transfers ownership of fd 1 and fd 2 to the running cell, capturing prior orphan output.
 pub(super) fn take_raw_output(generation: &mut Generation, request_id: &str) {
     let orphan = generation.raw.each_mut().map(|stream| {
         let text = orphan_text(&stream.orphan, stream.orphan_dropped);
@@ -397,8 +495,7 @@ pub(super) fn take_raw_output(generation: &mut Generation, request_id: &str) {
     });
 }
 
-/// Raw bytes from fd 1 (`index` 0) or fd 2 (1). They belong to the cell that owns the output until that cell's flush
-/// marker arrives on the stream; anything else is output from outside a cell.
+/// Processes raw bytes from fd 1 (`index` 0) or fd 2 (1), splitting on flush markers.
 pub(super) fn handle_raw(state: &mut State, generation: u64, index: usize, chunk: &[u8]) {
     let State {
         generation: current,
@@ -478,9 +575,9 @@ pub(super) fn route_raw(
     }
 }
 
-/// Resolves the finished cell once every flush marker its done frame announced has arrived.
 pub(super) fn finish_cell_if_flushed(state: &mut State, generation: u64) {
-    let Some(output) = state.current(generation).and_then(|current| current.output.as_ref()) else {
+    let Some(output) = state.current(generation).and_then(|current| current.output.as_ref())
+    else {
         return;
     };
     let (Some(_), Some(awaiting)) = (&output.finished, output.awaiting) else {
@@ -492,7 +589,6 @@ pub(super) fn finish_cell_if_flushed(state: &mut State, generation: u64) {
     finish_cell(state, generation);
 }
 
-/// Combines the output from outside a cell, the cell's captured frames and its raw output, and resolves the cell.
 pub(super) fn finish_cell(state: &mut State, generation: u64) {
     let State {
         generation: current,

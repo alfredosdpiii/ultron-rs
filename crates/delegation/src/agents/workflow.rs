@@ -1,4 +1,5 @@
 use super::*;
+use crate::json_ext::JsonExt;
 
 #[derive(Clone, Debug)]
 pub(super) struct ForEach {
@@ -38,7 +39,7 @@ pub(super) struct Node {
     pub(super) worktree: Option<Value>,
     /// `role`, `contract`, `hop` of an `rlm-child@1` node: it runs as a subagent whose contract the subagent host
     /// checks (as `rlm.spawn(role=, contract=, hop=)`; see [`crate::spawn_contract`]).
-    pub(super) spawn_contract: Option<Map<String, Value>>,
+    pub(super) spawn_contract: Option<Map>,
     /// The lane that ran `workflows.run` (a worktree node is that lane's subagent).
     pub(super) lane: String,
 }
@@ -49,7 +50,10 @@ fn notify_admitted(admitted: Option<&Sender<()>>) {
     }
 }
 
-fn resolve_foreach_items<'a>(foreach: &ForEach, source: &'a Option<Value>) -> Result<&'a Vec<Value>, Value> {
+fn resolve_foreach_items<'a>(
+    foreach: &ForEach,
+    source: &'a Option<Value>,
+) -> Result<&'a Vec<Value>, Value> {
     let target = match (source, &foreach.field) {
         (Some(val), Some(field)) => val.get(field),
         (Some(val), None) => Some(val),
@@ -59,7 +63,7 @@ fn resolve_foreach_items<'a>(foreach: &ForEach, source: &'a Option<Value>) -> Re
         return Err(failed(format!(
             "foreach source {}{} is not a JSON array",
             foreach.from,
-            foreach.field.as_ref().map_or_default(|f| format!(".{f}"))
+            foreach.field.as_ref().map_or_else(Default::default, |f| format!(".{f}"))
         )));
     };
     if items.len() > foreach.max_items {
@@ -78,7 +82,10 @@ fn build_foreach_inputs(node: &Node, foreach: &ForEach, items: &[Value]) -> Vec<
         .map(|item| match (&node.input, &foreach.as_field) {
             (Some(Value::Object(base)), as_name) => {
                 let mut merged = base.clone();
-                merged.insert(as_name.clone().unwrap_or_else(|| "item".to_string()), item.clone());
+                merged.insert(
+                    as_name.clone().unwrap_or_else(|| "item".to_string()),
+                    item.clone(),
+                );
                 Value::Object(merged)
             }
             (None, Some(as_name)) => json!({ as_name: item }),
@@ -88,7 +95,10 @@ fn build_foreach_inputs(node: &Node, foreach: &ForEach, items: &[Value]) -> Vec<
 }
 
 fn summarize_foreach_outcomes(outcomes: Vec<Value>) -> Value {
-    if outcomes.iter().all(|o| o["status"] == "succeeded") {
+    if outcomes
+        .iter()
+        .all(|o| o.at("status").as_str() == Some("succeeded"))
+    {
         let values: Vec<Value> = outcomes
             .iter()
             .map(|o| bound_value(Some(o)).unwrap_or(Value::Null))
@@ -97,34 +107,53 @@ fn summarize_foreach_outcomes(outcomes: Vec<Value>) -> Value {
     } else {
         let first_err = outcomes
             .iter()
-            .find(|o| o["status"] != "succeeded")
+            .find(|o| o.at("status").as_str() != Some("succeeded"))
             .and_then(|o| o.get("error").and_then(Value::as_str))
             .unwrap_or("one or more foreach items failed");
         json!({ "status": "failed", "error": first_err, "items": outcomes })
     }
 }
 
-fn finish_bounded_loop(outcome: &str, mut result: Value, rounds: &[Value], max_rounds: u64) -> Value {
-    result["loop"] = json!({
-        "outcome": outcome,
-        "rounds": rounds.len(),
-        "maxRounds": max_rounds,
-    });
-    result["rounds"] = Value::from(rounds.to_vec());
+fn finish_bounded_loop(
+    outcome: &str,
+    mut result: Value,
+    rounds: &[Value],
+    max_rounds: u64,
+) -> Value {
+    result.set(
+        "loop",
+        json!({
+            "outcome": outcome,
+            "rounds": rounds.len(),
+            "maxRounds": max_rounds,
+        }),
+    );
+    result.set("rounds", Value::from(rounds.to_vec()));
     result
 }
 
 impl Agents {
     /// `workflowInput`: the input a ready node runs with, or the explicit outcome that replaces running it.
-    fn workflow_input(node: &Node, output: &Map<String, Value>) -> Result<Value, Value> {
-        let status = |d: &str| output[d]["status"].as_str().unwrap_or_default().to_string();
+    fn workflow_input(node: &Node, output: &Map) -> Result<Value, Value> {
+        let status = |d: &str| {
+            output
+                .at(d)
+                .at("status")
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
         if !node.join_any {
             if let Some(unmet) = node.depends_on.iter().find(|d| status(d) != "succeeded") {
                 return Err(json!({ "status": "skipped",
                     "reason": format!("Dependency {unmet} did not succeed ({})", status(unmet)) }));
             }
         } else if !node.depends_on.iter().any(|d| status(d) == "succeeded") {
-            let listed: Vec<String> = node.depends_on.iter().map(|d| format!("{d}: {}", status(d))).collect();
+            let listed: Vec<String> = node
+                .depends_on
+                .iter()
+                .map(|d| format!("{d}: {}", status(d)))
+                .collect();
             return Err(json!({ "status": "skipped",
                 "reason": format!("No dependency succeeded ({})", listed.join(", ")) }));
         }
@@ -137,8 +166,14 @@ impl Agents {
                 return Err(json!({ "status": "skipped",
                     "reason": format!("Route dependency {target} did not succeed ({})", status(target)) }));
             }
-            if !condition_met(bound_value(output.get(target)).as_ref(), field.as_deref(), equals) {
-                return Err(json!({ "status": "skipped", "reason": format!("Route condition on {label} not met") }));
+            if !condition_met(
+                bound_value(output.get(target)).as_ref(),
+                field.as_deref(),
+                equals,
+            ) {
+                return Err(
+                    json!({ "status": "skipped", "reason": format!("Route condition on {label} not met") }),
+                );
             }
         }
         Ok(match &node.input_from {
@@ -154,7 +189,12 @@ impl Agents {
         })
     }
 
-    fn prepare_workflow_task(&self, node: &Node, input: &Value, parent: Option<&str>) -> Result<Option<Brief>, Value> {
+    fn prepare_workflow_task(
+        &self,
+        node: &Node,
+        input: &Value,
+        parent: Option<&str>,
+    ) -> Result<Option<Brief>, Value> {
         let definition = self
             .definition(&node.definition)
             .map_err(|error| failed(format!("Admission refused: {error}")))?;
@@ -203,7 +243,7 @@ impl Agents {
                 }
             }
         }
-        let base = input["prompt"].as_str().unwrap_or_default().to_string();
+        let base = input.at("prompt").as_str().unwrap_or_default().to_string();
         let prompt = match brief {
             Some(brief) => brief.prompt(&base),
             None => base,
@@ -274,8 +314,10 @@ impl Agents {
             model: node.model.clone(),
             key,
             timeout_ms: node.timeout_ms,
-            workflow: Some(json!({ "run": run, "node": node.id, "dependsOn": node.depends_on,
-                                   "join": if node.join_any { "any" } else { "all" } })),
+            workflow: Some(
+                json!({ "run": run, "node": node.id, "dependsOn": node.depends_on,
+                                   "join": if node.join_any { "any" } else { "all" } }),
+            ),
             brief,
             estimate_usd: estimate,
             ..TaskRequest::default()
@@ -303,7 +345,7 @@ impl Agents {
         work: &Node,
         reviewer: &Node,
         first: Value,
-        output: &Map<String, Value>,
+        output: &Map,
         cell: Option<&Signal>,
         parent: Option<&str>,
         run: &str,
@@ -312,11 +354,15 @@ impl Agents {
         let Some((_, until_field, until_equals, max_rounds)) = work.revise.clone() else {
             return (failed("not a revision loop"), failed("not a revision loop"));
         };
-        let round_key = |node: &Node, round: u64| node.key.as_ref().map(|k| format!("{k}:round-{round}"));
+        let round_key =
+            |node: &Node, round: u64| node.key.as_ref().map(|k| format!("{k}:round-{round}"));
         let mut rounds: Vec<Value> = Vec::new();
         let finish = |outcome: &str, mut work_result: Value, review: Value, rounds: &[Value]| {
-            work_result["revision"] = json!({ "outcome": outcome, "rounds": rounds.len(), "max_rounds": max_rounds });
-            work_result["rounds"] = Value::from(rounds.to_vec());
+            work_result.set(
+                "revision",
+                json!({ "outcome": outcome, "rounds": rounds.len(), "max_rounds": max_rounds }),
+            );
+            work_result.set("rounds", Value::from(rounds.to_vec()));
             (work_result, review)
         };
         let mut input = first.clone();
@@ -333,9 +379,9 @@ impl Agents {
                 true,
                 first_round,
             );
-            if work_result["status"] != "succeeded" {
+            if work_result.at("status").as_str() != Some("succeeded") {
                 let skipped = json!({ "status": "skipped",
-                    "reason": format!("Dependency {} did not succeed ({})", work.id, work_result["status"].as_str().unwrap_or_default()) });
+                    "reason": format!("Dependency {} did not succeed ({})", work.id, work_result.at("status").as_str().unwrap_or_default()) });
                 rounds.push(json!({ "round": round, "work": work_result }));
                 return finish("failed", work_result, skipped, &rounds);
             }
@@ -355,17 +401,20 @@ impl Agents {
                 ),
             };
             rounds.push(json!({ "round": round, "work": work_result, "review": review }));
-            if review["status"] != "succeeded" {
+            if review.at("status").as_str() != Some("succeeded") {
                 let mut failure = json!({ "status": "failed" });
                 if let Some(value) = work_result.get("value") {
-                    failure["value"] = value.clone();
+                    failure.set("value", value.clone());
                 }
-                failure["error"] = json!(format!(
-                    "Reviewer {} did not succeed in round {round} ({})",
-                    reviewer.id,
-                    review["status"].as_str().unwrap_or_default()
-                ));
-                failure["verification"] = json!("unverified");
+                failure.set(
+                    "error",
+                    json!(format!(
+                        "Reviewer {} did not succeed in round {round} ({})",
+                        reviewer.id,
+                        review.at("status").as_str().unwrap_or_default()
+                    )),
+                );
+                failure.set("verification", json!("unverified"));
                 return finish("failed", failure, review, &rounds);
             }
             if condition_met(
@@ -378,9 +427,9 @@ impl Agents {
             if round == max_rounds {
                 let mut exhausted = json!({ "status": "exhausted" });
                 if let Some(value) = work_result.get("value") {
-                    exhausted["value"] = value.clone();
+                    exhausted.set("value", value.clone());
                 }
-                exhausted["verification"] = json!("unverified");
+                exhausted.set("verification", json!("unverified"));
                 return finish("exhausted", exhausted, review, &rounds);
             }
             input = json!({ "input": first, "previous": bound_value(Some(&work_result)).unwrap_or(Value::Null),
@@ -398,7 +447,7 @@ impl Agents {
         &self,
         node: &Node,
         foreach: &ForEach,
-        output: &Map<String, Value>,
+        output: &Map,
         cell: Option<&Signal>,
         parent: Option<&str>,
         run: &str,
@@ -424,18 +473,29 @@ impl Agents {
                 .enumerate()
                 .map(|(idx, input)| {
                     let item_key = node.key.as_ref().map(|k| format!("{k}:item-{idx}"));
-                    scope.spawn(move || self.workflow_task(node, input, item_key, cell, parent, run, true, None))
+                    scope.spawn(move || {
+                        self.workflow_task(node, input, item_key, cell, parent, run, true, None)
+                    })
                 })
                 .collect();
             handles
                 .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| failed("foreach worker panicked")))
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| failed("foreach worker panicked"))
+                })
                 .collect()
         });
         summarize_foreach_outcomes(outcomes)
     }
 
-    fn next_loop_input(&self, node: &Node, first: &Value, current_val: Option<Value>, round: u64) -> Value {
+    fn next_loop_input(
+        &self,
+        node: &Node,
+        first: &Value,
+        current_val: Option<Value>,
+        round: u64,
+    ) -> Value {
         let next_val = current_val.unwrap_or(Value::Null);
         let direct_valid = self
             .definition(&node.definition)
@@ -474,29 +534,52 @@ impl Agents {
                 if round == 1 {
                     notify_admitted(admitted);
                 }
-                return finish_bounded_loop("cancelled", json!({ "status": "cancelled" }), &rounds, lp.max_rounds);
+                return finish_bounded_loop(
+                    "cancelled",
+                    json!({ "status": "cancelled" }),
+                    &rounds,
+                    lp.max_rounds,
+                );
             }
             let round_key = node.key.as_ref().map(|k| format!("{k}:loop-{round}"));
             let first_round = if round == 1 { admitted } else { None };
-            let result = self.workflow_task(node, input.clone(), round_key, cell, parent, run, true, first_round);
+            let result = self.workflow_task(
+                node,
+                input.clone(),
+                round_key,
+                cell,
+                parent,
+                run,
+                true,
+                first_round,
+            );
             rounds.push(json!({ "round": round, "result": result }));
-            if result["status"] != "succeeded" {
+            if result.at("status").as_str() != Some("succeeded") {
                 return finish_bounded_loop("failed", result, &rounds, lp.max_rounds);
             }
             let current_val = bound_value(Some(&result));
-            if condition_met(current_val.as_ref(), lp.until_field.as_deref(), &lp.until_equals) {
+            if condition_met(
+                current_val.as_ref(),
+                lp.until_field.as_deref(),
+                &lp.until_equals,
+            ) {
                 return finish_bounded_loop("converged", result, &rounds, lp.max_rounds);
             }
             if round == lp.max_rounds {
                 let mut exhausted = json!({ "status": "exhausted" });
                 if let Some(val) = result.get("value") {
-                    exhausted["value"] = val.clone();
+                    exhausted.set("value", val.clone());
                 }
                 return finish_bounded_loop("exhausted", exhausted, &rounds, lp.max_rounds);
             }
             input = self.next_loop_input(node, &first, current_val, round);
         }
-        finish_bounded_loop("exhausted", json!({ "status": "exhausted" }), &rounds, lp.max_rounds)
+        finish_bounded_loop(
+            "exhausted",
+            json!({ "status": "exhausted" }),
+            &rounds,
+            lp.max_rounds,
+        )
     }
 
     #[expect(
@@ -507,7 +590,7 @@ impl Agents {
         &self,
         node: &Node,
         nodes: &[Node],
-        snapshot: &Map<String, Value>,
+        snapshot: &Map,
         cell: Option<&Signal>,
         parent: Option<&str>,
         run: &str,
@@ -527,14 +610,23 @@ impl Agents {
                         reviewer.id.clone(),
                         json!({ "status": "skipped",
                             "reason": format!("Dependency {} did not succeed ({})", node.id,
-                                outcome["status"].as_str().unwrap_or_default()) }),
+                                outcome.at("status").as_str().unwrap_or_default()) }),
                     ));
                 }
                 return out;
             }
         };
         if let Some(reviewer) = reviewer {
-            let (work, review) = self.workflow_loop(node, reviewer, input, snapshot, cell, parent, run, Some(admitted));
+            let (work, review) = self.workflow_loop(
+                node,
+                reviewer,
+                input,
+                snapshot,
+                cell,
+                parent,
+                run,
+                Some(admitted),
+            );
             return vec![(node.id.clone(), work), (reviewer.id.clone(), review)];
         }
         let outcome = if let Some(foreach) = &node.foreach {
@@ -542,7 +634,16 @@ impl Agents {
         } else if let Some(lp) = &node.bounded_loop {
             self.workflow_bounded_loop(node, lp, input, cell, parent, run, Some(admitted))
         } else {
-            self.workflow_task(node, input, node.key.clone(), cell, parent, run, true, Some(admitted))
+            self.workflow_task(
+                node,
+                input,
+                node.key.clone(),
+                cell,
+                parent,
+                run,
+                true,
+                Some(admitted),
+            )
         };
         vec![(node.id.clone(), outcome)]
     }
@@ -552,7 +653,7 @@ impl Agents {
         run: &str,
         managed_id: Option<&str>,
         results: Vec<Vec<(String, Value)>>,
-        output: &mut Map<String, Value>,
+        output: &mut Map,
     ) {
         let mut state = self.state();
         let now = self.now();
@@ -561,12 +662,21 @@ impl Agents {
                 .get("reason")
                 .and_then(Value::as_str)
                 .or_else(|| result.get("error").and_then(Value::as_str));
-            if let Some(record) = state.workflow_runs.iter_mut().find(|r| r["run"] == run) {
-                let mut ended = json!({ "status": result["status"] });
+            if let Some(record) = state
+                .workflow_runs
+                .iter_mut()
+                .find(|r| r.at("run").as_str() == Some(run))
+            {
+                let mut ended = json!({ "status": result.at("status") });
                 if let Some(reason) = reason {
-                    ended["reason"] = json!(json::preview(&json!(reason), GRAPH_TEXT_CHARS));
+                    ended.set(
+                        "reason",
+                        json!(json::preview(&json!(reason), GRAPH_TEXT_CHARS)),
+                    );
                 }
-                record["ended"][&id] = ended;
+                if let Some(ended_map) = record.get_mut("ended") {
+                    ended_map.set(&id, ended);
+                }
             }
             if let Some(mid) = managed_id
                 && let Some(wf) = state.managed_workflows.get_mut(mid)
@@ -582,11 +692,11 @@ impl Agents {
         &self,
         run: &str,
         nodes: &[Node],
-        initial: Map<String, Value>,
+        initial: Map,
         cell: Option<&Signal>,
         parent: Option<&str>,
         managed_id: Option<&str>,
-    ) -> Map<String, Value> {
+    ) -> Map {
         let reviewers: Vec<String> = nodes
             .iter()
             .filter_map(|n| n.revise.as_ref().map(|(from, ..)| from.clone()))
@@ -608,19 +718,21 @@ impl Agents {
                 break;
             }
             let snapshot = output.clone();
-            let results: Vec<Vec<(String, Value)>> =
-                std::thread::scope(|scope| {
-                    let mut handles = Vec::new();
-                    for node in &ready {
-                        let snapshot = &snapshot;
-                        let (admitted, wait) = channel::<()>();
-                        handles.push(scope.spawn(move || {
-                            self.execute_ready_node(node, nodes, snapshot, cell, parent, run, &admitted)
-                        }));
-                        let _ = wait.recv();
-                    }
-                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-                });
+            let results: Vec<Vec<(String, Value)>> = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for node in &ready {
+                    let snapshot = &snapshot;
+                    let (admitted, wait) = channel::<()>();
+                    handles.push(scope.spawn(move || {
+                        self.execute_ready_node(node, nodes, snapshot, cell, parent, run, &admitted)
+                    }));
+                    let _ = wait.recv();
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
             self.record_workflow_results(run, managed_id, results, &mut output);
         }
         output
@@ -630,21 +742,27 @@ impl Agents {
         let mut state = self.state();
         let mut record = json!({ "run": run });
         if let Some(parent) = parent {
-            record["parentId"] = json!(parent);
+            record.set("parentId", json!(parent));
         }
-        record["startedAt"] = json::number(self.now());
-        record["nodes"] = Value::from(
-            nodes
-                .iter()
-                .map(|n| {
-                    json!({ "id": n.id, "definition": n.definition, "dependsOn": n.depends_on,
-                                 "join": if n.join_any { "any" } else { "all" } })
-                })
-                .collect::<Vec<_>>(),
+        record.set("startedAt", json::number(self.now()));
+        record.set(
+            "nodes",
+            Value::from(
+                nodes
+                    .iter()
+                    .map(|n| {
+                        json!({ "id": n.id, "definition": n.definition, "dependsOn": n.depends_on,
+                                     "join": if n.join_any { "any" } else { "all" } })
+                    })
+                    .collect::<Vec<_>>(),
+            ),
         );
-        record["ended"] = json!({});
+        record.set("ended", json!({}));
         state.workflow_runs.push(record);
-        let excess = state.workflow_runs.len().saturating_sub(GRAPH_WORKFLOW_LIMIT);
+        let excess = state
+            .workflow_runs
+            .len()
+            .saturating_sub(GRAPH_WORKFLOW_LIMIT);
         state.workflow_runs.drain(..excess);
     }
 
@@ -660,8 +778,12 @@ impl Agents {
         let output = self.execute_workflow_graph(&run, &nodes, Map::new(), cell, parent, None);
         let mut state = self.state();
         let now = self.now();
-        if let Some(record) = state.workflow_runs.iter_mut().find(|r| r["run"] == run.as_str()) {
-            record["endedAt"] = json::number(now);
+        if let Some(record) = state
+            .workflow_runs
+            .iter_mut()
+            .find(|r| r.at("run").as_str() == Some(run.as_str()))
+        {
+            record.set("endedAt", json::number(now));
         }
         Ok(Value::Object(output))
     }
@@ -669,34 +791,38 @@ impl Agents {
 
 /// `graphWorkflow`: a run's planned nodes (bounded) and how the finished ones ended.
 pub(super) fn graph_workflow(record: &Value) -> Value {
-    let nodes = record["nodes"].as_array().cloned().unwrap_or_default();
+    let nodes = record.at("nodes").as_array().cloned().unwrap_or_default();
     let shown: Vec<Value> = nodes
         .iter()
         .take(GRAPH_WORKFLOW_NODE_LIMIT)
         .map(|node| {
             let mut node = node.clone();
-            if let Some(ended) = record["ended"]
-                .get(node["id"].as_str().unwrap_or_default())
+            if let Some(ended) = record
+                .at("ended")
+                .get(node.at("id").as_str().unwrap_or_default())
                 .and_then(Value::as_object)
             {
                 for (key, value) in ended {
-                    node[key] = value.clone();
+                    node.set(key, value.clone());
                 }
             }
             node
         })
         .collect();
-    let mut out = json!({ "run": record["run"] });
+    let mut out = json!({ "run": record.at("run") });
     if let Some(parent) = record.get("parentId") {
-        out["parentId"] = parent.clone();
+        out.set("parentId", parent.clone());
     }
-    out["startedAt"] = record["startedAt"].clone();
+    out.set("startedAt", record.at("startedAt").clone());
     if let Some(ended) = record.get("endedAt") {
-        out["endedAt"] = ended.clone();
+        out.set("endedAt", ended.clone());
     }
-    out["nodes"] = Value::from(shown);
+    out.set("nodes", Value::from(shown));
     if nodes.len() > GRAPH_WORKFLOW_NODE_LIMIT {
-        out["truncatedNodes"] = json!(nodes.len() - GRAPH_WORKFLOW_NODE_LIMIT);
+        out.set(
+            "truncatedNodes",
+            json!(nodes.len() - GRAPH_WORKFLOW_NODE_LIMIT),
+        );
     }
     out
 }

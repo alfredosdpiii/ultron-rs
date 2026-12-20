@@ -9,15 +9,16 @@
 
 use std::borrow::Cow;
 
-use unicode_segmentation::UnicodeSegmentation;
+use ultron_unicode::graphemes;
 
 use crate::outline::ScrollBody;
 use jsrt::string;
 use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::parse_sgr_mouse;
-use tui::{ansi_len, slice_with_width, strip_terminal_sequences, truncate_to_width, visible_width};
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::mouse::parse_sgr_mouse;
+use tui::{truncate_to_width, visible_width};
+use tui::utils::{ansi_len, slice_with_width, strip_terminal_sequences};
 
 #[derive(Clone, Copy, Debug)]
 struct Span {
@@ -106,7 +107,7 @@ fn build_corpus(lines: &[String]) -> Corpus {
                 }
             }
         } else {
-            for g in line.graphemes(true) {
+            for g in graphemes(&line) {
                 let width = visible_width(g);
                 if g.chars().all(string::is_space) {
                     b.space();
@@ -175,12 +176,12 @@ fn find_matches(corpus: &Corpus, query: &str) -> Vec<SearchMatch> {
     if query.is_empty() {
         return Vec::new();
     }
-    let Ok(re) = fancy_regex::Regex::new(&format!("(?i){}", fancy_regex::escape(query))) else {
+    let Ok(re) = ultron_regex::Regex::new(&format!("(?i){}", ultron_regex::escape(query))) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
     let mut span_index = 0;
-    for found in re.find_iter(&corpus.text).flatten() {
+    for found in re.find_iter(&corpus.text) {
         let (start, end) = (found.start(), found.end());
         advance_span_index(&corpus.spans, &mut span_index, start);
         let segments = collect_match_segments(&corpus.spans[span_index..], start, end);
@@ -220,7 +221,7 @@ impl SearchIndex {
         let query = normalize_query(query);
         let changed = source_changed || self.query.as_deref() != Some(&query);
         if changed {
-            self.matches = self.corpus.as_ref().map_or_default(|c| find_matches(c, &query));
+            self.matches = self.corpus.as_ref().map_or_else(Default::default, |c| find_matches(c, &query));
             self.query = Some(query);
         }
         (&self.matches, changed)

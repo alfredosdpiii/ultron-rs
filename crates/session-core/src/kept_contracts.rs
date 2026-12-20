@@ -18,6 +18,7 @@
 //! - The contract, baseline, latest verdict, checked first answer, failed attempts and final failure are the session
 //!   value `ultron.kept-contracts` / `<child id>` (Rust-only), so they survive a restart with the child.
 
+use crate::json_ext::JsonExt;
 use crate::compose::Stack;
 use crate::durable_store::lock as lock_session;
 use crate::subagents::DurableChildren;
@@ -27,7 +28,7 @@ use delegation::verdict::MAX_VERDICT_REJECTIONS;
 use delegation::workspace::{WorkspaceSnapshot, diff_snapshots, snapshot_workspace};
 use jsrt::sync;
 use kernel::Signal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::Write;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -37,7 +38,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub const KEPT_CONTRACTS_NAMESPACE: &str = "ultron.kept-contracts";
 
 /// Serves a request for the calling lane: `(kind, payload)` -> its answer (the durable runtime's host operations).
-pub type Serve<'a> = &'a dyn Fn(&str, &Map<String, Value>) -> Result<Value, String>;
+pub type Serve<'a> = &'a dyn Fn(&str, &Map) -> Result<Value, String>;
 
 pub struct KeptContracts {
     children: Arc<DurableChildren>,
@@ -58,7 +59,7 @@ fn final_error(contract: &SpawnContract) -> String {
 }
 
 fn count(kept: &Value, key: &str) -> u32 {
-    kept[key].as_u64().map_or(0, |n| n.min(u64::from(u32::MAX)) as u32)
+    kept.at(key).as_u64().map_or(0, |n| n.min(u64::from(u32::MAX)) as u32)
 }
 
 impl KeptContracts {
@@ -85,7 +86,7 @@ impl KeptContracts {
 
     /// A persistent spawn: one naming a contract is checked, its brief led by the role and checks, and its contract
     /// kept (with the workspace's start) once the child exists. `None`: no contract, served as before.
-    pub fn spawn(&self, payload: &Map<String, Value>, serve: Serve<'_>) -> Option<Result<Value, String>> {
+    pub fn spawn(&self, payload: &Map, serve: Serve<'_>) -> Option<Result<Value, String>> {
         let kwargs = payload.get("kwargs").and_then(Value::as_object)?;
         let contract = match SpawnContract::parse(kwargs) {
             Ok(Some(contract)) => contract,
@@ -97,8 +98,8 @@ impl KeptContracts {
 
     fn spawn_with(
         &self,
-        payload: &Map<String, Value>,
-        kwargs: &Map<String, Value>,
+        payload: &Map,
+        kwargs: &Map,
         contract: &SpawnContract,
         serve: Serve<'_>,
     ) -> Result<Value, String> {
@@ -120,10 +121,10 @@ impl KeptContracts {
         }
         payload.insert("kwargs".into(), Value::Object(options));
         let handle = serve("rlm.spawn", &payload)?;
-        let id = handle["rlm_child_id"].as_str().unwrap_or_default().to_string();
+        let id = handle.at("rlm_child_id").as_str().unwrap_or_default().to_string();
         let mut kept = json!({ "contract": contract.describe(), "verdict": null, "first": null });
         if let Some(baseline) = &baseline {
-            kept["baseline"] = baseline.describe();
+            kept.set("baseline", baseline.describe());
         }
         self.keep(&id, kept)?;
         if let Some(before) = before {
@@ -134,10 +135,10 @@ impl KeptContracts {
 
     /// `rlm.finish` from a kept child's lane: its verdict, held to `returns`, recorded for its answer's check.
     /// `None` when `lane` is not a kept child with a contract.
-    pub fn finish(&self, lane: &str, payload: &Map<String, Value>) -> Option<Result<Value, String>> {
+    pub fn finish(&self, lane: &str, payload: &Map) -> Option<Result<Value, String>> {
         let id = self.children.kept_child_of_lane(lane)?;
         let mut kept = self.kept(&id)?;
-        let contract = match SpawnContract::from_described(&kept["contract"]) {
+        let contract = match SpawnContract::from_described(kept.at("contract")) {
             Ok(contract) => contract,
             Err(error) => return Some(Err(format!("rlm.finish: the kept contract is unreadable: {error}"))),
         };
@@ -156,8 +157,8 @@ impl KeptContracts {
     }
 
     fn record_valid_verdict(&self, id: &str, mut kept: Value, verdict: Value) -> Result<Value, String> {
-        let status = verdict["status"].clone();
-        kept["verdict"] = verdict;
+        let status = verdict.at("status").clone();
+        kept.set("verdict", verdict);
         self.keep(id, kept).map(|()| {
             json!({ "recorded": true, "status": status,
                 "next": "End your turn now with a short reply; the host checks your answer against your contract." })
@@ -166,7 +167,7 @@ impl KeptContracts {
 
     fn record_rejected_verdict(&self, id: &str, kept: &mut Value, problems: &[String]) -> Result<Value, String> {
         let rejections = count(kept, "rejections") + 1;
-        kept["rejections"] = json!(rejections);
+        kept.set("rejections", json!(rejections));
         let list = problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
         let left = MAX_VERDICT_REJECTIONS + 1 - rejections.min(MAX_VERDICT_REJECTIONS + 1);
         let error = rejection_error_message(kept, &list, left);
@@ -177,11 +178,11 @@ impl KeptContracts {
     /// The child's verdict starts afresh: a question (or a retry) is answered on a verdict of its own.
     fn clear_verdict(&self, id: &str) {
         if let Some(mut kept) = self.kept(id)
-            && (!kept["verdict"].is_null() || count(&kept, "rejections") > 0 || kept["invalid"] == true)
+            && (!kept.at("verdict").is_null() || count(&kept, "rejections") > 0 || kept.at("invalid").as_bool() == Some(true))
         {
-            kept["verdict"] = Value::Null;
-            kept["rejections"] = json!(0);
-            kept["invalid"] = json!(false);
+            kept.set("verdict", Value::Null);
+            kept.set("rejections", json!(0));
+            kept.set("invalid", json!(false));
             let _ = self.keep(id, kept);
         }
     }
@@ -204,9 +205,9 @@ impl KeptContracts {
             fields.remove("id");
         }
         let checked = self.check(id, &kept, result, lane, signal, serve);
-        let mut out = json!({ "id": answer["id"] });
+        let mut out = json!({ "id": answer.at("id") });
         for (key, value) in checked.as_object().into_iter().flatten() {
-            out[key] = value.clone();
+            out.set(key, value.clone());
         }
         out
     }
@@ -214,31 +215,31 @@ impl KeptContracts {
     /// `rlm.collect` / `rlm.results` answers (`{"results": [{"id", "result", ...}], ...}`): a kept child's first
     /// answer with a contract is checked once, then reported as checked.
     pub fn reported(&self, mut answer: Value, lane: &str, signal: &Signal, serve: Serve<'_>) -> Value {
-        let Some(results) = answer["results"].as_array_mut() else {
+        let Some(results) = answer.get_mut("results").and_then(Value::as_array_mut) else {
             return answer;
         };
         for report in results.iter_mut() {
-            let Some(id) = report["id"].as_str().map(String::from) else {
+            let Some(id) = report.at("id").as_str().map(String::from) else {
                 continue;
             };
             let _checking = sync::lock(&self.checking);
             let Some(mut kept) = self.kept(&id) else {
                 continue;
             };
-            if kept["first"].is_null() {
-                let checked = self.check(&id, &kept, report["result"].clone(), lane, signal, serve);
+            if kept.at("first").is_null() {
+                let checked = self.check(&id, &kept, report.at("result").clone(), lane, signal, serve);
                 kept = self.kept(&id).unwrap_or(kept);
-                kept["first"] = checked;
+                kept.set("first", checked);
                 let _ = self.keep(&id, kept.clone());
             }
-            report["result"] = kept["first"].clone();
+            report.set("result", kept.at("first").clone());
         }
         answer
     }
 
     /// Hold one answer (`result`) of kept child `id` to its contract.
     fn check(&self, id: &str, kept: &Value, result: Value, lane: &str, signal: &Signal, serve: Serve<'_>) -> Value {
-        let contract = match SpawnContract::from_described(&kept["contract"]) {
+        let contract = match SpawnContract::from_described(kept.at("contract")) {
             Ok(contract) => contract,
             Err(error) => return unreadable_contract_result(result, &error),
         };
@@ -248,11 +249,11 @@ impl KeptContracts {
         let Some(stack) = self.stack.upgrade() else {
             return result;
         };
-        let baseline = GitBaseline::from_value(&kept["baseline"]);
+        let baseline = GitBaseline::from_value(kept.at("baseline"));
         let used = count(kept, "failed_attempts");
         let failures = Cell::new(0u32);
         let name = self.kept_child_name(id);
-        let runner = crate::contract_checks::check_runner(self.stack.clone());
+        let runner = crate::contract_checks::check_runner(crate::compose::StackRef::from_weak(self.stack.clone()));
         let mut check = || self.evaluate_kept_check(id, &stack, &contract, &baseline, signal, &runner, &failures);
         let mut retry = |note: &str| self.retry_kept_child(id, note, signal, serve);
         let mut review = |name: &str, prompt: &str| {
@@ -267,18 +268,18 @@ impl KeptContracts {
         let fallback = result.clone();
         let mut checked = enforce_after(&contract, result, id, &name, &mut enforcer, used).unwrap_or(fallback);
         self.record_failed_attempts(id, &contract, used, failures.get(), &checked);
-        checked["verdict"] = self.kept(id).map_or(Value::Null, |kept| kept["verdict"].clone());
+        checked.set("verdict", self.kept(id).map_or(Value::Null, |kept| kept.at("verdict").clone()));
         checked
     }
 
     fn final_failed_result(&self, id: &str, mut result: Value, last: &Value) -> Value {
-        result["status"] = json!("failed");
-        result["error"] = last["error"].clone();
-        if !result["check"].is_object() {
-            result["check"] = json!({});
+        result.set("status", json!("failed"));
+        result.set("error", last.at("error").clone());
+        if !result.at("check").is_object() {
+            result.set("check", json!({}));
         }
-        result["check"]["contract"] = last["contract"].clone();
-        result["verdict"] = self.kept(id).map_or(Value::Null, |kept| kept["verdict"].clone());
+        if let Some(check) = result.get_mut("check") { check.set("contract", last.at("contract").clone()); }
+        result.set("verdict", self.kept(id).map_or(Value::Null, |kept| kept.at("verdict").clone()));
         result
     }
 
@@ -286,7 +287,7 @@ impl KeptContracts {
         self.children
             .chat()
             .and_then(|chat| chat.get_task(durable::TaskId(id.parse().ok()?)).ok().flatten())
-            .and_then(|task| task.input["name"].as_str().map(String::from))
+            .and_then(|task| task.input.at("name").as_str().map(String::from))
             .unwrap_or_else(|| id.to_string())
     }
 
@@ -304,7 +305,7 @@ impl KeptContracts {
         let cwd = stack.config().cwd.clone();
         let verdict = self
             .kept(id)
-            .map(|kept| kept["verdict"].clone())
+            .map(|kept| kept.at("verdict").clone())
             .filter(|v| !v.is_null());
         let before = sync::lock(&self.before).get(id).cloned();
         let diff = match (&before, baseline) {
@@ -322,7 +323,7 @@ impl KeptContracts {
         if signal.is_aborted() {
             return None;
         }
-        if report["verdict"] != "verified" {
+        if report.at("verdict").as_str() != Some("verified") {
             failures.set(failures.get() + 1);
         }
         Some(report)
@@ -354,9 +355,9 @@ impl KeptContracts {
         }
         if let Some(mut kept) = self.kept(id) {
             let failed = used + delta;
-            kept["failed_attempts"] = json!(failed);
-            if failed >= contract.hop.attempts() && checked["check"]["contract"]["verdict"] == "contract_failed" {
-                kept["final"] = json!({ "error": checked["error"], "contract": checked["check"]["contract"] });
+            kept.set("failed_attempts", json!(failed));
+            if failed >= contract.hop.attempts() && checked.at("check").at("contract").at("verdict").as_str() == Some("contract_failed") {
+                kept.set("final", json!({ "error": checked.at("error"), "contract": checked.at("check").at("contract") }));
             }
             let _ = self.keep(id, kept);
         }
@@ -364,22 +365,22 @@ impl KeptContracts {
 }
 
 fn finish_precondition_error(kept: &Value, contract: &SpawnContract) -> Option<String> {
-    if !kept["final"].is_null() {
+    if !kept.at("final").is_null() {
         return Some(final_error(contract));
     }
-    if kept["invalid"] == true {
+    if kept.at("invalid").as_bool() == Some(true) {
         return Some("rlm.finish: no attempts left; end your turn, your reply is returned unverified".into());
     }
     None
 }
 
 fn validate_kept_verdict(
-    payload: &Map<String, Value>,
+    payload: &Map,
     cwd: Option<&str>,
     contract: &SpawnContract,
 ) -> Result<Value, Vec<String>> {
     let verdict = delegation::verdict::validate_verdict(payload, cwd)?;
-    let problems = contract.returns_problems(&verdict["outputs"]);
+    let problems = contract.returns_problems(verdict.at("outputs"));
     if problems.is_empty() {
         Ok(verdict)
     } else {
@@ -388,15 +389,15 @@ fn validate_kept_verdict(
 }
 
 fn rejection_error_message(kept: &mut Value, list: &str, left: u32) -> String {
-    if left > 0 || !kept["verdict"].is_null() {
-        let tail = if kept["verdict"].is_null() {
+    if left > 0 || !kept.at("verdict").is_null() {
+        let tail = if kept.at("verdict").is_null() {
             format!(" ({left} attempt{} left)", if left == 1 { "" } else { "s" })
         } else {
             "; your earlier verdict stands until then".to_string()
         };
         format!("rlm.finish rejected:\n{list}\nFix these and call rlm.finish again{tail}.")
     } else {
-        kept["invalid"] = json!(true);
+        kept.set("invalid", json!(true));
         format!(
             "rlm.finish rejected:\n{list}\nNo attempts left: end your turn; your reply is returned unverified, with these problems."
         )
@@ -404,9 +405,9 @@ fn rejection_error_message(kept: &mut Value, list: &str, left: u32) -> String {
 }
 
 fn unreadable_contract_result(mut result: Value, error: &str) -> Value {
-    result["status"] = json!("failed");
-    result["error"] = json!(format!(
+    result.set("status", json!("failed"));
+    result.set("error", json!(format!(
         "Contract failed: the session's kept contract is unreadable: {error}"
-    ));
+    )));
     result
 }

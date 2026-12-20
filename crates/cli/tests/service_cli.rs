@@ -246,10 +246,7 @@ fn cli_service_run_serves_the_durable_instance_until_signalled_and_status_report
         "{out}"
     );
     // SIGTERM (what `systemctl stop` sends) to this test's own child closes it.
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(served.id() as i32).unwrap(),
-        rustix::process::Signal::TERM,
-    )
+    proc_shim::kill(served.id() as i32, 15)
     .unwrap();
     assert_eq!(served.wait().unwrap().code(), Some(0));
     assert_none_mentioning(
@@ -297,12 +294,12 @@ fn cli_service_and_schedule_help_document_the_commands() {
 
 #[test]
 fn cli_service_release_install_restarts_the_service_only_when_its_unit_is_installed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     // The unpacked release: install.sh beside a fake `ultron` that records its arguments.
     let release = root.join("release");
     std::fs::create_dir_all(&release).unwrap();
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/rust-release/install.sh");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../repo/scripts/rust-release/install.sh");
     std::fs::copy(script, release.join("install.sh")).unwrap();
     let log = root.join("ultron.log");
     let fake = release.join("ultron");

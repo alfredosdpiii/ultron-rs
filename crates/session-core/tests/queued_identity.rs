@@ -1,13 +1,14 @@
 //! A queued message is matched to the message the durable runtime placed by its submission, never by its text: two
 //! queued messages that say the same thing keep their own entry ids, kinds and order.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{in_order, text, tool};
 use protocol::watch::QueueKind;
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 
 fn enqueue(w: &reopen_support::Worker, kind: QueueKind, text: &str) -> String {
@@ -28,15 +29,15 @@ fn enqueue(w: &reopen_support::Worker, kind: QueueKind, text: &str) -> String {
 fn entries(home: &Home) -> Vec<(String, String)> {
     home.writes()
         .into_iter()
-        .filter(|w| w["kind"] == "entry" || w.get("entry").is_some() || w["type"] == "message")
+        .filter(|w| w.at("kind").as_str() == Some("entry") || w.get("entry").is_some() || w.at("type").as_str() == Some("message"))
         .filter_map(|w| {
             let entry = w.get("entry").unwrap_or(&w);
-            let text = entry["message"]["content"]
+            let text = entry.at("message").at("content")
                 .as_array()?
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect::<String>();
-            Some((entry["id"].as_str()?.to_string(), text))
+            Some((entry.at("id").as_str()?.to_string(), text))
         })
         .collect()
 }
@@ -68,7 +69,7 @@ fn session_core_queued_messages_with_the_same_text_keep_their_own_entries() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let same: Vec<String> = entries(&home)
         .into_iter()
         .filter(|(_, text)| text == "same")
@@ -78,9 +79,9 @@ fn session_core_queued_messages_with_the_same_text_keep_their_own_entries() {
     // Once the steer was placed, the queue held the follow-up, never the steer alone.
     let updates = w.events("queue_update");
     assert!(
-        updates.iter().all(|update| update["queues"]
+        updates.iter().all(|update| update.at("queues")
             .as_array()
-            .is_none_or(|q| q.len() != 1 || q[0]["entryId"] != json!(steer))),
+            .is_none_or(|q| q.len() != 1 || *q[0].at("entryId") != json!(steer))),
         "{updates:?}"
     );
 }

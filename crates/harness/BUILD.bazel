@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "harness",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-types:ai_types",
+        "//crates/chord-delta:chord_delta",
+        "//crates/compaction",
+        "//crates/durable",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//crates/model-scope:model_scope",
+        "//crates/session-journal:session_journal",
+        "//libs/ultron_json",
+    ],
+)

@@ -1,47 +1,16 @@
-//! Relations across files, read on demand (`knowledge::relations`): what plain code proposes and settles, what it
-//! prunes, what waits for the judge, and the cache by blob that makes asking again free. The repository mixes a
-//! Rust crate, a Python app, a TypeScript server and SQL migrations, as the repositories Ultron works in do.
+//! Relations across files, read on demand (`knowledge::relations`): what plain code proposes and
+//! settles, what it prunes, what waits for the judge, and the cache by blob.
 
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
 
 use knowledge::relations::{Kind, RELATIONS_VERSION, Relation, propose, resolve_import};
 use knowledge::{SCHEMA_VERSION, Settled, Settlement, Store, index_tree, relations};
+use ultron_sqlite::{Connection, Value};
+
+use crate::common::{TempDir, git, write_file};
 
 const REPO: &str = "local:/work/shop";
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=Knowledge Test",
-            "-c",
-            "user.email=knowledge@test",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .stdin(Stdio::null())
-        .output()
-        .expect("git runs");
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn write(root: &Path, path: &str, text: &str) {
-    let path = root.join(path);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-}
 
 const LIB: &str = r#"pub mod db;
 pub mod server;
@@ -99,23 +68,23 @@ const secret = process.env.SECRET;
 cache.get('/warm', refill);
 ";
 
-/// One commit of the repository.
 fn repository(root: &Path) -> String {
     git(root, &["init", "-q", "-b", "main"]);
-    write(root, "crates/store/Cargo.toml", "[package]\nname = \"store\"\n");
-    write(root, "crates/store/src/lib.rs", LIB);
-    write(root, "crates/store/src/db.rs", DB);
-    write(root, "crates/store/src/server.rs", SERVER);
-    write(root, "crates/store/tests/it.rs", RUST_TEST);
-    write(
+    write_file(root, "crates/store/Cargo.toml", "[package]\nname = \"store\"\n");
+    write_file(root, "crates/store/src/lib.rs", LIB);
+    write_file(root, "crates/store/src/db.rs", DB);
+    write_file(root, "crates/store/src/server.rs", SERVER);
+    write_file(root, "crates/store/tests/it.rs", RUST_TEST);
+    write_file(
         root,
         "migrations/001.sql",
         "CREATE TABLE events (id INTEGER);\n-- from the old schema\n",
     );
-    write(root, "app/routes.py", ROUTES);
-    write(root, "app/test_routes.py", PY_TEST);
-    write(root, "web/server.ts", SERVER_TS);
-    write(root, "README.md", "Reads FROM inbox.\n");
+    write_file(root, "app/routes.py", ROUTES);
+    write_file(root, "app/test_routes.py", PY_TEST);
+    write_file(root, "web/server.ts", SERVER_TS);
+    write_file(root, "README.md", "Reads FROM inbox.\n");
+
     git(root, &["add", "-A"]);
     git(root, &["commit", "-q", "-m", "base"]);
     git(root, &["rev-parse", "HEAD"])
@@ -124,12 +93,12 @@ fn repository(root: &Path) -> String {
 fn summary(relations: &[Relation]) -> Vec<String> {
     relations
         .iter()
-        .map(|r| format!("{} {} -> {} [{}]", r.kind.name(), r.subject, r.object, r.status))
+        .map(|rel| format!("{} {} -> {} [{}]", rel.kind.name(), rel.subject, rel.object, rel.status))
         .collect()
 }
 
-fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn setup() -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new("knowledge-relations");
     let root = dir.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
     repository(&root);
@@ -138,12 +107,13 @@ fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn plain_code_settles_what_nothing_else_could_mean_and_proposes_the_rest() {
+fn plain_code_settles_certain_relations() {
     let (_dir, root, db) = setup();
     let found = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     assert_eq!(found.files, 8);
     assert_eq!(found.read, 8);
     assert!(!found.truncated);
+
     assert_eq!(
         summary(&found.pruned.kept),
         [
@@ -163,8 +133,8 @@ fn plain_code_settles_what_nothing_else_could_mean_and_proposes_the_rest() {
             "serves_route web/server.ts::refill -> GET /warm [proposed]",
         ]
     );
-    // `use std::path::Path` and `import pytest` name no file of the repository.
     assert_eq!(found.pruned.dropped.get("unresolved"), Some(&2));
+
     let events = &found.pruned.kept[3];
     assert_eq!(
         (events.evidence(), events.quote.as_str(), events.checked_by.as_deref()),
@@ -178,10 +148,11 @@ fn plain_code_settles_what_nothing_else_could_mean_and_proposes_the_rest() {
 }
 
 #[test]
-fn a_second_task_reads_nothing_again_and_keeps_the_judges_verdicts() {
+fn second_task_reuses_cache_and_verdicts() {
     let (_dir, root, db) = setup();
     let first = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     let id = |object: &str| first.pruned.kept.iter().find(|r| r.object == object).unwrap().id;
+
     let mut store = Store::open(&db).unwrap();
     let verdict = |id, status| Settlement {
         id,
@@ -196,14 +167,15 @@ fn a_second_task_reads_nothing_again_and_keeps_the_judges_verdicts() {
             verdict(id("log.level"), Settled::Accepted),
             verdict(id("inbox"), Settled::Rejected),
             verdict(id("GET /warm"), Settled::Review),
-            // Plain code settled this one; the judge cannot overturn it.
             verdict(id("events"), Settled::Rejected),
         ])
         .unwrap();
     assert_eq!(settled, 3);
+
     let again = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     assert_eq!(again.read, 0);
     assert_eq!(again.pruned.dropped.get("rejected"), Some(&1));
+
     let level = again.pruned.kept.iter().find(|r| r.object == "log.level").unwrap();
     assert_eq!(
         (level.status.as_str(), level.checked_by.as_deref(), level.confidence),
@@ -212,7 +184,7 @@ fn a_second_task_reads_nothing_again_and_keeps_the_judges_verdicts() {
     let warm = again.pruned.kept.iter().find(|r| r.object == "GET /warm").unwrap();
     assert_eq!(warm.status, "review");
     assert!(!again.pruned.kept.iter().any(|r| r.object == "inbox"));
-    // A verdict the judge gave is final: a later one does not move it; a review can still be settled.
+
     let later = store
         .settle_relations(&[
             verdict(id("log.level"), Settled::Rejected),
@@ -222,11 +194,8 @@ fn a_second_task_reads_nothing_again_and_keeps_the_judges_verdicts() {
     assert_eq!(later, 1);
 }
 
-/// Two tasks asked at once: both found the blob unread, the first recorded and judged it, then the second records
-/// what it read. That keeps the first's rows: before, it replaced them, dropping the verdict (and its row id could
-/// go to another relation, which a verdict in flight would then land on).
 #[test]
-fn a_scan_recorded_meanwhile_keeps_its_rows_and_verdicts() {
+fn concurrent_scan_keeps_verdicts() {
     let (_dir, root, db) = setup();
     let first = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     let level = first
@@ -236,6 +205,7 @@ fn a_scan_recorded_meanwhile_keeps_its_rows_and_verdicts() {
         .find(|r| r.object == "log.level")
         .unwrap()
         .clone();
+
     let mut store = Store::open(&db).unwrap();
     let settled = store
         .settle_relations(&[Settlement {
@@ -248,19 +218,20 @@ fn a_scan_recorded_meanwhile_keeps_its_rows_and_verdicts() {
         }])
         .unwrap();
     assert_eq!(settled, 1);
-    // The late scanner's read of the same blob, recorded after the first one's.
+
     let text = std::fs::read_to_string(root.join("crates/store/src/lib.rs")).unwrap();
     let late = vec![(level.blob.clone(), propose("crates/store/src/lib.rs", &text))];
     store
         .record_relations(first.tree, &[], &late, RELATIONS_VERSION)
         .unwrap();
+
     let again = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     let kept = again.pruned.kept.iter().find(|r| r.object == "log.level").unwrap();
     assert_eq!((kept.id, kept.status.as_str()), (level.id, "accepted"));
 }
 
 #[test]
-fn a_task_asks_for_kinds_and_files() {
+fn filters_relations_by_kinds_and_scope() {
     let (_dir, root, db) = setup();
     let tests = relations(&db, REPO, &root, "HEAD", &[Kind::Tests], &[]).unwrap();
     assert_eq!(
@@ -271,9 +242,11 @@ fn a_task_asks_for_kinds_and_files() {
         ]
     );
     assert_eq!(tests.pruned.dropped.get("kind"), Some(&12));
+
     let app = relations(&db, REPO, &root, "HEAD", &[], &["app/".into()]).unwrap();
     assert_eq!(app.files, 2);
     assert!(app.pruned.kept.iter().all(|r| r.path.starts_with("app/")));
+
     let one = relations(
         &db,
         REPO,
@@ -287,10 +260,11 @@ fn a_task_asks_for_kinds_and_files() {
 }
 
 #[test]
-fn a_new_commit_reads_only_its_changed_blob() {
+fn new_commit_reads_only_changed_blob() {
     let (_dir, root, db) = setup();
     let first = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     let level = first.pruned.kept.iter().find(|r| r.object == "log.level").unwrap().id;
+
     Store::open(&db)
         .unwrap()
         .settle_relations(&[Settlement {
@@ -302,11 +276,15 @@ fn a_new_commit_reads_only_its_changed_blob() {
             confidence: Some(0.9),
         }])
         .unwrap();
-    write(&root, "crates/store/src/db.rs", &DB.replace("events", "audit_events"));
+
+    write_file(&root, "crates/store/src/db.rs", &DB.replace("events", "audit_events"));
     git(&root, &["commit", "-qam", "rename the table"]);
-    let second = relations(&db, REPO, &root, "HEAD", &[Kind::TouchesTable, Kind::ReadsConfig], &[]).unwrap();
+
+    let kinds = [Kind::TouchesTable, Kind::ReadsConfig];
+    let second = relations(&db, REPO, &root, "HEAD", &kinds, &[]).unwrap();
     assert_eq!(second.read, 1);
     assert_ne!(second.rev, first.rev);
+
     let objects: BTreeSet<&str> = second.pruned.kept.iter().map(|r| r.object.as_str()).collect();
     assert!(objects.contains("audit_events") && objects.contains("events"));
     let kept_level = second.pruned.kept.iter().find(|r| r.object == "log.level").unwrap();
@@ -315,25 +293,28 @@ fn a_new_commit_reads_only_its_changed_blob() {
 }
 
 #[test]
-fn a_repository_with_no_indexed_language_keeps_its_relation_trees() {
-    let dir = tempfile::tempdir().unwrap();
+fn keeps_relation_trees_across_commits() {
+    let dir = TempDir::new("knowledge-rel-trees");
     let root = dir.path().join("repo");
     std::fs::create_dir_all(&root).unwrap();
+
     git(&root, &["init", "-q", "-b", "main"]);
-    write(&root, "src/main.rs", "fn main() { let _ = std::env::var(\"PORT\"); }\n");
+    write_file(&root, "src/main.rs", "fn main() { let _ = std::env::var(\"PORT\"); }\n");
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "one"]);
+
     let db = dir.path().join("graph.db");
     relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
-    write(&root, "src/main.rs", "fn main() { let _ = std::env::var(\"ADDR\"); }\n");
+
+    write_file(&root, "src/main.rs", "fn main() { let _ = std::env::var(\"ADDR\"); }\n");
     git(&root, &["commit", "-qam", "two"]);
     let second = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     assert_eq!(
         summary(&second.pruned.kept),
         ["reads_config src/main.rs::main -> ADDR [accepted]"]
     );
-    // Indexing a third revision does not take the first tree for an empty one.
-    write(&root, "src/lib.rs", "pub fn x() {}\n");
+
+    write_file(&root, "src/lib.rs", "pub fn x() {}\n");
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "three"]);
     index_tree(&db, REPO, &root, "HEAD").unwrap();
@@ -341,40 +322,50 @@ fn a_repository_with_no_indexed_language_keeps_its_relation_trees() {
 }
 
 #[test]
-fn a_store_of_schema_4_gains_the_relation_tables() {
+fn schema_4_store_gains_relation_tables() {
     let (_dir, root, db) = setup();
     index_tree(&db, REPO, &root, "HEAD").unwrap();
+
     {
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "DROP TABLE relations; DROP TABLE relation_scans; DROP TABLE relation_entries;
-             UPDATE meta SET value = '4' WHERE key = 'schema_version';",
-        )
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(concat!(
+            "DROP TABLE relations; DROP TABLE relation_scans; DROP TABLE relation_entries;",
+            "UPDATE meta SET value = '4' WHERE key = 'schema_version';",
+        ))
         .unwrap();
     }
+
     let store = Store::open(&db).unwrap();
     assert_eq!(store.tree_count(REPO).unwrap(), 1);
     drop(store);
+
     let found = relations(&db, REPO, &root, "HEAD", &[Kind::ServesRoute], &[]).unwrap();
     assert_eq!(found.pruned.kept.len(), 5);
-    let version: String = rusqlite::Connection::open(&db)
+
+    let version = Connection::open(&db)
         .unwrap()
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| {
-            row.get(0)
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", &[], |row| {
+            row.get::<String>(0)
         })
+        .unwrap()
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION.to_string());
     assert_eq!(SCHEMA_VERSION, 5);
 }
 
 #[test]
-fn a_newer_proposer_reads_every_blob_again() {
+fn newer_proposer_rescans_every_blob() {
     let (_dir, root, db) = setup();
     relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
-    rusqlite::Connection::open(&db)
+
+    Connection::open(&db)
         .unwrap()
-        .execute("UPDATE relation_scans SET version = ?1", [RELATIONS_VERSION - 1])
+        .execute(
+            "UPDATE relation_scans SET version = ?1",
+            &[Value::from(RELATIONS_VERSION - 1)],
+        )
         .unwrap();
+
     let again = relations(&db, REPO, &root, "HEAD", &[], &[]).unwrap();
     assert_eq!(again.read, 8);
     assert_eq!(again.pruned.kept.len(), 14);
@@ -383,69 +374,69 @@ fn a_newer_proposer_reads_every_blob_again() {
 fn found(path: &str, text: &str) -> Vec<String> {
     propose(path, text)
         .into_iter()
-        .map(|p| {
-            format!(
-                "{}:{} {} -> {}{}",
-                p.line,
-                p.kind.name(),
-                p.subject,
-                p.object,
-                if p.certain { "" } else { " ?" }
-            )
+        .map(|prop| {
+            let suffix = if prop.certain { "" } else { " ?" };
+            format!("{}:{} {} -> {}{}", prop.line, prop.kind.name(), prop.subject, prop.object, suffix)
         })
         .collect()
 }
 
 #[test]
-fn the_proposer_reads_code_not_prose() {
-    // An import is no table; a comment is not read; prose in a string is only proposed.
-    assert_eq!(
-        found(
-            "a.py",
-            "from os import path\n# os.environ['IN_COMMENT']\nimport json\nnote = 'pick rows from inbox'\n"
-        ),
-        ["4:touches_table  -> inbox ?"]
+fn proposer_reads_code_not_prose() {
+    let py_prose = concat!(
+        "from os import path\n",
+        "# os.environ['IN_COMMENT']\n",
+        "import json\n",
+        "note = 'pick rows from inbox'\n",
     );
-    // SQL over several lines of a string: the continuation line is SQL by itself.
+    assert_eq!(found("a.py", py_prose), ["4:touches_table  -> inbox ?"]);
+
+    let rs_sql = concat!(
+        "fn load() {\n",
+        "    let q = \"SELECT id\n",
+        "        FROM orders o\n",
+        "        JOIN users u ON u.id = o.user_id\";\n",
+        "}\n",
+    );
     assert_eq!(
-        found(
-            "q.rs",
-            "fn load() {\n    let q = \"SELECT id\n        FROM orders o\n        JOIN users u ON u.id = o.user_id\";\n}\n"
-        ),
+        found("q.rs", rs_sql),
         ["3:touches_table load -> orders", "4:touches_table load -> users"]
     );
-    // A TypeScript method is the subject; a Nest route is served by the method under it.
+
+    let ts_nest = concat!(
+        "export class Users {\n",
+        "  @Get('me')\n",
+        "  me() {\n",
+        "    return process.env['TZ'];\n",
+        "  }\n",
+        "}\n",
+    );
     assert_eq!(
-        found(
-            "c.ts",
-            "export class Users {\n  @Get('me')\n  me() {\n    return process.env['TZ'];\n  }\n}\n"
-        ),
+        found("c.ts", ts_nest),
         ["2:serves_route me -> GET /me", "4:reads_config me -> TZ"]
     );
+
+    let py_flask = concat!(
+        "@app.route('/x', methods=['POST'])\n",
+        "def handle():\n",
+        "    return os.getenv('MODE')\n",
+    );
     assert_eq!(
-        found(
-            "f.py",
-            "@app.route('/x', methods=['POST'])\ndef handle():\n    return os.getenv('MODE')\n"
-        ),
+        found("f.py", py_flask),
         ["1:serves_route handle -> POST /x", "3:reads_config handle -> MODE"]
     );
-    assert_eq!(
-        found(
-            "schema.sql",
-            "-- FROM nothing\nALTER TABLE IF EXISTS orders ADD x INT;\n"
-        ),
-        ["2:touches_table  -> orders"]
-    );
-    assert_eq!(
-        found("m.py", "class Order(Base):\n    __tablename__ = 'orders'\n"),
-        ["2:touches_table Order -> orders"]
-    );
-    // Not a test file: its imports are not test relations.
+
+    let sql_alter = "-- FROM nothing\nALTER TABLE IF EXISTS orders ADD x INT;\n";
+    assert_eq!(found("schema.sql", sql_alter), ["2:touches_table  -> orders"]);
+
+    let py_model = "class Order(Base):\n    __tablename__ = 'orders'\n";
+    assert_eq!(found("m.py", py_model), ["2:touches_table Order -> orders"]);
+
     assert!(found("x.py", "from app.routes import list_users\n").is_empty());
 }
 
 #[test]
-fn test_imports_resolve_to_files_of_the_tree() {
+fn test_imports_resolve_to_tree_files() {
     let paths: BTreeSet<String> = [
         "crates/judge-seat/src/lib.rs",
         "crates/judge-seat/src/seat/mod.rs",
@@ -460,6 +451,7 @@ fn test_imports_resolve_to_files_of_the_tree() {
     .collect();
     let resolved = |path: &str, module: &str| resolve_import(path, module, &paths);
     let test = "crates/judge-seat/tests/seat.rs";
+
     assert_eq!(
         resolved(test, "judge_seat::seat::Seat").as_deref(),
         Some("crates/judge-seat/src/seat/mod.rs")
@@ -473,6 +465,7 @@ fn test_imports_resolve_to_files_of_the_tree() {
         Some("crates/judge-seat/tests/fakes.rs")
     );
     assert_eq!(resolved(test, "serde_json::json"), None);
+
     assert_eq!(
         resolved("pkg/tests/test_routes.py", "app.routes.list").as_deref(),
         Some("pkg/app/routes.py")
@@ -485,6 +478,7 @@ fn test_imports_resolve_to_files_of_the_tree() {
         resolved("pkg/app/test_x.py", "..app").as_deref(),
         Some("pkg/app/__init__.py")
     );
+
     assert_eq!(
         resolved("web/src/api/users.test.ts", "./users").as_deref(),
         Some("web/src/api/users.ts")

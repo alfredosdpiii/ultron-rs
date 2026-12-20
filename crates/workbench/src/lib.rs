@@ -10,6 +10,7 @@ pub mod diff;
 pub mod discover;
 pub mod effects;
 pub mod fsm;
+
 pub mod invariants;
 pub mod model;
 pub mod projections;
@@ -19,19 +20,24 @@ pub mod serve;
 pub mod spec;
 pub mod store;
 
+pub(crate) mod toml_parse;
+pub(crate) mod walk;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sha2::{Digest, Sha256};
-use walkdir::WalkDir;
+use ultron_hash::Sha256;
 
 use crate::model::{Error, OverlayEntry, RevisionDiff, WorkbenchSnapshot};
-pub use crate::review::{
-    ask_review_question, load_review_file_diff, load_review_session, load_review_story_detail, save_review_progress,
-};
+pub use crate::review::ask_review_question;
+pub use crate::review::load_review_file_diff;
+pub use crate::review::load_review_session;
+pub use crate::review::load_review_story_detail;
+pub use crate::review::save_review_progress;
 use crate::spec::{ArchitectureSpec, load_spec, save_spec};
 use crate::store::{WorkbenchStore, default_db_path};
+use crate::walk::walk_dir;
 
 /// Controls automatic spec bootstrap and AEL CLI behavior during [`scan_repo_with_options`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,7 +49,11 @@ pub struct ScanOptions {
 
 /// Scans `repo_root`, auto-bootstraps `.ultron/architecture.toml` if requested, persists to `workbench.db`,
 /// and returns a complete [`WorkbenchSnapshot`].
-pub fn scan_repo(repo_root: &Path, agent_dir: &Path, write_spec_if_missing: bool) -> Result<WorkbenchSnapshot, Error> {
+pub fn scan_repo(
+    repo_root: &Path,
+    agent_dir: &Path,
+    write_spec_if_missing: bool,
+) -> Result<WorkbenchSnapshot, Error> {
     scan_repo_with_options(
         repo_root,
         agent_dir,
@@ -79,7 +89,8 @@ pub fn scan_repo_with_options(
     agent_dir: &Path,
     options: ScanOptions,
 ) -> Result<WorkbenchSnapshot, Error> {
-    let (discovered, effective_spec) = load_discovered_and_spec(repo_root, options.write_spec_if_missing)?;
+    let (discovered, effective_spec) =
+        load_discovered_and_spec(repo_root, options.write_spec_if_missing)?;
     let wb_store = WorkbenchStore::open(&default_db_path(agent_dir))?;
     let repo_name = repo_root
         .file_name()
@@ -151,7 +162,13 @@ fn resolve_ael_audit(
         ael_cli::audit_with_ael_cli(repo_root, options.accept_spec_changes)?
     } else if options.auto_init_ael
         && ael_cli::resolve_ael_bin().is_some()
-        && ael_cli::init_and_draft_official_ael(repo_root, discovered, Some(effective_spec), invariants).is_ok()
+        && ael_cli::init_and_draft_official_ael(
+            repo_root,
+            discovered,
+            Some(effective_spec),
+            invariants,
+        )
+        .is_ok()
     {
         ael_cli::audit_with_ael_cli(repo_root, true)?
     } else {
@@ -180,7 +197,12 @@ fn assemble_snapshot(
     let evaluated = reflexion::evaluate(discovered, Some(effective_spec), &overlays);
     let state_machines = fsm::extract_state_machines(&discovered.files);
     let invariants = invariants::discover_invariants(repo_root, discovered, Some(effective_spec));
-    let health = reflexion::summarize_health(&evaluated, invariants.len(), state_machines.len(), overlays.len());
+    let health = reflexion::summarize_health(
+        &evaluated,
+        invariants.len(),
+        state_machines.len(),
+        overlays.len(),
+    );
     let effects_index = effects::extract_effects_and_flows(&discovered.files, &overlays);
     let mut snapshot = WorkbenchSnapshot {
         repo_name: String::new(),
@@ -212,9 +234,15 @@ fn assemble_snapshot(
 /// writes it atomically, and returns a refreshed snapshot.
 pub fn draft_and_save_ael(repo_root: &Path, agent_dir: &Path) -> Result<WorkbenchSnapshot, Error> {
     let (discovered, effective_spec) = load_discovered_and_spec(repo_root, false)?;
-    let invariant_items = invariants::discover_invariants(repo_root, &discovered, Some(&effective_spec));
+    let invariant_items =
+        invariants::discover_invariants(repo_root, &discovered, Some(&effective_spec));
     if ael_cli::resolve_ael_bin().is_some() {
-        let _ = ael_cli::init_and_draft_official_ael(repo_root, &discovered, Some(&effective_spec), &invariant_items)?;
+        let _ = ael_cli::init_and_draft_official_ael(
+            repo_root,
+            &discovered,
+            Some(&effective_spec),
+            &invariant_items,
+        )?;
         return scan_repo_with_ael_options(repo_root, agent_dir, false, true);
     }
     let drafted = ael::draft_ael_from_scan(&discovered, Some(&effective_spec), &invariant_items);
@@ -269,10 +297,10 @@ pub fn diff_revisions(
         .and_then(|name| name.to_str())
         .unwrap_or("repo")
         .to_string();
-    let overlays = {
-        let wb_store = WorkbenchStore::open(&default_db_path(agent_dir))?;
-        load_repo_overlays(&wb_store, &repo_name, &discovered)?
-    };
+    let wb_store = WorkbenchStore::open(&default_db_path(agent_dir))?;
+    let overlays = load_repo_overlays(&wb_store, &repo_name, &discovered)?;
+    drop(wb_store);
+
     let mut live = match existing_spec.as_ref() {
         Some(spec) => assemble_snapshot(repo_root, &discovered, spec, overlays),
         None => {
@@ -299,7 +327,7 @@ pub fn pin_boundary_rule(
             discover::bootstrap_spec(&discovered)
         }
     };
-    if let Some(comp) = spec.components.iter_mut().find(|c| c.id == source_id) {
+    if let Some(comp) = spec.components.iter_mut().find(|comp| comp.id == source_id) {
         if forbid {
             comp.uses.retain(|item| item != target_id);
             if !comp.forbids.iter().any(|item| item == target_id) {
@@ -350,19 +378,15 @@ pub fn capture_overlays(
 #[must_use]
 pub fn workspace_fingerprint(repo_root: &Path) -> String {
     let mut hasher = Sha256::new();
-    for entry in WalkDir::new(repo_root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|ent| {
-            let name = ent.file_name().to_str().unwrap_or("");
-            !matches!(
-                name,
-                ".git" | "target" | "node_modules" | "dist" | "build" | ".venv" | "__pycache__"
-            )
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
+    let entries = walk_dir(repo_root, |path, _| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        !matches!(
+            name,
+            ".git" | "target" | "node_modules" | "dist" | "build" | ".venv" | "__pycache__"
+        )
+    });
+    for entry in entries {
+        if !entry.is_file() {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -371,11 +395,11 @@ pub fn workspace_fingerprint(repo_root: &Path) -> String {
         let mtime = meta
             .modified()
             .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |dur| dur.as_nanos());
         hasher.update(entry.path().to_string_lossy().as_bytes());
-        hasher.update(meta.len().to_le_bytes());
-        hasher.update(mtime.to_le_bytes());
+        hasher.update(&meta.len().to_le_bytes());
+        hasher.update(&mtime.to_le_bytes());
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(16);
@@ -395,5 +419,5 @@ pub fn overlay_assets_dir(agent_dir: &Path, repo_name: &str) -> PathBuf {
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |dur| dur.as_secs() as i64)
 }

@@ -9,11 +9,8 @@
 //! label box is estimated from its position, font size and anchor (no fonts are needed): `0.55 em` per character,
 //! from `0.7 em` above the baseline to it.
 
+use crate::diagram::raster::{self, Pixmap};
 use crate::diagram::svg::DiagramPalette;
-use resvg::tiny_skia;
-use resvg::usvg;
-use resvg::usvg::fontdb;
-use std::sync::Arc;
 
 /// The WCAG AA contrast for normal text.
 pub const MIN_CONTRAST: f64 = 4.5;
@@ -460,7 +457,7 @@ fn line_box(line: &Line) -> (f64, f64, f64, f64) {
 }
 
 /// The most common colour of `pixmap` inside `area` (pixel units), if the area covers any pixel.
-fn backdrop(pixmap: &tiny_skia::Pixmap, area: (f64, f64, f64, f64)) -> Option<Rgb> {
+fn backdrop(pixmap: &Pixmap, area: (f64, f64, f64, f64)) -> Option<Rgb> {
     let (width, height) = (i64::from(pixmap.width()), i64::from(pixmap.height()));
     let x0 = (area.0.floor() as i64).max(0);
     let y0 = (area.1.floor() as i64).max(0);
@@ -469,8 +466,8 @@ fn backdrop(pixmap: &tiny_skia::Pixmap, area: (f64, f64, f64, f64)) -> Option<Rg
     let mut counts: Vec<(Rgb, usize)> = Vec::new();
     for y in y0..y1 {
         for x in x0..x1 {
-            let pixel = pixmap.pixel(x as u32, y as u32)?.demultiply();
-            let rgb = (pixel.red(), pixel.green(), pixel.blue());
+            let pixel = pixmap.pixel(x as u32, y as u32)?;
+            let rgb = (pixel[0], pixel[1], pixel[2]);
             match counts.iter_mut().find(|(c, _)| *c == rgb) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((rgb, 1)),
@@ -485,7 +482,7 @@ fn view_transform(svg: &str, scale: f64) -> Affine {
     let root = svg.find("<svg").map(|open| &svg[open..tag_end(svg, open)]);
     let numbers = |name: &str| -> Vec<f64> {
         root.and_then(|tag| attribute(tag, name))
-            .map_or_default(|v| v.split([' ', ',']).filter_map(|s| s.trim().parse().ok()).collect())
+            .map_or_else(Vec::new, |v| v.split([' ', ',']).filter_map(|s| s.trim().parse().ok()).collect())
     };
     let (width, height) = (numbers("width"), numbers("height"));
     match numbers("viewBox").as_slice() {
@@ -550,7 +547,7 @@ pub fn ensure_contrast(svg: &str, palette: &DiagramPalette) -> String {
     ensure_contrast_report(svg, palette).0
 }
 
-fn sample_run_backdrops(run: &Run, fill: Rgb, view: &Affine, pixmap: &tiny_skia::Pixmap, page: Rgb) -> Vec<(Rgb, Rgb)> {
+fn sample_run_backdrops(run: &Run, fill: Rgb, view: &Affine, pixmap: &Pixmap, page: Rgb) -> Vec<(Rgb, Rgb)> {
     let opacity = run.style.fill_opacity;
     run.lines
         .iter()
@@ -637,23 +634,6 @@ pub fn ensure_contrast_report(svg: &str, palette: &DiagramPalette) -> (String, V
 }
 
 /// The SVG drawn at `scale` on `background`, without fonts.
-fn draw(svg: &str, scale: f32, background: &str) -> Option<tiny_skia::Pixmap> {
-    let options = usvg::Options {
-        fontdb: Arc::new(fontdb::Database::new()),
-        ..usvg::Options::default()
-    };
-    let tree = usvg::Tree::from_str(svg, &options).ok()?;
-    let size = tree.size();
-    let width = ((size.width() * scale).ceil() as u32).clamp(1, 16384);
-    let height = ((size.height() * scale).ceil() as u32).clamp(1, 16384);
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
-    if let Some((r, g, b)) = parse_rgb(background) {
-        pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
-    }
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    Some(pixmap)
+fn draw(svg: &str, scale: f32, background: &str) -> Option<Pixmap> {
+    raster::render_svg(svg, scale, parse_rgb(background), Some(16384)).ok()
 }

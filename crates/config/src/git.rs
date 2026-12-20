@@ -1,5 +1,5 @@
-//! `findGitPaths` (core/footer-data-provider.ts, resource-loader.ts): the repository around a directory, as the
-//! footer's branch watcher and the context files' worktree check read it.
+//! `findGitPaths`: the repository around a directory, as the footer's branch
+//! watcher and the context files' worktree check read it.
 
 use std::path::{Path, PathBuf};
 
@@ -73,8 +73,9 @@ fn probe_git_entry(dir: &Path) -> GitProbe {
     }
 }
 
-/// `findGitPaths`: walk up from `cwd` to the first `.git`: a directory (its `HEAD` must exist), or a worktree's
-/// `gitdir: <dir>` file (its `HEAD` must exist; `commondir` names the shared git directory).
+/// `findGitPaths`: walk up from `cwd` to the first `.git`: a directory (its
+/// `HEAD` must exist), or a worktree's `gitdir: <dir>` file (its `HEAD` must
+/// exist; `commondir` names the shared git directory).
 pub fn find_git_paths(cwd: &Path) -> Option<GitPaths> {
     let mut dir = cwd.to_path_buf();
     loop {

@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::discover::DiscoveredGraph;
-use crate::model::{ArchitectureEdge, ComponentNode, EdgeStatus, HealthSummary, OverlayEntry, OverlayKind, Provenance};
+use crate::model::{
+    ArchitectureEdge, ComponentNode, EdgeStatus, HealthSummary, OverlayEntry, OverlayKind, Provenance,
+};
 use crate::spec::ArchitectureSpec;
 
 /// Output of applying Reflexion boundary rules to a discovered graph.
@@ -23,11 +25,11 @@ pub fn evaluate(
     let mut declared_uses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut declared_forbids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut cross_cutting: BTreeSet<String> = BTreeSet::new();
-    let strict = spec.is_some_and(|s| s.strict_boundaries);
+    let strict = spec.is_some_and(|spec| spec.strict_boundaries);
 
     if let Some(spec) = spec {
-        for cc in &spec.cross_cutting {
-            cross_cutting.insert(cc.clone());
+        for entry in &spec.cross_cutting {
+            cross_cutting.insert(entry.clone());
         }
         for rule in &spec.components {
             declared_uses
@@ -86,44 +88,14 @@ pub fn evaluate(
         });
     }
 
-    for (src, targets) in &declared_uses {
-        for dst in targets {
-            if !seen_pairs.contains(&(src.clone(), dst.clone())) {
-                edges.push(ArchitectureEdge {
-                    id: format!("{src}->{dst}:absent"),
-                    source: src.clone(),
-                    target: dst.clone(),
-                    status: EdgeStatus::Absent,
-                    provenance: Provenance::Declared,
-                    label: "absent".to_string(),
-                    evidence_files: Vec::new(),
-                });
-            }
-        }
-    }
-
-    for (src, targets) in &declared_forbids {
-        for dst in targets {
-            if !seen_pairs.contains(&(src.clone(), dst.clone())) {
-                edges.push(ArchitectureEdge {
-                    id: format!("{src}->{dst}:forbids"),
-                    source: src.clone(),
-                    target: dst.clone(),
-                    status: EdgeStatus::Convergent,
-                    provenance: Provenance::Declared,
-                    label: "forbids (verified)".to_string(),
-                    evidence_files: Vec::new(),
-                });
-            }
-        }
-    }
+    append_declared_only_edges(&declared_uses, &declared_forbids, &seen_pairs, &mut edges);
 
     let mut overlay_kinds_by_comp: BTreeMap<String, BTreeSet<OverlayKind>> = BTreeMap::new();
-    for ov in overlays {
+    for overlay in overlays {
         overlay_kinds_by_comp
-            .entry(ov.component_id.clone())
+            .entry(overlay.component_id.clone())
             .or_default()
-            .insert(ov.kind);
+            .insert(overlay.kind);
     }
 
     let components: Vec<ComponentNode> = graph
@@ -139,17 +111,19 @@ pub fn evaluate(
             file_paths: comp.file_paths.clone(),
             symbols: comp.symbols.clone(),
             function_edges: comp.function_edges.clone(),
-            uses: uses_map.get(&comp.id).map_or_default(|s| s.iter().cloned().collect()),
+            uses: uses_map
+                .get(&comp.id)
+                .map_or_else(Vec::new, |set| set.iter().cloned().collect()),
             forbids: declared_forbids
                 .get(&comp.id)
-                .map_or_default(|s| s.iter().cloned().collect()),
+                .map_or_else(Vec::new, |set| set.iter().cloned().collect()),
             used_by: used_by_map
                 .get(&comp.id)
-                .map_or_default(|s| s.iter().cloned().collect()),
+                .map_or_else(Vec::new, |set| set.iter().cloned().collect()),
             violation_count: violation_counts.get(&comp.id).copied().unwrap_or(0),
             overlay_kinds: overlay_kinds_by_comp
                 .get(&comp.id)
-                .map_or_default(|s| s.iter().copied().collect()),
+                .map_or_else(Vec::new, |set| set.iter().copied().collect()),
         })
         .collect();
 
@@ -159,6 +133,57 @@ pub fn evaluate(
         components,
         edges,
         cycles,
+    }
+}
+
+fn append_declared_only_edges(
+    declared_uses: &BTreeMap<String, BTreeSet<String>>,
+    declared_forbids: &BTreeMap<String, BTreeSet<String>>,
+    seen_pairs: &BTreeSet<(String, String)>,
+    edges: &mut Vec<ArchitectureEdge>,
+) {
+    append_unseen_declared(
+        declared_uses,
+        seen_pairs,
+        "absent",
+        EdgeStatus::Absent,
+        "absent",
+        edges,
+    );
+    append_unseen_declared(
+        declared_forbids,
+        seen_pairs,
+        "forbids",
+        EdgeStatus::Convergent,
+        "forbids (verified)",
+        edges,
+    );
+}
+
+fn append_unseen_declared(
+    declared: &BTreeMap<String, BTreeSet<String>>,
+    seen_pairs: &BTreeSet<(String, String)>,
+    suffix: &str,
+    status: EdgeStatus,
+    label: &str,
+    edges: &mut Vec<ArchitectureEdge>,
+) {
+    for (src, targets) in declared {
+        for dst in targets {
+            if seen_pairs.contains(&(src.clone(), dst.clone())) {
+                continue;
+            }
+            let edge = ArchitectureEdge {
+                id: format!("{src}->{dst}:{suffix}"),
+                source: src.clone(),
+                target: dst.clone(),
+                status,
+                provenance: Provenance::Declared,
+                label: label.to_string(),
+                evidence_files: Vec::new(),
+            };
+            edges.push(edge);
+        }
     }
 }
 

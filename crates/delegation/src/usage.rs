@@ -6,11 +6,12 @@
 //! The document is the TS one (`ultron.usage/root`), with its key order, so either implementation reads the other's.
 //! Every change is one serialized step that writes the whole document; a failed write poisons the ledger.
 
+use crate::json_ext::JsonExt;
 use jsrt::{json, sync};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
-use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 mod history;
 mod validation;
@@ -30,7 +31,8 @@ pub const MAX_MODEL_CALLS_ENV: &str = "ULTRON_MAX_MODEL_CALLS";
 /// Kinds a stored ledger may hold (`jev` calls of older sessions still count as calls).
 const STORED_KINDS: [&str; 3] = ["task", "model", "jev"];
 /// Kinds a reservation may have, with the variable of each one's call ceiling.
-const RESERVABLE_KINDS: [(&str, &str); 2] = [("task", MAX_TASK_CALLS_ENV), ("model", MAX_MODEL_CALLS_ENV)];
+const RESERVABLE_KINDS: [(&str, &str); 2] =
+    [("task", MAX_TASK_CALLS_ENV), ("model", MAX_MODEL_CALLS_ENV)];
 const STATUSES: [&str; 4] = ["succeeded", "failed", "cancelled", "unknown"];
 pub const DEFAULT_ROOT_ID: &str = "ultron-root";
 pub const DEFAULT_DETAILED_ROOTS: usize = 50;
@@ -66,7 +68,7 @@ fn parse_env_integer(
     fallback: Option<u64>,
     minimum: u64,
 ) -> Option<u64> {
-    let text = var(name).map_or_default(|t| t.trim().to_string());
+    let text = var(name).map_or_else(Default::default, |t| t.trim().to_string());
     if text.is_empty() {
         return fallback;
     }
@@ -94,7 +96,12 @@ fn parse_positive_setting(settings: &Value, key: &str) -> Option<u64> {
 /// ([`MAX_TASK_CALLS_ENV`], [`MAX_MODEL_CALLS_ENV`]; `off` removes it).
 pub fn limits_from_env(var: &dyn Fn(&str) -> Option<String>, settings: &Value) -> UsageLimits {
     let mut limits = UsageLimits {
-        max_admitted_tasks: parse_env_integer(var, MAX_ADMITTED_TASKS_ENV, Some(DEFAULT_MAX_ADMITTED_TASKS), 0),
+        max_admitted_tasks: parse_env_integer(
+            var,
+            MAX_ADMITTED_TASKS_ENV,
+            Some(DEFAULT_MAX_ADMITTED_TASKS),
+            0,
+        ),
         max_wall_ms: parse_env_integer(var, MAX_WALL_MS_ENV, Some(DEFAULT_MAX_WALL_MS), 1),
         ..UsageLimits::default()
     };
@@ -130,7 +137,9 @@ pub fn limits_from_env(var: &dyn Fn(&str) -> Option<String>, settings: &Value) -
         limits.max_total_turns = Some(n);
     }
     for (kind, name) in RESERVABLE_KINDS {
-        let set = settings["maxCalls"][kind]
+        let set = settings
+            .at("maxCalls")
+            .at(kind)
             .as_f64()
             .filter(|n| jsrt::number::is_safe_integer(*n) && *n >= 1.0)
             .map(|n| n as u64);
@@ -241,16 +250,16 @@ pub struct Reservation(pub Value);
 
 impl Reservation {
     pub fn id(&self) -> &str {
-        self.0["id"].as_str().unwrap_or_default()
+        self.0.at("id").as_str().unwrap_or_default()
     }
     pub fn root_id(&self) -> &str {
-        self.0["rootId"].as_str().unwrap_or_default()
+        self.0.at("rootId").as_str().unwrap_or_default()
     }
     pub fn admitted_at(&self) -> f64 {
-        self.0["admittedAt"].as_f64().unwrap_or(0.0)
+        self.0.at("admittedAt").as_f64().unwrap_or(0.0)
     }
     pub fn deadline_at(&self) -> Option<f64> {
-        self.0["deadlineAt"].as_f64()
+        self.0.at("deadlineAt").as_f64()
     }
 }
 
@@ -337,24 +346,32 @@ fn finite_limit(limit: Option<u64>) -> f64 {
 
 /// Totals of settled calls (`NativeUsageTotals`); a null token or cost sum means a call did not report it.
 pub fn totals(calls: &[Value]) -> Value {
-    let count = |kind: &str| calls.iter().filter(|call| call["kind"] == kind).count();
+    let count = |kind: &str| {
+        calls
+            .iter()
+            .filter(|call| call.at("kind").as_str() == Some(kind))
+            .count()
+    };
     let sum = |key: &str| -> Value {
         let mut total = 0.0;
         for call in calls {
-            match call["usage"][key].as_f64() {
+            match call.at("usage").at(key).as_f64() {
                 Some(n) => total += n,
                 None => return Value::Null,
             }
         }
         json::number(total)
     };
-    let wall: f64 = calls.iter().filter_map(|call| call["usage"]["wallMs"].as_f64()).sum();
+    let wall: f64 = calls
+        .iter()
+        .filter_map(|call| call.at("usage").at("wallMs").as_f64())
+        .sum();
     let unknown = calls
         .iter()
         .filter(|call| {
             ["inputTokens", "outputTokens", "totalTokens", "cost"]
                 .iter()
-                .any(|key| call["usage"][key].is_null())
+                .any(|key| call.at("usage").at(key).is_null())
         })
         .count();
     json!({
@@ -366,8 +383,12 @@ pub fn totals(calls: &[Value]) -> Value {
 
 /// `mergeTotals`: any unknown makes the sum unknown.
 fn merge_totals(target: &Value, source: &Value) -> Value {
-    let add = |key: &str| json::number(target[key].as_f64().unwrap_or(0.0) + source[key].as_f64().unwrap_or(0.0));
-    let known = |key: &str| match (target[key].as_f64(), source[key].as_f64()) {
+    let add = |key: &str| {
+        json::number(
+            target.at(key).as_f64().unwrap_or(0.0) + source.at(key).as_f64().unwrap_or(0.0),
+        )
+    };
+    let known = |key: &str| match (target.at(key).as_f64(), source.at(key).as_f64()) {
         (Some(a), Some(b)) => json::number(a + b),
         _ => Value::Null,
     };
@@ -387,16 +408,22 @@ fn empty_history() -> Value {
 }
 
 fn calls_of(root: &Value) -> &[Value] {
-    root["calls"].as_array().map_or(&[], Vec::as_slice)
+    root.at("calls").as_array().map_or(&[], Vec::as_slice)
 }
 
 fn reservations_of(root: &Value) -> &[Value] {
-    root["reservations"].as_array().map_or(&[], Vec::as_slice)
+    root.at("reservations")
+        .as_array()
+        .map_or(&[], Vec::as_slice)
 }
 
 /// Reservations and calls of `kind` in `root`.
 fn calls_of_kind(root: &Value, kind: &str) -> u64 {
-    let of_kind = |list: &[Value]| list.iter().filter(|item| item["kind"] == kind).count() as u64;
+    let of_kind = |list: &[Value]| {
+        list.iter()
+            .filter(|item| item.at("kind").as_str() == Some(kind))
+            .count() as u64
+    };
     of_kind(reservations_of(root)) + of_kind(calls_of(root))
 }
 
@@ -412,7 +439,10 @@ impl UsageLedger {
             return Err("Usage rootId must be a nonempty string without NUL".into());
         }
         let limits = &options.limits;
-        if limits.max_cost_usd.is_some_and(|c| !c.is_finite() || c < 0.0) {
+        if limits
+            .max_cost_usd
+            .is_some_and(|c| !c.is_finite() || c < 0.0)
+        {
             return Err(invalid("maxCostUsd"));
         }
         for (value, name) in [
@@ -482,8 +512,12 @@ impl UsageLedger {
         state.document = match saved {
             None => empty_document(),
             Some(saved) => {
-                let saved = kernel_apis::store::read_versioned("ultron.usage/root", Some(saved), "version")?
-                    .unwrap_or(Value::Null);
+                let saved = kernel_apis::store::read_versioned(
+                    "ultron.usage/root",
+                    Some(saved),
+                    "version",
+                )?
+                .unwrap_or(Value::Null);
                 validate_document(&saved)?;
                 saved
             }
@@ -518,7 +552,8 @@ impl UsageLedger {
         if self.limits.max_total_tokens.is_some() {
             return finite_limit(self.limits.max_total_tokens);
         }
-        if root["rootId"]
+        if root
+            .at("rootId")
             .as_str()
             .is_some_and(|id| id.starts_with(GOAL_USAGE_ROOT_PREFIX))
         {
@@ -529,13 +564,25 @@ impl UsageLedger {
     }
 
     fn spend(&self, root: &Value, with_limits: bool) -> Value {
-        let (spent, unknown) = match root["turns"].get("cost").and_then(Value::as_f64) {
-            Some(cost) => (cost, root["turns"]["unpriced"].as_f64().unwrap_or(0.0)),
+        let (spent, unknown) = match root.at("turns").get("cost").and_then(Value::as_f64) {
+            Some(cost) => (
+                cost,
+                root.at("turns").at("unpriced").as_f64().unwrap_or(0.0),
+            ),
             None => {
-                let models: Vec<&Value> = calls_of(root).iter().filter(|c| c["kind"] == "model").collect();
+                let models: Vec<&Value> = calls_of(root)
+                    .iter()
+                    .filter(|c| c.at("kind").as_str() == Some("model"))
+                    .collect();
                 (
-                    models.iter().filter_map(|c| c["usage"]["cost"].as_f64()).sum(),
-                    models.iter().filter(|c| c["usage"]["cost"].is_null()).count() as f64,
+                    models
+                        .iter()
+                        .filter_map(|c| c.at("usage").at("cost").as_f64())
+                        .sum(),
+                    models
+                        .iter()
+                        .filter(|c| c.at("usage").at("cost").is_null())
+                        .count() as f64,
                 )
             }
         };
@@ -550,9 +597,9 @@ impl UsageLedger {
 
     /// `rootExhaustion`.
     fn exhaustion(&self, root: &Value) -> Option<Exhaustion> {
-        let root_id = root["rootId"].as_str().unwrap_or_default();
-        let count = root["turns"]["count"].as_f64().unwrap_or(0.0);
-        let tokens = root["turns"]["tokens"].as_f64().unwrap_or(0.0);
+        let root_id = root.at("rootId").as_str().unwrap_or_default();
+        let count = root.at("turns").at("count").as_f64().unwrap_or(0.0);
+        let tokens = root.at("turns").at("tokens").as_f64().unwrap_or(0.0);
         let cap = self.token_cap(root);
         let advice = "No further model work is admitted for this root; answer with what you have.";
         let max_turns = finite_limit(self.limits.max_total_turns);
@@ -578,8 +625,8 @@ impl UsageLedger {
         }
         if let Some(max_cost) = self.limits.max_cost_usd {
             let cost = self.spend(root, true);
-            let unknown = cost["unknownPricedCalls"].as_f64().unwrap_or(0.0);
-            let spent = cost["spentUsd"].as_f64().unwrap_or(0.0);
+            let unknown = cost.at("unknownPricedCalls").as_f64().unwrap_or(0.0);
+            let spent = cost.at("spentUsd").as_f64().unwrap_or(0.0);
             if unknown > 0.0 {
                 return Some(Exhaustion {
                     kind: "cost",
@@ -608,11 +655,14 @@ impl UsageLedger {
     fn call_ceiling(&self, root: &Value, kind: &str) -> Option<String> {
         let ceiling = *self.limits.max_calls.get(kind)?;
         let used = calls_of_kind(root, kind);
-        let variable = RESERVABLE_KINDS.iter().find(|(k, _)| *k == kind).map_or("", |(_, v)| v);
+        let variable = RESERVABLE_KINDS
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or("", |(_, v)| v);
         (used >= ceiling).then(|| {
             format!(
                 "Usage call ceiling reached for root {}: {used} of {ceiling} {kind} calls admitted (rootBudget.maxCalls.{kind}, {variable}). No further {kind} calls are admitted for this root; answer with what you have.",
-                root["rootId"].as_str().unwrap_or_default()
+                root.at("rootId").as_str().unwrap_or_default()
             )
         })
     }
@@ -622,12 +672,16 @@ impl UsageLedger {
     fn crosses(&self, root: &Value, estimate: Option<f64>, unit: &str) -> Option<String> {
         let cap = self.limits.max_cost_usd?;
         let estimate = estimate.filter(|e| e.is_finite() && *e > 0.0)?;
-        let spent = self.spend(root, true)["spentUsd"].as_f64().unwrap_or(0.0);
+        let spent = self
+            .spend(root, true)
+            .at("spentUsd")
+            .as_f64()
+            .unwrap_or(0.0);
         let usd = |n: f64| jsrt::number::to_string((n * 1e6).round() / 1e6);
         (spent + estimate > cap).then(|| {
             format!(
                 "Usage cost stop-line for root {}: {unit} is estimated at ${}, and ${} of the ${} cap is spent (${} left), so it would cross the cap (ULTRON_MAX_COST_USD); it was not started. Plan smaller work or ask the user to raise the cap.",
-                root["rootId"].as_str().unwrap_or_default(),
+                root.at("rootId").as_str().unwrap_or_default(),
                 usd(estimate),
                 usd(spent),
                 usd(cap),
@@ -638,10 +692,17 @@ impl UsageLedger {
 
     /// The stop-line for work admitted outside this ledger (a workflow's subagent node): the refusal text when
     /// `estimate` would cross the cost cap of `root_id`. A refusal is reported like a refused reservation.
-    pub fn stop_line(&self, root_id: Option<&str>, estimate: f64, unit: &str) -> Result<Option<String>, String> {
+    pub fn stop_line(
+        &self,
+        root_id: Option<&str>,
+        estimate: f64,
+        unit: &str,
+    ) -> Result<Option<String>, String> {
         let id = root_id.unwrap_or(&self.root_id).to_string();
         let crossing = self.step(|state| {
-            let root = state.document["roots"]
+            let root = state
+                .document
+                .at("roots")
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| empty_root(&id));
@@ -664,38 +725,72 @@ impl UsageLedger {
         Ok(())
     }
 
-    fn validate_reserve_request(&self, state: &State, request: &ReserveRequest) -> Result<String, String> {
-        let root_id = request.root_id.clone().unwrap_or_else(|| self.root_id.clone());
+    fn validate_reserve_request(
+        &self,
+        state: &State,
+        request: &ReserveRequest,
+    ) -> Result<String, String> {
+        let root_id = request
+            .root_id
+            .clone()
+            .unwrap_or_else(|| self.root_id.clone());
         if root_id.trim().is_empty() || root_id.contains('\0') {
             return Err("Usage rootId must be a nonempty string without NUL".into());
         }
-        if !state.document["roots"][&root_id]["imported"].is_null() {
+        if !state
+            .document
+            .at("roots")
+            .at(&root_id)
+            .at("imported")
+            .is_null()
+        {
             return Err(format!("Usage root {root_id} is an imported history root"));
         }
-        if !RESERVABLE_KINDS.iter().any(|(kind, _)| *kind == request.kind) {
+        if !RESERVABLE_KINDS
+            .iter()
+            .any(|(kind, _)| *kind == request.kind)
+        {
             return Err("Invalid usage kind".into());
         }
-        if request.request_key.as_ref().is_some_and(|k| k.trim().is_empty()) {
+        if request
+            .request_key
+            .as_ref()
+            .is_some_and(|k| k.trim().is_empty())
+        {
             return Err("Usage requestKey is empty".into());
         }
-        if request.budget_id.as_ref().is_some_and(|k| k.trim().is_empty()) {
+        if request
+            .budget_id
+            .as_ref()
+            .is_some_and(|k| k.trim().is_empty())
+        {
             return Err("Usage budgetId is empty".into());
         }
         Self::validate_reserve_timing(request)?;
         Ok(root_id)
     }
 
-    fn ensure_root_started(&self, state: &mut State, root_id: &str, root: &mut Value, now: f64, goal: bool) {
-        if !root["startedAt"].is_null() {
+    fn ensure_root_started(
+        &self,
+        state: &mut State,
+        root_id: &str,
+        root: &mut Value,
+        now: f64,
+        goal: bool,
+    ) {
+        if !root.at("startedAt").is_null() {
             return;
         }
-        root["startedAt"] = json::number(now);
-        root["deadlineAt"] = match self.limits.max_wall_ms.filter(|_| !goal) {
+        root.set("startedAt", json::number(now));
+        let deadline = match self.limits.max_wall_ms.filter(|_| !goal) {
             Some(wall) => json::number(now + wall as f64),
             None => Value::Null,
         };
-        if state.document["roots"].get(root_id).is_some() {
-            state.document["roots"][root_id] = root.clone();
+        root.set("deadlineAt", deadline);
+        if state.document.at("roots").get(root_id).is_some()
+            && let Some(roots) = state.document.get_mut("roots")
+        {
+            roots.set(root_id, root.clone());
         }
     }
 
@@ -708,7 +803,8 @@ impl UsageLedger {
             return Err(self.refused(reached));
         }
         let unit = format!("this {}", request.kind);
-        if model_work && let Some(crossing) = self.crosses(root, request.estimated_cost_usd, &unit) {
+        if model_work && let Some(crossing) = self.crosses(root, request.estimated_cost_usd, &unit)
+        {
             return Err(self.refused(crossing));
         }
         Ok(())
@@ -722,16 +818,26 @@ impl UsageLedger {
         now: f64,
         goal: bool,
     ) -> Result<Option<f64>, String> {
-        let root_deadline = root["deadlineAt"].as_f64();
+        let root_deadline = root.at("deadlineAt").as_f64();
         if root_deadline.is_some_and(|d| now >= d) {
             return Err(self.refused(format!("Usage wall deadline exceeded for root {root_id}")));
         }
-        let admitted = reservations_of(root).iter().filter(|r| r["kind"] == "task").count() as f64;
-        if !goal && request.kind == "task" && admitted >= finite_limit(self.limits.max_admitted_tasks) {
-            return Err(self.refused(format!("Usage admitted-task limit exceeded for root {root_id}")));
+        let admitted = reservations_of(root)
+            .iter()
+            .filter(|r| r.at("kind").as_str() == Some("task"))
+            .count() as f64;
+        if !goal
+            && request.kind == "task"
+            && admitted >= finite_limit(self.limits.max_admitted_tasks)
+        {
+            return Err(self.refused(format!(
+                "Usage admitted-task limit exceeded for root {root_id}"
+            )));
         }
         self.check_model_quotas(root, request)?;
-        let asked = request.deadline_at.or_else(|| request.timeout_ms.map(|t| now + t));
+        let asked = request
+            .deadline_at
+            .or_else(|| request.timeout_ms.map(|t| now + t));
         let deadline = match (asked, root_deadline) {
             (None, root) => root,
             (Some(asked), None) => Some(asked),
@@ -751,7 +857,10 @@ impl UsageLedger {
         deadline: Option<f64>,
     ) -> Value {
         let mut reservation = Map::new();
-        reservation.insert("id".into(), Value::String(Self::mint(state, "ultron-usage-")));
+        reservation.insert(
+            "id".into(),
+            Value::String(Self::mint(state, "ultron-usage-")),
+        );
         reservation.insert("rootId".into(), Value::String(root_id.to_string()));
         reservation.insert("kind".into(), Value::String(request.kind.clone()));
         for (key, value) in [
@@ -773,12 +882,16 @@ impl UsageLedger {
     pub fn reserve(&self, request: &ReserveRequest) -> Result<Reservation, String> {
         self.step(|state| {
             let root_id = self.validate_reserve_request(state, request)?;
-            let mut root = state.document["roots"]
+            let mut root = state
+                .document
+                .at("roots")
                 .get(&root_id)
                 .cloned()
                 .unwrap_or_else(|| empty_root(&root_id));
             if let Some(key) = &request.request_key
-                && let Some(existing) = reservations_of(&root).iter().find(|r| r["requestKey"] == key.as_str())
+                && let Some(existing) = reservations_of(&root)
+                    .iter()
+                    .find(|r| r.at("requestKey").as_str() == Some(key.as_str()))
             {
                 return Ok(Reservation(existing.clone()));
             }
@@ -786,11 +899,14 @@ impl UsageLedger {
             let goal = root_id.starts_with(GOAL_USAGE_ROOT_PREFIX);
             self.ensure_root_started(state, &root_id, &mut root, now, goal);
             let deadline = self.check_reserve_limits(&root_id, &root, request, now, goal)?;
-            let reservation = Self::build_reservation_entry(state, &root_id, request, now, deadline);
-            if let Some(list) = root["reservations"].as_array_mut() {
+            let reservation =
+                Self::build_reservation_entry(state, &root_id, request, now, deadline);
+            if let Some(list) = root.get_mut("reservations").and_then(Value::as_array_mut) {
                 list.push(reservation.clone());
             }
-            state.document["roots"][&root_id] = root;
+            if let Some(roots) = state.document.get_mut("roots") {
+                roots.set(&root_id, root);
+            }
             self.write(state)?;
             Ok(Reservation(reservation))
         })
@@ -805,12 +921,21 @@ impl UsageLedger {
     ) -> Result<(), String> {
         self.step(|state| {
             let root_id = reservation.root_id().to_string();
-            let Some(root) = state.document["roots"].get_mut(&root_id) else {
+            let Some(root) = state
+                .document
+                .get_mut("roots")
+                .and_then(|r| r.get_mut(&root_id))
+            else {
                 return Err("Unknown usage root".into());
             };
-            let index = reservations_of(root).iter().position(|r| r["id"] == reservation.id());
+            let index = reservations_of(root)
+                .iter()
+                .position(|r| r.at("id").as_str() == Some(reservation.id()));
             let Some(index) = index else {
-                if calls_of(root).iter().any(|c| c["reservationId"] == reservation.id()) {
+                if calls_of(root)
+                    .iter()
+                    .any(|c| c.at("reservationId").as_str() == Some(reservation.id()))
+                {
                     return Ok(());
                 }
                 return Err("Unknown usage reservation".into());
@@ -821,16 +946,21 @@ impl UsageLedger {
             }
             let now = (self.now)();
             let active = reservations_of(root)[index].clone();
-            let admitted = active["admittedAt"].as_f64().unwrap_or(0.0);
+            let admitted = active.at("admittedAt").as_f64().unwrap_or(0.0);
             let measured = normalize_measurement(usage, (now - admitted).max(0.0))?;
             let id = Self::mint(state, "ultron-usage-call-");
-            let root = &mut state.document["roots"][&root_id];
             let call = call_from(&active, id, now, status, measured, true);
-            if let Some(list) = root["reservations"].as_array_mut() {
-                list.remove(index);
-            }
-            if let Some(list) = root["calls"].as_array_mut() {
-                list.push(call);
+            if let Some(root) = state
+                .document
+                .get_mut("roots")
+                .and_then(|r| r.get_mut(&root_id))
+            {
+                if let Some(list) = root.get_mut("reservations").and_then(Value::as_array_mut) {
+                    list.remove(index);
+                }
+                if let Some(list) = root.get_mut("calls").and_then(Value::as_array_mut) {
+                    list.push(call);
+                }
             }
             self.write(state)
         })
@@ -839,12 +969,12 @@ impl UsageLedger {
     pub fn status(&self, root_id: Option<&str>) -> Result<Value, String> {
         let root_id = root_id.unwrap_or(&self.root_id).to_string();
         self.step(|state| {
-            let root = state.document["roots"]
+            let root = state.document.at("roots")
                 .get(&root_id)
                 .cloned()
                 .unwrap_or_else(|| empty_root(&root_id));
             let now = (self.now)();
-            let deadline = root["deadlineAt"].as_f64();
+            let deadline = root.at("deadlineAt").as_f64();
             let cap = self.token_cap(&root);
             let limit = |n: Option<u64>| n.map_or(Value::Null, |n| json::number(n as f64));
             let mut status = json!({
@@ -858,27 +988,29 @@ impl UsageLedger {
                 },
                 "cost": self.spend(&root, true),
                 "turns": {
-                    "turns": json::number(root["turns"]["count"].as_f64().unwrap_or(0.0)),
-                    "tokens": json::number(root["turns"]["tokens"].as_f64().unwrap_or(0.0)),
+                    "turns": json::number(root.at("turns").at("count").as_f64().unwrap_or(0.0)),
+                    "tokens": json::number(root.at("turns").at("tokens").as_f64().unwrap_or(0.0)),
                     "maxTotalTurns": limit(self.limits.max_total_turns),
                     "maxTotalTokens": if cap.is_finite() { json::number(cap) } else { Value::Null },
                 },
-                "admittedTasks": reservations_of(&root).iter().filter(|r| r["kind"] == "task").count(),
+                "admittedTasks": reservations_of(&root).iter().filter(|r| r.at("kind").as_str() == Some("task")).count(),
                 "activeReservations": reservations_of(&root).len(),
-                "startedAt": root["startedAt"],
-                "deadlineAt": root["deadlineAt"],
+                "startedAt": root.at("startedAt"),
+                "deadlineAt": root.at("deadlineAt"),
                 "remainingWallMs": deadline.map_or(Value::Null, |d| json::number((d - now).max(0.0))),
                 "usage": totals(calls_of(&root)),
-                "reservations": root["reservations"],
+                "reservations": root.at("reservations"),
                 "session": self.session_totals(&state.document),
             });
             if !self.limits.max_calls.is_empty() {
-                status["limits"]["maxCalls"] = json!(self.limits.max_calls);
-                status["calls"] = RESERVABLE_KINDS
+                if let Some(limits_obj) = status.get_mut("limits") {
+                    limits_obj.set("maxCalls", json!(self.limits.max_calls));
+                }
+                let calls: Map = RESERVABLE_KINDS
                     .iter()
                     .map(|(kind, _)| (kind.to_string(), json!(calls_of_kind(&root, kind))))
-                    .collect::<Map<String, Value>>()
-                    .into();
+                    .collect();
+                status.set("calls", Value::Object(calls));
             }
             Ok(status)
         })
@@ -900,24 +1032,26 @@ impl UsageLedger {
     ) -> Result<(), String> {
         let id = root_id.unwrap_or(&self.root_id).to_string();
         self.step(|state| {
-            let mut root = state.document["roots"]
+            let mut root = state.document.at("roots")
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| empty_root(&id));
-            if !root["imported"].is_null() {
+            if !root.at("imported").is_null() {
                 return Ok(());
             }
             let ok = |n: Option<f64>| n.filter(|n| n.is_finite() && *n >= 0.0);
-            let turns = &root["turns"];
+            let turns = &root.at("turns");
             let next = json!({
-                "count": json::number(turns["count"].as_f64().unwrap_or(0.0) + 1.0),
-                "tokens": json::number(turns["tokens"].as_f64().unwrap_or(0.0) + ok(total_tokens).unwrap_or(0.0)),
+                "count": json::number(turns.at("count").as_f64().unwrap_or(0.0) + 1.0),
+                "tokens": json::number(turns.at("tokens").as_f64().unwrap_or(0.0) + ok(total_tokens).unwrap_or(0.0)),
                 "lastAt": json::number((self.now)()),
-                "cost": json::number(turns["cost"].as_f64().unwrap_or(0.0) + ok(cost).unwrap_or(0.0)),
-                "unpriced": json::number(turns["unpriced"].as_f64().unwrap_or(0.0) + if ok(cost).is_some() { 0.0 } else { 1.0 }),
+                "cost": json::number(turns.at("cost").as_f64().unwrap_or(0.0) + ok(cost).unwrap_or(0.0)),
+                "unpriced": json::number(turns.at("unpriced").as_f64().unwrap_or(0.0) + if ok(cost).is_some() { 0.0 } else { 1.0 }),
             });
-            root["turns"] = next;
-            state.document["roots"][&id] = root;
+            root.set("turns", next);
+            if let Some(roots) = state.document.get_mut("roots") {
+                roots.set(&id, root);
+            }
             if self.keep_turns || self.enforces_tree() {
                 self.write(state)?;
             }
@@ -934,7 +1068,13 @@ impl UsageLedger {
             return Ok(None);
         }
         let id = root_id.unwrap_or(&self.root_id).to_string();
-        self.step(|state| Ok(state.document["roots"].get(&id).and_then(|root| self.exhaustion(root))))
+        self.step(|state| {
+            Ok(state
+                .document
+                .at("roots")
+                .get(&id)
+                .and_then(|root| self.exhaustion(root)))
+        })
     }
 
     /// Why a completion may not re-invoke `root_id` (the async-event dispatcher's `refuse` in session-worker.ts): a
@@ -946,11 +1086,17 @@ impl UsageLedger {
             return Ok(Some(exhausted));
         }
         let status = self.status(Some(root_id))?;
-        if let Some(cap) = status["cost"]["maxCostUsd"].as_f64() {
-            let spent = status["cost"]["spentUsd"].as_f64().unwrap_or(0.0);
-            let unknown = status["cost"]["unknownPricedCalls"].as_f64().unwrap_or(0.0);
+        if let Some(cap) = status.at("cost").at("maxCostUsd").as_f64() {
+            let spent = status.at("cost").at("spentUsd").as_f64().unwrap_or(0.0);
+            let unknown = status
+                .at("cost")
+                .at("unknownPricedCalls")
+                .as_f64()
+                .unwrap_or(0.0);
             if spent >= cap || unknown > 0.0 {
-                return Ok(Some(format!("cost cap of {root_id} reached or unenforceable")));
+                return Ok(Some(format!(
+                    "cost cap of {root_id} reached or unenforceable"
+                )));
             }
         }
         Ok(None)
@@ -959,13 +1105,15 @@ impl UsageLedger {
     pub fn remaining(&self, root_id: Option<&str>) -> Result<Remaining, String> {
         let id = root_id.unwrap_or(&self.root_id).to_string();
         self.step(|state| {
-            let root = state.document["roots"]
+            let root = state
+                .document
+                .at("roots")
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| empty_root(&id));
             let cap = self.token_cap(&root);
-            let turns = root["turns"]["count"].as_f64().unwrap_or(0.0);
-            let tokens = root["turns"]["tokens"].as_f64().unwrap_or(0.0);
+            let turns = root.at("turns").at("count").as_f64().unwrap_or(0.0);
+            let tokens = root.at("turns").at("tokens").as_f64().unwrap_or(0.0);
             Ok(Remaining {
                 turns_left: self
                     .limits
@@ -979,19 +1127,27 @@ impl UsageLedger {
 
     fn session_totals(&self, document: &Value) -> Value {
         let history = document.get("history");
-        let mut usage = history.map_or_else(|| totals(&[]), |h| h["usage"].clone());
-        let mut spent = history.and_then(|h| h["spentUsd"].as_f64()).unwrap_or(0.0);
-        let mut unknown = history.and_then(|h| h["unknownPricedCalls"].as_f64()).unwrap_or(0.0);
-        let roots = document["roots"].as_object().cloned().unwrap_or_default();
+        let mut usage = history.map_or_else(|| totals(&[]), |h| h.at("usage").clone());
+        let mut spent = history
+            .and_then(|h| h.at("spentUsd").as_f64())
+            .unwrap_or(0.0);
+        let mut unknown = history
+            .and_then(|h| h.at("unknownPricedCalls").as_f64())
+            .unwrap_or(0.0);
+        let roots = document
+            .at("roots")
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         for root in roots.values() {
             usage = merge_totals(&usage, &totals(calls_of(root)));
             let cost = self.spend(root, true);
-            spent += cost["spentUsd"].as_f64().unwrap_or(0.0);
-            unknown += cost["unknownPricedCalls"].as_f64().unwrap_or(0.0);
+            spent += cost.at("spentUsd").as_f64().unwrap_or(0.0);
+            unknown += cost.at("unknownPricedCalls").as_f64().unwrap_or(0.0);
         }
         json!({
             "roots": roots.len(),
-            "foldedRoots": history.and_then(|h| h["roots"].as_f64()).map_or(json!(0), json::number),
+            "foldedRoots": history.and_then(|h| h.at("roots").as_f64()).map_or(json!(0), json::number),
             "usage": usage,
             "spentUsd": json::number(spent),
             "unknownPricedCalls": json::number(unknown),
@@ -1009,7 +1165,7 @@ impl UsageLedger {
             if root_id.trim().is_empty() || root_id.contains('\0') {
                 return Err("Usage rootId must be a nonempty string without NUL".into());
             }
-            if state.document["roots"].get(root_id).is_some() {
+            if state.document.at("roots").get(root_id).is_some() {
                 return Ok(());
             }
             let mut stored = Vec::new();
@@ -1023,10 +1179,15 @@ impl UsageLedger {
                 }));
             }
             let started = calls.iter().map(|(at, _, _)| *at).reduce(f64::min);
-            state.document["roots"][root_id] = json!({
-                "rootId": root_id, "startedAt": known(started), "deadlineAt": known(started),
-                "reservations": [], "calls": stored, "imported": { "source": source, "entries": calls.len() },
-            });
+            if let Some(roots) = state.document.get_mut("roots") {
+                roots.set(
+                    root_id,
+                    json!({
+                        "rootId": root_id, "startedAt": known(started), "deadlineAt": known(started),
+                        "reservations": [], "calls": stored, "imported": { "source": source, "entries": calls.len() },
+                    }),
+                );
+            }
             self.write(state)
         })
     }
@@ -1036,24 +1197,29 @@ impl UsageLedger {
         self.step(|state| {
             let now = (self.now)();
             let mut changed = false;
-            let ids: Vec<String> = state.document["roots"]
+            let ids: Vec<String> = state
+                .document
+                .at("roots")
                 .as_object()
-                .map_or_default(|roots| roots.keys().cloned().collect());
+                .map_or_else(Default::default, |roots| roots.keys().cloned().collect());
             for root_id in ids {
-                let abandoned: Vec<Value> = reservations_of(&state.document["roots"][&root_id])
-                    .iter()
-                    .filter(|r| {
-                        let owner = if r["kind"] == "task" {
-                            &r["taskId"]
-                        } else {
-                            &r["parentTaskId"]
-                        };
-                        owner.as_str().is_none_or(|id| !active.iter().any(|a| a == id))
-                    })
-                    .cloned()
-                    .collect();
+                let abandoned: Vec<Value> =
+                    reservations_of(state.document.at("roots").at(&root_id))
+                        .iter()
+                        .filter(|r| {
+                            let owner = if r.at("kind").as_str() == Some("task") {
+                                r.at("taskId")
+                            } else {
+                                r.at("parentTaskId")
+                            };
+                            owner
+                                .as_str()
+                                .is_none_or(|id| !active.iter().any(|a| a == id))
+                        })
+                        .cloned()
+                        .collect();
                 for reservation in abandoned {
-                    let admitted = reservation["admittedAt"].as_f64().unwrap_or(0.0);
+                    let admitted = reservation.at("admittedAt").as_f64().unwrap_or(0.0);
                     let id = Self::mint(state, "ultron-usage-call-");
                     let call = call_from(
                         &reservation,
@@ -1063,12 +1229,19 @@ impl UsageLedger {
                         normalize_measurement(None, (now - admitted).max(0.0))?,
                         false,
                     );
-                    let root = &mut state.document["roots"][&root_id];
-                    if let Some(list) = root["reservations"].as_array_mut() {
-                        list.retain(|r| r["id"] != reservation["id"]);
-                    }
-                    if let Some(list) = root["calls"].as_array_mut() {
-                        list.push(call);
+                    if let Some(root) = state
+                        .document
+                        .get_mut("roots")
+                        .and_then(|r| r.get_mut(&root_id))
+                    {
+                        if let Some(list) =
+                            root.get_mut("reservations").and_then(Value::as_array_mut)
+                        {
+                            list.retain(|r| r.at("id") != reservation.at("id"));
+                        }
+                        if let Some(list) = root.get_mut("calls").and_then(Value::as_array_mut) {
+                            list.push(call);
+                        }
                     }
                     changed = true;
                 }
@@ -1083,9 +1256,10 @@ impl UsageLedger {
 
     /// `fold`: idle roots outside the most recently active `detailed_roots` move into `history`.
     fn fold(&self, document: &mut Value) -> bool {
-        let roots: Vec<Value> = document["roots"]
+        let roots: Vec<Value> = document
+            .at("roots")
             .as_object()
-            .map_or_default(|roots| roots.values().cloned().collect());
+            .map_or_else(Default::default, |roots| roots.values().cloned().collect());
         if roots.len() <= self.detailed_roots {
             return false;
         }
@@ -1099,24 +1273,28 @@ impl UsageLedger {
         let recent: Vec<&str> = ranked
             .iter()
             .take(self.detailed_roots)
-            .filter_map(|(_, i)| roots[*i]["rootId"].as_str())
+            .filter_map(|(_, i)| roots[*i].at("rootId").as_str())
             .collect();
         let mut folded = false;
         for root in &roots {
-            let id = root["rootId"].as_str().unwrap_or_default();
+            let id = root.at("rootId").as_str().unwrap_or_default();
             if recent.contains(&id) || id == self.root_id || !reservations_of(root).is_empty() {
                 continue;
             }
-            if root["imported"].is_null() && root["deadlineAt"].as_f64().is_some_and(|d| now < d) {
+            if root.at("imported").is_null()
+                && root.at("deadlineAt").as_f64().is_some_and(|d| now < d)
+            {
                 continue;
             }
             if document.get("history").is_none() {
-                document["history"] = empty_history();
+                document.set("history", empty_history());
             }
             let spend = self.spend(root, false);
-            fold_root(&mut document["history"], root, &spend);
-            if let Some(map) = document["roots"].as_object_mut() {
-                map.shift_remove(id);
+            if let Some(history) = document.get_mut("history") {
+                fold_root(history, root, &spend);
+            }
+            if let Some(map) = document.get_mut("roots").and_then(Value::as_object_mut) {
+                map.remove(id);
             }
             folded = true;
         }

@@ -11,9 +11,9 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use indexmap::IndexMap;
-use regex::Regex;
-use serde::Serialize;
+use ai::OrderedMap;
+use ultron_json::impl_json_struct;
+use ultron_regex::Regex;
 
 /// One source: a label for the review body (`#2931`, or a short commit) and its diff (first parent to commit).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -29,15 +29,18 @@ pub struct PromotionSource {
     pub context_differs: HashSet<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Missing {
     pub path: String,
     pub lines: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(Missing {
+    required path: "path",
+    required lines: "lines",
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PromotionDelta {
     /// The pull request diff without the lines the sources change the same way.
     pub diff: String,
@@ -54,13 +57,28 @@ pub struct PromotionDelta {
     pub missing: Vec<Missing>,
 }
 
+impl_json_struct!(PromotionDelta {
+    required diff: "diff",
+    required sources: "sources",
+    required carried_lines: "carriedLines",
+    required carried_files: "carriedFiles",
+    required context_files: "contextFiles",
+    required missing: "missing",
+});
+
 /// A commit of the pull request: its sha, subject and full message.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommitMessage {
     pub sha: String,
     pub subject: String,
     pub message: String,
 }
+
+impl_json_struct!(CommitMessage {
+    required sha: "sha",
+    required subject: "subject",
+    required message: "message",
+});
 
 /// `git log --format=%H%x1f%s%x1f%B%x1e` output as commits.
 pub fn parse_commits(out: &str) -> Vec<CommitMessage> {
@@ -105,7 +123,8 @@ pub fn cherry_sources(commits: &[CommitMessage]) -> Vec<String> {
         let source = TRAILER
             .captures_iter(&commit.message)
             .last()
-            .map(|captures| captures[1].to_string());
+            .and_then(|captures| captures.get(1))
+            .map(|matched| matched.as_str().to_string());
         if let Some(source) = source
             && !out.contains(&source)
         {
@@ -120,7 +139,8 @@ pub fn source_label(subject: &str, sha: &str) -> String {
     let number = MERGE_SUBJECT
         .captures(subject)
         .or_else(|| SQUASH_SUBJECT.captures(subject))
-        .map(|captures| captures[1].to_string());
+        .and_then(|captures| captures.get(1))
+        .map(|matched| matched.as_str().to_string());
     match number {
         Some(number) => format!("#{number}"),
         None => format!("`{}`", sha.chars().take(7).collect::<String>()),
@@ -179,7 +199,12 @@ fn parse_diff(text: &str) -> Vec<FileDiff> {
     for line in lines {
         if line.starts_with("diff --git ") {
             let paths = GIT_PATHS.captures(line);
-            let path = |group: usize| paths.as_ref().map_or(String::new(), |c| c[group].to_string());
+            let path = |group: usize| {
+                paths
+                    .as_ref()
+                    .and_then(|c| c.get(group))
+                    .map_or(String::new(), |m| m.as_str().to_string())
+            };
             files.push(FileDiff {
                 header: vec![line.to_string()],
                 old_path: path(1),
@@ -193,9 +218,9 @@ fn parse_diff(text: &str) -> Vec<FileDiff> {
         };
         if let Some(header) = HUNK.captures(line) {
             file.hunks.push(Hunk {
-                old_start: header[1].parse().unwrap_or(0),
-                new_start: header[3].parse().unwrap_or(0),
-                tail: header[5].to_string(),
+                old_start: header.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0),
+                new_start: header.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0),
+                tail: header.get(5).map_or(String::new(), |m| m.as_str().to_string()),
                 lines: Vec::new(),
             });
             continue;
@@ -218,10 +243,10 @@ fn parse_diff(text: &str) -> Vec<FileDiff> {
 
 /// The new-file lines a diff adds, by path, as inclusive ranges; a removal marks the line it left off at. A
 /// re-review tells what changed since the last review from code that review already read with it.
-pub fn changed_new_lines(diff: &str) -> IndexMap<String, Vec<(i64, i64)>> {
-    let mut out: IndexMap<String, Vec<(i64, i64)>> = IndexMap::new();
+pub fn changed_new_lines(diff: &str) -> OrderedMap<String, Vec<(i64, i64)>> {
+    let mut out: OrderedMap<String, Vec<(i64, i64)>> = OrderedMap::new();
     for file in parse_diff(diff) {
-        let ranges = out.entry(file.new_path.clone()).or_default();
+        let mut ranges = out.get(&file.new_path).cloned().unwrap_or_default();
         for hunk in &file.hunks {
             let mut line = hunk.new_start;
             for text in &hunk.lines {
@@ -241,24 +266,31 @@ pub fn changed_new_lines(diff: &str) -> IndexMap<String, Vec<(i64, i64)>> {
                 }
             }
         }
+        if !ranges.is_empty() {
+            out.insert(file.new_path.clone(), ranges);
+        }
     }
-    out.retain(|_, ranges| !ranges.is_empty());
     out
 }
 
-type Counts = IndexMap<String, IndexMap<String, u64>>;
+type Counts = OrderedMap<String, OrderedMap<String, u64>>;
 
 fn add(counts: &mut Counts, path: &str, line: &str, n: u64) {
-    *counts
-        .entry(path.to_string())
-        .or_default()
-        .entry(line.to_string())
-        .or_insert(0) += n;
+    let path_key = path.to_string();
+    let line_key = line.to_string();
+    if !counts.contains_key(&path_key) {
+        counts.insert(path_key.clone(), OrderedMap::new());
+    }
+    let lines = counts.get_mut(&path_key).expect("just inserted");
+    let next = lines.get(&line_key).copied().unwrap_or(0) + n;
+    lines.insert(line_key, next);
 }
 
 /// Take one `line` of `path` from the counts: whether there was one.
 fn take(counts: &mut Counts, path: &str, line: &str) -> bool {
-    match counts.get_mut(path).and_then(|lines| lines.get_mut(line)) {
+    let path_key = path.to_string();
+    let line_key = line.to_string();
+    match counts.get_mut(&path_key).and_then(|lines| lines.get_mut(&line_key)) {
         Some(count) if *count > 0 => {
             *count -= 1;
             true

@@ -13,8 +13,8 @@ mod types;
 use std::fs;
 use std::path::Path;
 
-use regex::Regex;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
+use ultron_regex::Regex;
 
 use crate::cache::HotCache;
 use crate::index::SearchIndex;

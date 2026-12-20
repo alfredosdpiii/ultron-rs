@@ -1,0 +1,17 @@
+[package]
+name = "ultron_loki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "loki"
+
+[dependencies]
+proc_shim = { path = "../../ffi/proc_shim" }
+ultron_hash = { path = "../ultron_hash" }
+ultron_json = { path = "../ultron_json" }
+ultron_regex = { path = "../ultron_regex" }
+
+[lints]
+workspace = true

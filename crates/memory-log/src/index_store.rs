@@ -243,7 +243,10 @@ impl Snapshot {
                 CHUNK,
                 Section::new(&self.file, layout.dict_off(), layout.term_count * DICT_ENTRY_LEN),
             ),
-            blob: BufReader::with_capacity(CHUNK, Section::new(&self.file, layout.blob_off(), layout.blob_len)),
+            blob: BufReader::with_capacity(
+                CHUNK,
+                Section::new(&self.file, layout.blob_off(), layout.blob_len),
+            ),
             postings: BufReader::with_capacity(
                 CHUNK,
                 Section::new(&self.file, layout.postings_off(), layout.postings_count * POSTING_LEN),
@@ -378,7 +381,10 @@ impl LegacyTerm {
 
 /// Reads the legacy header into a `Directory` and only locates each term's postings, so peak memory stays near the
 /// size of the term dictionary rather than the whole index.
-fn scan_legacy(file: &File, summaries: &HashMap<String, String>) -> Option<(Directory, Vec<LegacyTerm>, Vec<u8>)> {
+fn scan_legacy(
+    file: &File,
+    summaries: &HashMap<String, String>,
+) -> Option<(Directory, Vec<LegacyTerm>, Vec<u8>)> {
     let file_len = file.metadata().ok()?.len();
     let mut fields = Fields::new(BufReader::with_capacity(CHUNK, file), file_len);
     if &fields.bytes::<8>()? != LEGACY_MAGIC {

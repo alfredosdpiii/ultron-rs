@@ -1,0 +1,18 @@
+[package]
+name = "ultron-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lib]
+name = "ultron_assets"
+
+[features]
+rattle = []
+
+[build-dependencies]
+ultron_hash = { path = "../../libs/ultron_hash" }
+
+[lints]
+workspace = true

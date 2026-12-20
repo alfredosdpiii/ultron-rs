@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use inference::{Frames, Inference, ModelSettings};
 use kernel::{HostHandler, Kernel, KernelOptions, LimitOverrides, Signal};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// The engine's session files (frame traces of earlier runs) are kept this long.
 pub const SESSION_RETENTION: Duration = Duration::from_hours(168);
@@ -104,7 +104,7 @@ impl ai::Transport for RetryingTransport {
                     AttemptOutcome::Done(result) => return result,
                     AttemptOutcome::Retry => {
                         attempt += 1;
-                        tokio::time::sleep(Duration::from_millis(self.policy.delay_ms(attempt))).await;
+                        ultron_async::sleep(Duration::from_millis(self.policy.delay_ms(attempt))).await;
                     }
                 }
             }
@@ -221,7 +221,7 @@ struct RouterOptions {
 struct Refuse;
 
 impl HostHandler for Refuse {
-    fn handle(&self, kind: &str, _payload: Map<String, Value>, _signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _payload: Map, _signal: &Signal) -> Result<Value, String> {
         Err(format!("{kind} is not available to the review engine"))
     }
 }
@@ -231,7 +231,7 @@ const INFERENCE_REQUESTS: [&str; 5] = ["rlm.map", "rlm.infer", "rlm.load", "rlm.
 impl Router {
     /// The model a request's frames run on: the one it names, else the frame model (`ULTRON_RLM_FRAME_MODEL`,
     /// then `rlm.frameModel`), else the engine's.
-    fn model_of(&self, payload: &Map<String, Value>) -> String {
+    fn model_of(&self, payload: &Map) -> String {
         if let Some(model) = payload.get("model").and_then(Value::as_str) {
             return model.to_string();
         }
@@ -269,7 +269,7 @@ impl Router {
 }
 
 impl HostHandler for Router {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         if !INFERENCE_REQUESTS.contains(&kind) {
             return Refuse.handle(kind, payload, signal);
         }
@@ -353,7 +353,7 @@ impl KernelEngine {
 
 /// The cell that runs one review: the spec and result paths as JSON strings, which Python reads as literals.
 fn review_cell(spec_path: &str, result_path: &str) -> String {
-    let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    let quote = |text: &str| ultron_json::stringify_exact(&Value::String(text.to_string()));
     format!(
         "import autoreview_api\nawait autoreview_api.run_file(rlm, {}, {})",
         quote(spec_path),
@@ -441,7 +441,7 @@ impl ReviewEngine for KernelEngine {
         let scratch = Scratch::new()?;
         let spec_path = scratch.0.join("spec.json");
         let result_path = scratch.0.join("result.json");
-        write_private(&spec_path, &spec.to_string())?;
+        write_private(&spec_path, &ultron_json::stringify_exact(spec))?;
         let mut options = KernelOptions::new(self.dir.join("work"), &self.runtime_path);
         options.python = self.python.clone();
         options.limits = LimitOverrides {
@@ -460,7 +460,7 @@ impl ReviewEngine for KernelEngine {
         }
         let text =
             std::fs::read_to_string(&result_path).map_err(|error| format!("the review wrote no result: {error}"))?;
-        let result: Value = serde_json::from_str(&text).map_err(|error| format!("the review's result: {error}"))?;
+        let result = ultron_json::parse(&text).map_err(|error| format!("the review's result: {error}"))?;
         finish_result(result, self.default_model())
     }
 }

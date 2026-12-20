@@ -1,5 +1,7 @@
-//! `ultron-inert-mcp <manifest>`: the inert MCP inventory server of the `claude-subscription` provider, standalone
-//! for this crate's tests (the product runs it as `ultron __internal inert-mcp`).
+//! `ultron-inert-mcp <manifest>`: standalone inert MCP inventory server for
+//! `claude-subscription` provider process tests (`ultron __internal inert-mcp` in the product).
+
+#![forbid(unsafe_code)]
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

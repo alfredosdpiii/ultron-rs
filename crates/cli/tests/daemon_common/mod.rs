@@ -3,7 +3,8 @@
 #![allow(dead_code, reason = "shared test helper used across integration test binaries")]
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ pub const HANG_GUARD: Duration = Duration::from_secs(120);
 pub fn sse(events: &[Value]) -> String {
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -74,7 +75,7 @@ pub fn provider(replies: Vec<String>, delay: Duration) -> Provider {
                 reader.read_exact(&mut body).unwrap();
                 seen.lock()
                     .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    .push(ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null));
                 std::thread::sleep(delay);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -93,13 +94,13 @@ pub const SETTINGS: &str = r#"{"sessionNaming":{"enabled":false},"durable":{"mod
 
 /// A private home: `agent/` (with models.json pointing at the provider), `server/` and `cwd/`.
 pub struct Home {
-    pub tmp: tempfile::TempDir,
+    pub tmp: crate::test_temp::TempDir,
     pub root: PathBuf,
 }
 
 impl Home {
     pub fn new(port: u16) -> Home {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("agent")).unwrap();
         std::fs::create_dir_all(root.join("cwd")).unwrap();
@@ -402,9 +403,7 @@ pub fn assert_none_mentioning(needles: &[PathBuf], timeout: Duration) {
         std::thread::sleep(Duration::from_millis(50));
     }
     for pid in &left {
-        if let Some(pid) = rustix::process::Pid::from_raw(*pid as i32) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        }
+        let _ = proc_shim::kill(*pid as i32, 9);
     }
     assert!(left.is_empty(), "processes left running: {left:?}");
 }

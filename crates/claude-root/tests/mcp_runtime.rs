@@ -15,7 +15,8 @@
 use claude_root::control::{ControlClient, listen};
 use claude_root::mcp_protocol::serve;
 use claude_root::mcp_server::{Running, start};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::RunEnv;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -31,16 +32,16 @@ fn python() -> String {
 }
 
 fn repo() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo")).unwrap()
 }
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
 }
 
 impl Root {
     fn new() -> Root {
-        let dir = tempfile::Builder::new().prefix("ucm-").tempdir_in("/tmp").unwrap();
+        let dir = crate::common::tempdir_in("/tmp", "ucm-").unwrap();
         for sub in ["h", "a", "s", "r", "w", "tmp"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
@@ -123,8 +124,8 @@ impl Server {
         loop {
             let mut text = String::new();
             assert!(self.stdout.read_line(&mut text).unwrap() > 0, "the server closed");
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::parse(&text).unwrap();
+            if message.at("id").as_u64() == Some(id) {
                 return message;
             }
         }
@@ -133,7 +134,7 @@ impl Server {
     /// One cell's result text.
     fn cell(&mut self, code: &str) -> String {
         let reply = self.call("tools/call", json!({"name": "rlm", "arguments": {"code": code}}));
-        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+        reply.at("result").at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 
     fn control(&self, op: &str, fields: Value) -> Result<Value, String> {
@@ -161,7 +162,7 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 }
 
 /// The requests a fake parent server received.
-type Requests = Arc<Mutex<Vec<Map<String, Value>>>>;
+type Requests = Arc<Mutex<Vec<Map>>>;
 
 /// A parent server's control socket that records `child.finish` requests and accepts them.
 fn parent(root: &Root) -> (claude_root::control::ControlServer, Requests) {
@@ -169,7 +170,7 @@ fn parent(root: &Root) -> (claude_root::control::ControlServer, Requests) {
     let record = seen.clone();
     let server = listen(
         &root.path("r/parent.sock"),
-        Arc::new(move |request: Map<String, Value>| {
+        Arc::new(move |request: Map| {
             record.lock().unwrap().push(request);
             Ok(json!({"recorded": true, "status": "blocked"}))
         }),
@@ -311,7 +312,10 @@ fn fake_provider(reply: &'static str) -> (u16, Seen) {
                 reader.read_exact(&mut body).unwrap();
                 seen.lock()
                     .unwrap()
-                    .push((authorization, serde_json::from_slice(&body).unwrap_or(Value::Null)));
+                    .push((
+                        authorization,
+                        ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null),
+                    ));
                 let chunk = |delta: Value, finish: Value| {
                     format!(
                         "data: {}\n\n",
@@ -359,7 +363,7 @@ fn claude_root_mcp_ultron_children_run_on_the_ultron_child_model() {
     assert_eq!(spawned, "groq/llama-3.3-70b-versatile");
     // The child's end waits for the root and leads its next result.
     wait_until("the child's end", || {
-        server.control("status", json!({})).unwrap()["pendingEvents"]
+        server.control("status", json!({})).unwrap().at("pendingEvents")
             .as_u64()
             .unwrap_or(0)
             >= 1
@@ -372,10 +376,10 @@ fn claude_root_mcp_ultron_children_run_on_the_ultron_child_model() {
         .lock()
         .unwrap()
         .iter()
-        .map(|(_, r)| r["model"].clone())
+        .map(|(_, r)| r.at("model").clone())
         .collect();
     assert!(!models.is_empty());
-    assert!(models.iter().all(|m| m == "llama-3.3-70b-versatile"), "{models:?}");
+    assert!(models.iter().all(|m| m.as_str() == Some("llama-3.3-70b-versatile")), "{models:?}");
     server.close();
 }
 
@@ -446,12 +450,12 @@ fn claude_root_mcp_shell_job_ends_lead_the_next_result() {
     let id = started.split(' ').next().unwrap().to_string();
     assert!(started.ends_with(" True"), "{started}");
     let pending = server.inspect("async.pending").unwrap();
-    assert_eq!(pending["jobs"], 1, "{pending}");
-    assert_eq!(pending["pending"], true, "{pending}");
+    assert_eq!(pending.at("jobs").as_u64(), Some(1), "{pending}");
+    assert_eq!(pending.at("pending").as_bool(), Some(true), "{pending}");
     // The job ends once the file it waits for exists.
     std::fs::write(root.path("w/go"), "").unwrap();
     wait_until("the job's end", || {
-        server.control("status", json!({})).unwrap()["pendingEvents"]
+        server.control("status", json!({})).unwrap().at("pendingEvents")
             .as_u64()
             .unwrap_or(0)
             >= 1
@@ -510,7 +514,7 @@ fn claude_root_mcp_signal_shutdown_unregisters_and_closes_the_runtime() {
     assert!(std::os::unix::net::UnixStream::connect(root.path("r/s.sock")).is_err());
     // The runtime is closed: a cell fails instead of running.
     let after = server.call("tools/call", json!({"name": "rlm", "arguments": {"code": "print(x)"}}));
-    assert_eq!(after["result"]["isError"], true, "{after}");
+    assert_eq!(after.at("result").at("isError").as_bool(), Some(true), "{after}");
     // A second shutdown (the disconnect after a signal) does nothing.
     server.running.shutdown();
     server.close();
@@ -521,12 +525,12 @@ fn claude_root_mcp_work_of_a_turn_is_charged_to_that_turns_root() {
     let root = Root::new();
     let mut server = Server::start(&[], root.env(&[]));
     let printed = server.cell("import json\nprint(json.dumps((await agents.status())['usage']))");
-    let turn = server.control("status", json!({})).unwrap()["turn"]
+    let turn = server.control("status", json!({})).unwrap().at("turn")
         .as_str()
         .unwrap()
         .to_string();
-    let usage: Value = serde_json::from_str(&printed).unwrap_or_else(|_| panic!("{printed}"));
-    assert_eq!(usage["rootId"], format!("turn:{turn}"), "{usage}");
+    let usage: Value = ultron_json::parse(&printed).unwrap_or_else(|_| panic!("{printed}"));
+    assert_eq!(usage.at("rootId").as_str(), Some(format!("turn:{turn}").as_str()), "{usage}");
     server.close();
 }
 
@@ -570,21 +574,21 @@ fn claude_root_mcp_loki_setup_note_comes_with_the_session_context_once() {
     wait_until("the .loki commit", || {
         git(&["log", "-1", "--format=%s"]) == "Add Loki guardrails"
     });
-    let sha = git(&["rev-parse", "--short", "HEAD"]);
+    let expected = format!(
+        "Initialized and committed .loki/loki.json in {}.",
+        root.path("w").display()
+    );
     let context = server.control("hook", json!({"event": "session-start"})).unwrap();
-    let text = context["hookSpecificOutput"]["additionalContext"]
+    let text = context
+        .at("hookSpecificOutput")
+        .at("additionalContext")
         .as_str()
         .unwrap_or_default()
         .to_string();
-    assert!(
-        text.ends_with(&format!(
-            "Loki set up and committed ({sha}): .loki/ holds the guardrail engine and policy."
-        )),
-        "{context}"
-    );
+    assert!(text.ends_with(&expected), "{context}");
     // Once: the next user turn does not repeat it.
     let turn = server.control("hook", json!({"event": "user-prompt"})).unwrap();
-    assert!(!turn.to_string().contains("Loki set up"), "{turn}");
+    assert!(!turn.to_string().contains("Initialized and committed"), "{turn}");
     server.close();
 }
 
@@ -609,13 +613,13 @@ fn claude_root_mcp_persona_stop_hook_nudges_announced_steps_until_the_cap() {
     let mut server = Server::start(&[], env);
     assert_eq!(server.cell("print(1)"), "1");
     let socket = || Some(PathBuf::from(server.running.socket()));
-    let input = json!({"session_id": "c1", "transcript_path": transcript, "stop_hook_active": true}).to_string();
+    let input = json!({"session_id": "c1", "transcript_path": transcript.display().to_string(), "stop_hook_active": true}).to_string();
     let hook = |event: &str| {
         let output = claude_root::hooks::run_hook(event, socket(), &input, &*var);
         if output.is_empty() {
             json!({})
         } else {
-            serde_json::from_str::<Value>(&output).unwrap()
+            ultron_json::parse(&output).unwrap()
         }
     };
     for _ in 0..5 {
@@ -659,12 +663,12 @@ fn claude_root_mcp_keep_going_hooks_continue_working_runs_and_survive_a_restart(
     let env = root.env(&[("CLAUDE_CODE_SESSION_ID", "c-keep")]);
     let var = env.var.clone();
     let hook = |server: &Server, event: &str, prompt: &str| {
-        let input = json!({"session_id": "c-keep", "transcript_path": transcript, "prompt": prompt}).to_string();
+        let input = json!({"session_id": "c-keep", "transcript_path": transcript.display().to_string(), "prompt": prompt}).to_string();
         let output = claude_root::hooks::run_hook(event, Some(PathBuf::from(server.running.socket())), &input, &*var);
         if output.is_empty() {
             json!({})
         } else {
-            serde_json::from_str::<Value>(&output).unwrap()
+            ultron_json::parse(&output).unwrap()
         }
     };
     let mut server = Server::start(&[], env.clone());
@@ -675,10 +679,10 @@ fn claude_root_mcp_keep_going_hooks_continue_working_runs_and_survive_a_restart(
     );
     let started = hook(&server, "user-prompt", "port it, I'll be away");
     assert_eq!(
-        started["systemMessage"],
-        "keep-going on: \"i'll be away\" (/keepgoing off ends it)"
+        started.at("systemMessage").as_str(),
+        Some("keep-going on: \"i'll be away\" (/keepgoing off ends it)")
     );
-    let context = started["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    let context = started.at("hookSpecificOutput").at("additionalContext").as_str().unwrap();
     assert!(context.contains(START_TEXT), "{context}");
     assert!(
         context.contains("<persona>\n# Ultron"),
@@ -695,8 +699,8 @@ fn claude_root_mcp_keep_going_hooks_continue_working_runs_and_survive_a_restart(
         "the same session reopened"
     );
     assert_eq!(
-        next.control("keepgoing", json!({})).unwrap()["text"],
-        "Persona is on for this session; keep-going on (1/100 continues, \"i'll be away\")"
+        next.control("keepgoing", json!({})).unwrap().at("text").as_str(),
+        Some("Persona is on for this session; keep-going on (1/100 continues, \"i'll be away\")")
     );
     lines.push(json!({"type": "user", "message": {"role": "user", "content": KEEP_GOING_TEXT}}));
     lines.push(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "mcp__ultron__rlm", "input": {}}]}}));
@@ -711,8 +715,8 @@ fn claude_root_mcp_keep_going_hooks_continue_working_runs_and_survive_a_restart(
     write(&lines);
     assert_eq!(hook(&next, "stop", ""), json!({}));
     assert_eq!(
-        next.control("keepgoing", json!({})).unwrap()["text"],
-        "Persona is on for this session; keep-going off"
+        next.control("keepgoing", json!({})).unwrap().at("text").as_str(),
+        Some("Persona is on for this session; keep-going off")
     );
     next.close();
 }
@@ -776,7 +780,7 @@ fn claude_root_mcp_judge_decide_asks_the_configured_judge_and_records_its_usage(
     let journal = std::fs::read_to_string(&session_path).unwrap();
     let rows: Vec<Value> = journal
         .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| ultron_json::parse(line).ok())
         .filter(|line| line.to_string().contains("\"source\":\"judge\""))
         .collect();
     assert_eq!(rows.len(), 1, "{journal}");
@@ -814,7 +818,7 @@ fn claude_root_mcp_hooks_inject_playbook_and_agy_always_skills() {
             HANG_GUARD,
         )
         .unwrap();
-    let start_ctx = start["hookSpecificOutput"]["additionalContext"]
+    let start_ctx = start.at("hookSpecificOutput").at("additionalContext")
         .as_str()
         .unwrap_or_default();
     assert!(
@@ -831,7 +835,7 @@ fn claude_root_mcp_hooks_inject_playbook_and_agy_always_skills() {
             HANG_GUARD,
         )
         .unwrap();
-    let first_ctx = first_prompt["hookSpecificOutput"]["additionalContext"]
+    let first_ctx = first_prompt.at("hookSpecificOutput").at("additionalContext")
         .as_str()
         .unwrap_or_default();
     assert!(
@@ -848,7 +852,7 @@ fn claude_root_mcp_hooks_inject_playbook_and_agy_always_skills() {
             HANG_GUARD,
         )
         .unwrap();
-    let second_ctx = second_prompt["hookSpecificOutput"]["additionalContext"]
+    let second_ctx = second_prompt.at("hookSpecificOutput").at("additionalContext")
         .as_str()
         .unwrap_or_default();
     assert!(
@@ -871,7 +875,7 @@ fn claude_root_mcp_hooks_inject_playbook_and_agy_always_skills() {
             HANG_GUARD,
         )
         .unwrap();
-    let claude_start_ctx = claude_start["hookSpecificOutput"]["additionalContext"]
+    let claude_start_ctx = claude_start.at("hookSpecificOutput").at("additionalContext")
         .as_str()
         .unwrap_or_default();
     assert!(
@@ -888,7 +892,7 @@ fn claude_root_mcp_hooks_inject_playbook_and_agy_always_skills() {
             HANG_GUARD,
         )
         .unwrap();
-    let claude_prompt_ctx = claude_prompt["hookSpecificOutput"]["additionalContext"]
+    let claude_prompt_ctx = claude_prompt.at("hookSpecificOutput").at("additionalContext")
         .as_str()
         .unwrap_or_default();
     assert!(

@@ -12,17 +12,25 @@ use jsrt::utf16;
 use kernel::Signal;
 use kernel_apis::MemoryBackend;
 use kernel_apis::memory::{ErrorCode, MemoryError};
-use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_encoding::Url;
+use ultron_json::{JsonMap, JsonValue};
+
+const MAX_URL_UTF16_UNITS: usize = 8192;
+const MAX_SEGMENT_UTF16_UNITS: usize = 2048;
+const DEFAULT_TIMEOUT_MS: f64 = 10_000.0;
+const MAX_TIMEOUT_MS: f64 = 120_000.0;
+const DEFAULT_MAX_RESPONSE_BYTES: f64 = 1_048_576.0;
+const MAX_RESPONSE_BYTES_LIMIT: f64 = 16_777_216.0;
 
 /// `HindsightBackendOptions` of memory.ts. Numbers are JavaScript numbers: they must be safe integers in range.
 #[derive(Clone)]
 pub struct HindsightOptions {
     pub base_url: String,
     pub bank_id: String,
-    /// Scope ("session", "project", "global") → identity tags.
-    pub scope_tags: Map<String, Value>,
+    /// Scope ("session", "project", "global") -> identity tags.
+    pub scope_tags: JsonMap,
     /// Extra request headers, as `new Headers(record)` takes them.
     pub headers: Vec<(String, String)>,
     /// Default 10 000; 1..=120 000.
@@ -36,7 +44,11 @@ pub struct HindsightOptions {
 }
 
 impl HindsightOptions {
-    pub fn new(base_url: impl Into<String>, bank_id: impl Into<String>, scope_tags: Map<String, Value>) -> Self {
+    pub fn new(
+        base_url: impl Into<String>,
+        bank_id: impl Into<String>,
+        scope_tags: JsonMap,
+    ) -> Self {
         Self {
             base_url: base_url.into(),
             bank_id: bank_id.into(),
@@ -52,7 +64,7 @@ impl HindsightOptions {
 
 pub struct HindsightBackend {
     namespace: String,
-    filters: Map<String, Value>,
+    filters: JsonMap,
     headers: Vec<(String, String)>,
     timeout: Duration,
     max_bytes: usize,
@@ -67,38 +79,52 @@ fn safe_integer_in(value: f64, min: f64, max: f64) -> bool {
 
 /// A path segment: a non-blank id other than "." and "..", at most 2048 UTF-16 units, URI-component encoded.
 fn segment(value: &str) -> Result<String, MemoryError> {
-    if jsrt::string::trim(value).is_empty() || value == "." || value == ".." || utf16::len(value) > 2048 {
+    let invalid = jsrt::string::trim(value).is_empty()
+        || value == "."
+        || value == ".."
+        || utf16::len(value) > MAX_SEGMENT_UTF16_UNITS;
+    if invalid {
         return Err(MemoryError::code(ErrorCode::InvalidConfig));
     }
+
     Ok(jsrt::uri::encode_component(value))
 }
 
 /// `/(?:^|:)<scope>:[^\s:][^\s]*$/`.
 fn names_scope(tag: &str, scope: &str) -> bool {
     let prefix = format!("{scope}:");
-    tag.char_indices().any(|(at, _)| {
-        (at == 0 || tag[..at].ends_with(':'))
-            && tag[at..].strip_prefix(&prefix).is_some_and(|rest| {
-                let mut chars = rest.chars();
-                chars
-                    .next()
-                    .is_some_and(|first| !jsrt::string::is_space(first) && first != ':')
-                    && !chars.any(jsrt::string::is_space)
-            })
+    tag.char_indices().any(|(offset, _)| {
+        let at_boundary = offset == 0 || tag[..offset].ends_with(':');
+        if !at_boundary {
+            return false;
+        }
+        let Some(rest) = tag[offset..].strip_prefix(&prefix) else {
+            return false;
+        };
+        let mut chars = rest.chars();
+        let valid_first = chars
+            .next()
+            .is_some_and(|first| !jsrt::string::is_space(first) && first != ':');
+        valid_first && !chars.any(jsrt::string::is_space)
     })
 }
 
 /// `scopeTags(value, scope)`: unique non-blank strings, one of which names the scope.
-fn scope_tags(value: &Value, scope: &str) -> Result<Value, MemoryError> {
+fn scope_tags(value: &JsonValue, scope: &str) -> Result<JsonValue, MemoryError> {
     let tags: Option<Vec<&str>> = value
         .as_array()
-        .and_then(|items| items.iter().map(Value::as_str).collect());
-    let valid = tags.as_ref().is_some_and(|tags| {
-        !tags.is_empty()
-            && tags.iter().all(|tag| !jsrt::string::trim(tag).is_empty())
-            && tags.iter().enumerate().all(|(i, tag)| !tags[..i].contains(tag))
-            && tags.iter().any(|tag| names_scope(tag, scope))
+        .and_then(|items| items.iter().map(JsonValue::as_str).collect());
+
+    let valid = tags.as_ref().is_some_and(|items| {
+        !items.is_empty()
+            && items.iter().all(|tag| !jsrt::string::trim(tag).is_empty())
+            && items
+                .iter()
+                .enumerate()
+                .all(|(idx, tag)| !items[..idx].contains(tag))
+            && items.iter().any(|tag| names_scope(tag, scope))
     });
+
     if valid {
         Ok(value.clone())
     } else {
@@ -108,74 +134,113 @@ fn scope_tags(value: &Value, scope: &str) -> Result<Value, MemoryError> {
 
 /// HTTP whitespace fetch strips from both ends of a header value.
 fn http_trim(value: &str) -> &str {
-    value.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+    value.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r'))
 }
 
-fn token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
+fn token_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(ch)
 }
 
 /// `new Headers(record)` then `set("content-type", "application/json")`: names lower-cased and valid tokens, values
 /// trimmed, Latin-1 and free of NUL/CR/LF, repeated names joined with ", ", sorted by name.
 fn build_headers(extra: &[(String, String)]) -> Result<Vec<(String, String)>, MemoryError> {
     let mut headers: Vec<(String, String)> = Vec::new();
-    for (name, value) in extra {
-        if name.is_empty() || !name.chars().all(token_char) {
+
+    for (raw_name, raw_value) in extra {
+        if raw_name.is_empty() || !raw_name.chars().all(token_char) {
             return Err(MemoryError::code(ErrorCode::InvalidConfig));
         }
-        let value = http_trim(value);
-        if value
+
+        let trimmed_value = http_trim(raw_value);
+        let bad_char = trimmed_value
             .chars()
-            .any(|c| matches!(c, '\0' | '\r' | '\n') || c as u32 > 0xff)
-        {
+            .any(|ch| matches!(ch, '\0' | '\r' | '\n') || ch as u32 > 0xff);
+        if bad_char {
             return Err(MemoryError::code(ErrorCode::InvalidConfig));
         }
-        let name = name.to_ascii_lowercase();
-        match headers.iter_mut().find(|(have, _)| *have == name) {
+
+        let lower_name = raw_name.to_ascii_lowercase();
+        match headers.iter_mut().find(|(existing, _)| *existing == lower_name) {
             Some((_, joined)) => {
                 joined.push_str(", ");
-                joined.push_str(value);
+                joined.push_str(trimmed_value);
             }
-            None => headers.push((name, value.to_string())),
+            None => headers.push((lower_name, trimmed_value.to_string())),
         }
     }
+
     headers.retain(|(name, _)| name != "content-type");
     headers.push(("content-type".into(), "application/json".into()));
-    headers.sort_by(|a, b| a.0.cmp(&b.0));
+    headers.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(headers)
 }
 
+fn normalize_url_path(path: &str) -> String {
+    let trailing_slash = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
+    let mut segments: Vec<&str> = Vec::new();
+
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            normal => segments.push(normal),
+        }
+    }
+
+    let mut normalized = format!("/{}", segments.join("/"));
+    if trailing_slash && !normalized.ends_with('/') {
+        normalized.push('/');
+    }
+    normalized
+}
+
 fn validate_hindsight_namespace(base_url: &str, bank_id: &str) -> Result<String, MemoryError> {
-    let base = url::Url::parse(base_url).map_err(|_| MemoryError::code(ErrorCode::InvalidConfig))?;
+    let base = Url::parse(base_url).map_err(|_| MemoryError::code(ErrorCode::InvalidConfig))?;
+
     let invalid = !matches!(base.scheme(), "http" | "https")
+        || base.host_str().is_none()
         || !base.username().is_empty()
-        || base.password().is_some_and(|p| !p.is_empty())
-        || base.query().is_some_and(|q| !q.is_empty())
-        || base.fragment().is_some_and(|f| !f.is_empty())
-        || utf16::len(base.as_str()) > 8192;
+        || base.password().is_some_and(|pass| !pass.is_empty())
+        || base.query().is_some_and(|query| !query.is_empty())
+        || base.fragment().is_some_and(|frag| !frag.is_empty());
     if invalid {
         return Err(MemoryError::code(ErrorCode::InvalidConfig));
     }
-    let href = base.as_str();
-    let namespace = format!(
-        "{}/v1/default/banks/{}",
-        href.strip_suffix('/').unwrap_or(href),
-        segment(bank_id)?
-    );
-    if utf16::len(&namespace) > 8192 {
+
+    let mut href = format!("{}{}", base.origin(), normalize_url_path(base.path()));
+    if let Some(query) = base.query() {
+        href.push('?');
+        href.push_str(query);
+    }
+    if let Some(fragment) = base.fragment() {
+        href.push('#');
+        href.push_str(fragment);
+    }
+
+    if utf16::len(&href) > MAX_URL_UTF16_UNITS {
+        return Err(MemoryError::code(ErrorCode::InvalidConfig));
+    }
+
+    let base_href = href.strip_suffix('/').unwrap_or(&href);
+    let namespace = format!("{base_href}/v1/default/banks/{}", segment(bank_id)?);
+    if utf16::len(&namespace) > MAX_URL_UTF16_UNITS {
         return Err(MemoryError::code(ErrorCode::InvalidConfig));
     }
     Ok(namespace)
 }
 
-fn build_scope_filters(options: &HindsightOptions) -> Result<Map<String, Value>, MemoryError> {
-    let mut filters = Map::new();
+fn build_scope_filters(options: &HindsightOptions) -> Result<JsonMap, MemoryError> {
+    let mut filters = JsonMap::new();
+
     for (scope, tags) in &options.scope_tags {
         if !matches!(scope.as_str(), "session" | "project" | "global") {
             return Err(MemoryError::code(ErrorCode::UnsupportedScope));
         }
         filters.insert(scope.clone(), scope_tags(tags, scope)?);
     }
+
     Ok(filters)
 }
 
@@ -188,21 +253,35 @@ fn map_transport_error(error: TransportError) -> MemoryError {
     })
 }
 
+fn code_text(error: MemoryError) -> String {
+    error.code.to_string()
+}
+
 impl HindsightBackend {
     /// Validates the options like TS: INVALID_CONFIG for limits, URL, bank or headers; UNSUPPORTED_SCOPE for tags.
     pub fn new(options: HindsightOptions) -> Result<Self, MemoryError> {
-        let timeout_ms = options.timeout_ms.unwrap_or(10_000.0);
-        let max_bytes = options.max_response_bytes.unwrap_or(1_048_576.0);
-        if !safe_integer_in(timeout_ms, 1.0, 120_000.0) || !safe_integer_in(max_bytes, 1.0, 16_777_216.0) {
+        let timeout_ms = options.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+        let max_bytes = options
+            .max_response_bytes
+            .unwrap_or(DEFAULT_MAX_RESPONSE_BYTES);
+
+        let limits_valid = safe_integer_in(timeout_ms, 1.0, MAX_TIMEOUT_MS)
+            && safe_integer_in(max_bytes, 1.0, MAX_RESPONSE_BYTES_LIMIT);
+        if !limits_valid {
             return Err(MemoryError::code(ErrorCode::InvalidConfig));
         }
+
         let namespace = validate_hindsight_namespace(&options.base_url, &options.bank_id)?;
         let filters = build_scope_filters(&options)?;
         let headers = build_headers(&options.headers)?;
         let transport = match options.transport {
             Some(transport) => transport,
-            None => Arc::new(ReqwestTransport::new().map_err(|_| MemoryError::code(ErrorCode::InvalidConfig))?),
+            None => Arc::new(
+                ReqwestTransport::new()
+                    .map_err(|_| MemoryError::code(ErrorCode::InvalidConfig))?,
+            ),
         };
+
         Ok(Self {
             namespace,
             filters,
@@ -216,50 +295,66 @@ impl HindsightBackend {
     }
 
     /// One request: `<namespace><path>`, the body as `JSON.stringify` writes it, the answer parsed as JSON.
-    fn request(&self, path: &str, method: &str, body: Option<&Value>, signal: &Signal) -> Result<Value, MemoryError> {
+    fn request(
+        &self,
+        path: &str,
+        method: &str,
+        body: Option<&JsonValue>,
+        signal: &Signal,
+    ) -> Result<JsonValue, MemoryError> {
         self.exchange(path, method, body, false, signal)
     }
 
-    /// [`Self::request`]; with `missing_ok`, a 404 answer is `Value::Null`.
+    /// [`Self::request`]; with `missing_ok`, a 404 answer is `JsonValue::Null`.
     fn exchange(
         &self,
         path: &str,
         method: &str,
-        body: Option<&Value>,
+        body: Option<&JsonValue>,
         missing_ok: bool,
         signal: &Signal,
-    ) -> Result<Value, MemoryError> {
+    ) -> Result<JsonValue, MemoryError> {
         let url = format!("{}{path}", self.namespace);
-        if utf16::len(&url) > 8192 {
+        if utf16::len(&url) > MAX_URL_UTF16_UNITS {
             return Err(MemoryError::code(ErrorCode::InvalidConfig));
         }
         if signal.is_aborted() {
             return Err(MemoryError::code(ErrorCode::Aborted));
         }
+
         let request = HttpRequest {
             method: method.into(),
             url,
             headers: self.headers.clone(),
-            body: body.map(|body| jsrt::json::stringify(body).into_bytes()),
+            body: body.map(|payload| jsrt::json::stringify(payload).into_bytes()),
         };
+
         let response = self
             .transport
             .send(request, self.max_bytes, self.timeout, signal)
             .map_err(map_transport_error)?;
+
         if signal.is_aborted() {
             return Err(MemoryError::code(ErrorCode::Aborted));
         }
         if missing_ok && response.status == 404 {
-            return Ok(Value::Null);
+            return Ok(JsonValue::Null);
         }
         if !(200..300).contains(&response.status) {
             return Err(MemoryError::code(ErrorCode::HttpError));
         }
-        serde_json::from_str(&String::from_utf8_lossy(&response.body))
-            .map_err(|_| MemoryError::code(ErrorCode::InvalidResponse))
+
+        let text = String::from_utf8_lossy(&response.body);
+        ultron_json::parse(&text).map_err(|_| MemoryError::code(ErrorCode::InvalidResponse))
     }
 
-    fn call(&self, path: &str, method: &str, body: Option<&Value>, signal: &Signal) -> Result<Value, MemoryError> {
+    fn call(
+        &self,
+        path: &str,
+        method: &str,
+        body: Option<&JsonValue>,
+        signal: &Signal,
+    ) -> Result<JsonValue, MemoryError> {
         self.call_with(path, method, body, false, signal)
     }
 
@@ -267,39 +362,53 @@ impl HindsightBackend {
         &self,
         path: &str,
         method: &str,
-        body: Option<&Value>,
+        body: Option<&JsonValue>,
         missing_ok: bool,
         signal: &Signal,
-    ) -> Result<Value, MemoryError> {
+    ) -> Result<JsonValue, MemoryError> {
         if self.ensure_bank {
             let mut ready = jsrt::sync::lock(&self.bank_ready);
             if !*ready {
-                self.request("", "PUT", Some(&json!({})), signal)?;
+                let empty_object = JsonValue::Object(JsonMap::new());
+                self.request("", "PUT", Some(&empty_object), signal)?;
                 *ready = true;
             }
         }
+
         self.exchange(path, method, body, missing_ok, signal)
     }
 
     /// `retain` with the error as a [`MemoryError`].
-    pub fn retain_items(&self, request: &Value, signal: &Signal) -> Result<Value, MemoryError> {
+    pub fn retain_items(
+        &self,
+        request: &JsonValue,
+        signal: &Signal,
+    ) -> Result<JsonValue, MemoryError> {
         self.call("/memories", "POST", Some(request), signal)
     }
 
     /// One page of the bank's documents (`GET /documents?limit=&offset=`: `{items: [{id, ...}], total}`), for a
     /// one-time move to another backend.
-    pub fn documents(&self, limit: u32, offset: u32, signal: &Signal) -> Result<Value, MemoryError> {
-        self.call(
-            &format!("/documents?limit={limit}&offset={offset}"),
-            "GET",
-            None,
-            signal,
-        )
+    pub fn documents(
+        &self,
+        limit: u32,
+        offset: u32,
+        signal: &Signal,
+    ) -> Result<JsonValue, MemoryError> {
+        let path = format!("/documents?limit={limit}&offset={offset}");
+        self.call(&path, "GET", None, signal)
     }
 
-    fn document(&self, prefix: &str, id: &str, method: &str, signal: &Signal) -> Result<Value, String> {
-        let path = format!("/{prefix}/{}", segment(id).map_err(|e| e.code.to_string())?);
-        self.call(&path, method, None, signal).map_err(|e| e.code.to_string())
+    fn document(
+        &self,
+        prefix: &str,
+        item_id: &str,
+        method: &str,
+        signal: &Signal,
+    ) -> Result<JsonValue, String> {
+        let encoded = segment(item_id).map_err(code_text)?;
+        let path = format!("/{prefix}/{encoded}");
+        self.call(&path, method, None, signal).map_err(code_text)
     }
 }
 
@@ -308,54 +417,65 @@ impl MemoryBackend for HindsightBackend {
         self.namespace.clone()
     }
 
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> JsonMap {
         self.filters.clone()
     }
 
-    fn recall(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
+    fn recall(&self, request: &JsonValue, signal: &Signal) -> Result<JsonValue, String> {
         self.call("/memories/recall", "POST", Some(request), signal)
-            .map_err(|e| e.code.to_string())
+            .map_err(code_text)
     }
 
-    fn retain(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
-        self.retain_items(request, signal).map_err(|e| e.code.to_string())
+    fn retain(&self, request: &JsonValue, signal: &Signal) -> Result<JsonValue, String> {
+        self.retain_items(request, signal).map_err(code_text)
     }
 
-    fn get(&self, document_id: &str, signal: &Signal) -> Result<Value, String> {
+    fn get(&self, document_id: &str, signal: &Signal) -> Result<JsonValue, String> {
         self.document("documents", document_id, "GET", signal)
     }
 
-    fn delete(&self, document_id: &str, signal: &Signal) -> Result<Value, String> {
+    fn delete(&self, document_id: &str, signal: &Signal) -> Result<JsonValue, String> {
         self.document("documents", document_id, "DELETE", signal)
     }
 
-    fn operation(&self, operation_id: &str, signal: &Signal) -> Result<Value, String> {
+    fn operation(&self, operation_id: &str, signal: &Signal) -> Result<JsonValue, String> {
         self.document("operations", operation_id, "GET", signal)
     }
 
-    fn unit(&self, unit_id: &str, signal: &Signal) -> Result<Value, String> {
+    fn unit(&self, unit_id: &str, signal: &Signal) -> Result<JsonValue, String> {
         self.document("memories", unit_id, "GET", signal)
     }
 
-    fn curate(&self, unit_id: &str, request: &Value, signal: &Signal) -> Result<Value, String> {
-        let path = format!("/memories/{}", segment(unit_id).map_err(|e| e.code.to_string())?);
+    fn curate(
+        &self,
+        unit_id: &str,
+        request: &JsonValue,
+        signal: &Signal,
+    ) -> Result<JsonValue, String> {
+        let encoded = segment(unit_id).map_err(code_text)?;
+        let path = format!("/memories/{encoded}");
         self.call(&path, "PATCH", Some(request), signal)
-            .map_err(|e| e.code.to_string())
+            .map_err(code_text)
     }
 
-    fn reflect(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
+    fn reflect(&self, request: &JsonValue, signal: &Signal) -> Result<JsonValue, String> {
         self.call("/reflect", "POST", Some(request), signal)
-            .map_err(|e| e.code.to_string())
+            .map_err(code_text)
     }
 
-    fn mental_model(&self, id: &str, signal: &Signal) -> Result<Value, String> {
-        let path = format!("/mental-models/{}", segment(id).map_err(|e| e.code.to_string())?);
+    fn mental_model(&self, model_id: &str, signal: &Signal) -> Result<JsonValue, String> {
+        let encoded = segment(model_id).map_err(code_text)?;
+        let path = format!("/mental-models/{encoded}");
         self.call_with(&path, "GET", None, true, signal)
-            .map_err(|e| e.code.to_string())
+            .map_err(code_text)
     }
 
-    fn create_mental_model(&self, request: &Value, signal: &Signal) -> Result<Value, String> {
+    fn create_mental_model(
+        &self,
+        request: &JsonValue,
+        signal: &Signal,
+    ) -> Result<JsonValue, String> {
         self.call("/mental-models", "POST", Some(request), signal)
-            .map_err(|e| e.code.to_string())
+            .map_err(code_text)
     }
 }

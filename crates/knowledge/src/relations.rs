@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use regex::{Regex, RegexSet};
+use ultron_regex::{Captures, Match, Regex};
 
 use crate::extract::vendored;
 
@@ -89,10 +89,12 @@ impl Kind {
                 "Does `{subject}` read `{object}` as a configuration value here (an environment variable, a \
                  setting or a config entry), not some other lookup that only looks like one?"
             ),
-            Kind::ServesRoute => format!("Is `{subject}` the handler that serves the HTTP route `{object}` here?"),
+            Kind::ServesRoute => format!(
+                "Is `{subject}` the handler that serves the HTTP route `{object}` here?"
+            ),
             Kind::TouchesTable => format!(
-                "Is `{object}` a database table that `{subject}` reads, writes or defines through the SQL here, \
-                 not a word in prose or a non-SQL string?"
+                "Is `{object}` a database table that `{subject}` reads, writes or defines \
+                 through the SQL here, not a word in prose or a non-SQL string?"
             ),
             Kind::Tests => format!("Does the test file `{subject}` exercise code of `{object}`?"),
         }
@@ -181,14 +183,24 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid built-in pattern")
 }
 
-const DEFINITION_PAT: &str = r"^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:fn|def|function|class)\s+([A-Za-z_][A-Za-z0-9_]*)";
-const ARROW_PAT: &str =
-    r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\(|function)";
-const METHOD_PAT: &str = r"^\s+(?:(?:public|private|protected|static|async|override)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^={]+)?\{\s*$";
+fn cap_str<'t>(captures: &Captures<'t>, index: usize) -> &'t str {
+    captures.get(index).map_or("", |m| m.as_str())
+}
 
-static DEF_SET: LazyLock<RegexSet> =
-    LazyLock::new(|| RegexSet::new([DEFINITION_PAT, ARROW_PAT, METHOD_PAT]).unwrap_or_else(|_| RegexSet::empty()));
-/// A definition line: `fn`, `def`, `function`, `class`, a TypeScript method or arrow function.
+const DEFINITION_PAT: &str = concat!(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([^)]*\))?\s+)?",
+    r"(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?",
+    r"(?:fn|def|function|class)\s+([A-Za-z_][A-Za-z0-9_]*)",
+);
+const ARROW_PAT: &str = concat!(
+    r"^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)",
+    r"\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\(|function)",
+);
+const METHOD_PAT: &str = concat!(
+    r"^\s+(?:(?:public|private|protected|static|async|override)\s+)*",
+    r"([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^={]+)?\{\s*$",
+);
+
 static DEFINITION: LazyLock<Regex> = LazyLock::new(|| regex(DEFINITION_PAT));
 static ARROW: LazyLock<Regex> = LazyLock::new(|| regex(ARROW_PAT));
 static METHOD: LazyLock<Regex> = LazyLock::new(|| regex(METHOD_PAT));
@@ -199,24 +211,15 @@ fn definition(line: &str) -> Option<String> {
     if trimmed.is_empty() || (!trimmed.contains(' ') && !trimmed.contains('(')) {
         return None;
     }
-    let matches = DEF_SET.matches(line);
-    if !matches.matched_any() {
-        return None;
+    if let Some(found) = DEFINITION.captures(line) {
+        return Some(cap_str(&found, 1).to_string());
     }
-    if matches.matched(0)
-        && let Some(found) = DEFINITION.captures(line)
-    {
-        return Some(found[1].to_string());
+    if let Some(found) = ARROW.captures(line) {
+        return Some(cap_str(&found, 1).to_string());
     }
-    if matches.matched(1)
-        && let Some(found) = ARROW.captures(line)
-    {
-        return Some(found[1].to_string());
-    }
-    if matches.matched(2)
-        && let Some(found) = METHOD.captures(line)
-    {
-        return (!NOT_METHODS.contains(&&found[1])).then(|| found[1].to_string());
+    if let Some(found) = METHOD.captures(line) {
+        let name = cap_str(&found, 1);
+        return (!NOT_METHODS.contains(&name)).then(|| name.to_string());
     }
     None
 }
@@ -244,47 +247,43 @@ const CONFIG_MAYBE_PATS: [&str; 2] = [
 ];
 const PY_ROUTE_PAT: &str =
     r#"^\s*@(\w+)\.(get|post|put|patch|delete|head|options|route|api_route)\(\s*['"]([^'"]+)['"]"#;
-const NEST_ROUTE_PAT: &str = r#"^\s*@(Get|Post|Put|Patch|Delete|Head|Options|All)\(\s*(?:['"]([^'"]*)['"])?\s*\)"#;
-const RUST_ROUTE_PAT: &str = r#"^\s*#\[(get|post|put|patch|delete|head|options)\(\s*"([^"]+)""#;
-const AXUM_ROUTE_PAT: &str =
-    r#"\.route\(\s*"([^"]+)"\s*,\s*(get|post|put|patch|delete|head|options|any)\(\s*([A-Za-z_][\w:]*)\s*\)"#;
-const EXPRESS_ROUTE_PAT: &str = r#"\b(\w+)\.(get|post|put|patch|delete|all)\(\s*['"](/[^'"]*)['"]\s*,(.*)$"#;
+const NEST_ROUTE_PAT: &str = concat!(
+    r#"^\s*@(Get|Post|Put|Patch|Delete|Head|Options|All)"#,
+    r#"\(\s*(?:['"]([^'"]*)['"])?\s*\)"#,
+);
+const RUST_ROUTE_PAT: &str =
+    r#"^\s*#\[(get|post|put|patch|delete|head|options)\(\s*"([^"]+)""#;
+const AXUM_ROUTE_PAT: &str = concat!(
+    r#"\.route\(\s*"([^"]+)"\s*,\s*"#,
+    r#"(get|post|put|patch|delete|head|options|any)\(\s*([A-Za-z_][\w:]*)\s*\)"#,
+);
+const EXPRESS_ROUTE_PAT: &str =
+    r#"\b(\w+)\.(get|post|put|patch|delete|all)\(\s*['"](/[^'"]*)['"]\s*,(.*)$"#;
 const TABLENAME_PAT: &str = r#"\b__tablename__\s*=\s*['"](\w+)['"]"#;
-const SQL_TABLE_PATS: [&str; 4] = [
-    r#"(?i)\b(from|join)\s+[`"]?([A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)?)"#,
-    r#"(?i)\b(insert\s+into)\s+[`"]?([A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)?)"#,
-    r#"(?i)\b(update)\s+[`"]?([A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)?)[`"]?\s+set\b"#,
-    r#"(?i)\b((?:create|alter|drop|truncate)\s+table)\s+(?:if\s+(?:not\s+)?exists\s+)?[`"]?([A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)?)"#,
-];
+const SQL_IDENT: &str = concat!(
+    r#"[`"]?("#,
+    r"[A-Za-z_][\w]*",
+    r"(?:\.[A-Za-z_]\w*)?)",
+);
 
-// Single DFA pre-filter over all 14 non-SQL line patterns (0..6 ENV, 6..8 CONFIG, 8..13 ROUTE, 13 TABLENAME).
-const IDX_PY_ROUTE: usize = 8;
-const IDX_NEST_ROUTE: usize = 9;
-const IDX_RUST_ROUTE: usize = 10;
-const IDX_AXUM_ROUTE: usize = 11;
-const IDX_EXPRESS_ROUTE: usize = 12;
-const IDX_TABLENAME: usize = 13;
-
-static LINE_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    let mut all: Vec<&str> = Vec::with_capacity(14);
-    all.extend(ENV_CERTAIN_PATS);
-    all.extend(CONFIG_MAYBE_PATS);
-    all.extend([
-        PY_ROUTE_PAT,
-        NEST_ROUTE_PAT,
-        RUST_ROUTE_PAT,
-        AXUM_ROUTE_PAT,
-        EXPRESS_ROUTE_PAT,
-        TABLENAME_PAT,
-    ]);
-    RegexSet::new(all).unwrap_or_else(|_| RegexSet::empty())
+static SQL_TABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let patterns = [
+        format!(r"(?i)\b(from|join)\s+{SQL_IDENT}"),
+        format!(r"(?i)\b(insert\s+into)\s+{SQL_IDENT}"),
+        format!(r#"(?i)\b(update)\s+{SQL_IDENT}[`"]?\s+set\b"#),
+        format!(
+            r"(?i)\b((?:create|alter|drop|truncate)\s+table)\s+(?:if\s+(?:not\s+)?exists\s+)?{SQL_IDENT}"
+        ),
+    ];
+    patterns.iter().map(|pat| regex(pat)).collect()
 });
-static SQL_TABLE_SET: LazyLock<RegexSet> =
-    LazyLock::new(|| RegexSet::new(SQL_TABLE_PATS).unwrap_or_else(|_| RegexSet::empty()));
 
-static ENV_CERTAIN: LazyLock<Vec<Regex>> = LazyLock::new(|| ENV_CERTAIN_PATS.iter().map(|p| regex(p)).collect());
-/// A lookup that may be configuration: a `var("NAME")` closure, a settings or config object's getter.
-static CONFIG_MAYBE: LazyLock<Vec<Regex>> = LazyLock::new(|| CONFIG_MAYBE_PATS.iter().map(|p| regex(p)).collect());
+fn compile_all(patterns: &[&str]) -> Vec<Regex> {
+    patterns.iter().map(|pat| regex(pat)).collect()
+}
+
+static ENV_CERTAIN: LazyLock<Vec<Regex>> = LazyLock::new(|| compile_all(&ENV_CERTAIN_PATS));
+static CONFIG_MAYBE: LazyLock<Vec<Regex>> = LazyLock::new(|| compile_all(&CONFIG_MAYBE_PATS));
 
 static PY_ROUTE: LazyLock<Regex> = LazyLock::new(|| regex(PY_ROUTE_PAT));
 static PY_METHODS: LazyLock<Regex> = LazyLock::new(|| regex(r#"methods\s*=\s*\[\s*['"](\w+)['"]"#));
@@ -294,22 +293,21 @@ static LAST_HANDLER: LazyLock<Regex> = LazyLock::new(|| regex(r"([A-Za-z_$][\w$.
 static AXUM_ROUTE: LazyLock<Regex> = LazyLock::new(|| regex(AXUM_ROUTE_PAT));
 static RUST_ROUTE: LazyLock<Regex> = LazyLock::new(|| regex(RUST_ROUTE_PAT));
 static NEXT_HANDLER: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:public|private|protected|static|async)\s+)*(?:fn\s+|def\s+)?([A-Za-z_$][\w$]*)\s*[(<]",
-    )
+    regex(concat!(
+        r"^\s*(?:pub(?:\([^)]*\))?\s+)?",
+        r"(?:(?:public|private|protected|static|async)\s+)*",
+        r"(?:fn\s+|def\s+)?([A-Za-z_$][\w$]*)\s*[(<]",
+    ))
 });
-/// Receivers whose `get("/path", handler)` is a route.
 const ROUTERS: [&str; 6] = ["app", "router", "server", "api", "routes", "bp"];
 
-static SQL_TABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| SQL_TABLE_PATS.iter().map(|p| regex(p)).collect());
 static TABLENAME: LazyLock<Regex> = LazyLock::new(|| regex(TABLENAME_PAT));
-/// A line of SQL by itself (a continuation of a multi-line SQL string).
 static SQL_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"^(?:SELECT|FROM|JOIN|LEFT|RIGHT|INNER|OUTER|WHERE|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|VALUES|SET|RETURNING|ON|WITH|USING)\b",
-    )
+    regex(concat!(
+        r"^(?:SELECT|FROM|JOIN|LEFT|RIGHT|INNER|OUTER|WHERE|",
+        r"INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|VALUES|SET|RETURNING|ON|WITH|USING)\b",
+    ))
 });
-/// Words after `from` or `join` that are not tables.
 const NOT_TABLES: [&str; 22] = [
     "a",
     "an",
@@ -336,13 +334,17 @@ const NOT_TABLES: [&str; 22] = [
 ];
 
 static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"(?m)#\[test\]|#\[tokio::test|^\s*(?:async\s+)?def test_|^\s*(?:describe|it|test)\(|^\s*import pytest|^\s*import unittest",
-    )
+    regex(concat!(
+        r"(?m)#\[test\]|#\[tokio::test|^\s*(?:async\s+)?def test_|",
+        r"^\s*(?:describe|it|test)\(|^\s*import pytest|^\s*import unittest",
+    ))
 });
-static RUST_USE: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"^\s*(?:pub\s+)?use\s+((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)"));
-static PY_FROM: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*from\s+(\.*[\w.]*)\s+import\s+\(?([^#]+)"));
+static RUST_USE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^\s*(?:pub\s+)?use\s+((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)")
+});
+static PY_FROM: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^\s*from\s+(\.*[\w.]*)\s+import\s+\(?([^#]+)")
+});
 static PY_IMPORT: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*import\s+([\w.]+)"));
 static SCRIPT_IMPORT: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"(?:\bfrom\s+|^\s*import\s+|\brequire\(\s*)['"]([^'"]+)['"]"#));
@@ -369,15 +371,12 @@ pub fn propose(path: &str, text: &str) -> Vec<Proposed> {
             continue;
         }
         let mut found: Vec<(Kind, String, String, bool)> = Vec::new();
-        let line_matches = LINE_SET.matches(line);
-        if line_matches.matched_any() {
-            reads_config(line, &line_matches, &current, &mut found);
-            serves_route(line, &line_matches, &lines[index + 1..], &mut found);
-            if line_matches.matched(IDX_TABLENAME)
-                && let Some(captures) = TABLENAME.captures(line)
-            {
-                found.push((Kind::TouchesTable, current.clone(), captures[1].to_string(), true));
-            }
+        reads_config(line, &current, &mut found);
+        serves_route(line, &lines[index + 1..], &mut found);
+        if line.contains("__tablename__")
+            && let Some(captures) = TABLENAME.captures(line)
+        {
+            found.push((Kind::TouchesTable, current.clone(), cap_str(&captures, 1).to_string(), true));
         }
         touches_sql_table(line, from, &current, &mut found);
         if tests {
@@ -403,23 +402,28 @@ pub fn propose(path: &str, text: &str) -> Vec<Proposed> {
     out
 }
 
-fn reads_config(line: &str, matches: &regex::SetMatches, current: &str, found: &mut Vec<(Kind, String, String, bool)>) {
-    let mut seen = BTreeSet::new();
-    for idx in matches.iter() {
-        let (pattern, certain) = if idx < ENV_CERTAIN_PATS.len() {
-            (&ENV_CERTAIN[idx], true)
-        } else if idx < ENV_CERTAIN_PATS.len() + CONFIG_MAYBE_PATS.len() {
-            (&CONFIG_MAYBE[idx - ENV_CERTAIN_PATS.len()], false)
-        } else {
-            break;
-        };
+fn collect_config_group(
+    line: &str,
+    patterns: &[Regex],
+    certain: bool,
+    current: &str,
+    seen: &mut BTreeSet<String>,
+    found: &mut Vec<(Kind, String, String, bool)>,
+) {
+    for pattern in patterns {
         for captures in pattern.captures_iter(line) {
-            let key = captures[1].to_string();
+            let key = cap_str(&captures, 1).to_string();
             if seen.insert(key.clone()) {
                 found.push((Kind::ReadsConfig, current.to_string(), key, certain));
             }
         }
     }
+}
+
+fn reads_config(line: &str, current: &str, found: &mut Vec<(Kind, String, String, bool)>) {
+    let mut seen = BTreeSet::new();
+    collect_config_group(line, &ENV_CERTAIN, true, current, &mut seen, found);
+    collect_config_group(line, &CONFIG_MAYBE, false, current, &mut seen, found);
 }
 
 /// The handler a decorator or attribute line stands over: the next definition within a few lines.
@@ -430,7 +434,7 @@ fn handler_below(below: &[&str]) -> Option<String> {
         .map(|line| line.trim_start())
         .find(|line| !line.starts_with('@') && !line.starts_with("#[") && !line.is_empty())
         .and_then(|line| NEXT_HANDLER.captures(line))
-        .map(|found| found[1].to_string())
+        .map(|found| cap_str(&found, 1).to_string())
 }
 
 fn format_route(method: &str, path: &str) -> String {
@@ -447,90 +451,87 @@ fn is_known_router(receiver: &str) -> bool {
 }
 
 fn py_route(line: &str, below: &[&str], found: &mut Vec<(Kind, String, String, bool)>) {
-    if let Some(captures) = PY_ROUTE.captures(line)
-        && let Some(handler) = handler_below(below)
-    {
-        let method = PY_METHODS
-            .captures(line)
-            .map_or_else(|| captures[2].to_string(), |m| m[1].to_string());
-        let known = is_known_router(&captures[1]);
-        found.push((Kind::ServesRoute, handler, format_route(&method, &captures[3]), known));
-    }
+    let (Some(captures), Some(handler)) = (PY_ROUTE.captures(line), handler_below(below)) else {
+        return;
+    };
+    let method = PY_METHODS
+        .captures(line)
+        .map_or_else(|| cap_str(&captures, 2), |m| cap_str(&m, 1));
+    let known = is_known_router(cap_str(&captures, 1));
+    found.push((
+        Kind::ServesRoute,
+        handler,
+        format_route(method, cap_str(&captures, 3)),
+        known,
+    ));
 }
 
 fn nest_route(line: &str, below: &[&str], found: &mut Vec<(Kind, String, String, bool)>) {
-    if let Some(captures) = NEST_ROUTE.captures(line)
-        && let Some(handler) = handler_below(below)
-    {
-        let path = captures.get(2).map_or("", |m| m.as_str()).trim_start_matches('/');
-        found.push((
-            Kind::ServesRoute,
-            handler,
-            format_route(&captures[1], &format!("/{path}")),
-            true,
-        ));
-    }
+    let (Some(captures), Some(handler)) = (NEST_ROUTE.captures(line), handler_below(below)) else {
+        return;
+    };
+    let path = captures.get(2).map_or("", |m| m.as_str()).trim_start_matches('/');
+    found.push((
+        Kind::ServesRoute,
+        handler,
+        format_route(cap_str(&captures, 1), &format!("/{path}")),
+        true,
+    ));
 }
 
 fn rust_route(line: &str, below: &[&str], found: &mut Vec<(Kind, String, String, bool)>) {
-    if let Some(captures) = RUST_ROUTE.captures(line)
-        && let Some(handler) = handler_below(below)
-    {
-        found.push((
-            Kind::ServesRoute,
-            handler,
-            format_route(&captures[1], &captures[2]),
-            true,
-        ));
-    }
+    let (Some(captures), Some(handler)) = (RUST_ROUTE.captures(line), handler_below(below)) else {
+        return;
+    };
+    found.push((
+        Kind::ServesRoute,
+        handler,
+        format_route(cap_str(&captures, 1), cap_str(&captures, 2)),
+        true,
+    ));
 }
 
-fn inline_routes(line: &str, matches: &regex::SetMatches, found: &mut Vec<(Kind, String, String, bool)>) {
-    if matches.matched(IDX_AXUM_ROUTE) {
+fn inline_routes(line: &str, found: &mut Vec<(Kind, String, String, bool)>) {
+    if line.contains(".route(") {
         for captures in AXUM_ROUTE.captures_iter(line) {
-            let handler = captures[3].rsplit("::").next().unwrap_or(&captures[3]).to_string();
+            let raw_handler = cap_str(&captures, 3);
+            let handler = raw_handler.rsplit("::").next().unwrap_or(raw_handler).to_string();
             found.push((
                 Kind::ServesRoute,
                 handler,
-                format_route(&captures[2], &captures[1]),
+                format_route(cap_str(&captures, 2), cap_str(&captures, 1)),
                 true,
             ));
         }
     }
-    if matches.matched(IDX_EXPRESS_ROUTE)
+    if line.contains('.')
         && let Some(captures) = EXPRESS_ROUTE.captures(line)
-        && let Some(handler) = LAST_HANDLER.captures(&captures[4])
+        && let Some(handler_caps) = LAST_HANDLER.captures(cap_str(&captures, 4))
     {
-        let handler = handler[1].rsplit('.').next().unwrap_or(&handler[1]).to_string();
-        let known = is_known_router(&captures[1]);
+        let raw_handler = cap_str(&handler_caps, 1);
+        let handler = raw_handler.rsplit('.').next().unwrap_or(raw_handler).to_string();
+        let known = is_known_router(cap_str(&captures, 1));
         found.push((
             Kind::ServesRoute,
             handler,
-            format_route(&captures[2], &captures[3]),
+            format_route(cap_str(&captures, 2), cap_str(&captures, 3)),
             known,
         ));
     }
 }
 
-fn serves_route(
-    line: &str,
-    matches: &regex::SetMatches,
-    below: &[&str],
-    found: &mut Vec<(Kind, String, String, bool)>,
-) {
-    if matches.matched(IDX_PY_ROUTE) {
+fn serves_route(line: &str, below: &[&str], found: &mut Vec<(Kind, String, String, bool)>) {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('@') {
         py_route(line, below, found);
-    }
-    if matches.matched(IDX_NEST_ROUTE) {
         nest_route(line, below, found);
-    }
-    if matches.matched(IDX_RUST_ROUTE) {
+    } else if trimmed.starts_with("#[") {
         rust_route(line, below, found);
     }
-    inline_routes(line, matches, found);
+    inline_routes(line, found);
 }
 
-fn table_certainty(line: &str, keyword: regex::Match<'_>, from: Source, sql_line: bool) -> Option<bool> {
+fn table_certainty(line: &str, keyword: Match<'_>, from: Source, sql_line: bool) -> Option<bool> {
     if from == Source::Sql {
         return Some(true);
     }
@@ -549,34 +550,37 @@ fn table_certainty(line: &str, keyword: regex::Match<'_>, from: Source, sql_line
     }
 }
 
-fn touches_sql_table(line: &str, from: Source, current: &str, found: &mut Vec<(Kind, String, String, bool)>) {
+fn touches_sql_table(
+    line: &str,
+    from: Source,
+    current: &str,
+    found: &mut Vec<(Kind, String, String, bool)>,
+) {
     let sql_line = SQL_LINE.is_match(line.trim_start());
     if from != Source::Sql && !sql_line && !line.contains(['"', '\'', '`']) {
         return;
     }
-    let matches = SQL_TABLE_SET.matches(line);
-    if !matches.matched_any() {
-        return;
-    }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for captures in matches.iter().flat_map(|idx| SQL_TABLE[idx].captures_iter(line)) {
-        let (Some(keyword), Some(table_match)) = (captures.get(1), captures.get(2)) else {
-            continue;
-        };
-        let table = table_match.as_str();
-        if !NOT_TABLES.contains(&table.to_ascii_lowercase().as_str())
-            && seen.insert(table)
-            && let Some(certain) = table_certainty(line, keyword, from, sql_line)
-        {
-            found.push((Kind::TouchesTable, current.to_string(), table.to_string(), certain));
+    for pattern in SQL_TABLE.iter() {
+        for captures in pattern.captures_iter(line) {
+            let (Some(keyword), Some(table_match)) = (captures.get(1), captures.get(2)) else {
+                continue;
+            };
+            let table = table_match.as_str();
+            if !NOT_TABLES.contains(&table.to_ascii_lowercase().as_str())
+                && seen.insert(table)
+                && let Some(certain) = table_certainty(line, keyword, from, sql_line)
+            {
+                found.push((Kind::TouchesTable, current.to_string(), table.to_string(), certain));
+            }
         }
     }
 }
 
 fn python_imports(line: &str, found: &mut Vec<(Kind, String, String, bool)>) {
     if let Some(captures) = PY_FROM.captures(line) {
-        let module = &captures[1];
-        for raw_name in captures[2].split(',') {
+        let module = cap_str(&captures, 1);
+        for raw_name in cap_str(&captures, 2).split(',') {
             let name = raw_name
                 .split_whitespace()
                 .next()
@@ -593,37 +597,41 @@ fn python_imports(line: &str, found: &mut Vec<(Kind, String, String, bool)>) {
             found.push((Kind::Tests, String::new(), joined, true));
         }
     } else if let Some(captures) = PY_IMPORT.captures(line) {
-        found.push((Kind::Tests, String::new(), captures[1].to_string(), true));
+        found.push((Kind::Tests, String::new(), cap_str(&captures, 1).to_string(), true));
+    }
+}
+
+fn rust_import(line: &str, found: &mut Vec<(Kind, String, String, bool)>) {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("use ") && !trimmed.starts_with("pub ") {
+        return;
+    }
+    if let Some(captures) = RUST_USE.captures(line) {
+        let target = cap_str(&captures, 1).trim_start_matches("::").to_string();
+        found.push((Kind::Tests, String::new(), target, true));
+    }
+}
+
+fn script_imports(line: &str, found: &mut Vec<(Kind, String, String, bool)>) {
+    if !line.contains("from") && !line.contains("import") && !line.contains("require") {
+        return;
+    }
+    for captures in SCRIPT_IMPORT.captures_iter(line) {
+        let target = cap_str(&captures, 1).to_string();
+        found.push((Kind::Tests, String::new(), target, true));
     }
 }
 
 fn imports(line: &str, from: Source, found: &mut Vec<(Kind, String, String, bool)>) {
-    let trimmed = line.trim_start();
     match from {
-        Source::Rust => {
-            if (trimmed.starts_with("use ") || trimmed.starts_with("pub "))
-                && let Some(captures) = RUST_USE.captures(line)
-            {
-                found.push((
-                    Kind::Tests,
-                    String::new(),
-                    captures[1].trim_start_matches("::").to_string(),
-                    true,
-                ));
-            }
-        }
+        Source::Rust => rust_import(line, found),
         Source::Python => {
+            let trimmed = line.trim_start();
             if trimmed.starts_with("from ") || trimmed.starts_with("import ") {
                 python_imports(line, found);
             }
         }
-        Source::Script => {
-            if line.contains("from") || line.contains("import") || line.contains("require") {
-                for captures in SCRIPT_IMPORT.captures_iter(line) {
-                    found.push((Kind::Tests, String::new(), captures[1].to_string(), true));
-                }
-            }
-        }
+        Source::Script => script_imports(line, found),
         Source::Sql => {}
     }
 }
@@ -652,7 +660,12 @@ fn joined(dir: &str, rest: &str) -> String {
 }
 
 /// The deepest module file of `segments` under `root` (`<root>/a/b.rs`, `<root>/a/b/mod.rs`), else `fallback`.
-fn rust_module(root: &str, segments: &[&str], fallback: Option<String>, paths: &BTreeSet<String>) -> Option<String> {
+fn rust_module(
+    root: &str,
+    segments: &[&str],
+    fallback: Option<String>,
+    paths: &BTreeSet<String>,
+) -> Option<String> {
     let mut best = fallback.filter(|file| paths.contains(file));
     for depth in 1..=segments.len() {
         let stem = joined(root, &segments[..depth].join("/"));

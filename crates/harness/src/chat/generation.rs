@@ -11,17 +11,24 @@ use tools::{read_calls, start_tool_round, tools_phase};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use ai::{AssistantContent, AssistantMessage, AssistantMessageEvent, Message, StopReason, ToolCall};
-use durable::{
-    ConversationId, EntryDraft, EntryId, EntryQuery, JoinPolicy, SubmissionId, SubmissionSettlement, TaskDefinition,
-    TaskId, TaskOptions, TaskOutcome, TaskOutcomeError, TaskOwnership, TaskRecord, TaskState, Tx,
+use ai_types::{
+    AssistantContent, AssistantMessage, AssistantMessageEvent, Message, StopReason, ToolCall,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use durable::{
+    ConversationId, EntryDraft, EntryId, EntryQuery, JoinPolicy, SubmissionId,
+    SubmissionSettlement, TaskDefinition, TaskId, TaskOptions, TaskOutcome, TaskOutcomeError,
+    TaskOwnership, TaskRecord, TaskState, Tx,
+};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap as Map, JsonValue as Value, expect_object,
+    optional_field, require_field,
+};
 
 use super::Services;
 use super::cell::{CellResult, append_tool_result};
-use super::compaction::{Threshold, create_compaction, estimate_planned, select_cut, threshold_compaction};
+use super::compaction::{
+    Threshold, create_compaction, estimate_planned, select_cut, threshold_compaction,
+};
 use super::context::read_context;
 use super::docs::{AGENT, PROVIDER};
 use super::gate::{FINAL_TOOL_CHOICE, RequestGate, gate_run};
@@ -36,42 +43,36 @@ use crate::scheduler::{HarnessError, NextState, Result, Task, TaskRuntime, compl
 const DEFAULT_POLL_AFTER_MS: u64 = 5000;
 
 /// The generation's checkpoint (spec §8.3).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GenerationCheckpoint {
     Prepare {
         attempt: u64,
         /// The blocking compaction this generation waited for; it starts no other compaction.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         compacted: Option<TaskId>,
         /// Error text of the overflow that started `compacted`; checked once when `prepare` resumes.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         overflow: Option<String>,
     },
     Request {
         attempt: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         compacted: Option<TaskId>,
         model: ModelRef,
         thinking_level: String,
         /// The settings' request options when preparation committed; a resend after recovery uses them unchanged.
-        stream_options: Map<String, Value>,
+        stream_options: Map,
         /// Newest entry included in the request.
         cutoff: EntryId,
     },
     Retry {
         attempt: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         compacted: Option<TaskId>,
         until: u64,
     },
     Poll {
         attempt: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         compacted: Option<TaskId>,
         model: ModelRef,
         cutoff: EntryId,
-        handle: ai::DeferredHandle,
+        handle: ai_types::DeferredHandle,
         poll_at: u64,
     },
     /// Waiting on the round's cell tasks, which the generation owns.
@@ -83,6 +84,127 @@ pub(crate) enum GenerationCheckpoint {
         /// Calls of a sequential round not started yet, in call order.
         pending: Vec<String>,
     },
+}
+
+fn insert_attempt(map: &mut Map, phase: &str, attempt: u64, compacted: Option<TaskId>) {
+    map.insert("phase".into(), Value::from(phase));
+    map.insert("attempt".into(), attempt.to_json());
+    if let Some(compacted) = compacted {
+        map.insert("compacted".into(), compacted.to_json());
+    }
+}
+
+impl JsonEncode for GenerationCheckpoint {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        match self {
+            Self::Prepare {
+                attempt,
+                compacted,
+                overflow,
+            } => {
+                insert_attempt(&mut map, "prepare", *attempt, *compacted);
+                if let Some(overflow) = overflow {
+                    map.insert("overflow".into(), overflow.to_json());
+                }
+            }
+            Self::Request {
+                attempt,
+                compacted,
+                model,
+                thinking_level,
+                stream_options,
+                cutoff,
+            } => {
+                insert_attempt(&mut map, "request", *attempt, *compacted);
+                map.insert("model".into(), model.to_json());
+                map.insert("thinkingLevel".into(), thinking_level.to_json());
+                let options = Value::Object(stream_options.clone());
+                map.insert("streamOptions".into(), options);
+                map.insert("cutoff".into(), cutoff.to_json());
+            }
+            Self::Retry {
+                attempt,
+                compacted,
+                until,
+            } => {
+                insert_attempt(&mut map, "retry", *attempt, *compacted);
+                map.insert("until".into(), until.to_json());
+            }
+            Self::Poll {
+                attempt,
+                compacted,
+                model,
+                cutoff,
+                handle,
+                poll_at,
+            } => {
+                map.insert("phase".into(), Value::from("poll"));
+                map.insert("attempt".into(), attempt.to_json());
+                if let Some(compacted) = compacted {
+                    map.insert("compacted".into(), compacted.to_json());
+                }
+                map.insert("model".into(), model.to_json());
+                map.insert("cutoff".into(), cutoff.to_json());
+                map.insert("handle".into(), handle.to_json());
+                map.insert("pollAt".into(), poll_at.to_json());
+            }
+            Self::Tools {
+                assistant,
+                tools,
+                pending,
+            } => {
+                map.insert("phase".into(), Value::from("tools"));
+                map.insert("assistant".into(), assistant.to_json());
+                map.insert("tools".into(), tools.to_json());
+                map.insert("pending".into(), pending.to_json());
+            }
+        }
+        Value::Object(map)
+    }
+}
+
+impl JsonDecode for GenerationCheckpoint {
+    fn from_json(value: &Value) -> std::result::Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let phase: String = require_field(object, "phase")?;
+        match phase.as_str() {
+            "prepare" => Ok(Self::Prepare {
+                attempt: require_field(object, "attempt")?,
+                compacted: optional_field(object, "compacted")?,
+                overflow: optional_field(object, "overflow")?,
+            }),
+            "request" => Ok(Self::Request {
+                attempt: require_field(object, "attempt")?,
+                compacted: optional_field(object, "compacted")?,
+                model: require_field(object, "model")?,
+                thinking_level: require_field(object, "thinkingLevel")?,
+                stream_options: require_field(object, "streamOptions")?,
+                cutoff: require_field(object, "cutoff")?,
+            }),
+            "retry" => Ok(Self::Retry {
+                attempt: require_field(object, "attempt")?,
+                compacted: optional_field(object, "compacted")?,
+                until: require_field(object, "until")?,
+            }),
+            "poll" => Ok(Self::Poll {
+                attempt: require_field(object, "attempt")?,
+                compacted: optional_field(object, "compacted")?,
+                model: require_field(object, "model")?,
+                cutoff: require_field(object, "cutoff")?,
+                handle: require_field(object, "handle")?,
+                poll_at: require_field(object, "pollAt")?,
+            }),
+            "tools" => Ok(Self::Tools {
+                assistant: require_field(object, "assistant")?,
+                tools: require_field(object, "tools")?,
+                pending: require_field(object, "pending")?,
+            }),
+            other => Err(JsonDecodeError::new(format!(
+                "unknown generation checkpoint phase '{other}'"
+            ))),
+        }
+    }
 }
 
 fn checkpoint(value: GenerationCheckpoint) -> Value {
@@ -101,7 +223,10 @@ pub(crate) static GENERATION_DEFINITION: LazyLock<TaskDefinition> = LazyLock::ne
 });
 
 /// A generation owned by its conversation.
-pub(crate) fn create_generation(tx: &mut Tx<'_>, conversation_id: ConversationId) -> Result<TaskId> {
+pub(crate) fn create_generation(
+    tx: &mut Tx<'_>,
+    conversation_id: ConversationId,
+) -> Result<TaskId> {
     Ok(tx.create_task(
         &GENERATION_DEFINITION,
         json!({}),
@@ -122,7 +247,11 @@ pub(crate) fn start_run(
 ) -> Result<()> {
     let task_id = create_generation(tx, conversation_id)?;
     let inputs: Vec<u64> = inputs.into_iter().map(|id| id.0).collect();
-    set(live, &["run"], json!({ "taskId": task_id.0, "inputs": inputs }))
+    set(
+        live,
+        &["run"],
+        json!({ "taskId": task_id.0, "inputs": inputs }),
+    )
 }
 
 /// The agent a phase resolves: the conversation's model and thinking level.
@@ -136,12 +265,18 @@ pub(crate) fn read_agent(runtime: &TaskRuntime) -> Result<Agent> {
     let state = runtime.snapshot(&AGENT, owner(runtime.conversation_id()))?;
     let state = state.map(|state| (*state).clone()).unwrap_or(json!({}));
     let model = match state.get("model") {
-        Some(model) if !model.is_null() => Some(from_value::<ModelRef>(model.clone(), "ultron.agent model")?),
+        Some(model) if !model.is_null() => {
+            Some(from_value::<ModelRef>(model.clone(), "ultron.agent model")?)
+        }
         _ => None,
     };
     Ok(Agent {
         model,
-        thinking_level: state["thinkingLevel"].as_str().unwrap_or("off").to_owned(),
+        thinking_level: state
+            .get("thinkingLevel")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+            .to_owned(),
     })
 }
 
@@ -149,13 +284,19 @@ pub(crate) fn read_agent(runtime: &TaskRuntime) -> Result<Agent> {
 pub(crate) fn ensure_provider_session_id(runtime: &TaskRuntime) -> Result<String> {
     let conversation_id = runtime.conversation_id();
     if let Some(state) = runtime.snapshot(&PROVIDER, owner(conversation_id))? {
-        return Ok(state["sessionId"].as_str().unwrap_or_default().to_owned());
+        return Ok(state
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned());
     }
     let created = Arc::new(Mutex::new(String::new()));
     let slot = created.clone();
     runtime.commit(&runtime.ctx(), move |tx, _| {
         let provider = tx.doc(&PROVIDER, owner(conversation_id))?;
-        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = get(&provider, &["sessionId"])?
+        *slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = get(&provider, &["sessionId"])?
             .and_then(|id| id.as_str().map(str::to_owned))
             .unwrap_or_default();
         Ok(None)
@@ -194,14 +335,26 @@ pub(crate) fn generation_task(services: Arc<Services>) -> Task {
         services.clone(),
         services,
     );
-    Task::define(GENERATION_KIND, 1, |input| (GENERATION_DEFINITION.initial)(input))
-        .phase("prepare", move |task, runtime| prepare_phase(&prepare, task, runtime))
-        .phase("request", move |task, runtime| request_phase(&request, task, runtime))
-        .phase("retry", move |task, runtime| retry_phase(&retry, task, runtime))
-        .phase("poll", move |task, runtime| poll_phase(&poll, task, runtime))
-        .phase("tools", move |task, runtime| tools_phase(&tools, task, runtime))
-        .abort(move |task, runtime| abort_handler(&abort, task, runtime))
-        .build()
+    Task::define(GENERATION_KIND, 1, |input| {
+        (GENERATION_DEFINITION.initial)(input)
+    })
+    .phase("prepare", move |task, runtime| {
+        prepare_phase(&prepare, task, runtime)
+    })
+    .phase("request", move |task, runtime| {
+        request_phase(&request, task, runtime)
+    })
+    .phase("retry", move |task, runtime| {
+        retry_phase(&retry, task, runtime)
+    })
+    .phase("poll", move |task, runtime| {
+        poll_phase(&poll, task, runtime)
+    })
+    .phase("tools", move |task, runtime| {
+        tools_phase(&tools, task, runtime)
+    })
+    .abort(move |task, runtime| abort_handler(&abort, task, runtime))
+    .build()
 }
 
 pub(crate) fn current_checkpoint(task: &TaskRecord) -> Result<GenerationCheckpoint> {
@@ -257,7 +410,10 @@ fn fail_blocked(runtime: &TaskRuntime, reason: &str) -> Result<()> {
 fn fail_no_model(runtime: &TaskRuntime, model: Option<&ModelRef>) -> Result<()> {
     let message = match model {
         None => "No model is configured".to_owned(),
-        Some(model) => format!("Model {}/{} is not available", model.provider, model.model_id),
+        Some(model) => format!(
+            "Model {}/{} is not available",
+            model.provider, model.model_id
+        ),
     };
     let task_id = runtime.task_id();
     let conversation_id = runtime.conversation_id();
@@ -288,8 +444,8 @@ fn resolve_desired_sections(
     services: &Services,
     runtime: &TaskRuntime,
     conversation_id: ConversationId,
-    shown: indexmap::IndexMap<String, String>,
-) -> Result<indexmap::IndexMap<String, String>> {
+    shown: ai_types::OrderedMap<String, String>,
+) -> Result<ai_types::OrderedMap<String, String>> {
     let Some(sections) = &services.sections else {
         return Ok(Default::default());
     };
@@ -328,7 +484,11 @@ fn apply_before_compaction(
     Ok((next_threshold, declined))
 }
 
-fn commit_blocking_compaction(runtime: &TaskRuntime, conversation_id: ConversationId, attempt: u64) -> Result<()> {
+fn commit_blocking_compaction(
+    runtime: &TaskRuntime,
+    conversation_id: ConversationId,
+    attempt: u64,
+) -> Result<()> {
     let task_id = runtime.task_id();
     runtime.commit(&runtime.ctx(), |tx, _| {
         let child = create_compaction(tx, conversation_id, "threshold", None, Some(task_id))?;
@@ -344,7 +504,10 @@ fn commit_blocking_compaction(runtime: &TaskRuntime, conversation_id: Conversati
     })
 }
 
-#[allow(clippy::too_many_arguments, reason = "commit prepared generation checkpoint")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "commit prepared generation checkpoint"
+)]
 fn commit_prepared_request(
     runtime: &TaskRuntime,
     conversation_id: ConversationId,
@@ -355,7 +518,7 @@ fn commit_prepared_request(
     compacted: Option<TaskId>,
     model_ref: ModelRef,
     thinking_level: String,
-    stream_options: Map<String, Value>,
+    stream_options: Map,
 ) -> Result<()> {
     runtime.commit(&runtime.ctx(), |tx, _| {
         let query = EntryQuery {
@@ -364,7 +527,11 @@ fn commit_prepared_request(
             max_entry_id: None,
             order: None,
         };
-        let mut cutoff = tx.scan_entries(&query, 1, None)?.items.first().map(|entry| entry.id);
+        let mut cutoff = tx
+            .scan_entries(&query, 1, None)?
+            .items
+            .first()
+            .map(|entry| entry.id);
         for entry in declined.into_iter().chain(planned) {
             cutoff = Some(tx.append_entry(conversation_id, entry)?.id);
         }
@@ -374,7 +541,9 @@ fn commit_prepared_request(
                 conversation_id.0
             )));
         };
-        if threshold == Some(Threshold::Background) && get(&live(tx, conversation_id)?, &["compactions"])?.is_none() {
+        if threshold == Some(Threshold::Background)
+            && get(&live(tx, conversation_id)?, &["compactions"])?.is_none()
+        {
             create_compaction(tx, conversation_id, "threshold", None, None)?;
         }
         Ok(running(GenerationCheckpoint::Request {
@@ -388,13 +557,19 @@ fn commit_prepared_request(
     })
 }
 
-fn resolve_prepare_model(services: &Services, runtime: &TaskRuntime) -> Result<Option<(ModelRef, ai::Model, String)>> {
+fn resolve_prepare_model(
+    services: &Services,
+    runtime: &TaskRuntime,
+) -> Result<Option<(ModelRef, ai_types::Model, String)>> {
     let agent = read_agent(runtime)?;
     let Some(model_ref) = agent.model.clone() else {
         fail_no_model(runtime, None)?;
         return Ok(None);
     };
-    let Some(model) = services.models.get_model(&model_ref.provider, &model_ref.model_id) else {
+    let Some(model) = services
+        .models
+        .get_model(&model_ref.provider, &model_ref.model_id)
+    else {
         fail_no_model(runtime, Some(&model_ref))?;
         return Ok(None);
     };
@@ -410,7 +585,12 @@ fn plan_prepare_entries(
     settings: &super::models::Settings,
 ) -> Result<(Option<Threshold>, Vec<EntryDraft>, Vec<EntryDraft>)> {
     let view = runtime.read(|tx| read_context(tx, conversation_id, None))?;
-    let desired = resolve_desired_sections(services, runtime, conversation_id, replay_sections(&view.messages))?;
+    let desired = resolve_desired_sections(
+        services,
+        runtime,
+        conversation_id,
+        replay_sections(&view.messages),
+    )?;
     let planned = plan_system_entries(&view, &desired, &[services.cells.tool()], runtime.now()?);
     let policy = services.compaction_policy(conversation_id, settings);
     let threshold = match compacted {
@@ -436,7 +616,9 @@ fn prepare_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) 
         overflow,
     } = current_checkpoint(task)?
     else {
-        return Err(HarnessError::msg("prepare phase without a prepare checkpoint"));
+        return Err(HarnessError::msg(
+            "prepare phase without a prepare checkpoint",
+        ));
     };
     let conversation_id = runtime.conversation_id();
     let Some((model_ref, model, thinking_level)) = resolve_prepare_model(services, runtime)? else {
@@ -485,7 +667,11 @@ struct Request {
     poll_at: Option<u64>,
 }
 
-fn begin_request_attempt(runtime: &TaskRuntime, conversation_id: ConversationId, attempt: u64) -> Result<()> {
+fn begin_request_attempt(
+    runtime: &TaskRuntime,
+    conversation_id: ConversationId,
+    attempt: u64,
+) -> Result<()> {
     runtime.commit(&runtime.ctx(), |tx, _| {
         let live = live(tx, conversation_id)?;
         convert_partial(tx, &live, conversation_id)?;
@@ -498,7 +684,7 @@ fn apply_request_gate(
     services: &Services,
     runtime: &TaskRuntime,
     conversation_id: ConversationId,
-    stream_options: &mut Map<String, Value>,
+    stream_options: &mut Map,
 ) -> Result<Option<Option<String>>> {
     let Some(gate) = &services.hooks.gate_request else {
         return Ok(Some(None));
@@ -527,11 +713,16 @@ fn request_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) 
         cutoff,
     } = current_checkpoint(task)?
     else {
-        return Err(HarnessError::msg("request phase without a request checkpoint"));
+        return Err(HarnessError::msg(
+            "request phase without a request checkpoint",
+        ));
     };
     let conversation_id = runtime.conversation_id();
     begin_request_attempt(runtime, conversation_id, attempt)?;
-    let Some(model) = services.models.get_model(&model_ref.provider, &model_ref.model_id) else {
+    let Some(model) = services
+        .models
+        .get_model(&model_ref.provider, &model_ref.model_id)
+    else {
         return fail_no_model(runtime, Some(&model_ref));
     };
     let view = runtime.read(|tx| read_context(tx, conversation_id, Some(cutoff)))?;
@@ -539,7 +730,9 @@ fn request_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) 
         Some(hook) => hook(view.messages.clone()),
         None => view.messages.clone(),
     };
-    let Some(final_note) = apply_request_gate(services, runtime, conversation_id, &mut stream_options)? else {
+    let Some(final_note) =
+        apply_request_gate(services, runtime, conversation_id, &mut stream_options)?
+    else {
         return Ok(());
     };
     let request = StreamRequest {
@@ -583,7 +776,7 @@ fn commit_stream_partial(committer: &TaskRuntime, attempt: u64, partial: Value) 
 fn stream_response(
     services: &Services,
     runtime: &TaskRuntime,
-    model: &ai::Model,
+    model: &ai_types::Model,
     messages: Vec<Message>,
     request: &StreamRequest,
     attempt: u64,
@@ -593,7 +786,7 @@ fn stream_response(
     let throttle = Throttle::new(interval, move |partial: Value| {
         commit_stream_partial(&committer, attempt, partial);
     });
-    let context = ai::TranscriptContext { messages };
+    let context = ai_types::TranscriptContext { messages };
     let mut on_event = |event: &AssistantMessageEvent| {
         if let Some(partial) = event.partial()
             && !partial.content.is_empty()
@@ -624,7 +817,11 @@ fn stop_reason_name(reason: StopReason) -> String {
     to_value(&reason).as_str().unwrap_or_default().to_owned()
 }
 
-fn schedule_deferred_poll(runtime: &TaskRuntime, request: Request, handle: ai::DeferredHandle) -> Result<()> {
+fn schedule_deferred_poll(
+    runtime: &TaskRuntime,
+    request: Request,
+    handle: ai_types::DeferredHandle,
+) -> Result<()> {
     let conversation_id = runtime.conversation_id();
     let after = handle
         .poll_after_ms
@@ -649,7 +846,12 @@ fn schedule_deferred_poll(runtime: &TaskRuntime, request: Request, handle: ai::D
     })
 }
 
-fn commit_overflow_compaction(runtime: &TaskRuntime, attempt: u64, stored: &Value, text: String) -> Result<()> {
+fn commit_overflow_compaction(
+    runtime: &TaskRuntime,
+    attempt: u64,
+    stored: &Value,
+    text: String,
+) -> Result<()> {
     let conversation_id = runtime.conversation_id();
     let task_id = runtime.task_id();
     runtime.commit(&runtime.ctx(), |tx, _| {
@@ -747,7 +949,8 @@ fn classify_error_response(
     let settings = (services.settings)();
     let overflow = message.stop_reason == StopReason::Error && is_context_overflow(message);
     let stored = strict(to_value(message));
-    if overflow && try_overflow_compaction(services, runtime, request, message, &stored, &settings)? {
+    if overflow && try_overflow_compaction(services, runtime, request, message, &stored, &settings)?
+    {
         return Ok(());
     }
     let retry = settings
@@ -760,7 +963,12 @@ fn classify_error_response(
 }
 
 /// Classify a terminal provider message in one commit that also clears the partial.
-fn classify(services: &Services, runtime: &TaskRuntime, request: Request, message: AssistantMessage) -> Result<()> {
+fn classify(
+    services: &Services,
+    runtime: &TaskRuntime,
+    request: Request,
+    message: AssistantMessage,
+) -> Result<()> {
     runtime.signal().check()?;
     if message.stop_reason == StopReason::Deferred
         && let Some(handle) = message.deferred.clone()
@@ -838,12 +1046,17 @@ fn settle_answer_boundary(
 /// user message and hands the run to a successor generation, but only when the boundary selected no user item and no
 /// reset. Otherwise the run's inputs settle `done`, and selected user items start the next run.
 fn answer(services: &Services, runtime: &TaskRuntime, message: AssistantMessage) -> Result<()> {
-    let continuation = services.hooks.on_yield.as_ref().and_then(|hook| hook(&message));
+    let continuation = services
+        .hooks
+        .on_yield
+        .as_ref()
+        .and_then(|hook| hook(&message));
     let conversation_id = runtime.conversation_id();
     let task_id = runtime.task_id();
     let stored = strict(to_value(&message));
     runtime.commit(&runtime.ctx(), |tx, _| {
-        let mut boundary = prepare_boundary(tx, conversation_id, (services.settings)().queue_modes())?;
+        let mut boundary =
+            prepare_boundary(tx, conversation_id, (services.settings)().queue_modes())?;
         let live = live(tx, conversation_id)?;
         let entry = append_assistant(tx, conversation_id, &stored)?;
         let now = runtime.now()?;
@@ -895,11 +1108,16 @@ fn poll_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) -> 
     else {
         return Err(HarnessError::msg("poll phase without a poll checkpoint"));
     };
-    let Some(model) = services.models.get_model(&model_ref.provider, &model_ref.model_id) else {
+    let Some(model) = services
+        .models
+        .get_model(&model_ref.provider, &model_ref.model_id)
+    else {
         return fail_no_model(runtime, Some(&model_ref));
     };
     runtime.sleep(poll_at, &runtime.ctx())?;
-    let message = services.models.fetch_deferred(&model, &handle, runtime.signal())?;
+    let message = services
+        .models
+        .fetch_deferred(&model, &handle, runtime.signal())?;
     let request = Request {
         attempt,
         compacted,
@@ -918,7 +1136,9 @@ fn cancel_pending_deferred(
 ) -> Result<()> {
     if let GenerationCheckpoint::Poll { model, handle, .. } = checkpoint
         && let Some(model) = services.models.get_model(&model.provider, &model.model_id)
-        && let Err(error) = services.models.cancel_deferred(&model, handle, runtime.signal())
+        && let Err(error) = services
+            .models
+            .cancel_deferred(&model, handle, runtime.signal())
     {
         runtime.report(&error)?;
     }
@@ -952,7 +1172,9 @@ fn abort_handler(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) 
     let checkpoint = current_checkpoint(task)?;
     cancel_pending_deferred(services, runtime, &checkpoint)?;
     let unstarted = match &checkpoint {
-        GenerationCheckpoint::Tools { assistant, pending, .. } => read_calls(runtime, *assistant, pending)?,
+        GenerationCheckpoint::Tools {
+            assistant, pending, ..
+        } => read_calls(runtime, *assistant, pending)?,
         _ => Vec::new(),
     };
     let conversation_id = runtime.conversation_id();

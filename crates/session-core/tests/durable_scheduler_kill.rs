@@ -6,6 +6,11 @@
 //! reason `restart`, and every acknowledged commit survived.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+use crate::common::JsonExt;
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+mod common;
 mod journal_kill_support;
 #[path = "../../harness/tests/support/mod.rs"]
 mod support;
@@ -13,7 +18,7 @@ mod support;
 use durable::{Seq, Storage, StorageError, StorageWrite, TaskId, TaskOptions, TaskRecord, TaskStatus};
 use harness::scheduler::{Cancel, Extension, Harness, HarnessError, HarnessOptions, Registry, Task};
 use journal_kill_support::{create_session, durable_commits, open_journal};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -65,10 +70,10 @@ fn kill_tasks(effects: PathBuf, child: bool, gates: Gates) -> Vec<Task> {
         Task::define(
             name,
             1,
-            |input| json!({ "phase": "prepare", "replay": input["replay"] }),
+            |input| json!({ "phase": "prepare", "replay": input.at("replay") }),
         )
         .phase("prepare", move |task, runtime| {
-            let replay = task.input["replay"].clone();
+            let replay = task.input.at("replay").clone();
             runtime.commit(&runtime.ctx(), |_, _| {
                 Ok(running(json!({ "phase": "execute", "replay": replay })))
             })?;
@@ -79,7 +84,7 @@ fn kill_tasks(effects: PathBuf, child: bool, gates: Gates) -> Vec<Task> {
             runtime.commit(&runtime.ctx(), |_, _| Ok(completed(json!({ "runs": 1 }))))
         })
         .phase("execute", move |task, runtime| {
-            if task.input["replay"] == "safe" {
+            if task.input.at("replay").as_str() == Some("safe") {
                 append(&e2, name);
                 let runs = lines(&e2).iter().filter(|line| *line == name).count();
                 return runtime.commit(&runtime.ctx(), |_, _| Ok(completed(json!({ "runs": runs }))));
@@ -99,9 +104,9 @@ fn kill_tasks(effects: PathBuf, child: bool, gates: Gates) -> Vec<Task> {
     let (g, e3) = (gates, effects.clone());
     let hold = Task::define("kill.hold", 1, |_| json!({ "phase": "hold" }))
         .phase("hold", move |task, runtime| {
-            let name = task.input["name"].as_str().unwrap().to_owned();
+            let name = task.input.at("name").as_str().unwrap().to_owned();
             append(&e3, &format!("hold:{name}"));
-            if task.input["done"] == true {
+            if task.input.at("done").as_bool() == Some(true) {
                 return runtime.commit(&runtime.ctx(), |_, _| Ok(completed(Value::Null)));
             }
             let gate = g.gate(&name);
@@ -268,7 +273,7 @@ fn child_main(journal: &Path, dir: &Path) {
     let ids = root
         .commit(|tx| {
             let (safe, unsafe_, hold) = (&tasks[0], &tasks[1], &tasks[2]);
-            let mut ids = serde_json::Map::new();
+            let mut ids = ultron_json::JsonMap::new();
             let mut create = |tx: &mut durable::Tx<'_>, key: &str, task: &Task, input: Value, options: TaskOptions| {
                 let id = tx.create_task(task.definition(), input, options)?;
                 ids.insert(key.to_owned(), json!(id.0));
@@ -326,7 +331,7 @@ fn child_main(journal: &Path, dir: &Path) {
         expected.iter().all(|line| seen.iter().any(|each| each == line))
     });
     append(&stage, "effects");
-    let id = |key: &str| TaskId(ids[key].as_u64().unwrap());
+    let id = |key: &str| TaskId(ids.at(key).as_u64().unwrap());
     let dumped = std::cell::Cell::new(false);
     let started = Instant::now();
     until(|| {
@@ -379,7 +384,7 @@ fn session_core_durable_kill_child_process() {
 
 #[test]
 fn session_core_durable_kill_reopen_journal_recovers_after_sigkill_mid_phase() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let path = create_session(dir.path());
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -419,8 +424,8 @@ fn session_core_durable_kill_reopen_journal_recovers_after_sigkill_mid_phase() {
     child.wait().unwrap();
 
     let effects = dir.path().join("effects.log");
-    let ids: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("ids.json")).unwrap()).unwrap();
-    let id = |key: &str| TaskId(ids[key].as_u64().unwrap());
+    let ids: Value = ultron_json::from_json_str(&std::fs::read_to_string(dir.path().join("ids.json")).unwrap()).unwrap();
+    let id = |key: &str| TaskId(ids.at(key).as_u64().unwrap());
 
     // What the kill left durable, read before any Harness derives anything.
     let acknowledged = durable_commits(&path);
@@ -479,7 +484,7 @@ fn session_core_durable_kill_reopen_journal_recovers_after_sigkill_mid_phase() {
         json!({ "state": { "status": "pending", "checkpoint": { "phase": "execute", "replay": "safe" } } }),
     );
     harness.resume().unwrap();
-    let outcome = |key: &str| js(&harness.wait_for_task(id(key), &bg()).unwrap().state)["outcome"].clone();
+    let outcome = |key: &str| js(&harness.wait_for_task(id(key), &bg()).unwrap().state).at("outcome").clone();
     // The replay-safe phase reruns its effect.
     assert_eq!(
         outcome("safe"),

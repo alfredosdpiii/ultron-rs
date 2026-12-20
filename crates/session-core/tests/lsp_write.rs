@@ -2,10 +2,11 @@
 //! (session_core::compose adds `session_core::lsp::LspGuard` to the host's file hooks), the write itself going through; with
 //! `ULTRON_LSP=off` no server starts. The server is the scripted one of `crates/lsp/tests`.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::os::unix::fs::PermissionsExt;
 
 const FAKE: &str = include_str!("lsp_fake_server.py");
@@ -13,8 +14,8 @@ const CELL: &str = "await write('app.py', 'x = 1\\ny = ERROR\\n')\nprint('writte
 
 /// A directory to put first on the session's PATH: the scripted server as `pyright-langserver`, which leaves a
 /// `started` file beside it, and a `mise` that fails, so the machine's own is never reached.
-fn bin() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn bin() -> crate::common::TempDir {
+    let dir = crate::common::tempdir().unwrap();
     let script = dir.path().join("fake_server.py");
     std::fs::write(&script, FAKE).unwrap();
     let python = kernel::env::python(|name| std::env::var(name).ok());
@@ -48,7 +49,7 @@ fn written_with(lsp: &str) -> (String, bool) {
         },
     );
     let ended = a.prompt("write the file");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     assert_eq!(
         std::fs::read_to_string(a.cwd.join("app.py")).unwrap(),
         "x = 1\ny = ERROR\n"

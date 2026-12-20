@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-use serde_json::{Value, json};
+use ultron_json::{
+    JsonDecode, JsonEncode, JsonMap, JsonValue, from_json_str, impl_json_struct, json_object,
+    to_json_string,
+};
 
 use crate::model::{Error, GraphPatch, OverlayEntry};
 use crate::projections::ProjectionKind;
@@ -55,7 +57,10 @@ impl RunningServer {
             IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
             other => other,
         };
-        let _ = TcpStream::connect_timeout(&SocketAddr::new(wake_ip, self.addr.port()), Duration::from_millis(500));
+        let _ = TcpStream::connect_timeout(
+            &SocketAddr::new(wake_ip, self.addr.port()),
+            Duration::from_millis(500),
+        );
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
         }
@@ -81,25 +86,30 @@ pub fn start_server(config: ServeConfig) -> Result<RunningServer, Error> {
     })
 }
 
-fn spawn_accept_loop(listener: TcpListener, state: Arc<ServerState>) -> Result<JoinHandle<()>, Error> {
+fn spawn_accept_loop(
+    listener: TcpListener,
+    state: Arc<ServerState>,
+) -> Result<JoinHandle<()>, Error> {
     thread::Builder::new()
         .name("workbench-http-accept".to_string())
-        .spawn(move || {
-            for incoming in listener.incoming() {
-                if state.shutdown.load(Ordering::Acquire) {
-                    break;
-                }
-                let Ok(stream) = incoming else {
-                    if state.shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                    continue;
-                };
-                let conn_state = Arc::clone(&state);
-                let _ = thread::spawn(move || handle_connection(stream, &conn_state));
-            }
-        })
+        .spawn(move || run_accept_loop(listener, state))
         .map_err(|err| Error(format!("failed to spawn accept thread: {err}")))
+}
+
+fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>) {
+    for incoming in listener.incoming() {
+        if state.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let Ok(stream) = incoming else {
+            if state.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            continue;
+        };
+        let conn_state = Arc::clone(&state);
+        let _ = thread::spawn(move || handle_connection(stream, &conn_state));
+    }
 }
 
 pub fn serve(config: ServeConfig) -> Result<(), Error> {
@@ -152,7 +162,9 @@ fn parse_request_line(request_line: &str) -> Result<(String, String, String), Pa
         .ok_or(ParseError::BadRequest("missing method"))?
         .to_string();
     let target = parts.next().ok_or(ParseError::BadRequest("missing target"))?;
-    let _version = parts.next().ok_or(ParseError::BadRequest("missing http version"))?;
+    let _version = parts
+        .next()
+        .ok_or(ParseError::BadRequest("missing http version"))?;
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (target.to_string(), String::new()),
@@ -208,7 +220,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     let req = match read_http_request(&mut stream) {
         Ok(req) => req,
         Err(ParseError::BadRequest(msg)) => {
-            let _ = write_json(&mut stream, 400, "Bad Request", &json!({ "error": msg }));
+            let _ = write_json(&mut stream, 400, "Bad Request", &error_json(msg));
             return;
         }
         Err(ParseError::HeaderTooLarge) => {
@@ -216,7 +228,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
                 &mut stream,
                 431,
                 "Request Header Fields Too Large",
-                &json!({ "error": "headers exceed 64 KiB" }),
+                &error_json("headers exceed 64 KiB"),
             );
             return;
         }
@@ -225,7 +237,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
                 &mut stream,
                 413,
                 "Payload Too Large",
-                &json!({ "error": "body exceeds 2 MiB" }),
+                &error_json("body exceeds 2 MiB"),
             );
             return;
         }
@@ -234,11 +246,12 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/health") => {
-            let payload = json!({
-                "ok": true,
-                "mode": "http",
-                "default_repo": state.default_repo.to_string_lossy(),
-            });
+            let default_repo = state.default_repo.to_string_lossy().into_owned();
+            let payload = json_object!(
+                "ok" => true,
+                "mode" => "http",
+                "default_repo" => default_repo,
+            );
             let _ = write_json(&mut stream, 200, "OK", &payload);
         }
         ("POST", "/api/rpc") => handle_rpc(&req, state, &mut stream),
@@ -250,18 +263,21 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
                 &mut stream,
                 405,
                 "Method Not Allowed",
-                &json!({ "error": "method not allowed" }),
+                &error_json("method not allowed"),
             );
         }
     }
 }
 
-#[derive(Deserialize)]
 struct RpcRequest {
     method: String,
-    #[serde(default)]
-    params: Option<Value>,
+    params: Option<JsonValue>,
 }
+
+impl_json_struct!(RpcRequest {
+    required method: "method",
+    default params: "params" = None,
+});
 
 struct RpcError {
     status: u16,
@@ -305,34 +321,43 @@ fn handle_rpc(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) {
             stream,
             415,
             "Unsupported Media Type",
-            &json!({ "error": "Content-Type must be application/json" }),
+            &error_json("Content-Type must be application/json"),
         );
         return;
     }
 
-    let rpc: RpcRequest = match serde_json::from_slice(&req.body) {
+    let body_text = match std::str::from_utf8(&req.body) {
+        Ok(text) => text,
+        Err(err) => {
+            let _ = write_json(stream, 400, "Bad Request", &error_json(err.to_string()));
+            return;
+        }
+    };
+    let rpc: RpcRequest = match from_json_str(body_text) {
         Ok(parsed) => parsed,
         Err(err) => {
-            let _ = write_json(stream, 400, "Bad Request", &json!({ "error": err.to_string() }));
+            let _ = write_json(stream, 400, "Bad Request", &error_json(err.to_string()));
             return;
         }
     };
 
-    let params = rpc.params.unwrap_or_else(|| json!({}));
+    let params = rpc.params.unwrap_or_else(|| JsonValue::Object(JsonMap::new()));
     match dispatch_rpc(&rpc.method, &params, state) {
         Ok(value) => {
             let _ = write_json(stream, 200, "OK", &value);
         }
         Err(err) => {
-            let _ = write_json(stream, err.status, err.reason, &json!({ "error": err.message }));
+            let _ = write_json(stream, err.status, err.reason, &error_json(err.message));
         }
     }
 }
 
-fn dispatch_rpc(method: &str, params: &Value, state: &ServerState) -> Result<Value, RpcError> {
+fn dispatch_rpc(method: &str, params: &JsonValue, state: &ServerState) -> Result<JsonValue, RpcError> {
     let repo = resolve_repo(opt_str(params, "repoPath"), &state.default_repo);
     match method {
-        "get_default_repo" => Ok(Value::String(state.default_repo.to_string_lossy().into_owned())),
+        "get_default_repo" => Ok(JsonValue::String(
+            state.default_repo.to_string_lossy().into_owned(),
+        )),
         "load_snapshot" => rpc_load_snapshot(&repo, &state.agent_dir),
         "load_revision_diff" => rpc_load_revision_diff(&repo, &state.agent_dir, params),
         "load_review_session"
@@ -348,28 +373,34 @@ fn dispatch_rpc(method: &str, params: &Value, state: &ServerState) -> Result<Val
             },
         ),
         "draft_ael_spec" => to_json_value(
-            crate::draft_and_save_ael(&repo, &state.agent_dir).map_err(|e| RpcError::internal(e.to_string()))?,
+            crate::draft_and_save_ael(&repo, &state.agent_dir)
+                .map_err(|e| RpcError::internal(e.to_string()))?,
         ),
         "run_ael_check" => rpc_run_ael_check(&repo, &state.agent_dir, params),
-        "run_ael_lock" => {
-            to_json_value(crate::run_ael_lock(&repo, &state.agent_dir).map_err(|e| RpcError::internal(e.to_string()))?)
-        }
-        "get_ael_file_contract" => to_json_value(crate::get_ael_file_contract(&repo, req_str(params, "relPath")?)),
+        "run_ael_lock" => to_json_value(
+            crate::run_ael_lock(&repo, &state.agent_dir)
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        ),
+        "get_ael_file_contract" => to_json_value(crate::get_ael_file_contract(
+            &repo,
+            req_str(params, "relPath")?,
+        )),
         "load_projection_comparison" => rpc_load_projection_comparison(&repo, &state.agent_dir, params),
         "pin_boundary" => rpc_pin_boundary(&repo, &state.agent_dir, params),
-        "read_source_file" => Ok(Value::String(read_confined_source_file(
+        "read_source_file" => Ok(JsonValue::String(read_confined_source_file(
             &repo,
             req_str(params, "relPath")?,
         )?)),
         "read_asset_data_url" => rpc_read_asset_data_url(params, state),
-        "trigger_capture" => {
-            to_json_value(trigger_capture_sync(&repo, &state.agent_dir).map_err(|e| RpcError::internal(e.to_string()))?)
-        }
+        "trigger_capture" => to_json_value(
+            trigger_capture_sync(&repo, &state.agent_dir)
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        ),
         other => Err(RpcError::bad_request(format!("unknown method `{other}`"))),
     }
 }
 
-fn rpc_load_snapshot(repo: &Path, agent_dir: &Path) -> Result<Value, RpcError> {
+fn rpc_load_snapshot(repo: &Path, agent_dir: &Path) -> Result<JsonValue, RpcError> {
     let snap = crate::scan_repo_with_options(
         repo,
         agent_dir,
@@ -386,11 +417,9 @@ fn rpc_load_snapshot(repo: &Path, agent_dir: &Path) -> Result<Value, RpcError> {
 struct RpcContext<'a> {
     repo: &'a Path,
     agent_dir: &'a Path,
-    params: &'a Value,
+    params: &'a JsonValue,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SaveReviewProgressRpcParams {
     progress_key: String,
     scope_key: String,
@@ -402,7 +431,20 @@ struct SaveReviewProgressRpcParams {
     note: Option<String>,
 }
 
-fn parse_review_scope_params(params: &Value) -> Result<crate::review::ReviewScopeRequest, RpcError> {
+impl_json_struct!(SaveReviewProgressRpcParams {
+    required progress_key: "progressKey",
+    required scope_key: "scopeKey",
+    required base_sha: "baseSha",
+    required head_sha: "headSha",
+    required item_kind: "itemKind",
+    required item_id: "itemId",
+    required reviewed: "reviewed",
+    default note: "note" = None,
+});
+
+fn parse_review_scope_params(
+    params: &JsonValue,
+) -> Result<crate::review::ReviewScopeRequest, RpcError> {
     let kind = match opt_str(params, "scopeKind") {
         Some(raw) => Some(
             crate::review::ReviewScopeKind::from_str_opt(raw)
@@ -417,7 +459,7 @@ fn parse_review_scope_params(params: &Value) -> Result<crate::review::ReviewScop
     })
 }
 
-fn dispatch_review_rpc(method: &str, ctx: &RpcContext<'_>) -> Result<Value, RpcError> {
+fn dispatch_review_rpc(method: &str, ctx: &RpcContext<'_>) -> Result<JsonValue, RpcError> {
     if method == "save_review_progress" {
         return rpc_save_review_progress(ctx);
     }
@@ -428,12 +470,22 @@ fn dispatch_review_rpc(method: &str, ctx: &RpcContext<'_>) -> Result<Value, RpcE
                 .map_err(|err| RpcError::internal(err.to_string()))?,
         ),
         "load_review_story_detail" => to_json_value(
-            crate::load_review_story_detail(ctx.repo, ctx.agent_dir, req, req_str(ctx.params, "storyId")?)
-                .map_err(|err| RpcError::bad_request(err.to_string()))?,
+            crate::load_review_story_detail(
+                ctx.repo,
+                ctx.agent_dir,
+                req,
+                req_str(ctx.params, "storyId")?,
+            )
+            .map_err(|err| RpcError::bad_request(err.to_string()))?,
         ),
         "load_review_file_diff" => to_json_value(
-            crate::load_review_file_diff(ctx.repo, ctx.agent_dir, req, req_str(ctx.params, "relPath")?)
-                .map_err(|err| RpcError::forbidden(err.to_string()))?,
+            crate::load_review_file_diff(
+                ctx.repo,
+                ctx.agent_dir,
+                req,
+                req_str(ctx.params, "relPath")?,
+            )
+            .map_err(|err| RpcError::forbidden(err.to_string()))?,
         ),
         "ask_review_question" => to_json_value(
             crate::ask_review_question(
@@ -450,9 +502,9 @@ fn dispatch_review_rpc(method: &str, ctx: &RpcContext<'_>) -> Result<Value, RpcE
     }
 }
 
-fn rpc_save_review_progress(ctx: &RpcContext<'_>) -> Result<Value, RpcError> {
-    let parsed: SaveReviewProgressRpcParams =
-        serde_json::from_value(ctx.params.clone()).map_err(|err| RpcError::bad_request(err.to_string()))?;
+fn rpc_save_review_progress(ctx: &RpcContext<'_>) -> Result<JsonValue, RpcError> {
+    let parsed = SaveReviewProgressRpcParams::from_json(ctx.params)
+        .map_err(|err| RpcError::bad_request(err.to_string()))?;
     let item_kind = crate::review::ReviewProgressItemKind::from_str_opt(&parsed.item_kind)
         .ok_or_else(|| RpcError::bad_request(format!("unknown itemKind `{}`", parsed.item_kind)))?;
     let req = crate::review::SaveReviewProgressRequest {
@@ -466,11 +518,16 @@ fn rpc_save_review_progress(ctx: &RpcContext<'_>) -> Result<Value, RpcError> {
         note: parsed.note,
     };
     to_json_value(
-        crate::save_review_progress(ctx.repo, ctx.agent_dir, req).map_err(|err| RpcError::internal(err.to_string()))?,
+        crate::save_review_progress(ctx.repo, ctx.agent_dir, req)
+            .map_err(|err| RpcError::internal(err.to_string()))?,
     )
 }
 
-fn rpc_load_revision_diff(repo: &Path, agent_dir: &Path, params: &Value) -> Result<Value, RpcError> {
+fn rpc_load_revision_diff(
+    repo: &Path,
+    agent_dir: &Path,
+    params: &JsonValue,
+) -> Result<JsonValue, RpcError> {
     let base_rev = req_str(params, "baseRev")?;
     let head_rev = req_str(params, "headRev")?;
     let diff = crate::diff_revisions(repo, agent_dir, base_rev, head_rev)
@@ -478,16 +535,25 @@ fn rpc_load_revision_diff(repo: &Path, agent_dir: &Path, params: &Value) -> Resu
     to_json_value(diff)
 }
 
-fn rpc_run_ael_check(repo: &Path, agent_dir: &Path, params: &Value) -> Result<Value, RpcError> {
+fn rpc_run_ael_check(
+    repo: &Path,
+    agent_dir: &Path,
+    params: &JsonValue,
+) -> Result<JsonValue, RpcError> {
     let accept = params
         .get("acceptSpecChanges")
-        .and_then(Value::as_bool)
+        .and_then(JsonValue::as_bool)
         .unwrap_or(false);
-    let snap = crate::run_ael_check(repo, agent_dir, accept).map_err(|err| RpcError::internal(err.to_string()))?;
+    let snap = crate::run_ael_check(repo, agent_dir, accept)
+        .map_err(|err| RpcError::internal(err.to_string()))?;
     to_json_value(snap)
 }
 
-fn rpc_load_projection_comparison(repo: &Path, agent_dir: &Path, params: &Value) -> Result<Value, RpcError> {
+fn rpc_load_projection_comparison(
+    repo: &Path,
+    agent_dir: &Path,
+    params: &JsonValue,
+) -> Result<JsonValue, RpcError> {
     let base_rev = req_str(params, "baseRev")?;
     let head_rev = req_str(params, "headRev")?;
     if let Some(raw_kind) = opt_str(params, "kind") {
@@ -502,18 +568,25 @@ fn rpc_load_projection_comparison(repo: &Path, agent_dir: &Path, params: &Value)
     to_json_value(delta.projections)
 }
 
-fn rpc_read_asset_data_url(params: &Value, state: &ServerState) -> Result<Value, RpcError> {
+fn rpc_read_asset_data_url(params: &JsonValue, state: &ServerState) -> Result<JsonValue, RpcError> {
     let asset_path = req_str(params, "assetPath")?;
     let _ = resolve_confined_asset(asset_path, state)?;
-    Ok(Value::String(format!("/api/asset?path={}", percent_encode(asset_path))))
+    Ok(JsonValue::String(format!(
+        "/api/asset?path={}",
+        percent_encode(asset_path)
+    )))
 }
 
-fn rpc_pin_boundary(repo: &Path, agent_dir: &Path, params: &Value) -> Result<Value, RpcError> {
+fn rpc_pin_boundary(
+    repo: &Path,
+    agent_dir: &Path,
+    params: &JsonValue,
+) -> Result<JsonValue, RpcError> {
     let source_id = req_str(params, "sourceId")?;
     let target_id = req_str(params, "targetId")?;
     let forbid = params
         .get("forbid")
-        .and_then(Value::as_bool)
+        .and_then(JsonValue::as_bool)
         .ok_or_else(|| RpcError::bad_request("missing boolean `forbid`"))?;
     let snap = crate::pin_boundary_rule(repo, agent_dir, source_id, target_id, forbid)
         .map_err(|err| RpcError::internal(err.to_string()))?;
@@ -524,8 +597,8 @@ fn read_confined_source_file(repo: &Path, rel_path: &str) -> Result<String, RpcE
     if rel_path.contains('\0') {
         return Err(RpcError::forbidden("invalid path"));
     }
-    let canon_repo =
-        std::fs::canonicalize(repo).map_err(|err| RpcError::internal(format!("repo root invalid: {err}")))?;
+    let canon_repo = std::fs::canonicalize(repo)
+        .map_err(|err| RpcError::internal(format!("repo root invalid: {err}")))?;
     let target = repo.join(rel_path);
     let canonical = std::fs::canonicalize(&target).map_err(|err| {
         if rel_path.contains("..") {
@@ -537,21 +610,28 @@ fn read_confined_source_file(repo: &Path, rel_path: &str) -> Result<String, RpcE
     if !canonical.starts_with(&canon_repo) {
         return Err(RpcError::forbidden("path outside repository root"));
     }
-    std::fs::read_to_string(&canonical).map_err(|err| RpcError::internal(format!("{}: {err}", canonical.display())))
+    std::fs::read_to_string(&canonical)
+        .map_err(|err| RpcError::internal(format!("{}: {err}", canonical.display())))
 }
 
-fn resolve_confined_asset(raw_path: &str, state: &ServerState) -> Result<(PathBuf, &'static str), RpcError> {
+fn resolve_confined_asset(
+    raw_path: &str,
+    state: &ServerState,
+) -> Result<(PathBuf, &'static str), RpcError> {
     if raw_path.contains('\0') {
         return Err(RpcError::forbidden("invalid asset path"));
     }
     let path = PathBuf::from(raw_path);
-    let mime = image_mime_for_path(&path).ok_or_else(|| RpcError::forbidden("asset path must be an image"))?;
-    let canonical =
-        std::fs::canonicalize(&path).map_err(|err| RpcError::forbidden(format!("asset inaccessible: {err}")))?;
+    let mime =
+        image_mime_for_path(&path).ok_or_else(|| RpcError::forbidden("asset path must be an image"))?;
+    let canonical = std::fs::canonicalize(&path)
+        .map_err(|err| RpcError::forbidden(format!("asset inaccessible: {err}")))?;
 
     let overlays_root = state.agent_dir.join("knowledge").join("overlays");
-    let under_overlays = std::fs::canonicalize(&overlays_root).is_ok_and(|root| canonical.starts_with(&root));
-    let under_repo = std::fs::canonicalize(&state.default_repo).is_ok_and(|root| canonical.starts_with(&root));
+    let under_overlays =
+        std::fs::canonicalize(&overlays_root).is_ok_and(|root| canonical.starts_with(&root));
+    let under_repo =
+        std::fs::canonicalize(&state.default_repo).is_ok_and(|root| canonical.starts_with(&root));
 
     if !under_overlays && !under_repo {
         return Err(RpcError::forbidden("asset outside allowed roots"));
@@ -561,8 +641,8 @@ fn resolve_confined_asset(raw_path: &str, state: &ServerState) -> Result<(PathBu
 
 fn trigger_capture_sync(repo: &Path, agent_dir: &Path) -> Result<Vec<OverlayEntry>, Error> {
     let candidate_in_repo = repo.join("apps/workbench/capture/flashwright-capture.mjs");
-    let bundled_script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/workbench/capture/flashwright-capture.mjs");
+    let bundled_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/workbench/capture/flashwright-capture.mjs");
     let script_opt = if candidate_in_repo.exists() {
         Some(candidate_in_repo)
     } else if bundled_script.exists() {
@@ -579,7 +659,7 @@ fn handle_asset(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) 
             stream,
             400,
             "Bad Request",
-            &json!({ "error": "missing path parameter" }),
+            &error_json("missing path parameter"),
         );
         return;
     };
@@ -587,16 +667,23 @@ fn handle_asset(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) 
     let (canonical, mime) = match resolve_confined_asset(&decoded, state) {
         Ok(res) => res,
         Err(err) => {
-            let _ = write_json(stream, err.status, err.reason, &json!({ "error": err.message }));
+            let _ = write_json(stream, err.status, err.reason, &error_json(err.message));
             return;
         }
     };
     match std::fs::read(&canonical) {
         Ok(bytes) => {
-            let _ = write_response(stream, 200, "OK", mime, &[("Cache-Control", "max-age=60")], &bytes);
+            let _ = write_response(
+                stream,
+                200,
+                "OK",
+                mime,
+                &[("Cache-Control", "max-age=60")],
+                &bytes,
+            );
         }
         Err(err) => {
-            let _ = write_json(stream, 404, "Not Found", &json!({ "error": err.to_string() }));
+            let _ = write_json(stream, 404, "Not Found", &error_json(err.to_string()));
         }
     }
 }
@@ -609,9 +696,7 @@ fn emit_watch_patch(repo: &Path, agent_dir: &Path, generation: u64, stream: &mut
         changed_paths: vec![format!("watch-gen-{generation}")],
         snapshot,
     };
-    let Ok(serialized) = serde_json::to_string(&patch) else {
-        return true;
-    };
+    let serialized = to_json_string(&patch);
     let frame = format!("data: {serialized}\n\n");
     stream.write_all(frame.as_bytes()).is_ok() && stream.flush().is_ok()
 }
@@ -624,7 +709,13 @@ fn handle_watch(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) 
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
 
-    let preamble = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n";
+    let preamble = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Cache-Control: no-cache\r\n",
+        "Connection: close\r\n\r\n",
+        ": connected\n\n",
+    );
     if stream.write_all(preamble.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -640,13 +731,16 @@ fn handle_watch(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) 
         }
         if last_poll.elapsed() >= WATCH_POLL_INTERVAL {
             last_poll = Instant::now();
-            let next_fp = crate::workspace_fingerprint(&repo);
-            if next_fp != last_fp {
-                last_fp = next_fp;
-                if !emit_watch_patch(&repo, &state.agent_dir, generation, stream) {
-                    break;
-                }
-                last_keepalive = Instant::now();
+            let keep_watching = poll_watch_update(
+                &repo,
+                &state.agent_dir,
+                generation,
+                &mut last_fp,
+                &mut last_keepalive,
+                stream,
+            );
+            if !keep_watching {
+                break;
             }
         }
         if last_keepalive.elapsed() >= WATCH_KEEPALIVE_INTERVAL {
@@ -656,6 +750,26 @@ fn handle_watch(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) 
             }
         }
     }
+}
+
+fn poll_watch_update(
+    repo: &Path,
+    agent_dir: &Path,
+    generation: u64,
+    last_fp: &mut String,
+    last_keepalive: &mut Instant,
+    stream: &mut TcpStream,
+) -> bool {
+    let next_fp = crate::workspace_fingerprint(repo);
+    if next_fp == *last_fp {
+        return true;
+    }
+    *last_fp = next_fp;
+    if !emit_watch_patch(repo, agent_dir, generation, stream) {
+        return false;
+    }
+    *last_keepalive = Instant::now();
+    true
 }
 
 fn resolve_static_target(decoded: &str, canon_dist: &Path) -> Result<Option<PathBuf>, RpcError> {
@@ -688,8 +802,12 @@ fn resolve_static_target(decoded: &str, canon_dist: &Path) -> Result<Option<Path
 
 fn handle_static(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream) {
     let decoded = percent_decode(&req.path);
-    if req.path.contains("..") || req.path.contains('\0') || decoded.contains("..") || decoded.contains('\0') {
-        let _ = write_json(stream, 403, "Forbidden", &json!({ "error": "invalid path" }));
+    if req.path.contains("..")
+        || req.path.contains('\0')
+        || decoded.contains("..")
+        || decoded.contains('\0')
+    {
+        let _ = write_json(stream, 403, "Forbidden", &error_json("invalid path"));
         return;
     }
     let Ok(canon_dist) = std::fs::canonicalize(&state.dist_dir) else {
@@ -697,17 +815,17 @@ fn handle_static(req: &HttpRequest, state: &ServerState, stream: &mut TcpStream)
             stream,
             500,
             "Internal Server Error",
-            &json!({ "error": "dist directory unavailable" }),
+            &error_json("dist directory unavailable"),
         );
         return;
     };
     match resolve_static_target(&decoded, &canon_dist) {
         Ok(Some(path)) => serve_static_file(&path, stream),
         Ok(None) => {
-            let _ = write_json(stream, 404, "Not Found", &json!({ "error": "not found" }));
+            let _ = write_json(stream, 404, "Not Found", &error_json("not found"));
         }
         Err(err) => {
-            let _ = write_json(stream, err.status, err.reason, &json!({ "error": err.message }));
+            let _ = write_json(stream, err.status, err.reason, &error_json(err.message));
         }
     }
 }
@@ -719,14 +837,24 @@ fn serve_static_file(path: &Path, stream: &mut TcpStream) {
             let _ = write_response(stream, 200, "OK", mime, &[], &bytes);
         }
         Err(_) => {
-            let _ = write_json(stream, 404, "Not Found", &json!({ "error": "not found" }));
+            let _ = write_json(stream, 404, "Not Found", &error_json("not found"));
         }
     }
 }
 
-fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Value) -> std::io::Result<()> {
-    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    write_response(stream, status, reason, "application/json", &[], &body)
+fn error_json(message: impl Into<String>) -> JsonValue {
+    let msg = message.into();
+    json_object!("error" => msg)
+}
+
+fn write_json(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    value: &JsonValue,
+) -> std::io::Result<()> {
+    let body = to_json_string(value);
+    write_response(stream, status, reason, "application/json", &[], body.as_bytes())
 }
 
 fn write_response(
@@ -738,8 +866,16 @@ fn write_response(
     body: &[u8],
 ) -> std::io::Result<()> {
     let mut head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
+        concat!(
+            "HTTP/1.1 {status} {reason}\r\n",
+            "Content-Type: {content_type}\r\n",
+            "Content-Length: {len}\r\n",
+            "Connection: close\r\n",
+        ),
+        status = status,
+        reason = reason,
+        content_type = content_type,
+        len = body.len(),
     );
     for (k, v) in extra_headers {
         head.push_str(k);
@@ -760,19 +896,22 @@ fn resolve_repo(repo_path: Option<&str>, fallback: &Path) -> PathBuf {
         .map_or_else(|| fallback.to_path_buf(), PathBuf::from)
 }
 
-fn opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
-    params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
-}
-
-fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
+fn opt_str<'a>(params: &'a JsonValue, key: &str) -> Option<&'a str> {
     params
         .get(key)
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn req_str<'a>(params: &'a JsonValue, key: &str) -> Result<&'a str, RpcError> {
+    params
+        .get(key)
+        .and_then(JsonValue::as_str)
         .ok_or_else(|| RpcError::bad_request(format!("missing string `{key}`")))
 }
 
-fn to_json_value<T: serde::Serialize>(val: T) -> Result<Value, RpcError> {
-    serde_json::to_value(val).map_err(|err| RpcError::internal(err.to_string()))
+fn to_json_value<T: JsonEncode>(val: T) -> Result<JsonValue, RpcError> {
+    Ok(val.to_json())
 }
 
 fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {

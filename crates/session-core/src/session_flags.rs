@@ -14,6 +14,7 @@
 //! `-e`/`--extension` and `--no-extensions`: Pi extensions are not supported by ultron-rs (the CLI warns and ignores
 //! them), and a worker ignores `extensionPaths` and `promptPaths` options.
 
+use crate::json_ext::JsonExt;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFlags {
     pub system_prompt: Option<String>,
@@ -25,46 +26,46 @@ pub struct SessionFlags {
 
 impl SessionFlags {
     /// The flags of a worker's options (`systemPrompt`, `appendSystemPrompt`, `noSkills`, `noContextFiles`).
-    pub fn from_worker_options(options: &serde_json::Value) -> SessionFlags {
+    pub fn from_worker_options(options: &ultron_json::JsonValue) -> SessionFlags {
         SessionFlags {
-            system_prompt: options["systemPrompt"].as_str().map(str::to_string),
-            append_system_prompt: options["appendSystemPrompt"].as_array().map(|list| {
+            system_prompt: options.at("systemPrompt").as_str().map(str::to_string),
+            append_system_prompt: options.at("appendSystemPrompt").as_array().map(|list| {
                 list.iter()
                     .filter_map(|text| text.as_str().map(str::to_string))
                     .collect()
             }),
-            no_skills: options["noSkills"] == true,
-            no_context_files: options["noContextFiles"] == true,
-            skill_paths: options["skillPaths"]
+            no_skills: options.at("noSkills").as_bool() == Some(true),
+            no_context_files: options.at("noContextFiles").as_bool() == Some(true),
+            skill_paths: options.at("skillPaths")
                 .as_array()
-                .map_or_default(|list| list.iter().filter_map(|p| p.as_str().map(str::to_string)).collect()),
+                .map_or_else(Vec::new, |list| list.iter().filter_map(|p| p.as_str().map(str::to_string)).collect()),
         }
     }
 
     /// Sets the worker options keys of the flags that are set (the inverse of [`SessionFlags::from_worker_options`]).
-    pub fn write_worker_options(&self, options: &mut serde_json::Value) {
+    pub fn write_worker_options(&self, options: &mut ultron_json::JsonValue) {
         if let Some(prompt) = &self.system_prompt {
-            options["systemPrompt"] = prompt.as_str().into();
+            options.set("systemPrompt", prompt.as_str().into());
         }
         if let Some(appends) = &self.append_system_prompt {
-            options["appendSystemPrompt"] = appends.clone().into();
+            options.set("appendSystemPrompt", json!(appends));
         }
         if self.no_skills {
-            options["noSkills"] = true.into();
+            options.set("noSkills", true.into());
         }
         if self.no_context_files {
-            options["noContextFiles"] = true.into();
+            options.set("noContextFiles", true.into());
         }
         if !self.skill_paths.is_empty() {
-            options["skillPaths"] = self.skill_paths.clone().into();
+            options.set("skillPaths", json!(self.skill_paths));
         }
     }
 }
 
 /// The `/` commands without the skill commands (`skill:<name>`) when `--no-skills` left the skills out.
-pub fn filter_commands(commands: Vec<serde_json::Value>, flags: &SessionFlags) -> Vec<serde_json::Value> {
+pub fn filter_commands(commands: Vec<ultron_json::JsonValue>, flags: &SessionFlags) -> Vec<ultron_json::JsonValue> {
     if !flags.no_skills {
         return commands;
     }
-    commands.into_iter().filter(|c| c["source"] != "skill").collect()
+    commands.into_iter().filter(|c| c.at("source").as_str() != Some("skill")).collect()
 }

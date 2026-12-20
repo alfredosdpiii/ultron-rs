@@ -1,19 +1,20 @@
-//! One JSON-schema validator for every schema the host checks: tool parameters (the agent loop's tools, MCP and
-//! extension tools called from the REPL), typed agent definitions, spawn contracts and `rlm.infer` contracts. Each is
-//! checked as the TypeScript product checks it, with typebox 1.3:
+//! One JSON-schema validator for every schema the host checks: tool parameters, typed agent
+//! definitions, spawn contracts, and `rlm.infer` contracts.
 //!
-//! - [`validate_json_schema`]: the meta-check of definition-registry.ts, and [`unchecked_keyword`], the keywords a
-//!   runtime schema may not use because they are not evaluated here.
-//! - [`check`] / [`errors`]: `Value.Check` / `Value.Errors` ([`SchemaError`]: keyword, path, params, message).
-//! - [`formats`]: the string formats typebox registers, and ECMAScript regular expressions.
-//! - [`validate_tool_arguments`] / [`prepare_tool_arguments`]: a tool call's arguments normalized, converted and
-//!   coerced to the schema, or the "Validation failed for tool" message.
+//! - [`validate_json_schema`]: the definition-registry meta-check, and [`unchecked_keyword`].
+//! - [`check`] / [`errors`]: TypeBox `Value.Check` / `Value.Errors` with the 8-error cap.
+//! - [`formats`]: registered TypeBox string formats and ECMAScript regular expressions.
+//! - [`validate_tool_arguments`] / [`prepare_tool_arguments`]: normalization, conversion, and
+//!   coercion of tool call arguments.
+
+#![forbid(unsafe_code)]
 
 mod check;
 mod convert;
 pub mod formats;
 mod meta;
 mod tool;
+mod unicode_tables;
 
 pub use check::{SchemaError, check, errors, grapheme_count, json_equal};
 pub use meta::{unchecked_keyword, validate_json_schema};

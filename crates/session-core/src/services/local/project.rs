@@ -1,5 +1,6 @@
+use crate::json_ext::JsonExt;
 use super::{Branch, LocalServices, escalation, fields, identity};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -10,11 +11,11 @@ pub type BranchSource = Arc<dyn Fn() -> Branch + Send + Sync>;
 /// An active refinement record as prompts show it: `{id, version, text}`, text content as is, other content as its
 /// JSON.
 pub fn refinement_view(record: &Value) -> Value {
-    let text = match &record["content"] {
+    let text = match &record.at("content") {
         Value::String(text) => text.clone(),
         other => jsrt::json::stringify(other),
     };
-    json!({"id": record["id"], "version": record["version"], "text": text})
+    json!({"id": record.at("id"), "version": record.at("version"), "text": text})
 }
 
 /// A definition id's active instruction refinements, `[{id, version, text}]`.
@@ -45,13 +46,13 @@ pub fn safe_project_refinements(memory: &kernel_apis::MemoryService) -> Vec<Valu
         .unwrap_or_default()
         .into_iter()
         .filter(|record| {
-            let Some(kind) = record["kind"].as_str() else {
+            let Some(kind) = record.at("kind").as_str() else {
                 return false;
             };
-            let Some(target) = record["target"].as_str() else {
+            let Some(target) = record.at("target").as_str() else {
                 return false;
             };
-            check_refinement_safety(kind, target, &record["content"]).is_ok()
+            check_refinement_safety(kind, target, record.at("content")).is_ok()
         })
         .collect()
 }
@@ -79,7 +80,7 @@ pub fn instruction_hook_with_memory(
         if let Some(memory) = &memory
             && let Some(project) = safe_project_refinements(memory)
                 .into_iter()
-                .find(|r| r["kind"] == "instruction" && r["target"] == target)
+                .find(|r| r.at("kind").as_str() == Some("instruction") && r.at("target").as_str() == Some(target.as_str()))
         {
             return Ok(vec![refinement_view(&project)]);
         }
@@ -135,8 +136,8 @@ pub fn local_module(
 fn retire_project_by_target(memory: &kernel_apis::MemoryService, target: &str) {
     let signal = kernel::Signal::new();
     for project in safe_project_refinements(memory) {
-        if project["target"] == target
-            && let Some(claim_id) = project["claimId"].as_str()
+        if project.at("target").as_str() == Some(target)
+            && let Some(claim_id) = project.at("claimId").as_str()
         {
             let _ = memory.retire_project_refinement(claim_id, "refinements.rollback", &signal);
         }
@@ -146,11 +147,11 @@ fn retire_project_by_target(memory: &kernel_apis::MemoryService, target: &str) {
 fn merge_project_refinements(records: &mut Vec<Value>, memory: &kernel_apis::MemoryService) {
     let session_targets: HashSet<String> = records
         .iter()
-        .filter(|r| matches!(r["state"].as_str(), Some("active" | "rolled_back")))
-        .filter_map(|r| r["target"].as_str().map(str::to_string))
+        .filter(|r| matches!(r.at("state").as_str(), Some("active" | "rolled_back")))
+        .filter_map(|r| r.at("target").as_str().map(str::to_string))
         .collect();
     for project in safe_project_refinements(memory) {
-        if project["target"].as_str().is_some_and(|t| !session_targets.contains(t)) {
+        if project.at("target").as_str().is_some_and(|t| !session_targets.contains(t)) {
             records.push(project);
         }
     }
@@ -172,13 +173,13 @@ impl ProjectServicesModule {
         let memory = self.require_project_memory()?;
         let record = self
             .services
-            .handle("refinements.get", &json!({"id": map["id"]}), branch)?;
-        if record["state"] != "active" {
+            .handle("refinements.get", &json!({"id": map.at("id")}), branch)?;
+        if record.at("state").as_str() != Some("active") {
             return Err("Only an active refinement can be promoted".into());
         }
-        let kind = record["kind"].as_str().unwrap_or_default();
-        let target = record["target"].as_str().unwrap_or_default();
-        check_refinement_safety(kind, target, &record["content"])?;
+        let kind = record.at("kind").as_str().unwrap_or_default();
+        let target = record.at("target").as_str().unwrap_or_default();
+        check_refinement_safety(kind, target, record.at("content"))?;
         memory
             .save_project_refinement(&record, &kernel::Signal::new())
             .map_err(|e| format!("Failed to save project refinement: {e:?}"))
@@ -186,7 +187,7 @@ impl ProjectServicesModule {
 
     fn activate(&self, kind: &str, payload: &Value, branch: Option<&Branch>) -> Result<Value, String> {
         let record = self.services.handle(kind, payload, branch)?;
-        if record["scope"] == "project"
+        if record.at("scope").as_str() == Some("project")
             && let Some(memory) = &self.memory
             && memory.supports_project_refinements()
         {
@@ -207,15 +208,15 @@ impl ProjectServicesModule {
 
     fn rollback(&self, kind: &str, payload: &Value, branch: Option<&Branch>) -> Result<Value, String> {
         let map = fields(payload, &["id"], &[])?;
-        if let Some(id) = map["id"].as_str()
+        if let Some(id) = map.at("id").as_str()
             && id.starts_with(kernel_apis::memory::PROJECT_REFINEMENT_PREFIX)
         {
             return self.rollback_project_id(id);
         }
         let record = self.services.handle(kind, payload, branch)?;
-        if record["scope"] == "project"
+        if record.at("scope").as_str() == Some("project")
             && let Some(memory) = &self.memory
-            && let Some(target) = record["target"].as_str()
+            && let Some(target) = record.at("target").as_str()
         {
             retire_project_by_target(memory, target);
         }
@@ -241,11 +242,11 @@ impl ProjectServicesModule {
             return Ok(current);
         }
         if let Some(memory) = &self.memory
-            && let Some(req_kind) = payload["kind"].as_str()
-            && let Some(target) = payload["target"].as_str()
+            && let Some(req_kind) = payload.at("kind").as_str()
+            && let Some(target) = payload.at("target").as_str()
             && let Some(project) = safe_project_refinements(memory)
                 .into_iter()
-                .find(|r| r["kind"] == req_kind && r["target"] == target)
+                .find(|r| r.at("kind").as_str() == Some(req_kind) && r.at("target").as_str() == Some(target))
         {
             return Ok(project);
         }

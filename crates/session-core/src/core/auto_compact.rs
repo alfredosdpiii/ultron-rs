@@ -9,6 +9,7 @@
 //! when that brings the context under the threshold (`ULTRON_COMPACTION_TRIM=off` disables it). The summary runs
 //! off the actor (core::compacting): an `abort` cancels it, the compaction ends `aborted` and the run with it.
 
+use crate::json_ext::JsonExt;
 use super::*;
 use crate::auto_compaction::{self, Reason};
 use crate::compaction_op::prepared_value;
@@ -62,7 +63,7 @@ impl Core {
     /// The operation settings a run is admitted with (`ultron.op.state` `settings`).
     pub(super) fn run_settings(&self) -> Value {
         let mut settings = session_journal::run::default_settings();
-        settings["compaction"] = settings_value(&self.compaction_settings());
+        settings.set("compaction", settings_value(&self.compaction_settings()));
         settings
     }
 
@@ -85,7 +86,7 @@ impl Core {
         if before_overflow
             && path
                 .last()
-                .is_some_and(|e| e["type"] == "message" && e["message"]["stopReason"] == "error")
+                .is_some_and(|e| e.at("type").as_str() == Some("message") && e.at("message").at("stopReason").as_str() == Some("error"))
         {
             path.pop();
         }
@@ -93,16 +94,16 @@ impl Core {
         let preparation = match compaction::prepare_compaction(&path, settings) {
             Some(preparation) => preparation,
             None => {
-                if path.last().is_some_and(|e| e["type"] == "compaction") {
+                if path.last().is_some_and(|e| e.at("type").as_str() == Some("compaction")) {
                     return Err("Already compacted".into());
                 }
-                let previous = path.iter().rposition(|e| e["type"] == "compaction");
+                let previous = path.iter().rposition(|e| e.at("type").as_str() == Some("compaction"));
                 let first = match previous {
-                    Some(index) => path[index]["firstKeptEntryId"].as_str(),
-                    None => path.first().and_then(|e| e["id"].as_str()),
+                    Some(index) => path[index].at("firstKeptEntryId").as_str(),
+                    None => path.first().and_then(|e| e.at("id").as_str()),
                 }
                 .ok_or("Nothing to compact (session too small)")?;
-                let previous_summary = previous.and_then(|index| path[index]["summary"].as_str().map(str::to_string));
+                let previous_summary = previous.and_then(|index| path[index].at("summary").as_str().map(str::to_string));
                 let projection = pi.build_session_projection();
                 let tokens = compaction::estimate_projected_context_tokens(&projection, &path).tokens;
                 compaction::CompactionPreparation {
@@ -239,13 +240,13 @@ impl Core {
             Ok(result) => result,
             Err(message) => {
                 if let (Some(usage), Some(run)) = (last_usage, self.run.as_mut()) {
-                    let usage = serde_json::to_value(&usage).unwrap_or(Value::Null);
+                    let usage = ultron_json::JsonEncode::to_json(&usage);
                     run.journal.compaction_usage(&mut lock_session(&self.session), &usage);
                 }
                 return Work::Failed(message);
             }
         };
-        let usage = serde_json::to_value(&result.usage).unwrap_or(Value::Null);
+        let usage = ultron_json::JsonEncode::to_json(&result.usage);
         let entry = result.entry(prepared.retained_tail.clone(), usage.clone());
         let Some(run) = self.run.as_mut() else {
             return Work::Failed("No run is in progress".into());
@@ -404,11 +405,11 @@ impl Core {
 
 /// The messages of the kept entries of `path`, from entry `first` to the branch's end; none without that entry.
 fn tail_from(path: &[Value], first: &str) -> Option<Vec<Value>> {
-    let kept_from = path.iter().position(|e| e["id"] == first)?;
+    let kept_from = path.iter().position(|e| e.at("id").as_str() == Some(first))?;
     Some(
         path[kept_from..]
             .iter()
-            .filter(|e| e["type"] != "compaction")
+            .filter(|e| e.at("type").as_str() != Some("compaction"))
             .flat_map(crate::pi_view::pi_entry_context_messages)
             .collect(),
     )

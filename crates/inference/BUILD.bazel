@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "inference",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/agent",
+        "//crates/ai",
+        "//crates/config",
+        "//crates/jsonschema",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//crates/model-scope:model_scope",
+        "//libs/ultron_async",
+        "//libs/ultron_json",
+    ],
+)

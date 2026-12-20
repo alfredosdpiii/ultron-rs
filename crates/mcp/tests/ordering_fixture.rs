@@ -1,19 +1,16 @@
 //! A server's death against the calls and the tool-list refresh, each order forced, replaying
-//! crates/mcp/fixtures/ordering.json (generate-ordering.mjs: the TypeScript gateway over the same scripted transport):
-//! - detected: the close is seen before the next call, which reconnects and reports the failed restart;
-//! - undetected: the server is dead but its close not yet seen, so a call reads the cached tool list
-//!   (`tool_not_found` for a tool the server never had) until the close arrives;
-//! - refresh: the server dies while answering the refresh `tools/list_changed` started; the close is seen first
-//!   (close listeners run before waiting requests wake), so the refresh failure is the error the status keeps.
+//! crates/mcp/fixtures/ordering.json (generate-ordering.mjs: the TypeScript gateway over the same
+//! scripted transport).
 
+use crate::common::{json_map, json_obj, parse_json, tempdir};
 use mcp::config::{Scope, ServerEntry};
 use mcp::connection::ConnectionEnv;
 use mcp::gateway::{Gateway, GatewayOptions};
 use mcp::{Error, Incoming, Sink, Transport};
-use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 #[derive(Default)]
 struct World {
@@ -22,7 +19,8 @@ struct World {
     live: Option<Arc<Scripted>>,
 }
 
-/// A fake server behind a transport: answers initialize and tools/list; `die` is the close the client sees.
+/// A fake server behind a transport: answers initialize and tools/list; `die` is the close the
+/// client sees.
 struct Scripted {
     world: Arc<Mutex<World>>,
     sink: Mutex<Option<Sink>>,
@@ -44,7 +42,7 @@ impl Scripted {
         }
     }
 
-    fn emit(&self, message: Value) {
+    fn emit(&self, message: JsonValue) {
         if let Some(sink) = self.sink.lock().unwrap().clone() {
             sink(Incoming::Message(message));
         }
@@ -52,6 +50,32 @@ impl Scripted {
 }
 
 struct Handle(Arc<Scripted>);
+
+fn init_result(message: &JsonValue) -> JsonValue {
+    let version = message
+        .get("params")
+        .and_then(|params| params.get("protocolVersion"))
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let tools_cap = json_obj([("listChanged", JsonValue::Bool(true))]);
+    let info = json_obj([
+        ("name", JsonValue::from("gw")),
+        ("version", JsonValue::from("1")),
+    ]);
+    json_obj([
+        ("protocolVersion", version),
+        ("capabilities", json_obj([("tools", tools_cap)])),
+        ("serverInfo", info),
+    ])
+}
+
+fn list_tools_result() -> JsonValue {
+    let ping = json_obj([
+        ("name", JsonValue::from("ping")),
+        ("inputSchema", json_obj([("type", JsonValue::from("object"))])),
+    ]);
+    json_obj([("tools", JsonValue::Array(vec![ping]))])
+}
 
 impl Transport for Handle {
     fn start(&self, sink: Sink) -> Result<(), Error> {
@@ -64,11 +88,14 @@ impl Transport for Handle {
         Ok(())
     }
 
-    fn send(&self, message: &Value) -> Result<(), Error> {
+    fn send(&self, message: &JsonValue) -> Result<(), Error> {
         let Some(id) = message.get("id").cloned() else {
             return Ok(());
         };
-        let method = message["method"].as_str().unwrap_or_default();
+        let method = message
+            .get("method")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
         let server = self.0.clone();
         if method == "tools/list" {
             let mut world = self.0.world.lock().unwrap();
@@ -78,17 +105,20 @@ impl Transport for Handle {
                 return Ok(());
             }
         }
+
         let result = match method {
-            "initialize" => json!({
-                "protocolVersion": message["params"]["protocolVersion"],
-                "capabilities": { "tools": { "listChanged": true } },
-                "serverInfo": { "name": "gw", "version": "1" },
-            }),
-            "tools/list" => json!({ "tools": [{ "name": "ping", "inputSchema": { "type": "object" } }] }),
-            _ => json!({}),
+            "initialize" => init_result(message),
+            "tools/list" => list_tools_result(),
+            _ => JsonValue::Object(JsonMap::new()),
         };
-        // Answered from another thread, as a reader thread would.
-        std::thread::spawn(move || server.emit(json!({ "jsonrpc": "2.0", "id": id, "result": result })));
+
+        std::thread::spawn(move || {
+            server.emit(json_obj([
+                ("jsonrpc", JsonValue::from("2.0")),
+                ("id", id),
+                ("result", result),
+            ]));
+        });
         Ok(())
     }
 
@@ -97,9 +127,9 @@ impl Transport for Handle {
     }
 }
 
-fn fixture() -> Value {
+fn fixture() -> JsonValue {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ordering.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    parse_json(&std::fs::read_to_string(path).unwrap())
 }
 
 fn wait_until(what: &str, ready: impl Fn() -> bool) {
@@ -113,23 +143,38 @@ fn wait_until(what: &str, ready: impl Fn() -> bool) {
     }
 }
 
+fn refresh_failed(gateway: &Gateway) -> bool {
+    gateway
+        .status()
+        .get("details")
+        .and_then(|details| details.get("servers"))
+        .and_then(|servers| servers.get_index(0))
+        .and_then(|srv| srv.get("error"))
+        .and_then(JsonValue::as_str)
+        .is_some_and(|err| err.starts_with("Failed to refresh tools"))
+}
+
 fn run(name: &str) {
-    let fixture = fixture();
-    let recorded = fixture["scenarios"]
+    let data = fixture();
+    let recorded = data
+        .get("scenarios")
+        .unwrap()
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|item| item.get("name").and_then(JsonValue::as_str) == Some(name))
         .unwrap()
         .clone();
+
     let world: Arc<Mutex<World>> = Arc::default();
     let factory_world = world.clone();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
+
     let gateway = Gateway::new(GatewayOptions {
         agent_dir: dir.path().to_path_buf(),
         servers: Some(vec![ServerEntry {
             name: "srv".into(),
-            config: json!({ "command": "gw" }).as_object().unwrap().clone(),
+            config: json_map([("command", JsonValue::from("gw"))]),
             source: "test".into(),
             scope: Scope::Global,
         }]),
@@ -147,52 +192,71 @@ fn run(name: &str) {
         },
         ..GatewayOptions::default()
     });
-    let call = |params: &Value| -> Value {
+
+    let call = |params: &JsonValue| -> JsonValue {
         let result = gateway.execute(params.as_object().unwrap(), None).unwrap();
-        json!({ "text": Gateway::text_of(&result), "details": result["details"] })
+        json_obj([
+            ("text", JsonValue::from(Gateway::text_of(&result))),
+            (
+                "details",
+                result.get("details").cloned().unwrap_or(JsonValue::Null),
+            ),
+        ])
     };
     let live = || world.lock().unwrap().live.clone().unwrap();
-    for (index, expected) in recorded["events"].as_array().unwrap().iter().enumerate() {
-        let mut got = json!({ "op": expected["op"] });
-        match expected["op"].as_str().unwrap() {
+
+    for (index, expected) in recorded
+        .get("events")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let mut got = json_map([("op", expected.get("op").unwrap().clone())]);
+        match expected.get("op").unwrap().as_str().unwrap() {
             "call" => {
-                got["params"] = expected["params"].clone();
-                let result = call(&expected["params"]);
-                got["text"] = result["text"].clone();
-                got["details"] = result["details"].clone();
+                let params = expected.get("params").unwrap();
+                let result = call(params);
+
+                got.insert("params".into(), params.clone());
+                got.insert("text".into(), result.get("text").unwrap().clone());
+                got.insert("details".into(), result.get("details").unwrap().clone());
             }
+
             "restartFails" => world.lock().unwrap().restart_fails = true,
-            // The close is delivered and handled on this thread before the next step.
+
             "die" => live().die(),
+
             "dieUnseen" => {}
+
             "changeAndDieOnRefresh" => {
                 world.lock().unwrap().die_on_list = true;
-                live().emit(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
-                // Settled once the refresh's failure is recorded (whatever order would end elsewhere and time out).
-                wait_until("the refresh to fail", || {
-                    gateway.status()["details"]["servers"][0]["error"]
-                        .as_str()
-                        .is_some_and(|e| e.starts_with("Failed to refresh tools"))
-                });
+                live().emit(json_obj([
+                    ("jsonrpc", JsonValue::from("2.0")),
+                    ("method", JsonValue::from("notifications/tools/list_changed")),
+                ]));
+                wait_until("the refresh to fail", || refresh_failed(&gateway));
             }
+
             other => panic!("unknown op {other}"),
         }
-        assert_eq!(&got, expected, "{name} event {index}");
+        assert_eq!(&JsonValue::Object(got), expected, "{name} event {index}");
     }
     gateway.close();
 }
 
 #[test]
-fn mcp_ordering_a_death_seen_before_the_call_reports_the_failed_restart() {
+fn death_before_call_reports_restart() {
     run("detected");
 }
 
 #[test]
-fn mcp_ordering_a_death_not_yet_seen_reads_the_cached_tool_list() {
+fn unseen_death_reads_cached_tools() {
     run("undetected");
 }
 
 #[test]
-fn mcp_ordering_a_death_during_the_tool_refresh_keeps_the_refresh_failure() {
+fn death_during_refresh_keeps_error() {
     run("refresh");
 }

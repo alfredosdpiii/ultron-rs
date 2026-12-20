@@ -296,7 +296,7 @@ fn unique(base: &Path, prefix: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or_default(|d| d.as_nanos());
+        .map_or_else(|_| 0, |d| d.as_nanos());
     base.join(format!(
         "{prefix}-{}-{}-{nanos}",
         std::process::id(),

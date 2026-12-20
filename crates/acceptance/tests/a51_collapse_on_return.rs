@@ -12,7 +12,8 @@ use crate::common;
 
 use common::{HANG, Install, Provider, Reply, Request, stdout_of};
 use kernel_apis::context_control::{TaskLine, collapsed_cell_text, message_text, task_line};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_journal::context::apply_context_edits;
 use session_journal::context::{
     CONTEXT_EDIT_CUSTOM_TYPE, CONTEXT_OMITTED_CUSTOM_TYPE, CONTEXT_OMITTED_TOOL_RESULT_TEXT,
@@ -60,8 +61,8 @@ fn base() -> Vec<Value> {
 fn visible_ids(entries: &[Value]) -> Vec<String> {
     apply_context_edits(entries)
         .into_iter()
-        .filter(|entry| !(entry["type"] == "custom" && entry["customType"] == CONTEXT_OMITTED_CUSTOM_TYPE))
-        .map(|entry| entry["id"].as_str().unwrap().to_string())
+        .filter(|entry| !(entry.at("type") == "custom" && entry.at("customType") == CONTEXT_OMITTED_CUSTOM_TYPE))
+        .map(|entry| entry.at("id").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -81,9 +82,9 @@ fn acceptance_a51_an_omitted_result_whose_call_stays_visible_becomes_a_stub() {
     let mut entries = base();
     entries.push(edit("e1", 6, json!({"targetId": "r1", "replacement": null})));
     let applied = apply_context_edits(&entries);
-    let r1 = applied.iter().find(|entry| entry["id"] == "r1").unwrap();
-    assert_eq!(r1["type"], "message");
-    assert_eq!(message_text(&r1["message"]), CONTEXT_OMITTED_TOOL_RESULT_TEXT);
+    let r1 = applied.iter().find(|entry| entry.at("id") == "r1").unwrap();
+    assert_eq!(r1.at("type"), "message");
+    assert_eq!(message_text(r1.at("message").as_value()), CONTEXT_OMITTED_TOOL_RESULT_TEXT);
     assert_eq!(CONTEXT_OMITTED_TOOL_RESULT_TEXT, "[Tool result removed from context.]");
     // The pair stays: the call's assistant message and the other result are untouched.
     assert_eq!(visible_ids(&entries), ["u1", "a1", "r1", "r2", "a2", "e1"]);
@@ -229,7 +230,7 @@ fn acceptance_a51_twenty_completed_tasks_keep_the_next_request_bounded_and_value
     // The journal still returns every full value.
     assert!(last.contains(&format!("FULL {TASKS} {}", TASKS * VALUE_BYTES)));
     // The durable transcript keeps every cell's output in full.
-    let transcript = serde_json::to_string(&messages).unwrap();
+    let transcript = ultron_json::to_json_string(&messages);
     for index in [0, 1, 5, 10, 19] {
         assert!(
             transcript.contains(&child_value(index)[..600]),

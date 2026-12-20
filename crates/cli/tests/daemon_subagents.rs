@@ -8,12 +8,13 @@
 //!   child conversation is aborted, never resent;
 //! - a subagent's model turns are charged to the usage root of the turn that started it (the ledger counts them).
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::{CallError, Connection};
 use common::{HANG_GUARD, Home, assert_no_processes, processes_mentioning, text_reply};
 use protocol::RpcTarget;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -65,7 +66,7 @@ fn provider(script: Script) -> Provider {
                 if reader.read_exact(&mut body).is_err() {
                     return;
                 }
-                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
                 let before = {
                     let mut seen = seen.lock().unwrap();
                     let before = seen.clone();
@@ -119,18 +120,18 @@ fn tool_reply(id: &str, code: &str) -> String {
 
 /// The user texts of a request, in order (without the host's `[clock]` lines).
 fn user_texts(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| match &m["content"] {
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| match m.at("content").as_value() {
             Value::String(text) => vec![text.clone()],
             blocks => blocks
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|c| c["text"].as_str().map(str::to_string))
+                .filter_map(|c| c.at("text").as_str().map(str::to_string))
                 .collect(),
         })
         .filter(|t| !t.starts_with("[clock]"))
@@ -139,32 +140,32 @@ fn user_texts(body: &Value) -> Vec<String> {
 
 /// The texts of the request's tool results, in order.
 fn tool_results(body: &Value) -> Vec<String> {
-    body["messages"]
+    body.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter(|c| c["type"] == "tool_result")
-        .map(|c| match &c["content"] {
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter(|c| c.at("type") == "tool_result")
+        .map(|c| match c.at("content").as_value() {
             Value::String(text) => text.clone(),
             blocks => blocks
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect(),
         })
         .collect()
 }
 
 fn system_text(body: &Value) -> String {
-    match &body["system"] {
+    match body.at("system").as_value() {
         Value::String(text) => text.clone(),
         blocks => blocks
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|b| b["text"].as_str())
+            .filter_map(|b| b.at("text").as_str())
             .collect::<Vec<_>>()
             .join("\n"),
     }
@@ -244,7 +245,7 @@ fn open(connection: &Connection) -> String {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -279,7 +280,7 @@ fn wait_idle(connection: &Connection, id: &str) {
                 op(connection, &session, json!({"op": "state"}))
                     .ok()
                     .flatten()
-                    .is_some_and(|s| s["isStreaming"] == false && s["pendingMessageCount"] == 0)
+                    .is_some_and(|s| s.at("isStreaming") == false && s.at("pendingMessageCount") == 0)
             })
     });
 }
@@ -302,10 +303,7 @@ fn running(pid: u32) -> bool {
 }
 
 fn kill(pid: u32) {
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(pid as i32).unwrap(),
-        rustix::process::Signal::KILL,
-    )
+    proc_shim::kill(pid as i32, 9)
     .unwrap();
 }
 
@@ -323,7 +321,7 @@ fn writes(home: &Home, id: &str) -> Vec<Value> {
     complete
         .lines()
         .skip(1)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| ultron_json::parse(l).ok())
         .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
         .collect()
 }
@@ -343,7 +341,7 @@ fn git(cwd: &Path, args: &[&str]) {
 
 #[test]
 fn cli_durable_a_reattached_worktree_child_keeps_its_worktree_and_thinking_and_its_cancel_reads_cancelled() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let (killed, never) = (gates.path().join("killed"), gates.path().join("never"));
     let (k, n) = (killed.clone(), never.clone());
     let spawn = "import json\nh = await rlm.spawn('CHILD: report where you work', name='wt', worktree=True, thinking='high')\nprint('JOB ' + json.dumps({'id': h.rlm_child_id, 'cwd': h.worktree['cwd']}))";
@@ -410,19 +408,19 @@ fn cli_durable_a_reattached_worktree_child_keeps_its_worktree_and_thinking_and_i
         .bodies()
         .iter()
         .find_map(|b| result_line(b, "JOB "))
-        .map(|l| serde_json::from_str(&l[4..]).unwrap())
+        .map(|l| ultron_json::from_json_str(&l[4..]).unwrap())
         .unwrap();
     let (child, worktree) = (
-        job["id"].as_str().unwrap().to_string(),
-        job["cwd"].as_str().unwrap().to_string(),
+        job.at("id").as_str().unwrap().to_string(),
+        job.at("cwd").as_str().unwrap().to_string(),
     );
     assert!(!worktree.is_empty() && worktree != home.cwd().display().to_string());
     // `thinking="high"` reached the child's conversation: its request asks for extended thinking.
     let first = child_requests(&provider)[0].clone();
     assert!(
-        first["thinking"].is_object() && first["thinking"]["type"] != "disabled",
+        first.at("thinking").is_object() && first.at("thinking").at("type") != "disabled",
         "{}",
-        first["thinking"]
+        first.at("thinking")
     );
     wait_idle(&connection, &id);
     let worker = worker_pid(&home, &id).expect("the worker runs");
@@ -464,14 +462,14 @@ fn cli_durable_a_reattached_worktree_child_keeps_its_worktree_and_thinking_and_i
         "{:?}",
         result_line(&body, "LIST ")
     );
-    let listed: Value = serde_json::from_str(&result_line(&body, "LIST ").unwrap()[5..]).unwrap();
+    let listed: Value = ultron_json::from_json_str(&result_line(&body, "LIST ").unwrap()[5..]).unwrap();
     let entry = listed
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["id"] == child.as_str())
+        .find(|t| t.at("id") == child.as_str())
         .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(entry["result"]["status"], "cancelled", "{entry}");
+    assert_eq!(entry.at("result").at("status"), "cancelled", "{entry}");
     wait_idle(&connection, &id);
     std::fs::write(&never, "").unwrap();
     connection.disconnect();
@@ -481,7 +479,7 @@ fn cli_durable_a_reattached_worktree_child_keeps_its_worktree_and_thinking_and_i
 
 #[test]
 fn cli_durable_a_typed_agent_run_is_interrupted_by_a_restart_not_resent() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let killed = gates.path().join("killed");
     let k = killed.clone();
     let script: Script = Arc::new(move |body, _| {
@@ -546,7 +544,7 @@ fn cli_durable_a_typed_agent_run_is_interrupted_by_a_restart_not_resent() {
     });
     wait_idle(&connection, &id);
     let line = provider.bodies().iter().find_map(|b| result_line(b, "TASKS ")).unwrap();
-    let tasks: Value = serde_json::from_str(&line[6..]).unwrap();
+    let tasks: Value = ultron_json::from_json_str(&line[6..]).unwrap();
     assert_eq!(tasks, json!([["rlm-child@1", "interrupted"]]), "{line}");
     assert_eq!(agent_requests(&provider), 1, "the agent's request was never resent");
     connection.disconnect();
@@ -583,13 +581,13 @@ fn cli_durable_a_subagents_turns_are_charged_to_the_root_that_started_it() {
     wait_until("four responses", || provider.bodies().len() == 4);
     wait_idle(&connection, &id);
     // Each root is its own value (`roots/<rootId>`); the last write of a root is its state.
-    let ledger: serde_json::Map<String, Value> = writes(&home, &id)
+    let ledger: ultron_json::JsonMap = writes(&home, &id)
         .into_iter()
-        .filter(|w| w["namespace"] == "ultron.usage" && w["op"] == "set")
+        .filter(|w| w.at("namespace") == "ultron.usage" && w.at("op") == "set")
         .filter_map(|w| {
             Some((
-                w["key"].as_str()?.strip_prefix("roots/")?.to_string(),
-                w["value"]["root"].clone(),
+                w.at("key").as_str()?.strip_prefix("roots/")?.to_string(),
+                w.at("value").at("root").clone(),
             ))
         })
         .collect();
@@ -599,7 +597,7 @@ fn cli_durable_a_subagents_turns_are_charged_to_the_root_that_started_it() {
         .as_object()
         .unwrap()
         .iter()
-        .map(|(root, value)| (root.clone(), value["turns"]["count"].as_u64().unwrap_or(0)))
+        .map(|(root, value)| (root.clone(), value.at("turns").at("count").as_u64().unwrap_or(0)))
         .filter(|(_, count)| *count > 0)
         .collect();
     assert_eq!(counts.len(), 1, "{ledger}");
@@ -611,18 +609,18 @@ fn cli_durable_a_subagents_turns_are_charged_to_the_root_that_started_it() {
     // `ultron usage` reports the child's response (in its own conversation, not a session entry) from the ledger.
     let output = home.run(&["usage", &id, "--json"]);
     assert!(output.status.success(), "{output:?}");
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let lanes = &report["usage"]["lanes"];
-    assert_eq!(lanes["subagents"]["responses"], 1, "{lanes}");
-    assert_eq!(lanes["root"]["responses"], 3, "{lanes}");
+    let report: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let lanes = report.at("usage").at("lanes").as_value();
+    assert_eq!(lanes.at("subagents").at("responses"), 1, "{lanes}");
+    assert_eq!(lanes.at("root").at("responses"), 3, "{lanes}");
     let ledger_tokens = ledger
         .as_object()
         .unwrap()
         .values()
-        .map(|root| root["turns"]["tokens"].as_f64().unwrap_or(0.0))
+        .map(|root| root.at("turns").at("tokens").as_f64().unwrap_or(0.0))
         .sum::<f64>();
     assert_eq!(
-        lanes["root"]["totalTokens"].as_f64().unwrap() + lanes["subagents"]["totalTokens"].as_f64().unwrap(),
+        lanes.at("root").at("totalTokens").as_f64().unwrap() + lanes.at("subagents").at("totalTokens").as_f64().unwrap(),
         ledger_tokens,
         "{lanes}"
     );
@@ -630,21 +628,21 @@ fn cli_durable_a_subagents_turns_are_charged_to_the_root_that_started_it() {
     // merges into the root's row, and the ledger has nothing left over for a totals-only row.
     assert_eq!(
         (
-            &lanes["subagents"]["input"],
-            &lanes["subagents"]["output"],
-            &lanes["subagents"]["totalTokens"]
+            lanes.at("subagents").at("input").as_value(),
+            lanes.at("subagents").at("output").as_value(),
+            lanes.at("subagents").at("totalTokens").as_value()
         ),
         (&json!(10), &json!(5), &json!(15)),
         "{lanes}"
     );
-    let models: Vec<(String, u64)> = report["usage"]["models"]
+    let models: Vec<(String, u64)> = report.at("usage").at("models")
         .as_array()
         .unwrap()
         .iter()
         .map(|m| {
             (
-                m["model"].as_str().unwrap().to_string(),
-                m["responses"].as_u64().unwrap(),
+                m.at("model").as_str().unwrap().to_string(),
+                m.at("responses").as_u64().unwrap(),
             )
         })
         .collect();
@@ -690,7 +688,7 @@ fn cli_durable_a_subagent_on_another_model_is_reported_under_its_model_with_its_
         .bodies()
         .iter()
         .filter(|b| first_user(b).starts_with("CHILD:"))
-        .map(|b| b["model"].clone())
+        .map(|b| b.at("model").clone())
         .collect();
     assert_eq!(
         child_models,
@@ -699,21 +697,21 @@ fn cli_durable_a_subagent_on_another_model_is_reported_under_its_model_with_its_
     );
     let output = home.run(&["usage", &id, "--json"]);
     assert!(output.status.success(), "{output:?}");
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let usage = &report["usage"];
+    let report: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let usage = report.at("usage").as_value();
     let split = |bucket: &Value| {
         ["responses", "input", "output", "cacheRead", "cacheWrite", "totalTokens"]
-            .map(|field| bucket[field].as_u64().unwrap_or(u64::MAX))
+            .map(|field| bucket.at(field).as_u64().unwrap_or(u64::MAX))
     };
     // The root: a tool call (10 in, 7 out) and two answers (10 in, 5 out); the child: one answer (10 in, 5 out).
-    assert_eq!(split(&usage["lanes"]["root"]), [3, 30, 17, 0, 0, 47], "{usage}");
-    assert_eq!(split(&usage["lanes"]["subagents"]), [1, 10, 5, 0, 0, 15], "{usage}");
-    assert_eq!(split(&usage["total"]), [4, 40, 22, 0, 0, 62], "{usage}");
-    let models: Vec<(&str, [u64; 6])> = usage["models"]
+    assert_eq!(split(usage.at("lanes").at("root").as_value()), [3, 30, 17, 0, 0, 47], "{usage}");
+    assert_eq!(split(usage.at("lanes").at("subagents").as_value()), [1, 10, 5, 0, 0, 15], "{usage}");
+    assert_eq!(split(usage.at("total").as_value()), [4, 40, 22, 0, 0, 62], "{usage}");
+    let models: Vec<(&str, [u64; 6])> = usage.at("models")
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| (m["model"].as_str().unwrap(), split(m)))
+        .map(|m| (m.at("model").as_str().unwrap(), split(m)))
         .collect();
     assert_eq!(
         models,
@@ -724,14 +722,14 @@ fn cli_durable_a_subagent_on_another_model_is_reported_under_its_model_with_its_
         "{usage}"
     );
     // Priced at the child's model: haiku's rates, not the root's.
-    let cost = |bucket: &Value| bucket["cost"]["reportedUsd"].as_f64().unwrap();
-    let child_cost = cost(&usage["lanes"]["subagents"]);
+    let cost = |bucket: &Value| bucket.at("cost").at("reportedUsd").as_f64().unwrap();
+    let child_cost = cost(usage.at("lanes").at("subagents").as_value());
     assert!(child_cost > 0.0, "{usage}");
-    assert_eq!(cost(&usage["models"][1]), child_cost, "{usage}");
-    assert!(child_cost < cost(&usage["lanes"]["root"]) / 3.0, "{usage}");
+    assert_eq!(cost(usage.at("models").idx(1).as_value()), child_cost, "{usage}");
+    assert!(child_cost < cost(usage.at("lanes").at("root").as_value()) / 3.0, "{usage}");
     // The depth section names the child's model.
     assert_eq!(
-        report["depth"]["subagents"]["byModel"],
+        report.at("depth").at("subagents").at("byModel"),
         json!([{"model": "anthropic/claude-haiku-4-5", "count": 1, "tokens": 15, "unmeasured": 0}]),
         "{report}"
     );
@@ -754,9 +752,9 @@ fn cli_durable_a_subagent_on_another_model_is_reported_under_its_model_with_its_
     // `--last` counts the child's tokens in the session's total.
     let output = home.run(&["usage", "--last", "1", "--json"]);
     assert!(output.status.success(), "{output:?}");
-    let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let list: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
     assert_eq!(
-        split(&list["sessions"][0]["usage"]["total"]),
+        split(list.at("sessions").idx(0).at("usage").at("total").as_value()),
         [4, 40, 22, 0, 0, 62],
         "{list}"
     );
@@ -775,7 +773,7 @@ fn cli_durable_a_subagent_on_another_model_is_reported_under_its_model_with_its_
 /// a `child_done` event and stays listed as succeeded.
 #[test]
 fn cli_durable_a_signalled_worker_leaves_its_running_child_to_its_successor() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let signalled = gates.path().join("signalled");
     let s = signalled.clone();
     let script: Script = Arc::new(move |body, before| {
@@ -823,10 +821,7 @@ fn cli_durable_a_signalled_worker_leaves_its_running_child_to_its_successor() {
     wait_until("the child's request", || children(&provider) == 1);
     wait_idle(&connection, &id);
     let worker = worker_pid(&home, &id).expect("the worker runs");
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(worker as i32).unwrap(),
-        rustix::process::Signal::TERM,
-    )
+    proc_shim::kill(worker as i32, 15)
     .unwrap();
     // The child's answer is released only once the signalled worker is gone: until it exits it may still commit an
     // answer that arrives (a worker finishing work during its hand-over is correct), which would leave the
@@ -848,9 +843,9 @@ fn cli_durable_a_signalled_worker_leaves_its_running_child_to_its_successor() {
     });
     wait_idle(&connection, &id);
     let line = provider.bodies().iter().find_map(|b| result_line(b, "LIST ")).unwrap();
-    let listed: Value = serde_json::from_str(&line[5..]).unwrap();
-    assert_eq!(listed[0]["result"]["status"], "succeeded", "{line}");
-    assert_eq!(listed[0]["result"]["value"], "child result", "{line}");
+    let listed: Value = ultron_json::from_json_str(&line[5..]).unwrap();
+    assert_eq!(listed.idx(0).at("result").at("status"), "succeeded", "{line}");
+    assert_eq!(listed.idx(0).at("result").at("value"), "child result", "{line}");
     connection.disconnect();
     drop(server);
     assert_no_processes(&home.root, HANG_GUARD);

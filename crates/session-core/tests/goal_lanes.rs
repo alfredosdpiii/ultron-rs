@@ -3,11 +3,12 @@
 //! agent works the session goal; subagents report to it"). The goal's job works it from its own REPL lane:
 //! `goal.check`, `goal.blocked` and `goal.complete` from the job's cells.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use lanes::CellOutcome;
 use p_session_support::{Setup, actor, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services};
 use session_core::core::Op;
@@ -33,7 +34,7 @@ fn cell(stack: &session_core::compose::Stack, lane: &str, code: &str) -> String 
 
 #[test]
 fn session_core_schedules_and_goal_reach_every_lane_and_the_goal_admits_only_the_root_and_its_job() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = root.join("home");
     let agent_dir = home.join(".ultron/agent");
@@ -60,7 +61,7 @@ fn session_core_schedules_and_goal_reach_every_lane_and_the_goal_admits_only_the
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     let model = ai::models::builtin_model("anthropic", "claude-sonnet-4-5")
@@ -89,7 +90,7 @@ fn session_core_schedules_and_goal_reach_every_lane_and_the_goal_admits_only_the
 }
 
 fn body_text(body: &Value) -> String {
-    body["messages"].to_string()
+    body.at("messages").to_string()
 }
 
 #[test]

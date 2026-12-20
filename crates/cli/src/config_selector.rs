@@ -8,14 +8,14 @@ use config::settings::SettingsManager;
 use interactive::{bold, key_hint, key_text};
 use jsrt::path::{basename, dirname, relative};
 use resources::paths::canonicalize;
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::local_resources::{LocalResources, PathMetadata, RESOURCE_TYPES, ResolvedPaths, ResourceType, Scope};
 use std::collections::HashMap;
 use std::rc::Rc;
 use theme::{Fg, Theme};
-use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::main_screen::MainScreen;
 use tui::{truncate_to_width, visible_width};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,7 +211,7 @@ fn target(entry: &str) -> &str {
 fn strings(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
-        .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 fn to_value(list: Vec<String>) -> Value {
@@ -480,7 +480,7 @@ impl ConfigSelector {
         }
     }
 
-    fn scope_settings(&self, scope: Scope) -> &Map<String, Value> {
+    fn scope_settings(&self, scope: Scope) -> &Map {
         match scope {
             Scope::Project => self.settings.project_settings(),
             Scope::User => self.settings.global_settings(),
@@ -819,7 +819,7 @@ pub fn select_config(
 ) -> Result<(), String> {
     let theme = Rc::new(crate::themes::screen_theme(env, &settings));
     let keys = crate::terminal_settings::screen_keys(env);
-    let (_, rows) = tui::MainScreen::size();
+    let (_, rows) = MainScreen::size();
     let mut selector = ConfigSelector::new(
         global,
         project,
@@ -833,10 +833,10 @@ pub fn select_config(
         theme,
         keys,
     );
-    let input = tui::spawn_stdin_pump();
-    let mut screen = tui::MainScreen::start().map_err(|e| e.to_string())?;
-    let paint = |selector: &mut ConfigSelector, screen: &mut tui::MainScreen| {
-        let (width, _) = tui::MainScreen::size();
+    let input = tui::terminal::spawn_stdin_pump();
+    let mut screen = MainScreen::start().map_err(|e| e.to_string())?;
+    let paint = |selector: &mut ConfigSelector, screen: &mut MainScreen| {
+        let (width, _) = MainScreen::size();
         screen.paint(selector.render(width));
     };
     paint(&mut selector, &mut screen);

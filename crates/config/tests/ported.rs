@@ -1,5 +1,5 @@
-//! Ported from packages/coding-agent/test (settings-manager, settings-manager-bug, trust-manager, auth-storage)
-//! with their literal expectations.
+//! Ported from `packages/coding-agent/test` (`settings-manager`,
+//! `settings-manager-bug`, `trust-manager`, `auth-storage`).
 
 use std::fs;
 use std::path::PathBuf;
@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use config::auth::AuthStorage;
 use config::settings::{Scope, SettingsManager};
 use config::trust::ProjectTrustStore;
-use serde_json::{Value, json};
+use ultron_json::{JsonMap, JsonValue};
 
-fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let dir = tempfile::tempdir().expect("tempdir");
+use crate::common::TempDir;
+
+fn dirs() -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new("ported");
     let agent = dir.path().join("agent");
     let project = dir.path().join("project");
     fs::create_dir_all(&agent).expect("agent");
@@ -18,38 +20,35 @@ fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, agent, project)
 }
 
-fn read_json(path: &std::path::Path) -> Value {
-    serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("json")
+fn read_json(path: &std::path::Path) -> JsonValue {
+    ultron_json::parse(&fs::read_to_string(path).expect("read")).expect("json")
 }
 
 #[test]
-fn config_ported_stale_autoreview_worker_keeps_other_process_keys() {
+fn stale_worker_keeps_other_keys() {
     let (_tmp, agent, project) = dirs();
     let path = agent.join("settings.json");
     fs::write(&path, r#"{"autoreview":{"model":"p/m"}}"#).expect("seed");
     let mut picker = SettingsManager::create(&project, &agent, true);
     let mut stale = SettingsManager::create(&project, &agent, true);
+    let accounts = ultron_json::parse(r#"["github.com/me"]"#).unwrap();
     picker.patch_global_object(
         "autoreview",
-        &[
-            ("enabled", Some(true.into())),
-            ("accounts", Some(json!(["github.com/me"]))),
-        ],
+        &[("enabled", Some(true.into())), ("accounts", Some(accounts))],
     );
     stale.patch_global_object("autoreview", &[("ack", Some(false.into()))]);
-    assert_eq!(
-        read_json(&path)["autoreview"],
-        json!({ "model": "p/m", "enabled": true, "accounts": ["github.com/me"], "ack": false })
-    );
+    let expected = ultron_json::parse(
+        r#"{"model":"p/m","enabled":true,"accounts":["github.com/me"],"ack":false}"#,
+    )
+    .unwrap();
+    assert_eq!(read_json(&path).get("autoreview"), Some(&expected));
     picker.patch_global_object("autoreview", &[("accounts", None)]);
-    assert_eq!(
-        read_json(&path)["autoreview"],
-        json!({ "model": "p/m", "enabled": true, "ack": false })
-    );
+    let after = ultron_json::parse(r#"{"model":"p/m","enabled":true,"ack":false}"#).unwrap();
+    assert_eq!(read_json(&path).get("autoreview"), Some(&after));
 }
 
 #[test]
-fn config_ported_invalid_file_keeps_previous_settings_and_reports_path() {
+fn invalid_file_keeps_prev_settings() {
     let (_tmp, agent, project) = dirs();
     let path = agent.join("settings.json");
     fs::write(&path, r#"{"theme":"dark"}"#).expect("seed");
@@ -59,33 +58,35 @@ fn config_ported_invalid_file_keeps_previous_settings_and_reports_path() {
     assert_eq!(manager.theme().as_deref(), Some("dark"));
     let errors = manager.drain_errors();
     assert_eq!(
-        errors.iter().map(|e| (e.scope, e.path.clone())).collect::<Vec<_>>(),
+        errors
+            .iter()
+            .map(|err| (err.scope, err.path.clone()))
+            .collect::<Vec<_>>(),
         vec![(Scope::Global, path)]
     );
 }
 
 #[test]
-fn config_ported_external_project_changes_survive_unrelated_project_write() {
+fn external_project_changes_survive() {
     let (_tmp, agent, project) = dirs();
     let path = project.join(".pi").join("settings.json");
     fs::write(&path, r#"{"extensions":["./a"]}"#).expect("seed");
     let mut manager = SettingsManager::create(&project, &agent, true);
     fs::write(&path, r#"{"extensions":["./a"],"prompts":["./p"]}"#).expect("external");
-    manager
-        .set_project("packages", Some(json!(["npm:x"])))
-        .expect("trusted");
-    assert_eq!(
-        read_json(&path),
-        json!({ "extensions": ["./a"], "prompts": ["./p"], "packages": ["npm:x"] })
-    );
+    let pkgs = ultron_json::parse(r#"["npm:x"]"#).unwrap();
+    manager.set_project("packages", Some(pkgs)).expect("trusted");
+    let expected =
+        ultron_json::parse(r#"{"extensions":["./a"],"prompts":["./p"],"packages":["npm:x"]}"#)
+            .unwrap();
+    assert_eq!(read_json(&path), expected);
 }
 
 #[test]
-fn config_ported_untrusted_project_refuses_writes_and_skips_settings() {
+fn untrusted_project_refuses_writes() {
     let (_tmp, agent, project) = dirs();
     fs::write(project.join(".pi/settings.json"), r#"{"theme":"project"}"#).expect("seed");
     let mut manager = SettingsManager::create(&project, &agent, false);
-    assert_eq!(manager.project_settings(), &serde_json::Map::new());
+    assert_eq!(manager.project_settings(), &JsonMap::new());
     assert_eq!(
         manager.set_project("theme", Some("x".into())),
         Err("Project is not trusted; refusing to write project settings".to_string())
@@ -95,8 +96,8 @@ fn config_ported_untrusted_project_refuses_writes_and_skips_settings() {
 }
 
 #[test]
-fn config_ported_trust_decisions_inherit_from_parents() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn trust_decisions_inherit_parents() {
+    let tmp = TempDir::new("trust-inherit");
     let store = ProjectTrustStore::new(&tmp.path().join("agent"));
     let parent = tmp.path().join("trusted-parent");
     let child = parent.join("project");
@@ -111,31 +112,29 @@ fn config_ported_trust_decisions_inherit_from_parents() {
 }
 
 #[test]
-fn config_ported_auth_modify_preserves_external_edits_and_malformed_files() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+fn auth_modify_preserves_external_edits() {
+    let tmp = TempDir::new("auth-ext");
     let path = tmp.path().join("auth.json");
     let mut storage = AuthStorage::create(&path);
     fs::write(&path, r#"{"external":{"type":"api_key","key":"ext"}}"#).expect("external");
-    let credential = json!({ "type": "api_key", "key": "stored" });
+    let credential = ultron_json::parse(r#"{"type":"api_key","key":"stored"}"#).unwrap();
     assert_eq!(
         storage.modify("anthropic", |_| Some(credential.clone())),
         Ok(Some(credential.clone()))
     );
-    assert_eq!(
-        read_json(&path),
-        json!({ "external": { "type": "api_key", "key": "ext" }, "anthropic": credential })
-    );
+    let expected = ultron_json::parse(
+        r#"{"external":{"type":"api_key","key":"ext"},"anthropic":{"type":"api_key","key":"stored"}}"#,
+    )
+    .unwrap();
+    assert_eq!(read_json(&path), expected);
     fs::write(&path, "{ malformed").expect("corrupt");
-    assert!(
-        storage
-            .modify("anthropic", |_| Some(json!({ "type": "api_key", "key": "new" })))
-            .is_err()
-    );
+    let next = ultron_json::parse(r#"{"type":"api_key","key":"new"}"#).unwrap();
+    assert!(storage.modify("anthropic", |_| Some(next)).is_err());
     assert_eq!(fs::read_to_string(&path).expect("read"), "{ malformed");
 }
 
 #[test]
-fn config_ported_settings_lock_held_blocks_write_and_stale_lock_is_taken_over() {
+fn settings_lock_blocks_and_recovers() {
     let (_tmp, agent, project) = dirs();
     let path = agent.join("settings.json");
     fs::write(&path, r#"{"theme":"dark"}"#).expect("seed");
@@ -144,27 +143,27 @@ fn config_ported_settings_lock_held_blocks_write_and_stale_lock_is_taken_over() 
     fs::create_dir(&lock).expect("held lock");
     manager.set_global("theme", Some("light".into()));
     assert_eq!(manager.drain_errors().len(), 1);
-    assert_eq!(read_json(&path), json!({ "theme": "dark" }));
+    assert_eq!(read_json(&path), ultron_json::parse(r#"{"theme":"dark"}"#).unwrap());
+
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
     fs::File::open(&lock)
         .expect("open lock")
         .set_modified(old)
         .expect("age lock");
+
     manager.set_global("theme", Some("light".into()));
     assert_eq!(manager.drain_errors(), vec![]);
-    assert_eq!(read_json(&path), json!({ "theme": "light" }));
+    assert_eq!(read_json(&path), ultron_json::parse(r#"{"theme":"light"}"#).unwrap());
     assert!(!lock.exists());
 }
 
 #[test]
-fn config_ported_settings_write_reads_the_file_only_after_taking_the_lock() {
+fn settings_write_reads_under_lock() {
     use std::os::unix::fs::PermissionsExt;
     let (_tmp, agent, project) = dirs();
     let path = agent.join("settings.json");
     fs::write(&path, r#"{"theme":"dark"}"#).expect("seed");
     let mut manager = SettingsManager::create(&project, &agent, true);
-    // Another process holds the lock for the whole write, over a file no read can open: a write that read the file
-    // before taking the lock fails on the read, one that reads after it fails on the lock.
     fs::create_dir(agent.join("settings.json.lock")).expect("held lock");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("unreadable");
     manager.set_global("theme", Some("light".into()));
@@ -172,5 +171,5 @@ fn config_ported_settings_write_reads_the_file_only_after_taking_the_lock() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("readable");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].message, "Lock file is already being held");
-    assert_eq!(read_json(&path), json!({ "theme": "dark" }));
+    assert_eq!(read_json(&path), ultron_json::parse(r#"{"theme":"dark"}"#).unwrap());
 }

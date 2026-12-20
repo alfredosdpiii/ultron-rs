@@ -15,7 +15,8 @@ use crate::common;
 use cli::rpc::events::RpcEventTranslator;
 use common::{Install, Provider, Reply};
 use protocol::watch::WatchEvent;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -98,7 +99,7 @@ fn mode(path: &Path) -> u32 {
 
 fn sha256(data: &[u8]) -> String {
     // Through the binary's own manifest check is circular; compute with `sha256sum` instead.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let file = dir.path().join("data");
     std::fs::write(&file, data).unwrap();
     let out = std::process::Command::new("sha256sum").arg(&file).output().unwrap();
@@ -182,7 +183,7 @@ fn problems(output: &Output) -> Vec<String> {
 
 #[test]
 fn acceptance_a25_backup_is_private_with_a_manifest_and_excludes_sessions() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let agent = root.join("agent");
     write_profile(&agent);
@@ -197,21 +198,21 @@ fn acceptance_a25_backup_is_private_with_a_manifest_and_excludes_sessions() {
                 .starts_with("ultron-profile-")
     );
     assert_eq!(stdout, format!("Backed up 8 profile entries to {}\n", path.display()));
-    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap();
-    let entries = manifest["entries"].as_array().unwrap();
-    let mut paths: Vec<&str> = entries.iter().map(|e| e["path"].as_str().unwrap()).collect();
+    let manifest: Value = ultron_json::parse(&std::fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap();
+    let entries = manifest.at("entries").as_array().unwrap();
+    let mut paths: Vec<&str> = entries.iter().map(|e| e.at("path").as_str().unwrap()).collect();
     paths.sort_unstable();
     let mut expected: Vec<&str> = profile_files().iter().map(|(p, _)| *p).collect();
     expected.sort_unstable();
     assert_eq!(paths, expected);
     let files = profile_files();
     for entry in entries {
-        assert_eq!(entry["type"], "file");
-        let content = &files.iter().find(|(p, _)| *p == entry["path"]).unwrap().1;
-        assert_eq!(entry["sha256"].as_str().unwrap(), sha256(content.as_bytes()));
+        assert_eq!(entry.at("type"), "file");
+        let content = &files.iter().find(|(p, _)| *p == entry.at("path")).unwrap().1;
+        assert_eq!(entry.at("sha256").as_str().unwrap(), sha256(content.as_bytes()));
     }
-    let auth = entries.iter().find(|e| e["path"] == "auth.json").unwrap();
-    assert_eq!(auth["mode"], 0o600);
+    let auth = entries.iter().find(|e| e.at("path") == "auth.json").unwrap();
+    assert_eq!(auth.at("mode"), 0o600);
 
     assert_eq!(mode(&path), 0o700);
     for dir in list_dirs(&path) {
@@ -228,7 +229,7 @@ fn acceptance_a25_backup_is_private_with_a_manifest_and_excludes_sessions() {
 
 #[test]
 fn acceptance_a25_restore_rehearsal_is_byte_identical_and_leaves_sessions_untouched() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let agent = root.join("agent");
     write_profile(&agent);
@@ -279,7 +280,7 @@ fn acceptance_a25_restore_rehearsal_is_byte_identical_and_leaves_sessions_untouc
 
 #[test]
 fn acceptance_a25_tampered_backup_is_refused_without_touching_the_profile() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let agent = root.join("agent");
     write_profile(&agent);
@@ -303,7 +304,7 @@ fn acceptance_a25_tampered_backup_is_refused_without_touching_the_profile() {
 
 #[test]
 fn acceptance_a25_backups_with_unlisted_files_or_unsafe_paths_are_refused() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let agent = root.join("agent");
     write_profile(&agent);
@@ -317,8 +318,8 @@ fn acceptance_a25_backups_with_unlisted_files_or_unsafe_paths_are_refused() {
     let (second, _) = backup(&root, &agent);
     assert_ne!(second, first);
     let manifest_path = second.join("manifest.json");
-    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
-    manifest["entries"][0]["path"] = "../escape.json".into();
+    let mut manifest: Value = ultron_json::parse(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest.pointer_mut("/entries/0").unwrap().set("path", "../escape.json".into());
     std::fs::write(&manifest_path, manifest.to_string()).unwrap();
     let refused = problems(&restore(&root, &second, &agent));
     assert!(
@@ -332,7 +333,7 @@ fn acceptance_a25_backups_with_unlisted_files_or_unsafe_paths_are_refused() {
 
 #[test]
 fn acceptance_a25_migrate_ignores_other_commands_prints_usage_and_rejects_bad_arguments() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp::tempdir().unwrap();
     let env = cli::Env {
         cwd: root.path().to_path_buf(),
         home: root.path().to_path_buf(),
@@ -401,7 +402,7 @@ fn acceptance_a25_rpc_translator_reconstructs_turn_and_agent_boundaries() {
         .iter()
         .filter_map(WatchEvent::decode)
         .flat_map(|event| translator.translate(event))
-        .map(|line| line["type"].as_str().unwrap().to_string())
+        .map(|line| line.at("type").as_str().unwrap().to_string())
         .collect();
     assert_eq!(
         types,
@@ -440,12 +441,12 @@ fn acceptance_a25_native_rpc_runs_prompts_bash_and_session_commands_ported_part(
     let mut client = install.rpc(&["--no-session"], &[]);
 
     let state = client.get_state().unwrap();
-    assert_eq!(state["model"]["provider"], "groq");
-    assert_eq!(state["model"]["id"], "llama-3.3-70b-versatile");
-    assert_eq!(state["isStreaming"], false);
+    assert_eq!(state.at("model").at("provider"), "groq");
+    assert_eq!(state.at("model").at("id"), "llama-3.3-70b-versatile");
+    assert_eq!(state.at("isStreaming"), false);
 
     let events = client.prompt_and_wait("say the marker", common::HANG).unwrap();
-    let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+    let types: Vec<&str> = events.iter().filter_map(|e| e.at("type").as_str()).collect();
     for want in [
         "agent_start",
         "turn_start",
@@ -465,20 +466,20 @@ fn acceptance_a25_native_rpc_runs_prompts_bash_and_session_commands_ported_part(
     let status = client
         .send(json!({"type": "inspect", "request": "agents.status"}))
         .unwrap();
-    assert_eq!(status["success"], true, "{status}");
-    let controls = status["data"]["controls"].as_object().unwrap();
+    assert_eq!(status.at("success"), true, "{status}");
+    let controls = status.at("data").at("controls").as_object().unwrap();
     assert!(
-        !controls.is_empty() && controls.values().all(|enabled| enabled == false),
+        !controls.is_empty() && controls.values().all(|enabled| enabled.as_bool() == Some(false)),
         "{status}"
     );
     let refused = client
         .send(json!({"type": "inspect", "request": "agents.spawn"}))
         .unwrap();
-    assert_eq!(refused["success"], false);
-    assert_eq!(refused["error"], "Not an inspection request: agents.spawn");
+    assert_eq!(refused.at("success"), false);
+    assert_eq!(refused.at("error"), "Not an inspection request: agents.spawn");
 
     // Commands: `/mcp`, `/review`, the profile's prompt template and skill, each with its source.
-    let commands = client.get_commands().unwrap()["commands"].clone();
+    let commands = client.get_commands().unwrap().at("commands").clone();
     let commands = commands.as_array().unwrap();
     let agent = install.agent().display().to_string();
     assert_eq!(
@@ -499,22 +500,22 @@ fn acceptance_a25_native_rpc_runs_prompts_bash_and_session_commands_ported_part(
     assert!(
         commands[5..]
             .iter()
-            .all(|c| c["source"] == "skill" && c["sourceInfo"]["scope"] == "temporary")
+            .all(|c| c.at("source") == "skill" && c.at("sourceInfo").at("scope") == "temporary")
     );
 
     let bash = client.bash("echo native-bash").unwrap();
-    assert_eq!(bash["output"], "native-bash\n");
-    assert_eq!(bash["exitCode"], 0);
-    assert_eq!(bash["cancelled"], false);
+    assert_eq!(bash.at("output"), "native-bash\n");
+    assert_eq!(bash.at("exitCode"), 0);
+    assert_eq!(bash.at("cancelled"), false);
 
     client.set_session_name("Native RPC").unwrap();
-    assert_eq!(client.get_state().unwrap()["sessionName"], "Native RPC");
+    assert_eq!(client.get_state().unwrap().at("sessionName"), "Native RPC");
 
     let roles: Vec<String> = client
         .get_messages()
         .unwrap()
         .iter()
-        .map(|m| m["role"].as_str().unwrap().to_string())
+        .map(|m| m.at("role").as_str().unwrap().to_string())
         .collect();
     assert_eq!(roles, ["user", "assistant", "bashExecution"]);
 
@@ -523,19 +524,20 @@ fn acceptance_a25_native_rpc_runs_prompts_bash_and_session_commands_ported_part(
     let exported = client
         .send(json!({"type": "export_html", "outputPath": target.display().to_string()}))
         .unwrap();
-    assert_eq!(exported["success"], true, "{exported}");
-    assert_eq!(exported["data"]["path"], target.display().to_string());
+    assert_eq!(exported.at("success"), true, "{exported}");
+    assert_eq!(exported.at("data").at("path"), target.display().to_string());
     let html = std::fs::read_to_string(&target).unwrap();
     let at = html.find("id=\"session-data\"").unwrap();
     let encoded = &html[at..];
     let encoded = &encoded[encoded.find('>').unwrap() + 1..];
     let encoded = &encoded[..encoded.find('<').unwrap()];
-    let data: Value = serde_json::from_slice(&jsrt::base64::atob(encoded.trim()).unwrap()).unwrap();
-    let roles: Vec<&str> = data["entries"]
+    let raw = jsrt::base64::atob(encoded.trim()).unwrap();
+    let data: Value = ultron_json::parse(std::str::from_utf8(&raw).unwrap()).unwrap();
+    let roles: Vec<&str> = data.at("entries")
         .as_array()
         .unwrap()
         .iter()
-        .map(|entry| entry["message"]["role"].as_str().unwrap())
+        .map(|entry| entry.at("message").at("role").as_str().unwrap())
         .collect();
     assert_eq!(roles, ["user", "assistant", "bashExecution"]);
     let (_, code) = client.finish(common::HANG);
@@ -550,7 +552,8 @@ fn acceptance_a25_native_rpc_runs_prompts_bash_and_session_commands_ported_part(
 
 mod migration {
     use super::{text, ultron};
-    use serde_json::{Value, json};
+    use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
     use session_core::migration::{
         ImportError, PI_ENTRY_CUSTOM_TYPE_PREFIX, PI_LEAF_MARKER_CUSTOM_TYPE, PI_OMITTED_MESSAGE_CUSTOM_TYPE,
         export_native_session_to_pi, import_pi_session, import_pi_session_with, native_session_id_for_pi_session,
@@ -564,15 +567,15 @@ mod migration {
     const PI_SESSION_ID: &str = "0192a0b0-0000-7000-8000-000000000001";
 
     fn fixture() -> Value {
-        serde_json::from_str(include_str!("../../session-core/fixtures/migration/migration.json")).unwrap()
+        ultron_json::parse(include_str!("../../session-core/fixtures/migration/migration.json")).unwrap()
     }
 
     fn case(name: &str) -> Value {
-        fixture()["cases"]
+        fixture().at("cases")
             .as_array()
             .unwrap()
             .iter()
-            .find(|c| c["name"] == name)
+            .find(|c| c.at("name") == name)
             .unwrap()
             .clone()
     }
@@ -581,7 +584,7 @@ mod migration {
     fn write_pi(root: &Path, name: &str) -> PathBuf {
         let path = root.join("pi").join(format!("{name}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, case(name)["pi"].as_str().unwrap()).unwrap();
+        std::fs::write(&path, case(name).at("pi").as_str().unwrap()).unwrap();
         path
     }
 
@@ -614,10 +617,10 @@ mod migration {
             let children: Vec<Value> = node.children.iter().map(|c| node_at(tree, *c)).collect();
             let mut out = json!({"entry": node.entry, "children": children});
             if let Some(label) = node.label {
-                out["label"] = label.clone();
+                out.set("label", label.clone());
             }
             if let Some(stamp) = node.label_timestamp {
-                out["labelTimestamp"] = stamp.clone();
+                out.set("labelTimestamp", stamp.clone());
             }
             out
         }
@@ -631,7 +634,7 @@ mod migration {
         pi_entries(pi)
             .iter()
             .map(|e| {
-                let id = e["id"].as_str().unwrap().to_string();
+                let id = e.at("id").as_str().unwrap().to_string();
                 let label = pi.label(&id).cloned();
                 (id, label)
             })
@@ -641,8 +644,8 @@ mod migration {
     fn messages_of(entries: &[Value]) -> Vec<Value> {
         entries
             .iter()
-            .filter(|e| e["type"] == "message")
-            .map(|e| e["message"].clone())
+            .filter(|e| e.at("type") == "message")
+            .map(|e| e.at("message").clone())
             .collect()
     }
 
@@ -684,28 +687,28 @@ mod migration {
 
     #[test]
     fn acceptance_a25_import_and_export_write_the_same_bytes_as_typescript() {
-        for case in fixture()["cases"].as_array().unwrap() {
-            let name = case["name"].as_str().unwrap();
-            let root = tempfile::tempdir().unwrap();
+        for case in fixture().at("cases").as_array().unwrap() {
+            let name = case.at("name").as_str().unwrap();
+            let root = crate::common::temp::tempdir().unwrap();
             let pi = root.path().join("pi.jsonl");
-            std::fs::write(&pi, case["pi"].as_str().unwrap()).unwrap();
+            std::fs::write(&pi, case.at("pi").as_str().unwrap()).unwrap();
             let sessions = root.path().join("native");
             let result = import_pi_session(&pi, &sessions).unwrap();
             let mut recorded = result.to_json();
-            recorded["path"] = json!(result.path.strip_prefix(&sessions).unwrap().display().to_string());
-            assert_eq!(recorded, case["result"], "{name}: result");
+            recorded.set("path", json!(result.path.strip_prefix(&sessions).unwrap().display().to_string()));
+            assert_eq!(recorded, case.at("result"), "{name}: result");
             assert_eq!(
                 std::fs::read_to_string(&result.path).unwrap(),
-                case["native"].as_str().unwrap(),
+                case.at("native").as_str().unwrap(),
                 "{name}: native file"
             );
             let out = root.path().join("out.jsonl");
             let exported = export_native_session_to_pi(&result.path, &out).unwrap();
-            assert_eq!(exported.session_id, case["exported"]["sessionId"].as_str().unwrap());
-            assert_eq!(exported.entries as u64, case["exported"]["entries"].as_u64().unwrap());
+            assert_eq!(exported.session_id, case.at("exported").at("sessionId").as_str().unwrap());
+            assert_eq!(exported.entries as u64, case.at("exported").at("entries").as_u64().unwrap());
             assert_eq!(
                 std::fs::read_to_string(&out).unwrap(),
-                case["exported"]["content"].as_str().unwrap(),
+                case.at("exported").at("content").as_str().unwrap(),
                 "{name}: exported Pi file"
             );
         }
@@ -713,7 +716,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_imports_every_entry_of_the_linear_fixture_with_nothing_skipped_and_resumes_at_the_pi_leaf() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "linear");
         let sessions = root.path().join("native");
         let before = std::fs::read(&pi_path).unwrap();
@@ -740,17 +743,17 @@ mod migration {
         let branch: Vec<Value> = pi.branch_entries(None).into_iter().cloned().collect();
         let entries = native.branch_entries("main").unwrap();
         assert_eq!(messages_of(&entries), messages_of(&branch));
-        let field = |list: &[Value], key: &str| list.iter().map(|e| e[key].clone()).collect::<Vec<_>>();
+        let field = |list: &[Value], key: &str| list.iter().map(|e| e.at(key).clone()).collect::<Vec<_>>();
         assert_eq!(field(&entries, "id"), field(&branch, "id"));
         assert_eq!(field(&entries, "parentId"), field(&branch, "parentId"));
         let stamps: Vec<Value> = branch
             .iter()
-            .map(|e| json!(jsrt::date::parse_date(e["timestamp"].as_str().unwrap()).unwrap()))
+            .map(|e| json!(jsrt::date::parse_date(e.at("timestamp").as_str().unwrap()).unwrap()))
             .collect();
         assert_eq!(field(&entries, "timestamp"), stamps);
         // The abandoned branch is imported too, with its parents.
         assert_eq!(native.state().entries().len(), 16);
-        assert_eq!(by_id(&native, "x2")["parentId"], "x1");
+        assert_eq!(by_id(&native, "x2").at("parentId"), "x1");
 
         // Resumes at the Pi leaf with Pi's resolved labels, model and thinking level.
         assert_eq!(pi.leaf_id(), Some(&json!("m8")));
@@ -764,34 +767,34 @@ mod migration {
         );
         let e1 = by_id(&native, "e1");
         assert_eq!(
-            (&e1["type"], &e1["customType"], &e1["data"]),
+            (e1.at("type").as_value(), e1.at("customType").as_value(), e1.at("data").as_value()),
             (
                 &json!("custom"),
                 &json!(format!("{PI_ENTRY_CUSTOM_TYPE_PREFIX}model_change")),
                 &json!({"provider": "anthropic", "modelId": "claude-test"})
             )
         );
-        let summary = entries.iter().find(|e| e["type"] == "branch_summary").unwrap();
+        let summary = entries.iter().find(|e| e.at("type") == "branch_summary").unwrap();
         assert_eq!(
             (
-                &summary["fromId"],
-                &summary["summary"],
-                &summary["fromHook"],
-                &summary["parentId"]
+                summary.at("fromId").as_value(),
+                summary.at("summary").as_value(),
+                summary.at("fromHook").as_value(),
+                summary.at("parentId").as_value()
             ),
             (&json!("x2"), &json!("Approach X failed."), &json!(false), &json!("m5"))
         );
         // The native compaction keeps exactly the messages Pi would have kept in context.
-        let compaction = entries.iter().find(|e| e["type"] == "compaction").unwrap();
-        assert_eq!(compaction["summary"], "Listed files, X failed, Y chosen.");
-        assert_eq!(compaction["tokensBefore"], 1234);
+        let compaction = entries.iter().find(|e| e.at("type") == "compaction").unwrap();
+        assert_eq!(compaction.at("summary"), "Listed files, X failed, Y chosen.");
+        assert_eq!(compaction.at("tokensBefore"), 1234);
         let pi_messages = pi.build_session_context().messages;
-        assert_eq!(compaction["retainedTail"], json!(pi_messages[1..4]));
-        let roles: Vec<&Value> = compaction["retainedTail"]
+        assert_eq!(compaction.at("retainedTail"), json!(pi_messages[1..4].to_vec()));
+        let roles: Vec<&Value> = compaction.at("retainedTail")
             .as_array()
             .unwrap()
             .iter()
-            .map(|m| &m["role"])
+            .map(|m| m.at("role").as_value())
             .collect();
         assert_eq!(roles, [&json!("user"), &json!("branchSummary"), &json!("assistant")]);
         assert_eq!(native.name().as_deref(), Some("Imported work"));
@@ -799,7 +802,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_imports_the_whole_tree_with_labels_model_history_usage_context_edits_and_unknown_types() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "tree");
         let sessions = root.path().join("native");
         let before = std::fs::read(&pi_path).unwrap();
@@ -812,7 +815,7 @@ mod migration {
         assert_eq!(result.preserved, [("future_thing".to_string(), 1)]);
 
         let (native, _) = open_native(&sessions, &result.session_id);
-        let triple = |e: &Value| (e["id"].clone(), e["parentId"].clone());
+        let triple = |e: &Value| (e.at("id").clone(), e.at("parentId").clone());
         let natives: Vec<_> = native.state().entries().iter().map(triple).collect();
         let pis: Vec<_> = pi_all.iter().map(triple).collect();
         assert_eq!(natives, pis);
@@ -820,11 +823,11 @@ mod migration {
             .state()
             .entries()
             .iter()
-            .map(|e| e["timestamp"].clone())
+            .map(|e| e.at("timestamp").clone())
             .collect();
         let pi_stamps: Vec<Value> = pi_all
             .iter()
-            .map(|e| json!(jsrt::date::parse_date(e["timestamp"].as_str().unwrap()).unwrap()))
+            .map(|e| json!(jsrt::date::parse_date(e.at("timestamp").as_str().unwrap()).unwrap()))
             .collect();
         assert_eq!(stamps, pi_stamps);
         assert_eq!(pi.leaf_id(), Some(&json!("mc")));
@@ -840,10 +843,10 @@ mod migration {
         assert_eq!(native.label("m2"), None);
         let at_leaf = pi_context_at(&pi, "mc");
         assert_eq!(
-            at_leaf["model"],
+            at_leaf.at("model"),
             json!({"provider": "anthropic", "modelId": "claude-next"})
         );
-        assert_eq!(at_leaf["thinkingLevel"], "low");
+        assert_eq!(at_leaf.at("thinkingLevel"), "low");
         assert_eq!(
             native.value(LANE_CONFIG, "main"),
             Some(
@@ -852,10 +855,10 @@ mod migration {
         );
         let custom = |id: &str, kind: &str, data: Value| {
             let entry = by_id(&native, id);
-            assert_eq!(entry["type"], "custom", "{id}");
-            assert_eq!(entry["customType"], kind, "{id}");
+            assert_eq!(entry.at("type"), "custom", "{id}");
+            assert_eq!(entry.at("customType"), kind, "{id}");
             for (key, value) in data.as_object().unwrap() {
-                assert_eq!(&entry["data"][key], value, "{id}.{key}");
+                assert_eq!(entry.at("data").at(key), value, "{id}.{key}");
             }
         };
         custom(
@@ -883,20 +886,20 @@ mod migration {
         custom("ce1", "pi-session:context_edit", json!({"targetId": "m6"}));
         custom("f1", "pi-session:future_thing", json!({"payload": {"answer": 42}}));
         custom("cx", "ext-state", json!({}));
-        assert_eq!(by_id(&native, "cx")["data"], json!({"n": 1}));
+        assert_eq!(by_id(&native, "cx").at("data"), json!({"n": 1}));
         let cm = by_id(&native, "cm");
         assert_eq!(
-            (&cm["type"], &cm["message"]["role"], &cm["message"]["customType"]),
+            (cm.at("type").as_value(), cm.at("message").at("role").as_value(), cm.at("message").at("customType").as_value()),
             (&json!("message"), &json!("custom"), &json!("note"))
         );
         // Context edits are baked into their targets: m6 replaced, m7 omitted, x2 replaced.
         assert_eq!(
-            by_id(&native, "m6")["message"]["content"],
+            by_id(&native, "m6").at("message").at("content"),
             json!([{"type": "text", "text": "Using approach Y (edited)."}])
         );
         let m7 = by_id(&native, "m7");
         assert_eq!(
-            (&m7["type"], &m7["customType"], &m7["data"]["message"]["role"]),
+            (m7.at("type").as_value(), m7.at("customType").as_value(), m7.at("data").at("message").at("role").as_value()),
             (&json!("custom"), &json!(PI_OMITTED_MESSAGE_CUSTOM_TYPE), &json!("user"))
         );
         assert!(!by_id(&native, "x2").to_string().contains("draft"));
@@ -904,18 +907,18 @@ mod migration {
         for leaf in ["mc", "x4", "m8", "m5"] {
             assert_eq!(
                 native_context_at(&native, leaf),
-                pi_context_at(&pi, leaf)["messages"],
+                pi_context_at(&pi, leaf).at("messages"),
                 "{leaf}"
             );
         }
         assert!(
-            pi_context_at(&pi, "mc")["messages"]
+            pi_context_at(&pi, "mc").at("messages")
                 .to_string()
                 .contains("Using approach Y (edited).")
         );
-        assert!(!pi_context_at(&pi, "mc")["messages"].to_string().contains("noise"));
+        assert!(!pi_context_at(&pi, "mc").at("messages").to_string().contains("noise"));
         assert!(
-            pi_context_at(&pi, "x4")["messages"]
+            pi_context_at(&pi, "x4").at("messages")
                 .to_string()
                 .contains("X step two (redacted)")
         );
@@ -925,15 +928,15 @@ mod migration {
             .branch_path(Some("x4"))
             .unwrap()
             .iter()
-            .map(|e| e["id"].clone())
+            .map(|e| e.at("id").clone())
             .collect();
-        let pi_side: Vec<Value> = pi.branch_entries(Some("x4")).iter().map(|e| e["id"].clone()).collect();
+        let pi_side: Vec<Value> = pi.branch_entries(Some("x4")).iter().map(|e| e.at("id").clone()).collect();
         assert_eq!(side, pi_side);
     }
 
     #[test]
     fn acceptance_a25_applies_a_context_edit_that_only_some_branches_carry_on_those_branches_only() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "edit");
         let sessions = root.path().join("native");
         let result = import_pi_session(&pi_path, &sessions).unwrap();
@@ -945,17 +948,17 @@ mod migration {
             for leaf in ["b", "e"] {
                 assert_eq!(
                     native_context_at(&native, leaf),
-                    pi_context_at(&pi, leaf)["messages"],
+                    pi_context_at(&pi, leaf).at("messages"),
                     "{leaf}"
                 );
             }
-            assert_eq!(by_id(&native, "a")["message"], user("shared", 1));
+            assert_eq!(by_id(&native, "a").at("message"), user("shared", 1));
             let copy = by_id(&native, "a~e");
             assert_eq!(
-                (&copy["parentId"], &copy["message"]["content"]),
+                (copy.at("parentId").as_value(), copy.at("message").at("content").as_value()),
                 (&Value::Null, &json!("edited"))
             );
-            assert_eq!(by_id(&native, "c")["parentId"], "a~e");
+            assert_eq!(by_id(&native, "c").at("parentId"), "a~e");
             assert_eq!(native.branch_tip("main"), Some(Some("e".into())));
             assert!(native_context_at(&native, "e").to_string().contains("edited"));
         }
@@ -964,12 +967,12 @@ mod migration {
         export_native_session_to_pi(&result.path, &out).unwrap();
         let restored = open_pi(&out);
         assert_eq!(pi_context(&restored), pi_context(&pi));
-        assert!(pi_context(&restored)["messages"].to_string().contains("edited"));
+        assert!(pi_context(&restored).at("messages").to_string().contains("edited"));
     }
 
     #[test]
     fn acceptance_a25_matches_pi_context_at_every_leaf_with_nested_competing_compacted_and_omitting_edits() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "edits");
         let sessions = root.path().join("native");
         let result = import_pi_session(&pi_path, &sessions).unwrap();
@@ -978,9 +981,9 @@ mod migration {
         let pi = open_pi(&pi_path);
         let ids: Vec<String> = pi_entries(&pi)
             .iter()
-            .map(|e| e["id"].as_str().unwrap().to_string())
+            .map(|e| e.at("id").as_str().unwrap().to_string())
             .collect();
-        let parents: Vec<Value> = pi_entries(&pi).iter().map(|e| e["parentId"].clone()).collect();
+        let parents: Vec<Value> = pi_entries(&pi).iter().map(|e| e.at("parentId").clone()).collect();
         let leaves: Vec<String> = ids.iter().filter(|id| !parents.contains(&json!(id))).cloned().collect();
         assert_eq!(leaves, ["a4", "a5", "a6", "b2", "ex"]);
         assert_eq!(result.imported, ids.len());
@@ -989,21 +992,21 @@ mod migration {
             for leaf in &leaves {
                 assert_eq!(
                     native_context_at(&native, leaf),
-                    pi_context_at(&pi, leaf)["messages"],
+                    pi_context_at(&pi, leaf).at("messages"),
                     "{leaf}"
                 );
             }
-            let native_parents: Vec<Value> = native.state().entries().iter().map(|e| e["parentId"].clone()).collect();
+            let native_parents: Vec<Value> = native.state().entries().iter().map(|e| e.at("parentId").clone()).collect();
             let mut native_leaves: Vec<String> = native
                 .state()
                 .entries()
                 .iter()
-                .map(|e| e["id"].as_str().unwrap().to_string())
+                .map(|e| e.at("id").as_str().unwrap().to_string())
                 .filter(|id| !native_parents.contains(&json!(id)))
                 .collect();
             native_leaves.sort();
             assert_eq!(native_leaves, leaves);
-            let shown = |id: &str| pi_context_at(&pi, id)["messages"].to_string();
+            let shown = |id: &str| pi_context_at(&pi, id).at("messages").to_string();
             assert!(shown("c1").contains("t text"));
             assert!(shown("b2").contains("t edited on B"));
             assert!(shown("a2").contains("t edited on A"));
@@ -1019,7 +1022,7 @@ mod migration {
         let pairs = |m: &SessionManager| -> Vec<(Value, Value)> {
             pi_entries(m)
                 .iter()
-                .map(|e| (e["id"].clone(), e["parentId"].clone()))
+                .map(|e| (e.at("id").clone(), e.at("parentId").clone()))
                 .collect()
         };
         assert_eq!(pairs(&restored), pairs(&pi));
@@ -1030,7 +1033,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_imports_pi_reported_usage_into_the_usage_ledger_as_a_marked_historical_root() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "usage");
         let sessions = root.path().join("native");
         let result = import_pi_session(&pi_path, &sessions).unwrap();
@@ -1042,14 +1045,14 @@ mod migration {
         // Pi's own session totals, as its stats compute them.
         let (mut input, mut output, mut cost) = (0.0, 0.0, 0.0);
         for entry in pi_entries(&open_pi(&pi_path)) {
-            let reported = match entry["type"].as_str() {
-                Some("usage" | "compaction") => &entry["usage"],
-                Some("message") if entry["message"]["role"] == "assistant" => &entry["message"]["usage"],
+            let reported = match entry.at("type").as_str() {
+                Some("usage" | "compaction") => entry.at("usage").as_value(),
+                Some("message") if entry.at("message").at("role") == "assistant" => &entry.at("message").at("usage"),
                 _ => continue,
             };
-            input += reported["input"].as_f64().unwrap();
-            output += reported["output"].as_f64().unwrap();
-            cost += reported["cost"]["total"].as_f64().unwrap();
+            input += reported.at("input").as_f64().unwrap();
+            output += reported.at("output").as_f64().unwrap();
+            cost += reported.at("cost").at("total").as_f64().unwrap();
         }
         let (native, _) = open_native(&sessions, &result.session_id);
         let stored = session_journal::ledger::read(&native).unwrap();
@@ -1059,7 +1062,7 @@ mod migration {
         )
         .unwrap();
         let status = ledger.status(None).unwrap();
-        let session = &status["session"];
+        let session = status.at("session").as_value();
         for (key, value) in [
             ("calls", json!(3)),
             ("modelCalls", json!(3)),
@@ -1069,11 +1072,11 @@ mod migration {
             ("cost", json!(cost)),
             ("unknownCalls", json!(0)),
         ] {
-            assert_eq!(session["usage"][key].as_f64(), value.as_f64(), "{key}: {status}");
+            assert_eq!(session.at("usage").at(key).as_f64(), value.as_f64(), "{key}: {status}");
         }
-        assert_eq!(session["spentUsd"].as_f64(), Some(cost));
+        assert_eq!(session.at("spentUsd").as_f64(), Some(cost));
         assert_eq!(
-            stored["roots"][&usage_root]["imported"],
+            stored.at("roots").at(&usage_root).at("imported"),
             json!({"source": "pi", "entries": 3})
         );
         // The imported root never admits new work, and reconciliation accounts it without discrepancies.
@@ -1089,7 +1092,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_refuses_to_re_import_the_same_pi_session() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "linear");
         let sessions = root.path().join("native");
         let first = import_pi_session(&pi_path, &sessions).unwrap();
@@ -1106,7 +1109,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_removes_a_partial_import_when_an_entry_cannot_be_written_so_a_retry_is_possible() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "tree");
         let before = std::fs::read(&pi_path).unwrap();
         let sessions = root.path().join("native");
@@ -1126,7 +1129,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_rejects_files_that_are_not_pi_sessions() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let path = root.path().join("native.jsonl");
         std::fs::write(&path, format!("{}\n", json!({"v": 4, "kind": "header", "id": "x"}))).unwrap();
         let error = import_pi_session(&path, &root.path().join("native"))
@@ -1139,7 +1142,7 @@ mod migration {
     /// file that is no Pi session.
     #[test]
     fn acceptance_a25_import_reports_a_source_it_cannot_read() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let path = root.path().join("dir.jsonl");
         std::fs::create_dir(&path).unwrap();
         let error = import_pi_session(&path, &root.path().join("native"))
@@ -1151,7 +1154,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_round_trips_pi_to_native_to_pi_with_the_same_active_branch_messages_and_context() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "linear");
         let sessions = root.path().join("native");
         let imported = import_pi_session(&pi_path, &sessions).unwrap();
@@ -1163,7 +1166,7 @@ mod migration {
         let restored = open_pi(&out);
         let header = restored.header().unwrap();
         assert_eq!(
-            (&header["type"], &header["version"], &header["cwd"]),
+            (header.at("type").as_value(), header.at("version").as_value(), header.at("cwd").as_value()),
             (&json!("session"), &json!(3), &json!("/project"))
         );
         let branch = |m: &SessionManager| -> Vec<Value> { m.branch_entries(None).into_iter().cloned().collect() };
@@ -1175,10 +1178,10 @@ mod migration {
         assert_eq!(restored.session_name().as_deref(), Some("Imported work"));
         let compaction = branch(&restored)
             .into_iter()
-            .find(|e| e["type"] == "compaction")
+            .find(|e| e.at("type") == "compaction")
             .unwrap();
         assert_eq!(
-            (&compaction["firstKeptEntryId"], &compaction["tokensBefore"]),
+            (compaction.at("firstKeptEntryId").as_value(), compaction.at("tokensBefore").as_value()),
             (&json!("m5"), &json!(1234))
         );
         // Refuses to overwrite an existing file.
@@ -1188,7 +1191,7 @@ mod migration {
     #[test]
     fn acceptance_a25_round_trips_the_whole_tree_identical_tree_contexts_at_every_leaf_labels_and_name() {
         for fixture in ["linear", "tree"] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::common::temp::tempdir().unwrap();
             let pi_path = write_pi(root.path(), fixture);
             let sessions = root.path().join("native");
             let imported = import_pi_session(&pi_path, &sessions).unwrap();
@@ -1202,7 +1205,7 @@ mod migration {
             assert_eq!(pi_context(&restored), pi_context(&original));
             let leaves: Vec<String> = pi_entries(&original)
                 .iter()
-                .map(|e| e["id"].as_str().unwrap().to_string())
+                .map(|e| e.at("id").as_str().unwrap().to_string())
                 .filter(|id| original.children(id).is_empty())
                 .collect();
             assert_eq!(leaves.len(), 2);
@@ -1216,7 +1219,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_exports_native_changes_made_after_import_entries_labels_name_model_and_thinking() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "tree");
         let sessions = root.path().join("native");
         let imported = import_pi_session(&pi_path, &sessions).unwrap();
@@ -1238,10 +1241,10 @@ mod migration {
         export_native_session_to_pi(&imported.path, &out).unwrap();
         let restored = open_pi(&out);
         let context = pi_context(&restored);
-        assert_eq!(context["model"], json!({"provider": "openai", "modelId": "gpt-next"}));
-        assert_eq!(context["thinkingLevel"], "medium");
+        assert_eq!(context.at("model"), json!({"provider": "openai", "modelId": "gpt-next"}));
+        assert_eq!(context.at("thinkingLevel"), "medium");
         assert!(
-            context["messages"]
+            context.at("messages")
                 .as_array()
                 .unwrap()
                 .last()
@@ -1258,7 +1261,7 @@ mod migration {
 
     #[test]
     fn acceptance_a25_resumes_pi_at_the_native_tip_when_the_tip_is_not_the_newest_entry() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let pi_path = write_pi(root.path(), "tree");
         let sessions = root.path().join("native");
         let imported = import_pi_session(&pi_path, &sessions).unwrap();
@@ -1273,17 +1276,17 @@ mod migration {
         export_native_session_to_pi(&imported.path, &leaf_out).unwrap();
         let restored = open_pi(&leaf_out);
         let ids =
-            |m: &SessionManager| -> Vec<Value> { m.branch_entries(None).iter().map(|e| e["id"].clone()).collect() };
+            |m: &SessionManager| -> Vec<Value> { m.branch_entries(None).iter().map(|e| e.at("id").clone()).collect() };
         let mut expected: Vec<Value> = original
             .branch_entries(Some("x4"))
             .iter()
-            .map(|e| e["id"].clone())
+            .map(|e| e.at("id").clone())
             .collect();
         expected.extend([json!("ultron-model"), json!("ultron-thinking")]);
         assert_eq!(ids(&restored), expected);
         assert_eq!(
             pi_context(&restored),
-            json!({"messages": pi_context_at(&original, "x4")["messages"],
+            json!({"messages": pi_context_at(&original, "x4").at("messages"),
                 "model": {"provider": "anthropic", "modelId": "claude-next"}, "thinkingLevel": "low"})
         );
         // Tip moved to an interior entry: a marker child makes Pi resume there.
@@ -1294,22 +1297,22 @@ mod migration {
         let branch: Vec<Value> = restored.branch_entries(None).into_iter().cloned().collect();
         let tail = &branch[branch.len() - 3..];
         assert_eq!(
-            (&tail[0]["type"], &tail[0]["customType"], &tail[0]["parentId"]),
+            (tail[0].at("type").as_value(), tail[0].at("customType").as_value(), tail[0].at("parentId").as_value()),
             (&json!("custom"), &json!(PI_LEAF_MARKER_CUSTOM_TYPE), &json!("m6"))
         );
         assert_eq!(
-            (&tail[1]["type"], &tail[2]["type"]),
+            (tail[1].at("type").as_value(), tail[2].at("type").as_value()),
             (&json!("model_change"), &json!("thinking_level_change"))
         );
         assert_eq!(
-            pi_context(&restored)["messages"],
-            pi_context_at(&original, "m6")["messages"]
+            pi_context(&restored).at("messages"),
+            pi_context_at(&original, "m6").at("messages")
         );
     }
 
     #[test]
     fn acceptance_a25_runs_import_export_backup_and_restore_end_to_end_without_printing_secrets() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let pi_path = write_pi(&root, "linear");
         let sessions = root.join("native");

@@ -5,13 +5,14 @@
 //! pending entries and empties the inbox; the run in progress never takes one; the message waits in the lane's inbox
 //! past that run's end, and survives the worker (a successor's recovery does not start a run for it).
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{in_order, text, tool, user_texts};
 use protocol::watch::QueueKind;
 use reopen_support::Home;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use session_journal::ns::LANE_STATE;
 use session_journal::ns::PENDING_ENTRY;
@@ -43,7 +44,7 @@ fn prompt(w: &reopen_support::Worker, text: &str) -> Value {
 fn users(request: &Value) -> Vec<Value> {
     user_texts(request)
         .into_iter()
-        .filter(|t| t != "[clock] <CLOCK>")
+        .filter(|t| t.as_str() != Some("[clock] <CLOCK>"))
         .collect()
 }
 
@@ -51,16 +52,16 @@ fn users(request: &Value) -> Vec<Value> {
 fn entries(home: &Home) -> Vec<(String, Value, String)> {
     home.writes()
         .into_iter()
-        .filter(|w| w["kind"] == "entry" || w.get("entry").is_some() || w["type"] == "message")
+        .filter(|w| w.at("kind").as_str() == Some("entry") || w.get("entry").is_some() || w.at("type").as_str() == Some("message"))
         .filter_map(|w| {
             let entry = w.get("entry").unwrap_or(&w);
-            let message = &entry["message"];
-            let text = message["content"]
+            let message = entry.at("message");
+            let text = message.at("content")
                 .as_array()?
                 .iter()
-                .filter_map(|b| b["text"].as_str())
+                .filter_map(|b| b.at("text").as_str())
                 .collect::<String>();
-            Some((entry["id"].as_str()?.to_string(), entry["parentId"].clone(), text))
+            Some((entry.at("id").as_str()?.to_string(), entry.at("parentId").clone(), text))
         })
         .collect()
 }
@@ -73,23 +74,21 @@ fn session_core_next_run_messages_are_placed_before_the_prompt_like_typescript()
     let second = next_run(&w, "second");
     let queued = w.events("queue_update").pop().unwrap();
     assert_eq!(
-        queued["queues"]
+        queued.at("queues")
             .as_array()
             .unwrap()
             .iter()
-            .map(|q| json!([q["kind"], q["entryId"]]))
+            .map(|q| json!([q.at("kind"), q.at("entryId")]))
             .collect::<Vec<_>>(),
         [json!(["nextRun", first]), json!(["nextRun", second])]
     );
     let lane = home.values(LANE_STATE).pop().unwrap();
-    assert_eq!(
-        lane["inbox"],
-        json!([{"entryId": first, "kind": "nextRun"}, {"entryId": second, "kind": "nextRun"}])
+    assert_eq!(*(lane.at("inbox")), json!([{"entryId": first, "kind": "nextRun"}, {"entryId": second, "kind": "nextRun"}])
     );
     let updates = w.events("queue_update").len();
 
     let ended = prompt(&w, "request");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
 
     // The request carries them before the prompt.
     assert_eq!(
@@ -108,21 +107,21 @@ fn session_core_next_run_messages_are_placed_before_the_prompt_like_typescript()
     let deleted: Vec<Value> = home
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == PENDING_ENTRY && w["op"] == "delete")
-        .map(|w| w["key"].clone())
+        .filter(|w| w.at("namespace").as_str() == Some(PENDING_ENTRY) && w.at("op").as_str() == Some("delete"))
+        .map(|w| w.at("key").clone())
         .collect();
     assert_eq!(deleted, [json!(first), json!(second)]);
-    assert_eq!(home.values(LANE_STATE).pop().unwrap()["inbox"], json!([]));
+    assert_eq!(*home.values(LANE_STATE).pop().unwrap().at("inbox"), json!([]));
     // The acceptance's one `queue_update` empties the queue.
     let after: Vec<Value> = w.events("queue_update").split_off(updates);
-    assert_eq!(after[0]["queues"], json!([]));
+    assert_eq!(*(after[0].at("queues")), json!([]));
     // The messages are announced before the prompt.
     let ends: Vec<String> = w
         .events("message_end")
         .iter()
-        .filter(|e| e["message"]["role"] == "user")
+        .filter(|e| e.at("message").at("role").as_str() == Some("user"))
         .map(|e| {
-            p_session_support::user_texts(&json!({"messages": [e["message"]]}))[0]
+            p_session_support::user_texts(&json!({"messages": [e.at("message")]}))[0]
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -156,7 +155,7 @@ fn session_core_next_run_waits_past_the_run_in_progress_and_survives_the_worker(
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     // The run's requests never carried it, and its end leaves it in the inbox.
     let requests = w.requests();
     assert_eq!(requests.len(), 2);
@@ -164,25 +163,25 @@ fn session_core_next_run_waits_past_the_run_in_progress_and_survives_the_worker(
         assert!(!users(request).contains(&json!("later")), "{request}");
     }
     assert_eq!(
-        home.values(LANE_STATE).pop().unwrap()["inbox"],
+        *home.values(LANE_STATE).pop().unwrap().at("inbox"),
         json!([{"entryId": later, "kind": "nextRun"}])
     );
     let queued = w.events("queue_update").pop().unwrap();
-    assert_eq!(queued["queues"][0]["kind"], "nextRun");
-    assert_eq!(queued["queues"][0]["entryId"], json!(later));
+    assert_eq!(queued.at("queues").idx(0).at("kind").as_str(), Some("nextRun"));
+    assert_eq!(*(queued.at("queues").idx(0).at("entryId")), json!(later));
     w.close();
 
     // A successor finds it queued; recovering starts no run for it.
     let w = home.open(in_order(vec![text("C.")]), &[], None);
     let recovered = w.call(Op::Recover).unwrap().unwrap();
-    assert_eq!(recovered["resumed"], false, "{recovered}");
+    assert_eq!(recovered.at("resumed").as_bool(), Some(false), "{recovered}");
     assert!(w.requests().is_empty());
     let state = w.call(Op::State).unwrap().unwrap();
-    assert_eq!(state["pendingMessageCount"], 1, "{state}");
+    assert_eq!(state.at("pendingMessageCount").as_u64(), Some(1), "{state}");
     // The next run takes it before its prompt.
     prompt(&w, "again");
     assert_eq!(users(&w.requests()[0]), [json!("work"), json!("later"), json!("again")]);
-    assert_eq!(home.values(LANE_STATE).pop().unwrap()["inbox"], json!([]));
+    assert_eq!(*home.values(LANE_STATE).pop().unwrap().at("inbox"), json!([]));
 }
 
 #[test]

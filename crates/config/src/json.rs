@@ -1,8 +1,9 @@
-//! `JSON.parse` of a config file. `JSON.stringify` and property order are in [`jsrt::json`].
+//! `JSON.parse` of a config file. `JSON.stringify` and property order are in
+//! [`jsrt::json`].
 
-use serde_json::Value;
+use ultron_json::{JsonParseError, JsonValue};
 
 /// `JSON.parse(stripBom(text))`.
-pub fn parse(text: &str) -> Result<Value, serde_json::Error> {
-    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+pub fn parse(text: &str) -> Result<JsonValue, JsonParseError> {
+    ultron_json::parse(text.strip_prefix('\u{feff}').unwrap_or(text))
 }

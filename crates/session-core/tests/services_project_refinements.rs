@@ -2,11 +2,12 @@
 //! and `refinements.promote`, project rollback via `project:<claim-id>`, merged `list`/`current`/`instruction_hook`,
 //! defense-in-depth safety checks on read, and `recall_for_turn` filtering of always-on vs situational refinements.
 
+use crate::common::JsonExt;
 use kernel::store::MemoryDocumentStore;
 use kernel::{HostHandler, Signal};
 use kernel_apis::artifacts::MemoryKeyedDocuments;
 use kernel_apis::{KernelApis, MemoryBackend, MemoryService, worker_gate};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::services::{LocalServices, instruction_hook_with_memory, local_module, safe_project_refinements};
 use std::sync::{Arc, Mutex};
 
@@ -33,7 +34,7 @@ impl MemoryBackend for FakeMemorantado {
         "fake-memorantado".into()
     }
 
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({
             "session": ["ultron:session:s1"],
             "project": ["ultron:project:p1"],
@@ -52,15 +53,15 @@ impl MemoryBackend for FakeMemorantado {
         let claims = self.claims.lock().unwrap();
         let results: Vec<Value> = claims
             .iter()
-            .filter(|c| c["status"] == "active")
+            .filter(|c| c.at("status").as_str() == Some("active"))
             .map(|c| {
                 json!({
-                    "id": c["id"],
-                    "text": c["text"],
+                    "id": c.at("id"),
+                    "text": c.at("text"),
                     "type": "world",
-                    "document_id": c["key"],
-                    "tags": c["tags"],
-                    "metadata": c["metadata"],
+                    "document_id": c.at("key"),
+                    "tags": c.at("tags"),
+                    "metadata": c.at("metadata"),
                 })
             })
             .collect();
@@ -70,11 +71,11 @@ impl MemoryBackend for FakeMemorantado {
     fn retain(&self, request: &Value, _signal: &Signal) -> Result<Value, String> {
         let mut claims = self.claims.lock().unwrap();
         let mut next = self.next_id.lock().unwrap();
-        for item in request["items"].as_array().into_iter().flatten() {
-            let key = item["document_id"].as_str().unwrap_or_default().to_string();
+        for item in request.at("items").as_array().into_iter().flatten() {
+            let key = item.at("document_id").as_str().unwrap_or_default().to_string();
             for existing in claims.iter_mut() {
-                if existing["key"] == key.as_str() && existing["status"] == "active" {
-                    existing["status"] = "superseded".into();
+                if existing.at("key").as_str() == Some(key.as_str()) && existing.at("status").as_str() == Some("active") {
+                    existing.set("status", "superseded".into());
                 }
             }
             *next += 1;
@@ -82,12 +83,12 @@ impl MemoryBackend for FakeMemorantado {
             claims.push(json!({
                 "id": id,
                 "key": key,
-                "kind": item["metadata"]["ultron_type"].as_str().unwrap_or("fact"),
-                "text": item["content"],
-                "tags": item["tags"],
-                "metadata": item["metadata"],
+                "kind": item.at("metadata").at("ultron_type").as_str().unwrap_or("fact"),
+                "text": item.at("content"),
+                "tags": item.at("tags"),
+                "metadata": item.at("metadata"),
                 "status": "active",
-                "createdAt": item["timestamp"],
+                "createdAt": item.at("timestamp"),
                 "lastConfirmedAt": Value::Null,
             }));
         }
@@ -99,7 +100,7 @@ impl MemoryBackend for FakeMemorantado {
         Ok(claims
             .iter()
             .rev()
-            .find(|c| c["key"] == document_id)
+            .find(|c| c.at("key").as_str() == Some(document_id))
             .cloned()
             .unwrap_or(Value::Null))
     }
@@ -113,14 +114,14 @@ impl MemoryBackend for FakeMemorantado {
     }
 
     fn list(&self, request: &Value, _signal: &Signal) -> Result<Value, String> {
-        let want_tags = request["tags"].clone();
-        let want_status = request["status"].as_str();
+        let want_tags = request.at("tags").clone();
+        let want_status = request.at("status").as_str();
         let claims: Vec<Value> = self
             .claims
             .lock()
             .unwrap()
             .iter()
-            .filter(|c| c["tags"] == want_tags && want_status.is_none_or(|s| c["status"] == s))
+            .filter(|c| *c.at("tags") == want_tags && want_status.is_none_or(|s| c.at("status").as_str() == Some(s)))
             .cloned()
             .collect();
         Ok(json!({"claims": claims}))
@@ -128,11 +129,11 @@ impl MemoryBackend for FakeMemorantado {
 
     fn curate(&self, unit_id: &str, request: &Value, _signal: &Signal) -> Result<Value, String> {
         let mut claims = self.claims.lock().unwrap();
-        let Some(claim) = claims.iter_mut().find(|c| c["id"] == unit_id) else {
+        let Some(claim) = claims.iter_mut().find(|c| c.at("id").as_str() == Some(unit_id)) else {
             return Err("UNKNOWN_MEMORY".into());
         };
-        claim["status"] = request["state"].clone();
-        Ok(json!({"id": unit_id, "state": request["state"]}))
+        claim.set("status", request.at("state").clone());
+        Ok(json!({"id": unit_id, "state": request.at("state")}))
     }
 
     fn confirm(&self, id: &str, _request: &Value, _signal: &Signal) -> Result<Value, String> {
@@ -148,7 +149,7 @@ fn memory_service(backend: Arc<FakeMemorantado>) -> Arc<MemoryService> {
 struct Refuse;
 
 impl HostHandler for Refuse {
-    fn handle(&self, kind: &str, _payload: Map<String, Value>, _signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _payload: Map, _signal: &Signal) -> Result<Value, String> {
         Err(format!("unused: {kind}"))
     }
 }
@@ -179,7 +180,7 @@ fn project_refinements_persist_promote_merge_and_rollback_in_memorantado() {
         }),
     )
     .unwrap();
-    call(&apis1, "refinements.activate", json!({"id": proposed["id"]})).unwrap();
+    call(&apis1, "refinements.activate", json!({"id": proposed.at("id")})).unwrap();
 
     // 2. Propose + activate with scope="session", then explicitly promote.
     let staged = call(
@@ -195,10 +196,10 @@ fn project_refinements_persist_promote_merge_and_rollback_in_memorantado() {
         }),
     )
     .unwrap();
-    call(&apis1, "refinements.activate", json!({"id": staged["id"]})).unwrap();
-    let promoted = call(&apis1, "refinements.promote", json!({"id": staged["id"]})).unwrap();
-    assert_eq!(promoted["scope"], "project");
-    assert_eq!(promoted["target"], "instruction:reviewer");
+    call(&apis1, "refinements.activate", json!({"id": staged.at("id")})).unwrap();
+    let promoted = call(&apis1, "refinements.promote", json!({"id": staged.at("id")})).unwrap();
+    assert_eq!(promoted.at("scope").as_str(), Some("project"));
+    assert_eq!(promoted.at("target").as_str(), Some("instruction:reviewer"));
 
     // 3. A brand-new session sees both project refinements from memorantado.
     let session2 = Arc::new(LocalServices::worker(Box::new(MemoryKeyedDocuments::default())));
@@ -211,7 +212,7 @@ fn project_refinements_persist_promote_merge_and_rollback_in_memorantado() {
     let hook = instruction_hook_with_memory(session2, None, Some(memory.clone()));
     let agent_notes = hook("reviewer").unwrap();
     assert_eq!(agent_notes.len(), 1);
-    assert_eq!(agent_notes[0]["text"], "Check edge cases on empty inputs.");
+    assert_eq!(agent_notes[0].at("text").as_str(), Some("Check edge cases on empty inputs."));
 
     let override_prop = call(
         &apis2,
@@ -226,23 +227,23 @@ fn project_refinements_persist_promote_merge_and_rollback_in_memorantado() {
         }),
     )
     .unwrap();
-    call(&apis2, "refinements.activate", json!({"id": override_prop["id"]})).unwrap();
+    call(&apis2, "refinements.activate", json!({"id": override_prop.at("id")})).unwrap();
     assert_eq!(
-        hook("reviewer").unwrap()[0]["text"],
-        "Session override: focus on performance."
+        hook("reviewer").unwrap()[0].at("text").as_str(),
+        Some("Session override: focus on performance.")
     );
 
     // 5. Rolling back a project refinement retires it in memorantado.
     let main_item = items
         .iter()
-        .find(|i| i["target"] == "instruction:main.test-runner")
+        .find(|i| i.at("target").as_str() == Some("instruction:main.test-runner"))
         .unwrap();
-    let project_id = main_item["id"].as_str().unwrap();
+    let project_id = main_item.at("id").as_str().unwrap();
     assert!(project_id.starts_with("project:"));
     call(&apis2, "refinements.rollback", json!({"id": project_id})).unwrap();
     let remaining = safe_project_refinements(&memory);
     assert!(
-        !remaining.iter().any(|r| r["target"] == "instruction:main.test-runner"),
+        !remaining.iter().any(|r| r.at("target").as_str() == Some("instruction:main.test-runner")),
         "retired project refinement should not be returned"
     );
 
@@ -319,7 +320,7 @@ fn project_refinements_enforce_safety_on_read_and_skip_always_on_in_recall() {
 
     let memory = memory_service(backend);
     let safe = safe_project_refinements(&memory);
-    let ids: Vec<&str> = safe.iter().filter_map(|r| r["id"].as_str()).collect();
+    let ids: Vec<&str> = safe.iter().filter_map(|r| r.at("id").as_str()).collect();
     assert_eq!(
         ids,
         vec!["project:13", "project:12"],
@@ -330,7 +331,7 @@ fn project_refinements_enforce_safety_on_read_and_skip_always_on_in_recall() {
     let recalled = memory
         .recall_for_turn("migrations nextest", 10, &Signal::new())
         .unwrap();
-    let recalled_ids: Vec<&str> = recalled.iter().filter_map(|r| r["id"].as_str()).collect();
+    let recalled_ids: Vec<&str> = recalled.iter().filter_map(|r| r.at("id").as_str()).collect();
     assert!(
         recalled_ids.contains(&"13"),
         "situational refinement recalled: {recalled_ids:?}"

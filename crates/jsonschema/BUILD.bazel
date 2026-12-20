@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "jsonschema",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/jsrt",
+        "//libs/ultron_encoding",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+        "//libs/ultron_unicode",
+    ],
+)

@@ -14,7 +14,8 @@ use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel::{HostHandler, Signal};
 use kernel_apis::skills::{SkillSource, SkillsModule};
 use kernel_apis::{ApiModule, KernelApis, TaskHost};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -83,7 +84,7 @@ impl TaskHost for FakeHost {
     fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String> {
         let mut spawned = self.spawned.lock().unwrap();
         spawned.push((request.clone(), parent.map(String::from)));
-        Ok(json!({"id": format!("task-{}", spawned.len()), "definition": request["definition"], "state": "queued"}))
+        Ok(json!({"id": format!("task-{}", spawned.len()), "definition": request.at("definition"), "state": "queued"}))
     }
     fn result(&self, _: &str) -> Result<Value, String> {
         Err("unused".into())
@@ -129,7 +130,7 @@ const PARENT_LANE: &str = "ultron.rlm-child.parent-task";
 impl Setup {
     fn call_as(&self, kind: &str, payload: Value, lane: &str) -> Result<Value, String> {
         let caller = self.host.caller_task_id(lane);
-        let payload: Map<String, Value> = payload.as_object().cloned().unwrap_or_default();
+        let payload: Map = payload.as_object().cloned().unwrap_or_default();
         self.module
             .handle_with_host(kind, &payload, caller.as_deref(), &self.host, &Signal::new())
     }
@@ -152,7 +153,7 @@ fn rejects(result: Result<Value, String>, text: &str) {
 fn acceptance_a31_lists_skills_with_content_hash_versions_and_invocability() {
     let s = setup(None);
     assert_eq!(
-        s.ok("skills.list", json!({}))["skills"],
+        s.ok("skills.list", json!({})).at("skills"),
         json!([
             {"name": "review", "description": "Review a diff for correctness bugs", "version": sha(REVIEW), "invocable": true},
             {"name": "deploy", "description": "Ship a release", "version": sha(DEPLOY), "invocable": true},
@@ -166,52 +167,52 @@ fn acceptance_a31_select_explains_each_candidate_ranks_deterministically_and_rec
     let s = setup(None);
     let first = s.ok("skills.select", json!({"query": "review the diff"}));
     let second = s.ok("skills.select", json!({"query": "review the diff"}));
-    assert_eq!(first["candidates"], second["candidates"]);
-    assert_ne!(first["id"], second["id"]);
-    let names: Vec<_> = first["candidates"]
+    assert_eq!(first.at("candidates"), second.at("candidates"));
+    assert_ne!(first.at("id"), second.at("id"));
+    let names: Vec<_> = first.at("candidates")
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| c["name"].clone())
+        .map(|c| c.at("name").clone())
         .collect();
     assert_eq!(names, vec![json!("review"), json!("deploy")]);
     assert_eq!(
-        first["candidates"][0],
+        first.at("candidates").idx(0),
         json!({"name": "review", "version": sha(REVIEW), "score": 3 + 2 + 2 + 1, "matches": [
             {"term": "review", "fields": ["name", "description"]},
             {"term": "diff", "fields": ["description", "body"]},
         ]})
     );
     assert_eq!(
-        first["candidates"][1]["matches"],
+        first.at("candidates").idx(1).at("matches"),
         json!([{"term": "review", "fields": ["body"]}])
     );
     assert_eq!(
-        first["considered"],
+        first.at("considered"),
         json!({"deploy": sha(DEPLOY), "private": sha(PRIVATE), "review": sha(REVIEW)})
     );
     // Non-invocable skills are considered but never selected, even when they match.
     assert_eq!(
-        first["excluded"],
+        first.at("excluded"),
         json!([{"name": "private", "version": sha(PRIVATE), "reason": "not_invocable"}])
     );
-    assert_eq!(first["caller_task_id"], Value::Null);
+    assert_eq!(first.at("caller_task_id"), Value::Null);
     assert_eq!(
-        first["chosen"],
+        first.at("chosen"),
         json!([{"name": "review", "version": sha(REVIEW)}, {"name": "deploy", "version": sha(DEPLOY)}])
     );
     let limited = s.ok("skills.select", json!({"query": "review", "limit": 1}));
-    assert_eq!(limited["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(limited.at("candidates").as_array().unwrap().len(), 1);
     let document = s.store.read().unwrap().unwrap();
-    let ids: Vec<_> = document["decisions"]
+    let ids: Vec<_> = document.at("decisions")
         .as_array()
         .unwrap()
         .iter()
-        .map(|d| d["id"].clone())
+        .map(|d| d.at("id").clone())
         .collect();
     assert_eq!(
         ids,
-        vec![first["id"].clone(), second["id"].clone(), limited["id"].clone()]
+        vec![first.at("id").clone(), second.at("id").clone(), limited.at("id").clone()]
     );
 }
 
@@ -221,17 +222,17 @@ fn acceptance_a31_why_returns_the_original_decision_after_the_catalog_changes() 
     let decision = s
         .call_as("skills.select", json!({"query": "release"}), PARENT_LANE)
         .unwrap();
-    assert_eq!(decision["caller_task_id"], "parent-task");
+    assert_eq!(decision.at("caller_task_id"), "parent-task");
     let nothing = "---\nname: deploy\n---\nDo nothing.";
     s.skills.set(source("deploy", "Ship nothing", nothing, false));
     let refreshed = s.ok("skills.refresh", json!({}));
     assert_eq!(
-        refreshed["changes"],
+        refreshed.at("changes"),
         json!([{"at": 1000, "generation": 2, "name": "deploy", "from": sha(DEPLOY), "to": sha(nothing)}])
     );
-    assert_eq!(s.ok("skills.why", json!({"decision_id": decision["id"]})), decision);
+    assert_eq!(s.ok("skills.why", json!({"decision_id": decision.at("id")})), decision);
     assert_eq!(
-        s.ok("skills.select", json!({"query": "release"}))["candidates"],
+        s.ok("skills.select", json!({"query": "release"})).at("candidates"),
         json!([])
     );
     rejects(
@@ -246,10 +247,10 @@ fn acceptance_a31_version_pinned_load_succeeds_and_a_stale_version_is_rejected()
     let pinned = s.ok("skills.load", json!({"name": "review", "version": sha(REVIEW)}));
     assert_eq!(
         (
-            &pinned["name"],
-            &pinned["version"],
-            &pinned["content"],
-            &pinned["context_chars"]
+            pinned.at("name").as_value(),
+            pinned.at("version").as_value(),
+            pinned.at("content").as_value(),
+            pinned.at("context_chars").as_value()
         ),
         (
             &json!("review"),
@@ -258,7 +259,7 @@ fn acceptance_a31_version_pinned_load_succeeds_and_a_stale_version_is_rejected()
             &json!(REVIEW.len())
         )
     );
-    assert_eq!(pinned["ignored_capability_requests"], json!({}));
+    assert_eq!(pinned.at("ignored_capability_requests"), json!({}));
     let changed = format!("{REVIEW}\nAlso check tests.");
     s.skills
         .set(source("review", "Review a diff for correctness bugs", &changed, false));
@@ -279,7 +280,7 @@ fn acceptance_a31_version_pinned_load_succeeds_and_a_stale_version_is_rejected()
         "Stale skill version",
     );
     assert_eq!(
-        s.ok("skills.load", json!({"name": "review"}))["content"],
+        s.ok("skills.load", json!({"name": "review"})).at("content"),
         changed.as_str()
     );
     s.skills.delete("review");
@@ -289,11 +290,11 @@ fn acceptance_a31_version_pinned_load_succeeds_and_a_stale_version_is_rejected()
         "skill removed",
     );
     let document = s.store.read().unwrap().unwrap();
-    let loads: Vec<_> = document["loads"]
+    let loads: Vec<_> = document.at("loads")
         .as_array()
         .unwrap()
         .iter()
-        .map(|l| json!({"name": l["name"], "version": l["version"], "caller_task_id": l["caller_task_id"]}))
+        .map(|l| json!({"name": l.at("name"), "version": l.at("version"), "caller_task_id": l.at("caller_task_id")}))
         .collect();
     assert_eq!(
         loads,
@@ -309,7 +310,7 @@ fn acceptance_a31_capability_granting_frontmatter_is_reported_and_never_reaches_
     let s = setup(None);
     let loaded = s.ok("skills.load", json!({"name": "deploy"}));
     assert_eq!(
-        loaded["ignored_capability_requests"],
+        loaded.at("ignored_capability_requests"),
         json!({"allowed-tools": ["bash", "write"], "tools": ["*"], "grants": {"network": true},
             "permissions": "admin", "model": "anthropic/claude-opus"})
     );
@@ -321,7 +322,7 @@ fn acceptance_a31_capability_granting_frontmatter_is_reported_and_never_reaches_
         )
         .unwrap();
     assert_eq!(
-        (&invoked["task_id"], &invoked["name"], &invoked["version"]),
+        (invoked.at("task_id").as_value(), invoked.at("name").as_value(), invoked.at("version").as_value()),
         (&json!("task-1"), &json!("deploy"), &json!(sha(DEPLOY)))
     );
     let spawned = s.host.spawned.lock().unwrap().clone();
@@ -331,10 +332,10 @@ fn acceptance_a31_capability_granting_frontmatter_is_reported_and_never_reaches_
     let mut keys: Vec<&String> = request.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["definition", "input", "key"]);
-    assert_eq!(request["definition"], "rlm-child@1");
-    let input_keys: Vec<&String> = request["input"].as_object().unwrap().keys().collect();
+    assert_eq!(request.at("definition"), "rlm-child@1");
+    let input_keys: Vec<&String> = request.at("input").as_object().unwrap().keys().collect();
     assert_eq!(input_keys, ["prompt"]);
-    let prompt = request["input"]["prompt"].as_str().unwrap();
+    let prompt = request.at("input").at("prompt").as_str().unwrap();
     assert!(prompt.contains("Run the release script. Review the changelog first."));
     assert!(prompt.contains(&format!("Skill version: {}", sha(DEPLOY))));
     assert!(prompt.contains(r#"{"tag":"v1"}"#));
@@ -356,7 +357,7 @@ fn acceptance_a31_invoke_through_the_real_host_keeps_the_childs_model_and_tools_
         None,
     ));
     let parent = fixture.call("background.start", json!({"prompt": "wait"})).unwrap();
-    let parent = parent["id"].as_str().unwrap().to_string();
+    let parent = parent.at("id").as_str().unwrap().to_string();
     let child_lane = format!("ultron.background-job.{parent}");
     agents_support::wait_for("the background job's lane", Duration::from_secs(120), || {
         fixture.agents.caller_task(&child_lane).is_some()
@@ -370,22 +371,22 @@ fn acceptance_a31_invoke_through_the_real_host_keeps_the_childs_model_and_tools_
     let invoked = apis
         .handle("skills.invoke", payload.as_object().unwrap().clone(), &Signal::new())
         .unwrap();
-    let task_id = invoked["task_id"].as_str().unwrap().to_string();
+    let task_id = invoked.at("task_id").as_str().unwrap().to_string();
     agents_support::wait_for("the skill's lane prompt", Duration::from_secs(120), || {
         agents_support::lock(&fixture.prompts)
             .iter()
             .any(|(_, prompt)| prompt.contains("Run the release script."))
     });
     let tasks = fixture.call("agents.tasks", json!({})).unwrap();
-    let task = tasks["tasks"]
+    let task = tasks.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["id"] == task_id.as_str())
+        .find(|t| t.at("id") == task_id.as_str())
         .unwrap()
         .clone();
     assert_eq!(
-        (&task["definition"], &task["parentId"]),
+        (task.at("definition").as_value(), task.at("parentId").as_value()),
         (&json!("rlm-child@1"), &json!(parent))
     );
     // The skill's `model` frontmatter never reaches the child's lane.
@@ -397,7 +398,7 @@ fn acceptance_a31_invoke_through_the_real_host_keeps_the_childs_model_and_tools_
 struct Unused;
 
 impl HostHandler for Unused {
-    fn handle(&self, kind: &str, _: Map<String, Value>, _: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _: Map, _: &Signal) -> Result<Value, String> {
         Err(format!("unexpected host request: {kind}"))
     }
 }
@@ -412,10 +413,10 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
         // No refresh is running here, so the catalog holds exactly the last revision: a pin to it wins.
         let current = &versions[round - 1];
         let pin = json!({"name": "review", "version": sha(current)});
-        assert_eq!(s.ok("skills.load", pin.clone())["content"], current.as_str());
+        assert_eq!(s.ok("skills.load", pin.clone()).at("content"), current.as_str());
         s.ok(
             "skills.invoke",
-            json!({"name": "review", "version": pin["version"], "input": {"round": round}}),
+            json!({"name": "review", "version": pin.at("version"), "input": {"round": round}}),
         );
         let content = format!("{REVIEW}\nRevision {round}.");
         versions.push(content.clone());
@@ -434,8 +435,8 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
             jobs.push(std::thread::spawn(move || {
                 match s.call("skills.load", json!({"name": "review", "version": sha(&pinned)})) {
                     Ok(loaded) => {
-                        assert_eq!(loaded["content"], pinned.as_str());
-                        assert_eq!(loaded["version"], sha(&pinned));
+                        assert_eq!(loaded.at("content"), pinned.as_str());
+                        assert_eq!(loaded.at("version"), sha(&pinned));
                         Some("loaded")
                     }
                     Err(error) => {
@@ -459,8 +460,8 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
             let s = s.clone();
             jobs.push(std::thread::spawn(move || {
                 let loaded = s.ok("skills.load", json!({"name": "review"}));
-                let content = loaded["content"].as_str().unwrap();
-                assert_eq!(loaded["version"], sha(content));
+                let content = loaded.at("content").as_str().unwrap();
+                assert_eq!(loaded.at("version"), sha(content));
                 // Some revision of the review skill, consistent with its own version.
                 assert!(content.starts_with(REVIEW), "{content}");
                 None
@@ -470,14 +471,14 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
             let s = s.clone();
             jobs.push(std::thread::spawn(move || {
                 let decision = s.ok("skills.select", json!({"query": "review diff"}));
-                let chosen = decision["chosen"]
+                let chosen = decision.at("chosen")
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|c| c["name"] == "review")
+                    .find(|c| c.at("name") == "review")
                     .unwrap()
                     .clone();
-                assert_eq!(chosen["version"], decision["considered"]["review"]);
+                assert_eq!(chosen.at("version"), decision.at("considered").at("review"));
                 None
             }));
         }
@@ -492,7 +493,7 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
     let spawned = s.host.spawned.lock().unwrap().clone();
     assert!(spawned.len() >= 20, "{}", spawned.len());
     for (request, _) in &spawned {
-        let prompt = request["input"]["prompt"].as_str().unwrap();
+        let prompt = request.at("input").at("prompt").as_str().unwrap();
         let at = prompt.find("Skill version: ").unwrap() + "Skill version: ".len();
         let version = &prompt[at..at + 64];
         let content = versions.iter().find(|c| sha(c) == version).unwrap();
@@ -507,7 +508,7 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
     ));
     s.ok("skills.refresh", json!({}));
     assert_eq!(
-        s.ok("skills.list", json!({}))["skills"][0]["version"],
+        s.ok("skills.list", json!({})).at("skills").idx(0).at("version"),
         sha(&versions[20])
     );
 }
@@ -516,14 +517,14 @@ fn acceptance_a31_concurrent_loads_selects_and_invokes_each_observe_one_catalog_
 fn acceptance_a31_disable_model_invocation_skills_are_listed_but_cannot_be_invoked() {
     let s = setup(None);
     let listed = s.ok("skills.list", json!({}));
-    let private = listed["skills"]
+    let private = listed.at("skills")
         .as_array()
         .unwrap()
         .iter()
-        .find(|k| k["name"] == "private")
+        .find(|k| k.at("name") == "private")
         .unwrap()
         .clone();
-    assert_eq!(private["invocable"], false);
+    assert_eq!(private.at("invocable"), false);
     rejects(
         s.call(
             "skills.invoke",
@@ -588,12 +589,12 @@ fn acceptance_a31_durable_state_survives_a_new_module_instance_and_records_catal
     let second = setup(Some(store.clone()));
     second.skills.set(source("review", "Review", "changed", false));
     assert_eq!(
-        second.ok("skills.why", json!({"decision_id": decision["id"]})),
+        second.ok("skills.why", json!({"decision_id": decision.at("id")})),
         decision
     );
     second.ok("skills.list", json!({}));
     let document = store.read().unwrap().unwrap();
-    assert_eq!(document["generation"], 2);
-    let last = document["changes"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!((&last["name"], &last["from"]), (&json!("review"), &json!(sha(REVIEW))));
+    assert_eq!(document.at("generation"), 2);
+    let last = document.at("changes").as_array().unwrap().last().unwrap().clone();
+    assert_eq!((last.at("name").as_value(), last.at("from").as_value()), (&json!("review"), &json!(sha(REVIEW))));
 }

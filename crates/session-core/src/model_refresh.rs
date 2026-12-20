@@ -11,7 +11,7 @@ use crate::{ModelFlags, lane};
 use ai::model_refresh::{
     DEFAULT_CATALOG_BASE_URL, load_radius_gateway_config, radius_models_from_config, refresh_remote_catalog,
 };
-use serde_json::json;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,12 +161,7 @@ fn run_with_refresh_budget<F: std::future::Future<Output = Vec<(String, String)>
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                runtime
-                    .block_on(async { tokio::time::timeout(REFRESH_BUDGET, work).await })
+                ultron_async::block_on(async { ultron_async::time::timeout(REFRESH_BUDGET, work).await })
                     .map_err(|_| REFRESH_TIMED_OUT.to_string())
             })
             .join()

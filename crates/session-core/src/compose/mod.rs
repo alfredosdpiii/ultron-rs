@@ -38,7 +38,7 @@ use kernel_apis::{
 };
 use lanes::Park;
 use lanes::{CellEnd, Lanes, LanesOptions};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -106,8 +106,32 @@ pub struct Services {
     pub agent_lanes: Option<AgentLanes>,
 }
 
+/// Deferred weak handle to a [`Stack`] being assembled (replaces `Arc::new_cyclic`).
+#[derive(Clone, Default)]
+pub struct StackRef(Arc<std::sync::OnceLock<Weak<Stack>>>);
+
+impl StackRef {
+    pub fn new() -> Self {
+        Self(Arc::new(std::sync::OnceLock::new()))
+    }
+
+    pub fn from_weak(weak: Weak<Stack>) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(weak);
+        Self(Arc::new(cell))
+    }
+
+    pub fn set(&self, stack: &Arc<Stack>) {
+        let _ = self.0.set(Arc::downgrade(stack));
+    }
+
+    pub fn upgrade(&self) -> Option<Arc<Stack>> {
+        self.0.get().and_then(Weak::upgrade)
+    }
+}
+
 /// Builds a typed-agent lane runner from the stack being built (it may hold the stack weakly).
-pub type AgentLanes = Arc<dyn Fn(Weak<Stack>) -> delegation::agents::LaneRunner + Send + Sync>;
+pub type AgentLanes = Arc<dyn Fn(StackRef) -> delegation::agents::LaneRunner + Send + Sync>;
 
 /// The process-wide composition: configuration and injected services.
 pub struct Runtime {
@@ -481,7 +505,7 @@ pub fn store_roots(agent_dir: &Path, home: &Path, session_root: Option<&Path>) -
     let paths = config::paths::AgentPaths::new(agent_dir);
     let mut projects: Vec<PathBuf> =
         std::fs::read_dir(home.join(config::paths::AGENT_CONFIG_DIR_NAME).join("projects"))
-            .map_or_default(|entries| entries.flatten().map(|entry| entry.path().join("sessions")).collect());
+            .map_or_else(|_| Vec::new(), |entries| entries.flatten().map(|entry| entry.path().join("sessions")).collect());
     projects.sort();
     let mut roots: Vec<PathBuf> = Vec::new();
     for root in session_root
@@ -544,7 +568,7 @@ struct Workspace {
 struct Closed;
 
 impl HostHandler for Closed {
-    fn handle(&self, kind: &str, _: Map<String, Value>, _: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _: Map, _: &Signal) -> Result<Value, String> {
         Err(format!("The session is closed ({kind})"))
     }
 }

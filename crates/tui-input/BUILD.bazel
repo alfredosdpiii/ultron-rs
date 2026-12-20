@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "tui_input",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/jsrt",
+        "//crates/tui-ansi:tui_ansi",
+        "//libs/ultron_encoding",
+        "//libs/ultron_json",
+        "//libs/ultron_unicode",
+    ],
+)

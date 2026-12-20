@@ -1,10 +1,11 @@
 //! Selectors the client TUI shows in the editor's place: Pi's `UserMessageSelectorComponent` (`/fork`,
 //! modes/interactive/components/user-message-selector.ts).
 
+use crate::json_ext::JsonExt;
 use std::rc::Rc;
 
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 use tui::truncate_to_width;
 use tui::{Component, Text};
 
@@ -123,9 +124,17 @@ impl Component for UserMessageSelector {
     }
 }
 
-fn provider_table() -> &'static serde_json::Map<String, serde_json::Value> {
-    static TABLE: std::sync::OnceLock<serde_json::Map<String, serde_json::Value>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/provider_names.json")).unwrap_or_default())
+fn provider_table() -> &'static ultron_json::JsonMap {
+    static TABLE: std::sync::OnceLock<ultron_json::JsonMap> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        ultron_json::parse(include_str!("data/provider_names.json"))
+            .ok()
+            .and_then(|value| match value {
+                ultron_json::JsonValue::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// The built-in providers' display names (`provider.name`), recorded from the TypeScript registry by
@@ -133,7 +142,7 @@ fn provider_table() -> &'static serde_json::Map<String, serde_json::Value> {
 pub fn provider_name(id: &str) -> String {
     provider_table()
         .get(id)
-        .and_then(|p| p["name"].as_str())
+        .and_then(|p| p.at("name").as_str())
         .unwrap_or(id)
         .to_string()
 }
@@ -155,11 +164,11 @@ pub fn provider_logins() -> Vec<ProviderLogin> {
         .iter()
         .map(|(id, p)| ProviderLogin {
             id: id.clone(),
-            name: p["name"].as_str().unwrap_or(id).to_string(),
+            name: p.at("name").as_str().unwrap_or(id).to_string(),
             api_key: p
                 .get("apiKey")
-                .map(|k| (k["name"].as_str().unwrap_or("").to_string(), k["login"] == true)),
-            oauth: p.get("oauth").map(|o| o["loginLabel"].as_str().map(str::to_string)),
+                .map(|k| (k.at("name").as_str().unwrap_or("").to_string(), k.at("login").as_bool() == Some(true))),
+            oauth: p.get("oauth").map(|o| o.at("loginLabel").as_str().map(str::to_string)),
         })
         .collect()
 }
@@ -189,7 +198,7 @@ pub struct AuthSelector {
     all: Vec<AuthProvider>,
     filtered: Vec<AuthProvider>,
     selected: usize,
-    search: tui::Input,
+    search: tui::input::Input,
     type_labels: bool,
 }
 
@@ -201,7 +210,7 @@ impl AuthSelector {
         providers: Vec<AuthProvider>,
         search: Option<&str>,
     ) -> Self {
-        let mut input = tui::Input::new(keys.clone());
+        let mut input = tui::input::Input::new(keys.clone());
         input.focused = true;
         if let Some(s) = search {
             input.set_value(s);
@@ -226,7 +235,7 @@ impl AuthSelector {
         self.filtered = if query.is_empty() {
             self.all.clone()
         } else {
-            tui::fuzzy_filter(&self.all, &query, |p| format!("{} {} {}", p.name, p.id, p.auth_type))
+            tui::fuzzy::fuzzy_filter(&self.all, &query, |p| format!("{} {} {}", p.name, p.id, p.auth_type))
         };
         self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
     }
@@ -290,7 +299,7 @@ impl AuthSelector {
 impl AuthSelector {
     /// `OAuthSelectorComponent.handleMouse` (a `Container`): a press on the search `Input` moves its cursor; the
     /// provider rows are text.
-    pub fn handle_mouse(&mut self, event: &tui::MouseEvent) -> Option<tui::MouseResult> {
+    pub fn handle_mouse(&mut self, event: &tui::mouse::MouseEvent) -> Option<tui::mouse::MouseResult> {
         let t = Rc::clone(&self.theme);
         let title = if self.login {
             "Select provider to configure:"
@@ -309,7 +318,7 @@ impl AuthSelector {
         if event.y < top || event.y >= top + rows {
             return None;
         }
-        let local = tui::MouseEvent {
+        let local = tui::mouse::MouseEvent {
             y: event.y - top,
             ..*event
         };

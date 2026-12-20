@@ -5,24 +5,25 @@
 //! screen must equal the TypeScript one after the same normalization (temp paths, ids, spinner frames).
 //! Rust-only tests cover the user requirements that differ from TypeScript (session names, the resume picker).
 
+use crate::json_ext::JsonExt;
 use crate::recorded_version;
 use crate::tui_harness::{Mock, TempDir, Tui, replies, text_reply};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn fixture() -> &'static Value {
     static FIXTURE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/interactive.json")).unwrap())
+    FIXTURE.get_or_init(|| ultron_json::from_json_str(include_str!("../fixtures/interactive.json")).unwrap())
 }
 
 /// Replay one recorded scenario and compare every screen.
 fn replay(name: &str) {
-    let scenario = fixture()["scenarios"]
+    let scenario = fixture().at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap_or_else(|| panic!("scenario {name} is not in the fixture"));
     let mock = Mock::start(replies(scenario), None);
     // The TypeScript client TUI names nothing and has none of the Rust-only additions.
@@ -30,30 +31,30 @@ fn replay(name: &str) {
         (session_core::core::AUTO_NAME_ENV, "off"),
         (interactive::qol::PARITY_ENV, "1"),
     ];
-    if scenario["splash"] != true {
+    if scenario.at("splash") != true {
         env.push((cli::interactive::SPLASH_ENV, "off"));
     }
     let tui = Tui::start(
         mock.port,
-        scenario["cols"].as_u64().unwrap(),
-        scenario["rows"].as_u64().unwrap(),
+        scenario.at("cols").as_u64().unwrap(),
+        scenario.at("rows").as_u64().unwrap(),
         &["--model", "anthropic/claude-sonnet-4-5"],
         &env,
     );
-    let captures = scenario["captures"].as_array().unwrap();
-    for (i, (step, want)) in scenario["steps"].as_array().unwrap().iter().zip(captures).enumerate() {
-        if step["release"] == true {
+    let captures = scenario.at("captures").as_array().unwrap();
+    for (i, (step, want)) in scenario.at("steps").as_array().unwrap().iter().zip(captures).enumerate() {
+        if step.at("release") == true {
             mock.release();
         }
-        if let Some(text) = step["type"].as_str() {
+        if let Some(text) = step.at("type").as_str() {
             tui.send_text(text);
         }
-        if let Some(keys) = step["keys"].as_array() {
+        if let Some(keys) = step.at("keys").as_array() {
             tui.send_keys(&keys.iter().map(|k| k.as_str().unwrap()).collect::<Vec<_>>());
         }
         let want = recorded_version::current(want.as_str().unwrap());
         let want = want.as_str();
-        let got = tui.wait_screen(tui.wait(step["wait"].as_str().unwrap()), want);
+        let got = tui.wait_screen(tui.wait(step.at("wait").as_str().unwrap()), want);
         if got != want {
             let diff: Vec<String> = got
                 .lines()
@@ -82,8 +83,8 @@ macro_rules! parity {
         #[test]
         fn cli_interactive_fixture_has_a_test_per_scenario() {
             let tested = [$($name),*];
-            for scenario in fixture()["scenarios"].as_array().unwrap() {
-                let name = scenario["name"].as_str().unwrap();
+            for scenario in fixture().at("scenarios").as_array().unwrap() {
+                let name = scenario.at("name").as_str().unwrap();
                 assert!(tested.contains(&name), "scenario {name} has no parity test");
             }
         }
@@ -115,8 +116,8 @@ parity! {
 #[test]
 #[ignore = "benchmark: run alone with `cargo test -p ultron-agent --test it -- --ignored first_frame_beats`"]
 fn cli_interactive_first_frame_beats_typescript_startup() {
-    let latency: Value = serde_json::from_str(include_str!("../fixtures/interactive-latency.json")).unwrap();
-    let budget = latency["tsFirstFrameMs"].as_u64().unwrap();
+    let latency: Value = ultron_json::from_json_str(include_str!("../fixtures/interactive-latency.json")).unwrap();
+    let budget = latency.at("tsFirstFrameMs").as_u64().unwrap();
     let mock = Mock::start(Vec::new(), None);
     let mut best = u128::MAX;
     for _ in 0..3 {
@@ -270,13 +271,13 @@ fn stored_names(root: &Path) -> Vec<String> {
     let mut names = Vec::new();
     for file in session_files(&root.join("agent/experimental/sessions")) {
         for line in std::fs::read_to_string(file).unwrap().lines().skip(1) {
-            let records = match serde_json::from_str::<Value>(line).unwrap() {
+            let records = match ultron_json::parse(line).unwrap() {
                 Value::Array(records) => records,
                 record => vec![record],
             };
             for record in records {
-                if record["namespace"] == "ultron.session.name" && record["op"] == "set" {
-                    names.push(record["value"].as_str().unwrap().to_string());
+                if record.at("namespace") == "ultron.session.name" && record.at("op") == "set" {
+                    names.push(record.at("value").as_str().unwrap().to_string());
                 }
             }
         }
@@ -472,9 +473,9 @@ fn cli_interactive_prompt_history_survives_restart() {
         tui.wait("<exited>");
     }
     let history = std::fs::read_to_string(tmp.0.join("agent/prompt-history.jsonl")).unwrap();
-    let entry: Value = serde_json::from_str(history.lines().next().unwrap()).unwrap();
-    assert_eq!(entry["text"], "remember this prompt");
-    assert_eq!(entry["cwd"], tmp.0.join("cwd").display().to_string());
+    let entry: Value = ultron_json::from_json_str(history.lines().next().unwrap()).unwrap();
+    assert_eq!(entry.at("text"), "remember this prompt");
+    assert_eq!(entry.at("cwd"), tmp.0.join("cwd").display().to_string());
     let tui = Tui::start_at(&tmp.0, mock.port, 100, 30, &args, &quiet);
     tui.wait("Session:");
     tui.send_keys(&["Up"]);

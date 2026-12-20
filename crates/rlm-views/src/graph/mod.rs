@@ -9,16 +9,16 @@ mod render;
 use std::collections::HashMap;
 
 use jsrt::number;
-use serde_json::Value;
 use theme::Fg;
+use ultron_json::JsonValue as Value;
 
 use super::flat;
 use super::visualizer::{RlmStyle, format_duration};
 
 pub use build::build_rlm_graph;
 pub use render::{
-    budget_gauges, render_details, render_gauges, render_graph_row, render_kernel_strip, render_rlm_dock,
-    render_rlm_footer,
+    budget_gauges, render_details, render_gauges, render_graph_row, render_kernel_strip,
+    render_rlm_dock, render_rlm_footer,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,7 +114,12 @@ pub struct GraphNode {
 }
 
 impl GraphNode {
-    pub(crate) fn new(key: String, kind: GraphKind, label: String, status: GraphStatus) -> GraphNode {
+    pub(crate) fn new(
+        key: String,
+        kind: GraphKind,
+        label: String,
+        status: GraphStatus,
+    ) -> GraphNode {
         GraphNode {
             key,
             kind,
@@ -353,13 +358,22 @@ pub fn bar(fraction: f64, cells: usize) -> String {
     if filled == cells && clamped < 1.0 {
         filled = cells.saturating_sub(1);
     }
-    format!("{}{}", "▰".repeat(filled), "▱".repeat(cells.saturating_sub(filled)))
+    format!(
+        "{}{}",
+        "▰".repeat(filled),
+        "▱".repeat(cells.saturating_sub(filled))
+    )
 }
 
 const MAX_PLAUSIBLE_MS: f64 = 7.0 * 24.0 * 60.0 * 60_000.0;
 
 /// Elapsed time of a node (running: until `now`).
-pub fn elapsed(started_at: Option<f64>, ended_at: Option<f64>, status: GraphStatus, now: f64) -> Option<String> {
+pub fn elapsed(
+    started_at: Option<f64>,
+    ended_at: Option<f64>,
+    status: GraphStatus,
+    now: f64,
+) -> Option<String> {
     let start = started_at?;
     let end = match ended_at {
         Some(e) => e,
@@ -467,7 +481,11 @@ fn visit_totals(node: &GraphNode, t: &mut GraphTotals) {
 pub fn graph_totals(root: &GraphNode) -> GraphTotals {
     let mut t = GraphTotals::default();
     visit_totals(root, &mut t);
-    let cells: Vec<&GraphNode> = root.children.iter().filter(|c| c.kind == GraphKind::Cell).collect();
+    let cells: Vec<&GraphNode> = root
+        .children
+        .iter()
+        .filter(|c| c.kind == GraphKind::Cell)
+        .collect();
     t.cell_key = cells
         .iter()
         .rev()
@@ -487,7 +505,10 @@ pub(crate) fn find_node<'a>(root: &'a GraphNode, key: &str) -> Option<&'a GraphN
 pub(crate) fn count_active_tasks(root: &GraphNode) -> usize {
     let mut active = 0;
     fn visit(node: &GraphNode, active: &mut usize) {
-        if matches!(node.kind, GraphKind::Task | GraphKind::Child | GraphKind::Background) && !is_finished(node.status)
+        if matches!(
+            node.kind,
+            GraphKind::Task | GraphKind::Child | GraphKind::Background
+        ) && !is_finished(node.status)
         {
             *active += 1;
         }
@@ -547,7 +568,7 @@ pub fn frame_trace_details(trace: &Value) -> Vec<(String, String)> {
         ("value", Some(400)),
         ("error", Some(400)),
     ] {
-        if let Some(text) = trace[field].as_str() {
+        if let Some(text) = trace.get(field).and_then(Value::as_str) {
             let value = match limit {
                 Some(n) => flat(text, n),
                 None => text.to_string(),
@@ -555,24 +576,27 @@ pub fn frame_trace_details(trace: &Value) -> Vec<(String, String)> {
             lines.push(d(field, value));
         }
     }
-    if let Some(v) = trace["views"].as_array() {
+    if let Some(v) = trace.get("views").and_then(Value::as_array) {
         lines.push(d(
             "views",
-            format!("{} context view{}", v.len(), if v.len() == 1 { "" } else { "s" }),
+            format!(
+                "{} context view{}",
+                v.len(),
+                if v.len() == 1 { "" } else { "s" }
+            ),
         ));
     }
-    if let Some(a) = trace["attempts"].as_array() {
+    if let Some(a) = trace.get("attempts").and_then(Value::as_array) {
         lines.push(d("attempts", a.len().to_string()));
     }
-    let r = &trace["remaining"];
-    if r.is_object() {
+    if let Some(r) = trace.get("remaining").filter(|v| v.is_object()) {
         lines.push(d(
             "remaining",
             format!(
                 "calls {} · tokens {} · depth {}",
-                format_remaining_value(&r["calls"], "∞"),
-                format_remaining_value(&r["tokens"], "∞"),
-                format_remaining_value(&r["depth"], "?")
+                format_remaining_value(r.get("calls").unwrap_or(&Value::Null), "∞"),
+                format_remaining_value(r.get("tokens").unwrap_or(&Value::Null), "∞"),
+                format_remaining_value(r.get("depth").unwrap_or(&Value::Null), "?")
             ),
         ));
     }

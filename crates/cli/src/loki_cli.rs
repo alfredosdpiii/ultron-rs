@@ -1,10 +1,10 @@
 //! `ultron loki`: in-process access to Loki pre-PR gates, attestations, repo conventions, event logs, and file leases.
 
 use crate::Env;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 
 const USAGE: &str = "\
 Usage: ultron loki <subcommand> [options]
@@ -221,7 +221,7 @@ fn write_pre_pr_attestation(root: &Path, targets: &[String], warning_count: usiz
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(io_err)?;
     }
-    let text = serde_json::to_string_pretty(&envelope).map_err(|e| e.to_string())?;
+    let text = ultron_json::to_json_string_pretty(&envelope);
     std::fs::write(dest, format!("{text}\n")).map_err(io_err)
 }
 
@@ -236,7 +236,7 @@ impl Runner<'_> {
     }
 
     fn write_json(&mut self, value: &Value) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+        let text = ultron_json::to_json_string_pretty(value);
         writeln!(self.out, "{text}").map_err(io_err)
     }
 
@@ -387,7 +387,7 @@ impl Runner<'_> {
             },
         );
         let envelope = build_pre_pr_envelope(root, &base, &report, key_bytes);
-        let rendered = serde_json::to_string_pretty(&envelope).map_err(|e| e.to_string())?;
+        let rendered = ultron_json::to_json_string_pretty(&envelope);
         if let Some(raw_out) = parsed.out_path.as_deref() {
             let dest = resolve_path(&self.env.cwd, raw_out);
             if let Some(parent) = dest.parent() {
@@ -617,7 +617,7 @@ impl Runner<'_> {
 
 fn load_envelope(path: &Path) -> Result<Value, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
-    serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in `{}`: {e}", path.display()))
+    ultron_json::from_json_str(&raw).map_err(|e| format!("invalid JSON in `{}`: {e}", path.display()))
 }
 
 fn parse_explain_limit(args: &[String]) -> Result<i64, String> {

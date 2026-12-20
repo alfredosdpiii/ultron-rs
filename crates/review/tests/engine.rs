@@ -3,13 +3,14 @@
 //! transport, routed by the model each frame names. The command-level differential test against the TypeScript is
 //! crates/cli/tests/autoreview.rs.
 
+use crate::common::JsonIndexExt;
 use ai::retry::RetryPolicy;
 use ai::{Body, HttpRequest, HttpResponse, Model, Transport};
 use review::engine::{
     EngineOptions, KernelEngine, ModelResolver, RetryingTransport, ReviewEngine, SESSION_RETENTION, finish_result,
     prune_sessions,
 };
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -49,7 +50,7 @@ fn touch(path: &Path, age: Duration) {
 
 #[test]
 fn review_engine_prunes_only_old_session_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let sessions = dir.path();
     let old = SESSION_RETENTION + Duration::from_secs(60);
     let fresh = SESSION_RETENTION - Duration::from_secs(60);
@@ -86,12 +87,12 @@ struct Provider {
 
 impl Transport for Provider {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
-        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let body: Value = ultron_json::parse(&request.body).unwrap();
         self.models
             .lock()
             .unwrap()
-            .push(body["model"].as_str().unwrap().to_string());
-        let text = body["messages"].to_string().replace("\\n", "\n").replace("\\\"", "\"");
+            .push(body.k("model").as_str().unwrap().to_string());
+        let text = body.k("messages").to_string().replace("\\n", "\n").replace("\\\"", "\"");
         let content = if text.contains("You check several findings") {
             json!([{"verdict": "confirmed", "evidence": "`for i in range(len(items) - 1):` stops early.", "corrected_line": null, "severity": "major", "scenario_holds": true, "finding": 1}]).to_string()
         } else if text.contains("You check one finding") {
@@ -118,7 +119,7 @@ impl Transport for Provider {
 }
 
 fn model(provider: &str, id: &str) -> Model {
-    serde_json::from_value(json!({
+    crate::common::from_value(json!({
         "id": id, "name": id, "api": "openai-completions", "provider": provider, "baseUrl": "http://fake.invalid/v1",
         "reasoning": false, "input": ["text"], "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
         "contextWindow": 128000, "maxTokens": 8192,
@@ -146,14 +147,14 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 const CALC: &str = "def total(items):\n    \"\"\"Sum of item prices.\"\"\"\n    result = 0\n    for i in range(len(items)):\n        result += items[i][\"price\"]\n    return result\n";
 
 #[test]
 fn review_engine_reviews_a_local_diff_through_a_kernel_with_frames_routed_by_model() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let repo = root.join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -211,17 +212,18 @@ fn review_engine_reviews_a_local_diff_through_a_kernel_with_frames_routed_by_mod
         assert_eq!(meta.permissions().mode() & 0o777, 0o700);
     }
 
-    let spec = json!({"repoDir": repo, "base": base, "head": head, "mode": "fast", "model": "stub/frames",
+    let repo_str = repo.to_string_lossy().into_owned();
+    let spec = json!({"repoDir": repo_str, "base": base, "head": head, "mode": "fast", "model": "stub/frames",
         "verifyModel": "other/verify", "thinking": "low", "verifyThinking": "low"});
     let result = engine.review(&spec, None).unwrap();
-    assert_eq!(result["complete"], true, "{result}");
-    assert_eq!(result["model"], "stub/frames");
-    assert_eq!(result["verifyModel"], "other/verify");
-    let findings = result["findings"].as_array().unwrap();
+    assert_eq!(result.k("complete"), true, "{result}");
+    assert_eq!(result.k("model"), "stub/frames");
+    assert_eq!(result.k("verifyModel"), "other/verify");
+    let findings = result.k("findings").as_array().unwrap();
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0]["file"], "calc.py");
-    assert_eq!(findings[0]["line"], 4);
-    assert_eq!(findings[0]["verification"], "confirmed");
+    assert_eq!(findings[0].k("file"), "calc.py");
+    assert_eq!(findings[0].k("line"), 4);
+    assert_eq!(findings[0].k("verification"), "confirmed");
     // Finders and the gap sweep ran on the engine's model, the verifier on the one the spec named (resolved once).
     let models = provider.models.lock().unwrap().clone();
     assert_eq!(models.iter().filter(|m| *m == "frames").count(), 4);
@@ -229,14 +231,14 @@ fn review_engine_reviews_a_local_diff_through_a_kernel_with_frames_routed_by_mod
     assert_eq!(*resolved.lock().unwrap(), ["other/verify"]);
 
     // A verifier model the engine cannot resolve fails those frames, not the review: the finding stays unverified.
-    let spec = json!({"repoDir": repo, "base": base, "head": head, "mode": "fast", "model": "stub/frames",
+    let spec = json!({"repoDir": repo_str, "base": base, "head": head, "mode": "fast", "model": "stub/frames",
         "verifyModel": "nowhere/x", "retryBaseSeconds": 0});
     let result = engine.review(&spec, None).unwrap();
-    assert_eq!(result["verifyModel"], "nowhere/x");
-    assert_eq!(result["complete"], false, "{result}");
+    assert_eq!(result.k("verifyModel"), "nowhere/x");
+    assert_eq!(result.k("complete"), false, "{result}");
 
     // A pipeline error (a base that is not a commit) is the review's error.
-    let spec = json!({"repoDir": repo, "base": "nope", "head": head, "mode": "fast"});
+    let spec = json!({"repoDir": repo_str, "base": "nope", "head": head, "mode": "fast"});
     let error = engine.review(&spec, None).unwrap_err();
     assert!(error.contains("base 'nope' is not a commit"), "{error}");
     // Each review's scratch directory is gone.
@@ -289,11 +291,7 @@ fn send(replies: Vec<(u16, &'static str)>, policy: RetryPolicy) -> (Result<(u16,
         inner: inner.clone(),
         policy,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    let result = runtime.block_on(async {
+    let result = ultron_async::block_on(async {
         let request = HttpRequest {
             method: "POST".into(),
             url: "http://x/v1".into(),

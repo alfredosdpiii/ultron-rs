@@ -4,11 +4,12 @@
 //! before it is committed: a result that misses a check is a failure naming it, and the evidence (each check with
 //! `ok`) is in the result's `check.contract`. New in Rust: no TypeScript counterpart; literal expectations.
 
+use crate::common::JsonExt;
 use delegation::agents::{AdapterRequest, Agents, AgentsOptions, LaneReply, LaneRun};
 use delegation::contract::{Brief, Check};
 use kernel::store::MemoryDocumentStore;
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 struct Host {
     agents: Agents,
@@ -21,12 +22,20 @@ fn host() -> Host {
     let prompts: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let mut options = AgentsOptions::new(Box::new(MemoryDocumentStore::default()));
     options.definition_store = Some(Box::new(MemoryDocumentStore::default()));
-    options.deterministic = Some(Arc::new(|request: AdapterRequest<'_>| Ok(request.input.clone())));
+    options.deterministic = Some(Arc::new(|request: AdapterRequest<'_>| {
+        Ok(request.input.clone())
+    }));
     let said = prompts.clone();
     options.lanes = Some(Arc::new(move |run: LaneRun| {
-        said.lock().unwrap().push((run.lane.clone(), run.prompt.clone()));
+        said.lock()
+            .unwrap()
+            .push((run.lane.clone(), run.prompt.clone()));
         let text = match run.prompt.find("Input data:\n") {
-            Some(at) => run.prompt[at + 12..].lines().next().unwrap_or_default().to_string(),
+            Some(at) => run.prompt[at + 12..]
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
             None => "ok".to_string(),
         };
         Ok(LaneReply {
@@ -43,7 +52,12 @@ fn host() -> Host {
             "outputDescription": "any",
         });
         agents
-            .handle("agents.register", json!({"definition": definition}), "main", None)
+            .handle(
+                "agents.register",
+                json!({"definition": definition}),
+                "main",
+                None,
+            )
             .unwrap();
     };
     register("answer", "deterministic");
@@ -54,7 +68,12 @@ fn host() -> Host {
         "inputDescription": "any", "outputDescription": "{z}",
     });
     agents
-        .handle("agents.register", json!({"definition": strict}), "main", None)
+        .handle(
+            "agents.register",
+            json!({"definition": strict}),
+            "main",
+            None,
+        )
         .unwrap();
     Host { agents, prompts }
 }
@@ -75,7 +94,10 @@ fn delegation_contract_checks_hold_on_the_dotted_field_they_name() {
         "empty": "", "none": null}, "verdict": {"status": "passed"}});
     let check = |value: Value| Check::parse(&value, 0).unwrap();
     let cases = [
-        (json!({"check": "equals", "path": "value.passed", "value": true}), true),
+        (
+            json!({"check": "equals", "path": "value.passed", "value": true}),
+            true,
+        ),
         (
             json!({"check": "equals", "path": "value.passed", "value": false}),
             false,
@@ -102,10 +124,22 @@ fn delegation_contract_checks_hold_on_the_dotted_field_they_name() {
             json!({"check": "contains", "path": "value.note", "value": "bad"}),
             false,
         ),
-        (json!({"check": "contains", "path": "value.items", "value": "b"}), true),
-        (json!({"check": "contains", "path": "value.items", "value": "c"}), false),
-        (json!({"check": "equals", "path": "value.items.1", "value": "b"}), true),
-        (json!({"check": "equals", "path": "value.items.2", "value": "b"}), false),
+        (
+            json!({"check": "contains", "path": "value.items", "value": "b"}),
+            true,
+        ),
+        (
+            json!({"check": "contains", "path": "value.items", "value": "c"}),
+            false,
+        ),
+        (
+            json!({"check": "equals", "path": "value.items.1", "value": "b"}),
+            true,
+        ),
+        (
+            json!({"check": "equals", "path": "value.items.2", "value": "b"}),
+            false,
+        ),
     ];
     for (written, holds) in cases {
         assert_eq!(check(written.clone()).holds(&result), holds, "{written}");
@@ -120,13 +154,21 @@ fn delegation_contract_briefs_are_validated_and_the_hop_is_the_hosts() {
     };
     refused(json!("x"), Some(1), "brief must be an object");
     refused(json!({"goal": "x"}), Some(1), "Unknown brief field: goal");
-    refused(json!({"role": " "}), Some(1), "brief.role must be a nonempty string");
+    refused(
+        json!({"role": " "}),
+        Some(1),
+        "brief.role must be a nonempty string",
+    );
     refused(
         json!({"instruction": 3}),
         Some(1),
         "brief.instruction must be a nonempty string",
     );
-    refused(json!({"contract": {}}), Some(1), "brief.contract must be an array");
+    refused(
+        json!({"contract": {}}),
+        Some(1),
+        "brief.contract must be an array",
+    );
     refused(
         json!({"contract": [{"check": "maybe", "path": "value"}]}),
         Some(1),
@@ -147,9 +189,15 @@ fn delegation_contract_briefs_are_validated_and_the_hop_is_the_hosts() {
         Some(1),
         "Unknown contract check field: value",
     );
-    let many: Vec<Value> = (0..33).map(|_| json!({"check": "present", "path": "value"})).collect();
+    let many: Vec<Value> = (0..33)
+        .map(|_| json!({"check": "present", "path": "value"}))
+        .collect();
     refused(json!({"contract": many}), Some(1), "at most 32 checks");
-    refused(json!({"hop": 1}), Some(2), "brief.hop is 2 here; it is set by the host");
+    refused(
+        json!({"hop": 1}),
+        Some(2),
+        "brief.hop is 2 here; it is set by the host",
+    );
     let parsed = Brief::parse(&json!({"role": "r", "hop": 2}), Some(2)).unwrap();
     assert_eq!((parsed.role.as_deref(), parsed.hop), (Some("r"), 2));
 }
@@ -179,7 +227,8 @@ fn delegation_contract_a_result_that_meets_its_contract_carries_the_evidence() {
 }
 
 #[test]
-fn delegation_contract_a_result_that_misses_a_check_fails_naming_it_and_the_journal_keeps_the_failure() {
+fn delegation_contract_a_result_that_misses_a_check_fails_naming_it_and_the_journal_keeps_the_failure()
+ {
     let h = host();
     let result = h
         .call(
@@ -189,24 +238,33 @@ fn delegation_contract_a_result_that_misses_a_check_fails_naming_it_and_the_jour
                                          {"check": "equals", "path": "value.passed", "value": true}]))}),
         )
         .unwrap();
-    assert_eq!(result["status"], "failed");
+    assert_eq!(result.at("status").as_str(), Some("failed"));
     assert_eq!(
-        result["error"],
-        r#"Contract not met: {"check":"equals","path":"value.passed","value":true}"#
+        result.at("error").as_str(),
+        Some(r#"Contract not met: {"check":"equals","path":"value.passed","value":true}"#)
     );
     assert!(result.get("value").is_none());
-    assert_eq!(result["check"]["contract"]["passed"], false);
     assert_eq!(
-        result["check"]["contract"]["checks"]
+        result.at("check").at("contract").at("passed").as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        result
+            .at("check")
+            .at("contract")
+            .at("checks")
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| c["ok"].clone())
+            .map(|c| c.at("ok").clone())
             .collect::<Vec<_>>(),
         [json!(true), json!(false)]
     );
     let tasks = h.call("agents.tasks", json!({})).unwrap();
-    assert_eq!(tasks["tasks"][0]["state"], "failed");
+    assert_eq!(
+        tasks.at("tasks").idx(0).at("state").as_str(),
+        Some("failed")
+    );
     // A failed run is not checked: there is nothing it claimed.
     let invalid = h
         .call(
@@ -215,7 +273,7 @@ fn delegation_contract_a_result_that_misses_a_check_fails_naming_it_and_the_jour
                    "brief": brief(json!([{"check": "present", "path": "value"}]))}),
         )
         .unwrap();
-    assert_eq!(invalid["status"], "failed");
+    assert_eq!(invalid.at("status").as_str(), Some("failed"));
     assert!(invalid.get("check").is_none(), "{invalid}");
 }
 
@@ -229,7 +287,7 @@ fn delegation_contract_role_and_instruction_lead_the_rlm_prompt_and_the_hop_grow
                    "brief": brief(json!([{"check": "equals", "path": "value.n", "value": 1}]))}),
         )
         .unwrap();
-    assert_eq!(outer["status"], "succeeded", "{outer}");
+    assert_eq!(outer.at("status").as_str(), Some("succeeded"), "{outer}");
     let (lane, prompt) = h.prompts.lock().unwrap()[0].clone();
     assert!(
         prompt.starts_with(
@@ -247,7 +305,10 @@ fn delegation_contract_role_and_instruction_lead_the_rlm_prompt_and_the_hop_grow
             None,
         )
         .unwrap();
-    assert_eq!(nested["check"]["contract"]["hop"], 2);
+    assert_eq!(
+        nested.at("check").at("contract").at("hop").as_u64(),
+        Some(2)
+    );
     let claimed = h
         .agents
         .handle(
@@ -266,7 +327,13 @@ fn delegation_contract_a_retried_key_with_another_contract_is_another_task() {
     let first = json!({"definition": "answer@1", "input": {"a": 1}, "key": "k",
                        "brief": brief(json!([{"check": "present", "path": "value.a"}]))});
     h.call("agents.invoke", first.clone()).unwrap();
-    assert_eq!(h.call("agents.invoke", first).unwrap()["status"], "succeeded");
+    assert_eq!(
+        h.call("agents.invoke", first)
+            .unwrap()
+            .at("status")
+            .as_str(),
+        Some("succeeded")
+    );
     let other = json!({"definition": "answer@1", "input": {"a": 1}, "key": "k",
                        "brief": brief(json!([{"check": "present", "path": "value.b"}]))});
     assert_eq!(
@@ -291,14 +358,26 @@ fn delegation_contract_workflow_nodes_carry_briefs_and_a_missed_check_skips_the_
         )
         .unwrap();
     let nodes = &run;
-    assert_eq!(nodes["a"]["status"], "succeeded", "{run}");
-    assert_eq!(nodes["a"]["check"]["contract"]["passed"], true);
-    assert_eq!(nodes["b"]["status"], "failed");
     assert_eq!(
-        nodes["b"]["error"],
-        r#"Contract not met: {"check":"equals","path":"value.score","value":3}"#
+        nodes.at("a").at("status").as_str(),
+        Some("succeeded"),
+        "{run}"
     );
-    assert_ne!(nodes["c"]["status"], "succeeded");
+    assert_eq!(
+        nodes
+            .at("a")
+            .at("check")
+            .at("contract")
+            .at("passed")
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(nodes.at("b").at("status").as_str(), Some("failed"));
+    assert_eq!(
+        nodes.at("b").at("error").as_str(),
+        Some(r#"Contract not met: {"check":"equals","path":"value.score","value":3}"#)
+    );
+    assert_ne!(nodes.at("c").at("status").as_str(), Some("succeeded"));
     // An invalid node brief is a validation error before anything runs.
     let invalid = h
         .call(
@@ -312,7 +391,9 @@ fn delegation_contract_workflow_nodes_carry_briefs_and_a_missed_check_skips_the_
     );
     // a and b ran; c was skipped without admission; the invalid workflow admitted nothing.
     assert_eq!(
-        h.call("agents.tasks", json!({})).unwrap()["tasks"]
+        h.call("agents.tasks", json!({}))
+            .unwrap()
+            .at("tasks")
             .as_array()
             .unwrap()
             .len(),

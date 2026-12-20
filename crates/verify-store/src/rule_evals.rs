@@ -1,28 +1,71 @@
 //! Change-gated evaluation when a PR edits agent rules or skills (`AGENTS.md`, `SKILL.md`, etc.).
 
 use crate::repo_id::StorePaths;
+use crate::toml_parse::from_toml_str;
 use crate::tools::{PROMPTFOO, resolve_tool};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, optional_field_or,
+    require_field,
+};
 
 const MAX_RULE_LINES: usize = 300;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct AbTasksManifest {
-    #[serde(default)]
     pub task: Vec<AbTask>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+impl JsonEncode for AbTasksManifest {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(1);
+        map.insert("task".to_string(), self.task.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for AbTasksManifest {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            task: optional_field_or(obj, "task", Vec::new())?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct AbTask {
     pub name: String,
     /// Shell command evaluated twice: once with `ULTRON_RULE_VARIANT=base` and once with `pr`.
     pub verify_cmd: String,
 }
 
+impl JsonEncode for AbTask {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(2);
+        map.insert("name".to_string(), self.name.to_json());
+        map.insert("verify_cmd".to_string(), self.verify_cmd.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for AbTask {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            name: require_field(obj, "name")?,
+            verify_cmd: require_field(obj, "verify_cmd")?,
+        })
+    }
+}
+
 /// Compare base vs PR A/B pass counts and return a blocking reason if PR regressed.
-pub fn evaluate_ab_regression(task_name: &str, base_passed: bool, pr_passed: bool) -> Option<String> {
+pub fn evaluate_ab_regression(
+    task_name: &str,
+    base_passed: bool,
+    pr_passed: bool,
+) -> Option<String> {
     if base_passed && !pr_passed {
         Some(format!(
             "verify/rule-eval (A/B:{task_name}): PR rule regressed compared to base rule"
@@ -32,18 +75,40 @@ pub fn evaluate_ab_regression(task_name: &str, base_passed: bool, pr_passed: boo
     }
 }
 
+fn run_ab_variant(
+    repo_root: &Path,
+    paths: &StorePaths,
+    base: &str,
+    cmd: &str,
+    variant: &str,
+) -> bool {
+    Command::new("sh")
+        .args(["-c", cmd])
+        .current_dir(repo_root)
+        .env("ULTRON_RULE_VARIANT", variant)
+        .env("ULTRON_RULE_BASE", base)
+        .env("ULTRON_RULE_EVALS_DIR", &paths.rule_evals)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn run_ab_tier2(repo_root: &Path, paths: &StorePaths, base: &str, outcome: &mut RuleEvalOutcome) {
     let manifest_path = paths.rule_evals.join("ab-tasks.toml");
     if !manifest_path.is_file() {
         return;
     }
+
     let Ok(text) = std::fs::read_to_string(&manifest_path) else {
         outcome
             .blocking
             .push("verify/rule-eval: cannot read ab-tasks.toml".to_string());
         return;
     };
-    let manifest: AbTasksManifest = match toml::from_str(&text) {
+
+    let manifest: AbTasksManifest = match from_toml_str(&text) {
         Ok(parsed) => parsed,
         Err(err) => {
             outcome
@@ -52,22 +117,10 @@ fn run_ab_tier2(repo_root: &Path, paths: &StorePaths, base: &str, outcome: &mut 
             return;
         }
     };
-    let run_variant = |cmd: &str, variant: &str| -> bool {
-        Command::new("sh")
-            .args(["-c", cmd])
-            .current_dir(repo_root)
-            .env("ULTRON_RULE_VARIANT", variant)
-            .env("ULTRON_RULE_BASE", base)
-            .env("ULTRON_RULE_EVALS_DIR", &paths.rule_evals)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    };
+
     for task in &manifest.task {
-        let base_ok = run_variant(&task.verify_cmd, "base");
-        let pr_ok = run_variant(&task.verify_cmd, "pr");
+        let base_ok = run_ab_variant(repo_root, paths, base, &task.verify_cmd, "base");
+        let pr_ok = run_ab_variant(repo_root, paths, base, &task.verify_cmd, "pr");
         if let Some(err) = evaluate_ab_regression(&task.name, base_ok, pr_ok) {
             outcome.blocking.push(err);
         }
@@ -156,7 +209,12 @@ pub fn run_rule_eval_gate(
     outcome
 }
 
-fn run_promptfoo(repo_root: &Path, paths: &StorePaths, promptfoo_cfg: &Path, outcome: &mut RuleEvalOutcome) {
+fn run_promptfoo(
+    repo_root: &Path,
+    paths: &StorePaths,
+    promptfoo_cfg: &Path,
+    outcome: &mut RuleEvalOutcome,
+) {
     let Some(cmd_spec) = resolve_tool(&PROMPTFOO) else {
         outcome
             .not_checked

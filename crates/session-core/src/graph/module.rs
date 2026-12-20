@@ -18,10 +18,10 @@ use kernel::Signal;
 use kernel_apis::{ApiModule, Request};
 use knowledge::relations::{Kind, Relation};
 use knowledge::{Settled, Settlement, Store};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// The services the mirror writes to and reads from, as the global settings name them now.
@@ -311,7 +311,7 @@ impl KnowledgeModule {
             "rev": found.rev,
             "relations": kept.iter().map(relation_json).collect::<Vec<_>>(),
             "pending": pending,
-            "pruned": found.pruned.dropped,
+            "pruned": found.pruned.dropped.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<std::collections::BTreeMap<_, _>>(),
             "files": found.files,
             "read": found.read,
             "truncated": found.truncated,
@@ -336,7 +336,7 @@ impl KnowledgeModule {
         Ok(json!({"settled": settled, "mirror": mirror}))
     }
 
-    fn parse_verdicts(&self, payload: &Map<String, Value>) -> Result<Vec<Settlement>, String> {
+    fn parse_verdicts(&self, payload: &Map) -> Result<Vec<Settlement>, String> {
         match payload.get("verdicts") {
             Some(Value::Array(items)) if items.len() <= MAX_VERDICTS => items
                 .iter()

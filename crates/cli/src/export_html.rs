@@ -4,7 +4,7 @@
 //! (base64 JSON) filled in; the templates are compiled into the binary.
 
 use crate::js::replace_first;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::catalog::HeaderLine;
 use session_journal::codec::{self, ParsedHeader};
 use session_journal::{JsonlStorage, ns};
@@ -180,7 +180,7 @@ pub fn export_page(data: &Value, theme: Option<&str>, env: &crate::Env) -> Resul
             crate::themes::load(env, theme::ColorMode::Truecolor)
                 .themes
                 .into_iter()
-                .filter_map(|t| Some((t.name?, t.source_path)))
+                .filter_map(|t| Some((t.name.clone()?, t.source_path.clone())))
                 .collect()
         }
         _ => Vec::new(),
@@ -214,12 +214,12 @@ fn iso(value: Option<&Value>) -> Value {
 }
 
 /// `toSessionEntry`: a native entry as the Pi exporter's entry shape; an unknown type is `null`.
-fn to_session_entry(entry: &Map<String, Value>) -> Value {
+fn to_session_entry(entry: &Map) -> Value {
     let mut out = Map::new();
     out.insert("id".into(), entry.get("id").cloned().unwrap_or(Value::Null));
     out.insert("parentId".into(), entry.get("parentId").cloned().unwrap_or(Value::Null));
     out.insert("timestamp".into(), iso(entry.get("timestamp")));
-    let copy = |out: &mut Map<String, Value>, key: &str| {
+    let copy = |out: &mut Map, key: &str| {
         if let Some(v) = entry.get(key) {
             out.insert(key.into(), v.clone());
         }
@@ -362,7 +362,7 @@ pub fn export(input: &str, output: Option<&str>, env: &crate::Env) -> Result<Str
 }
 
 fn file_stem(path: &Path) -> String {
-    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     match name.strip_suffix(".jsonl") {
         Some(stem) if !stem.is_empty() => stem.to_string(),
         _ => name,

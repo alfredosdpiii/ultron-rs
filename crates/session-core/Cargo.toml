@@ -1,66 +1,58 @@
 [package]
 name = "ultron-session-core"
 version.workspace = true
-description = "One session's runtime, shared by every mode through the session worker: the rlm lane (model, provider, system prompt, the single rlm tool), the composition root of its host stack, the format-4 run journal, session naming, Pi read views, and the session actor"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "session_core"
 
 [dependencies]
-agent = { package = "ultron-agent-core", path = "../agent", version = "=1.0.2" }
-ai = { package = "ultron-ai", path = "../ai", version = "=1.0.2" }
-blocking-http = { package = "ultron-blocking-http", path = "../blocking-http", version = "=1.0.2" }
-compaction = { package = "ultron-compaction", path = "../compaction", version = "=1.0.2" }
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-delegation = { package = "ultron-delegation", path = "../delegation", version = "=1.0.2" }
-durable = { package = "ultron-durable", path = "../durable", version = "=1.0.2" }
-harness = { package = "ultron-harness", path = "../harness", version = "=1.0.2" }
-herdr = { package = "ultron-herdr", path = "../herdr", version = "=1.0.2" }
-hindsight = { package = "ultron-hindsight", path = "../hindsight", version = "=1.0.2" }
-host = { package = "ultron-host", path = "../host", version = "=1.0.2" }
-indexmap = "=2.14.2"
-inference = { package = "ultron-inference", path = "../inference", version = "=1.0.2" }
-jsonschema = { package = "ultron-jsonschema", path = "../jsonschema", version = "=1.0.2" }
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-judge = { package = "ultron-judge", path = "../judge", version = "=1.0.2" }
-kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
-kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version = "=1.0.2" }
-knowledge = { package = "ultron-knowledge", path = "../knowledge", version = "=1.0.2" }
-lanes = { package = "ultron-lanes", path = "../lanes", version = "=1.0.2" }
-loki.workspace = true
-mcp = { package = "ultron-mcp", path = "../mcp", version = "=1.0.2" }
-memorantado = { package = "ultron-memorantado", path = "../memorantado", version = "=1.0.2" }
-memory-log = { package = "ultron-memory-log", path = "../memory-log", version = "=1.0.2" }
-model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
-protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
-regex = "=1.13.1"
-resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
-sandbox = { package = "ultron-sandbox", path = "../sandbox", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-session-file = { package = "ultron-session-file", path = "../session-file", version = "=1.0.2" }
-session-journal = { package = "ultron-session-journal", path = "../session-journal", version = "=1.0.2" }
-tokio = { version = "=1.53.2", features = ["rt", "time"] }
-usage = { package = "ultron-usage", path = "../usage", version = "=1.0.2" }
-resvg = { version = "=0.48.1", default-features = false, features = ["text", "system-fonts"] }
-rustix = { version = "=1.1.5", features = ["process", "std"] }
-signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
-theme = { package = "ultron-theme", path = "../theme", version = "=1.0.2" }
-url = "=2.5.8"
-verify-store = { package = "ultron-verify-store", path = "../verify-store", version = "=1.0.2" }
+agent = { package = "ultron-agent-core", path = "../agent" }
+ai = { package = "ultron-ai", path = "../ai" }
+blocking-http = { package = "ultron-blocking-http", path = "../blocking-http" }
+compaction = { package = "ultron-compaction", path = "../compaction" }
+config = { package = "ultron-config", path = "../config" }
+delegation = { package = "ultron-delegation", path = "../delegation" }
+durable = { package = "ultron-durable", path = "../durable" }
+harness = { package = "ultron-harness", path = "../harness" }
+herdr = { package = "ultron-herdr", path = "../herdr" }
+hindsight = { package = "ultron-hindsight", path = "../hindsight" }
+host = { package = "ultron-host", path = "../host" }
+inference = { package = "ultron-inference", path = "../inference" }
+jsonschema = { package = "ultron-jsonschema", path = "../jsonschema" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+judge = { package = "ultron-judge", path = "../judge" }
+kernel = { package = "ultron-kernel", path = "../kernel" }
+kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis" }
+knowledge = { package = "ultron-knowledge", path = "../knowledge" }
+lanes = { package = "ultron-lanes", path = "../lanes" }
+loki = { package = "ultron_loki", path = "../../libs/ultron_loki" }
+mcp = { package = "ultron-mcp", path = "../mcp" }
+memorantado = { package = "ultron-memorantado", path = "../memorantado" }
+memory-log = { package = "ultron-memory-log", path = "../memory-log" }
+model-scope = { package = "ultron-model-scope", path = "../model-scope" }
+proc_shim = { path = "../../ffi/proc_shim" }
+protocol = { package = "ultron-protocol", path = "../protocol" }
+resources = { package = "ultron-resources", path = "../resources" }
+sandbox = { package = "ultron-sandbox", path = "../sandbox" }
+session-file = { package = "ultron-session-file", path = "../session-file" }
+session-journal = { package = "ultron-session-journal", path = "../session-journal" }
+signals = { package = "ultron-signals", path = "../signals" }
+theme = { package = "ultron-theme", path = "../theme" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+usage = { package = "ultron-usage", path = "../usage" }
+verify-store = { package = "ultron-verify-store", path = "../verify-store" }
+
+[dev-dependencies]
+harness = { package = "ultron-harness", path = "../harness", features = ["test-support"] }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-base64 = "=0.23.1"
-fancy-regex = "=0.19.2"
-harness = { package = "ultron-harness", path = "../harness", features = ["test-support"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-tempfile = "=3.27.0"
 
 [[test]]
 name = "it"

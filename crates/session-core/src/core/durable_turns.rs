@@ -3,6 +3,7 @@
 //! one, and resuming one a dead worker left (projecting onto the transcript what the runtime committed and the
 //! transcript had not, then letting the runtime continue).
 
+use crate::json_ext::JsonExt;
 use super::*;
 use crate::turns::{Answer, Bridge, GenerationStart, Request, StartError, TurnCells, TurnModels};
 use agent::AgentToolResult;
@@ -97,7 +98,7 @@ pub(super) fn open_durable(
             durable::Owner::Conversation(ROOT_CONVERSATION_ID),
         )
         .map_err(harness_error)?
-        .and_then(|state| state["sessionId"].as_str().map(str::to_string))
+        .and_then(|state| state.at("sessionId").as_str().map(str::to_string))
         .unwrap_or_default();
     let _ = root_session.set(provider_session);
     Ok(Durable {
@@ -131,7 +132,7 @@ fn build_live_settings(env: &RunEnv, queues: Arc<Mutex<Queues>>, retry: Arc<Atom
 fn wire_delegation_hooks(lane: &Lane, children: &Arc<crate::subagents::DurableChildren>, child_costs: &ChildCosts) {
     let (ended_costs, ended_stack) = (child_costs.clone(), Arc::downgrade(&lane.stack));
     lane.stack.delegation.on_task_end(Arc::new(move |task: &Value| {
-        let cost = task["id"].as_str().and_then(|id| sync::lock(&ended_costs).remove(id));
+        let cost = task.at("id").as_str().and_then(|id| sync::lock(&ended_costs).remove(id));
         if let Some(stack) = ended_stack.upgrade()
             && let Some(context) = stack.context.get()
         {
@@ -183,7 +184,7 @@ fn add_clock_lines(messages: &mut Vec<ai::Message>, zone: &jsrt::localtime::Zone
         .iter()
         .map(|message| match message {
             ai::Message::System(_) => Value::Null,
-            message => serde_json::to_value(message).unwrap_or(Value::Null),
+            message => ultron_json::JsonEncode::to_json(&message),
         })
         .collect();
     for (index, line) in lane::clock_lines_in(&values, zone).into_iter().rev() {
@@ -309,7 +310,7 @@ pub fn child_chat_options(
     };
     let (section_children, section_stack) = (children.clone(), lane.stack.clone());
     let sections: harness::chat::SectionSource = Arc::new(move |conversation, _| {
-        let mut sections = indexmap::IndexMap::new();
+        let mut sections = ai::OrderedMap::new();
         if conversation != ROOT_CONVERSATION_ID {
             let system = section_children
                 .lane_of(conversation)
@@ -353,7 +354,7 @@ fn usage_root_of(
 
 /// The text of a transcript message, for matching a placed user message to its queued item.
 fn text_of(message: &Message) -> String {
-    message_text(&serde_json::to_value(message).unwrap_or(Value::Null))
+    message_text(&ultron_json::JsonEncode::to_json(&message))
 }
 
 impl Core {
@@ -419,7 +420,7 @@ impl Core {
                     QueueKind::FollowUp | QueueKind::NextRun => WhenBusy::FollowUp,
                 };
                 Err(SubmissionDraft::Input {
-                    content: queued.message["content"].clone(),
+                    content: queued.message.at("content").clone(),
                     when_busy: when,
                     request_id: Some(format!("{}#{attempt}", queued.entry_id)),
                 })
@@ -503,7 +504,7 @@ impl Core {
         self.durable.root.configure(&change).map_err(harness_error)?;
         self.durable.root.reset(None).map_err(harness_error)?;
         let draft = SubmissionDraft::Input {
-            content: prompt["content"].clone(),
+            content: prompt.at("content").clone(),
             when_busy: WhenBusy::FollowUp,
             request_id: Some(prompt_entry.to_string()),
         };
@@ -555,7 +556,7 @@ impl Core {
             .chat
             .inbox(ROOT_CONVERSATION_ID)
             .is_ok_and(|items| !items.is_empty());
-        if !live["run"].is_null() || queued {
+        if !live.at("run").is_null() || queued {
             self.spawn_waiter();
             return;
         }
@@ -581,11 +582,11 @@ impl Core {
             .is_some_and(|state| {
                 use session_journal::run::OpAt;
                 let continuation = match OpAt::of(state) {
-                    Some(OpAt::Checkpoint) => &state["continuation"],
-                    Some(at) if at.is_summary() => &state["task"]["boundary"]["resumeAfter"]["continuation"],
+                    Some(OpAt::Checkpoint) => state.at("continuation"),
+                    Some(at) if at.is_summary() => state.at("task").at("boundary").at("resumeAfter").at("continuation"),
                     _ => return false,
                 };
-                continuation["kind"] == "may_finish"
+                continuation.at("kind").as_str() == Some("may_finish")
             })
     }
 
@@ -623,7 +624,7 @@ impl Core {
         let chat = self.durable.chat.clone();
         std::thread::spawn(move || {
             let live = chat.live(ROOT_CONVERSATION_ID).unwrap_or(Value::Null);
-            if let Some(task) = live["run"]["taskId"].as_u64() {
+            if let Some(task) = live.at("run").at("taskId").as_u64() {
                 let _ = chat.abort_task(durable::TaskId(task), &Ctx::background());
             }
         });
@@ -638,14 +639,14 @@ impl Core {
             .state()
             .branch_path_refs(source_tip)?
             .into_iter()
-            .filter_map(|entry| entry["id"].as_str())
+            .filter_map(|entry| entry.at("id").as_str())
             .collect();
         let entries = session_journal::context::build_context_entries(&session.branch_entry_refs(MAIN_LANE)?);
         let mut split = entries
             .iter()
-            .take_while(|entry| entry["id"].as_str().is_some_and(|id| before.contains(id)))
+            .take_while(|entry| entry.at("id").as_str().is_some_and(|id| before.contains(id)))
             .count();
-        if split == 0 && entries.first().is_some_and(|entry| entry["type"] == "compaction") {
+        if split == 0 && entries.first().is_some_and(|entry| entry.at("type").as_str() == Some("compaction")) {
             split = 1;
         }
         Ok((entries, split))
@@ -662,8 +663,8 @@ impl Core {
         Ok(entries[split..]
             .iter()
             .flat_map(|entry| {
-                let message = &entry["message"];
-                if entry["type"] == "message" && message["role"] == "assistant" && message["stopReason"] == "error" {
+                let message = entry.at("message");
+                if entry.at("type").as_str() == Some("message") && message.at("role").as_str() == Some("assistant") && message.at("stopReason").as_str() == Some("error") {
                     return vec![message.clone()];
                 }
                 session_journal::context::entry_context_messages(entry)
@@ -724,7 +725,7 @@ impl Core {
         let Some(system) = self.lane.system_message(&self.runtime.system.current()) else {
             return Ok(());
         };
-        let system = serde_json::to_value(&system).map_err(|error| error.to_string())?;
+        let system = ultron_json::JsonEncode::to_json(&system);
         crate::prompt_budget::check_prompt_budget(
             crate::prompt_budget::PromptSize::of(&system),
             self.model.context_window,
@@ -780,7 +781,7 @@ impl Core {
                 message,
             });
         }
-        if let Ok(message) = serde_json::from_value::<Message>(prompt) {
+        if let Ok(message) = <Message as ultron_json::JsonDecode>::from_json(&prompt) {
             self.on_agent_event(AgentEvent::MessageStart {
                 message: message.clone(),
             });
@@ -820,11 +821,11 @@ impl Core {
         };
         let start = messages
             .iter()
-            .rposition(|m| m["role"] == "assistant" || m["role"] == "toolResult")
+            .rposition(|m| m.at("role").as_str() == Some("assistant") || m.at("role").as_str() == Some("toolResult"))
             .map_or(0, |i| i + 1);
         messages[start..]
             .iter()
-            .filter(|m| m["role"] == "user")
+            .filter(|m| m.at("role").as_str() == Some("user"))
             .map(message_text)
             .collect()
     }
@@ -854,24 +855,24 @@ impl Core {
                 session.value(OP_STATE, operation_id).cloned().unwrap_or(Value::Null),
             )
         };
-        let prompt_entry = meta["intent"]["promptEntryIds"][0]
+        let prompt_entry = meta.at("intent").at("promptEntryIds").idx(0)
             .as_str()
             .unwrap_or_default()
             .to_string();
         let prompt = lock_session(&self.session)
             .state()
             .entry(&prompt_entry)
-            .map_or(Value::Null, |entry| entry["message"].clone());
-        let cancelled = state["control"]["status"] == "cancel_requested";
+            .map_or(Value::Null, |entry| entry.at("message").clone());
+        let cancelled = state.at("control").at("status").as_str() == Some("cancel_requested");
         let resume_overflow = session_journal::run::Run::open_compaction(&lock_session(&self.session), operation_id)
             .filter(|open| open.reason == "overflow")
             .map(|open| open.resume_after);
         journal.ledger_counts_turns();
         let id = jsrt::random::uuid_v7(now_ms());
-        let source_tip = meta["sourceTipId"].as_str().map(str::to_string);
+        let source_tip = meta.at("sourceTipId").as_str().map(str::to_string);
         let unreported = journal
             .run()
-            .map_or_default(session_journal::run::Run::unreported_calls);
+            .map_or_else(Vec::new, session_journal::run::Run::unreported_calls);
         let submission = self
             .durable
             .chat
@@ -955,7 +956,7 @@ impl Core {
         if !has_submission && !cancelled {
             self.durable.bridge.clear();
             let draft = SubmissionDraft::Input {
-                content: prompt["content"].clone(),
+                content: prompt.at("content").clone(),
                 when_busy: WhenBusy::FollowUp,
                 request_id: Some(prompt_entry),
             };
@@ -1050,8 +1051,8 @@ impl Core {
             .map_err(harness_error)?
             .iter()
             .filter_map(|entry| entry.model.as_ref()?.first().cloned())
-            .filter(|message| matches!(message["role"].as_str(), Some("user" | "assistant" | "toolResult")))
-            .map(|message| json!({"role": message["role"], "text": message_text(&message)}))
+            .filter(|message| matches!(message.at("role").as_str(), Some("user" | "assistant" | "toolResult")))
+            .map(|message| json!({"role": message.at("role"), "text": message_text(&message)}))
             .collect();
         let live = self.durable.chat.live(conversation.id).map_err(harness_error)?;
         let queued = !self
@@ -1060,7 +1061,7 @@ impl Core {
             .inbox(conversation.id)
             .map_err(harness_error)?
             .is_empty();
-        Ok(json!({"id": conversation.id.0, "busy": !live["run"].is_null() || queued, "messages": messages}))
+        Ok(json!({"id": conversation.id.0, "busy": !live.at("run").is_null() || queued, "messages": messages}))
     }
 
     pub(super) fn conversations(&self, id: Option<u64>) -> Result<Value, String> {
@@ -1112,8 +1113,8 @@ struct CatchUpState {
 
 impl CatchUpState {
     fn step(&mut self, bridge: &Bridge, kind: &str, message: Value, unreported: &[String]) {
-        let role = message["role"].as_str().unwrap_or_default();
-        let held = self.transcript.get(self.position).is_some_and(|t| t["role"] == role);
+        let role = message.at("role").as_str().unwrap_or_default();
+        let held = self.transcript.get(self.position).is_some_and(|t| t.at("role").as_str() == Some(role));
         match kind {
             harness::chat::entries::USER => self.step_user(held, message),
             harness::chat::entries::ASSISTANT => self.step_assistant(bridge, held, message),
@@ -1125,13 +1126,13 @@ impl CatchUpState {
     fn step_user(&mut self, held: bool, message: Value) {
         if held {
             self.position += 1;
-        } else if let Ok(user) = serde_json::from_value::<Message>(message) {
+        } else if let Ok(user) = <Message as ultron_json::JsonDecode>::from_json(&message) {
             self.pending_users.push(user);
         }
     }
 
     fn step_assistant(&mut self, bridge: &Bridge, held: bool, message: Value) {
-        let Ok(answer) = serde_json::from_value::<ai::AssistantMessage>(message) else {
+        let Ok(answer) = <ai::AssistantMessage as ultron_json::JsonDecode>::from_json(&message) else {
             return;
         };
         if held {
@@ -1160,18 +1161,18 @@ impl CatchUpState {
             self.position += 1;
             return;
         }
-        let call_id = message["toolCallId"].as_str().unwrap_or_default().to_string();
+        let call_id = message.at("toolCallId").as_str().unwrap_or_default().to_string();
         if let Some((calls, mut done)) = self.round.take() {
             if !unreported.contains(&call_id) {
                 done.push((
                     call_id,
                     AgentToolResult {
-                        content: serde_json::from_value(message["content"].clone()).unwrap_or_default(),
+                        content: ultron_json::JsonDecode::from_json(message.at("content")).unwrap_or_default(),
                         details: message.get("details").cloned().unwrap_or_else(|| json!({})),
                         usage: None,
                         terminate: None,
                     },
-                    message["isError"] == true,
+                    message.at("isError").as_bool() == Some(true),
                 ));
                 self.round = Some((calls, done));
                 return;

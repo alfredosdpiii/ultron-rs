@@ -3,16 +3,17 @@
 //! so an earlier result's footer reads the same in every later request, and the runtime guide says so. Off by
 //! default, guide line included. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool, tool_results};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 const GUIDE_LINE: &str =
     "Each rlm result ends with `[t+<time since the session started> ctx <tokens of the request that ran it>]`.";
 
 fn system_of(request: &Value) -> String {
-    request["system"].to_string()
+    request.at("system").to_string()
 }
 
 fn footer_of(result: &Value) -> String {
@@ -21,7 +22,7 @@ fn footer_of(result: &Value) -> String {
         other => other
             .as_array()
             .and_then(|b| b.last())
-            .map_or_default(|b| b["text"].as_str().unwrap_or_default().to_string()),
+            .map_or_default(|b| b.at("text").as_str().unwrap_or_default().to_string()),
     };
     text.rsplit('\n').next().unwrap_or_default().to_string()
 }
@@ -40,12 +41,12 @@ fn session_core_result_footers_end_each_result_and_stay_the_same_across_requests
             ..Setup::default()
         },
     );
-    assert_eq!(a.prompt("go")["error"], Value::Null);
+    assert_eq!(a.prompt("go").at("error"), &Value::Null);
     let requests = a.requests();
     let second = tool_results(&requests[1]);
     let third = tool_results(&requests[2]);
     let first_footer = footer_of(&second[0]);
-    let footer = regex::Regex::new(r"^\[t\+[0-9]+s ctx [0-9]+\]$").unwrap();
+    let footer = ultron_regex::Regex::new(r"^\[t\+[0-9]+s ctx [0-9]+\]$").unwrap();
     assert!(footer.is_match(&first_footer), "{second:?}");
     assert!(second[0].to_string().starts_with("\"one"), "{second:?}");
     // The next request carries the first result exactly as before, then the second with its own footer.
@@ -63,7 +64,7 @@ fn session_core_result_footers_are_off_by_default() {
         in_order(vec![tool("toolu_1", "print('one')"), text("done")]),
         Setup::default(),
     );
-    assert_eq!(a.prompt("go")["error"], Value::Null);
+    assert_eq!(a.prompt("go").at("error"), &Value::Null);
     let requests = a.requests();
     assert_eq!(tool_results(&requests[1]), [Value::String("one".into())]);
     assert!(!system_of(&requests[0]).contains("[t+"), "no footer line in the guide");

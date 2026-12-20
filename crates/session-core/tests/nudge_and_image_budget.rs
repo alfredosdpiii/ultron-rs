@@ -1,8 +1,9 @@
 //! Ported from packages/coding-agent/test/ultron-tool-round-nudge.test.ts (the brake, the wait steer, the skill hint)
 //! and packages/coding-agent/test/ultron-image-budget.test.ts, with their literal expectations.
 
+use crate::common::JsonExt;
 use ai::{Message, ToolResultMessage, UserContent};
-use serde_json::json;
+
 use session_core::nudge::{
     SkillExtractionNudger, ToolRoundNudger, skill_nudge_from_env, tool_rounds_nudge_from_env, wait_nudge_message,
 };
@@ -172,9 +173,7 @@ fn session_core_image_budget_the_oldest_images_become_a_note() {
     let messages = [shot("a", 3), shot("b", 3), shot("c", 3)];
     let out = with_image_budget(&messages, 8).unwrap();
     assert_eq!(images(&out), ["b-1", "b-2", "c-0", "c-1", "c-2"]);
-    assert_eq!(
-        serde_json::to_value(&out[0]).unwrap()["content"],
-        json!([
+    assert_eq!(*(ultron_json::JsonEncode::to_json(&out[0]).at("content")), json!([
             {"type": "text", "text": "cell a"},
             {"type": "text", "text": OFFLOADED_IMAGE_TEXT},
             {"type": "text", "text": OFFLOADED_IMAGE_TEXT},

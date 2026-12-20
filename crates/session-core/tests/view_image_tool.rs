@@ -8,8 +8,8 @@ use crate::p_session_support;
 
 use agent::AgentTool;
 use ai::{AbortSignal, UserContent};
-use base64::Engine;
-use serde_json::json;
+
+
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services, Stack};
 use std::path::Path;
@@ -18,11 +18,11 @@ use std::sync::Arc;
 struct Fixture {
     stack: Arc<Stack>,
     cwd: std::path::PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 fn fixture(vision: bool) -> Fixture {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = root.join("home");
     let agent_dir = home.join(".ultron/agent");
@@ -50,7 +50,7 @@ fn fixture(vision: bool) -> Fixture {
         cwd: cwd.clone(),
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     let mut model = ai::models::builtin_model("anthropic", "claude-sonnet-4-5")
@@ -75,13 +75,8 @@ impl Drop for Fixture {
 
 fn run(f: &Fixture, code: &str) -> Vec<UserContent> {
     let tool = f.stack.rlm("main").unwrap();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let update = |_| {};
-    runtime
-        .block_on(tool.execute("call", json!({"code": code}), &AbortSignal::new(), &update))
+    ultron_async::block_on(tool.execute("call", json!({"code": code}), &AbortSignal::new(), &update))
         .unwrap()
         .content
 }
@@ -99,7 +94,7 @@ fn images(content: &[UserContent]) -> Vec<(String, u32, u32)> {
         .iter()
         .filter_map(|c| match c {
             UserContent::Image(image) => {
-                let bytes = base64::engine::general_purpose::STANDARD.decode(&image.data).unwrap();
+                let bytes = ultron_encoding::base64::decode_standard(&image.data).unwrap();
                 let size = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
                 let (w, h) = if image.mime_type == "image/png" {
                     (size(16), size(20))

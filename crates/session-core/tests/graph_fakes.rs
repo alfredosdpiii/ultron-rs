@@ -1,9 +1,10 @@
 //! A fake HTTP world for the mirror: Neo4j's Query API and memorantado's list endpoints, in memory (a
 //! [`Transport`]) or on a loopback port (for the real transport).
 
+use crate::common::JsonExt;
 use blocking_http::{HttpRequest, HttpResponse, Transport, TransportError};
 use kernel::Signal;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -44,8 +45,8 @@ impl FakeHttp {
             .filter(|s| s.url.ends_with("/query/v2"))
             .map(|s| {
                 (
-                    s.body["statement"].as_str().unwrap().to_string(),
-                    s.body["parameters"].clone(),
+                    s.body.at("statement").as_str().unwrap().to_string(),
+                    s.body.at("parameters").clone(),
                 )
             })
             .collect()
@@ -69,7 +70,7 @@ impl Transport for FakeHttp {
         let body = request
             .body
             .as_deref()
-            .map_or(Value::Null, |b| serde_json::from_slice(b).unwrap());
+            .map_or(Value::Null, |b| ultron_json::from_json_str(std::str::from_utf8(b).unwrap_or_default()).unwrap());
         self.seen.lock().unwrap().push(Seen {
             method: request.method.clone(),
             url: request.url.clone(),
@@ -88,7 +89,7 @@ impl Transport for FakeHttp {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|m| m["status"] == status)
+                .filter(|m| m.at("status").as_str() == Some(status.as_str()))
                 .cloned()
                 .collect();
             json!(all.into_iter().skip(offset).take(limit).collect::<Vec<_>>())
@@ -151,7 +152,7 @@ pub fn serve() -> (String, Served) {
             log.lock().unwrap().push((
                 path,
                 authorization,
-                serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ultron_json::from_json_str(std::str::from_utf8(&body).unwrap_or_default()).unwrap_or(Value::Null),
             ));
             let answer = json!({"data": {"fields": [], "values": []}, "bookmarks": []}).to_string();
             let head = format!(

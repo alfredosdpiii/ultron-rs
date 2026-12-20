@@ -4,7 +4,7 @@
 //! change's. The repository's own `.loki/` policy is not read: a review checks every repository with the same rules.
 
 use kernel_apis::{ApiModule, Request};
-use serde_json::{Value, json};
+use ultron_json::{JsonMap, JsonValue};
 
 /// Changes one scan takes at most.
 pub const MAX_CHANGES: usize = 200;
@@ -12,10 +12,10 @@ pub const MAX_CHANGES: usize = 200;
 pub struct LokiScan;
 
 impl LokiScan {
-    fn scan(payload: &serde_json::Map<String, Value>) -> Result<Value, String> {
+    fn scan(payload: &JsonMap) -> Result<JsonValue, String> {
         let changes = payload
             .get("changes")
-            .and_then(Value::as_array)
+            .and_then(JsonValue::as_array)
             .ok_or("review.loki needs changes: [[path, old, new], ...]")?;
         let mut parsed = Vec::new();
         for change in changes.iter().take(MAX_CHANGES) {
@@ -36,7 +36,13 @@ impl LokiScan {
             }
         }
         Self::append_hygiene(&parsed, &mut violations);
-        Ok(json!({ "violations": violations }))
+        Self::append_js_fallback(&parsed, &mut violations);
+        let mut response = JsonMap::new();
+        response.insert(
+            "violations".into(),
+            JsonValue::Array(violations.into_iter().map(JsonValue::String).collect()),
+        );
+        Ok(JsonValue::Object(response))
     }
 
     fn push_unique(violations: &mut Vec<String>, note: String) {
@@ -163,6 +169,44 @@ impl LokiScan {
             Self::append_file_hygiene(path, old_text, new_text, &squiggles, violations);
         }
     }
+
+    fn scan_js_fallback_file(
+        path: &str,
+        old_text: &str,
+        new_text: &str,
+        debugger: &ultron_regex::Regex,
+        empty_catch: &ultron_regex::Regex,
+        violations: &mut Vec<String>,
+    ) {
+        let added = (!old_text.is_empty()).then(|| Self::added_line_numbers(old_text, new_text));
+        for (index, line) in loki::py::splitlines(new_text, false).iter().enumerate() {
+            let line_no = index + 1;
+            if added.as_ref().is_some_and(|set| !set.contains(&line_no)) {
+                continue;
+            }
+            if debugger.is_match(line) {
+                let note = format!("{path}:{line_no}: no-debugger: debugger statement");
+                Self::push_unique(violations, note);
+            }
+            if empty_catch.is_match(line) {
+                let note = format!("{path}:{line_no}: no-empty: empty catch block swallows the error");
+                Self::push_unique(violations, note);
+            }
+        }
+    }
+
+    fn append_js_fallback(parsed: &[(String, String, String)], violations: &mut Vec<String>) {
+        let debugger = ultron_regex::Regex::new(r"\bdebugger\b\s*;?").expect("static pattern");
+        let empty_catch =
+            ultron_regex::Regex::new(r"\bcatch\b(?:\s*\([^)]*\))?\s*\{\s*\}").expect("static pattern");
+        for (path, old_text, new_text) in parsed {
+            let is_js_ts = matches!(loki::rules::language(path), Some("javascript" | "typescript"));
+            if !is_js_ts || new_text.is_empty() {
+                continue;
+            }
+            Self::scan_js_fallback_file(path, old_text, new_text, &debugger, &empty_catch, violations);
+        }
+    }
 }
 
 impl ApiModule for LokiScan {
@@ -170,7 +214,7 @@ impl ApiModule for LokiScan {
         &["review.loki"]
     }
 
-    fn handle(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         match request.kind {
             "review.loki" => Self::scan(request.payload),
             other => Err(format!("Unknown review request: {other}")),

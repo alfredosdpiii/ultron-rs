@@ -1,13 +1,8 @@
-//! Result conventions of the model's `bash` (wave 38, from Mirror's tools/bash_tool.rs):
-//!
-//! - exit code 1 from a read-only comparison command (`grep`, `rg`, `diff`, `cmp`, `test`, ...) reports a result,
-//!   not a failure. When the command is a simple pipeline whose last command is one of those, the result carries an
-//!   `exit_note` ("No matches found"); runtime.py then shows `[No matches found (exit code 1)]` instead of the
-//!   failure line `[exit code 1]`. `exit_code` stays 1 (and `.ok`, a clean exit 0, stays false);
-//! - a failed command whose output shows the sandbox refused it carries a `sandbox_note` (`sandbox::refusal`), a
-//!   line runtime.py prints after the output, saying what was blocked and what is allowed.
+//! Result conventions of the model's `bash`:
+//! - exit code 1 from a read-only comparison command (`grep`, `rg`, `diff`, `cmp`, `test`, `[`) carries an `exit_note`;
+//! - a failed command whose output shows the sandbox refused it carries a `sandbox_note` (`sandbox::refusal`).
 
-use serde_json::Value;
+use ultron_json::JsonValue;
 
 /// Commands whose exit code 1 reports a result, and the note shown in place of the failure line.
 pub const NON_ERROR_EXIT_1: &[(&str, &str)] = &[
@@ -21,9 +16,8 @@ pub const NON_ERROR_EXIT_1: &[(&str, &str)] = &[
     ("[", "Condition is false"),
 ];
 
-/// The note for `exit_code` of `command`: exit code 1 of a simple pipeline (commands joined by `|` or `|&`, nothing
-/// else) whose last command is one of [`NON_ERROR_EXIT_1`]. Anything else (`;`, `&&`, `||`, `&`, a newline, a
-/// subshell or command substitution, a `!` negation) may have taken its status from another command: no note.
+/// The note for `exit_code` of `command`: exit code 1 of a simple pipeline whose last command is one of
+/// [`NON_ERROR_EXIT_1`].
 pub fn exit_note(command: &str, exit_code: Option<i32>) -> Option<&'static str> {
     if exit_code != Some(1) {
         return None;
@@ -37,7 +31,6 @@ pub fn exit_note(command: &str, exit_code: Option<i32>) -> Option<&'static str> 
         .map(|(_, note)| *note)
 }
 
-/// Characters that disqualify a command from being a simple pipeline when unquoted.
 const DISALLOWED_UNQUOTED: &[char] = &['`', ';', '\n', '(', ')', '{', '}'];
 
 fn is_disallowed_unquoted(character: char, next: Option<&char>) -> bool {
@@ -61,7 +54,11 @@ impl PipelineParser {
         }
     }
 
-    fn step(&mut self, character: char, characters: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<()> {
+    fn step(
+        &mut self,
+        character: char,
+        characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    ) -> Option<()> {
         if self.in_single {
             self.in_single = character != '\'';
             self.current.push(character);
@@ -142,7 +139,10 @@ impl PipelineParser {
         Some(())
     }
 
-    fn step_ampersand(&mut self, characters: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<()> {
+    fn step_ampersand(
+        &mut self,
+        characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    ) -> Option<()> {
         if self.current.ends_with(['>', '<']) || characters.peek() == Some(&'>') {
             self.current.push('&');
             return Some(());
@@ -170,7 +170,6 @@ impl PipelineParser {
     }
 }
 
-/// The commands of a simple pipeline, split on `|` outside quotes; None when `command` is anything more.
 fn pipeline_commands(command: &str) -> Option<Vec<String>> {
     let mut parser = PipelineParser::new();
     let mut characters = command.trim().chars().peekable();
@@ -180,54 +179,52 @@ fn pipeline_commands(command: &str) -> Option<Vec<String>> {
     parser.finish()
 }
 
-/// The program a simple command runs: its first word after `NAME=value` assignments, unquoted (a `!` negation,
-/// where exit code 1 means the command succeeded, is a word of its own and no comparison command).
 fn program_of(command: &str) -> Option<String> {
     let program = command.split_whitespace().find(|word| !is_assignment(word))?;
-    Some(program.trim_matches(|c| c == '\'' || c == '"').to_string())
+    Some(program.trim_matches(|ch| ch == '\'' || ch == '"').to_string())
 }
 
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !name.starts_with(|ch: char| ch.is_ascii_digit())
+            && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
     })
 }
 
-/// Adds the notes to a `bash` result (`output`) or a job snapshot (`text`) of `command`: `exit_note` when the
-/// command ended with a non-error exit 1, `sandbox_note` when it failed and `policy` (the sandbox in use, if any)
-/// refused it. A result still running, stopped or without an exit code gets neither.
-pub fn annotate(result: &mut Value, command: &str, policy: Option<&sandbox::Policy>) {
+/// Adds `exit_note` and `sandbox_note` to a `bash` result or job snapshot of `command`.
+pub fn annotate(result: &mut JsonValue, command: &str, policy: Option<&sandbox::Policy>) {
     let Some(object) = result.as_object_mut() else {
         return;
     };
-    let flag = |key: &str| object.get(key).and_then(Value::as_bool) == Some(true);
+    let flag = |key: &str| object.get(key).and_then(JsonValue::as_bool) == Some(true);
     if flag("running") || flag("cancelled") || flag("timed_out") {
         return;
     }
     if object
         .get("status")
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
         .is_some_and(|status| status != "completed")
     {
         return;
     }
+
     let exit_code = object
         .get("exit_code")
-        .and_then(Value::as_i64)
+        .and_then(JsonValue::as_i64)
         .and_then(|code| i32::try_from(code).ok());
     if let Some(note) = exit_note(command, exit_code) {
-        object.insert("exit_note".into(), note.into());
+        object.insert("exit_note".into(), JsonValue::from(note));
     }
+
     let Some(policy) = policy.filter(|_| exit_code.is_some_and(|code| code != 0)) else {
         return;
     };
     let output = ["output", "text"]
         .iter()
-        .find_map(|key| object.get(*key).and_then(Value::as_str))
+        .find_map(|key| object.get(key).and_then(JsonValue::as_str))
         .unwrap_or_default();
     if let Some(note) = sandbox::refusal::refusal_note(policy, output) {
-        object.insert("sandbox_note".into(), note.into());
+        object.insert("sandbox_note".into(), JsonValue::from(note));
     }
 }

@@ -8,12 +8,13 @@
 //! catalog) and the `ultron.transcript` updates (the format-4 lane runtime's ops, ids and `seq` numbers); for those the
 //! decoded lane-watch event sequence and the final transcript are compared instead.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use chord_delta::Decoder;
 use common::{HANG_GUARD, Home, assert_no_processes, processes_mentioning, provider, start_server, text_reply};
-use regex::Regex;
-use serde_json::{Map, Value, json};
+use ultron_regex::Regex;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -45,21 +46,26 @@ fn normalize(frames: &[(String, Value)], tmp: &str) -> Vec<(String, Value)> {
             Value::Object(map) => Value::Object(
                 map.iter()
                     .map(|(k, v)| (k.clone(), walk(v, Some(k), text)))
-                    .collect::<Map<_, _>>(),
+                    .collect::<Map>(),
             ),
             other => other.clone(),
         }
     }
     let mut text = |s: &str| -> String {
         let s = s.replace(tmp, "<TMP>").replace(&tmp_name, "<TMPNAME>");
-        let s = file_time.replace_all(&s, "<FILETIME>").into_owned();
-        let s = port.replace_all(&s, "127.0.0.1:<PORT>").into_owned();
-        uuid.replace_all(&s, |c: &regex::Captures<'_>| {
-            let id = c[0].to_string();
+        let s = file_time.replace_all(&s, "<FILETIME>");
+        let s = port.replace_all(&s, "127.0.0.1:<PORT>");
+        let mut out = String::with_capacity(s.len());
+        let mut last = 0;
+        for m in uuid.find_iter(&s) {
+            out.push_str(&s[last..m.start()]);
+            let id = m.as_str().to_string();
             let next = format!("<id:{}>", ids.len());
-            ids.entry(id).or_insert(next).clone()
-        })
-        .into_owned()
+            out.push_str(ids.entry(id).or_insert(next));
+            last = m.end();
+        }
+        out.push_str(&s[last..]);
+        out
     };
     frames
         .iter()
@@ -178,14 +184,14 @@ fn interleave_like(got: Vec<(String, Value)>, want: &[(String, Value)]) -> Vec<(
 }
 
 fn is_transcript_update(frame: &Value, transcript: Option<&str>) -> bool {
-    frame["type"] == "service_update" && transcript.is_some_and(|t| frame["subscriptionId"] == t)
+    frame.at("type") == "service_update" && transcript.is_some_and(|t| frame.at("subscriptionId") == t)
 }
 
 /// The subscription ID the client chose for `service` in these frames.
 fn subscription_for(frames: &[(String, Value)], service: &str) -> Option<String> {
     frames.iter().find_map(|(_, f)| {
-        let args = &f["call"]["args"];
-        (f["call"]["member"] == "subscribe" && args[1] == service).then(|| args[0].as_str().unwrap().to_string())
+        let args = f.at("call").at("args").as_value();
+        (f.at("call").at("member") == "subscribe" && args.idx(1) == service).then(|| args.idx(0).as_str().unwrap().to_string())
     })
 }
 
@@ -195,42 +201,42 @@ fn transcript_projection(frames: &[(String, Value)], transcript: &str) -> (Vec<V
     let mut state = Value::Null;
     let mut events = Vec::new();
     for (_, frame) in frames {
-        let ops = if frame["type"] == "response" && frame["result"]["serviceId"] == protocol::names::TRANSCRIPT {
-            frame["result"]["instances"][0]["members"][0]["ops"].clone()
+        let ops = if frame.at("type") == "response" && frame.at("result").at("serviceId") == protocol::names::TRANSCRIPT {
+            frame.at("result").at("instances").idx(0).at("members").idx(0).at("ops").clone()
         } else if is_transcript_update(frame, Some(transcript)) {
-            frame["update"]["ops"].clone()
+            frame.at("update").at("ops").clone()
         } else {
             continue;
         };
         let ops = decoder.decode(ops.as_array().unwrap()).unwrap();
         state = chord_delta::apply(state, ops).unwrap();
-        if !state["event"].is_null() {
-            let event = &state["event"];
-            let mut summary = json!({"type": event["type"]});
+        if !state.at("event").is_null() {
+            let event = state.at("event").as_value();
+            let mut summary = json!({"type": event.at("type")});
             // Rust-only: a `message_update` carries its frame and usage, not the message (protocol::watch::stream_fold), so
             // the recorded updates' role is not compared; every update is the assistant's.
-            if let Some(role) = event["message"]["role"].as_str()
-                && event["type"] != "message_update"
+            if let Some(role) = event.at("message").at("role").as_str()
+                && event.at("type") != "message_update"
             {
-                summary["role"] = json!(role);
+                summary.set("role", json!(role));
             }
-            if let Some(status) = event["status"].as_str() {
-                summary["status"] = json!(status);
+            if let Some(status) = event.at("status").as_str() {
+                summary.set("status", json!(status));
             }
             events.push(summary);
         }
     }
-    let snapshot = &state["snapshot"];
-    let messages: Vec<Value> = snapshot["transcript"]
+    let snapshot = state.at("snapshot").as_value();
+    let messages: Vec<Value> = snapshot.at("transcript")
         .as_array()
         .into_iter()
         .flatten()
-        .map(|e| json!({"role": e["message"]["role"], "content": e["message"]["content"]}))
+        .map(|e| json!({"role": e.at("message").at("role"), "content": e.at("message").at("content")}))
         .collect();
     let final_part = json!({
-        "messages": messages, "configuration": snapshot["configuration"],
-        "messageCount": snapshot["stats"]["messageCount"], "operation": snapshot["operation"],
-        "lastResult": snapshot["lastResult"]["status"], "usage": snapshot["stats"]["usage"],
+        "messages": messages, "configuration": snapshot.at("configuration"),
+        "messageCount": snapshot.at("stats").at("messageCount"), "operation": snapshot.at("operation"),
+        "lastResult": snapshot.at("lastResult").at("status"), "usage": snapshot.at("stats").at("usage"),
     });
     (events, final_part)
 }
@@ -244,21 +250,21 @@ fn comparable(frames: &[(String, Value)]) -> Vec<(String, Value)> {
         .filter(|(_, f)| !is_transcript_update(f, transcript.as_deref()))
         .map(|(dir, f)| {
             let mut f = f.clone();
-            if f["result"]["serviceId"] == protocol::names::TRANSCRIPT
-                && let Some(members) = f["result"]["instances"][0]["members"].as_array_mut()
+            if f.at("result").at("serviceId") == protocol::names::TRANSCRIPT
+                && let Some(members) = f.pointer_mut("/result/instances/0/members").and_then(Value::as_array_mut)
             {
                 // The snapshot's entries come from the session store, compared by `transcript_projection`.
                 for member in members {
-                    member["ops"] = json!("<transcript>");
+                    member.set("ops", json!("<transcript>"));
                 }
             }
-            if f["result"]["serviceId"] == protocol::names::MODELS
-                && let Some(members) = f["result"]["instances"][0]["members"].as_array_mut()
+            if f.at("result").at("serviceId") == protocol::names::MODELS
+                && let Some(members) = f.pointer_mut("/result/instances/0/members").and_then(Value::as_array_mut)
             {
                 for member in members {
-                    if member["kind"] == "state" {
-                        let value = &member["ops"][0][1];
-                        member["ops"] = json!({"configuration": value["configuration"], "refresh": value["refresh"]});
+                    if member.at("kind") == "state" {
+                        let ops_val = member.at("ops").idx(0).idx(1).clone();
+                        member.set("ops", json!({"configuration": ops_val.at("configuration"), "refresh": ops_val.at("refresh")}));
                     }
                 }
             }
@@ -281,14 +287,18 @@ fn renumber_all(frames: Vec<(String, Value)>) -> Vec<(String, Value)> {
 fn renumber(value: &Value, ids: &mut HashMap<String, String>) -> Value {
     let placeholder = Regex::new(r"<id:\d+>").unwrap();
     match value {
-        Value::String(s) => Value::String(
-            placeholder
-                .replace_all(s, |c: &regex::Captures<'_>| {
-                    let next = format!("<n:{}>", ids.len());
-                    ids.entry(c[0].to_string()).or_insert(next).clone()
-                })
-                .into_owned(),
-        ),
+        Value::String(s) => {
+            let mut out = String::with_capacity(s.len());
+            let mut last = 0;
+            for m in placeholder.find_iter(s) {
+                out.push_str(&s[last..m.start()]);
+                let next = format!("<n:{}>", ids.len());
+                out.push_str(ids.entry(m.as_str().to_string()).or_insert(next));
+                last = m.end();
+            }
+            out.push_str(&s[last..]);
+            Value::String(out)
+        }
         Value::Array(items) => Value::Array(items.iter().map(|v| renumber(v, ids)).collect()),
         Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), renumber(v, ids))).collect()),
         other => other.clone(),
@@ -297,9 +307,9 @@ fn renumber(value: &Value, ids: &mut HashMap<String, String>) -> Value {
 
 fn command_for(case: &Value, session_id: Option<String>) -> cli::client::runtime::ClientCommand {
     cli::client::runtime::ClientCommand {
-        session_id: if case["resume"] == true { session_id } else { None },
-        prompt: case["command"]["prompt"].as_str().map(str::to_string),
-        no_session: case["noSession"] == true,
+        session_id: if case.at("resume") == true { session_id } else { None },
+        prompt: case.at("command").at("prompt").as_str().map(str::to_string),
+        no_session: case.at("noSession") == true,
         ..Default::default()
     }
 }
@@ -325,11 +335,11 @@ fn server_logs(dir: &Path) -> String {
 
 #[test]
 fn cli_daemon_traffic_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../../daemon/fixtures/traffic.json")).unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../../daemon/fixtures/traffic.json")).unwrap();
     for recorded in fixture.as_array().unwrap() {
-        let name = recorded["name"].as_str().unwrap();
+        let name = recorded.at("name").as_str().unwrap();
         let case = recorded;
-        let replies = case["replies"]
+        let replies = case.at("replies")
             .as_array()
             .unwrap()
             .iter()
@@ -342,7 +352,7 @@ fn cli_daemon_traffic_matches_typescript() {
         let mut session_id = None;
         if case.get("setup").is_some() {
             let setup = cli::client::runtime::ClientCommand {
-                prompt: case["setup"]["prompt"].as_str().map(str::to_string),
+                prompt: case.at("setup").at("prompt").as_str().map(str::to_string),
                 ..Default::default()
             };
             match cli::client::runtime::run_client(&setup, &server.route())
@@ -366,11 +376,11 @@ fn cli_daemon_traffic_matches_typescript() {
         got.push(("result".into(), result.to_json()));
         server.stop();
         let got = normalize(&got, &tmp);
-        let want: Vec<(String, Value)> = recorded["frames"]
+        let want: Vec<(String, Value)> = recorded.at("frames")
             .as_array()
             .unwrap()
             .iter()
-            .map(|f| (f["dir"].as_str().unwrap().to_string(), f["frame"].clone()))
+            .map(|f| (f.at("dir").as_str().unwrap().to_string(), f.at("frame").clone()))
             .collect();
         // Transcript updates are compared by projection, so their count may differ: leave them out before
         // aligning the interleaving.

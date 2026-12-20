@@ -5,13 +5,15 @@ use std::fs;
 use std::path::Path;
 
 use knowledge::extract::{Extractor, language, vendored};
-use sha2::{Digest, Sha256};
-use walkdir::WalkDir;
+use ultron_hash::sha256;
 
 use crate::model::{
-    ArchLayer, CrossFunctionEdge, Error, FlowStep, FunctionEdge, OverlayEntry, OverlayKind, Provenance, SymbolEntry,
+    ArchLayer, CrossFunctionEdge, Error, FlowStep, FunctionEdge, OverlayEntry, OverlayKind, Provenance,
+    SymbolEntry,
 };
 use crate::spec::{ArchitectureSpec, ComponentRule};
+use crate::toml_parse::parse_toml;
+use crate::walk::walk_dir;
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 
@@ -64,13 +66,13 @@ pub fn discover_working_tree(
     let mut cross_function_edges = Vec::new();
     let mut static_overlays = Vec::new();
 
-    for entry in WalkDir::new(repo_root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|ent| !is_skipped_dir(ent.file_name().to_str().unwrap_or("")))
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
+    let entries = walk_dir(repo_root, |path, _| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        !is_skipped_dir(name)
+    });
+
+    for entry in entries {
+        if !entry.is_file() {
             continue;
         }
         let Ok(rel) = entry.path().strip_prefix(repo_root) else {
@@ -93,8 +95,12 @@ pub fn discover_working_tree(
             continue;
         };
 
-        let component_id =
-            resolve_component_for_path(&rel_path, existing_spec, &mut components, &mut alias_to_component);
+        let component_id = resolve_component_for_path(
+            &rel_path,
+            existing_spec,
+            &mut components,
+            &mut alias_to_component,
+        );
         let blob_sha = short_sha256(content.as_bytes());
         let extracted = extractor.extract(lang, &content);
 
@@ -117,16 +123,13 @@ pub fn discover_working_tree(
         let constructs: Vec<String> = extracted.constructs.into_iter().map(|con| con.kind).collect();
         let raw_calls = extracted.calls;
 
-        for module in &imports {
-            if let Some(target) = resolve_import_target(&component_id, &rel_path, module, &alias_to_component)
-                && target != component_id
-            {
-                raw_edges
-                    .entry((component_id.clone(), target))
-                    .or_default()
-                    .insert(rel_path.clone());
-            }
-        }
+        record_import_edges(
+            &component_id,
+            &rel_path,
+            &imports,
+            &alias_to_component,
+            &mut raw_edges,
+        );
 
         collect_static_overlays(
             &component_id,
@@ -226,63 +229,101 @@ fn seed_components(
 ) -> BTreeMap<String, DiscoveredComponent> {
     let mut out = BTreeMap::new();
     if let Some(spec) = existing_spec {
-        for rule in &spec.components {
-            let root_path = rule
-                .paths
-                .first()
-                .map_or_else(|| rule.id.clone(), |glob| glob.trim_end_matches("/**").to_string());
-            out.insert(
-                rule.id.clone(),
-                DiscoveredComponent {
-                    id: rule.id.clone(),
-                    name: rule.name.clone(),
-                    layer: rule.layer,
-                    description: rule.description.clone(),
-                    root_path,
-                    file_paths: Vec::new(),
-                    symbols: Vec::new(),
-                    function_edges: Vec::new(),
-                },
-            );
-        }
+        seed_from_spec(spec, &mut out);
     }
 
     for folder in ["crates", "packages", "apps", "services"] {
-        let dir = repo_root.join(folder);
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if !entry.path().is_dir() {
-                continue;
-            }
-            let dir_name = entry.file_name().to_string_lossy().into_owned();
-            let id = format!("component.{}", sanitize_id(&dir_name));
-            if out.contains_key(&id) {
-                continue;
-            }
-            let root_path = format!("{folder}/{dir_name}");
-            let description = read_component_description(&entry.path())
-                .unwrap_or_else(|| format!("Auto-discovered component rooted at `{root_path}`."));
-            out.insert(
-                id.clone(),
-                DiscoveredComponent {
-                    id,
-                    name: humanize_name(&dir_name),
-                    layer: classify_layer(&dir_name, &root_path),
-                    description,
-                    root_path,
-                    file_paths: Vec::new(),
-                    symbols: Vec::new(),
-                    function_edges: Vec::new(),
-                },
-            );
-        }
+        seed_from_workspace_dir(repo_root, folder, &mut out);
     }
     out
 }
 
-fn build_alias_map(repo_root: &Path, components: &BTreeMap<String, DiscoveredComponent>) -> BTreeMap<String, String> {
+fn seed_from_spec(
+    spec: &ArchitectureSpec,
+    out: &mut BTreeMap<String, DiscoveredComponent>,
+) {
+    for rule in &spec.components {
+        let root_path = rule
+            .paths
+            .first()
+            .map_or_else(
+                || rule.id.clone(),
+                |glob| glob.trim_end_matches("/**").to_string(),
+            );
+        let comp = DiscoveredComponent {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            layer: rule.layer,
+            description: rule.description.clone(),
+            root_path,
+            file_paths: Vec::new(),
+            symbols: Vec::new(),
+            function_edges: Vec::new(),
+        };
+        out.insert(rule.id.clone(), comp);
+    }
+}
+
+fn seed_from_workspace_dir(
+    repo_root: &Path,
+    folder: &str,
+    out: &mut BTreeMap<String, DiscoveredComponent>,
+) {
+    let dir = repo_root.join(folder);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let id = format!("component.{}", sanitize_id(&dir_name));
+        if out.contains_key(&id) {
+            continue;
+        }
+        let root_path = format!("{folder}/{dir_name}");
+        let description = read_component_description(&entry.path())
+            .unwrap_or_else(|| format!("Auto-discovered component rooted at `{root_path}`."));
+        let comp = DiscoveredComponent {
+            id: id.clone(),
+            name: humanize_name(&dir_name),
+            layer: classify_layer(&dir_name, &root_path),
+            description,
+            root_path,
+            file_paths: Vec::new(),
+            symbols: Vec::new(),
+            function_edges: Vec::new(),
+        };
+        out.insert(id, comp);
+    }
+}
+
+fn record_import_edges(
+    component_id: &str,
+    rel_path: &str,
+    imports: &[String],
+    aliases: &BTreeMap<String, String>,
+    raw_edges: &mut BTreeMap<(String, String), BTreeSet<String>>,
+) {
+    for module in imports {
+        let Some(target) = resolve_import_target(component_id, rel_path, module, aliases) else {
+            continue;
+        };
+        if target == component_id {
+            continue;
+        }
+        raw_edges
+            .entry((component_id.to_string(), target))
+            .or_default()
+            .insert(rel_path.to_string());
+    }
+}
+
+fn build_alias_map(
+    repo_root: &Path,
+    components: &BTreeMap<String, DiscoveredComponent>,
+) -> BTreeMap<String, String> {
     let mut aliases = BTreeMap::new();
     for comp in components.values() {
         let folder_name = comp.root_path.rsplit('/').next().unwrap_or(&comp.root_path);
@@ -290,17 +331,21 @@ fn build_alias_map(repo_root: &Path, components: &BTreeMap<String, DiscoveredCom
         aliases.insert(folder_name.replace('-', "_"), comp.id.clone());
         let cargo_toml = repo_root.join(&comp.root_path).join("Cargo.toml");
         if let Ok(text) = fs::read_to_string(&cargo_toml)
-            && let Ok(parsed) = toml::from_str::<toml::Value>(&text)
+            && let Ok(parsed) = parse_toml(&text)
         {
             if let Some(pkg) = parsed
                 .get("package")
-                .and_then(|p| p.get("name"))
-                .and_then(|n| n.as_str())
+                .and_then(|pkg| pkg.get("name"))
+                .and_then(|name| name.as_str())
             {
                 aliases.insert(pkg.to_string(), comp.id.clone());
                 aliases.insert(pkg.replace('-', "_"), comp.id.clone());
             }
-            if let Some(lib) = parsed.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()) {
+            if let Some(lib) = parsed
+                .get("lib")
+                .and_then(|lib| lib.get("name"))
+                .and_then(|name| name.as_str())
+            {
                 aliases.insert(lib.to_string(), comp.id.clone());
             }
         }
@@ -319,25 +364,29 @@ fn collect_cargo_manifest_edges(
         let Ok(text) = fs::read_to_string(repo_root.join(&rel_manifest)) else {
             continue;
         };
-        let Ok(parsed) = toml::from_str::<toml::Value>(&text) else {
+        let Ok(parsed) = parse_toml(&text) else {
             continue;
         };
-        let Some(deps) = parsed.get("dependencies").and_then(|d| d.as_table()) else {
+
+        let Some(deps) = parsed.get("dependencies").and_then(|d| d.as_object()) else {
             continue;
         };
-        for (dep_key, dep_val) in deps {
+
+        for (dep_key, dep_val) in deps.iter() {
             let pkg_name = dep_val
                 .get("package")
-                .and_then(|p| p.as_str())
+                .and_then(|pkg| pkg.as_str())
                 .unwrap_or(dep_key.as_str());
-            if let Some(target_id) = aliases.get(pkg_name).or_else(|| aliases.get(dep_key))
-                && target_id != &comp.id
-            {
-                raw_edges
-                    .entry((comp.id.clone(), target_id.clone()))
-                    .or_default()
-                    .insert(rel_manifest.clone());
+            let Some(target_id) = aliases.get(pkg_name).or_else(|| aliases.get(dep_key)) else {
+                continue;
+            };
+            if target_id == &comp.id {
+                continue;
             }
+            raw_edges
+                .entry((comp.id.clone(), target_id.clone()))
+                .or_default()
+                .insert(rel_manifest.clone());
         }
     }
 }
@@ -363,18 +412,19 @@ fn resolve_component_for_path(
     }
 
     let segments: Vec<&str> = rel_path.split('/').collect();
-    let (group_name, root_path) = if segments.len() >= 4 && segments[0] == "api" && segments[1] == "lib" {
-        (
-            format!("api-{}", segments[3]),
-            format!("api/lib/{}/{}", segments[2], segments[3]),
-        )
-    } else if segments.len() >= 2 && segments[0] == "src" {
-        (segments[1].to_string(), format!("src/{}", segments[1]))
-    } else if segments.len() >= 2 {
-        (segments[0].to_string(), segments[0].to_string())
-    } else {
-        ("root".to_string(), ".".to_string())
-    };
+    let (group_name, root_path) =
+        if segments.len() >= 4 && segments[0] == "api" && segments[1] == "lib" {
+            (
+                format!("api-{}", segments[3]),
+                format!("api/lib/{}/{}", segments[2], segments[3]),
+            )
+        } else if segments.len() >= 2 && segments[0] == "src" {
+            (segments[1].to_string(), format!("src/{}", segments[1]))
+        } else if segments.len() >= 2 {
+            (segments[0].to_string(), segments[0].to_string())
+        } else {
+            ("root".to_string(), ".".to_string())
+        };
     let id = format!("component.{}", sanitize_id(&group_name));
     components.entry(id.clone()).or_insert_with(|| {
         aliases.insert(group_name.clone(), id.clone());
@@ -399,7 +449,10 @@ fn resolve_import_target(
     module: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Option<String> {
-    if module.starts_with("crate::") || module.starts_with("self::") || module.starts_with("super::") {
+    if module.starts_with("crate::")
+        || module.starts_with("self::")
+        || module.starts_with("super::")
+    {
         return None;
     }
     let root_ident = module
@@ -437,60 +490,100 @@ fn collect_static_overlays(
     for (idx, line) in content.lines().enumerate() {
         let line_no = (idx as i64) + 1;
         let trimmed = line.trim();
+
         if let Some(route) = extract_route_literal(trimmed) {
-            let symbol_id = enclosing_symbol(symbols, line_no).map(|s| s.id.clone());
-            overlays.push(OverlayEntry {
-                id: format!("flow:{rel_path}:{line_no}"),
-                component_id: component_id.to_string(),
-                symbol_id,
-                blob_sha: blob_sha.to_string(),
-                kind: OverlayKind::BackendFlow,
-                provenance: Provenance::Resolved,
-                capture_mode: None,
-                stubbed_deps: Vec::new(),
-                title: format!("Route {route}"),
-                route_or_command: route.clone(),
-                asset_path: None,
-                bboxes: Vec::new(),
-                flow_steps: vec![
-                    FlowStep {
-                        kind: "route".to_string(),
-                        label: route,
-                        file: rel_path.to_string(),
-                        line: line_no,
-                    },
-                    FlowStep {
-                        kind: "handler".to_string(),
-                        label: enclosing_symbol(symbols, line_no)
-                            .map_or_else(|| "handler".to_string(), |s| s.name.clone()),
-                        file: rel_path.to_string(),
-                        line: line_no,
-                    },
-                ],
-                cli_flags: Vec::new(),
-                stale: false,
-            });
+            overlays.push(build_route_overlay(
+                component_id,
+                rel_path,
+                blob_sha,
+                line_no,
+                route,
+                symbols,
+            ));
         }
+
         if trimmed.contains("names: &[") && rel_path.contains("cli") {
             let cmd_name = extract_first_quoted(trimmed).unwrap_or_else(|| "cli".to_string());
-            overlays.push(OverlayEntry {
-                id: format!("cli:{rel_path}:{line_no}"),
-                component_id: component_id.to_string(),
-                symbol_id: enclosing_symbol(symbols, line_no).map(|s| s.id.clone()),
-                blob_sha: blob_sha.to_string(),
-                kind: OverlayKind::CliSnapshot,
-                provenance: Provenance::Resolved,
-                capture_mode: None,
-                stubbed_deps: Vec::new(),
-                title: format!("ultron {cmd_name}"),
-                route_or_command: format!("ultron {cmd_name} --help"),
-                asset_path: None,
-                bboxes: Vec::new(),
-                flow_steps: Vec::new(),
-                cli_flags: vec!["--help".to_string()],
-                stale: false,
-            });
+            overlays.push(build_cli_overlay(
+                component_id,
+                rel_path,
+                blob_sha,
+                line_no,
+                &cmd_name,
+                symbols,
+            ));
         }
+    }
+}
+
+fn build_route_overlay(
+    component_id: &str,
+    rel_path: &str,
+    blob_sha: &str,
+    line_no: i64,
+    route: String,
+    symbols: &[SymbolEntry],
+) -> OverlayEntry {
+    let enclosing = enclosing_symbol(symbols, line_no);
+    let symbol_id = enclosing.map(|sym| sym.id.clone());
+    let handler_label = enclosing.map_or_else(|| "handler".to_string(), |sym| sym.name.clone());
+
+    let route_step = FlowStep {
+        kind: "route".to_string(),
+        label: route.clone(),
+        file: rel_path.to_string(),
+        line: line_no,
+    };
+    let handler_step = FlowStep {
+        kind: "handler".to_string(),
+        label: handler_label,
+        file: rel_path.to_string(),
+        line: line_no,
+    };
+
+    OverlayEntry {
+        id: format!("flow:{rel_path}:{line_no}"),
+        component_id: component_id.to_string(),
+        symbol_id,
+        blob_sha: blob_sha.to_string(),
+        kind: OverlayKind::BackendFlow,
+        provenance: Provenance::Resolved,
+        capture_mode: None,
+        stubbed_deps: Vec::new(),
+        title: format!("Route {route}"),
+        route_or_command: route,
+        asset_path: None,
+        bboxes: Vec::new(),
+        flow_steps: vec![route_step, handler_step],
+        cli_flags: Vec::new(),
+        stale: false,
+    }
+}
+
+fn build_cli_overlay(
+    component_id: &str,
+    rel_path: &str,
+    blob_sha: &str,
+    line_no: i64,
+    cmd_name: &str,
+    symbols: &[SymbolEntry],
+) -> OverlayEntry {
+    OverlayEntry {
+        id: format!("cli:{rel_path}:{line_no}"),
+        component_id: component_id.to_string(),
+        symbol_id: enclosing_symbol(symbols, line_no).map(|sym| sym.id.clone()),
+        blob_sha: blob_sha.to_string(),
+        kind: OverlayKind::CliSnapshot,
+        provenance: Provenance::Resolved,
+        capture_mode: None,
+        stubbed_deps: Vec::new(),
+        title: format!("ultron {cmd_name}"),
+        route_or_command: format!("ultron {cmd_name} --help"),
+        asset_path: None,
+        bboxes: Vec::new(),
+        flow_steps: Vec::new(),
+        cli_flags: vec!["--help".to_string()],
+        stale: false,
     }
 }
 
@@ -513,7 +606,11 @@ fn extract_route_literal(trimmed: &str) -> Option<String> {
         return None;
     }
     let quoted = extract_first_quoted(trimmed)?;
-    if quoted.starts_with('/') { Some(quoted) } else { None }
+    if quoted.starts_with('/') {
+        Some(quoted)
+    } else {
+        None
+    }
 }
 
 fn extract_first_quoted(text: &str) -> Option<String> {
@@ -530,8 +627,12 @@ fn extract_first_quoted(text: &str) -> Option<String> {
 
 fn read_component_description(dir: &Path) -> Option<String> {
     let cargo = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    let value: toml::Value = toml::from_str(&cargo).ok()?;
-    value.get("package")?.get("description")?.as_str().map(str::to_string)
+    let value = parse_toml(&cargo).ok()?;
+    value
+        .get("package")?
+        .get("description")?
+        .as_str()
+        .map(str::to_string)
 }
 
 pub(crate) fn classify_layer(name: &str, root_path: &str) -> ArchLayer {
@@ -643,7 +744,7 @@ fn humanize_name(name: &str) -> String {
 }
 
 fn short_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+    let digest = sha256(bytes);
     let mut hex = String::with_capacity(16);
     for byte in &digest[..8] {
         use std::fmt::Write;
@@ -658,7 +759,8 @@ fn append_file_call_edges(
     calls: &[knowledge::extract::Call],
     out: &mut Vec<FunctionEdge>,
 ) {
-    let by_name: BTreeMap<&str, &SymbolEntry> = symbols.iter().map(|s| (s.name.as_str(), s)).collect();
+    let by_name: BTreeMap<&str, &SymbolEntry> =
+        symbols.iter().map(|sym| (sym.name.as_str(), sym)).collect();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for call in calls {
         let Some(caller_name) = call.caller.as_deref() else {

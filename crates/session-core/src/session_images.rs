@@ -2,9 +2,10 @@
 //! session's output directory, provider keys as chat requests resolve them (auth.json, models.json, the environment)
 //! and HTTP through the session environment's proxies.
 
+use crate::json_ext::JsonExt;
 use crate::compose::Config;
 use kernel_apis::{ImagesConfig, ImagesModule};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 

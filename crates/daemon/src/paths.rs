@@ -26,7 +26,7 @@ pub fn ensure_private_directory(directory: &Path) -> io::Result<()> {
             directory.display()
         )));
     }
-    if meta.uid() != rustix::process::getuid().as_raw() {
+    if meta.uid() != proc_shim::getuid() {
         return Err(io::Error::other(format!(
             "Unix socket directory is not owned by the current user: {}",
             directory.display()

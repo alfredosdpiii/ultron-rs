@@ -39,10 +39,7 @@ fn claude_root_env(var: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)
         && let Ok(command) = self_command(var)
     {
         let parts: Vec<String> = std::iter::once(command.command).chain(command.args).collect();
-        env.push((
-            SELF_COMMAND_ENV.into(),
-            serde_json::to_string(&parts).expect("strings serialize"),
-        ));
+        env.push((SELF_COMMAND_ENV.into(), ultron_json::to_json_string(&parts)));
     }
     env
 }

@@ -4,25 +4,20 @@ version.workspace = true
 description = "Ultron settings, auth.json, project trust and agent paths, file-compatible with the TypeScript product"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "config"
 
 [dependencies]
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+model-scope = { package = "ultron-model-scope", path = "../model-scope" }
+proc_shim = { path = "../../ffi/proc_shim" }
+signals = { package = "ultron-signals", path = "../signals" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-loki.workspace = true
-review = { package = "ultron-review", path = "../review" }
-tempfile = "=3.27.0"
 
 [[test]]
 name = "it"
@@ -32,7 +27,6 @@ path = "tests/it.rs"
 name = "own_executable"
 path = "tests/own_executable.rs"
 
-# Sets the process-wide settings defaults once: in `it` it leaked into every later settings test.
 [[test]]
 name = "process_defaults"
 path = "tests/process_defaults.rs"

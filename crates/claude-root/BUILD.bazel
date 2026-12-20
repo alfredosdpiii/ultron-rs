@@ -1,0 +1,34 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "claude_root",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/agent:agent",
+        "//crates/ai:ai",
+        "//crates/config:config",
+        "//crates/delegation:delegation",
+        "//crates/durable:durable",
+        "//crates/harness:harness",
+        "//crates/herdr:herdr",
+        "//crates/host:host",
+        "//crates/jsrt:jsrt",
+        "//crates/kernel:kernel",
+        "//crates/kernel-apis:kernel_apis",
+        "//crates/lanes:lanes",
+        "//crates/mcp:mcp",
+        "//crates/resources:resources",
+        "//crates/session-core:session_core",
+        "//crates/session-journal:session_journal",
+        "//crates/signals:signals",
+        "//crates/usage:usage",
+        "//ffi/proc_shim:proc_shim",
+        "//libs/ultron_async:ultron_async",
+        "//libs/ultron_json:ultron_json",
+        "//libs/ultron_loki:loki",
+        "//libs/ultron_regex:ultron_regex",
+    ],
+)

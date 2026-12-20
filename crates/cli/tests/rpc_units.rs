@@ -2,11 +2,12 @@
 //! of `ultron-native-rpc.test.ts`, `rpc-client-process-exit`,
 //! `rpc-client-clear-queue` / `rpc-client-clone` (client).
 
+use crate::json_ext::JsonExt;
 use cli::rpc::client::{RpcClient, RpcClientOptions};
 use cli::rpc::events::{RpcEventTranslator, frame_to_assistant_message_event, queue_update};
 use cli::rpc::jsonl::{JsonlLines, serialize_json_line};
 use protocol::watch::{QueueKind, WatchEvent};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 #[test]
 fn cli_rpc_jsonl_keeps_unicode_separators() {
@@ -16,7 +17,7 @@ fn cli_rpc_jsonl_keeps_unicode_separators() {
     let lines: Vec<String> = JsonlLines::new(line.as_bytes()).map(Result::unwrap).collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(
-        serde_json::from_str::<Value>(&lines[0]).unwrap(),
+        ultron_json::parse(&lines[0]).unwrap(),
         json!({"text": "a\u{2028}b\u{2029}c"})
     );
 }
@@ -60,14 +61,14 @@ fn cli_rpc_translator_reconstructs_turn_and_agent_boundaries() {
         watch(json!({"type": "message_end", "runId": "r1", "message": user})),
         watch(json!({"type": "message_start", "runId": "r1", "message": assistant()})),
         watch(
-            json!({"type": "message_update", "runId": "r1", "usage": assistant()["usage"],
+            json!({"type": "message_update", "runId": "r1", "usage": assistant().at("usage"),
             "frame": {"type": "text_delta", "contentIndex": 0, "delta": "ok", "partial": assistant()}}),
         ),
         watch(json!({"type": "message_end", "runId": "r1", "message": assistant()})),
         watch(json!({"type": "run_end", "runId": "r1", "status": "completed", "endedAt": 1})),
     ];
     let lines: Vec<Value> = events.into_iter().flat_map(|e| translator.translate(e)).collect();
-    let types: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    let types: Vec<&str> = lines.iter().map(|l| l.at("type").as_str().unwrap()).collect();
     assert_eq!(
         types,
         [
@@ -84,15 +85,15 @@ fn cli_rpc_translator_reconstructs_turn_and_agent_boundaries() {
         ]
     );
     assert_eq!(
-        lines[5]["assistantMessageEvent"],
+        lines[5].at("assistantMessageEvent"),
         json!({"type": "text_delta", "contentIndex": 0, "delta": "ok"})
     );
     assert_eq!(
         lines[7],
         json!({"type": "turn_end", "message": assistant(), "toolResults": []})
     );
-    assert_eq!(lines[8]["messages"], json!([user, assistant()]));
-    assert_eq!(lines[8]["willRetry"], false);
+    assert_eq!(lines[8].at("messages"), json!([user, assistant()]));
+    assert_eq!(lines[8].at("willRetry"), false);
 }
 
 #[test]
@@ -102,12 +103,12 @@ fn cli_rpc_translator_reports_a_failed_run_as_an_error_message() {
     let lines = translator.translate(watch(
         json!({"type": "run_end", "runId": "r1", "status": "failed", "error": {"message": "No API key"}, "endedAt": 7}),
     ));
-    let types: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    let types: Vec<&str> = lines.iter().map(|l| l.at("type").as_str().unwrap()).collect();
     assert_eq!(types, ["message_start", "message_end", "agent_end", "agent_settled"]);
-    assert_eq!(lines[0]["message"]["errorMessage"], "No API key");
-    assert_eq!(lines[0]["message"]["provider"], "ultron");
-    assert_eq!(lines[0]["message"]["timestamp"], 7);
-    assert_eq!(lines[2]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(lines[0].at("message").at("errorMessage"), "No API key");
+    assert_eq!(lines[0].at("message").at("provider"), "ultron");
+    assert_eq!(lines[0].at("message").at("timestamp"), 7);
+    assert_eq!(lines[2].at("messages").as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -185,8 +186,8 @@ fn cli_rpc_frames_drop_partials() {
     );
 }
 
-fn script_client(script: &str) -> (tempfile::TempDir, RpcClient) {
-    let dir = tempfile::tempdir().unwrap();
+fn script_client(script: &str) -> (crate::test_temp::TempDir, RpcClient) {
+    let dir = crate::test_temp::tempdir().unwrap();
     let path = dir.path().join("child.sh");
     std::fs::write(&path, script).unwrap();
     let client = RpcClient::start(&RpcClientOptions {
@@ -229,8 +230,8 @@ done
     assert_eq!(client.clone_session().unwrap(), json!({"cancelled": false}));
     assert_eq!(client.get_state().unwrap_err(), "nope");
     let sent: Vec<&Value> = client.transcript.iter().collect();
-    assert_eq!(sent[0]["id"], "req_1");
-    assert_eq!(sent[1]["id"], "req_2");
+    assert_eq!(sent[0].at("id"), "req_1");
+    assert_eq!(sent[1].at("id"), "req_2");
     assert_eq!(client.stop(), Some(0));
 }
 
@@ -247,7 +248,7 @@ fn cli_rpc_watch_events_become_rpc_events() {
         json!({"type": "message_end", "lane": "main", "runId": "r1", "message": {"role": "user"}}),
     ));
     let ended = translator.translate(watch(json!({"type": "run_end", "runId": "r1", "status": "completed"})));
-    assert_eq!(ended[0]["messages"], json!([{"role": "user"}]));
+    assert_eq!(ended[0].at("messages"), json!([{"role": "user"}]));
     // AgentSession's summarization retry events pass through as they are, without the lane.
     assert_eq!(
         translate(
@@ -278,15 +279,15 @@ fn cli_rpc_watch_events_become_rpc_events() {
     );
     // Only a failed run carries its error; an aborted one ends without.
     let failed = translate(json!({"type": "run_end", "status": "failed", "error": {"message": "boom"}, "endedAt": 5}));
-    assert_eq!(failed[0]["message"]["errorMessage"], "boom");
-    assert_eq!(failed[0]["message"]["timestamp"], 5);
+    assert_eq!(failed[0].at("message").at("errorMessage"), "boom");
+    assert_eq!(failed[0].at("message").at("timestamp"), 5);
     let aborted = translate(json!({"type": "run_end", "status": "aborted", "endedAt": 6}));
-    assert_eq!(aborted[0]["type"], "agent_end");
+    assert_eq!(aborted[0].at("type"), "agent_end");
     // A tool call's start frame names the call; queue items show their text; the name event is not RPC's.
     let start = json!({"type": "message_update", "lane": "main", "runId": "r1", "message": {"role": "assistant", "usage": {}},
         "frame": {"type": "toolcall_start", "contentIndex": 0, "id": "t1", "toolName": "rlm"}});
     assert_eq!(
-        translate(start)[0]["assistantMessageEvent"],
+        translate(start)[0].at("assistantMessageEvent"),
         json!({"type": "toolcall_start", "contentIndex": 0, "id": "t1", "toolName": "rlm"})
     );
     let queued = json!({"type": "queue_update", "lane": "main", "queues": [

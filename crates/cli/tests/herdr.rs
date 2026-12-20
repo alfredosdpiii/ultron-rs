@@ -3,11 +3,12 @@
 //! --print-config`. herdr is a FAKE unix socket in a temp dir (HERDR_* injected into the spawned ultron); the real
 //! herdr socket and the real `claude` are never used, no provider is reached (a scripted 127.0.0.1 server).
 
+use crate::json_ext::JsonExt;
 use crate::common;
 use crate::executable_support;
 use crate::tui_harness;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -45,8 +46,8 @@ impl FakeHerdr {
                 {
                     continue;
                 }
-                let request: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}"));
-                let _ = writeln!(stream, "{}", json!({"id": request["id"], "result": {}}));
+                let request: Value = ultron_json::from_json_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}"));
+                let _ = writeln!(stream, "{}", json!({"id": request.at("id"), "result": {}}));
                 seen.0.lock().unwrap().1.push(request);
                 seen.1.notify_all();
             }
@@ -77,12 +78,12 @@ impl FakeHerdr {
 
     fn wait_state(&self, from: usize, state: &str) -> usize {
         self.wait(from, state, |l| {
-            l["method"] == "pane.report_agent" && l["params"]["state"] == state
+            l.at("method") == "pane.report_agent" && l.at("params").at("state") == state
         })
     }
 
     fn wait_method(&self, from: usize, method: &str) -> usize {
-        self.wait(from, method, |l| l["method"] == method)
+        self.wait(from, method, |l| l.at("method") == method)
     }
 }
 
@@ -125,14 +126,14 @@ fn herdr_tui(root: &Path, port: u16, socket: &Path) -> Tui {
 fn check_common(lines: &[Value]) {
     let mut last = 0;
     for line in lines {
-        let params = &line["params"];
-        assert_eq!(params["pane_id"], "w1:t2:p3", "{line}");
-        assert_eq!(params["source"], "ultron", "{line}");
-        assert_eq!(params["agent"], "ultron", "{line}");
-        let seq = params["seq"].as_u64().unwrap();
+        let params = line.at("params").as_value();
+        assert_eq!(params.at("pane_id"), "w1:t2:p3", "{line}");
+        assert_eq!(params.at("source"), "ultron", "{line}");
+        assert_eq!(params.at("agent"), "ultron", "{line}");
+        let seq = params.at("seq").as_u64().unwrap();
         assert!(seq > last, "seq not increasing: {lines:#?}");
         last = seq;
-        let id = line["id"].as_str().unwrap();
+        let id = line.at("id").as_str().unwrap();
         let parts: Vec<&str> = id.split(':').collect();
         assert!(parts.len() == 3 && parts[0] == "ultron" && parts[2].len() == 6, "{id}");
     }
@@ -141,14 +142,14 @@ fn check_common(lines: &[Value]) {
 fn states(lines: &[Value]) -> Vec<String> {
     lines
         .iter()
-        .filter(|l| l["method"] == "pane.report_agent")
-        .map(|l| l["params"]["state"].as_str().unwrap().to_string())
+        .filter(|l| l.at("method") == "pane.report_agent")
+        .map(|l| l.at("params").at("state").as_str().unwrap().to_string())
         .collect()
 }
 
 #[test]
 fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("herdr.sock");
     let herdr = FakeHerdr::start(&socket);
     let mock = Mock::start(
@@ -163,11 +164,11 @@ fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release()
     let root = tui.root().display().to_string();
     let session = herdr.wait_method(0, "pane.report_agent_session");
     let line = herdr.lines()[session].clone();
-    let id = line["params"]["agent_session_id"].as_str().unwrap().to_string();
-    let path = line["params"]["agent_session_path"].as_str().unwrap().to_string();
-    assert_eq!(line["params"]["session_start_source"], "startup");
+    let id = line.at("params").at("agent_session_id").as_str().unwrap().to_string();
+    let path = line.at("params").at("agent_session_path").as_str().unwrap().to_string();
+    assert_eq!(line.at("params").at("session_start_source"), "startup");
     assert_eq!(
-        line["params"]["resume_argv"],
+        line.at("params").at("resume_argv"),
         json!([
             "env",
             format!("ULTRON_SERVER_DIR={root}/server"),
@@ -180,12 +181,12 @@ fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release()
     assert!(path.ends_with(".jsonl") && path.starts_with(&root), "{path}");
     let idle = herdr.wait_state(session, "idle");
     // The state report carries the session too.
-    assert_eq!(herdr.lines()[idle]["params"]["agent_session_id"], json!(id));
+    assert_eq!(herdr.lines()[idle].at("params").at("agent_session_id"), json!(id));
     herdr.wait(0, "first metadata", |l| {
-        l["method"] == "pane.report_metadata"
-            && l["params"]["display_agent"] == "Ultron"
-            && l["params"]["tokens"]["model"] == "claude-sonnet-4-5"
-            && l["params"]["tokens"]["cost"] == "$0.000"
+        l.at("method") == "pane.report_metadata"
+            && l.at("params").at("display_agent") == "Ultron"
+            && l.at("params").at("tokens").at("model") == "claude-sonnet-4-5"
+            && l.at("params").at("tokens").at("cost") == "$0.000"
     });
 
     tui.wait("ultron v");
@@ -193,14 +194,14 @@ fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release()
     tui.send_keys(&["Enter"]);
     let working = herdr.wait_state(idle + 1, "working");
     let idle = herdr.wait_state(working + 1, "idle");
-    assert_eq!(herdr.lines()[idle]["params"].get("message"), None);
+    assert_eq!(herdr.lines()[idle].at("params").get("message"), None);
     tui.wait("Done.");
     // The session's name (the naming call), its context use and cost arrive as metadata.
     herdr.wait(working, "metadata after the run", |l| {
-        l["method"] == "pane.report_metadata"
-            && l["params"]["title"] == "Herdr greeting chat"
-            && l["params"]["tokens"]["ctx"].as_str().is_some_and(|c| c.ends_with('%'))
-            && l["params"]["tokens"]["cost"]
+        l.at("method") == "pane.report_metadata"
+            && l.at("params").at("title") == "Herdr greeting chat"
+            && l.at("params").at("tokens").at("ctx").as_str().is_some_and(|c| c.ends_with('%'))
+            && l.at("params").at("tokens").at("cost")
                 .as_str()
                 .is_some_and(|c| c.starts_with('$'))
     });
@@ -210,7 +211,7 @@ fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release()
     let working = herdr.wait_state(idle + 1, "working");
     let blocked = herdr.wait_state(working + 1, "blocked");
     assert_eq!(
-        herdr.lines()[blocked]["params"]["message"],
+        herdr.lines()[blocked].at("params").at("message"),
         "Should I also update the docs?"
     );
     tui.wait("update the docs?");
@@ -225,11 +226,11 @@ fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release()
     assert_eq!(states(&lines), ["idle", "working", "idle", "working", "blocked"]);
     let sessions = lines
         .iter()
-        .filter(|l| l["method"] == "pane.report_agent_session")
+        .filter(|l| l.at("method") == "pane.report_agent_session")
         .count();
     assert_eq!(sessions, 1);
     // Metadata is coalesced: a handful of reports, not one per event.
-    let metadata = lines.iter().filter(|l| l["method"] == "pane.report_metadata").count();
+    let metadata = lines.iter().filter(|l| l.at("method") == "pane.report_metadata").count();
     assert!((1..=8).contains(&metadata), "{metadata} metadata reports: {lines:#?}");
 }
 
@@ -237,7 +238,7 @@ fn cli_herdr_tui_session_lifecycle_reports_session_states_metadata_and_release()
 /// durable server again), never a plain `ultron --session` that would run a foreground server on its directory.
 #[test]
 fn cli_herdr_durable_tui_resumes_through_ultron_durable() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("herdr.sock");
     let herdr = FakeHerdr::start(&socket);
     let mock = Mock::start(Vec::new(), None);
@@ -254,9 +255,9 @@ fn cli_herdr_durable_tui_resumes_through_ultron_durable() {
     let tui = Tui::start_at(&tmp.0, mock.port, 100, 30, &["durable"], &borrowed(&env));
     let session = herdr.wait_method(0, "pane.report_agent_session");
     let line = herdr.lines()[session].clone();
-    let id = line["params"]["agent_session_id"].as_str().unwrap().to_string();
+    let id = line.at("params").at("agent_session_id").as_str().unwrap().to_string();
     assert_eq!(
-        line["params"]["resume_argv"],
+        line.at("params").at("resume_argv"),
         json!([
             "env",
             format!("ULTRON_SERVER_DIR={root}/server"),
@@ -293,17 +294,20 @@ fn cli_herdr_durable_tui_resumes_through_ultron_durable() {
 
 #[test]
 fn cli_herdr_socket_that_never_accepts_does_not_hold_the_tui() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("herdr.sock");
     // A stuck herdr: listening with a backlog of 0, never accepting, its one queued connection taken, so every
     // connect to it waits (until the reporter's connect timeout, on the reporter's thread). A report sent from the
     // main or render thread without that timeout would hold the TUI here forever.
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-    let listener =
-        rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None).unwrap();
-    rustix::net::bind(&listener, &SocketAddrUnix::new(&socket).unwrap()).unwrap();
-    rustix::net::listen(&listener, 0).unwrap();
-    let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    // Fill the listen backlog so subsequent connects wait until the reporter's connect timeout.
+    let mut _queued = Vec::new();
+    for _ in 0..512 {
+        let Ok(stream) = std::os::unix::net::UnixStream::connect(&socket) else {
+            break;
+        };
+        _queued.push(stream);
+    }
     let mock = Mock::start(vec![text_reply("Done.")], None);
     let tmp = TempDir::new();
     let tui = herdr_tui(&tmp.0, mock.port, &socket);
@@ -342,7 +346,7 @@ fn print_run(reply: &str, env: &[(String, String)], settings: Option<&str>) -> (
 
 #[test]
 fn cli_herdr_print_mode_reports_working_then_the_end_then_release() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("herdr.sock");
     let herdr = FakeHerdr::start(&socket);
     let (output, _) = print_run("Done.", &herdr_env(&socket), None);
@@ -350,7 +354,7 @@ fn cli_herdr_print_mode_reports_working_then_the_end_then_release() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Done.\n");
     let lines = herdr.lines();
     check_common(&lines);
-    let methods: Vec<&str> = lines.iter().map(|l| l["method"].as_str().unwrap()).collect();
+    let methods: Vec<&str> = lines.iter().map(|l| l.at("method").as_str().unwrap()).collect();
     assert_eq!(
         methods,
         ["pane.report_agent", "pane.report_agent", "pane.release_agent"],
@@ -358,15 +362,15 @@ fn cli_herdr_print_mode_reports_working_then_the_end_then_release() {
     );
     assert_eq!(states(&lines), ["working", "idle"]);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let socket = dir.path().join("herdr.sock");
     let herdr = FakeHerdr::start(&socket);
     let (output, _) = print_run("Which branch should I use?", &herdr_env(&socket), None);
     assert!(output.status.success());
     let lines = herdr.lines();
     assert_eq!(states(&lines), ["working", "blocked"]);
-    assert_eq!(lines[1]["params"]["message"], "Which branch should I use?");
-    assert_eq!(lines.last().unwrap()["method"], "pane.release_agent");
+    assert_eq!(lines[1].at("params").at("message"), "Which branch should I use?");
+    assert_eq!(lines.last().unwrap().at("method"), "pane.release_agent");
     // No session or metadata reports from a prompted run.
     assert_eq!(lines.len(), 3, "{lines:#?}");
 }
@@ -377,7 +381,7 @@ fn cli_herdr_is_off_by_setting_or_env_and_silent_without_a_socket() {
         (vec![(herdr::ULTRON_HERDR_ENV.to_string(), "0".to_string())], None),
         (Vec::new(), Some(r#"{"herdr": false}"#)),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
         let socket = dir.path().join("herdr.sock");
         let herdr = FakeHerdr::start(&socket);
         let mut env = herdr_env(&socket);
@@ -388,7 +392,7 @@ fn cli_herdr_is_off_by_setting_or_env_and_silent_without_a_socket() {
         assert_eq!(herdr.connections(), 0, "{extra:?} {settings:?}: {:#?}", herdr.lines());
     }
     // No socket where herdr says it is: the run is the same, nothing on stderr.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let (output, _) = print_run("Done.", &herdr_env(&dir.path().join("absent.sock")), None);
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Done.\n");
@@ -404,8 +408,8 @@ fn repo() -> PathBuf {
 }
 
 /// A private root like the claude-root tests' (crates/cli/tests/claude_root.rs) with the FAKE `claude` first on PATH.
-fn claude_root() -> (tempfile::TempDir, Vec<(String, String)>) {
-    let dir = tempfile::Builder::new().prefix("uch-").tempdir_in("/tmp").unwrap();
+fn claude_root() -> (crate::test_temp::TempDir, Vec<(String, String)>) {
+    let dir = crate::test_temp::Builder::new().prefix("uch-").tempdir_in("/tmp").unwrap();
     for sub in ["h", "a", "s", "r", "w", "bin", "tmp"] {
         std::fs::create_dir(dir.path().join(sub)).unwrap();
     }
@@ -488,10 +492,10 @@ fn cli_herdr_claude_hooks_report_session_states_and_release() {
     let base = json!({"session_id": "c-123", "transcript_path": transcript.display().to_string(), "cwd": root.join("w").display().to_string()});
     let input = |extra: Value| {
         let mut input = base.clone();
-        input
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
+        let map = input.as_object_mut().unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            map.insert(k.clone(), v.clone());
+        }
         input
     };
     // The SessionStart hook waits for the server's control socket.
@@ -504,15 +508,15 @@ fn cli_herdr_claude_hooks_report_session_states_and_release() {
     );
     let session = herdr.wait_method(0, "pane.report_agent_session");
     assert_eq!(
-        herdr.lines()[session]["params"],
+        herdr.lines()[session].at("params"),
         json!({"pane_id": "w1:t2:p3", "source": "ultron", "agent": "ultron", "agent_session_id": "c-123",
             "agent_session_path": transcript.display().to_string(),
             "resume_argv": ["ultron", "claude", "--resume", "c-123"], "session_start_source": "startup",
-            "seq": herdr.lines()[session]["params"]["seq"]})
+            "seq": herdr.lines()[session].at("params").at("seq")})
     );
     let idle = herdr.wait_state(session, "idle");
     herdr.wait(0, "display agent", |l| {
-        l["method"] == "pane.report_metadata" && l["params"]["display_agent"] == "Ultron (Claude)"
+        l.at("method") == "pane.report_metadata" && l.at("params").at("display_agent") == "Ultron (Claude)"
     });
     run_hook(
         root,
@@ -537,7 +541,7 @@ fn cli_herdr_claude_hooks_report_session_states_and_release() {
     );
     let blocked = herdr.wait_state(working + 1, "blocked");
     assert_eq!(
-        herdr.lines()[blocked]["params"]["message"],
+        herdr.lines()[blocked].at("params").at("message"),
         "Which branch should I use?"
     );
     run_hook(
@@ -560,7 +564,7 @@ fn cli_herdr_claude_hooks_report_session_states_and_release() {
     );
     let blocked = herdr.wait_state(working + 1, "blocked");
     assert_eq!(
-        herdr.lines()[blocked]["params"]["message"],
+        herdr.lines()[blocked].at("params").at("message"),
         "Claude needs your permission to use rlm"
     );
     turn("Done: merged into main.");
@@ -583,13 +587,13 @@ fn cli_herdr_claude_hooks_report_session_states_and_release() {
         input(json!({"hook_event_name": "SessionStart", "source": "clear", "session_id": "c-456"})),
     );
     let again = herdr.wait_method(released + 1, "pane.report_agent_session");
-    assert_eq!(herdr.lines()[again]["params"]["agent_session_id"], "c-456");
-    assert_eq!(herdr.lines()[again]["params"]["session_start_source"], "clear");
+    assert_eq!(herdr.lines()[again].at("params").at("agent_session_id"), "c-456");
+    assert_eq!(herdr.lines()[again].at("params").at("session_start_source"), "clear");
     herdr.wait_state(again, "idle");
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
     let lines = herdr.lines();
-    assert_eq!(lines.last().unwrap()["method"], "pane.release_agent", "{lines:#?}");
+    assert_eq!(lines.last().unwrap().at("method"), "pane.release_agent", "{lines:#?}");
     check_common(&lines);
     assert_eq!(
         states(&lines),
@@ -601,10 +605,10 @@ fn cli_herdr_claude_hooks_report_session_states_and_release() {
 fn launch_settings(env: &[(String, String)], root: &Path) -> Value {
     let output = command(root, &["claude", "--print-config"], env).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let args = printed["args"].as_array().unwrap();
-    let at = args.iter().position(|a| a == "--settings").unwrap();
-    serde_json::from_str(args[at + 1].as_str().unwrap()).unwrap()
+    let printed: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let args = printed.at("args").as_array().unwrap();
+    let at = args.iter().position(|a| a.as_str() == Some("--settings")).unwrap();
+    ultron_json::from_json_str(args[at + 1].as_str().unwrap()).unwrap()
 }
 
 #[test]
@@ -612,7 +616,7 @@ fn cli_herdr_claude_launch_adds_the_herdr_hooks_only_inside_herdr() {
     let (dir, mut env) = claude_root();
     let root = dir.path();
     let outside = launch_settings(&env, root);
-    let events = |settings: &Value| -> Vec<String> { settings["hooks"].as_object().unwrap().keys().cloned().collect() };
+    let events = |settings: &Value| -> Vec<String> { settings.at("hooks").as_object().unwrap().keys().cloned().collect() };
     assert_eq!(
         events(&outside),
         ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"]
@@ -631,7 +635,7 @@ fn cli_herdr_claude_launch_adds_the_herdr_hooks_only_inside_herdr() {
         ]
     );
     let command = |event: &str| {
-        inside["hooks"][event][0]["hooks"][0]["command"]
+        inside.at("hooks").at(event).idx(0).at("hooks").idx(0).at("command")
             .as_str()
             .unwrap()
             .to_string()
@@ -644,7 +648,7 @@ fn cli_herdr_claude_launch_adds_the_herdr_hooks_only_inside_herdr() {
         command("Notification"),
         command("Stop").replacen("stop", "notification", 1)
     );
-    assert_eq!(inside["hooks"]["Notification"][0]["hooks"][0]["timeout"], 10);
+    assert_eq!(inside.at("hooks").at("Notification").idx(0).at("hooks").idx(0).at("timeout"), 10);
 }
 
 /// The printed launch of `ultron claude --print-config [args]`.
@@ -653,7 +657,7 @@ fn launch(env: &[(String, String)], root: &Path, extra: &[&str]) -> Value {
     args.extend(extra);
     let output = command(root, &args, env).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice(&output.stdout).unwrap()
+    ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap()
 }
 
 #[test]
@@ -661,21 +665,21 @@ fn cli_claude_launch_wakes_the_idle_root_through_an_async_rewake_hook_except_in_
     let (dir, env) = claude_root();
     let root = dir.path();
     let arg_after = |printed: &Value, flag: &str| -> String {
-        let args = printed["args"].as_array().unwrap();
-        let at = args.iter().position(|a| a == flag).unwrap();
+        let args = printed.at("args").as_array().unwrap();
+        let at = args.iter().position(|a| a.as_str() == Some(flag)).unwrap();
         args[at + 1].as_str().unwrap().to_string()
     };
     let interactive = launch(&env, root, &[]);
-    let settings: Value = serde_json::from_str(&arg_after(&interactive, "--settings")).unwrap();
-    let waiter = &settings["hooks"]["PostToolUse"][0];
-    assert_eq!(waiter["matcher"], "mcp__ultron__rlm");
-    let hook = &waiter["hooks"][0];
+    let settings: Value = ultron_json::from_json_str(&arg_after(&interactive, "--settings")).unwrap();
+    let waiter = settings.at("hooks").at("PostToolUse").idx(0).as_value();
+    assert_eq!(waiter.at("matcher"), "mcp__ultron__rlm");
+    let hook = waiter.at("hooks").idx(0).as_value();
     assert_eq!(
-        (hook["async"].clone(), hook["asyncRewake"].clone()),
+        (hook.at("async").clone(), hook.at("asyncRewake").clone()),
         (json!(true), json!(true))
     );
     assert!(
-        hook["command"].as_str().unwrap().contains("hook wait-events --socket"),
+        hook.at("command").as_str().unwrap().contains("hook wait-events --socket"),
         "{hook}"
     );
     assert!(arg_after(&interactive, "--mcp-config").contains("--wake"));

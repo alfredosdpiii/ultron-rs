@@ -2,28 +2,29 @@
 //! TypeScript inspection commands (experimental/services/inspection-commands.ts): each command's argument text maps
 //! to the same read-only request (or the same usage error), and `formatInspection` renders the same text.
 
+use crate::support::JsonExt;
 use interactive::inspection::{format_inspection, inspection_request};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/inspection.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 #[test]
 fn interactive_inspection_commands_make_the_typescript_requests_and_show_the_same_text() {
     let fixture = fixture();
-    let cases = fixture["commands"].as_array().unwrap();
+    let cases = fixture.at("commands").as_array().unwrap();
     for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let args = case["args"].as_str().unwrap();
+        let name = case.at("name").as_str().unwrap();
+        let args = case.at("args").as_str().unwrap();
         let request = inspection_request(name, args.trim()).expect("an inspection command");
-        match (&case["error"], request) {
+        match (&case.at("error"), request) {
             (Value::Null, Ok((kind, payload))) => {
                 assert_eq!(
-                    json!([{"type": kind, "payload": payload}]),
-                    case["requests"],
+                    &json!([{"type": kind, "payload": payload}]),
+                    case.at("requests"),
                     "/{name} {args:?}"
                 );
                 // The control answers every request with the same value; the status is its rendering.
@@ -32,13 +33,13 @@ fn interactive_inspection_commands_make_the_typescript_requests_and_show_the_sam
                 let title = format!("/{name} {args}");
                 assert_eq!(
                     format_inspection(title.trim(), &answer),
-                    case["shown"],
+                    case.at("shown").as_str().unwrap(),
                     "/{name} {args:?}"
                 );
             }
             (Value::String(error), Err(usage)) => {
                 assert_eq!(&usage, error, "/{name} {args:?}");
-                assert_eq!(case["requests"], json!([]));
+                assert_eq!(case.at("requests"), &json!([]));
             }
             (expected, got) => panic!("/{name} {args:?}: expected {expected}, got {got:?}"),
         }
@@ -48,9 +49,9 @@ fn interactive_inspection_commands_make_the_typescript_requests_and_show_the_sam
 
 #[test]
 fn interactive_format_inspection_matches_typescript() {
-    for case in fixture()["formats"].as_array().unwrap() {
-        let title = case["title"].as_str().unwrap();
-        assert_eq!(format_inspection(title, &case["value"]), case["text"], "{title}");
+    for case in fixture().at("formats").as_array().unwrap() {
+        let title = case.at("title").as_str().unwrap();
+        assert_eq!(format_inspection(title, case.at("value")), case.at("text").as_str().unwrap(), "{title}");
     }
 }
 
@@ -58,7 +59,7 @@ fn interactive_format_inspection_matches_typescript() {
 /// lists array-index keys first, ascending (recorded with node from `formatInspection`).
 #[test]
 fn interactive_format_inspection_lists_index_keys_first_whatever_the_insertion_order() {
-    let mut map = serde_json::Map::new();
+    let mut map = ultron_json::JsonMap::new();
     map.insert("b".into(), json!(1));
     map.insert("10".into(), json!("ten"));
     map.insert("2".into(), json!("two"));

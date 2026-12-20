@@ -9,7 +9,7 @@ use theme::Fg;
 
 use interactive::status_git::*;
 use interactive::status_line::*;
-use tui::VimMode;
+use tui::vim::VimMode;
 
 fn data() -> StatusData {
     StatusData {

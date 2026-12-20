@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn gc_dry_run_and_delete_handle_orphans_and_age() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let agent = tmp.path();
         let snap_dir = agent.join("rlm-snapshots/sess-1");
         let sess_dir = agent.join("sessions/proj");

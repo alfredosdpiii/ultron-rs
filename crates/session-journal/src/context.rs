@@ -1,21 +1,27 @@
-//! `session/context.ts`: the model context of a branch path. The latest compaction replaces what came before it;
-//! context edits (`custom` entries of type `context_edit`) omit or replace earlier entries; failed, aborted and
-//! deferred assistant messages are left out.
+//! `session/context.ts`: the model context of a branch path. The latest compaction replaces what
+//! came before it; context edits (`custom` entries of type `context_edit`) omit or replace earlier
+//! entries; failed, aborted and deferred assistant messages are left out.
 
 use crate::legacy_v3::{branch_summary_message, compaction_summary_message};
-use serde_json::{Map, Value, json};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
 pub const CONTEXT_EDIT_CUSTOM_TYPE: &str = "context_edit";
 pub const CONTEXT_OMITTED_CUSTOM_TYPE: &str = "context_edit:omitted";
 pub const CONTEXT_OMITTED_TOOL_RESULT_TEXT: &str = "[Tool result removed from context.]";
 
+static NULL_VALUE: Value = Value::Null;
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&NULL_VALUE)
+}
+
 fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// `buildContextEntries`. The path may be borrowed: only the entries from the newest compaction are copied.
+/// `buildContextEntries`. The path may be borrowed: only entries from the newest compaction copy.
 pub fn build_context_entries<V: Borrow<Value>>(path: &[V]) -> Vec<Value> {
     let start = path
         .iter()
@@ -25,14 +31,15 @@ pub fn build_context_entries<V: Borrow<Value>>(path: &[V]) -> Vec<Value> {
 }
 
 fn is_context_message(message: &Value) -> bool {
-    str_of(message, "role") != "assistant" || !matches!(str_of(message, "stopReason"), "error" | "aborted" | "deferred")
+    str_of(message, "role") != "assistant"
+        || !matches!(str_of(message, "stopReason"), "error" | "aborted" | "deferred")
 }
 
 /// `sessionEntryToContextMessages`.
 pub fn entry_context_messages(entry: &Value) -> Vec<Value> {
     match str_of(entry, "type") {
         "message" => {
-            let message = &entry["message"];
+            let message = field(entry, "message");
             if is_context_message(message) {
                 vec![message.clone()]
             } else {
@@ -41,27 +48,27 @@ pub fn entry_context_messages(entry: &Value) -> Vec<Value> {
         }
         "compaction" => {
             let mut out = vec![compaction_summary_message(
-                &entry["summary"],
-                &entry["tokensBefore"],
-                entry["timestamp"].clone(),
+                field(entry, "summary"),
+                field(entry, "tokensBefore"),
+                field(entry, "timestamp").clone(),
             )];
-            if let Some(tail) = entry["retainedTail"].as_array() {
+            if let Some(tail) = entry.get("retainedTail").and_then(Value::as_array) {
                 out.extend(tail.iter().filter(|m| is_context_message(m)).cloned());
             }
             out
         }
         "branch_summary" if jsrt::value::truthy(entry.get("summary")) => {
             vec![branch_summary_message(
-                &entry["summary"],
-                entry["fromId"].clone(),
-                entry["timestamp"].clone(),
+                field(entry, "summary"),
+                field(entry, "fromId").clone(),
+                field(entry, "timestamp").clone(),
             )]
         }
         _ => vec![],
     }
 }
 
-/// One edit: `replacement` is `None` to omit the target, else `Some(content)` (a string or a content array).
+/// One edit: `replacement` is `None` to omit the target, else `Some(content)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextEdit {
     pub target_id: String,
@@ -72,7 +79,9 @@ fn parse_edit(value: &Value) -> Option<ContextEdit> {
     let target = value.get("targetId")?.as_str().filter(|t| !t.is_empty())?;
     let replacement = match value.get("replacement")? {
         Value::Null => None,
-        Value::Object(r) => Some(r.get("content").filter(|c| c.is_string() || c.is_array())?.clone()),
+        Value::Object(r) => {
+            Some(r.get("content").filter(|c| c.is_string() || c.is_array())?.clone())
+        }
         _ => return None,
     };
     Some(ContextEdit {
@@ -97,7 +106,7 @@ pub fn context_edits_of(entry: &Value) -> Vec<ContextEdit> {
 
 /// The ids of the tool calls in a message's content.
 pub fn content_call_ids(content: &Value) -> Vec<String> {
-    content.as_array().map_or_default(|parts| {
+    content.as_array().map_or_else(Vec::new, |parts| {
         parts
             .iter()
             .filter(|p| str_of(p, "type") == "toolCall")
@@ -106,15 +115,17 @@ pub fn content_call_ids(content: &Value) -> Vec<String> {
     })
 }
 
-/// `replaceContent`: `message` with `content` in place of its own (a string becomes one text part for an assistant
-/// message or a tool result; `None` removes it). Messages of other roles are left as they are.
+/// `replaceContent`: `message` with `content` in place of its own (a string becomes one text part
+/// for an assistant message or a tool result; `None` removes it).
 pub fn replace_content(message: &Value, content: Option<&Value>) -> Value {
     let role = str_of(message, "role");
     if !matches!(role, "user" | "assistant" | "toolResult" | "custom") {
         return message.clone();
     }
     let next = match (role, content) {
-        ("assistant" | "toolResult", Some(Value::String(text))) => Some(json!([{"type": "text", "text": text}])),
+        ("assistant" | "toolResult", Some(Value::String(text))) => {
+            Some(Value::Array(vec![json_object!("type" => "text", "text" => text.as_str())]))
+        }
         (_, other) => other.cloned(),
     };
     let mut out = message.clone();
@@ -124,7 +135,7 @@ pub fn replace_content(message: &Value, content: Option<&Value>) -> Value {
                 map.insert("content".into(), next);
             }
             None => {
-                map.shift_remove("content");
+                map.remove("content");
             }
         }
     }
@@ -134,7 +145,7 @@ pub fn replace_content(message: &Value, content: Option<&Value>) -> Value {
 fn omitted(entry: &Value) -> Value {
     let mut out = Map::new();
     for key in ["id", "parentId", "seq", "timestamp"] {
-        out.insert(key.into(), entry[key].clone());
+        out.insert(key.into(), field(entry, key).clone());
     }
     out.insert("type".into(), "custom".into());
     out.insert("customType".into(), CONTEXT_OMITTED_CUSTOM_TYPE.into());
@@ -148,9 +159,8 @@ pub struct Applied {
     pub changed: bool,
 }
 
-/// `applyContextEdits`: applies the edits found among `entries` to them. Tool calls and results stay paired:
-/// results of an omitted assistant message (or of calls a replacement dropped) are omitted with it, and an omitted
-/// result whose call stays visible becomes a stub result. Later edits win.
+/// `applyContextEdits`: applies edits found among `entries` to them. Tool calls and results stay
+/// paired; later edits win.
 pub fn apply_context_edits<V: Borrow<Value>>(entries: &[V]) -> Vec<Value> {
     apply_context_edits_marked(entries)
         .into_iter()
@@ -174,7 +184,8 @@ fn collect_hidden_tool_calls<V: Borrow<Value>>(
 ) -> HashSet<String> {
     let mut hidden = HashSet::new();
     for entry in entries.iter().map(Borrow::borrow) {
-        if str_of(entry, "type") != "message" || str_of(&entry["message"], "role") != "assistant" {
+        let message = field(entry, "message");
+        if str_of(entry, "type") != "message" || str_of(message, "role") != "assistant" {
             continue;
         }
         let Some(replacement) = edits.get(str_of(entry, "id")) else {
@@ -182,10 +193,10 @@ fn collect_hidden_tool_calls<V: Borrow<Value>>(
         };
         let kept: HashSet<String> = replacement
             .as_ref()
-            .map_or_default(content_call_ids)
+            .map_or_else(Vec::new, content_call_ids)
             .into_iter()
             .collect();
-        for id in content_call_ids(&entry["message"]["content"]) {
+        for id in content_call_ids(field(message, "content")) {
             if !kept.contains(&id) {
                 hidden.insert(id);
             }
@@ -194,8 +205,12 @@ fn collect_hidden_tool_calls<V: Borrow<Value>>(
     hidden
 }
 
-fn apply_message_edit(entry: &Value, edits: &HashMap<String, Option<Value>>, hidden: &HashSet<String>) -> Applied {
-    let message = &entry["message"];
+fn apply_message_edit(
+    entry: &Value,
+    edits: &HashMap<String, Option<Value>>,
+    hidden: &HashSet<String>,
+) -> Applied {
+    let message = field(entry, "message");
     if str_of(message, "role") == "toolResult" && hidden.contains(str_of(message, "toolCallId")) {
         return Applied {
             entry: omitted(entry),
@@ -211,7 +226,10 @@ fn apply_message_edit(entry: &Value, edits: &HashMap<String, Option<Value>>, hid
     let mut out = entry.clone();
     match replacement {
         None if str_of(message, "role") == "toolResult" => {
-            out["message"] = replace_content(message, Some(&CONTEXT_OMITTED_TOOL_RESULT_TEXT.into()));
+            let stub = replace_content(message, Some(&CONTEXT_OMITTED_TOOL_RESULT_TEXT.into()));
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("message".into(), stub);
+            }
         }
         None => {
             return Applied {
@@ -219,7 +237,12 @@ fn apply_message_edit(entry: &Value, edits: &HashMap<String, Option<Value>>, hid
                 changed: true,
             };
         }
-        Some(content) => out["message"] = replace_content(message, Some(content)),
+        Some(content) => {
+            let replaced = replace_content(message, Some(content));
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("message".into(), replaced);
+            }
+        }
     }
     Applied {
         entry: out,
@@ -227,7 +250,11 @@ fn apply_message_edit(entry: &Value, edits: &HashMap<String, Option<Value>>, hid
     }
 }
 
-fn apply_entry_edit(entry: &Value, edits: &HashMap<String, Option<Value>>, hidden: &HashSet<String>) -> Applied {
+fn apply_entry_edit(
+    entry: &Value,
+    edits: &HashMap<String, Option<Value>>,
+    hidden: &HashSet<String>,
+) -> Applied {
     match str_of(entry, "type") {
         "custom" if matches!(edits.get(str_of(entry, "id")), Some(None)) => Applied {
             entry: omitted(entry),
@@ -268,15 +295,23 @@ pub fn build_session_context<V: Borrow<Value>>(path: &[V]) -> Vec<Value> {
 /// `EntryProjector`: the model messages of a custom entry of the type it is registered for.
 pub type EntryProjector = fn(&Value) -> Vec<Value>;
 
-/// `buildSessionContext` with `entryProjectors` (custom type, projector): a custom entry whose type has a projector
-/// contributes the projector's messages at its place in the branch. Edits apply first, so an omitted entry projects
-/// nothing.
-pub fn build_session_context_with<V: Borrow<Value>>(path: &[V], projectors: &[(&str, EntryProjector)]) -> Vec<Value> {
-    project_context_entries(&apply_context_edits(&build_context_entries(path)), projectors)
+/// `buildSessionContext` with `entryProjectors` (custom type, projector): a custom entry whose
+/// type has a projector contributes the projector's messages at its place in the branch. Edits
+/// apply first, so an omitted entry projects nothing.
+pub fn build_session_context_with<V: Borrow<Value>>(
+    path: &[V],
+    projectors: &[(&str, EntryProjector)],
+) -> Vec<Value> {
+    let entries = build_context_entries(path);
+    let edited = apply_context_edits(&entries);
+    project_context_entries(&edited, projectors)
 }
 
-/// The model messages of context entries (edits already applied), custom entries through `projectors`.
-pub fn project_context_entries(entries: &[Value], projectors: &[(&str, EntryProjector)]) -> Vec<Value> {
+/// The model messages of context entries (edits already applied), custom entries via `projectors`.
+pub fn project_context_entries(
+    entries: &[Value],
+    projectors: &[(&str, EntryProjector)],
+) -> Vec<Value> {
     entries
         .iter()
         .flat_map(|entry| {
@@ -291,18 +326,23 @@ pub fn project_context_entries(entries: &[Value], projectors: &[(&str, EntryProj
         .collect()
 }
 
-/// The `details` of each custom message of `custom_type` on the branch `entries` since its last compaction, oldest
-/// first: what the context still shows of a feature that adds a message once (recalled memory, a playbook, the active
-/// refinements).
-pub fn custom_details_since_compaction<'a>(entries: &'a [Value], custom_type: &str) -> Vec<&'a Value> {
+/// The `details` of each custom message of `custom_type` on the branch `entries` since its last
+/// compaction, oldest first.
+pub fn custom_details_since_compaction<'a>(
+    entries: &'a [Value],
+    custom_type: &str,
+) -> Vec<&'a Value> {
     let mut shown = Vec::new();
     for entry in entries {
-        if entry["type"] == "compaction" {
+        if str_of(entry, "type") == "compaction" {
             shown.clear();
         }
-        let message = &entry["message"];
-        if entry["type"] == "message" && message["role"] == "custom" && message["customType"] == custom_type {
-            shown.push(&message["details"]);
+        let message = field(entry, "message");
+        if str_of(entry, "type") == "message"
+            && str_of(message, "role") == "custom"
+            && str_of(message, "customType") == custom_type
+        {
+            shown.push(field(message, "details"));
         }
     }
     shown
@@ -316,9 +356,12 @@ pub const BRANCH_SUMMARY_PREFIX: &str =
 pub const BRANCH_SUMMARY_SUFFIX: &str = "</summary>";
 
 fn text_user(text: String, timestamp: Option<&Value>) -> Value {
-    let mut message = json!({"role": "user", "content": [{"type": "text", "text": text}]});
-    if let Some(timestamp) = timestamp {
-        message["timestamp"] = timestamp.clone();
+    let part = json_object!("type" => "text", "text" => text);
+    let mut message = json_object!("role" => "user", "content" => Value::Array(vec![part]));
+    if let Some(timestamp) = timestamp
+        && let Some(obj) = message.as_object_mut()
+    {
+        obj.insert("timestamp".into(), timestamp.clone());
     }
     message
 }
@@ -343,9 +386,14 @@ fn bash_execution_to_text(message: &Value) -> String {
     if jsrt::value::truthy(message.get("cancelled")) {
         text.push_str("\n\n(command cancelled)");
     } else if let Some(code) = exit_code.filter(|c| c.as_f64() != Some(0.0)) {
-        text.push_str(&format!("\n\nCommand exited with code {}", jsrt::json::stringify(code)));
+        text.push_str(&format!(
+            "\n\nCommand exited with code {}",
+            jsrt::json::stringify(code)
+        ));
     }
-    if jsrt::value::truthy(message.get("truncated")) && jsrt::value::truthy(message.get("fullOutputPath")) {
+    if jsrt::value::truthy(message.get("truncated"))
+        && jsrt::value::truthy(message.get("fullOutputPath"))
+    {
         text.push_str(&format!(
             "\n\n[Output truncated. Full output: {}]",
             join_string(message.get("fullOutputPath"))
@@ -354,25 +402,31 @@ fn bash_execution_to_text(message: &Value) -> String {
     text
 }
 
-/// `convertToLlm`: agent messages as provider messages: custom messages become user messages, summaries user text,
-/// `!!` bash executions are dropped.
+fn custom_to_llm(m: &Value) -> Value {
+    let content = match m.get("content") {
+        Some(Value::String(text)) => {
+            Value::Array(vec![json_object!("type" => "text", "text" => text.as_str())])
+        }
+        other => other.cloned().unwrap_or(Value::Null),
+    };
+    let mut message = json_object!("role" => "user", "content" => content);
+    if let Some(timestamp) = m.get("timestamp")
+        && let Some(obj) = message.as_object_mut()
+    {
+        obj.insert("timestamp".into(), timestamp.clone());
+    }
+    message
+}
+
+/// `convertToLlm`: agent messages as provider messages: custom messages become user messages,
+/// summaries user text, `!!` bash executions are dropped.
 pub fn convert_to_llm(messages: &[Value]) -> Vec<Value> {
     messages
         .iter()
         .filter_map(|m| match str_of(m, "role") {
             "bashExecution" if jsrt::value::truthy(m.get("excludeFromContext")) => None,
             "bashExecution" => Some(text_user(bash_execution_to_text(m), m.get("timestamp"))),
-            "custom" => {
-                let content = match m.get("content") {
-                    Some(Value::String(text)) => json!([{"type": "text", "text": text}]),
-                    other => other.cloned().unwrap_or(Value::Null),
-                };
-                let mut message = json!({"role": "user", "content": content});
-                if let Some(timestamp) = m.get("timestamp") {
-                    message["timestamp"] = timestamp.clone();
-                }
-                Some(message)
-            }
+            "custom" => Some(custom_to_llm(m)),
             "branchSummary" => Some(text_user(
                 format!(
                     "{BRANCH_SUMMARY_PREFIX}{}{BRANCH_SUMMARY_SUFFIX}",

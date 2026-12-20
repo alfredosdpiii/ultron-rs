@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! RFC 6455 WebSocket framing without I/O: frame encoding (masked as a client sends, unmasked as a server sends), a
 //! decoder that reassembles fragmented messages and validates frames, close payloads, and the handshake's
 //! `Sec-WebSocket-Accept` value. The Radius relay's host and client (crates/server, crates/client) and the providers'
@@ -144,7 +146,12 @@ impl MessageDecoder {
         }
     }
 
-    fn assemble_data(&mut self, fin: bool, opcode: u8, payload: Vec<u8>) -> Result<Option<Message>, String> {
+    fn assemble_data(
+        &mut self,
+        fin: bool,
+        opcode: u8,
+        payload: Vec<u8>,
+    ) -> Result<Option<Message>, String> {
         if self.fragments.is_some() {
             return Err("Expected a continuation frame".into());
         }
@@ -296,9 +303,6 @@ impl ClientHandshake {
 
 /// `Sec-WebSocket-Accept` for a `Sec-WebSocket-Key`.
 pub fn accept_key(key: &str) -> String {
-    let digest = ring::digest::digest(
-        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
-        format!("{key}{ACCEPT_GUID}").as_bytes(),
-    );
-    jsrt::base64::encode(digest.as_ref())
+    let digest = ultron_hash::sha1(format!("{key}{ACCEPT_GUID}"));
+    jsrt::base64::encode(digest)
 }

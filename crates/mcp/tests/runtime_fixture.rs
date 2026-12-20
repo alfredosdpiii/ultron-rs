@@ -1,193 +1,235 @@
-//! Replays crates/mcp/fixtures/runtime.json, recorded from the TypeScript MCP extension by generate-runtime.mjs.
+//! Replays crates/mcp/fixtures/runtime.json, recorded from the TypeScript MCP extension by
+//! generate-runtime.mjs.
 
+use crate::common::{json_map, json_obj, parse_json};
 use mcp::http::{SseItem, SseParser};
 use mcp::resolve::{headers, value};
 use mcp::results::{convert_mcp_result, is_mcp_app_resource, listed};
 use mcp::runtime::{TransportSpec, transport_spec};
-use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use ultron_json::{JsonMap, JsonValue};
 
-fn fixture() -> &'static Value {
-    static FIXTURE: OnceLock<Value> = OnceLock::new();
+fn fixture() -> &'static JsonValue {
+    static FIXTURE: OnceLock<JsonValue> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/runtime.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        parse_json(&std::fs::read_to_string(path).unwrap())
     })
 }
 
-/// The fixture's variables are passed as the explicit env map, so the test does not mutate the process environment.
+/// The fixture's variables are passed as the explicit env map, so the test does not mutate the
+/// process environment.
 fn env() -> HashMap<String, String> {
-    fixture()["env"]
+    fixture()
+        .get("env")
+        .unwrap()
         .as_object()
         .unwrap()
         .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
+        .map(|(key, val)| (key.clone(), val.as_str().unwrap().into()))
         .collect()
 }
 
-fn outcome<T: Into<Value>>(result: Result<T, String>) -> Value {
+fn outcome<T: Into<JsonValue>>(result: Result<T, String>) -> JsonValue {
     match result {
-        Ok(v) => json!({ "ok": v.into() }),
-        Err(e) => json!({ "err": e }),
+        Ok(val) => json_obj([("ok", val.into())]),
+        Err(err) => json_obj([("err", JsonValue::from(err))]),
     }
 }
 
-fn expected(case: &Value) -> Value {
+fn expected(case: &JsonValue) -> JsonValue {
     match case.get("ok") {
-        Some(ok) => json!({ "ok": ok }),
-        None => json!({ "err": case["err"] }),
+        Some(ok) => json_obj([("ok", ok.clone())]),
+        None => json_obj([(
+            "err",
+            case.get("err").cloned().unwrap_or(JsonValue::Null),
+        )]),
     }
 }
 
 #[test]
-fn mcp_runtime_resolve_config_values_match_typescript() {
-    for case in fixture()["resolveCases"].as_array().unwrap() {
-        let got = outcome(value(case["value"].as_str().unwrap(), "thing", &env()));
-        assert_eq!(got, expected(case), "{}", case["value"]);
+fn resolve_values_parity() {
+    for case in fixture().get("resolveCases").unwrap().as_array().unwrap() {
+        let raw = case.get("value").unwrap().as_str().unwrap();
+        let got = outcome(value(raw, "thing", &env()));
+        assert_eq!(got, expected(case), "{raw}");
     }
 }
 
 #[test]
-fn mcp_runtime_resolve_headers_match_typescript() {
-    for case in fixture()["headerCases"].as_array().unwrap() {
-        let pairs: Vec<(String, String)> = case["headers"]
+fn resolve_headers_parity() {
+    for case in fixture().get("headerCases").unwrap().as_array().unwrap() {
+        let pairs: Vec<(String, String)> = case
+            .get("headers")
+            .unwrap()
             .as_object()
             .unwrap()
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
+            .map(|(key, val)| (key.clone(), val.as_str().unwrap().into()))
             .collect();
-        let got = outcome(headers(&pairs, "MCP server \"s\"", &env()).map(|h| match h {
-            None => Value::Null,
-            Some(h) => Value::Object(h.into_iter().map(|(k, v)| (k, Value::String(v))).collect()),
+
+        let got = outcome(headers(&pairs, "MCP server \"s\"", &env()).map(|res| match res {
+            None => JsonValue::Null,
+            Some(list) => JsonValue::Object(
+                list.into_iter()
+                    .map(|(key, val)| (key, JsonValue::String(val)))
+                    .collect(),
+            ),
         }));
-        assert_eq!(got, expected(case), "{}", case["headers"]);
+        assert_eq!(got, expected(case), "{}", case.get("headers").unwrap());
+    }
+}
+
+fn format_stdio_spec(spec: TransportSpec, config: &JsonMap) -> JsonValue {
+    let TransportSpec::Stdio(opts) = spec else {
+        panic!("stdio expected");
+    };
+    let mut out = JsonMap::new();
+    out.insert("command".into(), JsonValue::from(opts.command));
+    if opts.inherit_env == Some(false) {
+        out.insert("inheritEnv".into(), JsonValue::Bool(false));
+    }
+    if config.contains_key("args") {
+        let args = opts.args.into_iter().map(JsonValue::from).collect();
+        out.insert("args".into(), JsonValue::Array(args));
+    }
+    out.insert(
+        "cwd".into(),
+        JsonValue::from(opts.cwd.unwrap().to_string_lossy().into_owned()),
+    );
+    let env_map = opts
+        .env
+        .into_iter()
+        .map(|(key, val)| (key, JsonValue::String(val)))
+        .collect();
+    out.insert("env".into(), JsonValue::Object(env_map));
+    out.insert("stderr".into(), JsonValue::from("pipe"));
+    JsonValue::Object(out)
+}
+
+#[test]
+fn stdio_transport_options_parity() {
+    let data = fixture();
+    let home = Path::new(data.get("home").unwrap().as_str().unwrap());
+    for case in data.get("transportCases").unwrap().as_array().unwrap() {
+        let config = case.get("config").unwrap().as_object().unwrap();
+        let got = transport_spec("srv", config, Path::new("/proj/root"), home, &env())
+            .map(|(spec, _)| format_stdio_spec(spec, config));
+        assert_eq!(outcome(got), expected(case), "{}", case.get("config").unwrap());
     }
 }
 
 #[test]
-fn mcp_runtime_stdio_transport_options_match_typescript() {
-    let fixture = fixture();
-    let home = Path::new(fixture["home"].as_str().unwrap());
-    for case in fixture["transportCases"].as_array().unwrap() {
-        let config = case["config"].as_object().unwrap();
-        let got = transport_spec("srv", config, Path::new("/proj/root"), home, &env()).map(|(spec, _)| {
-            let TransportSpec::Stdio(o) = spec else {
-                panic!("stdio expected")
-            };
-            let mut out = Map::new();
-            out.insert("command".into(), json!(o.command));
-            if o.inherit_env == Some(false) {
-                out.insert("inheritEnv".into(), json!(false));
-            }
-            if config.contains_key("args") {
-                out.insert("args".into(), json!(o.args));
-            }
-            out.insert("cwd".into(), json!(o.cwd.unwrap().to_string_lossy()));
-            out.insert(
-                "env".into(),
-                Value::Object(o.env.into_iter().map(|(k, v)| (k, Value::String(v))).collect()),
-            );
-            out.insert("stderr".into(), json!("pipe"));
-            Value::Object(out)
-        });
-        assert_eq!(outcome(got), expected(case), "{}", case["config"]);
-    }
-}
-
-#[test]
-fn mcp_runtime_convert_results_match_typescript() {
-    for case in fixture()["convertCases"].as_array().unwrap() {
-        let saved = RefCell::new(Vec::<Value>::new());
-        let failing = case["failing"].as_bool().unwrap();
+fn convert_results_parity() {
+    for case in fixture().get("convertCases").unwrap().as_array().unwrap() {
+        let saved = RefCell::new(Vec::<JsonValue>::new());
+        let failing = case.get("failing").unwrap().as_bool().unwrap();
         let save = |data: &[u8], ext: &str| -> Result<String, String> {
             if failing {
                 return Err("disk full".into());
             }
-            let mut saved = saved.borrow_mut();
-            saved.push(json!({ "data": jsrt::base64::encode(data), "extension": ext }));
-            Ok(format!("/saved/{}{ext}", saved.len()))
+            let mut list = saved.borrow_mut();
+            list.push(json_obj([
+                ("data", JsonValue::from(jsrt::base64::encode(data))),
+                ("extension", JsonValue::from(ext)),
+            ]));
+            Ok(format!("/saved/{}{ext}", list.len()))
         };
         let out = convert_mcp_result(
             "srv",
             "tool",
-            &case["result"],
-            case["readable"].as_bool().unwrap(),
+            case.get("result").unwrap(),
+            case.get("readable").unwrap().as_bool().unwrap(),
             &save,
         );
-        assert_eq!(out, case["out"], "{}", case["result"]);
-        assert_eq!(Value::Array(saved.into_inner()), case["saved"]);
-    }
-}
-
-#[test]
-fn mcp_runtime_app_resources_and_listing_match_typescript() {
-    for case in fixture()["appCases"].as_array().unwrap() {
         assert_eq!(
-            json!(is_mcp_app_resource(&case["item"])),
-            case["app"],
+            out,
+            *case.get("out").unwrap(),
             "{}",
-            case["item"]
+            case.get("result").unwrap()
         );
-    }
-    for case in fixture()["listedCases"].as_array().unwrap() {
-        let got = listed("srv", &case["item"]);
-        assert_eq!(got, case["out"]);
-        // Key order too: `{ server, ...rest }`.
         assert_eq!(
-            serde_json::to_string(&got).unwrap(),
-            serde_json::to_string(&case["out"]).unwrap()
+            JsonValue::Array(saved.into_inner()),
+            *case.get("saved").unwrap()
         );
     }
 }
 
 #[test]
-fn mcp_runtime_sse_parser_matches_typescript() {
-    for case in fixture()["sseCases"].as_array().unwrap() {
+fn app_resources_and_listing_parity() {
+    let data = fixture();
+    for case in data.get("appCases").unwrap().as_array().unwrap() {
+        let item = case.get("item").unwrap();
+        assert_eq!(
+            JsonValue::Bool(is_mcp_app_resource(item)),
+            *case.get("app").unwrap(),
+            "{item}"
+        );
+    }
+    for case in data.get("listedCases").unwrap().as_array().unwrap() {
+        let got = listed("srv", case.get("item").unwrap());
+        let want = case.get("out").unwrap();
+        assert_eq!(&got, want);
+        assert_eq!(got.to_string(), want.to_string());
+    }
+}
+
+fn sse_item_to_json(item: SseItem) -> JsonValue {
+    match item {
+        SseItem::Id(id) => json_obj([("kind", JsonValue::from("id")), ("id", JsonValue::from(id))]),
+        SseItem::Retry(millis) => json_obj([
+            ("kind", JsonValue::from("retry")),
+            ("ms", JsonValue::from(millis)),
+        ]),
+        SseItem::Event(event) => {
+            let mut out = json_map([("kind", JsonValue::from("event"))]);
+            if let Some(name) = event.event {
+                out.insert("event".into(), JsonValue::from(name));
+            }
+            out.insert("data".into(), JsonValue::from(event.data));
+            if let Some(id) = event.id {
+                out.insert("id".into(), JsonValue::from(id));
+            }
+            JsonValue::Object(out)
+        }
+    }
+}
+
+#[test]
+fn sse_parser_parity() {
+    for case in fixture().get("sseCases").unwrap().as_array().unwrap() {
         let mut parser = SseParser::new(12);
         let mut events = Vec::new();
-        let mut error = Value::Null;
+        let mut error = JsonValue::Null;
         let mut run = || -> Result<(), String> {
-            for chunk in case["chunks"].as_array().unwrap() {
+            for chunk in case.get("chunks").unwrap().as_array().unwrap() {
                 events.extend(parser.feed(chunk.as_str().unwrap().as_bytes())?);
             }
             events.extend(parser.finish()?);
             Ok(())
         };
-        if let Err(e) = run() {
-            error = json!(e);
+        if let Err(err) = run() {
+            error = JsonValue::from(err);
         }
-        let events: Vec<Value> = events
-            .into_iter()
-            .map(|item| match item {
-                SseItem::Id(id) => json!({ "kind": "id", "id": id }),
-                SseItem::Retry(ms) => json!({ "kind": "retry", "ms": ms }),
-                SseItem::Event(e) => {
-                    let mut out = json!({ "kind": "event" });
-                    if let Some(name) = e.event {
-                        out["event"] = json!(name);
-                    }
-                    out["data"] = json!(e.data);
-                    if let Some(id) = e.id {
-                        out["id"] = json!(id);
-                    }
-                    out
-                }
-            })
-            .collect();
+
+        let events: Vec<JsonValue> = events.into_iter().map(sse_item_to_json).collect();
         assert_eq!(
-            json!({ "events": events, "error": error }),
-            json!({ "events": case["events"], "error": case["error"] }),
+            json_obj([("events", JsonValue::Array(events)), ("error", error)]),
+            json_obj([
+                ("events", case.get("events").unwrap().clone()),
+                ("error", case.get("error").unwrap().clone()),
+            ]),
             "{}",
-            case["chunks"]
+            case.get("chunks").unwrap()
         );
     }
 }
 
 #[test]
-fn mcp_runtime_saved_binary_file_is_private() {
+fn saved_binary_file_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let path = mcp::results::save_to_temp_file(b"\x00\x01", ".bin").unwrap();
     let meta = std::fs::metadata(&path).unwrap();

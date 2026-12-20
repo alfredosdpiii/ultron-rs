@@ -192,8 +192,8 @@ pub fn render_prompt_resources(resources: &PromptResources, bundled_skills: Opti
 }
 
 /// What `--print-config` shows: paths and names only, never file contents.
-pub fn describe_prompt_resources(resources: &PromptResources) -> serde_json::Value {
-    serde_json::json!({
+pub fn describe_prompt_resources(resources: &PromptResources) -> ultron_json::JsonValue {
+    json!({
         "contextFiles": resources.context_files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
         "skills": resources.skills.iter().filter(|s| !s.disable_model_invocation).map(|s| s.name.clone()).collect::<Vec<_>>(),
     })

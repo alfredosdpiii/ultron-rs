@@ -1,61 +1,72 @@
-//! Per-server OAuth state in `<agentDir>/mcp-auth.json` (`McpOAuthCredentialStore` of extensions/mcp/oauth.ts):
-//! keyed by server name and URL (`mcp__<name>|<url>`) so servers sharing a URL keep separate accounts; state an older
-//! version stored by URL alone is taken over by the first server that loads it. Every access holds the file's
-//! `proper-lockfile` lock; a refresh holds a per-server lock file in the agent directory, so processes sharing the
-//! credentials never refresh a rotating refresh token twice. Tokens and client secrets are handed to the output
+//! Per-server OAuth state in `<agentDir>/mcp-auth.json` (`McpOAuthCredentialStore` of
+//! extensions/mcp/oauth.ts): keyed by server name and URL (`mcp__<name>|<url>`) so servers sharing
+//! a URL keep separate accounts; state an older version stored by URL alone is taken over by the
+//! first server that loads it. Every access holds the file's `proper-lockfile` lock; a refresh
+//! holds a per-server lock file in the agent directory, so processes sharing the credentials never
+//! refresh a rotating refresh token twice. Tokens and client secrets are handed to the output
 //! masker whenever they are read or written.
 
 use super::OAuthError;
 use super::flow::normalized_url;
 use crate::connection::SecretSink;
-use serde_json::{Map, Value};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::{JsonMap, JsonValue};
 
 /// A refresh lock its holder stopped renewing (the process was killed) is taken over after this.
 const REFRESH_LOCK_STALE: Duration = Duration::from_secs(20);
 /// How long to wait for another process's refresh: longer than a stale lock lives.
 const REFRESH_LOCK_WAIT: Duration = Duration::from_secs(25);
-/// How often the holder renews the lock: half the staleness, as `proper-lockfile`'s default `update`.
+/// How often the holder renews the lock: half the staleness, as `proper-lockfile`'s default
+/// `update`.
 const REFRESH_LOCK_RENEW: Duration = Duration::from_secs(10);
 
 pub struct CredentialStore {
     path: PathBuf,
-    /// Directory for the refresh lock files; without one, refreshes are only serialized in this process.
+    /// Directory for the refresh lock files; without one, refreshes are only serialized in this
+    /// process.
     lock_dir: Option<PathBuf>,
     secrets: Option<SecretSink>,
-    /// Serializes this process's refreshes of one server (the lock file keeps other processes out).
+    /// Serializes this process's refreshes of one server (the lock file keeps other processes
+    /// out).
     refreshing: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
-    /// The refresh lock's staleness and how often its holder renews it (`proper-lockfile` `stale` and `update`).
+    /// The refresh lock's staleness and how often its holder renews it (`proper-lockfile` `stale`
+    /// and `update`).
     refresh_stale: Duration,
     refresh_renew: Duration,
 }
 
-fn other(error: impl std::fmt::Display) -> OAuthError {
+fn other_err(error: impl std::fmt::Display) -> OAuthError {
     OAuthError::Other(error.to_string())
 }
 
 /// The stored states; an empty file is none, a non-object is none.
-fn parse_states(content: Option<&str>) -> Result<Map<String, Value>, OAuthError> {
-    let Some(content) = content.filter(|c| !c.trim().is_empty()) else {
-        return Ok(Map::new());
+fn parse_states(content: Option<&str>) -> Result<JsonMap, OAuthError> {
+    let Some(content) = content.filter(|text| !text.trim().is_empty()) else {
+        return Ok(JsonMap::new());
     };
     match jsrt::json::parse(content).map_err(OAuthError::Other)? {
-        Value::Object(map) => Ok(map),
-        _ => Ok(Map::new()),
+        JsonValue::Object(map) => Ok(map),
+        _ => Ok(JsonMap::new()),
     }
 }
 
-fn serialize_states(states: &Map<String, Value>) -> String {
-    format!("{}\n", jsrt::json::stringify_pretty(&Value::Object(states.clone())))
+fn serialize_states(states: &JsonMap) -> String {
+    format!(
+        "{}\n",
+        jsrt::json::stringify_pretty(&JsonValue::Object(states.clone()))
+    )
 }
 
 /// `mcp__<namespace>|<url>`, and the legacy key by URL alone.
 fn store_keys(name: &str, server_url: &str) -> (String, String) {
     let legacy = normalized_url(server_url);
-    (format!("{}|{legacy}", crate::config::mcp_namespace(name)), legacy)
+    (
+        format!("{}|{legacy}", crate::config::mcp_namespace(name)),
+        legacy,
+    )
 }
 
 impl CredentialStore {
@@ -92,22 +103,26 @@ impl CredentialStore {
     }
 
     /// Masked from cell output from now on.
-    fn remember(&self, state: Option<&Value>) {
+    fn remember(&self, state: Option<&JsonValue>) {
         let (Some(sink), Some(state)) = (&self.secrets, state) else {
             return;
         };
+        let tokens = state.get("tokens");
+        let client_info = state.get("clientInformation");
         let values: Vec<String> = [
-            &state["tokens"]["access_token"],
-            &state["tokens"]["refresh_token"],
-            &state["clientInformation"]["client_secret"],
+            tokens.and_then(|obj| obj.get("access_token")),
+            tokens.and_then(|obj| obj.get("refresh_token")),
+            client_info.and_then(|obj| obj.get("client_secret")),
         ]
         .into_iter()
-        .filter_map(|v| v.as_str().map(String::from))
+        .flatten()
+        .filter_map(|val| val.as_str().map(String::from))
         .collect();
         sink(&values);
     }
 
-    /// `withLock`: the file (created as `{}` when missing, readable by the user only) under its lock.
+    /// `withLock`: the file (created as `{}` when missing, readable by the user only) under its
+    /// lock.
     fn with_lock<T>(
         &self,
         change: impl FnOnce(Option<&str>) -> Result<(T, Option<String>), OAuthError>,
@@ -117,15 +132,19 @@ impl CredentialStore {
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)
-                .map_err(other)?;
+                .map_err(other_err)?;
         }
-        config::paths::create_private_if_missing(&self.path, "{}").map_err(other)?;
-        let _lock =
-            config::lock::acquire(&config::lock::lock_path_for(&self.path), config::lock::SYNC).map_err(other)?;
+        config::paths::create_private_if_missing(&self.path, "{}").map_err(other_err)?;
+        let _lock = config::lock::acquire(
+            &config::lock::lock_path_for(&self.path),
+            config::lock::SYNC,
+        )
+        .map_err(other_err)?;
+
         let current = std::fs::read_to_string(&self.path).ok();
         let (result, next) = change(current.as_deref())?;
         if let Some(next) = next {
-            config::paths::write_private(&self.path, &next).map_err(other)?;
+            config::paths::write_private(&self.path, &next).map_err(other_err)?;
         }
         Ok(result)
     }
@@ -139,18 +158,20 @@ impl CredentialStore {
         }
     }
 
-    /// The stored tokens of a server (for noticing sign-ins done elsewhere); does not take over legacy state.
-    pub fn tokens(&self, name: &str, server_url: &str) -> Result<Option<Value>, OAuthError> {
+    /// The stored tokens of a server (for noticing sign-ins done elsewhere); does not take over
+    /// legacy state.
+    pub fn tokens(&self, name: &str, server_url: &str) -> Result<Option<JsonValue>, OAuthError> {
         let (key, legacy) = store_keys(name, server_url);
         let states = self.with_lock(|current| Ok((parse_states(current)?, None)))?;
         Ok(states
             .get(&key)
             .or_else(|| states.get(&legacy))
-            .and_then(|s| s.get("tokens"))
+            .and_then(|entry| entry.get("tokens"))
             .cloned())
     }
 
-    /// Whether credentials were stored for the server; also removes legacy state it would take over.
+    /// Whether credentials were stored for the server; also removes legacy state it would take
+    /// over.
     pub fn remove(&self, name: &str, server_url: &str) -> Result<bool, OAuthError> {
         let (key, legacy) = store_keys(name, server_url);
         self.with_lock(|current| {
@@ -162,14 +183,19 @@ impl CredentialStore {
             } else {
                 return Ok((false, None));
             };
-            states.shift_remove(&stored);
+            states.remove(&stored);
             Ok((true, Some(serialize_states(&states))))
         })
     }
 
-    /// Runs `run` while no other refresh of the server's tokens runs, in this process or another. The lock is renewed
-    /// while held (as `proper-lockfile` does), so a refresh slower than the staleness period is not taken over.
-    fn with_refresh_lock<T>(&self, key: &str, run: impl FnOnce() -> Result<T, OAuthError>) -> Result<T, OAuthError> {
+    /// Runs `run` while no other refresh of the server's tokens runs, in this process or another.
+    /// The lock is renewed while held (as `proper-lockfile` does), so a refresh slower than the
+    /// staleness period is not taken over.
+    fn with_refresh_lock<T>(
+        &self,
+        key: &str,
+        run: impl FnOnce() -> Result<T, OAuthError>,
+    ) -> Result<T, OAuthError> {
         let local = jsrt::sync::lock(&self.refreshing)
             .entry(key.to_string())
             .or_default()
@@ -182,7 +208,8 @@ impl CredentialStore {
             .recursive(true)
             .mode(0o700)
             .create(dir)
-            .map_err(other)?;
+            .map_err(other_err)?;
+
         let options = config::lock::Options {
             stale: self.refresh_stale,
             retry: config::lock::Retry {
@@ -193,7 +220,7 @@ impl CredentialStore {
             },
             update: Some(self.refresh_renew),
         };
-        let _lock = config::lock::acquire(&lock_path, options).map_err(other)?;
+        let _lock = config::lock::acquire(&lock_path, options).map_err(other_err)?;
         run()
     }
 }
@@ -207,7 +234,10 @@ pub struct ServerStore {
 }
 
 impl ServerStore {
-    pub fn with_refresh_lock<T>(&self, run: impl FnOnce() -> Result<T, OAuthError>) -> Result<T, OAuthError> {
+    pub fn with_refresh_lock<T>(
+        &self,
+        run: impl FnOnce() -> Result<T, OAuthError>,
+    ) -> Result<T, OAuthError> {
         self.store.with_refresh_lock(&self.key, run)
     }
 
@@ -215,19 +245,17 @@ impl ServerStore {
     pub fn refresh_lock_path(&self) -> Option<PathBuf> {
         self.store.refresh_lock_path(&self.key)
     }
-}
 
-/// Where a provider keeps a server's OAuth state (`McpOAuthStateStore`).
-impl ServerStore {
-    /// The first server to load legacy state takes it over; others with the same URL sign in again.
-    pub fn load(&self) -> Result<Option<Value>, OAuthError> {
+    /// The first server to load legacy state takes it over; others with the same URL sign in
+    /// again.
+    pub fn load(&self) -> Result<Option<JsonValue>, OAuthError> {
         let (key, legacy) = (&self.key, &self.legacy);
         let state = self.store.with_lock(|current| {
             let mut states = parse_states(current)?;
             if states.contains_key(key) || !states.contains_key(legacy) {
                 return Ok((states.get(key).cloned(), None));
             }
-            let moved = states.shift_remove(legacy);
+            let moved = states.remove(legacy);
             if let Some(moved) = moved.clone() {
                 states.insert(key.clone(), moved);
             }
@@ -237,16 +265,20 @@ impl ServerStore {
         Ok(state)
     }
 
-    /// Read, change and write the server's state under one hold of the file lock, so a change made by another
-    /// process between a read and a write (a refresh's rotated tokens) is never written back over. `change` gets the
-    /// state (legacy state taken over as [`ServerStore::load`] does); `None` from it leaves the file as it is.
-    pub fn update(&self, change: impl FnOnce(Option<Value>) -> Option<Value>) -> Result<(), OAuthError> {
+    /// Read, change and write the server's state under one hold of the file lock, so a change made
+    /// by another process between a read and a write (a refresh's rotated tokens) is never written
+    /// back over. `change` gets the state (legacy state taken over as [`ServerStore::load`] does);
+    /// `None` from it leaves the file as it is.
+    pub fn update(
+        &self,
+        change: impl FnOnce(Option<JsonValue>) -> Option<JsonValue>,
+    ) -> Result<(), OAuthError> {
         let (key, legacy) = (&self.key, &self.legacy);
         let written = self.store.with_lock(|current| {
             let mut states = parse_states(current)?;
             let state = match states.get(key) {
                 Some(state) => Some(state.clone()),
-                None => states.shift_remove(legacy),
+                None => states.remove(legacy),
             };
             let Some(next) = change(state) else {
                 return Ok((None, None));
@@ -258,7 +290,7 @@ impl ServerStore {
         Ok(())
     }
 
-    pub fn save(&self, state: &Value) -> Result<(), OAuthError> {
+    pub fn save(&self, state: &JsonValue) -> Result<(), OAuthError> {
         self.store.remember(Some(state));
         self.store.with_lock(|current| {
             let mut states = parse_states(current)?;

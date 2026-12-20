@@ -5,7 +5,7 @@
 
 use claude_root::external_root::{CellRunner, EventSource, ExternalRoot};
 use claude_root::root_sink::RootSink;
-use serde_json::json;
+use crate::common::JsonExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -34,7 +34,7 @@ impl Fixture {
 
     fn cell(&self, code: &str) -> String {
         let result = self.root.run_cell(code, &ai::AbortSignal::new());
-        result.content[0]["text"].as_str().unwrap().to_string()
+        result.content[0].at("text").as_str().unwrap().to_string()
     }
 }
 

@@ -8,12 +8,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use github_common::*;
-use indexmap::IndexMap;
+use ai::OrderedMap as IndexMap;
 use review::accounts::Account;
 use review::github::{GitHub, PullRef};
 use review::reviewer::{MISS_WINDOW, ReviewOptions, classify_notes, finding_rules, review_pull};
 use review::state::{AutoreviewState, PullState};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn note(path: &str, line: Option<i64>, author: &str, state: &str, human: bool) -> knowledge::Note {
     knowledge::Note {
@@ -39,7 +39,7 @@ fn state_with(pulls: Vec<(&str, Value)>) -> AutoreviewState {
             .map(|(key, pull)| {
                 (
                     key.to_string(),
-                    serde_json::from_value::<PullState>(pull).expect("pull"),
+                    crate::common::from_value::<PullState>(pull).expect("pull"),
                 )
             })
             .collect(),
@@ -126,7 +126,7 @@ fn rules_a_rule_a_finding_cited_is_credited_once_with_the_findings_fate() {
         ReviewOptions::default(),
     )
     .expect("review");
-    let saved = context.deps.store.read().pulls["ultron-bot@github.com/o/r#1"].clone();
+    let saved = context.deps.store.read().pulls.get("ultron-bot@github.com/o/r#1").expect("pull").clone();
     let cited: Vec<(String, Vec<i64>)> = saved
         .findings
         .iter()

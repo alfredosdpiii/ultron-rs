@@ -6,7 +6,8 @@
 //! not found`); every frame is one `claude -p` request. Exit code, stdout, the command's stderr lines and every
 //! request the fake served (model, effort, schema flag, output cap, prompts) must be equal.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,7 +28,7 @@ def average(items, count):
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/autoreview_claude_code.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// The kernel's interpreter (`ULTRON_PYTHON`, else /usr/bin/python3) also runs the fake CLI.
@@ -57,7 +58,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 struct World {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
     work: PathBuf,
     repo: PathBuf,
     base: String,
@@ -66,7 +67,7 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let work = tmp.path().canonicalize().unwrap();
         let repo = work.join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -157,7 +158,7 @@ impl World {
 
     /// The fake's request log, normalized as the generator did, sorted.
     fn requests(&self) -> Vec<Value> {
-        let ids = regex::Regex::new(r"(frame-|budget-)[0-9a-f-]{36}").unwrap();
+        let ids = ultron_regex::Regex::new(r"(frame-|budget-)[0-9a-f-]{36}").unwrap();
         let work = self.work.display().to_string();
         let mut requests: Vec<Value> = std::fs::read_to_string(self.log())
             .unwrap()
@@ -165,7 +166,7 @@ impl World {
             .filter(|l| !l.is_empty())
             .map(|line| {
                 let line = ids.replace_all(line, "${1}ID").replace(&work, "<work>");
-                serde_json::from_str(&line).unwrap()
+                ultron_json::from_json_str(&line).unwrap()
             })
             .collect();
         requests.sort_by_key(std::string::ToString::to_string);
@@ -190,14 +191,17 @@ fn zero_durations(value: &mut Value) {
 }
 
 fn shown(stdout: &str, work: &str) -> Value {
-    match serde_json::from_str::<Value>(stdout) {
+    match ultron_json::parse(stdout) {
         Ok(mut json) if json.is_object() => {
-            zero_durations(&mut json["timing"]);
-            for key in ["frames", "investigators"] {
-                json["timing"][key]
-                    .as_array_mut()
-                    .unwrap()
-                    .sort_by_key(std::string::ToString::to_string);
+            if let Some(timing) = json.get_mut("timing") {
+                zero_durations(timing);
+                for key in ["frames", "investigators"] {
+                    timing
+                        .get_mut(key)
+                        .and_then(Value::as_array_mut)
+                        .unwrap()
+                        .sort_by_key(std::string::ToString::to_string);
+                }
             }
             json
         }
@@ -206,48 +210,55 @@ fn shown(stdout: &str, work: &str) -> Value {
 }
 
 fn stderr_lines(stderr: &str, work: &str) -> Vec<String> {
-    let stamp = regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ").unwrap();
-    let ready = regex::Regex::new(r"engine ready in \d+ ms").unwrap();
+    let stamp = ultron_regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ").unwrap();
+    let ready = ultron_regex::Regex::new(r"engine ready in \d+ ms").unwrap();
     stderr
         .lines()
         .filter(|line| !line.is_empty())
         .map(|line| {
             let line = line.replace(work, "<work>");
             let line = stamp.replace(&line, "<time> ");
-            ready.replace(&line, "engine ready in N ms").into_owned()
+            ready.replace(&line, "engine ready in N ms")
         })
         .collect()
 }
 
 fn assert_case(world: &World, name: &str) {
     let recorded = fixture();
-    let expected = recorded["cases"]
+    let expected = recorded.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["name"] == name)
+        .find(|c| c.at("name") == name)
         .unwrap();
-    let (code, stdout, stderr) = world.run(&expected["args"]);
+    let (code, stdout, stderr) = world.run(expected.at("args").as_value());
     let work = world.work.display().to_string();
     let stderr = stderr_lines(&stderr, &work);
     assert_eq!(
         i64::from(code),
-        expected["code"].as_i64().unwrap(),
+        expected.at("code").as_i64().unwrap(),
         "{name}: exit; stderr {stderr:?}"
     );
-    assert_eq!(stderr, *expected["stderr"].as_array().unwrap(), "{name}: stderr");
+    let expected_stderr: Vec<&str> = expected
+        .at("stderr")
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(stderr, expected_stderr, "{name}: stderr");
     let mut got_stdout = shown(&stdout, &work);
-    let mut expected_stdout = expected["stdout"].clone();
+    let mut expected_stdout = expected.at("stdout").clone();
     if name == "explicit" {
         expected_stdout = json!(
             "**Request changes** — `a5ee7f7` (1 file, +1 / -1)\n1 blocking finding to resolve before merge.\n\n## Findings\n1. **[High]** `calc.py:4` (inline) — total() skips the last item.\n\nAutomated review by Ultron\n"
         );
     } else if name == "recommended" {
-        let model = expected_stdout["model"].as_str().unwrap().to_string();
-        if let Some(stages) = expected_stdout["timing"]["stages"].as_object_mut() {
+        let model = expected_stdout.at("model").as_str().unwrap().to_string();
+        if let Some(stages) = expected_stdout.pointer_mut("/timing/stages").and_then(Value::as_object_mut) {
             stages.insert("sweepMs".into(), json!(0));
         }
-        if let Some(frames) = expected_stdout["timing"]["frames"].as_array_mut() {
+        if let Some(frames) = expected_stdout.pointer_mut("/timing/frames").and_then(Value::as_array_mut) {
             frames.push(json!({
                 "phase": "sweep",
                 "reviewer": "sweep",
@@ -259,22 +270,23 @@ fn assert_case(world: &World, name: &str) {
             }));
             frames.sort_by_key(std::string::ToString::to_string);
         }
-        if let Some(usage) = expected_stdout["usage"].as_object_mut() {
-            usage.insert("frames".into(), json!(usage["frames"].as_u64().unwrap() + 1));
+        if let Some(usage) = expected_stdout.get_mut("usage").and_then(Value::as_object_mut) {
+            usage.insert("frames".into(), json!(usage.at("frames").as_u64().unwrap() + 1));
             usage.insert(
                 "inputTokens".into(),
-                json!(usage["inputTokens"].as_u64().unwrap() + 100),
+                json!(usage.at("inputTokens").as_u64().unwrap() + 100),
             );
             usage.insert(
                 "outputTokens".into(),
-                json!(usage["outputTokens"].as_u64().unwrap() + 20),
+                json!(usage.at("outputTokens").as_u64().unwrap() + 20),
             );
-            if let Some(by_phase) = usage["byPhase"].as_object_mut() {
+            if let Some(by_phase) = usage.get_mut("byPhase").and_then(Value::as_object_mut) {
                 by_phase.insert("sweep".into(), json!({ "frames": 1, "tokens": 120 }));
             }
         }
-        got_stdout["timing"]["frames"]
-            .as_array_mut()
+        got_stdout
+            .pointer_mut("/timing/frames")
+            .and_then(Value::as_array_mut)
             .unwrap()
             .sort_by_key(std::string::ToString::to_string);
     }
@@ -282,17 +294,17 @@ fn assert_case(world: &World, name: &str) {
     let mut requests = world.requests();
     let sweep_count = requests
         .iter()
-        .filter(|r| r["text"].as_str().unwrap_or("").contains("doing a final gap sweep"))
+        .filter(|r| r.at("text").as_str().unwrap_or("").contains("doing a final gap sweep"))
         .count();
     assert_eq!(sweep_count, 1, "{name}: expected 1 gap-sweep request");
-    requests.retain(|r| !r["text"].as_str().unwrap_or("").contains("doing a final gap sweep"));
-    let mut wanted = expected["requests"].clone();
+    requests.retain(|r| !r.at("text").as_str().unwrap_or("").contains("doing a final gap sweep"));
+    let mut wanted = expected.at("requests").clone();
     super::autoreview::with_rust_verifier(&mut wanted);
     let wanted = wanted.as_array().unwrap();
     assert_eq!(requests.len(), wanted.len(), "{name}: request count");
     for (index, (got, want)) in requests.iter().zip(wanted).enumerate() {
         for key in ["model", "effort", "schema", "maxTokens", "system", "text"] {
-            assert_eq!(got[key], want[key], "{name}: request {index} {key}");
+            assert_eq!(got.at(key), want.at(key), "{name}: request {index} {key}");
         }
     }
 }
@@ -301,8 +313,8 @@ fn assert_case(world: &World, name: &str) {
 fn cli_autoreview_claude_code_fixture_repository_matches() {
     let world = World::new();
     let recorded = fixture();
-    assert_eq!(world.base, recorded["base"].as_str().unwrap());
-    assert_eq!(world.head, recorded["head"].as_str().unwrap());
+    assert_eq!(world.base, recorded.at("base").as_str().unwrap());
+    assert_eq!(world.head, recorded.at("head").as_str().unwrap());
 }
 
 #[test]

@@ -16,7 +16,8 @@ use kernel::store::MemoryDocumentStore;
 use kernel::{HostHandler, Signal, Status};
 use kernel_apis::memory::MemoryBackend;
 use kernel_apis::{ApiModule, MemoryApi, MemoryService, ProgressModule, Request, SchedulesModule, worker_gate};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use services_support::{Down, Host, Setup, build};
 use session_core::services::ReleaseGateModule;
 use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule};
@@ -36,7 +37,7 @@ impl MemoryBackend for HindsightDown {
     fn namespace(&self) -> String {
         "fake://hindsight-down".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({ "session": ["ultron:session:a34"], "project": ["ultron:project:a34"], "global": ["ultron:global:a34"] })
             .as_object()
             .unwrap()
@@ -151,7 +152,7 @@ fn build_host(stores: &Stores, effects: &Arc<Mutex<Vec<String>>>, calls: &Arc<Mu
         deterministic: Some(adapter(move |id, input, _, _| match id {
             "external-effect" => {
                 let mut effects = effects.lock().unwrap();
-                effects.push(serde_json::to_string(input).unwrap());
+                effects.push(ultron_json::to_json_string(input));
                 Ok(json!({ "receipt": format!("receipt-{}", effects.len()) }))
             }
             "flaky-step" => Err("workflow step service unavailable".into()),
@@ -176,7 +177,7 @@ fn build_host(stores: &Stores, effects: &Arc<Mutex<Vec<String>>>, calls: &Arc<Mu
 
 fn has(got: &Value, want: Value) {
     for (key, value) in want.as_object().unwrap() {
-        assert_eq!(&got[key], value, "{key} of {got}");
+        assert_eq!(got.at(key), value, "{key} of {got}");
     }
 }
 
@@ -200,66 +201,66 @@ fn acceptance_a34_combined_hindsight_refinement_module_and_workflow_outage_in_on
     );
     let execution = run(&kernel, CELL);
     assert_eq!(execution.status, Status::Ok, "{execution:?}");
-    let report: Value = serde_json::from_str(execution.stdout.trim().lines().last().unwrap()).unwrap();
+    let report: Value = ultron_json::parse(execution.stdout.trim().lines().last().unwrap()).unwrap();
 
     // Self-contained RLM work completes over the full data with every optional service down.
     let expected = (1..=100_000u128).map(|x| x * x).sum::<u128>() % 1_000_003;
-    assert_eq!(report["answer"], json!(expected as u64));
+    assert_eq!(report.at("answer"), json!(expected as u64));
 
     // Each optional service fails closed and visibly; none is silently treated as success.
-    let outcomes = &report["outcomes"];
-    assert_eq!(outcomes["memory_recall"]["ok"], false);
-    assert_eq!(outcomes["memory_propose"]["ok"], false);
-    assert_eq!(outcomes["refinements"]["ok"], false);
+    let outcomes = report.at("outcomes").as_value();
+    assert_eq!(outcomes.at("memory_recall").at("ok"), false);
+    assert_eq!(outcomes.at("memory_propose").at("ok"), false);
+    assert_eq!(outcomes.at("refinements").at("ok"), false);
     assert!(
-        outcomes["refinements"]["error"]
+        outcomes.at("refinements").at("error")
             .as_str()
             .unwrap()
             .contains("refinement store unavailable")
     );
-    assert_eq!(outcomes["skills"]["ok"], false);
-    assert!(outcomes["skills"]["error"].as_str().unwrap().contains("skill module"));
+    assert_eq!(outcomes.at("skills").at("ok"), false);
+    assert!(outcomes.at("skills").at("error").as_str().unwrap().contains("skill module"));
     // The recall and the write both reach the down backend and fail visibly; neither counts as success.
     assert_eq!(*backend_calls.lock().unwrap(), ["recall", "retain"]);
 
     // The workflow records its failure and skip; the explicit rerun does not repeat the keyed effect.
-    for run in [&report["first_run"], &report["second_run"]] {
+    for run in [report.at("first_run").as_value(), report.at("second_run").as_value()] {
         has(
-            &run["effect"],
+            run.at("effect").as_value(),
             json!({ "status": "succeeded", "value": { "receipt": "receipt-1" } }),
         );
         has(
-            &run["flaky"],
+            run.at("flaky").as_value(),
             json!({ "status": "failed", "error": "workflow step service unavailable" }),
         );
-        assert_eq!(run["summary"]["status"], "skipped");
-        assert_eq!(run["summary"].as_object().unwrap().len(), 2, "{}", run["summary"]);
-        assert!(run["summary"]["reason"].as_str().unwrap().contains("did not succeed"));
+        assert_eq!(run.at("summary").at("status"), "skipped");
+        assert_eq!(run.at("summary").as_object().unwrap().len(), 2, "{}", run.at("summary"));
+        assert!(run.at("summary").at("reason").as_str().unwrap().contains("did not succeed"));
     }
     assert_eq!(*effects.lock().unwrap(), [json!({ "order": "A34-1" }).to_string()]);
 
     // A model-backed child still runs without its refinement service.
     has(
-        &report["child"],
+        report.at("child").as_value(),
         json!({ "status": "succeeded", "value": "summary without optional services" }),
     );
     let prompts: Vec<String> = host.prompts.lock().unwrap().iter().map(|(_, p)| p.clone()).collect();
     assert_eq!(prompts, ["summarize the computed answer"]);
 
     // Required verification still refuses success.
-    assert_eq!(report["unnamed"]["decision"], "unverified");
+    assert_eq!(report.at("unnamed").at("decision"), "unverified");
     has(
-        &report["outage_verified"],
+        report.at("outage_verified").as_value(),
         json!({ "decision": "unverified", "verifier_status": "failed" }),
     );
     assert!(
-        report["outage_verified"]["reason"]
+        report.at("outage_verified").at("reason")
             .as_str()
             .unwrap()
             .contains("verifier dependency (memory) unavailable")
     );
-    assert_eq!(report["goal"], json!({ "state": "active", "status": "unachieved" }));
-    assert_eq!(report["gate"]["decision"], "blocked");
+    assert_eq!(report.at("goal"), json!({ "state": "active", "status": "unachieved" }));
+    assert_eq!(report.at("gate").at("decision"), "blocked");
 
     // The kernel remains usable after the combined outage.
     let after = run(&kernel, "answer + 1");
@@ -280,14 +281,14 @@ fn acceptance_a34_combined_hindsight_refinement_module_and_workflow_outage_in_on
                                 "key": "wf:A34-1:effect" }] }),
         )
         .unwrap();
-    assert_eq!(rerun["effect"]["status"], "succeeded");
+    assert_eq!(rerun.at("effect").at("status"), "succeeded");
     assert_eq!(effects.lock().unwrap().len(), 1);
     let status = restarted.call("agents.status", json!({})).unwrap();
-    let external = status["tasks"]
+    let external = status.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .filter(|task| task["definition"] == "external-effect@1")
+        .filter(|task| task.at("definition") == "external-effect@1")
         .count();
     assert_eq!(external, 1);
     restarted.close();

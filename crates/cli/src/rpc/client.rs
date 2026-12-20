@@ -1,12 +1,12 @@
 //! `modes/rpc/rpc-client.ts`: drive an agent process in RPC mode. Commands get `req_<n>` ids and wait for their
 //! response; every other line is an event. A process that exits fails the waiting request with its exit status.
 
+use crate::json_ext::JsonExt;
 use super::jsonl::{JsonlLines, serialize_json_line};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{Read, Write};
-use std::os::unix::process::ExitStatusExt;
+use proc_shim::command::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -68,7 +68,7 @@ fn build_command(options: &RpcClientOptions) -> Command {
     command
 }
 
-fn spawn_stderr_reader(mut stderr_pipe: std::process::ChildStderr) -> Arc<Mutex<String>> {
+fn spawn_stderr_reader(mut stderr_pipe: ChildStderr) -> Arc<Mutex<String>> {
     let stderr = Arc::new(Mutex::new(String::new()));
     let collected = stderr.clone();
     std::thread::spawn(move || {
@@ -83,11 +83,11 @@ fn spawn_stderr_reader(mut stderr_pipe: std::process::ChildStderr) -> Arc<Mutex<
     stderr
 }
 
-fn spawn_stdout_reader(stdout: std::process::ChildStdout) -> Receiver<Line> {
+fn spawn_stdout_reader(stdout: ChildStdout) -> Receiver<Line> {
     let (tx, lines) = channel();
     std::thread::spawn(move || {
         for line in JsonlLines::new(stdout).map_while(Result::ok) {
-            if let Ok(value) = serde_json::from_str(&line)
+            if let Ok(value) = ultron_json::from_json_str(&line)
                 && tx.send(Line::Record(value)).is_err()
             {
                 return;
@@ -180,7 +180,7 @@ impl RpcClient {
         self.request_id += 1;
         let id = format!("req_{}", self.request_id);
         let mut command = command;
-        command["id"] = id.into();
+        command.set("id", id.into());
         self.request(command)
     }
 
@@ -190,7 +190,7 @@ impl RpcClient {
         let line = serialize_json_line(&command);
         self.write_line(line.trim_end_matches('\n'))?;
         let index = self.wait_line(
-            &|line| line["type"] == "response" && line.get("id") == id.as_ref(),
+            &|line| line.at("type").as_str() == Some("response") && line.get("id") == id.as_ref(),
             RESPONSE_TIMEOUT,
         )?;
         Ok(self.transcript[index].clone())
@@ -209,8 +209,8 @@ impl RpcClient {
 
     /// `getData`: the response's data, or its error.
     pub fn data(response: &Value) -> Result<Value, String> {
-        if response["success"] != true {
-            return Err(response["error"].as_str().unwrap_or("request failed").to_string());
+        if response.at("success").as_bool() != Some(true) {
+            return Err(response.at("error").as_str().unwrap_or("request failed").to_string());
         }
         Ok(response.get("data").cloned().unwrap_or(Value::Null))
     }
@@ -225,10 +225,10 @@ impl RpcClient {
         let from = self.transcript.len();
         self.mark();
         self.call(json!({"type": "prompt", "message": message}))?;
-        self.wait_for(&|line| line["type"] == "agent_settled", timeout)?;
+        self.wait_for(&|line| line.at("type").as_str() == Some("agent_settled"), timeout)?;
         let events = self.transcript[from..]
             .iter()
-            .filter(|line| line["type"] != "response")
+            .filter(|line| line.at("type").as_str() != Some("response"))
             .cloned()
             .collect();
         self.mark();
@@ -240,14 +240,14 @@ impl RpcClient {
     }
 
     pub fn get_messages(&mut self) -> Result<Vec<Value>, String> {
-        Ok(self.call(json!({"type": "get_messages"}))?["messages"]
+        Ok(self.call(json!({"type": "get_messages"}))?.at("messages")
             .as_array()
             .cloned()
             .unwrap_or_default())
     }
 
     pub fn get_last_assistant_text(&mut self) -> Result<Option<String>, String> {
-        Ok(self.call(json!({"type": "get_last_assistant_text"}))?["text"]
+        Ok(self.call(json!({"type": "get_last_assistant_text"}))?.at("text")
             .as_str()
             .map(str::to_string))
     }

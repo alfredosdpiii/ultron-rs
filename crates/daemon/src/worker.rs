@@ -4,15 +4,15 @@
 
 mod services;
 
+use crate::json_ext::JsonExt;
 use crate::chord::{Call, Endpoint, Provider, ServiceError, ServiceResult};
 use crate::control::{LineReader, LineWriter};
 use crate::coordinator::COORDINATOR_PROTOCOL_VERSION;
 use crate::lane::Lane;
 use crate::lifecycle::{Hold, Lifecycle};
 use crate::watchdog::{Change, Progress};
-use base64::Engine;
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::compose::Services;
 use session_core::core::{Input, Op, OpenOptions};
 use session_core::{ModelFlags, RunEnv};
@@ -102,35 +102,35 @@ pub struct WorkerOptions {
 }
 
 pub fn parse_options(argument: &str) -> Result<WorkerOptions, String> {
-    let options: Value = serde_json::from_str(argument).map_err(|_| "Session worker received invalid options")?;
+    let options: Value = ultron_json::parse(argument).map_err(|_| "Session worker received invalid options")?;
     let absolute = |v: &Value| v.as_str().is_some_and(|p| Path::new(p).is_absolute());
-    let metadata = &options["metadata"];
-    let text = |key: &str| options[key].as_str().map(str::to_string);
-    if !absolute(&options["sessionDir"])
-        || !absolute(&metadata["cwd"])
-        || !absolute(&metadata["path"])
-        || !metadata["id"].is_string()
+    let metadata = options.at("metadata");
+    let text = |key: &str| options.at(key).as_str().map(str::to_string);
+    if !absolute(options.at("sessionDir"))
+        || !absolute(metadata.at("cwd"))
+        || !absolute(metadata.at("path"))
+        || !metadata.at("id").is_string()
         || (options.get("provider").is_some() && options.get("model").is_none())
     {
         return Err("Session worker received invalid options".into());
     }
     Ok(WorkerOptions {
         metadata: metadata.clone(),
-        plugin_manifest_paths: options["pluginManifestPaths"]
+        plugin_manifest_paths: options.at("pluginManifestPaths")
             .as_array()
-            .map_or_default(|p| p.iter().filter_map(Value::as_str).map(str::to_string).collect()),
-        session_dir: options["sessionDir"].as_str().unwrap_or_default().to_string(),
+            .map_or_else(Vec::new, |p| p.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+        session_dir: options.at("sessionDir").as_str().unwrap_or_default().to_string(),
         session: ModelFlags {
             provider: text("provider"),
             model: text("model"),
             api_key: std::env::var(API_KEY_ENV).ok(),
             thinking: text("thinking"),
-            models: options["models"]
+            models: options.at("models")
                 .as_array()
                 .map(|m| m.iter().filter_map(Value::as_str).map(str::to_string).collect()),
         },
         mode: text("extensionMode").unwrap_or_else(|| "interactive".into()),
-        no_naming: options["noNaming"] == true,
+        no_naming: options.at("noNaming").as_bool() == Some(true),
         session_flags: session_core::session_flags::SessionFlags::from_worker_options(&options),
     })
 }
@@ -298,8 +298,8 @@ impl Shared {
 fn scope_key(scope: &Value) -> String {
     format!(
         "{}\0{}",
-        scope["serverConnectionId"].as_str().unwrap_or_default(),
-        scope["attachmentId"].as_str().unwrap_or_default()
+        scope.at("serverConnectionId").as_str().unwrap_or_default(),
+        scope.at("attachmentId").as_str().unwrap_or_default()
     )
 }
 
@@ -312,7 +312,7 @@ fn call_core(core: &Sender<Input>, op: Op) -> ServiceResult {
 /// becomes the saved default. Here in the worker, so every client (TUI, RPC, ACP, the models service) gets it once.
 /// A worker of the durable instance saves it as `durable.model`, leaving the global default to plain `ultron`.
 fn save_default_model(env: &RunEnv, model: &Value) {
-    let (Some(provider), Some(id)) = (model["provider"].as_str(), model["id"].as_str()) else {
+    let (Some(provider), Some(id)) = (model.at("provider").as_str(), model.at("id").as_str()) else {
         return;
     };
     let mut settings = config::settings::SettingsManager::for_worker(&env.cwd, &env.agent_dir(), &env.home);
@@ -331,8 +331,8 @@ fn queue(core: &Sender<Input>, kind: QueueKind, args: &[Value]) -> ServiceResult
     let request = request(args);
     let op = Op::Enqueue {
         kind,
-        message: request["message"].as_str().unwrap_or_default().to_string(),
-        images: request["images"].as_array().cloned().unwrap_or_default(),
+        message: request.at("message").as_str().unwrap_or_default().to_string(),
+        images: request.at("images").as_array().cloned().unwrap_or_default(),
         entry_id: None,
     };
     Ok(Some(queue_response(session_core::core::call(core, op))))
@@ -381,7 +381,7 @@ struct Extensions {
 type LifecycleRef = Arc<Mutex<Option<Arc<Lifecycle>>>>;
 
 fn apply_process_options(argument: &str) {
-    let Ok(Value::Object(raw)) = serde_json::from_str::<Value>(argument) else {
+    let Ok(Value::Object(raw)) = ultron_json::parse(argument) else {
         return;
     };
     if let Some(Value::Object(defaults)) = raw.get("settingsDefaults") {
@@ -407,8 +407,7 @@ fn read_worker_env() -> Result<WorkerEnv, String> {
         return Err("Session worker requires a control address".into());
     };
     let peer_id = std::env::var(PEER_ID_ENV).map_err(|_| "Session worker requires a peer ID")?;
-    let session_key = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded_key.trim_end_matches('='))
+    let session_key = ultron_encoding::base64::decode_url(encoded_key.trim_end_matches('='))
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or("Session worker received an invalid session key")?;
@@ -432,13 +431,13 @@ fn register_with_coordinator(
         .send(&json!({"type": "register_peer", "protocol": COORDINATOR_PROTOCOL_VERSION, "peerId": peer_id}))
         .map_err(|e| e.to_string())?;
     let registered = reader.read_value().ok().flatten();
-    if registered.as_ref().map(|r| &r["type"]) != Some(&json!("peer_registered")) {
+    if registered.as_ref().and_then(|r| r.at("type").as_str()) != Some("peer_registered") {
         return Err("Coordinator rejected the session worker registration".into());
     }
     let owner = std::env::var(OWNER_ENV)
         .ok()
         .filter(|o| !o.is_empty())
-        .or_else(|| registered.and_then(|r| r["serverConnectionId"].as_str().map(str::to_string)));
+        .or_else(|| registered.and_then(|r| r.at("serverConnectionId").as_str().map(str::to_string)));
     Ok((writer, reader, owner))
 }
 
@@ -453,7 +452,7 @@ fn send_worker_failed(
     let to = owner.unwrap_or("server");
     let mut payload = json!({"type": "worker_failed", "token": token, "sessionKey": session_key, "message": message});
     if let Some(code) = code {
-        payload["code"] = json!(code);
+        payload.set("code", json!(code));
     }
     let _ = writer.send(&json!({"type": "send", "to": to, "payload": payload}));
     message
@@ -467,9 +466,9 @@ fn handle_core_event(
     sink_lane: &OnceLock<Arc<Mutex<Lane>>>,
     sink_core: &OnceLock<Sender<Input>>,
 ) {
-    if event["type"] == "activity" {
+    if event.at("type").as_str() == Some("activity") {
         if let Some(shared) = sink_shared.get().and_then(Weak::upgrade) {
-            shared.activity(event["active"] == true);
+            shared.activity(event.at("active").as_bool() == Some(true));
         }
         return;
     }
@@ -479,12 +478,12 @@ fn handle_core_event(
     {
         shared.progress_changed(change);
     }
-    if event["type"] == "session_name" {
-        names.replace(json!({"name": event["name"]}));
+    if event.at("type").as_str() == Some("session_name") {
+        names.replace(json!({"name": event.at("name")}));
         return;
     }
     let Some(lane) = sink_lane.get() else { return };
-    let ended = event["runId"].clone();
+    let ended = event.at("runId").clone();
     let reduction = jsrt::sync::lock(lane).publish(event);
     if reduction.is_some()
         && let Some(core) = sink_core.get()
@@ -538,11 +537,11 @@ fn build_open_options(
 }
 
 fn build_models_state(summary: &Value) -> Arc<crate::chord::State> {
-    let model = &summary["model"];
+    let model = &summary.at("model");
     crate::chord::State::with_sequence(
         json!({
-            "catalog": {"revision": 1, "availableModels": [{"provider": model["provider"], "modelId": model["id"], "name": model["name"], "reasoning": model["reasoning"]}]},
-            "configuration": {"model": {"provider": model["provider"], "modelId": model["id"]}, "thinkingLevel": summary["thinkingLevel"]},
+            "catalog": {"revision": 1, "availableModels": [{"provider": model.at("provider"), "modelId": model.at("id"), "name": model.at("name"), "reasoning": model.at("reasoning")}]},
+            "configuration": {"model": {"provider": model.at("provider"), "modelId": model.at("id")}, "thinkingLevel": summary.at("thinkingLevel")},
             "refresh": {"status": "idle"},
         }),
         1,
@@ -662,7 +661,7 @@ fn parse_run_options(args: &[String]) -> Result<WorkerOptions, String> {
 
 fn sync_initial_session_name(core: &Sender<Input>, name_state: &crate::chord::State) {
     if let Ok(Some(described)) = session_core::core::call(core, Op::Describe) {
-        name_state.replace(json!({"name": described["name"]}));
+        name_state.replace(json!({"name": described.at("name")}));
     }
 }
 
@@ -719,10 +718,10 @@ pub fn run(args: &[String], package: PathBuf) -> Result<(), String> {
         owner,
     } = bootstrap_worker(args)?;
     let metadata = options.metadata.clone();
-    let path = PathBuf::from(metadata["path"].as_str().unwrap_or_default());
-    let session_id = metadata["id"].as_str().unwrap_or_default().to_string();
+    let path = PathBuf::from(metadata.at("path").as_str().unwrap_or_default());
+    let session_id = metadata.at("id").as_str().unwrap_or_default().to_string();
     let (owner_lock, lock) = acquire_worker_locks(&path, &session_id, &writer, owner.as_deref(), &worker_env)?;
-    let env = RunEnv::process(PathBuf::from(metadata["cwd"].as_str().unwrap_or_default()), package);
+    let env = RunEnv::process(PathBuf::from(metadata.at("cwd").as_str().unwrap_or_default()), package);
     let run_env = env.clone();
     let control_context = crate::session_control::context(&env, &path);
     let session_metadata = open_session_metadata(&path, &writer, owner.as_deref(), &worker_env)?;
@@ -759,7 +758,7 @@ pub fn run(args: &[String], package: PathBuf) -> Result<(), String> {
     })?;
     let _ = core_slot.set(core.clone());
     let lane = lane_slot
-        .get_or_init(|| Arc::new(Mutex::new(Lane::new(summary["snapshot"].clone()))))
+        .get_or_init(|| Arc::new(Mutex::new(Lane::new(summary.at("snapshot").clone()))))
         .clone();
     let models_state = build_models_state(&summary);
     let lifecycle_slot: LifecycleRef = Arc::new(Mutex::new(None));
@@ -812,17 +811,17 @@ pub fn run(args: &[String], package: PathBuf) -> Result<(), String> {
 }
 
 fn handle_owner_command(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, command: &Value) {
-    match command["type"].as_str() {
+    match command.at("type").as_str() {
         Some("ping") => {
-            let _ = shared.send(shared.status(command["nonce"].clone()), None);
+            let _ = shared.send(shared.status(command.at("nonce").clone()), None);
         }
         Some("shutdown") => shared.close_and_exit(0),
         Some("release") => release(shared, lifecycle, command),
         Some("session_demand") => demand(shared, lifecycle, command),
         Some("operation") => operation(shared, lifecycle, command.clone()),
         Some("operation_cancel") => {
-            let request = command["requestId"].as_str().unwrap_or_default();
-            cancel_requests(shared, |id, scope| id == request && *scope == command["scope"]);
+            let request = command.at("requestId").as_str().unwrap_or_default();
+            cancel_requests(shared, |id, scope| id == request && scope == command.at("scope"));
         }
         _ => {}
     }
@@ -830,18 +829,18 @@ fn handle_owner_command(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, comman
 
 fn handle_input(shared: &Arc<Shared>, message: &Value, discovery_grace: Duration) {
     let lifecycle = shared.lifecycle();
-    match message["type"].as_str() {
+    match message.at("type").as_str() {
         Some("server_connected") => {}
         Some("server_disconnected") => {
-            let server = message["serverConnectionId"].as_str().unwrap_or_default().to_string();
-            shared.remove_subscriptions(|scope| scope["serverConnectionId"] == json!(server));
-            cancel_requests(shared, |_, scope| scope["serverConnectionId"] == json!(server));
+            let server = message.at("serverConnectionId").as_str().unwrap_or_default().to_string();
+            shared.remove_subscriptions(|scope| scope.at("serverConnectionId").as_str() == Some(server.as_str()));
+            cancel_requests(shared, |_, scope| scope.at("serverConnectionId").as_str() == Some(server.as_str()));
             lifecycle.server_disconnected(&server);
         }
         Some("message") => {
-            let from = message["from"].as_str().unwrap_or_default();
-            let command = &message["payload"];
-            if command["type"] == "discover_workers" {
+            let from = message.at("from").as_str().unwrap_or_default();
+            let command = &message.at("payload");
+            if command.at("type").as_str() == Some("discover_workers") {
                 announce(shared, &lifecycle, from, discovery_grace);
                 return;
             }
@@ -880,13 +879,13 @@ fn announce(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, from: &str, grace:
 }
 
 fn release(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, command: &Value) {
-    let server = command["serverConnectionId"].as_str().unwrap_or_default().to_string();
+    let server = command.at("serverConnectionId").as_str().unwrap_or_default().to_string();
     let retained = lifecycle.busy() && !lifecycle.retiring();
     if retained {
-        shared.remove_subscriptions(|scope| scope["serverConnectionId"] == json!(server));
+        shared.remove_subscriptions(|scope| scope.at("serverConnectionId").as_str() == Some(server.as_str()));
     }
     let event = json!({"type": "worker_released", "token": shared.token, "sessionKey": shared.session_key,
-        "requestId": command["requestId"], "retained": retained});
+        "requestId": command.at("requestId"), "retained": retained});
     let _ = shared.send(event, None);
     if retained {
         lifecycle.release_server(&server);
@@ -897,9 +896,9 @@ fn release(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, command: &Value) {
 
 fn demand(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, command: &Value) {
     let _hold: Hold = lifecycle.hold_retirement();
-    let server = command["serverConnectionId"].as_str().unwrap_or_default();
-    let attachment = command["attachmentId"].as_str().unwrap_or_default();
-    let attached = command["attached"] == true;
+    let server = command.at("serverConnectionId").as_str().unwrap_or_default();
+    let attachment = command.at("attachmentId").as_str().unwrap_or_default();
+    let attached = command.at("attached").as_bool() == Some(true);
     if !attached {
         let key = format!("{server}\0{attachment}");
         shared.remove_subscriptions(|scope| scope_key(scope) == key);
@@ -910,10 +909,10 @@ fn demand(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, command: &Value) {
                 let _ = std::fs::write(std::path::Path::new(&dir).join("rejected"), &message);
             }
             json!({"type": "demand_rejected", "token": shared.token, "sessionKey": shared.session_key,
-            "requestId": command["requestId"], "attachmentId": attachment, "attached": attached, "message": message})
+            "requestId": command.at("requestId"), "attachmentId": attachment, "attached": attached, "message": message})
         }
         Ok(()) => json!({"type": "demand_applied", "token": shared.token, "sessionKey": shared.session_key,
-            "requestId": command["requestId"], "attachmentId": attachment, "attached": attached}),
+            "requestId": command.at("requestId"), "attachmentId": attachment, "attached": attached}),
     };
     let _ = shared.send(event, None);
 }
@@ -923,16 +922,16 @@ fn format_operation_response(result: ServiceResult, request_id: &Value, scope: V
         Ok(result) => {
             let mut response = json!({"type": "operation_result", "requestId": request_id, "scope": scope});
             if let Some(result) = result {
-                response["result"] = result;
+                response.set("result", result);
             }
             response
         }
         Err(error) => {
             let mut response = json!({"type": "operation_error", "requestId": request_id, "scope": scope});
             if let Some(code) = error.code {
-                response["code"] = json!(code);
+                response.set("code", json!(code));
             }
-            response["message"] = json!(error.message);
+            response.set("message", json!(error.message));
             response
         }
     }
@@ -979,25 +978,25 @@ fn execute_operation(
 }
 
 fn operation(shared: &Arc<Shared>, lifecycle: &Arc<Lifecycle>, request: Value) {
-    let scope = request["scope"].clone();
+    let scope = request.at("scope").clone();
     let hold = lifecycle.begin_request(
-        scope["serverConnectionId"].as_str().unwrap_or_default(),
-        scope["attachmentId"].as_str().unwrap_or_default(),
+        scope.at("serverConnectionId").as_str().unwrap_or_default(),
+        scope.at("attachmentId").as_str().unwrap_or_default(),
     );
-    let call = Call::parse(&request["call"]);
+    let call = Call::parse(request.at("call"));
     let long = call
         .as_ref()
         .is_some_and(|c| LONG_OPERATIONS.contains(&(c.service_id.as_str(), c.member.as_str())));
     let jobs = jsrt::sync::lock(&shared.jobs).clone();
     let shared = shared.clone();
-    let request_id = request["requestId"].as_str().unwrap_or_default().to_string();
+    let request_id = request.at("requestId").as_str().unwrap_or_default().to_string();
     if let Some(call) = &call {
         jsrt::sync::lock(&shared.active).insert(
             request_id.clone(),
             (scope.clone(), call.service_id.clone(), call.member.clone()),
         );
     }
-    let execute = move || execute_operation(&shared, hold, call, scope, &request_id, &request["requestId"]);
+    let execute = move || execute_operation(&shared, hold, call, scope, &request_id, request.at("requestId"));
     if long {
         std::thread::spawn(execute);
     } else {

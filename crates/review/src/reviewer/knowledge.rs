@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use serde_json::{Value, json};
+use ultron_json::{JsonMap, JsonValue as Value};
 
 use super::ReviewerDeps;
 use crate::github::{Error, GitHub, PullRef, pull_key};
@@ -59,7 +59,13 @@ pub fn index_knowledge(deps: &ReviewerDeps, repo: &str, work_dir: &str, rev: &st
     }
     let db = std::path::Path::new(&deps.paths.knowledge);
     match knowledge::index_tree(db, repo, std::path::Path::new(work_dir), rev) {
-        Ok(stats) => Some(json!({ "db": deps.paths.knowledge, "repo": repo, "rev": stats.rev })),
+        Ok(stats) => {
+            let mut map = JsonMap::new();
+            map.insert("db".into(), Value::String(deps.paths.knowledge.clone()));
+            map.insert("repo".into(), Value::String(repo.to_string()));
+            map.insert("rev".into(), Value::String(stats.rev));
+            Some(Value::Object(map))
+        }
         Err(error) => {
             (deps.log)(&format!("{repo}: the knowledge graph was not updated: {error}"));
             None
@@ -226,14 +232,14 @@ pub(super) fn repo_ledger(state: &AutoreviewState, repo: &str) -> Vec<Fate> {
     let ledger = state
         .lessons
         .as_ref()
-        .and_then(|all| all.get(repo))
+        .and_then(|all| all.get(&repo.to_string()))
         .map_or(&[][..], Vec::as_slice);
     without_unposted_merges(ledger, &unposted_findings(state))
 }
 
 /// The rules (knowledge notes, by id) a posted finding cited (`rules`, from the engine).
 pub fn finding_rules(finding: &PostedFinding) -> Vec<i64> {
-    match finding.extra.get("rules") {
+    match finding.extra.get(&String::from("rules")) {
         Some(Value::Array(ids)) => ids.iter().filter_map(Value::as_i64).collect(),
         _ => Vec::new(),
     }

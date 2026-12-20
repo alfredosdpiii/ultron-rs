@@ -1,98 +1,100 @@
-//! Replays mutation scripts recorded through the pinned upstream Chord tracker (see fixtures/tracker.mjs): the Rust
-//! [`Draft`] must emit the same ops and reach the same value for every batch.
+//! Replays mutation scripts recorded through the upstream Chord tracker.
 
 use chord_delta::{Draft, Op, Seg, Tracker, overlap, path};
-use serde_json::{Value, json};
+use ultron_json::JsonValue;
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/tracker.json")).expect("fixture parses")
+fn fixture() -> JsonValue {
+    ultron_json::parse(include_str!("../fixtures/tracker.json")).expect("fixture parses")
 }
 
-fn segments(value: &Value) -> Vec<Seg> {
+fn segments(value: &JsonValue) -> Vec<Seg> {
     value
         .as_array()
         .expect("path array")
         .iter()
         .map(|segment| match segment {
-            Value::String(key) => Seg::Key(key.clone()),
-            Value::Number(index) => Seg::Index(index.as_u64().expect("index") as usize),
+            JsonValue::String(key) => Seg::Key(key.clone()),
+            JsonValue::Number(index) => Seg::Index(index.as_u64().expect("index") as usize),
             other => panic!("bad segment {other}"),
         })
         .collect()
 }
 
-fn key(step: &Value) -> Seg {
-    match &step["key"] {
-        Value::String(key) => Seg::Key(key.clone()),
-        Value::Number(index) => Seg::Index(index.as_u64().expect("index") as usize),
+fn step_key(step: &JsonValue) -> Seg {
+    match step.get("key").unwrap() {
+        JsonValue::String(key) => Seg::Key(key.clone()),
+        JsonValue::Number(index) => Seg::Index(index.as_u64().expect("index") as usize),
         other => panic!("bad key {other}"),
     }
 }
 
-fn items(step: &Value) -> Vec<Value> {
-    step["items"].as_array().expect("items").clone()
+fn step_items(step: &JsonValue) -> Vec<JsonValue> {
+    step.get("items").unwrap().as_array().expect("items").clone()
 }
 
-fn run(draft: &Draft, step: &Value) {
-    let parent = segments(&step["path"]);
+fn run_step(draft: &Draft, step: &JsonValue) {
+    let parent = segments(step.get("path").unwrap());
     let child = || {
-        let mut path = parent.clone();
-        path.push(key(step));
-        path
+        let mut target = parent.clone();
+        target.push(step_key(step));
+        target
     };
-    let result = match step["m"].as_str().expect("step name") {
-        "set" => draft.set(&child(), step["value"].clone()),
+    let result = match step.get("m").unwrap().as_str().expect("step name") {
+        "set" => draft.set(&child(), step.get("value").unwrap().clone()),
         "delete" => draft.delete(&child()),
-        "push" => draft.push(&parent, items(step)).map(drop),
+        "push" => draft.push(&parent, step_items(step)).map(drop),
         "pop" => draft.pop(&parent).map(drop),
         "shift" => draft.shift(&parent).map(drop),
-        "unshift" => draft.unshift(&parent, items(step)).map(drop),
+        "unshift" => draft.unshift(&parent, step_items(step)).map(drop),
         "splice" => {
-            let at = |name: &str| step[name].as_u64().expect("count") as usize;
-            draft.splice(&parent, at("start"), at("remove"), items(step)).map(drop)
+            let at = |name: &str| step.get(name).unwrap().as_u64().expect("count") as usize;
+            draft
+                .splice(&parent, at("start"), at("remove"), step_items(step))
+                .map(drop)
         }
-        "length" => draft.set_len(&parent, step["len"].as_u64().expect("len") as usize),
+        "length" => draft.set_len(&parent, step.get("len").unwrap().as_u64().expect("len") as usize),
         other => panic!("unknown step {other}"),
     };
     result.unwrap_or_else(|error| panic!("{step}: {error}"));
 }
 
 #[test]
-fn chord_delta_tracker_emits_upstream_ops_for_recorded_mutations() {
-    let fixture = fixture();
-    let cases = fixture["cases"].as_array().expect("cases");
-    for case in cases {
-        let name = case["name"].as_str().expect("name");
-        let mut tracker = Tracker::new(case["base"].clone());
-        for (index, batch) in case["batches"].as_array().expect("batches").iter().enumerate() {
+fn replays_tracker_fixtures() {
+    let data = fixture();
+    for case in data.get("cases").unwrap().as_array().expect("cases") {
+        let name = case.get("name").unwrap().as_str().expect("name");
+        let mut tracker = Tracker::new(case.get("base").unwrap().clone());
+        let batches = case.get("batches").unwrap().as_array().expect("batches");
+        for (index, batch) in batches.iter().enumerate() {
             let draft = tracker.begin_change().expect("container root");
-            for step in batch["steps"].as_array().expect("steps") {
-                run(&draft, step);
+            for step in batch.get("steps").unwrap().as_array().expect("steps") {
+                run_step(&draft, step);
             }
             let prepared = draft.prepare().expect("prepare");
-            let ops: Vec<Value> = prepared.ops.iter().map(Op::to_json).collect();
-            assert_eq!(Value::Array(ops), batch["ops"], "{name} batch {index}: ops");
-            assert_eq!(*prepared.value, batch["value"], "{name} batch {index}: value");
+            let ops: Vec<JsonValue> = prepared.ops.iter().map(Op::to_json).collect();
+            assert_eq!(&JsonValue::Array(ops), batch.get("ops").unwrap(), "{name} batch {index}");
+            assert_eq!(prepared.value.as_ref(), batch.get("value").unwrap(), "{name} batch {index}");
             tracker.adopt(&prepared).expect("adopt");
         }
     }
 }
 
 #[test]
-fn chord_delta_tracker_revokes_drafts_and_rejects_stale_adoption() {
-    let mut tracker = Tracker::new(json!({ "count": 0, "items": [] }));
+fn revokes_stale_drafts() {
+    let mut tracker = Tracker::new(ultron_json::parse(r#"{"count":0,"items":[]}"#).unwrap());
     let draft = tracker.begin_change().unwrap();
     let alias = draft.clone();
     assert!(alias.ptr_eq(&draft));
-    draft.set(&path!["count"], json!(1)).unwrap();
-    assert_eq!(alias.get(&path!["count"]).unwrap(), Some(json!(1)));
+    draft.set(&path!["count"], JsonValue::from(1)).unwrap();
+    assert_eq!(alias.get(&path!["count"]).unwrap(), Some(JsonValue::from(1)));
+
     let prepared = draft.prepare().unwrap();
     assert_eq!(
         alias.get(&path!["count"]).unwrap_err().to_string(),
         "Cannot use a settled overlay"
     );
     assert_eq!(
-        alias.set(&path!["count"], json!(2)).unwrap_err().to_string(),
+        alias.set(&path!["count"], JsonValue::from(2)).unwrap_err().to_string(),
         "Cannot use a settled overlay"
     );
     assert_eq!(
@@ -101,28 +103,33 @@ fn chord_delta_tracker_revokes_drafts_and_rejects_stale_adoption() {
     );
 
     let competing = tracker.begin_change().unwrap();
-    competing.push(&path!["items"], vec![json!("x")]).unwrap();
+    competing
+        .push(&path!["items"], vec![JsonValue::from("x")])
+        .unwrap();
     let competing = competing.prepare().unwrap();
+
     tracker.adopt(&prepared).unwrap();
-    assert_eq!(**tracker.value(), json!({ "count": 1, "items": [] }));
+    assert_eq!(
+        **tracker.value(),
+        ultron_json::parse(r#"{"count":1,"items":[]}"#).unwrap()
+    );
     assert_eq!(
         tracker.adopt(&competing).unwrap_err().to_string(),
         "Prepared change is stale"
     );
     assert_eq!(tracker.revision(), 1);
 
-    // An empty batch keeps the base revision itself.
     let empty = tracker.begin_change().unwrap().prepare().unwrap();
     assert!(empty.ops.is_empty());
     assert!(std::sync::Arc::ptr_eq(&empty.value, tracker.value()));
 }
 
 #[test]
-fn chord_delta_tracker_rejects_holes_and_unresolved_paths() {
-    let tracker = Tracker::new(json!({ "l": [1], "n": 1 }));
+fn rejects_holes_unresolved() {
+    let tracker = Tracker::new(ultron_json::parse(r#"{"l":[1],"n":1}"#).unwrap());
     let draft = tracker.begin_change().unwrap();
     assert_eq!(
-        draft.set(&path!["l", 2], json!(0)).unwrap_err().to_string(),
+        draft.set(&path!["l", 2], JsonValue::from(0)).unwrap_err().to_string(),
         "Overlay arrays cannot contain holes"
     );
     assert_eq!(
@@ -130,20 +137,18 @@ fn chord_delta_tracker_rejects_holes_and_unresolved_paths() {
         "Overlay arrays cannot contain holes"
     );
     assert_eq!(
-        draft.set(&path!["n", "x"], json!(0)).unwrap_err().to_string(),
+        draft.set(&path!["n", "x"], JsonValue::from(0)).unwrap_err().to_string(),
         "Draft path [\"n\"] does not resolve"
     );
     assert_eq!(draft.get(&path!["missing", "x"]).unwrap(), None);
 }
 
 #[test]
-fn chord_delta_overlap_matches_upstream_examples() {
-    // Literal expectations from upstream `overlap()` semantics: longest suffix of `a` that prefixes `b`, in UTF-16.
+fn overlap_matches_upstream() {
     assert_eq!(overlap("abcdef", "defxyz", 65_536), 3);
     assert_eq!(overlap("a😀b", "😀bc", 65_536), 3);
     assert_eq!(overlap("same", "other", 65_536), 0);
     assert_eq!(overlap("", "x", 65_536), 0);
-    // More than eight one-unit candidates: upstream gives up and a set is emitted instead.
     assert_eq!(overlap("aaaaaaaaaaaab", "bz", 65_536), 1);
     assert_eq!(overlap("xaxaxaxaxaxaxaxaxaxa", "ay", 65_536), 0);
 }

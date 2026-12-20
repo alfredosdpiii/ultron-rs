@@ -3,6 +3,7 @@
 //! (Chord's consumer side), and `run_client` (experimental/client.ts `runClient`): list sessions, attach to one, or
 //! create one and prompt it, following its transcript until the run ends.
 
+use crate::json_ext::JsonExt;
 mod runner;
 
 pub use runner::{
@@ -16,7 +17,7 @@ use protocol::{
     ClientMessage, DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION, ProtocolError, RpcTarget, ServerMessage,
     ServerMessageDecoder, SessionTarget, encode_client_message, is_server_id,
 };
-use serde_json::{Value as Json, json};
+use ultron_json::JsonValue as Json;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -74,24 +75,24 @@ fn is_base(ops: &[Op]) -> bool {
 }
 
 fn wire_ops(member: &Json) -> &[Json] {
-    member["ops"].as_array().map_or_default(Vec::as_slice)
+    member.at("ops").as_array().map_or(&[][..], Vec::as_slice)
 }
 
 impl Replica {
     /// Decode one instance snapshot's state members with fresh decoders (`decodeInstance`).
     fn decode_instance(&mut self, instance: &Json) -> Result<Vec<(String, u64, Vec<Op>)>, String> {
         let mut states = Vec::new();
-        for member in instance["members"].as_array().into_iter().flatten() {
-            if member["kind"] != "state" {
+        for member in instance.at("members").as_array().into_iter().flatten() {
+            if member.at("kind").as_str() != Some("state") {
                 continue;
             }
-            let name = member["name"].as_str().unwrap_or_default().to_string();
+            let name = member.at("name").as_str().unwrap_or_default().to_string();
             if self.decoders.contains_key(&name) {
                 return Err(format!("Duplicate service state {name}"));
             }
             let decoder = self.decoders.entry(name.clone()).or_default();
             let ops = decoder.decode(wire_ops(member)).map_err(|e| e.to_string())?;
-            states.push((name, member["sequence"].as_u64().unwrap_or_default(), ops));
+            states.push((name, member.at("sequence").as_u64().unwrap_or_default(), ops));
         }
         Ok(states)
     }
@@ -99,8 +100,8 @@ impl Replica {
     /// `validateMembers`: names are non-empty and unique.
     fn validate_members(instance: &Json) -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
-        for member in instance["members"].as_array().into_iter().flatten() {
-            let name = member["name"].as_str().unwrap_or_default();
+        for member in instance.at("members").as_array().into_iter().flatten() {
+            let name = member.at("name").as_str().unwrap_or_default();
             if name.is_empty() || !names.insert(name) {
                 return Err("Remote service has invalid member descriptions".into());
             }
@@ -111,11 +112,11 @@ impl Replica {
     /// `ServiceFacade.install`: hydrate every state member from a base batch; a failing member is cleared.
     fn install(&mut self, instance: &Json, states: Vec<(String, u64, Vec<Op>)>) -> Result<(), String> {
         Replica::validate_members(instance)?;
-        let names: Vec<&str> = instance["members"]
+        let names: Vec<&str> = instance.at("members")
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|m| m["name"].as_str())
+            .filter_map(|m| m.at("name").as_str())
             .collect();
         let mut existing: Vec<&String> = self.slots.keys().collect();
         existing.sort();
@@ -126,8 +127,8 @@ impl Replica {
             .into_iter()
             .map(|(name, sequence, ops)| (name, (sequence, ops)))
             .collect();
-        for member in instance["members"].as_array().into_iter().flatten() {
-            let name = member["name"].as_str().unwrap_or_default().to_string();
+        for member in instance.at("members").as_array().into_iter().flatten() {
+            let name = member.at("name").as_str().unwrap_or_default().to_string();
             let Some((sequence, ops)) = states.remove(&name) else {
                 if self.slots.contains_key(&name) {
                     return Err(format!("Remote service member {}.{name} changed kind", self.service));
@@ -168,12 +169,12 @@ impl Replica {
             listener: None,
             errors: Vec::new(),
         };
-        let instances = snapshot["instances"].as_array().map_or_default(Vec::as_slice);
+        let instances = snapshot.at("instances").as_array().map_or(&[][..], Vec::as_slice);
         let mut decoded = Vec::new();
         for instance in instances {
             decoded.push(replica.decode_instance(instance)?);
         }
-        if snapshot["mode"] != "singleton" || snapshot["serviceId"] != service || instances.len() != 1 {
+        if snapshot.at("mode").as_str() != Some("singleton") || snapshot.at("serviceId").as_str() != Some(service) || instances.len() != 1 {
             return Err(format!(
                 "Remote service {service} returned an invalid singleton snapshot"
             ));
@@ -184,7 +185,7 @@ impl Replica {
     }
 
     fn update(&mut self, update: &Json) -> Result<(), UpdateError> {
-        match update["type"].as_str() {
+        match update.at("type").as_str() {
             Some("state") => self.apply_state_update(update),
             Some("replaced") => self.apply_replaced(update),
             Some("unavailable") => {
@@ -208,19 +209,19 @@ impl Replica {
         }
         let name = format!(
             "{}@{}.{member}",
-            jsrt::value::string(Some(&instance["key"])),
-            jsrt::value::string(Some(&instance["generation"]))
+            jsrt::value::string(Some(instance.at("key"))),
+            jsrt::value::string(Some(instance.at("generation")))
         );
         Err(UpdateError::Fatal(format!("Unknown service state {name}")))
     }
 
     fn apply_state_update(&mut self, update: &Json) -> Result<(), UpdateError> {
-        let member = update["member"].as_str().unwrap_or_default();
-        let decoder = self.state_decoder(member, &update["instance"])?;
+        let member = update.at("member").as_str().unwrap_or_default();
+        let decoder = self.state_decoder(member, update.at("instance"))?;
         let ops = decoder
             .decode(wire_ops(update))
             .map_err(|e| UpdateError::Fatal(e.to_string()))?;
-        let sequence = update["sequence"].as_u64().unwrap_or_default();
+        let sequence = update.at("sequence").as_u64().unwrap_or_default();
         let Some(slot) = self.slots.get_mut(member) else {
             return Err(UpdateError::Reported(format!(
                 "Remote service update targets non-state member {}.{member}",
@@ -248,9 +249,9 @@ impl Replica {
 
     fn apply_replaced(&mut self, update: &Json) -> Result<(), UpdateError> {
         self.decoders.clear();
-        let snapshot = &update["snapshot"];
+        let snapshot = &update.at("snapshot");
         let states = self.decode_instance(snapshot).map_err(UpdateError::Fatal)?;
-        if !snapshot["instance"].is_null() {
+        if !snapshot.at("instance").is_null() {
             return Err(UpdateError::Reported(
                 "Singleton replacement has an instance address".into(),
             ));
@@ -569,7 +570,7 @@ impl Connection {
         self.lock()
             .replicas
             .get_mut(subscription)
-            .map_or_default(|r| std::mem::take(&mut r.errors))
+            .map_or_else(Vec::new, |r| std::mem::take(&mut r.errors))
     }
 
     pub fn listen(&self, subscription: &str, listener: UpdateListener) {

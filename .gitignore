@@ -68,3 +68,6 @@ stitch/*/out/
 # Workbench desktop build and capture artifacts
 /apps/workbench/src-tauri/target/
 apps/workbench/capture/scenarios/node_modules/
+
+# Bazel symlinks
+/bazel-*

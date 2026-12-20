@@ -2,8 +2,8 @@
 //!
 //! When orchestrator mode is active on the root lane, repository file writes and file-writing shell commands are
 //! refused so the orchestrator plans, delegates, monitors, and verifies instead of editing source code directly.
-//! Writes inside the shared workstream folder (`<repo>/.ultron/workstream/`) remain allowed for PRDs, plans,
-//! research notes, decisions, and handoffs, and spawned worker lanes (`lane != root_lane`) keep full write access.
+//! Writes inside the shared workstream folder (`<repo>/.ultron/workstream/`) remain allowed, and spawned worker
+//! lanes (`lane != root_lane`) keep full write access.
 
 use crate::file_hooks::{FileWriteGuard, Verdict, inside, resolve_lexical};
 use crate::loki_guard::git_root;
@@ -106,13 +106,13 @@ mod tests {
     use crate::file_hooks::FileHooks;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn make_hooks(cwd: &Path, on: Arc<AtomicBool>) -> FileHooks {
+    fn make_hooks(cwd: &Path, enabled: Arc<AtomicBool>) -> FileHooks {
         let mut hooks = FileHooks::new(cwd);
         let workstream = resolve_lexical(cwd, ".ultron/workstream");
         hooks.add(Box::new(OrchestratorGuard::new(
             workstream,
             "main",
-            Arc::new(move || on.load(Ordering::Relaxed)),
+            Arc::new(move || enabled.load(Ordering::Relaxed)),
         )));
         hooks
     }
@@ -120,33 +120,34 @@ mod tests {
     #[test]
     fn blocks_repo_writes() {
         let cwd = PathBuf::from("/tmp/ultron-orch-test");
-        let on = Arc::new(AtomicBool::new(true));
-        let hooks = make_hooks(&cwd, on.clone());
+        let enabled = Arc::new(AtomicBool::new(true));
+        let hooks = make_hooks(&cwd, enabled.clone());
 
         let repo_write = hooks.before_write("main", "src/lib.rs", "fn main() {}");
-        assert_eq!(repo_write["blocked"], true);
+        assert_eq!(repo_write.get("blocked").and_then(ultron_json::JsonValue::as_bool), Some(true));
         assert!(
-            repo_write["reason"]
-                .as_str()
+            repo_write
+                .get("reason")
+                .and_then(ultron_json::JsonValue::as_str)
                 .is_some_and(|text| text.contains("Orchestrator mode"))
         );
 
         let plan_write = hooks.before_write("main", ".ultron/workstream/plan.md", "# Plan\n");
-        assert_eq!(plan_write["blocked"], false);
+        assert_eq!(plan_write.get("blocked").and_then(ultron_json::JsonValue::as_bool), Some(false));
 
         let worker_write = hooks.before_write("worker-1", "src/lib.rs", "fn main() {}");
-        assert_eq!(worker_write["blocked"], false);
+        assert_eq!(worker_write.get("blocked").and_then(ultron_json::JsonValue::as_bool), Some(false));
 
-        on.store(false, Ordering::Relaxed);
+        enabled.store(false, Ordering::Relaxed);
         let after_toggle = hooks.before_write("main", "src/lib.rs", "fn main() {}");
-        assert_eq!(after_toggle["blocked"], false);
+        assert_eq!(after_toggle.get("blocked").and_then(ultron_json::JsonValue::as_bool), Some(false));
     }
 
     #[test]
     fn blocks_mutating_shell_on_root_lane() {
         let cwd = PathBuf::from("/tmp/ultron-orch-shell-test");
-        let on = Arc::new(AtomicBool::new(true));
-        let hooks = make_hooks(&cwd, on);
+        let enabled = Arc::new(AtomicBool::new(true));
+        let hooks = make_hooks(&cwd, enabled);
 
         assert!(hooks.before_shell("main", "git status").is_none());
         assert!(hooks.before_shell("main", "echo hi > src/lib.rs").is_some());
@@ -154,14 +155,14 @@ mod tests {
     }
 
     #[test]
-    fn stats_omits_orchestrator_when_disabled_with_no_activity() {
+    fn stats_omits_disabled_idle_guard() {
         let cwd = PathBuf::from("/tmp/ultron-orch-stats-test");
-        let on = Arc::new(AtomicBool::new(false));
-        let on_flag = on.clone();
+        let enabled = Arc::new(AtomicBool::new(false));
+        let enabled_flag = enabled.clone();
         let guard = OrchestratorGuard::new(
             resolve_lexical(&cwd, ".ultron/workstream"),
             "main",
-            Arc::new(move || on_flag.load(Ordering::Relaxed)),
+            Arc::new(move || enabled_flag.load(Ordering::Relaxed)),
         );
         assert!(!guard.list_when_disabled());
         let mut hooks = FileHooks::new(&cwd);
@@ -169,16 +170,16 @@ mod tests {
 
         assert!(hooks.stats().is_empty());
 
-        on.store(true, Ordering::Relaxed);
+        enabled.store(true, Ordering::Relaxed);
         let stats = hooks.stats();
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].name, "Orchestrator");
         assert_eq!((stats[0].checks, stats[0].blocked), (0, 0));
 
         let verdict = hooks.before_write("main", "src/lib.rs", "fn main() {}");
-        assert_eq!(verdict["blocked"], true);
+        assert_eq!(verdict.get("blocked").and_then(ultron_json::JsonValue::as_bool), Some(true));
 
-        on.store(false, Ordering::Relaxed);
+        enabled.store(false, Ordering::Relaxed);
         let after = hooks.stats();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].name, "Orchestrator");

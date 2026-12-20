@@ -16,12 +16,13 @@
 //! 1 and 2 are off under `ULTRON_TURN_GUARDS=off` and the TypeScript guide (crate::compose::turn_guards); 3 is on
 //! when the setting names checks.
 
+use crate::json_ext::JsonExt;
 use super::{Core, Input, MAIN_LANE};
 use crate::durable_store::lock as lock_session;
 use delegation::spawn_contract::{CheckPlace, Hop, HostCheck, SpawnContract};
 use jsrt::sync;
 use kernel::Signal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::Write;
 use session_journal::ns::MODULE;
 use std::collections::HashSet;
@@ -64,16 +65,16 @@ enum FindingsSource {
 
 /// Whether an assistant message (as stored) says and calls nothing.
 pub fn is_empty_reply(message: &Value) -> bool {
-    let blocks = message["content"].as_array().map_or_default(Vec::as_slice);
+    let blocks = message.at("content").as_array().map_or(&[][..], Vec::as_slice);
     !blocks.iter().any(|block| {
-        block["type"] == "toolCall"
-            || (block["type"] == "text" && !block["text"].as_str().unwrap_or("").trim().is_empty())
+        block.at("type").as_str() == Some("toolCall")
+            || (block.at("type").as_str() == Some("text") && !block.at("text").as_str().unwrap_or("").trim().is_empty())
     })
 }
 
 /// The `turnEndChecks` setting: commands, each a string (it must exit 0) or `{"run", "expect", "timeout_ms"}` as in
 /// a spawn contract.
-pub fn parse_checks(settings: &Map<String, Value>) -> Result<Vec<HostCheck>, String> {
+pub fn parse_checks(settings: &Map) -> Result<Vec<HostCheck>, String> {
     let items = match settings.get(CHECKS_KEY) {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(items)) => items,
@@ -101,8 +102,8 @@ pub fn parse_checks(settings: &Map<String, Value>) -> Result<Vec<HostCheck>, Str
 fn nudge(guard: &str, count: Option<(u32, u32)>, text: String) -> Value {
     let mut details = json!({ "guard": guard });
     if let Some((n, max)) = count {
-        details["nudge"] = n.into();
-        details["max"] = max.into();
+        details.set("nudge", n.into());
+        details.set("max", max.into());
     }
     json!({
         "role": "custom",
@@ -156,7 +157,7 @@ impl Core {
             .as_ref()
             .and_then(|value| value.get("leftSeen"))
             .and_then(Value::as_array)
-            .map_or_default(Vec::as_slice);
+            .map_or(&[][..], Vec::as_slice);
         self.turn_guard.left_seen = ids.iter().filter_map(Value::as_str).map(str::to_string).collect();
     }
 
@@ -254,7 +255,9 @@ impl Core {
         self.turn_guard.check_seq += 1;
         let (id, signal) = (self.turn_guard.check_seq, Signal::new());
         self.turn_guard.checking = Some((id, signal.clone()));
-        let runner = crate::contract_checks::check_runner(Arc::downgrade(&self.lane.stack));
+        let runner = crate::contract_checks::check_runner(crate::compose::StackRef::from_weak(Arc::downgrade(
+            &self.lane.stack,
+        )));
         let (tx, cwd, env) = (self.tx.clone(), self.env.cwd.clone(), config.child_env());
         let host = self.lane.stack.host.clone();
         std::thread::spawn(move || {
@@ -280,9 +283,9 @@ impl Core {
                 signal: &signal,
             };
             let report = contract.evaluate(None, &place, &runner);
-            let failed = report["failed"]
+            let failed = report.at("failed")
                 .as_array()
-                .map_or_default(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                .map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
             let _ = tx.send(Input::TurnChecked { id, failed, findings });
         });
         self.report_activity();

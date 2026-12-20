@@ -1,14 +1,16 @@
-//! The client handshake every client shares (`protocol::handshake`): the client and the probes of the server, the
-//! CLI and the daemon. Its failures read as connection.ts's.
+//! Client handshake tests (`protocol::handshake`).
+
+use std::io::{Cursor, Read, Write};
 
 use protocol::handshake::{HelloError, hello};
-use protocol::{DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION, ProtocolError, ServerMessage, encode_server_message};
-use std::io::{Cursor, Read, Write};
+use protocol::{
+    DEFAULT_MAX_FRAME_LENGTH, PROTOCOL_VERSION, ProtocolError, ServerMessage,
+    encode_server_message,
+};
 
 const A: &str = "00000000-0000-4000-8000-00000000000a";
 const B: &str = "00000000-0000-4000-8000-00000000000b";
 
-/// A peer that answers with `input` and records what the client wrote.
 struct Peer {
     input: Cursor<Vec<u8>>,
     written: Vec<u8>,
@@ -25,6 +27,7 @@ impl Write for Peer {
         self.written.extend_from_slice(buf);
         Ok(buf.len())
     }
+
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -33,7 +36,7 @@ impl Write for Peer {
 fn peer(messages: &[ServerMessage]) -> Peer {
     let input = messages
         .iter()
-        .flat_map(|m| encode_server_message(m, DEFAULT_MAX_FRAME_LENGTH).unwrap())
+        .flat_map(|msg| encode_server_message(msg, DEFAULT_MAX_FRAME_LENGTH).unwrap())
         .collect();
     Peer {
         input: Cursor::new(input),
@@ -49,12 +52,14 @@ fn server_hello(id: &str) -> ServerMessage {
 }
 
 #[test]
-fn protocol_handshake_keeps_what_follows_the_hello() {
+fn handshake_keeps_queued_messages() {
     let attachment = ServerMessage::Attachment { attachment: None };
     let mut stream = peer(&[server_hello(A), attachment.clone()]);
     let connected = hello(&mut stream, A).unwrap();
     assert_eq!(connected.queued, vec![attachment]);
-    let sent = protocol::ClientMessageDecoder::default().push(&stream.written).unwrap();
+    let sent = protocol::ClientMessageDecoder::default()
+        .push(&stream.written)
+        .unwrap();
     assert_eq!(
         sent,
         vec![protocol::ClientMessage::Hello {
@@ -63,9 +68,8 @@ fn protocol_handshake_keeps_what_follows_the_hello() {
     );
 }
 
-/// The runtime connection used to answer another server's hello with "Expected server hello as first message".
 #[test]
-fn protocol_handshake_failures_read_as_typescript() {
+fn handshake_failures_match_upstream() {
     let message = |messages: &[ServerMessage]| match hello(&mut peer(messages), A) {
         Err(error) => error.to_string(),
         Ok(_) => panic!("handshake succeeded"),
@@ -82,5 +86,8 @@ fn protocol_handshake_failures_read_as_typescript() {
     let rejected = ServerMessage::HelloError {
         error: ProtocolError::new("version", "Unsupported protocol version"),
     };
-    assert!(matches!(hello(&mut peer(&[rejected]), A), Err(HelloError::Rejected(e)) if e.code == "version"));
+    assert!(matches!(
+        hello(&mut peer(&[rejected]), A),
+        Err(HelloError::Rejected(err)) if err.code == "version"
+    ));
 }

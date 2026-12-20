@@ -2,6 +2,10 @@
 //! `task-store.ts`, `worktrees.ts`, `workspace-snapshot.ts`, `verdict.ts` and the spawn/collect/merge handling of
 //! `native-host.ts`, with host-side waits that never hold a cell (the REPL lanes they park are `crates/lanes`).
 
+#[macro_use]
+mod json_macro;
+pub(crate) mod json_ext;
+
 pub mod agents;
 pub mod checkpoints;
 pub mod child;
@@ -9,6 +13,7 @@ pub mod contract;
 pub mod definitions;
 pub mod estimate;
 pub mod fork;
+
 pub mod git_baseline;
 pub mod host;
 pub mod procedure;
@@ -16,6 +21,7 @@ pub mod procedure_miner;
 pub mod progress;
 pub mod skill_runs;
 pub mod spawn_contract;
+
 pub mod task_store;
 pub mod usage;
 pub mod verdict;
@@ -28,7 +34,7 @@ const DEFAULT_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 const MAX_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 
 /// `timeout_ms` of a spawn or task request: absent is the default; else an integer from 1 to the maximum.
-fn timeout_ms(value: Option<&serde_json::Value>) -> Result<u64, String> {
+fn timeout_ms(value: Option<&ultron_json::JsonValue>) -> Result<u64, String> {
     match value {
         None => Ok(DEFAULT_TIMEOUT_MS),
         Some(value) => value

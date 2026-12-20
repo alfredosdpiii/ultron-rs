@@ -5,20 +5,22 @@
 
 use std::sync::Arc;
 
-use ai::{AssistantContent, AssistantMessage, Message, StopReason};
+use ai_types::{AssistantContent, AssistantMessage, Message, StopReason};
 use durable::{
-    ConversationId, EntryDraft, EntryHead, EntryId, TaskId, TaskOptions, TaskOutcome, TaskOutcomeError, TaskOwnership,
-    TaskRecord, TaskState, Tx,
+    ConversationId, EntryDraft, EntryHead, EntryId, TaskId, TaskOptions, TaskOutcome,
+    TaskOutcomeError, TaskOwnership, TaskRecord, TaskState, Tx,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap as Map, JsonValue as Value, expect_object,
+    require_field,
+};
 
 use super::Services;
 use super::child_summary::SummaryPlan;
 use super::context::{ContextView, order_tool_results, read_context};
 use super::entries;
 use super::generation::{ensure_provider_session_id, read_agent};
-use super::live::{COMPACTION_KIND, add_compaction_status, compaction_status_index, live, remove_compaction_status};
+use super::live::{COMPACTION_KIND, live};
 use super::models::{CompactionPolicy, ModelRef, StreamRequest};
 use super::submissions::{SubmissionDraft, admit_submission};
 use super::usage::{Bucket, record_usage};
@@ -33,36 +35,96 @@ pub enum Threshold {
 }
 
 /// The pinned summarization request.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SummaryRequest {
     pub attempt: u64,
     pub model: ModelRef,
     pub thinking_level: String,
-    pub stream_options: Map<String, Value>,
+    pub stream_options: Map,
     /// Newest entry of the context the range was selected from.
     pub tail: EntryId,
     /// First entry kept verbatim; the summary's `head`.
     pub first_kept: EntryId,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "camelCase", rename_all_fields = "camelCase")]
+mod json_codec {
+    use super::SummaryRequest;
+    use ultron_json::impl_json_struct;
+
+    impl_json_struct!(SummaryRequest {
+        required attempt: "attempt",
+        required model: "model",
+        required thinking_level: "thinkingLevel",
+        required stream_options: "streamOptions",
+        required tail: "tail",
+        required first_kept: "firstKept",
+    });
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CompactionCheckpoint {
     Select,
-    Summarize {
-        #[serde(flatten)]
-        request: SummaryRequest,
-    },
-    Retry {
-        until: u64,
-        #[serde(flatten)]
-        request: SummaryRequest,
-    },
+    Summarize { request: SummaryRequest },
+    Retry { until: u64, request: SummaryRequest },
+}
+
+fn write_summary_request(map: &mut Map, request: &SummaryRequest) {
+    map.insert("attempt".into(), request.attempt.to_json());
+    map.insert("model".into(), request.model.to_json());
+    map.insert("thinkingLevel".into(), request.thinking_level.to_json());
+    map.insert(
+        "streamOptions".into(),
+        Value::Object(request.stream_options.clone()),
+    );
+    map.insert("tail".into(), request.tail.to_json());
+    map.insert("firstKept".into(), request.first_kept.to_json());
+}
+
+impl JsonEncode for CompactionCheckpoint {
+    fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        match self {
+            Self::Select => {
+                map.insert("phase".into(), Value::from("select"));
+            }
+            Self::Summarize { request } => {
+                map.insert("phase".into(), Value::from("summarize"));
+                write_summary_request(&mut map, request);
+            }
+            Self::Retry { until, request } => {
+                map.insert("phase".into(), Value::from("retry"));
+                map.insert("until".into(), until.to_json());
+                write_summary_request(&mut map, request);
+            }
+        }
+        Value::Object(map)
+    }
+}
+
+impl JsonDecode for CompactionCheckpoint {
+    fn from_json(value: &Value) -> std::result::Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let phase: String = require_field(object, "phase")?;
+        match phase.as_str() {
+            "select" => Ok(Self::Select),
+            "summarize" => Ok(Self::Summarize {
+                request: SummaryRequest::from_json(value)?,
+            }),
+            "retry" => Ok(Self::Retry {
+                until: require_field(object, "until")?,
+                request: SummaryRequest::from_json(value)?,
+            }),
+            other => Err(JsonDecodeError::new(format!(
+                "unknown compaction checkpoint phase '{other}'"
+            ))),
+        }
+    }
 }
 
 static DEFINITION: std::sync::LazyLock<durable::TaskDefinition> = std::sync::LazyLock::new(|| {
-    durable::TaskDefinition::new(COMPACTION_KIND, 1, |_| to_value(&CompactionCheckpoint::Select))
+    durable::TaskDefinition::new(COMPACTION_KIND, 1, |_| {
+        to_value(&CompactionCheckpoint::Select)
+    })
 });
 
 /// Create a compaction task with its status in this commit. `owner` is the generation that waits for it (a blocking
@@ -75,8 +137,10 @@ pub(crate) fn create_compaction(
     owner: Option<TaskId>,
 ) -> Result<TaskId> {
     let mut input = json!({ "reason": reason });
-    if let Some(instructions) = instructions {
-        input["instructions"] = json!(instructions);
+    if let Some(instructions) = instructions
+        && let Some(map) = input.as_object_mut()
+    {
+        map.insert("instructions".to_owned(), json!(instructions));
     }
     let ownership = match owner {
         Some(owner) => TaskOwnership::Task(owner),
@@ -93,14 +157,14 @@ pub(crate) fn create_compaction(
         },
     )?;
     let live = live(tx, conversation_id)?;
-    add_compaction_status(
+    super::live::add_compaction_status(
         &live,
         json!({ "taskId": task_id.0, "reason": reason, "blocking": owner.is_some(), "attempt": 1 }),
     )?;
     Ok(task_id)
 }
 
-fn context_tokens(usage: &ai::Usage) -> u64 {
+fn context_tokens(usage: &ai_types::Usage) -> u64 {
     if usage.total_tokens > 0 {
         usage.total_tokens
     } else {
@@ -124,7 +188,9 @@ pub fn estimate_context(view: &ContextView, extra: &[Message]) -> u64 {
             .iter()
             .rev()
             .find_map(|message| match message {
-                Message::Assistant(assistant) if context_tokens(&assistant.usage) > 0 => Some(assistant),
+                Message::Assistant(assistant) if context_tokens(&assistant.usage) > 0 => {
+                    Some(assistant)
+                }
                 _ => None,
             });
     }
@@ -134,13 +200,15 @@ pub fn estimate_context(view: &ContextView, extra: &[Message]) -> u64 {
             let position = view
                 .messages
                 .iter()
-                .rposition(|message| matches!(message, Message::Assistant(each) if each == assistant))
+                .rposition(
+                    |message| matches!(message, Message::Assistant(each) if each == assistant),
+                )
                 .map_or(0, |index| index + 1);
             (position, context_tokens(&assistant.usage))
         }
     };
     for message in view.messages.iter().skip(from).chain(extra) {
-        tokens += ai::transcript::estimate_message_tokens(message);
+        tokens += ai_types::transcript::estimate_message_tokens(message);
     }
     tokens
 }
@@ -198,7 +266,7 @@ pub fn select_cut(view: &ContextView, keep_recent_tokens: u64) -> Option<usize> 
     for index in (start..contributions.len()).rev() {
         kept += contributions[index]
             .iter()
-            .map(ai::transcript::estimate_message_tokens)
+            .map(ai_types::transcript::estimate_message_tokens)
             .sum::<u64>();
         if kept < keep_recent_tokens {
             continue;
@@ -218,10 +286,13 @@ pub fn select_cut(view: &ContextView, keep_recent_tokens: u64) -> Option<usize> 
 
 fn preceding_tool_call_ids(contributions: &[Vec<Message>], index: usize) -> Vec<String> {
     for before in (0..index).rev() {
-        let assistant = contributions[before].iter().rev().find_map(|message| match message {
-            Message::Assistant(assistant) => Some(assistant),
-            _ => None,
-        });
+        let assistant = contributions[before]
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                Message::Assistant(assistant) => Some(assistant),
+                _ => None,
+            });
         if let Some(assistant) = assistant {
             return assistant
                 .content
@@ -236,7 +307,11 @@ fn preceding_tool_call_ids(contributions: &[Vec<Message>], index: usize) -> Vec<
     Vec::new()
 }
 
-fn has_following_tool_result(contributions: &[Vec<Message>], index: usize, calls: &[String]) -> bool {
+fn has_following_tool_result(
+    contributions: &[Vec<Message>],
+    index: usize,
+    calls: &[String],
+) -> bool {
     for (after, messages) in contributions.iter().enumerate().skip(index) {
         for (position, message) in messages.iter().enumerate() {
             match message {
@@ -263,10 +338,21 @@ fn is_candidate(contributions: &[Vec<Message>], index: usize) -> bool {
 /// previous compaction's summary, which is updated instead), split at the start of the cut's turn when the cut is
 /// inside one, and the files the summarized part and the previous compaction touched.
 pub fn summary_plan(view: &ContextView, cut: usize) -> SummaryPlan {
-    let previous = view.head.as_ref().filter(|head| head.kind == entries::COMPACTION);
+    let previous = view
+        .head
+        .as_ref()
+        .filter(|head| head.kind == entries::COMPACTION);
     let previous_summary = previous.and_then(|head| {
-        let content = &head.model.as_ref()?.first()?["content"];
-        let text = content.as_str().or_else(|| content[0]["text"].as_str())?.to_string();
+        let content = head.model.as_ref()?.first()?.get("content")?;
+        let text = content
+            .as_str()
+            .or_else(|| {
+                content
+                    .get_index(0)
+                    .and_then(|block| block.get("text"))
+                    .and_then(Value::as_str)
+            })?
+            .to_string();
         let text = text
             .strip_prefix(session_journal::context::COMPACTION_SUMMARY_PREFIX)
             .unwrap_or(&text);
@@ -278,6 +364,7 @@ pub fn summary_plan(view: &ContextView, cut: usize) -> SummaryPlan {
     });
     let start = usize::from(previous.is_some());
     let cut = cut.max(start);
+
     let starts_turn = |index: usize| {
         view.entries
             .get(index)
@@ -288,6 +375,7 @@ pub fn summary_plan(view: &ContextView, cut: usize) -> SummaryPlan {
     } else {
         (start..cut).rev().find(|index| starts_turn(*index))
     };
+
     let values = |range: std::ops::Range<usize>| -> Vec<Value> {
         order_tool_results(&view.contributions[range].concat())
             .iter()
@@ -295,15 +383,20 @@ pub fn summary_plan(view: &ContextView, cut: usize) -> SummaryPlan {
             .map(|message| strict(to_value(message)))
             .collect()
     };
+
     let (history, prefix) = match turn_start {
         Some(turn) => (values(start..turn), values(turn..cut)),
         None => (values(start..cut), Vec::new()),
     };
+
     let details = previous
         .and_then(|head| head.data.as_ref())
-        .map(|data| &data["details"]);
-    let file_ops =
-        super::child_summary::file_operations(details, &history.iter().chain(prefix.iter()).collect::<Vec<_>>());
+        .and_then(|data| data.get("details"));
+    let file_ops = super::child_summary::file_operations(
+        details,
+        &history.iter().chain(prefix.iter()).collect::<Vec<_>>(),
+    );
+
     SummaryPlan {
         split: turn_start.is_some(),
         history,
@@ -320,12 +413,14 @@ pub(crate) fn compaction_task(services: Arc<Services>) -> Task {
         .phase("summarize", move |task, runtime| {
             summarize_phase(&summarize, task, runtime)
         })
-        .phase("retry", move |task, runtime| retry_phase(&retry, task, runtime))
+        .phase("retry", move |task, runtime| {
+            retry_phase(&retry, task, runtime)
+        })
         .abort(|_, runtime| {
             let conversation_id = runtime.conversation_id();
             let task_id = runtime.task_id();
             runtime.commit(&runtime.ctx(), |tx, _| {
-                remove_compaction_status(&live(tx, conversation_id)?, task_id)?;
+                super::live::remove_compaction_status(&live(tx, conversation_id)?, task_id)?;
                 Ok(Some(NextState::Terminal {
                     outcome: TaskOutcome::Aborted {
                         reason: None,
@@ -341,7 +436,9 @@ fn checkpoint_of(task: &TaskRecord) -> Result<CompactionCheckpoint> {
     match &task.state {
         TaskState::Pending { checkpoint }
         | TaskState::Running { checkpoint }
-        | TaskState::Waiting { checkpoint, .. } => from_value(checkpoint.clone(), "compaction checkpoint"),
+        | TaskState::Waiting { checkpoint, .. } => {
+            from_value(checkpoint.clone(), "compaction checkpoint")
+        }
         _ => Err(HarnessError::msg("A terminal compaction has no checkpoint")),
     }
 }
@@ -350,7 +447,7 @@ fn finish(runtime: &TaskRuntime, outcome: TaskOutcome) -> Result<()> {
     let conversation_id = runtime.conversation_id();
     let task_id = runtime.task_id();
     runtime.commit(&runtime.ctx(), |tx, _| {
-        remove_compaction_status(&live(tx, conversation_id)?, task_id)?;
+        super::live::remove_compaction_status(&live(tx, conversation_id)?, task_id)?;
         Ok(Some(NextState::Terminal { outcome }))
     })
 }
@@ -376,7 +473,10 @@ fn select_phase(services: &Services, runtime: &TaskRuntime) -> Result<()> {
     let (Some(model_ref), Some(_)) = (agent.model.clone(), model) else {
         let message = match &agent.model {
             None => "No model is configured".to_owned(),
-            Some(model) => format!("Model {}/{} is not available", model.provider, model.model_id),
+            Some(model) => format!(
+                "Model {}/{} is not available",
+                model.provider, model.model_id
+            ),
         };
         return finish(runtime, fail(message, "no_model"));
     };
@@ -386,7 +486,12 @@ fn select_phase(services: &Services, runtime: &TaskRuntime) -> Result<()> {
         return finish(runtime, TaskOutcome::Completed { result: json!({}) });
     };
     let first_kept = view.entries[cut].id;
-    let tail = view.entries.iter().map(|entry| entry.id).max().unwrap_or(first_kept);
+    let tail = view
+        .entries
+        .iter()
+        .map(|entry| entry.id)
+        .max()
+        .unwrap_or(first_kept);
     let request = SummaryRequest {
         attempt: 1,
         model: model_ref,
@@ -433,7 +538,10 @@ fn summary_failure(message: &AssistantMessage, label: &str) -> String {
             message
                 .error_message
                 .clone()
-                .unwrap_or_else(|| to_value(&message.stop_reason).as_str().unwrap_or_default().to_owned())
+                .unwrap_or_else(|| to_value(&message.stop_reason)
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned())
         ),
         StopReason::Length => format!("{label} hit the token limit; the summary is incomplete"),
         _ if message
@@ -456,7 +564,7 @@ struct SummaryRun {
 fn run_summary_requests(
     services: &Services,
     runtime: &TaskRuntime,
-    model: &ai::Model,
+    model: &ai_types::Model,
     request: &SummaryRequest,
     requests: Vec<compaction::SummaryRequest>,
 ) -> Result<SummaryRun> {
@@ -498,7 +606,11 @@ fn run_summary_requests(
     let Some(last) = last else {
         return Err(HarnessError::msg("compaction made no summary request"));
     };
-    Ok(SummaryRun { texts, responses, last })
+    Ok(SummaryRun {
+        texts,
+        responses,
+        last,
+    })
 }
 
 fn schedule_compaction_retry(
@@ -508,7 +620,7 @@ fn schedule_compaction_retry(
     message: &AssistantMessage,
     request: &SummaryRequest,
 ) -> Result<Option<NextState>> {
-    if let Some(index) = compaction_status_index(live, task_id)? {
+    if let Some(index) = super::live::compaction_status_index(live, task_id)? {
         let path = vec![
             chord_delta::Seg::from("compactions"),
             chord_delta::Seg::from(index),
@@ -560,7 +672,7 @@ fn commit_summary_outcome(
         if let Some(until) = retry {
             return schedule_compaction_retry(&live, task_id, until, message, request);
         }
-        remove_compaction_status(&live, task_id)?;
+        super::live::remove_compaction_status(&live, task_id)?;
         let label = if prefix_request == Some(responses.len() - 1) {
             "Turn prefix summarization"
         } else {
@@ -574,7 +686,9 @@ fn commit_summary_outcome(
 
 fn summarize_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) -> Result<()> {
     let CompactionCheckpoint::Summarize { request } = checkpoint_of(task)? else {
-        return Err(HarnessError::msg("summarize phase without a summary request"));
+        return Err(HarnessError::msg(
+            "summarize phase without a summary request",
+        ));
     };
     let conversation_id = runtime.conversation_id();
     let Some(model) = services
@@ -596,24 +710,30 @@ fn summarize_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime
     let plan = summary_plan(&view, cut);
     let session_id = ensure_provider_session_id(runtime)?;
     let settings = (services.settings)();
+
     let options = compaction::CompactOptions {
         model: &model,
-        custom_instructions: task.input["instructions"].as_str(),
+        custom_instructions: task.input.get("instructions").and_then(Value::as_str),
         thinking_level: Some(request.thinking_level.as_str()),
         session_id: Some(session_id.as_str()),
         now_ms: runtime.now()? as i64,
     };
-    let reserve = services.compaction_policy(conversation_id, &settings).reserve_tokens;
+
+    let reserve = services
+        .compaction_policy(conversation_id, &settings)
+        .reserve_tokens;
     let requests = super::child_summary::summary_requests(&plan, reserve, &options);
     let prefix_request = (plan.split && !plan.prefix.is_empty()).then(|| requests.len() - 1);
+
     let run = run_summary_requests(services, runtime, &model, &request, requests)?;
-    let summary =
-        (run.texts.len() == run.responses.len()).then(|| super::child_summary::compose_summary(&plan, &run.texts));
+    let summary = (run.texts.len() == run.responses.len())
+        .then(|| super::child_summary::compose_summary(&plan, &run.texts));
     let retry = settings
         .retry
         .retry_delay(request.attempt, &run.last)
         .map(|delay| runtime.now().map(|now| now + delay))
         .transpose()?;
+
     commit_summary_outcome(
         runtime,
         &request,
@@ -626,6 +746,25 @@ fn summarize_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime
     )
 }
 
+fn update_retry_status(live: &chord_delta::Draft, task_id: TaskId, attempt: u64) -> Result<()> {
+    let Some(index) = super::live::compaction_status_index(live, task_id)? else {
+        return Ok(());
+    };
+    let status = vec![
+        chord_delta::Seg::from("compactions"),
+        chord_delta::Seg::from(index),
+    ];
+
+    let mut attempt_path = status.clone();
+    attempt_path.push(chord_delta::Seg::from("attempt"));
+    d(live.set(&attempt_path, json!(attempt)))?;
+
+    let mut retry_path = status;
+    retry_path.push(chord_delta::Seg::from("retry"));
+    d(live.delete(&retry_path))?;
+    Ok(())
+}
+
 fn retry_phase(_services: &Services, task: &TaskRecord, runtime: &TaskRuntime) -> Result<()> {
     let CompactionCheckpoint::Retry { until, request } = checkpoint_of(task)? else {
         return Err(HarnessError::msg("retry phase without a retry checkpoint"));
@@ -636,21 +775,35 @@ fn retry_phase(_services: &Services, task: &TaskRecord, runtime: &TaskRuntime) -
     let task_id = runtime.task_id();
     runtime.commit(&runtime.ctx(), |tx, _| {
         let live = live(tx, conversation_id)?;
-        if let Some(index) = compaction_status_index(&live, task_id)? {
-            let status = vec![chord_delta::Seg::from("compactions"), chord_delta::Seg::from(index)];
-            let mut attempt_path = status.clone();
-            attempt_path.push(chord_delta::Seg::from("attempt"));
-            d(live.set(&attempt_path, json!(attempt)))?;
-            let mut retry_path = status;
-            retry_path.push(chord_delta::Seg::from("retry"));
-            d(live.delete(&retry_path))?;
-        }
+        update_retry_status(&live, task_id, attempt)?;
         Ok(Some(NextState::Running {
             checkpoint: to_value(&CompactionCheckpoint::Summarize {
                 request: SummaryRequest { attempt, ..request },
             }),
         }))
     })
+}
+
+fn summary_model_message(text: &str, now: u64) -> Value {
+    json!({
+        "role": "user",
+        "content": [{ "type": "text", "text": text }],
+        "timestamp": now,
+    })
+}
+
+fn compaction_entry_draft(
+    first_kept: EntryId,
+    model_message: Value,
+    reason: Value,
+    details: &Value,
+) -> EntryDraft {
+    EntryDraft {
+        head: Some(EntryHead::Entry(first_kept)),
+        model: Some(vec![model_message]),
+        data: Some(json!({ "reason": reason, "details": details })),
+        ..EntryDraft::new(entries::COMPACTION)
+    }
 }
 
 /// Place the summary entry and complete. A blocking compaction, owned by its generation, appends it; a
@@ -666,38 +819,32 @@ fn place_summary(
     modes: super::inbox::QueueModes,
 ) -> Result<Option<NextState>> {
     let conversation_id = runtime.conversation_id();
-    remove_compaction_status(live, runtime.task_id())?;
+    super::live::remove_compaction_status(live, runtime.task_id())?;
     let text = format!(
         "{}{summary}{}",
         session_journal::context::COMPACTION_SUMMARY_PREFIX,
         session_journal::context::COMPACTION_SUMMARY_SUFFIX
     );
     let now = runtime.now()?;
-    let reason = current.input["reason"].clone();
+    let reason = current.input.get("reason").cloned().unwrap_or(Value::Null);
+    let model_message = summary_model_message(&text, now);
+
     let result = match current.owner {
         None => {
             let entry = json!({
                 "kind": entries::COMPACTION,
                 "head": first_kept.0,
-                "model": [{ "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": now }],
+                "model": [model_message],
                 "data": { "reason": reason, "details": details },
             });
-            let draft = SubmissionDraft::write(entry).request_id(&format!("compaction:{}", runtime.task_id().0));
+            let draft = SubmissionDraft::write(entry)
+                .request_id(&format!("compaction:{}", runtime.task_id().0));
             let id = admit_submission(tx, conversation_id, &draft, now, modes)?;
             json!({ "submissionId": id.0 })
         }
         Some(_) => {
-            let entry = tx.append_entry(
-                conversation_id,
-                EntryDraft {
-                    head: Some(EntryHead::Entry(first_kept)),
-                    model: Some(vec![
-                        json!({ "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": now }),
-                    ]),
-                    data: Some(json!({ "reason": reason, "details": details })),
-                    ..EntryDraft::new(entries::COMPACTION)
-                },
-            )?;
+            let draft = compaction_entry_draft(first_kept, model_message, reason, details);
+            let entry = tx.append_entry(conversation_id, draft)?;
             json!({ "entryId": entry.id.0 })
         }
     };

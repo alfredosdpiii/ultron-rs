@@ -6,14 +6,14 @@ use crate::common;
 
 use cli::rpc::client::RpcClient;
 use common::{HANG, Install, Provider, Reply};
-use serde_json::json;
+use crate::common::JsonExt;
 
 #[test]
 fn acceptance_w22_persona_and_keep_going_over_rpc_answer_the_session_status_without_a_turn() {
     let provider = Provider::start(|_| Reply::Text("hello".into()));
     let install = Install::new(&provider);
     let mut client = install.rpc(&["--no-session"], &[]);
-    let data = |response: serde_json::Value| RpcClient::data(&response).unwrap();
+    let data = |response: ultron_json::JsonValue| RpcClient::data(&response).unwrap();
     let on = data(client.send(json!({"type": "persona", "args": "on"})).unwrap());
     assert_eq!(
         on,
@@ -24,19 +24,19 @@ fn acceptance_w22_persona_and_keep_going_over_rpc_answer_the_session_status_with
             .send(json!({"type": "prompt", "message": "/keepgoing on"}))
             .unwrap(),
     );
-    assert_eq!(going["keepGoing"]["reason"], "/keepgoing on");
-    assert_eq!(going["keepGoing"]["continues"], 0);
+    assert_eq!(going.at("keepGoing").at("reason"), "/keepgoing on");
+    assert_eq!(going.at("keepGoing").at("continues"), 0);
     let off = data(client.send(json!({"type": "keep_going", "args": "off"})).unwrap());
-    assert_eq!(off["text"], "Persona is on for this session; keep-going off");
+    assert_eq!(off.at("text"), "Persona is on for this session; keep-going off");
     let auto = data(
         client
             .send(json!({"type": "prompt", "message": " /persona auto "}))
             .unwrap(),
     );
-    assert_eq!(auto["persona"], "auto");
+    assert_eq!(auto.at("persona"), "auto");
     let usage = client.send(json!({"type": "persona", "args": "jarvis"})).unwrap();
-    assert_eq!(usage["success"], false, "{usage}");
-    assert_eq!(usage["error"], "Usage: /persona on|off|auto (this session)");
+    assert_eq!(usage.at("success"), false, "{usage}");
+    assert_eq!(usage.at("error"), "Usage: /persona on|off|auto (this session)");
     assert!(provider.requests().is_empty(), "no toggle started a turn");
     // `/personality` is not `/persona`: a prompt like any other.
     client.prompt_and_wait("/personality", HANG).unwrap();

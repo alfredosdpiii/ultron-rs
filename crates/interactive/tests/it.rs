@@ -5,7 +5,10 @@
 
 // Support modules are declared here, once; the files reach them through `crate::`.
 
-#[path = "../../tui/tests/support/latch.rs"]
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+#[path = "support/latch.rs"]
 mod latch;
 mod support;
 

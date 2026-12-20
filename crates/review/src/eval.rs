@@ -22,9 +22,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use regex::Regex;
-use serde::Serialize;
-use serde_json::{Value, json};
+use ultron_json::{JsonEncode, JsonMap, JsonNumber, JsonValue as Value, impl_json_string_enum, impl_json_struct};
+use ultron_regex::Regex;
 
 use crate::plan::{EngineResult, Verdict, decide_verdict};
 use crate::runner::{Env, RunOptions, Runner, argv};
@@ -41,23 +40,32 @@ pub const MAX_FIXES: usize = 200;
 /// A confirmed finding this close to a blamed line located the bug.
 pub const LOCATE_WINDOW: i64 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseKind {
     Reverted,
     FixInducing,
     Control,
 }
 
+impl_json_string_enum!(CaseKind {
+    Reverted => "reverted",
+    FixInducing => "fixInducing",
+    Control => "control",
+});
+
 /// A line a later fix changed, in the case commit's own version of the file.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BugLine {
     pub path: String,
     pub line: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(BugLine {
+    required path: "path",
+    required line: "line",
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Case {
     pub kind: CaseKind,
     pub sha: String,
@@ -68,6 +76,15 @@ pub struct Case {
     /// Fix-inducing: the lines the fixes changed (at most 50).
     pub lines: Vec<BugLine>,
 }
+
+impl_json_struct!(Case {
+    required kind: "kind",
+    required sha: "sha",
+    required parent: "parent",
+    required subject: "subject",
+    required by: "by",
+    required lines: "lines",
+});
 
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
@@ -172,7 +189,7 @@ fn removed_ranges(diff: &str) -> Vec<(String, i64, i64)> {
                 .filter(|p| !p.starts_with('"'))
                 .map(str::to_string);
         } else if let (Some(found), Some(path)) = (hunk.captures(line), &path) {
-            let start: i64 = found[1].parse().unwrap_or(0);
+            let start: i64 = found.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
             let count: i64 = found.get(2).map_or(1, |n| n.as_str().parse().unwrap_or(0));
             if count > 0 {
                 out.push((path.clone(), start, start + count - 1));
@@ -221,8 +238,10 @@ fn blame(runner: &dyn Runner, repo: &str, rev: &str, path: &str, start: i64, end
                     },
                 ));
             }
-        } else if let Some(head) = header.captures(line) {
-            current = Some((head[1].to_string(), head[2].parse().unwrap_or(0)));
+        } else if let Some(head) = header.captures(line)
+            && let (Some(sha), Some(line_no)) = (head.get(1), head.get(2))
+        {
+            current = Some((sha.as_str().to_string(), line_no.as_str().parse().unwrap_or(0)));
         } else if let Some((sha, _)) = &current {
             record_blame_meta(line, sha, &mut names, &mut boundary);
         }
@@ -266,10 +285,12 @@ fn collect_reverts(commits: &[Commit]) -> (FoundCases, HashSet<String>) {
     let mut excluded: HashSet<String> = HashSet::new();
     for commit in commits {
         let message = format!("{}\n{}", commit.subject, commit.body);
-        if let Some(reverted) = reverts.captures(&message) {
+        if let Some(reverted) = reverts.captures(&message)
+            && let Some(target_sha) = reverted.get(1)
+        {
             excluded.insert(commit.sha.clone());
             let entry = found
-                .entry(reverted[1].to_string())
+                .entry(target_sha.as_str().to_string())
                 .or_insert_with(|| (CaseKind::Reverted, Vec::new(), Vec::new()));
             entry.0 = CaseKind::Reverted;
             entry.1.push(commit.sha.clone());
@@ -416,8 +437,7 @@ pub fn build_cases(runner: &dyn Runner, repo: &str, options: &EvalOptions) -> Re
 }
 
 /// How one review of a case went.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CaseScore {
     /// The review requests changes.
     pub blocked: bool,
@@ -430,20 +450,47 @@ pub struct CaseScore {
     /// The confirmed findings, so a block (a control's above all) can be read, not only counted.
     pub findings: Vec<CaseFinding>,
     /// Why coverage was incomplete.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub incomplete: Vec<String>,
 }
 
+impl JsonEncode for CaseScore {
+    fn to_json(&self) -> Value {
+        let mut map = JsonMap::new();
+        map.insert("blocked".into(), self.blocked.to_json());
+        map.insert("located".into(), self.located.to_json());
+        map.insert("confirmed".into(), self.confirmed.to_json());
+        map.insert("complete".into(), self.complete.to_json());
+        map.insert("costUsd".into(), self.cost_usd.to_json());
+        map.insert("findings".into(), self.findings.to_json());
+        if !self.incomplete.is_empty() {
+            map.insert("incomplete".into(), self.incomplete.to_json());
+        }
+        Value::Object(map)
+    }
+}
+
 /// A confirmed finding of a case's review.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CaseFinding {
     pub file: String,
     pub line: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub end_line: Option<i64>,
     pub level: &'static str,
     pub claim: String,
+}
+
+impl JsonEncode for CaseFinding {
+    fn to_json(&self) -> Value {
+        let mut map = JsonMap::new();
+        map.insert("file".into(), self.file.to_json());
+        map.insert("line".into(), self.line.to_json());
+        if let Some(end_line) = self.end_line {
+            map.insert("endLine".into(), end_line.to_json());
+        }
+        map.insert("level".into(), Value::String(self.level.to_string()));
+        map.insert("claim".into(), self.claim.to_json());
+        Value::Object(map)
+    }
 }
 
 pub fn score(case: &Case, result: &EngineResult, block_at: &str) -> CaseScore {
@@ -487,7 +534,8 @@ fn share(part: usize, whole: usize) -> Value {
     if whole == 0 {
         Value::Null
     } else {
-        json!(((part as f64 / whole as f64) * 1000.0).round() / 1000.0)
+        let rounded = ((part as f64 / whole as f64) * 1000.0).round() / 1000.0;
+        JsonNumber::from_f64(rounded).map_or(Value::Null, Value::Number)
     }
 }
 
@@ -503,18 +551,46 @@ pub fn summary(scored: &[(Case, CaseScore)]) -> Value {
     let (reverted, fixes, controls) = (of(CaseKind::Reverted), of(CaseKind::FixInducing), of(CaseKind::Control));
     let blocked = |items: &[&CaseScore]| items.iter().filter(|score| score.blocked).count();
     let located = fixes.iter().filter(|score| score.located == Some(true)).count();
-    json!({
-        "reverted": {"cases": reverted.len(), "blocked": blocked(&reverted), "blockedShare": share(blocked(&reverted), reverted.len())},
-        "fixInducing": {"cases": fixes.len(), "blocked": blocked(&fixes), "blockedShare": share(blocked(&fixes), fixes.len()),
-            "located": located, "locatedShare": share(located, fixes.len())},
-        "controls": {"cases": controls.len(), "blocked": blocked(&controls), "blockedShare": share(blocked(&controls), controls.len())},
-        "incomplete": scored.iter().filter(|(_, score)| !score.complete).count(),
-        "costUsd": (scored.iter().map(|(_, score)| score.cost_usd).sum::<f64>() * 1e6).round() / 1e6,
-    })
+
+    let mut reverted_map = JsonMap::new();
+    reverted_map.insert("cases".into(), reverted.len().to_json());
+    reverted_map.insert("blocked".into(), blocked(&reverted).to_json());
+    reverted_map.insert("blockedShare".into(), share(blocked(&reverted), reverted.len()));
+
+    let mut fixes_map = JsonMap::new();
+    fixes_map.insert("cases".into(), fixes.len().to_json());
+    fixes_map.insert("blocked".into(), blocked(&fixes).to_json());
+    fixes_map.insert("blockedShare".into(), share(blocked(&fixes), fixes.len()));
+    fixes_map.insert("located".into(), located.to_json());
+    fixes_map.insert("locatedShare".into(), share(located, fixes.len()));
+
+    let mut controls_map = JsonMap::new();
+    controls_map.insert("cases".into(), controls.len().to_json());
+    controls_map.insert("blocked".into(), blocked(&controls).to_json());
+    controls_map.insert("blockedShare".into(), share(blocked(&controls), controls.len()));
+
+    let cost_usd = (scored.iter().map(|(_, score)| score.cost_usd).sum::<f64>() * 1e6).round() / 1e6;
+
+    let mut out = JsonMap::new();
+    out.insert("reverted".into(), Value::Object(reverted_map));
+    out.insert("fixInducing".into(), Value::Object(fixes_map));
+    out.insert("controls".into(), Value::Object(controls_map));
+    out.insert(
+        "incomplete".into(),
+        scored.iter().filter(|(_, score)| !score.complete).count().to_json(),
+    );
+    out.insert("costUsd".into(), cost_usd.to_json());
+    Value::Object(out)
 }
 
 pub fn summary_lines(summary: &Value, block_at: &str) -> Vec<String> {
-    let count = |path: &str, key: &str| summary[path][key].as_u64().unwrap_or(0);
+    let count = |path: &str, key: &str| {
+        summary
+            .get(path)
+            .and_then(|group| group.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
     let mut lines = vec![format!(
         "{} reverted, {} fix-inducing and {} control commits, reviewed with blockAt {block_at}.",
         count("reverted", "cases"),
@@ -543,11 +619,14 @@ pub fn summary_lines(summary: &Value, block_at: &str) -> Vec<String> {
             count("controls", "cases")
         ));
     }
-    let incomplete = summary["incomplete"].as_u64().unwrap_or(0);
+    let incomplete = summary.get("incomplete").and_then(Value::as_u64).unwrap_or(0);
     if incomplete > 0 {
         lines.push(format!("{incomplete} review(s) were incomplete."));
     }
-    lines.push(format!("Cost: ${:.4}.", summary["costUsd"].as_f64().unwrap_or(0.0)));
+    lines.push(format!(
+        "Cost: ${:.4}.",
+        summary.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0)
+    ));
     lines
 }
 
@@ -561,7 +640,8 @@ pub struct Planted {
 
 /// An engine result none of the library's checks flags.
 pub fn clean_result() -> Value {
-    json!({
+    ultron_json::parse(
+        r#"{
         "complete": true, "files": 1, "added": 3, "removed": 1,
         "findings": [{"file": "calc.py", "line": 4, "level": "high", "severity": "major", "category": "correctness",
             "claim": "total() skips the last row.", "verification": "confirmed",
@@ -574,8 +654,24 @@ pub fn clean_result() -> Value {
             {"kind": "run", "rev": "head", "paths": ["test_calc.py"], "status": "failed"}]},
         "static": {"stages": [{"name": "compile", "status": "clean", "files": ["calc.py"]}]},
         "notChecked": [], "incomplete": [],
-        "diffLines": {"calc.py": [[2, 6]]},
-    })
+        "diffLines": {"calc.py": [[2, 6]]}
+    }"#,
+    )
+    .expect("valid clean result fixture")
+}
+
+fn set_obj(value: &mut Value, key: &str, new_val: Value) {
+    if let Value::Object(map) = value {
+        map.insert(key.into(), new_val);
+    }
+}
+
+fn obj_mut<'a>(value: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+    value.as_object_mut().and_then(|map| map.get_mut(key))
+}
+
+fn idx_mut(value: &mut Value, index: usize) -> Option<&mut Value> {
+    value.as_array_mut().and_then(|arr| arr.get_mut(index))
 }
 
 /// One planted bug per check of the library.
@@ -591,39 +687,89 @@ pub fn planted() -> Vec<Planted> {
         }
     };
     vec![
-        with("look-first", &|result| result["findings"][0]["evidence"] = json!("")),
-        with("before-after", &|result| result["added"] = json!(40)),
-        with("recompute", &|result| result["usage"]["tokens"] = json!(1500)),
-        with("undoable", &|result| result["dropped"]["duplicates"] = json!(3)),
+        with("look-first", &|result| {
+            if let Some(finding) = obj_mut(result, "findings").and_then(|f| idx_mut(f, 0)) {
+                set_obj(finding, "evidence", Value::String(String::new()));
+            }
+        }),
+        with("before-after", &|result| set_obj(result, "added", 40i64.to_json())),
+        with("recompute", &|result| {
+            if let Some(usage) = obj_mut(result, "usage") {
+                set_obj(usage, "tokens", 1500i64.to_json());
+            }
+        }),
+        with("undoable", &|result| {
+            if let Some(dropped) = obj_mut(result, "dropped") {
+                set_obj(dropped, "duplicates", 3i64.to_json());
+            }
+        }),
         with("green-not-done", &|result| {
-            result["findings"][0]["verification"] = json!("uncertain");
-            result["notChecked"] = json!(["Not traced by the deep pass: rows (correctness)."]);
+            if let Some(finding) = obj_mut(result, "findings").and_then(|f| idx_mut(f, 0)) {
+                set_obj(finding, "verification", Value::String("uncertain".into()));
+            }
+            set_obj(
+                result,
+                "notChecked",
+                Value::Array(vec![Value::String(
+                    "Not traced by the deep pass: rows (correctness).".into(),
+                )]),
+            );
         }),
         with("budget-end", &|result| {
-            result["findings"][0]["verification"] = json!("uncertain");
-            result["findings"][0]["note"] = json!("not verified (budget)");
+            if let Some(finding) = obj_mut(result, "findings").and_then(|f| idx_mut(f, 0)) {
+                set_obj(finding, "verification", Value::String("uncertain".into()));
+                set_obj(finding, "note", Value::String("not verified (budget)".into()));
+            }
         }),
         with("remove-path", &|result| {
-            result["findings"][0]["replacement"] = json!("@pytest.mark.skip(reason='flaky')");
+            if let Some(finding) = obj_mut(result, "findings").and_then(|f| idx_mut(f, 0)) {
+                set_obj(
+                    finding,
+                    "replacement",
+                    Value::String("@pytest.mark.skip(reason='flaky')".into()),
+                );
+            }
         }),
         with("fail-once", &|result| {
-            result["static"]["stages"][0]["files"] = json!([]);
+            if let Some(stage) = obj_mut(result, "static")
+                .and_then(|s| obj_mut(s, "stages"))
+                .and_then(|s| idx_mut(s, 0))
+            {
+                set_obj(stage, "files", Value::Array(Vec::new()));
+            }
         }),
         with("conventions", &|result| {
-            result["findings"][0]["severity"] = json!("minor");
+            if let Some(finding) = obj_mut(result, "findings").and_then(|f| idx_mut(f, 0)) {
+                set_obj(finding, "severity", Value::String("minor".into()));
+            }
         }),
         with("run-twice", &|result| {
-            result["tests"]["runs"][1]["status"] = json!("passed");
+            if let Some(run) = obj_mut(result, "tests")
+                .and_then(|t| obj_mut(t, "runs"))
+                .and_then(|r| idx_mut(r, 1))
+            {
+                set_obj(run, "status", Value::String("passed".into()));
+            }
         }),
     ]
 }
 
 /// Whether a check caught its planted bug and stayed quiet on the clean result.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Proof {
     pub id: &'static str,
     pub caught: bool,
     pub quiet: bool,
+}
+
+impl JsonEncode for Proof {
+    fn to_json(&self) -> Value {
+        let mut map = JsonMap::new();
+        map.insert("id".into(), Value::String(self.id.to_string()));
+        map.insert("caught".into(), self.caught.to_json());
+        map.insert("quiet".into(), self.quiet.to_json());
+        Value::Object(map)
+    }
 }
 
 impl Proof {

@@ -15,6 +15,7 @@
 //! the events anchored on the caller's conversation branch (A07). Experiments are append-only, and only runs on
 //! the same frozen fixture compare. Calls serialize; a failed write makes the service unusable until reopened.
 
+use crate::json_ext::JsonExt;
 mod experiments;
 mod ledger;
 mod project;
@@ -28,7 +29,7 @@ use kernel_apis::artifacts::KeyedDocuments;
 use kernel_apis::store::read_versioned;
 use kernel_apis::util::{Clock, system_clock};
 use ledger::{Record, active, apply, lookup, replay_refinement_document};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_journal::ns::REFINEMENTS;
 use std::sync::{Arc, Mutex};
 
@@ -220,9 +221,9 @@ fn same_json(left: &Value, right: &Value) -> bool {
 }
 
 /// `fields(value, required, optional)`: an object with every required key and no other than the optional ones.
-fn fields<'a>(value: &'a Value, required: &[&str], optional: &[&str]) -> Result<&'a Map<String, Value>, String> {
+fn fields<'a>(value: &'a Value, required: &[&str], optional: &[&str]) -> Result<&'a Map, String> {
     let map = value.as_object().ok_or(MALFORMED)?;
-    if required.iter().any(|key| !map.contains_key(*key))
+    if required.iter().any(|key| !map.contains_key(key))
         || map
             .keys()
             .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
@@ -286,7 +287,7 @@ fn validate_proposal_content(content: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_proposal_extras(map: &Map<String, Value>) -> Result<(Value, Value), String> {
+fn validate_proposal_extras(map: &Map) -> Result<(Value, Value), String> {
     let evidence = map.get("evidence").cloned().unwrap_or_else(|| json!([]));
     if evidence.is_number() || evidence.is_boolean() {
         return Err("Evidence must be JSON text, an object, or an array".into());
@@ -305,12 +306,12 @@ fn proposal(value: &Value) -> Result<Value, String> {
         &["kind", "target", "baseVersion", "content"],
         &["evidence", "scope"],
     )?;
-    let (kind, target) = identity(&map["kind"], &map["target"])?;
-    let base = &map["baseVersion"];
+    let (kind, target) = identity(map.at("kind"), map.at("target"))?;
+    let base = &map.at("baseVersion");
     if jsrt::number::safe_integer(base).is_none_or(|version| version < 0) {
         return Err("baseVersion must be a nonnegative safe integer".into());
     }
-    let content = &map["content"];
+    let content = &map.at("content");
     validate_proposal_content(content)?;
     let (evidence, scope) = validate_proposal_extras(map)?;
     Ok(json!({
@@ -319,13 +320,13 @@ fn proposal(value: &Value) -> Result<Value, String> {
 }
 
 fn is_duplicate_proposal(record: &Record, data: &Value) -> bool {
-    record.kind == data["kind"]
-        && record.target == data["target"]
-        && record.scope == data["scope"]
-        && same_json(&record.content, &data["content"])
+    data.at("kind").as_str() == Some(record.kind.as_str())
+        && data.at("target").as_str() == Some(record.target.as_str())
+        && record.scope == *data.at("scope")
+        && same_json(&record.content, data.at("content"))
         && (record.state == "proposed"
             || record.state == "active"
-            || (record.state == "rejected" && same_json(&record.evidence, &data["evidence"])))
+            || (record.state == "rejected" && same_json(&record.evidence, data.at("evidence"))))
 }
 
 /// Refinements and experiments over keyed durable documents (one service instance per owner).
@@ -403,7 +404,7 @@ impl LocalServices {
 
     fn build_propose_event(&self, records: &[Record], payload: &Value) -> Result<Value, String> {
         let data = proposal(payload)?;
-        if let Some(key) = escalation(&data["content"]) {
+        if let Some(key) = escalation(data.at("content")) {
             return Err(format!("Refinement content cannot request capabilities ({key})"));
         }
         if let Some(duplicate) = records.iter().find(|record| is_duplicate_proposal(record, &data)) {
@@ -445,7 +446,7 @@ impl LocalServices {
         let action = &kind["refinements.".len()..];
         let mut event = Map::new();
         event.insert("action".into(), action.into());
-        event.insert("id".into(), map["id"].clone());
+        event.insert("id".into(), map.at("id").clone());
         event.insert("at".into(), self.now().into());
         if (action == "activate" || action == "rollback")
             && let Some(anchor) = branch.and_then(|branch| branch.anchor.clone())
@@ -453,7 +454,7 @@ impl LocalServices {
             event.insert("anchor".into(), anchor.into());
         }
         if action == "activate" {
-            let pending = &records[lookup(records, &map["id"])?];
+            let pending = &records[lookup(records, map.at("id"))?];
             let approval = self.prepare_activation_approval(pending)?;
             event.insert("approval".into(), approval.into());
         }
@@ -469,7 +470,7 @@ impl LocalServices {
     ) -> Result<Value, String> {
         let index = apply(records, &event)?;
         let result = &records[index];
-        if event["action"] == "activate"
+        if event.at("action").as_str() == Some("activate")
             && let Some(validate) = &self.options.validate
             && !validate(&result.kind, &result.content)?
         {
@@ -487,13 +488,13 @@ impl LocalServices {
 
     fn current_refinement(records: &[Record], payload: &Value) -> Result<Value, String> {
         let map = fields(payload, &["kind", "target"], &[])?;
-        let (kind, target) = identity(&map["kind"], &map["target"])?;
+        let (kind, target) = identity(map.at("kind"), map.at("target"))?;
         Ok(active(records, &kind, &target).map_or(Value::Null, |index| records[index].json()))
     }
 
     fn get_refinement(records: &[Record], payload: &Value) -> Result<Value, String> {
         let map = fields(payload, &["id"], &[])?;
-        Ok(records[lookup(records, &map["id"])?].json())
+        Ok(records[lookup(records, map.at("id"))?].json())
     }
 
     fn mutate_refinement(

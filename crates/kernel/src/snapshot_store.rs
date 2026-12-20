@@ -1,19 +1,17 @@
-//! Where the snapshot signing key lives (`snapshot-auth.ts` `loadSnapshotKey`, `secretToolKeyring`):
-//! `ULTRON_RLM_SNAPSHOT_KEY_STORE` = `file` (default) keeps `<agentDir>/rlm-snapshot.key`; `auto` moves the key into
-//! the OS keyring when one answers (through libsecret's `secret-tool`), leaving a marker file; `keyring` insists on
-//! the keyring and otherwise uses a key for this process only. Exposure reduction, not secrecy: model code runs as
-//! the same user. `secret-tool` is found on the session's `PATH` only, and runs with the session's desktop variables.
+//! Snapshot signing key storage: file (`<agentDir>/rlm-snapshot.key`), OS keyring via
+//! `secret-tool`, or process-only fallback.
 
-use crate::snapshot::{KEY_BYTES, SNAPSHOT_KEY_FILE, load_or_create_snapshot_key, parse_key};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::time::Duration;
+
+use crate::snapshot::{KEY_BYTES, SNAPSHOT_KEY_FILE, load_or_create_snapshot_key, parse_key};
 
 pub const RLM_SNAPSHOT_KEY_STORE_ENV: &str = "ULTRON_RLM_SNAPSHOT_KEY_STORE";
 
-/// Marker left in place of the key file once the key lives in the OS keyring; it holds no secret.
+/// Marker file left in place once the key lives in the OS keyring; holds no secret.
 pub const SNAPSHOT_KEYRING_MARKER: &str = "rlm-snapshot.key.keyring";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +22,7 @@ pub enum KeyStore {
 }
 
 impl KeyStore {
-    /// `ULTRON_RLM_SNAPSHOT_KEY_STORE` (trimmed, any case): `auto` or `keyring`, anything else the file.
+    /// Parses `ULTRON_RLM_SNAPSHOT_KEY_STORE` (`auto` or `keyring`, anything else `File`).
     pub fn from_setting(value: Option<&str>) -> KeyStore {
         match value.map(|v| v.trim().to_lowercase()).as_deref() {
             Some("auto") => KeyStore::Auto,
@@ -34,8 +32,7 @@ impl KeyStore {
     }
 }
 
-/// Where a loaded key lives: the OS keyring, the profile file, or only this process (its snapshots do not outlive
-/// it).
+/// Where a loaded key lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeySource {
     Keyring,
@@ -50,29 +47,23 @@ pub struct LoadedSnapshotKey {
     pub warning: Option<String>,
 }
 
-/// What a keyring lookup found: `None` when the store cannot be reached (no Secret Service, locked keyring, a
-/// timeout), `Some(None)` when it holds no key.
+/// Keyring lookup outcome: `None` when unreachable, `Some(None)` when absent.
 pub type Lookup = Option<Option<String>>;
 
-/// A secret store outside the profile directory (`SnapshotKeyring`).
+/// Secret store outside the profile directory.
 pub trait SnapshotKeyring {
     fn lookup(&self) -> Lookup;
     fn store(&self, hex: &str) -> bool;
 }
 
-/// The login keyring through `secret-tool` (GNOME Keyring, KWallet's Secret Service, KeePassXC), keyed by the
-/// resolved profile directory. A call that does not answer within the timeout (an unlock prompt nobody answers)
-/// counts as unavailable, and is killed.
+/// Login keyring backed by `secret-tool`, keyed by the resolved profile directory.
 pub struct SecretToolKeyring {
-    /// The executable, or `None` when the session's `PATH` has none (every call is then unavailable).
     pub command: Option<PathBuf>,
     pub attributes: Vec<String>,
     pub timeout: Duration,
-    /// The child's whole environment.
     pub env: Vec<(String, String)>,
 }
 
-/// The variables `secret-tool` needs to find the session's Secret Service, taken from the session environment.
 const SECRET_TOOL_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -82,8 +73,11 @@ const SECRET_TOOL_ENV: &[&str] = &[
     "WAYLAND_DISPLAY",
 ];
 
-/// `secretToolKeyring(agentDir)` over the session environment `var`: `secret-tool` from its `PATH`, a 5 s timeout.
-pub fn secret_tool_keyring(agent_dir: &Path, var: &dyn Fn(&str) -> Option<String>) -> SecretToolKeyring {
+/// Builds a [`SecretToolKeyring`] for `agent_dir` using `secret-tool` from `var("PATH")`.
+pub fn secret_tool_keyring(
+    agent_dir: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> SecretToolKeyring {
     let profile = std::path::absolute(agent_dir).unwrap_or_else(|_| agent_dir.to_path_buf());
     SecretToolKeyring {
         command: var("PATH").and_then(|path| jsrt::process::which("secret-tool", &path)),
@@ -100,7 +94,6 @@ pub fn secret_tool_keyring(agent_dir: &Path, var: &dyn Fn(&str) -> Option<String
     }
 }
 
-/// A finished `secret-tool` run: its exit code (`None`: killed by a signal or the timeout), stdout and stderr.
 struct Run {
     code: Option<i32>,
     stdout: String,
@@ -152,15 +145,19 @@ impl SnapshotKeyring for SecretToolKeyring {
             .map(std::string::ToString::to_string)
             .chain(self.attributes.iter().cloned())
             .collect();
-        self.run(&args, Some(hex)).is_some_and(|run| run.code == Some(0))
+        self.run(&args, Some(hex))
+            .is_some_and(|run| run.code == Some(0))
     }
 }
 
 fn random_key() -> Result<Vec<u8>, String> {
     let mut key = vec![0u8; KEY_BYTES];
-    getrandom::fill(&mut key).map_err(|error| error.to_string())?;
+    ultron_hash::fill_random(&mut key);
     Ok(key)
 }
+
+const MARKER_TEXT: &[u8] = b"The RLM snapshot signing key is stored in the OS keyring \
+(secret-tool, application=ultron purpose=rlm-snapshot-key). This file holds no secret.\n";
 
 fn mark_keyring(marker: &Path) -> Result<(), String> {
     if marker.exists() {
@@ -172,11 +169,7 @@ fn mark_keyring(marker: &Path) -> Result<(), String> {
         .truncate(true)
         .mode(0o600)
         .open(marker)
-        .and_then(|mut file| {
-            file.write_all(
-                b"The RLM snapshot signing key is stored in the OS keyring (secret-tool, application=ultron purpose=rlm-snapshot-key). This file holds no secret.\n",
-            )
-        })
+        .and_then(|mut file| file.write_all(MARKER_TEXT))
         .map_err(|error| error.to_string())
 }
 
@@ -201,7 +194,8 @@ fn fallback_unreachable_key(
         key: random_key()?,
         source: KeySource::Process,
         warning: Some(format!(
-            "RLM snapshot key: {reason}; using a key for this process only, so its snapshots will not restore in later sessions"
+            "RLM snapshot key: {reason}; using a key for this process only, \
+             so its snapshots will not restore in later sessions"
         )),
     })
 }
@@ -225,7 +219,8 @@ fn load_existing_keyring_key(
                 key,
                 source: KeySource::Keyring,
                 warning: Some(format!(
-                    "RLM snapshot key: {shown} differs from the key in the OS keyring; the keyring key is used and the file was left in place"
+                    "RLM snapshot key: {shown} differs from the key in the OS keyring; \
+                     the keyring key is used and the file was left in place"
                 )),
             });
         }
@@ -246,7 +241,8 @@ fn migrate_or_create_keyring_key(
     keyring: &dyn SnapshotKeyring,
 ) -> Result<LoadedSnapshotKey, String> {
     let key = if path.exists() {
-        parse_key(&std::fs::read_to_string(path).map_err(|e| e.to_string())?, shown)?
+        let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+        parse_key(&raw, shown)?
     } else {
         random_key()?
     };
@@ -256,9 +252,19 @@ fn migrate_or_create_keyring_key(
     } else {
         None
     };
-    if read_back.flatten().map(|v| v.trim().to_string()).as_deref() != Some(encoded.as_str()) {
+    let matched = read_back
+        .flatten()
+        .map(|val| val.trim().to_string())
+        .as_deref()
+        == Some(encoded.as_str());
+    if !matched {
         if store == KeyStore::Keyring {
-            return fallback_unreachable_key(agent_dir, store, marker, "the OS keyring did not store the key");
+            return fallback_unreachable_key(
+                agent_dir,
+                store,
+                marker,
+                "the OS keyring did not store the key",
+            );
         }
         return Ok(file_snapshot_key(load_or_create_snapshot_key(agent_dir)?));
     }
@@ -271,10 +277,7 @@ fn migrate_or_create_keyring_key(
     })
 }
 
-/// `loadSnapshotKey`: the per-profile key from the store `store` selects. In auto mode a reachable keyring takes over
-/// the key (an existing key file is copied in, read back, and deleted, and a marker records it); once the marker
-/// exists an unreachable keyring gives a key for this process only, with a warning, so no second persistent key is
-/// ever made.
+/// Loads or creates the per-profile snapshot signing key according to `store`.
 pub fn load_snapshot_key(
     agent_dir: &Path,
     store: KeyStore,
@@ -300,10 +303,11 @@ pub fn load_snapshot_key(
     migrate_or_create_keyring_key(agent_dir, &path, &shown, &marker, store, keyring)
 }
 
-/// The key a session's kernels sign snapshots with (session-worker.ts: `loadSnapshotKey(getAgentDir())`, its
-/// warning on stderr): the store from `ULTRON_RLM_SNAPSHOT_KEY_STORE`, the keyring through the session
-/// environment's `secret-tool`. `None` when the key cannot be loaded (the kernel then uses a process key).
-pub fn session_snapshot_key(agent_dir: &Path, var: &dyn Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
+/// Loads a session's snapshot key from `ULTRON_RLM_SNAPSHOT_KEY_STORE`, logging any warning.
+pub fn session_snapshot_key(
+    agent_dir: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<u8>> {
     let store = KeyStore::from_setting(var(RLM_SNAPSHOT_KEY_STORE_ENV).as_deref());
     let keyring = secret_tool_keyring(agent_dir, var);
     let loaded = load_snapshot_key(agent_dir, store, &keyring).ok()?;

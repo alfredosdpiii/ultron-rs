@@ -3,6 +3,7 @@
 //! native worker path never calls them.)
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+use crate::json_ext::JsonExt;
 use cli::telemetry::bug_report::{
     BugReportBundle, ExtensionError, Host, MetadataInput, ProviderInfo, bug_report_archive_file_name, bug_report_files,
     collect_bug_report_diagnostics, collect_bug_report_metadata, redact_json_value, redact_url,
@@ -10,32 +11,31 @@ use cli::telemetry::bug_report::{
 };
 use cli::telemetry::crash_log::{CrashRecord, Extension, clear_crash_log, read_crash_log};
 use cli::telemetry::zip::LocalDateTime;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::LazyLock;
 
 static FIXTURE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../fixtures/reports.json")).expect("fixture"));
+    LazyLock::new(|| ultron_json::from_json_str(include_str!("../fixtures/reports.json")).expect("fixture"));
 
 fn str_of(value: &Value) -> &str {
     value.as_str().expect("string")
 }
 
 fn host() -> Host {
-    let h = &FIXTURE["host"];
+    let h = FIXTURE.at("host").as_value();
     Host {
-        version: str_of(&h["version"]).into(),
-        runtime: str_of(&h["runtime"]).into(),
-        platform: str_of(&h["platform"]).into(),
-        arch: str_of(&h["arch"]).into(),
-        os_release: str_of(&h["osRelease"]).into(),
-        os_version: str_of(&h["osVersion"]).into(),
+        version: str_of(h.at("version").as_value()).into(),
+        runtime: str_of(h.at("runtime").as_value()).into(),
+        platform: str_of(h.at("platform").as_value()).into(),
+        arch: str_of(h.at("arch").as_value()).into(),
+        os_release: str_of(h.at("osRelease").as_value()).into(),
+        os_version: str_of(h.at("osVersion").as_value()).into(),
     }
 }
 
 fn extensions(value: &Value) -> Vec<Extension> {
-    serde_json::from_value(value.clone()).expect("extensions")
+    ultron_json::JsonDecode::from_json(value).expect("extensions")
 }
 
 fn records(value: &Value) -> Vec<CrashRecord> {
@@ -53,10 +53,10 @@ fn records_json(records: &[CrashRecord]) -> Value {
 
 #[test]
 fn telemetry_redact_url_matches_typescript() {
-    let cases = FIXTURE["redactUrlCases"].as_array().expect("cases");
+    let cases = FIXTURE.at("redactUrlCases").as_array().expect("cases");
     assert_eq!(cases.len(), 26);
     for case in cases {
-        assert_eq!(redact_url(str_of(&case["input"])), str_of(&case["output"]), "{case}");
+        assert_eq!(redact_url(str_of(case.at("input").as_value())), str_of(case.at("output").as_value()), "{case}");
     }
 }
 
@@ -79,10 +79,10 @@ fn telemetry_redact_url_ported_literals() {
 
 #[test]
 fn telemetry_redact_json_value_matches_typescript() {
-    let cases = FIXTURE["redactJsonCases"].as_array().expect("cases");
+    let cases = FIXTURE.at("redactJsonCases").as_array().expect("cases");
     assert_eq!(cases.len(), 6);
     for case in cases {
-        assert_eq!(redact_json_value(&case["input"]), case["output"], "{case}");
+        assert_eq!(redact_json_value(case.at("input").as_value()), case.at("output"), "{case}");
     }
     // bug-report.test.ts "redacts nested secret values without hiding token counts".
     assert_eq!(
@@ -104,73 +104,73 @@ fn telemetry_redact_json_value_matches_typescript() {
 #[test]
 fn telemetry_bug_report_metadata_matches_typescript() {
     let host = host();
-    let created_at = str_of(&FIXTURE["host"]["createdAt"]);
-    let exts = extensions(&FIXTURE["extensions"]);
+    let created_at = str_of(FIXTURE.at("host").at("createdAt").as_value());
+    let exts = extensions(FIXTURE.at("extensions").as_value());
     let errors = [ExtensionError {
         path: "/ext/bad.ts".into(),
         error: "SyntaxError: nope".into(),
     }];
-    let cases = FIXTURE["metadataCases"].as_array().expect("cases");
+    let cases = FIXTURE.at("metadataCases").as_array().expect("cases");
     assert_eq!(cases.len(), 4);
     for case in cases {
-        let env: BTreeMap<String, String> = serde_json::from_value(case["env"].clone()).expect("env");
-        let options = &case["options"];
-        let provider = (!case["provider"].is_null()).then(|| ProviderInfo {
-            provider: case["provider"].clone(),
-            auth_status: case["status"].clone(),
-            using_oauth: case["usingOAuth"].as_bool().expect("oauth"),
-            registered_by_extension: case["registered"].as_bool().expect("registered"),
+        let env: BTreeMap<String, String> = ultron_json::JsonDecode::from_json(case.at("env").as_value()).expect("env");
+        let options = case.at("options").as_value();
+        let provider = (!case.at("provider").is_null()).then(|| ProviderInfo {
+            provider: case.at("provider").clone(),
+            auth_status: case.at("status").clone(),
+            using_oauth: case.at("usingOAuth").as_bool().expect("oauth"),
+            registered_by_extension: case.at("registered").as_bool().expect("registered"),
         });
         let input = MetadataInput {
-            id: str_of(&options["id"]),
+            id: str_of(options.at("id").as_value()),
             created_at,
-            hint: options["hint"].as_str(),
-            session_id: str_of(&options["sessionId"]),
-            cwd: str_of(&options["cwd"]),
-            include_session: options["includeSession"].as_bool().expect("bool"),
-            include_summary: options["includeSummary"].as_bool().expect("bool"),
-            message_count: options["messageCount"].as_u64().expect("count"),
+            hint: options.at("hint").as_str(),
+            session_id: str_of(options.at("sessionId").as_value()),
+            cwd: str_of(options.at("cwd").as_value()),
+            include_session: options.at("includeSession").as_bool().expect("bool"),
+            include_summary: options.at("includeSummary").as_bool().expect("bool"),
+            message_count: options.at("messageCount").as_u64().expect("count"),
             model: options.get("model"),
             provider: provider.as_ref(),
-            thinking_level: str_of(&options["thinkingLevel"]),
+            thinking_level: str_of(options.at("thinkingLevel").as_value()),
             extensions: &exts,
             extension_errors: &errors,
-            global_settings: &FIXTURE["globalSettings"],
-            project_settings: &FIXTURE["projectSettings"],
+            global_settings: FIXTURE.at("globalSettings").as_value(),
+            project_settings: FIXTURE.at("projectSettings").as_value(),
             host: &host,
             env: &env,
         };
-        assert_eq!(collect_bug_report_metadata(&input), case["output"], "{}", options["id"]);
+        assert_eq!(collect_bug_report_metadata(&input), case.at("output"), "{}", options.at("id"));
     }
 }
 
 #[test]
 fn telemetry_bug_report_diagnostics_match_typescript() {
-    let cases = FIXTURE["diagnosticsCases"].as_array().expect("cases");
+    let cases = FIXTURE.at("diagnosticsCases").as_array().expect("cases");
     let first = &cases[0];
-    let entries = first["entries"].as_array().expect("entries");
+    let entries = first.at("entries").as_array().expect("entries");
     assert_eq!(
-        collect_bug_report_diagnostics("session-9", entries, &records(&first["crashes"])),
-        first["output"]
+        collect_bug_report_diagnostics("session-9", entries, &records(first.at("crashes").as_value())),
+        first.at("output")
     );
-    assert_eq!(collect_bug_report_diagnostics("empty", &[], &[]), cases[1]["output"]);
+    assert_eq!(collect_bug_report_diagnostics("empty", &[], &[]), cases[1].at("output"));
 }
 
 fn bundle(value: &Value) -> BugReportBundle {
     BugReportBundle {
-        metadata: value["metadata"].clone(),
-        diagnostics: value["diagnostics"].clone(),
-        session_jsonl: value["sessionJsonl"].as_str().map(Into::into),
-        summary: value["summary"].as_str().map(Into::into),
+        metadata: value.at("metadata").clone(),
+        diagnostics: value.at("diagnostics").clone(),
+        session_jsonl: value.at("sessionJsonl").as_str().map(Into::into),
+        summary: value.at("summary").as_str().map(Into::into),
     }
 }
 
 #[test]
 fn telemetry_bug_report_files_match_typescript() {
-    for case in FIXTURE["fileCases"].as_array().expect("cases") {
-        assert_eq!(json!(bug_report_files(&bundle(&case["bundle"]))), case["files"]);
+    for case in FIXTURE.at("fileCases").as_array().expect("cases") {
+        assert_eq!(json!(bug_report_files(&bundle(case.at("bundle").as_value()))), case.at("files"));
     }
-    assert_eq!(bug_report_archive_file_name("abc"), str_of(&FIXTURE["archive"]["name"]));
+    assert_eq!(bug_report_archive_file_name("abc"), str_of(FIXTURE.at("archive").at("name").as_value()));
 }
 
 fn base64(text: &str) -> Vec<u8> {
@@ -218,10 +218,7 @@ fn read_zip(bytes: &[u8]) -> ZipView {
         let compressed_len = u32_at(bytes, local + 18);
         let name = String::from_utf8(bytes[local + 30..local + 30 + name_len].to_vec()).expect("name");
         let data_at = local + 30 + name_len;
-        let mut inflated = Vec::new();
-        flate2::read::DeflateDecoder::new(&bytes[data_at..data_at + compressed_len])
-            .read_to_end(&mut inflated)
-            .expect("inflate");
+        let inflated = host::image_codec::inflate_raw(&bytes[data_at..data_at + compressed_len]).expect("inflate");
         assert_eq!(u32_at(bytes, local + 22), inflated.len());
         let mut local_header = bytes[local..local + 30].to_vec();
         local_header[18..22].fill(0);
@@ -238,7 +235,7 @@ fn read_zip(bytes: &[u8]) -> ZipView {
 
 #[test]
 fn telemetry_bug_report_archive_matches_typescript_entries() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::test_temp::tempdir().expect("tempdir");
     let path = dir.path().join("report.zip");
     // The generator pins the clock at 2026-04-05T14:07:09.321Z with TZ=UTC.
     let at = LocalDateTime {
@@ -249,9 +246,9 @@ fn telemetry_bug_report_archive_matches_typescript_entries() {
         minute: 7,
         second: 9,
     };
-    write_bug_report_archive(&bundle(&FIXTURE["archive"]["bundle"]), &path, at).expect("write");
+    write_bug_report_archive(&bundle(FIXTURE.at("archive").at("bundle").as_value()), &path, at).expect("write");
     let ours = std::fs::read(&path).expect("read");
-    let theirs = base64(str_of(&FIXTURE["archive"]["base64"]));
+    let theirs = base64(str_of(FIXTURE.at("archive").at("base64").as_value()));
     // Deflate streams differ between zlib and miniz; every header field and every inflated byte must not.
     let (our_entries, our_end) = read_zip(&ours);
     let (their_entries, their_end) = read_zip(&theirs);
@@ -262,17 +259,17 @@ fn telemetry_bug_report_archive_matches_typescript_entries() {
 
 #[test]
 fn telemetry_crash_log_steps_match_typescript() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::test_temp::tempdir().expect("tempdir");
     let path = dir.path().join("nested/dir/crashes.json");
-    let steps = FIXTURE["crashSteps"].as_array().expect("steps");
+    let steps = FIXTURE.at("crashSteps").as_array().expect("steps");
     assert_eq!(steps.len(), 28);
     for (index, step) in steps.iter().enumerate() {
-        let op = &step["op"];
-        let result = match str_of(&op[0]) {
+        let op = step.at("op").as_value();
+        let result = match str_of(op.idx(0).as_value()) {
             // The writers (`recordCrash`, `takeUnnotifiedCrash`) run in the TypeScript interactive mode only: the
             // file they left is written as recorded, and the readers below must agree with it.
             "take" | "record" => {
-                match step["file"].as_str() {
+                match step.at("file").as_str() {
                     Some(text) => {
                         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
                         std::fs::write(&path, text).expect("write");
@@ -281,7 +278,7 @@ fn telemetry_crash_log_steps_match_typescript() {
                         let _ = std::fs::remove_file(&path);
                     }
                 }
-                step["result"].clone()
+                step.at("result").clone()
             }
             "read" => records_json(&read_crash_log(&path)),
             "clear" => {
@@ -289,20 +286,20 @@ fn telemetry_crash_log_steps_match_typescript() {
                 Value::Null
             }
             "raw" => {
-                std::fs::write(&path, str_of(&op[1])).expect("raw");
+                std::fs::write(&path, str_of(op.idx(1).as_value())).expect("raw");
                 Value::Null
             }
             other => panic!("unknown op {other}"),
         };
-        assert_eq!(result, step["result"], "step {index} {op}");
+        assert_eq!(result, step.at("result"), "step {index} {op}");
         let file = std::fs::read_to_string(&path).ok();
-        assert_eq!(json!(file), step["file"], "file after step {index} {op}");
+        assert_eq!(json!(file), step.at("file"), "file after step {index} {op}");
     }
 }
 
 #[test]
 fn telemetry_clear_crash_log_is_best_effort() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = crate::test_temp::tempdir().expect("tempdir");
     // A directory where the log should be: nothing is removed, nothing panics; a missing log reads empty.
     clear_crash_log(dir.path());
     assert!(dir.path().exists());
@@ -314,7 +311,7 @@ fn telemetry_report_files_print_like_json_stringify() {
     // D-J1: `JSON.stringify(value, null, 2)` writes `1.0` as `1` and puts array-index keys first (node prints
     // `{\n  "2": 0.000001,\n  "b": 1\n}`); serde_json wrote `"b": 1.0` first and `1e-6`.
     let bundle = BugReportBundle {
-        metadata: serde_json::from_str(r#"{"b":1.0,"2":0.000001}"#).unwrap(),
+        metadata: ultron_json::from_json_str(r#"{"b":1.0,"2":0.000001}"#).unwrap(),
         diagnostics: json!({}),
         session_jsonl: None,
         summary: None,

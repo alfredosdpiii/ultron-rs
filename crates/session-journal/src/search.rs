@@ -1,9 +1,8 @@
-//! Read-only search over stored sessions: list them, grep their conversations, and read a span of one. Files are
-//! replayed without opening them ([`replay`]: no torn tail is cut, no legacy file upgraded), so a session another
-//! worker is writing, or this process's own, can be read at any time.
+//! Read-only search over stored sessions: list them, grep their conversations, and read a span of
+//! one. Files are replayed without opening them ([`replay`]: no torn tail is cut, no legacy file
+//! upgraded), so a session another worker is writing, or this process's own, can be read anytime.
 //!
-//! A span is a run of entries on one branch, named `session://<id>#<from>..<to>` ([`SpanRef`]) so a finding can
-//! cite the exact turns it came from. Entry ids are UUIDv7s, ordered by their sequence in the file.
+//! A span is a run of entries on one branch, named `session://<id>#<from>..<to>` ([`SpanRef`]).
 
 use crate::catalog::{self, scan_writes};
 use crate::codec::{self, ParsedHeader};
@@ -11,19 +10,18 @@ use crate::legacy_v3::LegacyV3Source;
 use crate::ns::{BRANCH_TIP, SESSION_NAME};
 use crate::repo::Metadata;
 use crate::state::State;
-use fancy_regex::{Regex, RegexBuilder};
-use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use ultron_json::JsonValue as Value;
+use ultron_regex::Regex;
 
 /// The lane whose branch is the session's conversation.
 pub const MAIN_LANE: &str = "main";
 const SCHEME: &str = "session://";
 
-/// `session://<session>#<from>..<to>`: entries `from` through `to` on one branch of a session (`#<entry>` for one
-/// entry; no fragment for the whole branch).
+/// `session://<session>#<from>..<to>`: entries `from` through `to` on one branch of a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpanRef {
     pub session: String,
@@ -41,7 +39,8 @@ impl SpanRef {
     }
 
     pub fn parse(text: &str) -> Result<SpanRef, String> {
-        let invalid = || format!("Invalid session span {text:?}: expected session://<id>#<from>..<to>");
+        let invalid =
+            || format!("Invalid session span {text:?}: expected session://<id>#<from>..<to>");
         let rest = text.strip_prefix(SCHEME).ok_or_else(invalid)?;
         let (session, fragment) = match rest.split_once('#') {
             Some((session, fragment)) => (session, Some(fragment)),
@@ -75,14 +74,18 @@ impl fmt::Display for SpanRef {
         match (&self.from, &self.to) {
             (None, None) => Ok(()),
             (Some(from), Some(to)) if from == to => write!(f, "#{from}"),
-            (from, to) => write!(f, "#{}..{}", from.as_deref().unwrap_or(""), to.as_deref().unwrap_or("")),
+            (from, to) => write!(
+                f,
+                "#{}..{}",
+                from.as_deref().unwrap_or(""),
+                to.as_deref().unwrap_or("")
+            ),
         }
     }
 }
 
-/// A session file's state, replayed read-only: a format-4 file's complete transactions (a line still being written,
-/// or one that does not apply, is skipped), or a legacy Pi v3 file read as format 4 (its entry ids are derived
-/// deterministically, so a span into it names the same entries on every read until the file is upgraded).
+/// A session file's state, replayed read-only: a format-4 file's complete transactions, or a
+/// legacy Pi v3 file read as format 4.
 pub fn replay(path: &Path) -> Result<State, String> {
     replay_until(path, &|| false)
 }
@@ -101,10 +104,10 @@ fn replay_v3(path: &Path, state: &mut State) -> Result<(), String> {
     Ok(())
 }
 
-/// [`replay`], skipping the rest of a format-4 file once `stop` says so (the state is then partial).
+/// [`replay`], skipping the rest of a format-4 file once `stop` says so.
 fn replay_until(path: &Path, stop: &dyn Fn() -> bool) -> Result<State, String> {
-    let (line, _) =
-        crate::io::first_line(path).map_err(|e| format!("Failed to read session {}: {e}", path.display()))?;
+    let (line, _) = crate::io::first_line(path)
+        .map_err(|e| format!("Failed to read session {}: {e}", path.display()))?;
     let mut state = State::default();
     match codec::parse_header(&line) {
         Ok(ParsedHeader::V4(_)) => scan_writes(
@@ -137,8 +140,7 @@ pub fn lane_path<'a>(state: &'a State, lane: &str) -> Result<Vec<&'a Value>, Str
     state.branch_path_refs(tip)
 }
 
-/// One entry as text: a message (text parts, tool calls as `[name]` and their code, tool results; thinking left
-/// out), a compaction or branch summary, or a custom message. Other entries have no text.
+/// One entry as text: a message, a compaction or branch summary, or a custom message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntryText {
     pub id: String,
@@ -164,6 +166,19 @@ fn cut(text: &mut String, max: usize) {
     }
 }
 
+fn format_tool_call(part: &Value, tool_chars: usize) -> String {
+    let arguments = part.get("arguments").unwrap_or(&Value::Null);
+    let body = match (arguments.get("code"), arguments.get("command")) {
+        (Some(Value::String(code)), _) | (_, Some(Value::String(code))) => code.clone(),
+        _ => {
+            let mut json = jsrt::json::stringify(arguments);
+            cut(&mut json, tool_chars);
+            json
+        }
+    };
+    format!("[{}]\n{body}", str_field(part, "name"))
+}
+
 fn content_text(content: &Value, tool_chars: usize) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -171,18 +186,7 @@ fn content_text(content: &Value, tool_chars: usize) -> String {
             .iter()
             .filter_map(|part| match str_field(part, "type") {
                 "text" => Some(str_field(part, "text").to_string()),
-                "toolCall" => {
-                    let arguments = &part["arguments"];
-                    let body = match (arguments.get("code"), arguments.get("command")) {
-                        (Some(Value::String(code)), _) | (_, Some(Value::String(code))) => code.clone(),
-                        _ => {
-                            let mut json = jsrt::json::stringify(arguments);
-                            cut(&mut json, tool_chars);
-                            json
-                        }
-                    };
-                    Some(format!("[{}]\n{body}", str_field(part, "name")))
-                }
+                "toolCall" => Some(format_tool_call(part, tool_chars)),
                 "image" => Some("[image]".into()),
                 _ => None,
             })
@@ -192,32 +196,43 @@ fn content_text(content: &Value, tool_chars: usize) -> String {
     }
 }
 
+fn message_entry_text(message: &Value, tool_chars: usize) -> (String, Option<String>, String) {
+    let role = str_field(message, "role");
+    let mut text = match message.get("content") {
+        Some(content) => content_text(content, tool_chars),
+        None => [str_field(message, "command"), str_field(message, "output")]
+            .iter()
+            .filter(|part| !part.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    if role == "toolResult" || role == "bashExecution" {
+        cut(&mut text, tool_chars);
+    }
+    let tool = message
+        .get("toolName")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    (role.to_string(), tool, text)
+}
+
 /// [`EntryText`] of `entry`, a tool result's text cut to `tool_chars` bytes.
 pub fn entry_text(entry: &Value, tool_chars: usize) -> Option<EntryText> {
     let kind = str_field(entry, "type");
     let (role, tool, text) = match kind {
-        "message" => {
-            let message = &entry["message"];
-            let role = str_field(message, "role");
-            let mut text = match message.get("content") {
-                Some(content) => content_text(content, tool_chars),
-                None => [str_field(message, "command"), str_field(message, "output")]
-                    .iter()
-                    .filter(|part| !part.is_empty())
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            };
-            if role == "toolResult" || role == "bashExecution" {
-                cut(&mut text, tool_chars);
-            }
-            let tool = message.get("toolName").and_then(Value::as_str).map(str::to_string);
-            (role.to_string(), tool, text)
+        "message" => message_entry_text(entry.get("message").unwrap_or(&Value::Null), tool_chars),
+        "compaction" | "branch_summary" => {
+            (kind.to_string(), None, str_field(entry, "summary").to_string())
         }
-        "compaction" | "branch_summary" => (kind.to_string(), None, str_field(entry, "summary").to_string()),
-        "custom_message" => ("custom".to_string(), None, content_text(&entry["content"], tool_chars)),
+        "custom_message" => (
+            "custom".to_string(),
+            None,
+            content_text(entry.get("content").unwrap_or(&Value::Null), tool_chars),
+        ),
         _ => return None,
     };
+
     Some(EntryText {
         id: str_field(entry, "id").into(),
         seq: crate::state::seq_of(entry),
@@ -229,8 +244,8 @@ pub fn entry_text(entry: &Value, tool_chars: usize) -> Option<EntryText> {
     })
 }
 
-/// The sessions under `roots` (the first root holding an id wins) started in `cwd` (every cwd when `None`) and
-/// modified at or after `since_ms`, most recently modified first.
+/// The sessions under `roots` (the first root holding an id wins) started in `cwd` and modified at
+/// or after `since_ms`, most recently modified first.
 pub fn list(roots: &[PathBuf], cwd: Option<&str>, since_ms: Option<f64>) -> Vec<Metadata> {
     let mut seen = HashSet::new();
     let mut found: Vec<Metadata> = roots
@@ -260,11 +275,27 @@ pub enum Matcher {
     Terms(Vec<String>),
 }
 
+fn find_terms(text: &str, terms: &[String]) -> Option<(usize, usize)> {
+    let lower = text.to_lowercase();
+    let same = lower.len() == text.len();
+    let mut first = usize::MAX;
+    let mut count = 0;
+    for term in terms {
+        let at = lower.find(term.as_str())?;
+        first = first.min(at);
+        count += lower.matches(term.as_str()).count();
+    }
+    Some((if same { first } else { 0 }, count))
+}
+
 impl Matcher {
     pub fn pattern(pattern: &str, ignore_case: bool) -> Result<Matcher, String> {
-        RegexBuilder::new(pattern)
-            .case_insensitive(ignore_case)
-            .build()
+        let source = if ignore_case {
+            format!("(?i){pattern}")
+        } else {
+            pattern.to_string()
+        };
+        Regex::new(&source)
             .map(Matcher::Pattern)
             .map_err(|e| format!("Invalid pattern {pattern:?}: {e}"))
     }
@@ -281,9 +312,6 @@ impl Matcher {
         Ok(Matcher::Terms(terms))
     }
 
-    /// Whether a file can hold a match, from its raw text read line by line until every term has appeared
-    /// JSON-escaped (a JSON line escapes its newlines, so no term spans two lines), or until `stop`; a pattern always
-    /// can.
     fn may_match(&self, path: &Path, stop: &dyn Fn() -> bool) -> bool {
         let Matcher::Terms(terms) = self else {
             return true;
@@ -298,6 +326,7 @@ impl Matcher {
                 escaped[1..escaped.len() - 1].to_string()
             })
             .collect();
+
         let mut reader = BufReader::new(file);
         let mut line = Vec::new();
         while !missing.is_empty() && !stop() {
@@ -315,22 +344,11 @@ impl Matcher {
     fn find(&self, text: &str) -> Option<(usize, usize)> {
         match self {
             Matcher::Pattern(regex) => {
-                let mut matches = regex.find_iter(text).filter_map(Result::ok);
+                let mut matches = regex.find_iter(text);
                 let first = matches.next()?.start();
                 Some((first, 1 + matches.count()))
             }
-            Matcher::Terms(terms) => {
-                let lower = text.to_lowercase();
-                let same = lower.len() == text.len();
-                let mut first = usize::MAX;
-                let mut count = 0;
-                for term in terms {
-                    let at = lower.find(term.as_str())?;
-                    first = first.min(at);
-                    count += lower.matches(term.as_str()).count();
-                }
-                Some((if same { first } else { 0 }, count))
-            }
+            Matcher::Terms(terms) => find_terms(text, terms),
         }
     }
 }
@@ -361,12 +379,11 @@ pub struct Query {
     pub per_session: usize,
     /// The snippet's length around the first match, in bytes.
     pub snippet: usize,
-    /// Sessions whose file is larger than this many bytes are not read, only named in `errors`
-    /// ([`MAX_SEARCH_BYTES`] by default).
+    /// Sessions whose file is larger than this many bytes are not read, only named in `errors`.
     pub max_bytes: u64,
 }
 
-/// The largest session file a search or listing reads, in bytes: reading one costs time and memory in its size.
+/// The largest session file a search or listing reads, in bytes.
 pub const MAX_SEARCH_BYTES: u64 = 1 << 30;
 
 /// Why a session file over `max_bytes` is not read, or `None` when it may be.
@@ -454,7 +471,12 @@ fn grep_entries(metadata: &Metadata, entries: &[&Value], query: &Query, found: &
     }
 }
 
-fn grep_session(metadata: &Metadata, query: &Query, stop: &dyn Fn() -> bool, found: &mut Found) -> bool {
+fn grep_session(
+    metadata: &Metadata,
+    query: &Query,
+    stop: &dyn Fn() -> bool,
+    found: &mut Found,
+) -> bool {
     if let Some(skipped) = over_bound(metadata, query.max_bytes) {
         found.errors.push(skipped);
         return false;
@@ -487,9 +509,7 @@ fn grep_session(metadata: &Metadata, query: &Query, stop: &dyn Fn() -> bool, fou
     false
 }
 
-/// Search the sessions under `roots`. `stop` is asked between sessions and while one is read (a cancelled request
-/// ends the search early, as `truncated`). A session file over `query.max_bytes` is not searched: it is named in
-/// `errors`.
+/// Search the sessions under `roots`. `stop` is asked between sessions and while one is read.
 pub fn grep(roots: &[PathBuf], query: &Query, stop: &dyn Fn() -> bool) -> Found {
     let mut found = Found::default();
     let scope = list(roots, query.cwd.as_deref(), query.since_ms);
@@ -532,7 +552,11 @@ pub struct Span {
     pub truncated: bool,
 }
 
-fn resolve_span_path<'a>(state: &'a State, session_id: &str, query: &ReadQuery) -> Result<Vec<&'a Value>, String> {
+fn resolve_span_path<'a>(
+    state: &'a State,
+    session_id: &str,
+    query: &ReadQuery,
+) -> Result<Vec<&'a Value>, String> {
     let lane = lane_path(state, &query.lane)?;
     match &query.span.to {
         None => Ok(lane),
@@ -546,30 +570,30 @@ fn resolve_span_path<'a>(state: &'a State, session_id: &str, query: &ReadQuery) 
     }
 }
 
-fn resolve_span_bounds(path: &[&Value], session_id: &str, query: &ReadQuery) -> Result<(usize, usize), String> {
+fn resolve_span_bounds(
+    path: &[&Value],
+    session_id: &str,
+    query: &ReadQuery,
+) -> Result<(usize, usize), String> {
     let position = |id: &str| path.iter().position(|e| str_field(e, "id") == id);
     let end = match &query.span.to {
         None => path.len().saturating_sub(1),
         Some(to) => position(to).ok_or_else(|| format!("No entry {to} in session {session_id}"))?,
     };
-    let start = match &query.span.from {
-        None => 0,
-        Some(from) => match position(from) {
-            Some(at) if at <= end => at,
-            _ => {
-                return Err(format!(
-                    "Entry {from} is not on the branch before {} in session {session_id}",
-                    query.span.to.as_deref().unwrap_or("the tip"),
-                ));
-            }
-        },
+
+    let Some(from) = &query.span.from else {
+        return Ok((0, end));
     };
-    Ok((start, end))
+    let Some(at) = position(from).filter(|&at| at <= end) else {
+        let to_label = query.span.to.as_deref().unwrap_or("the tip");
+        return Err(format!(
+            "Entry {from} is not on the branch before {to_label} in session {session_id}"
+        ));
+    };
+    Ok((at, end))
 }
 
-/// The entries of a span with text, oldest first: from `from` (default: the root) to `to` (default: the lane's
-/// tip) on the lane's branch, or on the branch ending at `to` when `to` is on another one. `from` must be on that
-/// branch, at or before `to`.
+/// The entries of a span with text, oldest first.
 pub fn read(roots: &[PathBuf], query: &ReadQuery) -> Result<Span, String> {
     let metadata = find(roots, &query.span.session)?;
     let state = replay(&metadata.path)?;
@@ -580,16 +604,22 @@ pub fn read(roots: &[PathBuf], query: &ReadQuery) -> Result<Span, String> {
         .enumerate()
         .filter_map(|(at, entry)| entry_text(entry, query.tool_chars).map(|text| (at, text)))
         .collect();
-    let first = texts.iter().position(|(at, _)| *at >= start).unwrap_or(texts.len());
-    let last = texts.iter().rposition(|(at, _)| *at <= end).map_or(0, |last| last + 1);
-    let first = first.saturating_sub(query.around);
-    let last = (last + query.around).min(texts.len());
+    let (first, last) = {
+        let lo = texts.iter().position(|(at, _)| *at >= start).unwrap_or(texts.len());
+        let hi = texts
+            .iter()
+            .rposition(|(at, _)| *at <= end)
+            .map_or(0, |last| last + 1);
+        (lo.saturating_sub(query.around), (hi + query.around).min(texts.len()))
+    };
+
     let mut entries: Vec<EntryText> = texts
         .into_iter()
         .skip(first)
         .take(last.saturating_sub(first))
         .map(|(_, text)| text)
         .collect();
+
     let truncated = entries.len() > query.limit;
     entries.truncate(query.limit);
     let span = SpanRef {

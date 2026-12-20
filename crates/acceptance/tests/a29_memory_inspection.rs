@@ -9,7 +9,8 @@ use kernel::Signal;
 use kernel::store::MemoryDocumentStore;
 use kernel_apis::MemoryService;
 use kernel_apis::memory::MemoryBackend;
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -24,7 +25,7 @@ impl MemoryBackend for Backend {
     fn namespace(&self) -> String {
         "fake://bank".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({"session": ["ultron:session:s1"], "project": ["ultron:project:p1"], "global": ["ultron:global:g1"]})
             .as_object()
             .unwrap()
@@ -36,7 +37,7 @@ impl MemoryBackend for Backend {
     }
     fn recall(&self, request: &Value, _: &Signal) -> Result<Value, String> {
         self.0.lock().unwrap().recall += 1;
-        let scope = if request["tags"]
+        let scope = if request.at("tags")
             .as_array()
             .unwrap()
             .contains(&json!("ultron:project:p1"))
@@ -46,7 +47,7 @@ impl MemoryBackend for Backend {
             "session"
         };
         Ok(
-            json!({"results": [{"id": format!("{scope}-fact"), "text": format!("{scope} evidence"), "tags": request["tags"]}]}),
+            json!({"results": [{"id": format!("{scope}-fact"), "text": format!("{scope} evidence"), "tags": request.at("tags")}]}),
         )
     }
     fn retain(&self, _: &Value, _: &Signal) -> Result<Value, String> {
@@ -94,11 +95,11 @@ fn acceptance_a29_why_shows_injected_evidence_without_a_new_search_or_other_scop
     assert_eq!((after.recall, after.get), (searches, 0));
     let why = why.as_array().unwrap();
     assert_eq!(why.len(), 1);
-    let references: Vec<Value> = injected["results"]
+    let references: Vec<Value> = injected.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| json!({"id": item["id"], "textHash": jsrt::hash::sha256_hex(item["text"].as_str().unwrap().as_bytes())}))
+        .map(|item| json!({"id": item.at("id"), "textHash": jsrt::hash::sha256_hex(item.at("text").as_str().unwrap().as_bytes())}))
         .collect();
     assert_eq!(
         references,
@@ -111,10 +112,10 @@ fn acceptance_a29_why_shows_injected_evidence_without_a_new_search_or_other_scop
         ("tags", json!(["ultron:session:s1"])),
         ("references", Value::Array(references)),
     ] {
-        assert_eq!(why[0][key], value, "{key}");
+        assert_eq!(why[0].at(key), value, "{key}");
     }
     // The recorded query is a hash; neither the other task's scope nor its query leaks.
-    let text = serde_json::to_string(&why).unwrap();
+    let text = ultron_json::to_json_string(&why);
     assert!(!text.contains("project"));
     assert!(!text.contains("launcher path"));
     assert!(!text.contains("secret project detail"));
@@ -124,7 +125,7 @@ fn acceptance_a29_why_shows_injected_evidence_without_a_new_search_or_other_scop
 fn acceptance_a29_the_inspector_refuses_requests_that_would_search_or_change_state() {
     let requests = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = requests.clone();
-    let runtime = move |kind: &str, _: Map<String, Value>, _: &Signal| -> Result<Value, String> {
+    let runtime = move |kind: &str, _: Map, _: &Signal| -> Result<Value, String> {
         seen.lock().unwrap().push(kind.to_string());
         Ok(json!([]))
     };

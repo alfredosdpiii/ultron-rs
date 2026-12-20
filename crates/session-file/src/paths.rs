@@ -1,5 +1,5 @@
-//! `normalizePath`/`resolvePath` ([`jsrt::path`]) against an [`Env`]'s home directory and cwd, as the session manager
-//! reads them.
+//! `normalizePath`/`resolvePath` ([`jsrt::path`]) against an [`Env`]'s home directory and cwd, as
+//! the session manager reads them.
 
 use crate::Env;
 

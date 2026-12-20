@@ -1,0 +1,18 @@
+[package]
+name = "ultron-ai-anthropic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ai_anthropic"
+
+[dependencies]
+ai_types = { package = "ultron-ai-types", path = "../ai-types" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+
+[lints]
+workspace = true

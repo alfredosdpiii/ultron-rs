@@ -8,20 +8,30 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use regex::Regex;
-use serde::Serialize;
-use serde_json::Value;
+use ultron_json::{JsonEncode, JsonMap, JsonValue};
+use ultron_regex::Regex;
 
 use crate::github::Error;
 use crate::runner::{Env, RunOptions, Runner, argv};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Account {
     pub login: String,
     pub host: String,
     /// The account `gh` uses by default on this host.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub active: bool,
+}
+
+impl JsonEncode for Account {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("login".into(), JsonValue::String(self.login.clone()));
+        map.insert("host".into(), JsonValue::String(self.host.clone()));
+        if self.active {
+            map.insert("active".into(), JsonValue::Bool(true));
+        }
+        JsonValue::Object(map)
+    }
 }
 
 impl Account {
@@ -39,18 +49,18 @@ pub fn account_key(account: &Account) -> String {
 }
 
 /// `(key, value)` pairs of a JSON value as `Object.entries` lists them (strings by character, arrays by index).
-fn entries(value: &Value) -> Vec<(String, Value)> {
+fn entries(value: &JsonValue) -> Vec<(String, JsonValue)> {
     match value {
-        Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        Value::Array(items) => items
+        JsonValue::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        JsonValue::Array(items) => items
             .iter()
             .enumerate()
             .map(|(i, v)| (i.to_string(), v.clone()))
             .collect(),
-        Value::String(text) => text
+        JsonValue::String(text) => text
             .chars()
             .enumerate()
-            .map(|(i, c)| (i.to_string(), Value::String(c.to_string())))
+            .map(|(i, c)| (i.to_string(), JsonValue::String(c.to_string())))
             .collect(),
         _ => Vec::new(),
     }
@@ -66,19 +76,19 @@ fn push_account(accounts: &mut Vec<Account>, login: &str, host: &str, active: bo
     }
 }
 
-fn parse_auth_json(parsed: &Value, accounts: &mut Vec<Account>) -> bool {
+fn parse_auth_json(parsed: &JsonValue, accounts: &mut Vec<Account>) -> bool {
     let hosts = parsed.get("hosts").filter(|hosts| !hosts.is_null());
-    for (host, list) in hosts.map_or_default(entries) {
-        let Value::Array(list) = list else { continue };
+    for (host, list) in hosts.map_or_else(Default::default, entries) {
+        let JsonValue::Array(list) = list else { continue };
         for entry in list {
             if entry.is_null() {
                 return false;
             }
             let state = entry.get("state");
-            if let Some(Value::String(login)) = entry.get("login")
-                && (state.is_none() || state == Some(&Value::String("success".into())))
+            if let Some(JsonValue::String(login)) = entry.get("login")
+                && (state.is_none() || state == Some(&JsonValue::String("success".into())))
             {
-                push_account(accounts, login, &host, entry.get("active") == Some(&Value::Bool(true)));
+                push_account(accounts, login, &host, entry.get("active") == Some(&JsonValue::Bool(true)));
             }
         }
     }
@@ -88,7 +98,7 @@ fn parse_auth_json(parsed: &Value, accounts: &mut Vec<Account>) -> bool {
 /// Accounts from `gh auth status --json hosts`, or from its text form on a `gh` that has no `--json`.
 pub fn parse_auth_status(stdout: &str, stderr: &str) -> Vec<Account> {
     let mut accounts: Vec<Account> = Vec::new();
-    let parsed = serde_json::from_str::<Value>(stdout).ok().filter(|v| !v.is_null());
+    let parsed = ultron_json::parse(stdout).ok().filter(|v| !v.is_null());
     if let Some(parsed) = parsed
         && parse_auth_json(&parsed, &mut accounts)
     {
@@ -96,8 +106,10 @@ pub fn parse_auth_status(stdout: &str, stderr: &str) -> Vec<Account> {
     }
     let pattern = Regex::new(r"Logged in to (\S+) (?:account|as) (\S+)").expect("static pattern");
     for line in format!("{stdout}\n{stderr}").split('\n') {
-        if let Some(found) = pattern.captures(line) {
-            push_account(&mut accounts, &found[2], &found[1], false);
+        if let Some(found) = pattern.captures(line)
+            && let (Some(host), Some(login)) = (found.get(1), found.get(2))
+        {
+            push_account(&mut accounts, login.as_str(), host.as_str(), false);
         }
     }
     accounts

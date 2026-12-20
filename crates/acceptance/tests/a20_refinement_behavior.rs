@@ -6,7 +6,8 @@
 
 use crate::services_support;
 
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use services_support::{Documents, Host, Setup, build};
 use session_core::services::instruction_hook;
 use session_core::services::local::{LocalOptions, LocalServices, LocalServicesModule};
@@ -19,8 +20,8 @@ fn run(host: &Host) -> String {
             json!({ "definition": "rlm-child@1", "input": { "prompt": "task" } }),
         )
         .unwrap();
-    let result = host.call("agents.result", json!({ "id": task["id"] })).unwrap();
-    assert_eq!(result["status"], "succeeded", "{result}");
+    let result = host.call("agents.result", json!({ "id": task.at("id") })).unwrap();
+    assert_eq!(result.at("status"), "succeeded", "{result}");
     host.last_prompt()
 }
 
@@ -32,7 +33,7 @@ fn propose(host: &Host, content: &str, base_version: u64) -> Value {
             "content": content, "evidence": [{ "failure": "missed edge case" }],
         }),
     )
-    .unwrap()["id"]
+    .unwrap().at("id")
         .clone()
 }
 

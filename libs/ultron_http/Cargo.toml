@@ -1,0 +1,11 @@
+[package]
+name = "ultron_http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tls_crypto_shim = { path = "../../ffi/tls_crypto_shim" }
+
+[lints]
+workspace = true

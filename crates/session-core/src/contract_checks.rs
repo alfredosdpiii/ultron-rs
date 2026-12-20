@@ -2,13 +2,13 @@
 //! `delegation::spawn_contract`): `/bin/sh -c` in the child's working directory with its environment, under the
 //! session's shell sandbox (the policy of its bash, with the child's worktree writable too), never inside the child.
 
-use crate::compose::Stack;
+use crate::compose::StackRef;
 use delegation::spawn_contract::{CheckRunner, CommandCheck, CommandOutcome, run_command};
-use std::process::Command;
-use std::sync::{Arc, Weak};
+use proc_shim::command::Command;
+use std::sync::Arc;
 
 /// The session's check runner: its sandbox launcher, read per check.
-pub fn check_runner(stack: Weak<Stack>) -> CheckRunner {
+pub fn check_runner(stack: StackRef) -> CheckRunner {
     Arc::new(move |check: &CommandCheck| {
         let launcher = stack.upgrade().and_then(|stack| stack.host.launcher().cloned());
         run_check(check, launcher.as_deref())

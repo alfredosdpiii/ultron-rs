@@ -20,11 +20,11 @@ use std::rc::Rc;
 use jsrt::string;
 use theme::styles::TextStyle;
 use theme::{Bg, Fg, Theme};
-use tui::KeybindingsManager;
-use tui::StyleFn;
-use tui::markdown_tokens;
+use tui::keybindings::KeybindingsManager;
+use tui::select::StyleFn;
+use tui::marked::markdown_tokens;
 use tui::{Component, Container, Panel, Spacer, Text};
-use tui::{DefaultTextStyle, Markdown, MarkdownOptions, MarkdownTheme};
+use tui::markdown::{DefaultTextStyle, Markdown, MarkdownOptions, MarkdownTheme};
 
 const OSC133_ZONE_START: &str = "\x1b]133;A\x07";
 const OSC133_ZONE_END_FINAL: &str = "\x1b]133;B\x07\x1b]133;C\x07";
@@ -69,7 +69,7 @@ pub fn markdown_theme(theme: &Rc<Theme>) -> MarkdownTheme {
 /// [`markdown_theme`] with fenced code blocks drawn by `code_highlight` (the Rust-only syntect highlighting).
 pub fn markdown_theme_with(theme: &Rc<Theme>, code_highlight: Option<&crate::qol::CodeHighlight>) -> MarkdownTheme {
     let t = Rc::clone(theme);
-    let highlight_code: tui::HighlightFn = match code_highlight {
+    let highlight_code: tui::markdown::HighlightFn = match code_highlight {
         Some(h) => {
             let h = Rc::clone(h);
             Box::new(move |code: &str, lang: Option<&str>| h(code, lang))
@@ -205,6 +205,14 @@ pub fn dynamic_border(color: &dyn Fn(&str) -> String, width: usize) -> Vec<Strin
     vec![color(&"─".repeat(width.max(1)))]
 }
 
+struct MarkdownComponent(Markdown);
+
+impl Component for MarkdownComponent {
+    fn render(&mut self, width: usize) -> Vec<String> {
+        self.0.render(width)
+    }
+}
+
 /// `UserMessageComponent`.
 pub struct UserMessage {
     pub theme: Rc<Theme>,
@@ -228,7 +236,7 @@ impl Component for UserMessage {
             options,
         );
         let mut panel = Panel {
-            children: vec![Box::new(md)],
+            children: vec![Box::new(MarkdownComponent(md))],
             padding_x: self.output_pad,
             padding_y: 1,
             bg: Some(bg_fn(&self.theme, Bg::UserMessageBg)),
@@ -342,13 +350,13 @@ impl AssistantMessage {
             italic: true,
             ..DefaultTextStyle::default()
         };
-        Box::new(markdown(
+        Box::new(MarkdownComponent(markdown(
             &self.theme,
             &blocks.join("\n\n"),
             self.output_pad,
             Some(style),
             MarkdownOptions::default(),
-        ))
+        )))
     }
 
     fn stop_notice(&self, has_tool_calls: bool) -> Option<Text> {
@@ -404,14 +412,14 @@ impl AssistantMessage {
         while i < content.len() {
             match &content[i] {
                 AssistantBlock::Text(t) if !string::trim(t).is_empty() => {
-                    c.children.push(Box::new(markdown_with(
+                    c.children.push(Box::new(MarkdownComponent(markdown_with(
                         &self.theme,
                         string::trim(t),
                         self.output_pad,
                         None,
                         MarkdownOptions::default(),
                         self.code_highlight.as_ref(),
-                    )));
+                    ))));
                 }
                 AssistantBlock::Thinking(_) => {
                     let (blocks, last) = collect_thinking_run(content, i);
@@ -482,7 +490,7 @@ impl Component for SummaryMessage {
                 colored(theme, Fg::CustomMessageText),
                 MarkdownOptions::default(),
             );
-            children.push(Box::new(md));
+            children.push(Box::new(MarkdownComponent(md)));
         } else {
             let lead = match &tokens {
                 Some(t) => format!("Compacted from {t} tokens ("),
@@ -507,12 +515,12 @@ impl Component for SummaryMessage {
 }
 
 /// A select list's theme: accented selection, muted descriptions, and the scroll and no-match lines in their colors.
-pub fn select_theme(t: &Rc<Theme>, scroll: Fg, no_match: Fg) -> tui::SelectListTheme {
+pub fn select_theme(t: &Rc<Theme>, scroll: Fg, no_match: Fg) -> tui::select::SelectListTheme {
     let style = |color: Fg| {
         let t = Rc::clone(t);
         Box::new(move |s: &str| t.fg(color, s)) as Box<dyn Fn(&str) -> String>
     };
-    tui::SelectListTheme {
+    tui::select::SelectListTheme {
         selected_text: style(Fg::Accent),
         description: style(Fg::Muted),
         scroll_info: style(scroll),

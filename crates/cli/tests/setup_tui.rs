@@ -5,9 +5,10 @@
 //! files left and the requests the stand-in saw are compared. The Rust build has no Node.js, so the recorded
 //! environment step's `Node.js` row is left out of the expected screens (see decisions.tsv).
 
+use crate::json_ext::JsonExt;
 use crate::tui_harness;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -18,7 +19,7 @@ use tui_harness::{TempDir, normalize};
 
 fn fixture() -> &'static Value {
     static FIXTURE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/setup_tui.json")).unwrap())
+    FIXTURE.get_or_init(|| ultron_json::from_json_str(include_str!("../fixtures/setup_tui.json")).unwrap())
 }
 
 /// The OpenAI-compatible stand-in of the generator: GET /v1/models lists one model, chat completions stream "ok".
@@ -129,11 +130,11 @@ fn without_node(screen: &str) -> String {
 
 fn replay(name: &str) {
     let fixture = fixture();
-    let scenario = fixture["scenarios"]
+    let scenario = fixture.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap();
     let (port, requests) = endpoint();
     let tmp = TempDir::new();
@@ -149,7 +150,7 @@ fn replay(name: &str) {
         std::fs::write(bin.join(file), text).unwrap();
         std::fs::set_permissions(bin.join(file), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
-    for (rel, text) in scenario["files"].as_object().into_iter().flatten() {
+    for (rel, text) in scenario.at("files").as_object().into_iter().flatten() {
         std::fs::write(root.join(rel), text.as_str().unwrap()).unwrap();
     }
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -181,7 +182,7 @@ fn replay(name: &str) {
                 .collect::<Vec<_>>()
                 .join(" "),
             quote(env!("CARGO_BIN_EXE_ultron")),
-            match scenario["args"].as_array() {
+            match scenario.at("args").as_array() {
                 Some(args) => args
                     .iter()
                     .map(|a| quote(a.as_str().unwrap()))
@@ -199,9 +200,9 @@ fn replay(name: &str) {
         "-s",
         "t",
         "-x",
-        &fixture["cols"].to_string(),
+        &fixture.at("cols").to_string(),
         "-y",
-        &fixture["rows"].to_string(),
+        &fixture.at("rows").to_string(),
         &format!(
             "sh {}; echo '<exited>'; sleep 600",
             quote(&script.display().to_string())
@@ -209,15 +210,15 @@ fn replay(name: &str) {
     ]);
     let root_text = root.display().to_string();
     let port_text = format!(":{port}");
-    let seconds = regex::Regex::new(r"in \d+\.\ds").unwrap();
-    let bundled_loki = regex::Regex::new(r"✓ Bundled Loki [^\n]+").unwrap();
+    let seconds = ultron_regex::Regex::new(r"in \d+\.\ds").unwrap();
+    let bundled_loki = ultron_regex::Regex::new(r"✓ Bundled Loki [^\n]+").unwrap();
     let norm = |s: &str| {
         let base = normalize(s, &root_text).replace(&port_text, ":<PORT>");
         let s = seconds.replace_all(&base, "in <S>s");
-        bundled_loki.replace_all(&s, "✓ Bundled Loki <VER>").into_owned()
+        bundled_loki.replace_all(&s, "✓ Bundled Loki <VER>")
     };
     let capture = || norm(&tmux.run(&["capture-pane", "-p", "-t", "t"]));
-    for (index, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
+    for (index, step) in scenario.at("steps").as_array().unwrap().iter().enumerate() {
         let send = |keys: &Value| {
             if let Some(keys) = keys.as_array() {
                 let mut args = vec!["send-keys", "-t", "t"];
@@ -225,14 +226,14 @@ fn replay(name: &str) {
                 tmux.run(&args);
             }
         };
-        send(&step["keys"]);
-        if let Some(text) = step["type"].as_str() {
+        send(step.at("keys").as_value());
+        if let Some(text) = step.at("type").as_str() {
             tmux.run(&["send-keys", "-t", "t", "-l", &text.replace("<PORT>", &port.to_string())]);
         }
-        send(&step["then"]);
-        if step["partial"] == true {
+        send(step.at("then").as_value());
+        if step.at("partial") == true {
             // Only the step's own text: what follows (the start going on without a model) is not compared.
-            let wait = step["wait"].as_str().unwrap();
+            let wait = step.at("wait").as_str().unwrap();
             let deadline = Instant::now() + Duration::from_secs(120);
             while !capture().contains(wait) {
                 assert!(
@@ -246,10 +247,10 @@ fn replay(name: &str) {
         }
         let want = bundled_loki
             .replace_all(
-                &without_node(scenario["captures"][index].as_str().unwrap()),
+                &without_node(scenario.at("captures").idx(index).as_str().unwrap()),
                 "✓ Bundled Loki <VER>",
             )
-            .into_owned();
+            ;
         // Wait for the recorded screen (hang guard 120 s); a real difference fails after the guard.
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut screen = capture();
@@ -262,13 +263,13 @@ fn replay(name: &str) {
         }
         assert_eq!(screen, want, "{name} step {}", index + 1);
     }
-    for (rel, want) in scenario["artifacts"].as_object().into_iter().flatten() {
+    for (rel, want) in scenario.at("artifacts").as_object().into_iter().flatten() {
         let got = std::fs::read_to_string(root.join(rel))
             .ok()
             .map(|t| t.replace(&root_text, "<TMP>").replace(&port_text, ":<PORT>"));
         assert_eq!(got.as_deref(), want.as_str(), "{name}: {rel}");
     }
-    let want: Vec<String> = scenario["requests"]
+    let want: Vec<String> = scenario.at("requests")
         .as_array()
         .unwrap()
         .iter()

@@ -7,8 +7,8 @@ mod transcript;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use serde_json::Value;
 use theme::Theme;
+use ultron_json::JsonValue as Value;
 
 use super::flat;
 use crate::bold;
@@ -107,37 +107,46 @@ pub struct RlmUsage {
     pub max_total_tokens: Option<f64>,
 }
 
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&Value::Null)
+}
+
 impl RlmUsage {
     /// The usage object as the worker sends it.
     pub fn from_json(v: &Value) -> Option<RlmUsage> {
         if !v.is_object() {
             return None;
         }
-        let n = |v: &Value| v.as_f64();
-        let s = |v: &Value| v.as_str().map(str::to_string);
+        let num = |v: &Value| v.as_f64();
+        let str_val = |v: &Value| v.as_str().map(str::to_string);
+        let usage = field(v, "usage");
+        let cost = field(v, "cost");
+        let turns = field(v, "turns");
+        let reservations = field(v, "reservations")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| RlmReservation {
+                task_id: str_val(field(r, "taskId")),
+                admitted_at: num(field(r, "admittedAt")),
+            })
+            .collect();
+
         Some(RlmUsage {
-            root_id: s(&v["rootId"]),
-            admitted_tasks: n(&v["admittedTasks"]),
-            remaining_wall_ms: n(&v["remainingWallMs"]),
-            started_at: n(&v["startedAt"]),
-            deadline_at: n(&v["deadlineAt"]),
-            usage_cost: n(&v["usage"]["cost"]),
-            usage_total_tokens: n(&v["usage"]["totalTokens"]),
-            reservations: v["reservations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|r| RlmReservation {
-                    task_id: s(&r["taskId"]),
-                    admitted_at: n(&r["admittedAt"]),
-                })
-                .collect(),
-            spent_usd: n(&v["cost"]["spentUsd"]),
-            max_cost_usd: n(&v["cost"]["maxCostUsd"]),
-            turns: n(&v["turns"]["turns"]),
-            turn_tokens: n(&v["turns"]["tokens"]),
-            max_total_turns: n(&v["turns"]["maxTotalTurns"]),
-            max_total_tokens: n(&v["turns"]["maxTotalTokens"]),
+            root_id: str_val(field(v, "rootId")),
+            admitted_tasks: num(field(v, "admittedTasks")),
+            remaining_wall_ms: num(field(v, "remainingWallMs")),
+            started_at: num(field(v, "startedAt")),
+            deadline_at: num(field(v, "deadlineAt")),
+            usage_cost: num(field(usage, "cost")),
+            usage_total_tokens: num(field(usage, "totalTokens")),
+            reservations,
+            spent_usd: num(field(cost, "spentUsd")),
+            max_cost_usd: num(field(cost, "maxCostUsd")),
+            turns: num(field(turns, "turns")),
+            turn_tokens: num(field(turns, "tokens")),
+            max_total_turns: num(field(turns, "maxTotalTurns")),
+            max_total_tokens: num(field(turns, "maxTotalTokens")),
         })
     }
 }
@@ -158,11 +167,11 @@ impl RlmLimits {
             return None;
         }
         Some(RlmLimits {
-            max_admitted_tasks: v["maxAdmittedTasks"].as_f64(),
-            max_wall_ms: v["maxWallMs"].as_f64(),
-            max_cost_usd: v["maxCostUsd"].as_f64(),
-            max_total_tokens: v["maxTotalTokens"].as_f64(),
-            max_total_turns: v["maxTotalTurns"].as_f64(),
+            max_admitted_tasks: field(v, "maxAdmittedTasks").as_f64(),
+            max_wall_ms: field(v, "maxWallMs").as_f64(),
+            max_cost_usd: field(v, "maxCostUsd").as_f64(),
+            max_total_tokens: field(v, "maxTotalTokens").as_f64(),
+            max_total_turns: field(v, "maxTotalTurns").as_f64(),
         })
     }
 }
@@ -376,7 +385,7 @@ impl RlmStyle {
     pub fn plain() -> RlmStyle {
         RlmStyle {
             fg: Rc::new(|_, t| t.to_string()),
-            bold: Rc::new(str::to_string),
+            bold: Rc::new(|s: &str| s.to_string()),
         }
     }
 
@@ -457,38 +466,40 @@ impl RlmClock {
         Self::default()
     }
 
-    pub fn mark(&mut self, key: &str, active: bool, now: f64, known_start: Option<f64>) -> RlmTiming {
-        match self.marks.get_mut(key) {
-            None => {
-                let mark = if active {
-                    RlmTiming {
-                        started_at: Some(known_start.unwrap_or(now)),
-                        ended_at: None,
-                    }
-                } else {
-                    RlmTiming::default()
-                };
-                self.marks.insert(key.to_string(), mark);
-                mark
+    pub fn mark(
+        &mut self,
+        key: &str,
+        active: bool,
+        now: f64,
+        known_start: Option<f64>,
+    ) -> RlmTiming {
+        let Some(mark) = self.marks.get_mut(key) else {
+            let started_at = active.then(|| known_start.unwrap_or(now));
+            let mark = RlmTiming {
+                started_at,
+                ended_at: None,
+            };
+            self.marks.insert(key.to_string(), mark);
+            return mark;
+        };
+        if active {
+            if let Some(start) = known_start {
+                mark.started_at = Some(start);
             }
-            Some(mark) => {
-                if active {
-                    if let Some(start) = known_start {
-                        mark.started_at = Some(start);
-                    }
-                    if mark.started_at.is_none() {
-                        mark.started_at = Some(now);
-                    }
-                    mark.ended_at = None;
-                } else if mark.started_at.is_some() && mark.ended_at.is_none() {
-                    mark.ended_at = Some(now);
-                }
-                *mark
-            }
+            mark.started_at.get_or_insert(now);
+            mark.ended_at = None;
+        } else if mark.started_at.is_some() && mark.ended_at.is_none() {
+            mark.ended_at = Some(now);
         }
+        *mark
     }
 
-    pub fn timings(&mut self, tasks: &[RlmTask], usage: Option<&RlmUsage>, now: f64) -> HashMap<String, RlmTiming> {
+    pub fn timings(
+        &mut self,
+        tasks: &[RlmTask],
+        usage: Option<&RlmUsage>,
+        now: f64,
+    ) -> HashMap<String, RlmTiming> {
         let mut admitted = HashMap::new();
         for r in usage.map_or(&[][..], |u| u.reservations.as_slice()) {
             if let (Some(id), Some(at)) = (&r.task_id, r.admitted_at) {
@@ -544,19 +555,25 @@ fn parse_task(t: &Value) -> Option<RlmTask> {
     }
     let id = s(t, "id")?;
     let state = s(t, "state")?;
-    let result = t.get("result").filter(|r| r.is_object()).map(|r| RlmTaskResult {
-        status: s(r, "status"),
-        value: r.get("value").cloned(),
-        error: s(r, "error"),
-        preview: s(r, "preview"),
-    });
-    let w = &t["workflow"];
-    let workflow = (w.is_object() && w["run"].is_string() && w["node"].is_string()).then(|| RlmWorkflowMembership {
-        run: s(w, "run").unwrap_or_default(),
-        node: s(w, "node").unwrap_or_default(),
-        depends_on: strings(&w["dependsOn"]),
-        join: s(w, "join").unwrap_or_else(|| "all".into()),
-    });
+    let result = t
+        .get("result")
+        .filter(|r| r.is_object())
+        .map(|r| RlmTaskResult {
+            status: s(r, "status"),
+            value: r.get("value").cloned(),
+            error: s(r, "error"),
+            preview: s(r, "preview"),
+        });
+
+    let w = field(t, "workflow");
+    let workflow = (w.is_object() && field(w, "run").is_string() && field(w, "node").is_string())
+        .then(|| RlmWorkflowMembership {
+            run: s(w, "run").unwrap_or_default(),
+            node: s(w, "node").unwrap_or_default(),
+            depends_on: strings(field(w, "dependsOn")),
+            join: s(w, "join").unwrap_or_else(|| "all".into()),
+        });
+
     Some(RlmTask {
         id,
         definition: s(t, "definition").unwrap_or_else(|| "task".into()),
@@ -602,7 +619,7 @@ fn parse_tool_call(c: &Value) -> Option<RlmToolCall> {
         label: s(c, "label").unwrap_or_else(|| name.clone()),
         name,
         status,
-        native: c["source"] == "native",
+        native: field(c, "source").as_str() == Some("native"),
         started_at: c.get("startedAt").and_then(Value::as_f64),
         ended_at: c.get("endedAt").and_then(Value::as_f64),
         lane: s(c, "lane"),
@@ -614,7 +631,7 @@ fn parse_tool_call(c: &Value) -> Option<RlmToolCall> {
 
 fn parse_workflow_run(r: &Value) -> Option<RlmWorkflowRun> {
     let run = s(r, "run")?;
-    let nodes = r["nodes"]
+    let nodes = field(r, "nodes")
         .as_array()
         .into_iter()
         .flatten()
@@ -622,7 +639,7 @@ fn parse_workflow_run(r: &Value) -> Option<RlmWorkflowRun> {
             Some(RlmWorkflowNode {
                 id: s(node, "id")?,
                 definition: s(node, "definition").unwrap_or_else(|| "task".into()),
-                depends_on: strings(&node["dependsOn"]),
+                depends_on: strings(field(node, "dependsOn")),
                 join: s(node, "join").unwrap_or_else(|| "all".into()),
                 status: s(node, "status"),
                 reason: s(node, "reason"),
@@ -638,47 +655,38 @@ fn parse_workflow_run(r: &Value) -> Option<RlmWorkflowRun> {
     })
 }
 
+fn parse_list<T>(value: &Value, key: &str, parse: fn(&Value) -> Option<T>) -> Vec<T> {
+    field(value, key)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(parse)
+        .collect()
+}
+
 /// The `agents.status {graph: true}` answer.
 pub fn parse_agents_status(value: &Value) -> AgentsStatus {
-    let body = if value.is_object() { value } else { &Value::Null };
-    let tasks = body["tasks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(parse_task)
-        .collect();
-    let usage_value = &body["usage"];
-    let limits = if body["limits"].is_object() {
-        RlmLimits::from_json(&body["limits"])
+    let body = if value.is_object() {
+        value
     } else {
-        RlmLimits::from_json(&usage_value["limits"])
+        &Value::Null
     };
-    let jobs = body["jobs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(parse_job)
-        .collect();
-    let tool_calls = body["toolCalls"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(parse_tool_call)
-        .collect();
-    let workflows = body["workflows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(parse_workflow_run)
-        .collect();
+    let usage_value = field(body, "usage");
+    let limits_value = field(body, "limits");
+    let limits = if limits_value.is_object() {
+        RlmLimits::from_json(limits_value)
+    } else {
+        RlmLimits::from_json(field(usage_value, "limits"))
+    };
+
     AgentsStatus {
-        truncated_tasks: body["truncatedTasks"].as_f64(),
-        tasks,
+        truncated_tasks: field(body, "truncatedTasks").as_f64(),
+        tasks: parse_list(body, "tasks", parse_task),
         usage: RlmUsage::from_json(usage_value),
         limits,
-        jobs,
-        tool_calls,
-        workflows,
+        jobs: parse_list(body, "jobs", parse_job),
+        tool_calls: parse_list(body, "toolCalls", parse_tool_call),
+        workflows: parse_list(body, "workflows", parse_workflow_run),
     }
 }
 
@@ -686,14 +694,18 @@ pub fn parse_agents_status(value: &Value) -> AgentsStatus {
 pub fn parse_retained(value: &Value) -> HashSet<String> {
     let mut retained = HashSet::new();
     for instance in value.as_array().into_iter().flatten() {
-        if instance["state"] != "open" {
+        if field(instance, "state").as_str() != Some("open") {
             continue;
         }
-        if let Some(id) = instance["task_id"].as_str() {
+        if let Some(id) = field(instance, "task_id").as_str() {
             retained.insert(id.to_string());
         }
-        for invocation in instance["invocations"].as_array().into_iter().flatten() {
-            if let Some(id) = invocation["task_id"].as_str() {
+        for invocation in field(instance, "invocations")
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = field(invocation, "task_id").as_str() {
                 retained.insert(id.to_string());
             }
         }
@@ -701,47 +713,49 @@ pub fn parse_retained(value: &Value) -> HashSet<String> {
     retained
 }
 
+fn parse_guard(g: &Value) -> Option<RlmGuard> {
+    let count = |k: &str| field(g, k).as_f64().unwrap_or(0.0);
+    Some(RlmGuard {
+        name: s(g, "name")?,
+        checks: count("checks"),
+        blocked: count("blocked"),
+        unchecked: count("unchecked"),
+        after_checks: count("afterChecks"),
+        after_findings: count("afterFindings"),
+        turn_ms: count("turnMs"),
+        total_ms: count("totalMs"),
+    })
+}
+
 /// The `rlm.pool` answer.
 pub fn parse_pool(value: &Value) -> Option<RlmPool> {
-    let (Some(live), Some(max_live)) = (value["live"].as_f64(), value["maxLive"].as_f64()) else {
+    let (Some(live), Some(max_live)) = (
+        field(value, "live").as_f64(),
+        field(value, "maxLive").as_f64(),
+    ) else {
         return None;
     };
-    let lanes = value["lanes"]
+    let lanes = field(value, "lanes")
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|lane| {
             Some(RlmPoolLane {
                 lane: s(lane, "lane")?,
-                running: lane["running"].as_f64().unwrap_or(0.0),
-                pinned_by: strings(&lane["pinnedBy"]),
+                running: field(lane, "running").as_f64().unwrap_or(0.0),
+                pinned_by: strings(field(lane, "pinnedBy")),
                 memory_bytes: n(lane, "memoryBytes"),
             })
         })
         .collect();
-    let guards = value["guards"].as_array().map(|items| {
-        items
-            .iter()
-            .filter_map(|g| {
-                let count = |k: &str| g[k].as_f64().unwrap_or(0.0);
-                Some(RlmGuard {
-                    name: s(g, "name")?,
-                    checks: count("checks"),
-                    blocked: count("blocked"),
-                    unchecked: count("unchecked"),
-                    after_checks: count("afterChecks"),
-                    after_findings: count("afterFindings"),
-                    turn_ms: count("turnMs"),
-                    total_ms: count("totalMs"),
-                })
-            })
-            .collect()
-    });
+    let guards = field(value, "guards")
+        .as_array()
+        .map(|items| items.iter().filter_map(parse_guard).collect());
     Some(RlmPool {
         live,
         max_live,
         lanes,
-        evictions: value["evictions"].as_f64(),
+        evictions: field(value, "evictions").as_f64(),
         memory_bytes: n(value, "memoryBytes"),
         memory_cap_bytes: n(value, "memoryCapBytes"),
         guards,
@@ -756,47 +770,46 @@ fn tri(v: &Value, key: &str) -> Tri {
     }
 }
 
+fn parse_frame(f: &Value) -> Option<RlmFrame> {
+    let id = s(f, "id")?;
+    let status = s(f, "status")?;
+    let b = field(f, "budget");
+    let budget = field(b, "id").as_str().map(|id| RlmBudget {
+        id: id.to_string(),
+        calls: field(b, "calls").as_f64(),
+        tokens: field(b, "tokens").as_f64(),
+        depth: field(b, "depth").as_f64().unwrap_or(0.0),
+    });
+    let spent = field(f, "spent");
+
+    Some(RlmFrame {
+        id,
+        status,
+        reason: s(f, "reason"),
+        task: s(f, "task").unwrap_or_default(),
+        spent_calls: field(spent, "calls").as_f64().unwrap_or(0.0),
+        spent_tokens: field(spent, "tokens").as_f64().unwrap_or(0.0),
+        started_at: f.get("startedAt").and_then(Value::as_f64),
+        ended_at: f.get("endedAt").and_then(Value::as_f64),
+        task_id: tri(f, "taskId"),
+        caller_task_id: tri(f, "callerTaskId"),
+        kind: s(f, "kind"),
+        lane: s(f, "lane"),
+        batch: n(f, "batch"),
+        budget,
+    })
+}
+
 /// The `rlm.frames` answer.
 pub fn parse_frames(value: &Value) -> Vec<RlmFrame> {
-    value["frames"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| {
-            let id = s(f, "id")?;
-            let status = s(f, "status")?;
-            let b = &f["budget"];
-            let budget = b["id"].as_str().map(|id| RlmBudget {
-                id: id.to_string(),
-                calls: b["calls"].as_f64(),
-                tokens: b["tokens"].as_f64(),
-                depth: b["depth"].as_f64().unwrap_or(0.0),
-            });
-            Some(RlmFrame {
-                id,
-                status,
-                reason: s(f, "reason"),
-                task: s(f, "task").unwrap_or_default(),
-                spent_calls: f["spent"]["calls"].as_f64().unwrap_or(0.0),
-                spent_tokens: f["spent"]["tokens"].as_f64().unwrap_or(0.0),
-                started_at: f.get("startedAt").and_then(Value::as_f64),
-                ended_at: f.get("endedAt").and_then(Value::as_f64),
-                task_id: tri(f, "taskId"),
-                caller_task_id: tri(f, "callerTaskId"),
-                kind: s(f, "kind"),
-                lane: s(f, "lane"),
-                batch: n(f, "batch"),
-                budget,
-            })
-        })
-        .collect()
+    parse_list(value, "frames", parse_frame)
 }
 
 /// The `progress.assess` answer.
 pub fn parse_progress(value: &Value) -> Option<RlmProgress> {
     Some(RlmProgress {
         classification: s(value, "classification")?,
-        receipts: value["receipts"].as_array().map_or(0, Vec::len),
+        receipts: field(value, "receipts").as_array().map_or(0, Vec::len),
     })
 }
 
@@ -823,12 +836,12 @@ pub fn parse_context_state(value: &Value) -> Option<RlmContextState> {
     };
     let count = |v: &Value| v.as_f64().filter(|x| x.is_finite()).unwrap_or(0.0);
     Some(RlmContextState {
-        forgotten: list(&value["forgotten"]),
-        forgotten_count: count(&value["forgottenCount"]),
-        collapsed_count: count(&value["collapsedCount"]),
-        pinned: list(&value["pinned"]),
-        pinned_count: count(&value["pinnedCount"]),
-        notes: count(&value["notes"]),
+        forgotten: list(field(value, "forgotten")),
+        forgotten_count: count(field(value, "forgottenCount")),
+        collapsed_count: count(field(value, "collapsedCount")),
+        pinned: list(field(value, "pinned")),
+        pinned_count: count(field(value, "pinnedCount")),
+        notes: count(field(value, "notes")),
     })
 }
 
@@ -884,7 +897,7 @@ pub fn parse_cell(value: &Value) -> Option<RlmRootCell> {
     Some(RlmRootCell {
         tool_call_id: s(value, "toolCallId")?,
         code: s(value, "code").unwrap_or_default(),
-        status: match value["status"].as_str() {
+        status: match value.get("status").and_then(Value::as_str) {
             Some("ok") => CellStatus::Ok,
             Some("error") => CellStatus::Error,
             _ => CellStatus::Running,
@@ -895,6 +908,30 @@ pub fn parse_cell(value: &Value) -> Option<RlmRootCell> {
     })
 }
 
+fn parse_timing_map(value: &Value) -> HashMap<String, RlmTiming> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, t)| {
+            let timing = RlmTiming {
+                started_at: n(t, "startedAt"),
+                ended_at: n(t, "endedAt"),
+            };
+            (id.clone(), timing)
+        })
+        .collect()
+}
+
+fn parse_progress_map(value: &Value) -> HashMap<String, RlmProgress> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, p)| Some((id.clone(), parse_progress(p)?)))
+        .collect()
+}
+
 impl RlmSnapshot {
     /// A snapshot from the inspection payloads and the transcript-derived turn, in one JSON object:
     /// `{now, agentsStatus, instances, pool, frames, ctx, cells, turn: {startedAt?, prompt?}, rootCell, timing:
@@ -903,9 +940,15 @@ impl RlmSnapshot {
     /// `rlm.frames`, `ctx` `ctx.state`; `cells`/`turn`/`rootCell` come from [`extract_turn`]/[`extract_root_cell`]
     /// (JSON form of [`parse_cell`]), `timing` from [`RlmClock::timings`].
     pub fn from_wire(w: &Value) -> RlmSnapshot {
-        let status = parse_agents_status(&w["agentsStatus"]);
+        let status = parse_agents_status(field(w, "agentsStatus"));
+        let turn_val = field(w, "turn");
+        let turn = turn_val.is_object().then(|| RlmTurn {
+            started_at: n(turn_val, "startedAt"),
+            prompt: s(turn_val, "prompt"),
+        });
+
         RlmSnapshot {
-            now: w["now"].as_f64().unwrap_or(0.0),
+            now: field(w, "now").as_f64().unwrap_or(0.0),
             tasks: status.tasks,
             usage: status.usage,
             limits: status.limits,
@@ -913,41 +956,15 @@ impl RlmSnapshot {
             tool_calls: status.tool_calls,
             workflows: status.workflows,
             truncated_tasks: status.truncated_tasks,
-            pool: parse_pool(&w["pool"]),
-            retained: parse_retained(&w["instances"]),
-            frames: parse_frames(&w["frames"]),
-            context: parse_context_state(&w["ctx"]),
-            cells: w["cells"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(parse_cell)
-                .collect(),
-            turn: w["turn"].is_object().then(|| RlmTurn {
-                started_at: n(&w["turn"], "startedAt"),
-                prompt: s(&w["turn"], "prompt"),
-            }),
-            root_cell: parse_cell(&w["rootCell"]),
-            timing: w["timing"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(id, t)| {
-                    (
-                        id.clone(),
-                        RlmTiming {
-                            started_at: n(t, "startedAt"),
-                            ended_at: n(t, "endedAt"),
-                        },
-                    )
-                })
-                .collect(),
-            progress: w["progress"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter_map(|(id, p)| Some((id.clone(), parse_progress(p)?)))
-                .collect(),
+            pool: parse_pool(field(w, "pool")),
+            retained: parse_retained(field(w, "instances")),
+            frames: parse_frames(field(w, "frames")),
+            context: parse_context_state(field(w, "ctx")),
+            cells: parse_list(w, "cells", parse_cell),
+            turn,
+            root_cell: parse_cell(field(w, "rootCell")),
+            timing: parse_timing_map(field(w, "timing")),
+            progress: parse_progress_map(field(w, "progress")),
             error: s(w, "error"),
         }
     }

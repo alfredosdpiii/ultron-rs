@@ -1,7 +1,8 @@
 //! Versioned variants, appended points, written proposals, and the Pareto frontier.
 
+use crate::json_ext::JsonExt;
 use cli::optimize::{Outcome, Point, Store, frontier};
-use serde_json::json;
+
 
 fn point(variant: &str, quality: f64, penalty: f64, cost: Option<f64>, outcome: Outcome) -> Point {
     Point {
@@ -21,7 +22,7 @@ fn point(variant: &str, quality: f64, penalty: f64, cost: Option<f64>, outcome: 
 
 #[test]
 fn a_changed_config_is_a_new_version_and_old_versions_stay() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let store = Store::new(dir.path().join("optimize"));
     let at = "2026-11-08T00:00:00.000Z";
     assert_eq!(
@@ -39,18 +40,18 @@ fn a_changed_config_is_a_new_version_and_old_versions_stay() {
     let fitted = json!({"provider": ["jev"], "thresholds": {"jev": 0.8}});
     assert_eq!(store.variant("judge", "jev", &fitted, at).unwrap(), 2);
     assert_eq!(store.variant("judge", "d1", &json!({}), at).unwrap(), 1);
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join("optimize/judge/variants.json")).unwrap())
+    let saved: ultron_json::JsonValue =
+        ultron_json::from_json_str(&std::fs::read_to_string(dir.path().join("optimize/judge/variants.json")).unwrap())
             .unwrap();
-    assert_eq!(saved["jev"].as_array().unwrap().len(), 2);
-    assert_eq!(saved["jev"][1]["config"], fitted);
+    assert_eq!(saved.at("jev").as_array().unwrap().len(), 2);
+    assert_eq!(saved.at("jev").idx(1).at("config"), fitted);
     let error = store.variant("judge", "Bad Name", &json!({}), at).err().unwrap();
     assert!(error.contains("lowercase"), "{error}");
 }
 
 #[test]
 fn points_are_appended_with_their_failures_and_documents_written() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let store = Store::new(dir.path());
     assert!(store.points("judge").unwrap().is_empty());
     let mut failed = point("jev", 0.9, 0.0, None, Outcome::Failed);
@@ -63,12 +64,12 @@ fn points_are_appended_with_their_failures_and_documents_written() {
         .unwrap();
     let points = store.points("judge").unwrap();
     assert_eq!(points.len(), 2);
-    assert_eq!(points[0]["variant"], "jev@v1");
-    assert_eq!(points[0]["outcome"], "failed");
-    assert_eq!(points[0]["fixtureHash"], "set");
-    assert_eq!(points[0]["costUsd"], serde_json::Value::Null);
-    assert_eq!(points[0]["failures"][0]["case"], 3);
-    assert_eq!(points[1]["recordedAt"], "t2");
+    assert_eq!(points[0].at("variant"), "jev@v1");
+    assert_eq!(points[0].at("outcome"), "failed");
+    assert_eq!(points[0].at("fixtureHash"), "set");
+    assert_eq!(points[0].at("costUsd"), ultron_json::JsonValue::Null);
+    assert_eq!(points[0].at("failures").idx(0).at("case"), 3);
+    assert_eq!(points[1].at("recordedAt"), "t2");
     let path = store.write("judge", "proposals", "123", &json!({"x": 1})).unwrap();
     assert!(path.ends_with("judge/proposals/123.json"));
 }

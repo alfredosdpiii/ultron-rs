@@ -1,5 +1,6 @@
 //! Full-frame overlays (search, copy/rewind pickers, model hub, agent hub) for [`super::super::App`].
 
+use crate::json_ext::JsonExt;
 use super::super::*;
 
 impl App {
@@ -43,7 +44,7 @@ impl App {
             .transcript
             .iter()
             .rev()
-            .find(|m| m["role"] == "user")
+            .find(|m| m.at("role").as_str() == Some("user"))
             .map(|m| message_text(m).trim().to_string())
             .filter(|t| !t.is_empty())
         else {
@@ -103,7 +104,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let id = if m["role"] == "user" {
+                let id = if m.at("role").as_str() == Some("user") {
                     let text = message_text(m);
                     ids.by_ref()
                         .find(|f| f.text == text)
@@ -183,7 +184,7 @@ impl App {
             PickerEvent::Open { href, .. } => {
                 self.overlay = None;
                 match self.viewport.open_url.clone() {
-                    Some(_) if !tui::openable_url(&href) => {
+                    Some(_) if !tui::fullscreen::openable_url(&href) => {
                         self.show_status("Error: only http, https and mailto links open");
                     }
                     Some(open) => {

@@ -11,13 +11,15 @@
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use ai::{AssistantContent, Message, Tool};
+use ai_types::{AssistantContent, Message, Tool};
 use durable::{
-    ConversationId, EntryDraft, EntryId, EntryRecord, TaskDefinition, TaskId, TaskOutcome, TaskOutcomeError,
-    TaskRecord, TaskState, Tx,
+    ConversationId, EntryDraft, EntryId, EntryRecord, TaskDefinition, TaskId, TaskOutcome,
+    TaskOutcomeError, TaskRecord, TaskState, Tx,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue as Value, expect_object,
+    require_field,
+};
 
 use super::Services;
 use super::entries;
@@ -35,8 +37,7 @@ pub const DEFAULT_MAX_BYTES: usize = 50 * 1024;
 pub const DEFAULT_MAX_LINES: usize = 2000;
 
 /// Whether a cell whose intent was committed may run again after a restart.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Replay {
     Safe,
     #[default]
@@ -44,11 +45,27 @@ pub enum Replay {
 }
 
 /// One diagnostic of a result; rendered into the content the model reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: String,
     pub code: String,
     pub message: String,
+}
+
+mod json_codec {
+    use super::{Diagnostic, Replay};
+    use ultron_json::{impl_json_string_enum, impl_json_struct};
+
+    impl_json_string_enum!(Replay {
+        Safe => "safe",
+        Unsafe => "unsafe",
+    });
+
+    impl_json_struct!(Diagnostic {
+        required severity: "severity",
+        required code: "code",
+        required message: "message",
+    });
 }
 
 impl Diagnostic {
@@ -115,12 +132,18 @@ pub struct CellCall {
 
 impl CellCall {
     pub fn code(&self) -> &str {
-        self.arguments["code"].as_str().unwrap_or_default()
+        self.arguments
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
     }
 
     /// The REPL lane the cell runs in: `main` unless the call names another.
     pub fn lane(&self) -> &str {
-        self.arguments["lane"].as_str().unwrap_or("main")
+        self.arguments
+            .get("lane")
+            .and_then(Value::as_str)
+            .unwrap_or("main")
     }
 }
 
@@ -132,7 +155,7 @@ pub trait CellExecutor: Send + Sync {
     /// Check and normalize a call's arguments, or say why they are invalid. Default: a `code` string and an optional
     /// `lane` string.
     fn prepare(&self, arguments: &Value) -> std::result::Result<Value, String> {
-        if !arguments["code"].is_string() {
+        if !arguments.get("code").is_some_and(Value::is_string) {
             return Err("rlm needs a `code` string".into());
         }
         if arguments.get("lane").is_some_and(|lane| !lane.is_string()) {
@@ -210,8 +233,14 @@ fn write_slot_fields(
     details: Option<Value>,
 ) -> Result<()> {
     if retained.dropped_bytes > 0 {
-        d(live.set(&slot_path(index, Some("droppedBytes")), json!(retained.dropped_bytes)))?;
-        d(live.set(&slot_path(index, Some("droppedLines")), json!(retained.dropped_lines)))?;
+        d(live.set(
+            &slot_path(index, Some("droppedBytes")),
+            json!(retained.dropped_bytes),
+        ))?;
+        d(live.set(
+            &slot_path(index, Some("droppedLines")),
+            json!(retained.dropped_lines),
+        ))?;
     }
     if let Some(details) = details {
         d(live.set(&slot_path(index, Some("details")), details))?;
@@ -305,8 +334,7 @@ impl CellProgress {
 }
 
 /// The cell task's input and checkpoint (spec §8.4).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CellCheckpoint {
     Call,
     /// Durable intent: the final arguments and the replay policy recorded before execution.
@@ -314,6 +342,40 @@ pub(crate) enum CellCheckpoint {
         arguments: Value,
         replay: Replay,
     },
+}
+
+impl JsonEncode for CellCheckpoint {
+    fn to_json(&self) -> Value {
+        let mut map = JsonMap::new();
+        match self {
+            Self::Call => {
+                map.insert("phase".into(), Value::from("call"));
+            }
+            Self::Execute { arguments, replay } => {
+                map.insert("phase".into(), Value::from("execute"));
+                map.insert("arguments".into(), arguments.clone());
+                map.insert("replay".into(), replay.to_json());
+            }
+        }
+        Value::Object(map)
+    }
+}
+
+impl JsonDecode for CellCheckpoint {
+    fn from_json(value: &Value) -> std::result::Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let phase: String = require_field(object, "phase")?;
+        match phase.as_str() {
+            "call" => Ok(Self::Call),
+            "execute" => Ok(Self::Execute {
+                arguments: require_field(object, "arguments")?,
+                replay: require_field(object, "replay")?,
+            }),
+            other => Err(JsonDecodeError::new(format!(
+                "unknown cell checkpoint phase '{other}'"
+            ))),
+        }
+    }
 }
 
 static CELL_DEFINITION: LazyLock<TaskDefinition> =
@@ -328,13 +390,19 @@ pub(crate) fn cell_task(services: Arc<Services>) -> Task {
     Task::define(CELL_KIND, 2, |input| (CELL_DEFINITION.initial)(input))
         .migrate(|input, checkpoint, _| {
             let mut input = input.clone();
-            if input.get("kind").is_none() {
-                input["kind"] = json!("model");
+            if input.get("kind").is_none()
+                && let Some(map) = input.as_object_mut()
+            {
+                map.insert("kind".to_owned(), json!("model"));
             }
             Ok((input, checkpoint.clone()))
         })
-        .phase("call", move |task, runtime| call_phase(&call, task, runtime))
-        .phase("execute", move |task, runtime| execute_phase(&execute, task, runtime))
+        .phase("call", move |task, runtime| {
+            call_phase(&call, task, runtime)
+        })
+        .phase("execute", move |task, runtime| {
+            execute_phase(&execute, task, runtime)
+        })
         .abort(move |task, runtime| abort_handler(&abort, task, runtime))
         .build()
 }
@@ -343,15 +411,27 @@ fn checkpoint_of(task: &TaskRecord) -> Result<CellCheckpoint> {
     match &task.state {
         TaskState::Pending { checkpoint }
         | TaskState::Running { checkpoint }
-        | TaskState::Waiting { checkpoint, .. } => from_value(checkpoint.clone(), "cell checkpoint"),
+        | TaskState::Waiting { checkpoint, .. } => {
+            from_value(checkpoint.clone(), "cell checkpoint")
+        }
         _ => Err(HarnessError::msg("A terminal cell has no checkpoint")),
     }
 }
 
 /// The call (`id`, `name`, `arguments`) from the assistant entry.
 fn read_call(runtime: &TaskRuntime, task: &TaskRecord) -> Result<(String, String, Value)> {
-    let assistant = EntryId(task.input["assistant"].as_u64().unwrap_or_default());
-    let call_id = task.input["callId"].as_str().unwrap_or_default().to_owned();
+    let assistant = EntryId(
+        task.input
+            .get("assistant")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+    );
+    let call_id = task
+        .input
+        .get("callId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let entry = runtime.read(|tx| Ok(tx.entry_of(entries::ASSISTANT, assistant)?))?;
     let message = entry
         .and_then(|entry| entry.model)
@@ -381,7 +461,11 @@ enum Ending {
     Failed(String),
 }
 
-fn check_tool_gate(services: &Services, runtime: &TaskRuntime, call: &CellCall) -> Result<Option<CellResult>> {
+fn check_tool_gate(
+    services: &Services,
+    runtime: &TaskRuntime,
+    call: &CellCall,
+) -> Result<Option<CellResult>> {
     let Some(gate) = &services.hooks.gate_tool else {
         return Ok(None);
     };
@@ -467,7 +551,9 @@ fn call_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) -> 
 }
 
 fn can_replay_cell(services: &Services, call: &CellCall, replay: Replay) -> bool {
-    replay == Replay::Safe && call.name == services.cells.tool().name && services.cells.replay(call) == Replay::Safe
+    replay == Replay::Safe
+        && call.name == services.cells.tool().name
+        && services.cells.replay(call) == Replay::Safe
 }
 
 fn clear_cell_slot_progress(runtime: &TaskRuntime) -> Result<()> {
@@ -514,7 +600,8 @@ fn execute_phase(services: &Services, task: &TaskRecord, runtime: &TaskRuntime) 
 /// The result of a call a restart cut off: interrupted, its effect unknown (never replayed).
 pub fn interrupted_message(name: &str) -> String {
     format!(
-        "Tool {name} was interrupted by a restart; effect unknown: it may have partially run and was not replayed. \
+        "Tool {name} was interrupted by a restart; effect unknown: \
+         it may have partially run and was not replayed. \
          Check what it changed before you run it again"
     )
 }
@@ -543,7 +630,12 @@ fn abort_handler(_services: &Services, task: &TaskRecord, runtime: &TaskRuntime)
     )
 }
 
-fn run(services: &Services, runtime: &TaskRuntime, task: &TaskRecord, call: CellCall) -> Result<()> {
+fn run(
+    services: &Services,
+    runtime: &TaskRuntime,
+    task: &TaskRecord,
+    call: CellCall,
+) -> Result<()> {
     let interval = Duration::from_millis((services.settings)().output_interval_ms);
     let progress = CellProgress::new(runtime, interval);
     let started = Instant::now();
@@ -570,7 +662,9 @@ fn run(services: &Services, runtime: &TaskRuntime, task: &TaskRecord, call: Cell
             vec![json!({ "type": "text", "text": retained.text })]
         });
         if retained.dropped_bytes > 0 {
-            result.diagnostics.insert(0, truncated(&retained, Some("head")));
+            result
+                .diagnostics
+                .insert(0, truncated(&retained, Some("head")));
         }
     }
     if result.details.is_none() {
@@ -606,11 +700,17 @@ fn truncated(retained: &Retained, retain: Option<&str>) -> Diagnostic {
 fn from_slot(slot: Option<&Value>, code: &str, message: &str) -> CellResult {
     let mut diagnostics: Vec<Diagnostic> = slot
         .and_then(|slot| slot.get("diagnostics"))
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .and_then(|value| Vec::<Diagnostic>::from_json(value).ok())
         .unwrap_or_default();
-    let dropped_bytes = slot.and_then(|slot| slot["droppedBytes"].as_u64()).unwrap_or(0) as usize;
+    let dropped_bytes = slot
+        .and_then(|slot| slot.get("droppedBytes"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
     if dropped_bytes > 0 {
-        let dropped_lines = slot.and_then(|slot| slot["droppedLines"].as_u64()).unwrap_or(0) as usize;
+        let dropped_lines = slot
+            .and_then(|slot| slot.get("droppedLines"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
         diagnostics.push(truncated(
             &Retained {
                 dropped_bytes,
@@ -622,9 +722,10 @@ fn from_slot(slot: Option<&Value>, code: &str, message: &str) -> CellResult {
     }
     diagnostics.push(Diagnostic::error(code, message));
     let output = slot
-        .and_then(|slot| slot["output"].as_str())
+        .and_then(|slot| slot.get("output"))
+        .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
-        .map_or_default(|text| vec![json!({ "type": "text", "text": text })]);
+        .map_or_else(Vec::new, |text| vec![json!({ "type": "text", "text": text })]);
     CellResult {
         output: Some(output),
         is_error: true,
@@ -634,7 +735,11 @@ fn from_slot(slot: Option<&Value>, code: &str, message: &str) -> CellResult {
     }
 }
 
-fn update_settled_slot(live: &chord_delta::Draft, task_id: TaskId, entry_id: EntryId) -> Result<()> {
+fn update_settled_slot(
+    live: &chord_delta::Draft,
+    task_id: TaskId,
+    entry_id: EntryId,
+) -> Result<()> {
     if let Some(index) = slot_index(live, task_id)? {
         finish_slot(live, index)?;
         d(live.set(&slot_path(index, Some("entry")), json!(entry_id.0)))?;
@@ -644,8 +749,10 @@ fn update_settled_slot(live: &chord_delta::Draft, task_id: TaskId, entry_id: Ent
 
 fn outcome_for_ending(ending: Ending, entry_id: EntryId, control: Option<&Control>) -> TaskOutcome {
     let mut settled = json!({ "kind": "model", "entryId": entry_id.0 });
-    if let (Ending::Completed, Some(control)) = (&ending, control) {
-        settled["control"] = strict(to_value(control));
+    if let (Ending::Completed, Some(control)) = (&ending, control)
+        && let Some(map) = settled.as_object_mut()
+    {
+        map.insert("control".to_owned(), strict(to_value(control)));
     }
     match ending {
         Ending::Completed => TaskOutcome::Completed { result: settled },
@@ -654,7 +761,10 @@ fn outcome_for_ending(ending: Ending, entry_id: EntryId, control: Option<&Contro
             result: Some(settled),
         },
         Ending::Failed(message) => TaskOutcome::Failed {
-            error: TaskOutcomeError { message, detail: None },
+            error: TaskOutcomeError {
+                message,
+                detail: None,
+            },
             result: Some(settled),
         },
     }
@@ -678,7 +788,15 @@ fn settle(
         let live = live(tx, conversation_id)?;
         let current = slot(&live, task_id)?;
         let result = build(current.as_ref());
-        let entry = append_tool_result(tx, conversation_id, call_id, name, &result, runtime.now()?, duration_ms)?;
+        let entry = append_tool_result(
+            tx,
+            conversation_id,
+            call_id,
+            name,
+            &result,
+            runtime.now()?,
+            duration_ms,
+        )?;
         update_settled_slot(&live, task_id, entry.id)?;
         let outcome = outcome_for_ending(ending, entry.id, result.control.as_ref());
         Ok(Some(NextState::Terminal { outcome }))
@@ -714,17 +832,19 @@ pub(crate) fn append_tool_result(
         "toolName": name,
         "content": content,
     });
-    if let Some(details) = &result.details {
-        message["details"] = details.clone();
+    if let Some(map) = message.as_object_mut() {
+        if let Some(details) = &result.details {
+            map.insert("details".to_owned(), details.clone());
+        }
+        if let Some(usage) = &result.usage {
+            map.insert("usage".to_owned(), usage.clone());
+        }
+        map.insert("isError".to_owned(), json!(result.is_error));
+        if let Some(duration) = duration_ms {
+            map.insert("durationMs".to_owned(), json!(duration));
+        }
+        map.insert("timestamp".to_owned(), json!(timestamp));
     }
-    if let Some(usage) = &result.usage {
-        message["usage"] = usage.clone();
-    }
-    message["isError"] = json!(result.is_error);
-    if let Some(duration) = duration_ms {
-        message["durationMs"] = json!(duration);
-    }
-    message["timestamp"] = json!(timestamp);
     if let Some(usage) = &result.usage {
         record_usage(tx, conversation_id, Bucket::Tools, name, usage)?;
     }

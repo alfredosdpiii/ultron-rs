@@ -1,5 +1,6 @@
 //! Run admission, agent-event projection, retries, queues, recovery and user bash for [`super::Core`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl Core {
@@ -43,7 +44,7 @@ impl Core {
                 tool_call_id: tool_call_id.clone(),
                 tool_name: tool_name.clone(),
                 args: args.clone(),
-                partial_result: serde_json::to_value(partial_result).unwrap_or(Value::Null),
+                partial_result: ultron_json::JsonEncode::to_json(&partial_result),
             }),
             AgentEvent::ToolExecutionEnd {
                 tool_call_id,
@@ -76,9 +77,9 @@ impl Core {
     fn should_hide_aborted_assistant(&self, value: &Value) -> bool {
         let aborted = self.run.as_ref().is_some_and(|r| r.signal.aborted());
         aborted
-            && value["role"] == "assistant"
-            && value["stopReason"] == "aborted"
-            && value["content"].as_array().is_none_or(Vec::is_empty)
+            && value.at("role").as_str() == Some("assistant")
+            && value.at("stopReason").as_str() == Some("aborted")
+            && value.at("content").as_array().is_none_or(Vec::is_empty)
     }
 
     fn on_message_update(
@@ -107,12 +108,12 @@ impl Core {
             return;
         }
         let value = stored(message);
-        if value["role"] == "user" {
+        if value.at("role").as_str() == Some("user") {
             return self.user_message_end(value, None);
         }
-        let is_assistant = value["role"] == "assistant";
+        let is_assistant = value.at("role").as_str() == Some("assistant");
         if is_assistant && let Some(running) = self.run.as_mut() {
-            running.error = value["errorMessage"].as_str().map(str::to_string);
+            running.error = value.at("errorMessage").as_str().map(str::to_string);
         }
         let shown = self.persona_shown(value.clone());
         self.emit(WatchEvent::MessageEnd {
@@ -154,8 +155,8 @@ impl Core {
         result: &agent::AgentToolResult,
         is_error: bool,
     ) {
-        let mut result = serde_json::to_value(result).unwrap_or(Value::Null);
-        if is_error && result["details"] == json!({}) {
+        let mut result = ultron_json::JsonEncode::to_json(&result);
+        if is_error && *result.at("details") == json!({}) {
             result.as_object_mut().map(|m| m.remove("details"));
         }
         self.emit(WatchEvent::ToolEnd {
@@ -218,9 +219,9 @@ impl Core {
         if let Some(placed) = parent.filter(|placed| Some(placed) != tip.as_ref()) {
             writes.push(Write::set(BRANCH_TIP, MAIN_LANE, placed.into()));
         }
-        let mut inbox = self.lane_state()["inbox"].clone();
+        let mut inbox = self.lane_state().at("inbox").clone();
         if let Some(items) = inbox.as_array_mut() {
-            items.retain(|item| !taken.iter().any(|q| item["entryId"] == q.entry_id.as_str()));
+            items.retain(|item| !taken.iter().any(|q| item.at("entryId").as_str() == Some(q.entry_id.as_str())));
         }
         self.taken.extend(taken.iter().map(|q| q.entry_id.clone()));
         if let Some(run) = self.run.as_mut() {
@@ -393,7 +394,7 @@ impl Core {
         let success = !matches!(answer.stop_reason, ai::StopReason::Error | ai::StopReason::Aborted);
         let final_error = (!success).then(|| {
             answer.error_message.clone().unwrap_or_else(|| {
-                let reason = serde_json::to_value(answer.stop_reason).unwrap_or(Value::Null);
+                let reason = ultron_json::JsonEncode::to_json(&answer.stop_reason);
                 format!("Assistant request ended with {}", reason.as_str().unwrap_or_default())
             })
         });
@@ -410,12 +411,12 @@ impl Core {
     /// A model turn of the run that answers without tools ends with its answer (`turn_end`); a tool round's turn
     /// ends with its last cell ([`crate::turns::Request::RoundEnded`]).
     fn count_round(&mut self, message: &Value) {
-        if self.run.is_none() || message["role"] != "assistant" {
+        if self.run.is_none() || message.at("role").as_str() != Some("assistant") {
             return;
         }
-        let calls = message["content"]
+        let calls = message.at("content")
             .as_array()
-            .map_or(0, |c| c.iter().filter(|b| b["type"] == "toolCall").count());
+            .map_or(0, |c| c.iter().filter(|b| b.at("type").as_str() == Some("toolCall")).count());
         if calls == 0 {
             self.turn_ended(0, 0);
         }
@@ -451,7 +452,7 @@ impl Core {
             .tasks()
             .unwrap_or_default()
             .iter()
-            .filter(|task| task["parentId"].is_null() && task["result"].is_null())
+            .filter(|task| task.at("parentId").is_null() && task.at("result").is_null())
             .count();
         (subagents + tasks) as u64
     }
@@ -519,7 +520,7 @@ impl Core {
     ) -> Result<Option<(Model, Option<String>, String)>, String> {
         let auto_name = self.auto_name
             && !continuation
-            && prompt["role"] != "custom"
+            && prompt.at("role").as_str() != Some("custom")
             && self.runtime.mode != "rpc"
             && !self.env.flag_off(AUTO_NAME_ENV);
         if !auto_name {
@@ -563,7 +564,7 @@ impl Core {
                     .map(|text| crate::auto_memory::paused_message(&text, now_ms() as u64)),
             )
             .collect();
-        if prompt["role"] == "user" && !continuation {
+        if prompt.at("role").as_str() == Some("user") && !continuation {
             opening.extend(self.recalled_memory(text));
             opening.extend(self.routed_playbook(text));
             opening.extend(self.refinements_message(text));
@@ -583,9 +584,9 @@ impl Core {
             .unwrap_or(Value::Null);
         let settings = self.run_settings();
         let captured: Vec<(String, Value)> = select_accepted(&sync::lock(&self.queues), take_queued);
-        let mut inbox = self.lane_state()["inbox"].clone();
+        let mut inbox = self.lane_state().at("inbox").clone();
         if let Some(items) = inbox.as_array_mut() {
-            items.retain(|item| !captured.iter().any(|(id, _)| item["entryId"] == id.as_str()));
+            items.retain(|item| !captured.iter().any(|(id, _)| item.at("entryId").as_str() == Some(id.as_str())));
         }
         let journal = RunJournal::admit(
             Some(&mut lock_session(&self.session)),
@@ -657,7 +658,7 @@ impl Core {
         waiter: Option<Reply>,
     ) -> Result<(), (String, Reply)> {
         let prompt_entry = self.tip().unwrap_or_default();
-        if !continuation && prompt["role"] == "user" {
+        if !continuation && prompt.at("role").as_str() == Some("user") {
             self.checkpoint_turn(&prompt_entry);
         }
         let submission = match self.start_turn(&prompt, &prompt_entry) {
@@ -731,7 +732,7 @@ impl Core {
         let resume_off = self.env.flag_off(RECOVERY_RESUME_ENV);
         if recovered.resume && !resume_off {
             let mut prompt = user_message(crate::recovery::CONTINUE_PROMPT.to_string(), Vec::new());
-            prompt[crate::recovery::RECOVERY_DEPTH] = json!(recovered.depth + 1);
+            prompt.set(crate::recovery::RECOVERY_DEPTH, json!(recovered.depth + 1));
             return Ok(Some((prompt, "interrupted run")));
         }
         let first = sync::lock(&self.queues)
@@ -743,7 +744,7 @@ impl Core {
             Some(queued) if recovered.status.as_deref() != Some("aborted") => {
                 self.remove_queued(std::slice::from_ref(&queued.entry_id))?;
                 let mut prompt = queued.message;
-                prompt["timestamp"] = json!(now_ms());
+                prompt.set("timestamp", json!(now_ms()));
                 Ok(Some((prompt, "queued message")))
             }
             _ => Ok(None),
@@ -764,11 +765,11 @@ impl Core {
         let entry_id =
             entry_id.unwrap_or_else(|| session_journal::lock_clock(&lock_session(&self.session).clock()).next_id());
         let mut lane_state = self.lane_state();
-        if let Some(inbox) = lane_state["inbox"].as_array_mut() {
+        if let Some(inbox) = lane_state.get_mut("inbox").and_then(Value::as_array_mut) {
             inbox.push(json!({"entryId": entry_id, "kind": kind.name()}));
         }
         if let Some(run) = self.run.as_mut() {
-            run.journal.set_inbox(lane_state["inbox"].clone());
+            run.journal.set_inbox(lane_state.at("inbox").clone());
         }
         lock_session(&self.session).commit(&[
             Write::set(PENDING_ENTRY, &entry_id, json!({"type": "message", "payload": message})),
@@ -791,8 +792,8 @@ impl Core {
     /// Remove queued messages (their pending entries and inbox items) in one transaction.
     pub(super) fn remove_queued(&mut self, ids: &[String]) -> Result<(), String> {
         let mut lane_state = self.lane_state();
-        if let Some(inbox) = lane_state["inbox"].as_array_mut() {
-            inbox.retain(|item| !ids.iter().any(|id| item["entryId"] == id.as_str()));
+        if let Some(inbox) = lane_state.get_mut("inbox").and_then(Value::as_array_mut) {
+            inbox.retain(|item| !ids.iter().any(|id| item.at("entryId").as_str() == Some(id.as_str())));
         }
         let mut writes: Vec<Write> = ids.iter().map(|id| Write::delete(PENDING_ENTRY, id)).collect();
         writes.push(Write::set(LANE_STATE, MAIN_LANE, lane_state));

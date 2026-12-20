@@ -12,8 +12,9 @@
 //! window. Without compaction only the window limits: the fixed part must leave some room in it. An unknown window
 //! (0) is not checked.
 
+use crate::json_ext::JsonExt;
 use compaction::{CompactionSettings, estimate_tokens};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 /// The fixed part of every request, in estimated tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ impl PromptSize {
         let total = estimate_tokens(system);
         let mut text_only = json!({"role": "system", "content": system.get("content").cloned().unwrap_or(Value::Null)});
         if let Some(sections) = system.get("sections") {
-            text_only["sections"] = sections.clone();
+            text_only.set("sections", sections.clone());
         }
         let text = estimate_tokens(&text_only).min(total);
         PromptSize {
@@ -92,7 +93,7 @@ pub fn check_prompt_budget(
 mod tests {
     use super::{PromptSize, check_prompt_budget};
     use compaction::CompactionSettings;
-    use serde_json::json;
+    
 
     fn settings(enabled: bool, reserve_tokens: u64) -> CompactionSettings {
         CompactionSettings {

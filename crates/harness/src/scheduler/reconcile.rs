@@ -4,21 +4,51 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use ai_types::OrderedMap as IndexMap;
+use compaction::OrderedSet as IndexSet;
 use durable::{
-    AbortReason, CommitChange, CommitPublication, ConversationId, JoinPolicy, SessionError, StorageWrite,
-    SubmissionQuery, SubmissionStatus, SubmissionType, TaskId, TaskOutcome, TaskRecord, TaskState, TaskStatus, Tx,
+    AbortReason, CommitChange, CommitPublication, ConversationId, JoinPolicy, SessionError,
+    StorageWrite, SubmissionQuery, SubmissionStatus, SubmissionType, TaskId, TaskOutcome,
+    TaskRecord, TaskState, TaskStatus, Tx,
 };
-use indexmap::{IndexMap, IndexSet};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use super::cancel::{Cancel, lock};
 use super::registry::RegistrySnapshot;
 use super::state::{
-    BlockedReason, Fit, Invocation, Mode, Overlay, Reservation, Resolution, SchedulerOutcome, State, Up,
-    cancellation_intent, checkpoint_of, failed_outcome, missing_migration, node_of, overlay_of, parent_of,
-    record_parent, with_abort_mark, with_state,
+    BlockedReason, Fit, Invocation, Mode, Overlay, Reservation, Resolution, SchedulerOutcome,
+    State, Up, cancellation_intent, checkpoint_of, failed_outcome, missing_migration, node_of,
+    overlay_of, parent_of, record_parent, with_abort_mark, with_state,
 };
 use super::{HarnessError, Result, SCAN_PAGE_SIZE, Scheduler, closed_error, contained};
+
+enum WorkerJob {
+    Reconcile,
+    Reserve,
+}
+
+fn is_fail_fast_waiting_on(record: &TaskRecord, target: TaskId) -> bool {
+    matches!(
+        &record.state,
+        TaskState::Waiting {
+            policy: JoinPolicy::FailFast,
+            on,
+            ..
+        } if on.contains(&target)
+    )
+}
+
+fn migrated_task_state(state: &TaskState, checkpoint: Value) -> TaskState {
+    match state {
+        TaskState::Waiting { on, policy, .. } => TaskState::Waiting {
+            checkpoint,
+            on: on.clone(),
+            policy: *policy,
+        },
+        TaskState::Running { .. } => TaskState::Running { checkpoint },
+        _ => TaskState::Pending { checkpoint },
+    }
+}
 
 impl Scheduler {
     pub(super) fn observe_abort_change(
@@ -35,7 +65,9 @@ impl Scheduler {
                 signal.push(invocation.controller.clone());
             }
         }
-        if previous.is_some_and(|previous| previous.abort_reason.is_some()) && record.abort_reason.is_none() {
+        if previous.is_some_and(|previous| previous.abort_reason.is_some())
+            && record.abort_reason.is_none()
+        {
             st.cascade_pending = true;
         }
     }
@@ -63,7 +95,7 @@ impl Scheduler {
             }
         ) && previous_status != Some(TaskStatus::Waiting)
         {
-            st.fail_fast_checks.insert(record.id);
+            st.fail_fast_checks.insert(record.id, ());
             st.schedule_reconcile();
         }
     }
@@ -77,7 +109,11 @@ impl Scheduler {
         failed: &mut Vec<TaskId>,
     ) {
         let previous = st.live.get(&record.id).cloned();
-        if failed_outcome(record) && previous.as_ref().is_none_or(|previous| !failed_outcome(previous)) {
+        if failed_outcome(record)
+            && previous
+                .as_ref()
+                .is_none_or(|previous| !failed_outcome(previous))
+        {
             failed.push(record.id);
         }
         if record.state.status() == TaskStatus::Terminal {
@@ -101,13 +137,11 @@ impl Scheduler {
             let waiters: Vec<TaskId> = st
                 .live
                 .values()
-                .filter(|record| {
-                    matches!(&record.state, TaskState::Waiting { policy: JoinPolicy::FailFast, on, .. } if on.contains(id))
-                })
+                .filter(|record| is_fail_fast_waiting_on(record, *id))
                 .map(|record| record.id)
                 .collect();
             for waiter in waiters {
-                st.fail_fast_checks.insert(waiter);
+                st.fail_fast_checks.insert(waiter, ());
                 st.schedule_reconcile();
             }
         }
@@ -122,14 +156,15 @@ impl Scheduler {
             }
         }
         for change in changes {
-            if let CommitChange::Table(StorageWrite::Submission { value }) = change
-                && value.status == SubmissionStatus::Queued
-                && value.kind == SubmissionType::Input
-            {
-                let up = Up::Conversation(value.conversation_id);
-                if !st.chain_known(up, None) || st.below_cancelled(up) {
-                    st.cascade_pending = true;
-                }
+            let CommitChange::Table(StorageWrite::Submission { value }) = change else {
+                continue;
+            };
+            if value.status != SubmissionStatus::Queued || value.kind != SubmissionType::Input {
+                continue;
+            }
+            let up = Up::Conversation(value.conversation_id);
+            if !st.chain_known(up, None) || st.below_cancelled(up) {
+                st.cascade_pending = true;
             }
         }
     }
@@ -145,27 +180,39 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn observe(&self, publication: &CommitPublication) {
+    fn observe_changes(&self, changes: &[CommitChange]) -> (Vec<Cancel>, Vec<TaskRecord>, bool) {
         let mut signal = Vec::new();
         let mut resolved = Vec::new();
+        let mut updated = Vec::new();
+        let mut failed = Vec::new();
         let mut changed = false;
-        {
-            let mut st = self.st();
-            let mut updated = Vec::new();
-            let mut failed = Vec::new();
-            for change in &publication.changes {
-                if let CommitChange::Table(StorageWrite::Task { value: record }) = change {
-                    changed = true;
-                    Self::observe_task_change(&mut st, record, &mut signal, &mut resolved, &mut updated, &mut failed);
-                }
-            }
-            Self::observe_failed_waiters(&mut st, &failed);
-            Self::observe_non_task_changes(&mut st, &publication.changes);
-            Self::observe_updated_parents(&mut st, &updated);
-            if st.cascade_pending {
-                st.schedule_reconcile();
-            }
+
+        let mut st = self.st();
+        for change in changes {
+            let CommitChange::Table(StorageWrite::Task { value: record }) = change else {
+                continue;
+            };
+            changed = true;
+            Self::observe_task_change(
+                &mut st,
+                record,
+                &mut signal,
+                &mut resolved,
+                &mut updated,
+                &mut failed,
+            );
         }
+        Self::observe_failed_waiters(&mut st, &failed);
+        Self::observe_non_task_changes(&mut st, changes);
+        Self::observe_updated_parents(&mut st, &updated);
+        if st.cascade_pending {
+            st.schedule_reconcile();
+        }
+        (signal, resolved, changed)
+    }
+
+    pub(super) fn observe(&self, publication: &CommitPublication) {
+        let (signal, resolved, changed) = self.observe_changes(&publication.changes);
         self.wake.notify_all();
         for controller in signal {
             controller.abort();
@@ -200,39 +247,43 @@ impl Scheduler {
         self.wake.notify_all();
     }
 
+    fn next_job(&self) -> Option<WorkerJob> {
+        let mut st = self.st();
+        loop {
+            if st.closing {
+                return None;
+            }
+            if st.reconcile_scheduled {
+                return Some(WorkerJob::Reconcile);
+            }
+            if st.dirty && st.enabled {
+                st.dirty = false;
+                return Some(WorkerJob::Reserve);
+            }
+            st = self
+                .wake
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn run_reserve(&self) {
+        match self.reserve() {
+            Ok(reservations) => {
+                for reservation in reservations {
+                    self.start(reservation);
+                }
+            }
+            Err(error) => self.fail_session(error),
+        }
+    }
+
     /// The worker: upstream's reconcile and drain microtasks, one at a time.
     pub(super) fn work(self: Arc<Self>) {
-        enum Job {
-            Reconcile,
-            Reserve,
-        }
-        loop {
-            let job = {
-                let mut st = self.st();
-                loop {
-                    if st.closing {
-                        return;
-                    }
-                    if st.reconcile_scheduled {
-                        break Job::Reconcile;
-                    }
-                    if st.dirty && st.enabled {
-                        st.dirty = false;
-                        break Job::Reserve;
-                    }
-                    st = self.wake.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-            };
+        while let Some(job) = self.next_job() {
             match job {
-                Job::Reconcile => self.reconcile(),
-                Job::Reserve => match self.reserve() {
-                    Ok(reservations) => {
-                        for reservation in reservations {
-                            self.start(reservation);
-                        }
-                    }
-                    Err(error) => self.fail_session(error),
-                },
+                WorkerJob::Reconcile => self.reconcile(),
+                WorkerJob::Reserve => self.run_reserve(),
             }
         }
     }
@@ -266,7 +317,8 @@ impl Scheduler {
             let Some(owner) = st.cancelling_owner(record_parent(record)) else {
                 continue;
             };
-            let restart = owner.abort_reason == Some(AbortReason::Restart) && !failed_outcome(owner);
+            let restart =
+                owner.abort_reason == Some(AbortReason::Restart) && !failed_outcome(owner);
             Self::stage_abort_mark(marks, record, restart.then_some(AbortReason::Restart));
         }
         checks
@@ -278,6 +330,22 @@ impl Scheduler {
             .collect()
     }
 
+    fn mark_live_members(
+        &self,
+        on: &[TaskId],
+        marks: &mut IndexMap<TaskId, (TaskRecord, Option<AbortReason>)>,
+    ) {
+        let st = self.st();
+        for member in on {
+            let Some(record) = st.live.get(member) else {
+                continue;
+            };
+            if !failed_outcome(record) {
+                Self::stage_abort_mark(marks, record, None);
+            }
+        }
+    }
+
     pub(super) fn apply_fail_fast_marks(
         &self,
         tx: &mut Tx<'_>,
@@ -285,22 +353,19 @@ impl Scheduler {
         marks: &mut IndexMap<TaskId, (TaskRecord, Option<AbortReason>)>,
     ) -> Result<()> {
         for (_, on) in fail_fast {
-            if !self.any_failed(tx, &on)? {
-                continue;
-            }
-            let st = self.st();
-            for member in &on {
-                if let Some(record) = st.live.get(member)
-                    && !failed_outcome(record)
-                {
-                    Self::stage_abort_mark(marks, record, None);
-                }
+            if self.any_failed(tx, &on)? {
+                self.mark_live_members(&on, marks);
             }
         }
         Ok(())
     }
 
-    pub(super) fn reconcile_in_tx(&self, tx: &mut Tx<'_>, cascade: bool, checks: &[TaskId]) -> Result<()> {
+    pub(super) fn reconcile_in_tx(
+        &self,
+        tx: &mut Tx<'_>,
+        cascade: bool,
+        checks: &[TaskId],
+    ) -> Result<()> {
         if self.is_closing() {
             return Ok(());
         }
@@ -333,7 +398,10 @@ impl Scheduler {
             let mut st = self.st();
             st.reconcile_scheduled = false;
             let cascade = std::mem::take(&mut st.cascade_pending);
-            let checks: Vec<TaskId> = std::mem::take(&mut st.fail_fast_checks).into_iter().collect();
+            let checks: Vec<TaskId> = std::mem::take(&mut st.fail_fast_checks)
+                .into_iter()
+                .map(|(id, ())| id)
+                .collect();
             (cascade, checks)
         };
         if let Err(error) = self.commit(|tx| self.reconcile_in_tx(tx, cascade, &checks)) {
@@ -357,42 +425,53 @@ impl Scheduler {
         Ok(false)
     }
 
+    fn next_completing_batch(&self, tx: &Tx<'_>) -> Vec<TaskRecord> {
+        let overlay = overlay_of(tx);
+        let st = self.st();
+        let owned = st.owned_live(Some(&overlay));
+        st.live_records(Some(&overlay))
+            .into_iter()
+            .filter(|record| {
+                record.state.status() == TaskStatus::Completing && !owned.contains_key(&record.id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn finalize_record(&self, tx: &mut Tx<'_>, record: &TaskRecord) -> Result<()> {
+        let TaskState::Completing { outcome } = &record.state else {
+            unreachable!("filtered")
+        };
+        let terminal = TaskState::Terminal {
+            outcome: outcome.clone(),
+        };
+        tx.set_task(with_state(record, terminal))?;
+
+        let scheduler_outcome = match outcome {
+            TaskOutcome::Faulted { error } => Some(SchedulerOutcome::Faulted {
+                message: error.message.clone(),
+            }),
+            TaskOutcome::Orphaned { reason } => Some(SchedulerOutcome::Orphaned {
+                reason: reason.clone(),
+            }),
+            _ => None,
+        };
+        if let Some(outcome) = scheduler_outcome {
+            (self.settle_outcome)(tx, record, &outcome)?;
+        }
+        Ok(())
+    }
+
     /// Write the terminal record of every `completing` task without live ordinary owned work, repeating over the
     /// commit's candidates until nothing changes. A held scheduler outcome gets its Harness cleanup here.
     pub(super) fn finalize(&self, tx: &mut Tx<'_>) -> Result<()> {
         loop {
-            let overlay = overlay_of(tx);
-            let done: Vec<TaskRecord> = {
-                let st = self.st();
-                let owned = st.owned_live(Some(&overlay));
-                st.live_records(Some(&overlay))
-                    .into_iter()
-                    .filter(|record| record.state.status() == TaskStatus::Completing && !owned.contains_key(&record.id))
-                    .cloned()
-                    .collect()
-            };
+            let done = self.next_completing_batch(tx);
             if done.is_empty() {
                 return Ok(());
             }
-            for record in done {
-                let TaskState::Completing { outcome } = &record.state else {
-                    unreachable!("filtered")
-                };
-                let outcome = outcome.clone();
-                tx.set_task(with_state(
-                    &record,
-                    TaskState::Terminal {
-                        outcome: outcome.clone(),
-                    },
-                ))?;
-                let scheduler_outcome = match outcome {
-                    TaskOutcome::Faulted { error } => Some(SchedulerOutcome::Faulted { message: error.message }),
-                    TaskOutcome::Orphaned { reason } => Some(SchedulerOutcome::Orphaned { reason }),
-                    _ => None,
-                };
-                if let Some(outcome) = scheduler_outcome {
-                    (self.settle_outcome)(tx, &record, &outcome)?;
-                }
+            for record in &done {
+                self.finalize_record(tx, record)?;
             }
         }
     }
@@ -421,8 +500,14 @@ impl Scheduler {
         let mut conversations: IndexSet<ConversationId> = IndexSet::new();
         let mut cursor = None;
         loop {
-            let page = tx.committed(|storage| storage.scan_submissions(&query, SCAN_PAGE_SIZE, cursor.as_ref()))?;
-            conversations.extend(page.items.iter().map(|submission| submission.conversation_id));
+            let page = tx.committed(|storage| {
+                storage.scan_submissions(&query, SCAN_PAGE_SIZE, cursor.as_ref())
+            })?;
+            conversations.extend(
+                page.items
+                    .iter()
+                    .map(|submission| submission.conversation_id),
+            );
             match page.next {
                 Some(next) => cursor = Some(next),
                 None => break,
@@ -434,42 +519,55 @@ impl Scheduler {
         Ok(conversations.into_iter().collect())
     }
 
+    fn load_task_parent(
+        &self,
+        tx: &mut Tx<'_>,
+        id: TaskId,
+        overlay: Option<&Overlay>,
+    ) -> Result<Option<Up>> {
+        if let Some(node) = self.st().node(id, overlay) {
+            return Ok(Some(parent_of(&node)));
+        }
+        let Some(record) = tx.committed(|storage| storage.task(id))? else {
+            return Ok(None);
+        };
+        let node = node_of(&record);
+        if record.state.status() == TaskStatus::Terminal {
+            self.st().settled.insert(record.id, node);
+        }
+        Ok(Some(parent_of(&node)))
+    }
+
+    fn load_conversation_parent(
+        &self,
+        tx: &mut Tx<'_>,
+        id: ConversationId,
+        overlay: Option<&Overlay>,
+    ) -> Result<Option<Up>> {
+        if let Some(edge) = self.st().edge(id, overlay) {
+            return Ok(edge.map(Up::Task));
+        }
+        let record = tx.committed(|storage| storage.conversation(id))?;
+        let edge = record
+            .and_then(|record| record.owner)
+            .map(|owner| owner.task_id);
+        self.st().set_edge(id, edge);
+        Ok(edge.map(Up::Task))
+    }
+
     /// Load the owner edges and task nodes from `start` up to its ownerless root.
-    pub(super) fn load_chain(&self, tx: &mut Tx<'_>, start: Up, overlay: Option<&Overlay>) -> Result<()> {
-        let mut at = Some(start);
-        while let Some(up) = at {
-            match up {
-                Up::Task(id) => {
-                    let known = self.st().node(id, overlay);
-                    let node = match known {
-                        Some(node) => node,
-                        None => {
-                            let Some(record) = tx.committed(|storage| storage.task(id))? else {
-                                return Ok(());
-                            };
-                            let node = node_of(&record);
-                            if record.state.status() == TaskStatus::Terminal {
-                                self.st().settled.insert(record.id, node);
-                            }
-                            node
-                        }
-                    };
-                    at = Some(parent_of(&node));
-                }
-                Up::Conversation(id) => {
-                    let known = self.st().edge(id, overlay);
-                    let edge = match known {
-                        Some(edge) => edge,
-                        None => {
-                            let record = tx.committed(|storage| storage.conversation(id))?;
-                            let edge = record.and_then(|record| record.owner).map(|owner| owner.task_id);
-                            self.st().set_edge(id, edge);
-                            edge
-                        }
-                    };
-                    at = edge.map(Up::Task);
-                }
-            }
+    pub(super) fn load_chain(
+        &self,
+        tx: &mut Tx<'_>,
+        start: Up,
+        overlay: Option<&Overlay>,
+    ) -> Result<()> {
+        let mut current = Some(start);
+        while let Some(up) = current {
+            current = match up {
+                Up::Task(id) => self.load_task_parent(tx, id, overlay)?,
+                Up::Conversation(id) => self.load_conversation_parent(tx, id, overlay)?,
+            };
         }
         Ok(())
     }
@@ -499,16 +597,15 @@ impl Scheduler {
         let error = closed_error(&self.session);
         self.task_waiters.reject_all(error.clone());
         self.idle_waiters.reject_all(error.clone());
-        match self.session.failure() {
-            Some(_) => {
-                self.failed.cancel(error);
-                self.report_failure();
-                let invocations: Vec<Arc<Invocation>> = self.st().invocations.values().cloned().collect();
-                for invocation in invocations {
-                    invocation.controller.abort();
-                }
-            }
-            None => self.join(),
+        if self.session.failure().is_none() {
+            self.join();
+            return;
+        }
+        self.failed.cancel(error);
+        self.report_failure();
+        let invocations: Vec<Arc<Invocation>> = self.st().invocations.values().cloned().collect();
+        for invocation in invocations {
+            invocation.controller.abort();
         }
     }
 
@@ -531,7 +628,7 @@ impl Scheduler {
             }
             let marks: Vec<TaskRecord> = st
                 .abandoned
-                .iter()
+                .keys()
                 .filter_map(|id| st.live.get(id))
                 .filter(|record| !record.abort_requested)
                 .map(|record| with_abort_mark(record, Some(AbortReason::Restart)))
@@ -544,7 +641,7 @@ impl Scheduler {
         }
         let st = self.st();
         if !st.abandoned.is_empty() {
-            return Ok(Some(st.abandoned.iter().copied().collect()));
+            return Ok(Some(st.abandoned.keys().copied().collect()));
         }
         Ok(None)
     }
@@ -570,6 +667,22 @@ impl Scheduler {
         true
     }
 
+    fn orphan_if_abort_requested(
+        &self,
+        tx: &mut Tx<'_>,
+        record: &TaskRecord,
+        mode: Mode,
+        reason: BlockedReason,
+    ) -> Result<()> {
+        if mode == Mode::Abort && record.abort_reason.is_none() {
+            let outcome = SchedulerOutcome::Orphaned {
+                reason: reason.as_str().into(),
+            };
+            self.terminate(tx, record, &outcome)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn try_reserve_candidate(
         &self,
         tx: &mut Tx<'_>,
@@ -577,15 +690,12 @@ impl Scheduler {
         mode: Mode,
         snapshot: &mut Option<Arc<RegistrySnapshot>>,
     ) -> Result<Option<Reservation>> {
-        let snapshot = snapshot.get_or_insert_with(|| self.registry.snapshot()).clone();
+        let snapshot = snapshot
+            .get_or_insert_with(|| self.registry.snapshot())
+            .clone();
         let (task, resolved) = match self.resolve(record, &snapshot) {
             Resolution::Blocked(reason) => {
-                if mode == Mode::Abort && record.abort_reason.is_none() {
-                    let outcome = SchedulerOutcome::Orphaned {
-                        reason: reason.as_str().into(),
-                    };
-                    self.terminate(tx, record, &outcome)?;
-                }
+                self.orphan_if_abort_requested(tx, record, mode, reason)?;
                 return Ok(None);
             }
             Resolution::Ready { task, record } => (task, *record),
@@ -630,15 +740,24 @@ impl Scheduler {
         self.load_scopes(tx, false)?;
         let (candidates, owned) = {
             let st = self.st();
-            (st.live.values().cloned().collect::<Vec<_>>(), st.owned_live(None))
+            (
+                st.live.values().cloned().collect::<Vec<_>>(),
+                st.owned_live(None),
+            )
         };
         let mut snapshot: Option<Arc<RegistrySnapshot>> = None;
         for record in candidates {
-            let mode = if record.abort_requested { Mode::Abort } else { Mode::Run };
+            let mode = if record.abort_requested {
+                Mode::Abort
+            } else {
+                Mode::Run
+            };
             if !self.can_reserve_candidate(&record, mode, &owned) {
                 continue;
             }
-            if let Some(reservation) = self.try_reserve_candidate(tx, &record, mode, &mut snapshot)? {
+            if let Some(reservation) =
+                self.try_reserve_candidate(tx, &record, mode, &mut snapshot)?
+            {
                 reservations.push(reservation);
             }
         }
@@ -650,7 +769,9 @@ impl Scheduler {
     pub(super) fn reserve(&self) -> Result<Vec<Reservation>> {
         let mut reservations: Vec<Reservation> = Vec::new();
         let mut abandoned: Vec<TaskId> = Vec::new();
-        if let Err(error) = self.commit(|tx| self.reserve_in_tx(tx, &mut reservations, &mut abandoned)) {
+        if let Err(error) =
+            self.commit(|tx| self.reserve_in_tx(tx, &mut reservations, &mut abandoned))
+        {
             self.rollback_reservations(&reservations);
             return Err(error);
         }
@@ -684,32 +805,25 @@ impl Scheduler {
                 contained(|| migrate(&record.input, &checkpoint, record.version))
             }
         };
-        match migrated {
-            Ok((input, checkpoint)) => {
-                let state = match &record.state {
-                    TaskState::Waiting { on, policy, .. } => TaskState::Waiting {
-                        checkpoint,
-                        on: on.clone(),
-                        policy: *policy,
-                    },
-                    TaskState::Running { .. } => TaskState::Running { checkpoint },
-                    _ => TaskState::Pending { checkpoint },
-                };
-                Resolution::Ready {
-                    record: Box::new(TaskRecord {
-                        version: task.version(),
-                        input,
-                        state,
-                        ..record.clone()
-                    }),
-                    task,
-                }
-            }
+        let (input, checkpoint) = match migrated {
+            Ok(result) => result,
             Err(error) => {
-                self.st().failed_migrations.insert(record.id, (task, error.clone()));
+                self.st()
+                    .failed_migrations
+                    .insert(record.id, (task, error.clone()));
                 (self.report)(&error);
-                Resolution::Blocked(BlockedReason::MigrationFailed)
+                return Resolution::Blocked(BlockedReason::MigrationFailed);
             }
+        };
+        let state = migrated_task_state(&record.state, checkpoint);
+        Resolution::Ready {
+            record: Box::new(TaskRecord {
+                version: task.version(),
+                input,
+                state,
+                ..record.clone()
+            }),
+            task,
         }
     }
 }

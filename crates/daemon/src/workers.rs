@@ -10,11 +10,12 @@ pub use types::{
     RESTART_BASE, RESTART_MAX_DELAY, RESTART_STABLE, Terminated, WorkerModel, restart_delay,
 };
 
+use crate::json_ext::JsonExt;
 use crate::catalog::Meta;
 use crate::chord::{Publish, ServiceError, ServiceResult, subscribe_id, unsubscribe_id};
 use crate::coord_client::CoordinatorConnection;
 use crate::process::{self, Role};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -97,7 +98,7 @@ type Logger = Box<dyn Fn(&str, &str) + Send + Sync>;
 type SchedulesListener = Box<dyn Fn(&Meta, &Value) + Send + Sync>;
 
 pub struct Manager {
-    me: std::sync::Weak<Manager>,
+    me: OnceLock<std::sync::Weak<Manager>>,
     coordinator: OnceLock<Arc<CoordinatorConnection>>,
     session_dir: PathBuf,
     model: WorkerModel,
@@ -120,15 +121,15 @@ pub struct Manager {
 fn scoped(scope: &Value, subscription: &str) -> String {
     format!(
         "{}\0{}\0{subscription}",
-        scope["serverConnectionId"].as_str().unwrap_or_default(),
-        scope["attachmentId"].as_str().unwrap_or_default()
+        scope.at("serverConnectionId").as_str().unwrap_or_default(),
+        scope.at("attachmentId").as_str().unwrap_or_default()
     )
 }
 
 impl Manager {
     pub fn new(session_dir: PathBuf, model: WorkerModel, on_count: Box<dyn Fn(usize) + Send + Sync>) -> Arc<Manager> {
-        Arc::new_cyclic(|me| Manager {
-            me: me.clone(),
+        let manager = Arc::new(Manager {
+            me: OnceLock::new(),
             coordinator: OnceLock::new(),
             session_dir,
             model,
@@ -140,7 +141,13 @@ impl Manager {
             schedules: OnceLock::new(),
             settings_defaults: OnceLock::new(),
             durable: OnceLock::new(),
-        })
+        });
+        let _ = manager.me.set(Arc::downgrade(&manager));
+        manager
+    }
+
+    fn me(&self) -> std::sync::Weak<Manager> {
+        self.me.get().cloned().unwrap_or_default()
     }
 
     /// Workers started from now on apply `defaults` under the user's settings files (config::settings
@@ -179,7 +186,7 @@ impl Manager {
     /// like any crashed worker that had work.
     fn start_heartbeat(&self) {
         let period = heartbeat_period();
-        let this = self.me.clone();
+        let this = self.me();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(period);
@@ -212,7 +219,7 @@ impl Manager {
                             silent.as_millis()
                         ),
                     );
-                    process::kill(pid, rustix::process::Signal::KILL);
+                    process::kill(pid, crate::process::Signal::KILL);
                 }
                 for peer in live {
                     let _ = this.send(&peer, json!({"type": "ping", "nonce": jsrt::random::uuid_v4()}));
@@ -322,7 +329,7 @@ impl Manager {
                 restart_delay(attempt).as_millis()
             ),
         );
-        let this = self.me.clone();
+        let this = self.me();
         std::thread::spawn(move || Self::run_restart_attempt(this, meta, attempt));
     }
 
@@ -500,22 +507,22 @@ impl Manager {
 
     fn write_model_options(model: &WorkerModel, options: &mut Value) {
         if let Some(provider) = &model.provider {
-            options["provider"] = json!(provider);
+            options.set("provider", json!(provider));
         }
         if let Some(id) = &model.model {
-            options["model"] = json!(id);
+            options.set("model", json!(id));
         }
         if let Some(thinking) = &model.thinking {
-            options["thinking"] = json!(thinking);
+            options.set("thinking", json!(thinking));
         }
         if let Some(mode) = &model.extension_mode {
-            options["extensionMode"] = json!(mode);
+            options.set("extensionMode", json!(mode));
         }
         if model.no_naming {
-            options["noNaming"] = json!(true);
+            options.set("noNaming", json!(true));
         }
         if let Some(models) = &model.models {
-            options["models"] = json!(models);
+            options.set("models", json!(models));
         }
         model.session.write_worker_options(options);
     }
@@ -524,10 +531,10 @@ impl Manager {
         let mut options = json!({"sessionDir": self.session_dir.display().to_string(), "metadata": meta.to_json(), "pluginManifestPaths": []});
         Self::write_model_options(&self.model_for(&meta.path), &mut options);
         if let Some(defaults) = self.settings_defaults.get() {
-            options["settingsDefaults"] = defaults.clone();
+            options.set("settingsDefaults", defaults.clone());
         }
         if self.durable.get().is_some() {
-            options["durable"] = json!(true);
+            options.set("durable", json!(true));
         }
         options
     }
@@ -592,7 +599,7 @@ impl Manager {
     }
 
     fn self_arc(&self) -> Option<std::sync::Weak<Manager>> {
-        Some(self.me.clone())
+        Some(self.me())
     }
 
     fn await_launch(&self, path: &PathBuf, peer: &str) -> Result<Handle, ServiceError> {
@@ -632,7 +639,7 @@ impl Manager {
             && pending.outcome.is_none()
         {
             pending.outcome = Some(Err(error));
-            process::kill(pending.pid, rustix::process::Signal::KILL);
+            process::kill(pending.pid, crate::process::Signal::KILL);
         }
         drop(inner);
         self.changed.notify_all();
@@ -869,7 +876,7 @@ impl Manager {
         if !terminated.wait(WORKER_SHUTDOWN_TIMEOUT) {
             let pid = self.lock().workers.get(peer).map(|w| w.pid);
             if let Some(pid) = pid {
-                process::kill(pid, rustix::process::Signal::KILL);
+                process::kill(pid, crate::process::Signal::KILL);
             }
             self.remove_worker(peer, None);
         }
@@ -943,7 +950,7 @@ impl Manager {
             }
             inner.releasing = true;
             for pending in inner.pending.values() {
-                process::kill(pending.pid, rustix::process::Signal::KILL);
+                process::kill(pending.pid, crate::process::Signal::KILL);
             }
             inner.workers.keys().cloned().collect()
         };
@@ -1076,14 +1083,11 @@ impl Manager {
         Some(worker)
     }
 
-    fn describe_exit(status: Option<std::process::ExitStatus>) -> String {
-        status.map_or("unknown".to_string(), |s| {
-            use std::os::unix::process::ExitStatusExt;
-            match (s.code(), s.signal()) {
-                (Some(code), _) => code.to_string(),
-                (None, Some(signal)) => format!("signal {signal}"),
-                _ => "unknown".into(),
-            }
+    fn describe_exit(status: Option<proc_shim::command::ExitStatus>) -> String {
+        status.map_or("unknown".to_string(), |s| match (s.code(), s.signal()) {
+            (Some(code), _) => code.to_string(),
+            (None, Some(signal)) => format!("signal {signal}"),
+            _ => "unknown".into(),
         })
     }
 
@@ -1127,7 +1131,7 @@ impl Manager {
         });
     }
 
-    fn child_exited(&self, path: &PathBuf, peer: &str, status: Option<std::process::ExitStatus>) {
+    fn child_exited(&self, path: &PathBuf, peer: &str, status: Option<proc_shim::command::ExitStatus>) {
         let describe = Self::describe_exit(status);
         if self.handle_pending_exit(path, peer, &describe) {
             return;

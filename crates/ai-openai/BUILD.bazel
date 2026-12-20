@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ai_openai",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-types:ai_types",
+        "//crates/jsrt",
+        "//crates/websocket",
+        "//ffi/tls_crypto_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_encoding",
+        "//libs/ultron_http",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+    ],
+)

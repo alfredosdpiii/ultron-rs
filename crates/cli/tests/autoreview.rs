@@ -5,7 +5,8 @@
 //! contract, with a stub provider"). Exit code, stdout, the command's stderr lines and every provider request (model,
 //! messages, output cap) must be equal. Plus the literal expectations of the ported TypeScript tests.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ def average(items, count):
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/autoreview_offline.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -85,7 +86,7 @@ fn reply(body: &str, holds: bool) -> String {
             .enumerate()
             .map(|(index, section)| {
                 let mut verdict = verdict_for(section, holds);
-                verdict["finding"] = json!(index + 1);
+                verdict.set("finding", json!(index + 1));
                 verdict
             })
             .collect();
@@ -123,7 +124,7 @@ fn chunk(delta: Value, finish: Value, usage: Option<Value>) -> String {
     let mut event = json!({"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "stub",
         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
     if let Some(usage) = usage {
-        event["usage"] = usage;
+        event.set("usage", usage);
     }
     format!("data: {event}\n\n")
 }
@@ -176,8 +177,8 @@ fn serve(listener: TcpListener, stub: Arc<Mutex<Stub>>) {
                     json!({"error": {"code": "1302", "message": "Rate limit reached for requests"}}).to_string(),
                 )
             } else {
-                let parsed: Value = serde_json::from_str(&body).unwrap();
-                let decoded = parsed["messages"]
+                let parsed: Value = ultron_json::from_json_str(&body).unwrap();
+                let decoded = parsed.at("messages")
                     .to_string()
                     .replace("\\n", "\n")
                     .replace("\\\"", "\"");
@@ -202,7 +203,7 @@ fn serve(listener: TcpListener, stub: Arc<Mutex<Stub>>) {
 }
 
 struct World {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
     work: PathBuf,
     repo: PathBuf,
     base: String,
@@ -212,7 +213,7 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let work = tmp.path().canonicalize().unwrap();
         let repo = work.join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -348,52 +349,54 @@ fn zero_durations(value: &mut Value) {
 
 /// The JSON with every duration under `timing` zeroed and frame timings sorted (they finish in any order).
 fn zero_times(mut json: Value) -> Value {
-    zero_durations(&mut json["timing"]);
-    for key in ["frames", "investigators"] {
-        sort_by_json(json["timing"][key].as_array_mut().unwrap());
+    if let Some(timing) = json.get_mut("timing") {
+        zero_durations(timing);
+        for key in ["frames", "investigators"] {
+            sort_by_json(timing.get_mut(key).and_then(Value::as_array_mut).unwrap());
+        }
     }
     json
 }
 
 fn normalize_ids(text: &str) -> String {
-    let pattern = regex::Regex::new(r"(frame-|budget-)[0-9a-f-]{36}").unwrap();
-    pattern.replace_all(text, "${1}ID").into_owned()
+    let pattern = ultron_regex::Regex::new(r"(frame-|budget-)[0-9a-f-]{36}").unwrap();
+    pattern.replace_all(text, "${1}ID")
 }
 
 fn request_record(body: &str, work: &str) -> Value {
-    let parsed: Value = serde_json::from_str(body).unwrap();
+    let parsed: Value = ultron_json::from_json_str(body).unwrap();
     let text_of = |content: &Value| match content {
         Value::Array(parts) => parts
             .iter()
-            .filter_map(|part| part["text"].as_str())
+            .filter_map(|part| part.at("text").as_str())
             .collect::<String>(),
         other => other.as_str().unwrap_or_default().to_string(),
     };
-    let messages: Vec<Value> = parsed["messages"]
+    let messages: Vec<Value> = parsed.at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| json!({"role": m["role"], "content": normalize_ids(&text_of(&m["content"]))}))
+        .map(|m| json!({"role": m.at("role"), "content": normalize_ids(&text_of(m.at("content").as_value()))}))
         .collect();
     let cap = parsed
         .get("max_completion_tokens")
         .or_else(|| parsed.get("max_tokens"))
         .cloned()
         .unwrap_or(Value::Null);
-    let record = json!({"model": parsed["model"], "max_completion_tokens": cap, "messages": messages});
-    serde_json::from_str(&record.to_string().replace(work, "<work>")).unwrap()
+    let record = json!({"model": parsed.at("model"), "max_completion_tokens": cap, "messages": messages});
+    ultron_json::from_json_str(&record.to_string().replace(work, "<work>")).unwrap()
 }
 
 fn stderr_lines(stderr: &str, work: &str) -> Vec<String> {
-    let stamp = regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ").unwrap();
-    let ready = regex::Regex::new(r"engine ready in \d+ ms").unwrap();
+    let stamp = ultron_regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z ").unwrap();
+    let ready = ultron_regex::Regex::new(r"engine ready in \d+ ms").unwrap();
     stderr
         .lines()
         .filter(|line| !line.is_empty())
         .map(|line| {
             let line = line.replace(work, "<work>");
             let line = stamp.replace(&line, "<time> ");
-            ready.replace(&line, "engine ready in N ms").into_owned()
+            ready.replace(&line, "engine ready in N ms")
         })
         .collect()
 }
@@ -401,12 +404,12 @@ fn stderr_lines(stderr: &str, work: &str) -> Vec<String> {
 /// Runs one recorded case; returns (code, stdout as recorded, stderr lines, requests, raw stdout).
 fn run_case(world: &World, case: &Value) -> (i32, Value, Vec<String>, Vec<Value>, String) {
     world.set(
-        case["rateLimited"].as_u64().unwrap() as u32,
-        case["scenarioHolds"].as_bool().unwrap(),
+        case.at("rateLimited").as_u64().unwrap() as u32,
+        case.at("scenarioHolds").as_bool().unwrap(),
     );
-    let (code, stdout, stderr) = world.run(&world.args(&case["args"]));
+    let (code, stdout, stderr) = world.run(&world.args(case.at("args").as_value()));
     let work = world.work_text();
-    let shown = match serde_json::from_str::<Value>(&stdout) {
+    let shown = match ultron_json::parse(&stdout) {
         Ok(json) if json.is_object() => zero_times(json),
         _ => Value::String(stdout.replace(&work, "<work>")),
     };
@@ -448,11 +451,11 @@ fn differences(a: &Value, b: &Value, path: &str) -> Vec<String> {
 }
 
 fn case<'a>(recorded: &'a Value, name: &str) -> &'a Value {
-    recorded["cases"]
+    recorded.at("cases")
         .as_array()
         .unwrap()
         .iter()
-        .find(|case| case["name"] == name)
+        .find(|case| case.at("name") == name)
         .unwrap()
 }
 
@@ -630,42 +633,51 @@ pub(crate) fn with_rust_verifier(value: &mut Value) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(with_rust_verifier),
-        Value::Object(map) => map.values_mut().for_each(with_rust_verifier),
+        Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                with_rust_verifier(v);
+            }
+        }
         _ => {}
     }
 }
 
 fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
     let mut expected = case(recorded, name).clone();
-    with_rust_verifier(&mut expected["requests"]);
+    if let Some(reqs) = expected.get_mut("requests") {
+        with_rust_verifier(reqs);
+    }
     if matches!(name, "help" | "bare") {
-        let mut usage = expected["stdout"].as_str().unwrap().to_string();
+        let mut usage = expected.at("stdout").as_str().unwrap().to_string();
         for (recorded, rust) in USAGE_EDITS {
             assert!(usage.contains(recorded), "the recorded usage has no {recorded:?}");
             usage = usage.replacen(recorded, rust, 1);
         }
-        expected["stdout"] = json!(usage);
+        expected.set("stdout", json!(usage));
     }
     if name == "rate_limited" {
         // Known difference: the TS frame lane's harness counts the retried request as one more call of the frame
         // (usage.frames 5, find 4); here the engine retries below the frame (review::engine::RetryingTransport), so
         // the inference ledger sees one call per frame. Everything else, the retry included, is equal.
-        let usage = &mut expected["stdout"]["usage"];
-        assert_eq!(usage["frames"], 5);
-        usage["frames"] = json!(4);
-        usage["byPhase"]["find"]["frames"] = json!(3);
+        let usage = expected.pointer_mut("/stdout/usage").unwrap();
+        assert_eq!(usage.at("frames"), 5);
+        usage.set("frames", json!(4));
+        usage.pointer_mut("/byPhase/find").unwrap().set("frames", json!(3));
     }
     if name == "text" {
-        expected["stdout"] = json!(
-            "**Request changes** — `a5ee7f7` (1 file, +1 / -1)\n1 blocking finding to resolve before merge.\n\n## Findings\n1. **[High]** `calc.py:4` (inline) — total() skips the last item.\n\nAutomated review by Ultron\n"
+        expected.set(
+            "stdout",
+            json!(
+                "**Request changes** — `a5ee7f7` (1 file, +1 / -1)\n1 blocking finding to resolve before merge.\n\n## Findings\n1. **[High]** `calc.py:4` (inline) — total() skips the last item.\n\nAutomated review by Ultron\n"
+            ),
         );
     }
     if matches!(name, "fast" | "both" | "scenario_fails" | "rate_limited") {
-        let model = expected["stdout"]["model"].as_str().unwrap().to_string();
-        if let Some(stages) = expected["stdout"]["timing"]["stages"].as_object_mut() {
+        let model = expected.at("stdout").at("model").as_str().unwrap().to_string();
+        if let Some(stages) = expected.pointer_mut("/stdout/timing/stages").and_then(Value::as_object_mut) {
             stages.insert("sweepMs".into(), json!(0));
         }
-        if let Some(frames) = expected["stdout"]["timing"]["frames"].as_array_mut() {
+        if let Some(frames) = expected.pointer_mut("/stdout/timing/frames").and_then(Value::as_array_mut) {
             frames.push(json!({
                 "phase": "sweep",
                 "reviewer": "sweep",
@@ -677,20 +689,20 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
             }));
             frames.sort_by_key(std::string::ToString::to_string);
         }
-        if let Some(usage) = expected["stdout"]["usage"].as_object_mut() {
-            usage.insert("frames".into(), json!(usage["frames"].as_u64().unwrap() + 1));
+        if let Some(usage) = expected.pointer_mut("/stdout/usage").and_then(Value::as_object_mut) {
+            usage.insert("frames".into(), json!(usage.at("frames").as_u64().unwrap() + 1));
             usage.insert(
                 "inputTokens".into(),
-                json!(usage["inputTokens"].as_u64().unwrap() + 100),
+                json!(usage.at("inputTokens").as_u64().unwrap() + 100),
             );
             usage.insert(
                 "outputTokens".into(),
-                json!(usage["outputTokens"].as_u64().unwrap() + 20),
+                json!(usage.at("outputTokens").as_u64().unwrap() + 20),
             );
-            if let Some(by_phase) = usage["byPhase"].as_object_mut() {
+            if let Some(by_phase) = usage.get_mut("byPhase").and_then(Value::as_object_mut) {
                 by_phase.insert("sweep".into(), json!({ "frames": 1, "tokens": 120 }));
             }
-            if let Some(cost) = usage["costUsd"].as_f64() {
+            if let Some(cost) = usage.at("costUsd").as_f64() {
                 let extra = match name {
                     "fast" => 0.000006,
                     _ => 0.000007,
@@ -706,9 +718,9 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
     let (code, mut stdout, stderr, mut requests, raw) = run_case(world, expected);
     if matches!(name, "fast" | "both" | "scenario_fails" | "rate_limited" | "text") {
         let is_sweep = |r: &Value| {
-            r["messages"].as_array().is_some_and(|msgs| {
+            r.at("messages").as_array().is_some_and(|msgs| {
                 msgs.iter()
-                    .any(|m| m["content"].as_str().unwrap_or("").contains("doing a final gap sweep"))
+                    .any(|m| m.at("content").as_str().unwrap_or("").contains("doing a final gap sweep"))
             })
         };
         assert_eq!(
@@ -733,17 +745,24 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
     }
     assert_eq!(
         i64::from(code),
-        expected["code"].as_i64().unwrap(),
+        expected.at("code").as_i64().unwrap(),
         "{name}: exit code; stderr {stderr:?}"
     );
     assert_eq!(
         stdout,
-        expected["stdout"],
+        expected.at("stdout"),
         "{name}: stdout differs at {:?}",
-        differences(&stdout, &expected["stdout"], "$")
+        differences(&stdout, expected.at("stdout").as_value(), "$")
     );
-    assert_eq!(stderr, *expected["stderr"].as_array().unwrap(), "{name}: stderr");
-    let mut wanted = expected["requests"].as_array().unwrap().clone();
+    let expected_stderr: Vec<&str> = expected
+        .at("stderr")
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(stderr, expected_stderr, "{name}: stderr");
+    let mut wanted = expected.at("requests").as_array().unwrap().clone();
     assert_eq!(requests.len(), wanted.len(), "{name}: request count");
     if name == "rate_limited" {
         // Which finder request the stub refuses first depends on arrival order: compare the distinct requests.
@@ -756,10 +775,10 @@ fn assert_case(world: &World, recorded: &Value, name: &str) -> (Value, String) {
         // The verifier and finder tasks grew (VERIFIER_EDITS / INVESTIGATOR_EDITS), and with them the frame's token
         // estimate: under a budget its output cap is a little higher.
         let cap = "max_completion_tokens";
-        if let (Some(got_cap), Some(want_cap)) = (got[cap].as_i64(), want[cap].as_i64())
+        if let (Some(got_cap), Some(want_cap)) = (got.at(cap).as_i64(), want.at(cap).as_i64())
             && (0..=256).contains(&(got_cap - want_cap))
         {
-            want[cap] = got_cap.into();
+            want.set(cap, got_cap.into());
         }
         assert_eq!(*got, want, "{name}: request {index}");
     }
@@ -771,8 +790,8 @@ fn cli_autoreview_offline_fixture_repository_matches() {
     let world = World::new();
     let recorded = fixture();
     // The same commits as the recording: the fixed identity and clock make the shas equal.
-    assert_eq!(world.base, recorded["base"].as_str().unwrap());
-    assert_eq!(world.head, recorded["head"].as_str().unwrap());
+    assert_eq!(world.base, recorded.at("base").as_str().unwrap());
+    assert_eq!(world.head, recorded.at("head").as_str().unwrap());
 }
 
 /// "--help names the command, exits 0 and starts nothing".
@@ -825,19 +844,19 @@ fn cli_autoreview_fast_json_contract() {
             "verifyThinking"
         ]
     );
-    assert_eq!(json["program"], Value::Null);
-    assert_eq!(json["thinking"], "medium");
-    assert_eq!(json["verifyThinking"], "low");
-    let mut frames: Vec<String> = json["timing"]["frames"]
+    assert_eq!(json.at("program"), Value::Null);
+    assert_eq!(json.at("thinking"), "medium");
+    assert_eq!(json.at("verifyThinking"), "low");
+    let mut frames: Vec<String> = json.at("timing").at("frames")
         .as_array()
         .unwrap()
         .iter()
         .map(|f| {
             format!(
                 "{}:{}:{}",
-                f["phase"].as_str().unwrap(),
-                f["reviewer"].as_str().unwrap(),
-                f["status"].as_str().unwrap()
+                f.at("phase").as_str().unwrap(),
+                f.at("reviewer").as_str().unwrap(),
+                f.at("status").as_str().unwrap()
             )
         })
         .collect();
@@ -852,26 +871,26 @@ fn cli_autoreview_fast_json_contract() {
             "verify:verifier:ok"
         ]
     );
-    assert_eq!(json["verdict"], "request_changes");
-    assert_eq!(json["complete"], true);
-    assert_eq!(json["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(json.at("verdict"), "request_changes");
+    assert_eq!(json.at("complete"), true);
+    assert_eq!(json.at("findings").as_array().unwrap().len(), 1);
     assert_eq!(
-        json["findings"][0]["howVerified"],
+        json.at("findings").idx(0).at("howVerified"),
         "a verifier confirmed it against the source of calc.py"
     );
     assert_eq!(
-        json["dropped"],
+        json.at("dropped"),
         json!({"rejected": 1, "duplicates": 0, "generic": 0, "refutedByTest": 0, "duplicateOf": []})
     );
-    assert_eq!(json["model"], "groq/llama-3.1-8b-instant");
-    assert_eq!(json["verifyModel"], "groq/llama-3.3-70b-versatile");
-    assert_eq!(json["usage"]["frames"], 5);
+    assert_eq!(json.at("model"), "groq/llama-3.1-8b-instant");
+    assert_eq!(json.at("verifyModel"), "groq/llama-3.3-70b-versatile");
+    assert_eq!(json.at("usage").at("frames"), 5);
     assert_eq!(
-        json["usage"]["byPhase"],
+        json.at("usage").at("byPhase"),
         json!({"find": {"frames": 3, "tokens": 360}, "sweep": {"frames": 1, "tokens": 120}, "verify": {"frames": 1, "tokens": 120}})
     );
     assert_eq!(
-        json["notChecked"],
+        json.at("notChecked"),
         json!(["AI and LLM integration reviewer skipped 1 slice(s) with no LLM-related code."])
     );
     // Every request was a frame of the pipeline on the model asked for: nothing prompted a root model.
@@ -879,7 +898,7 @@ fn cli_autoreview_fast_json_contract() {
         .requests()
         .iter()
         .map(|body| {
-            serde_json::from_str::<Value>(body).unwrap()["model"]
+            ultron_json::parse(body).unwrap().at("model")
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -905,15 +924,15 @@ fn cli_autoreview_rate_limit_is_retried() {
     let world = World::new();
     let recorded = fixture();
     let (json, _) = assert_case(&world, &recorded, "rate_limited");
-    assert_eq!(json["complete"], true);
-    assert_eq!(json["findings"].as_array().unwrap().len(), 1);
-    assert_eq!(json["thinking"], "low");
+    assert_eq!(json.at("complete"), true);
+    assert_eq!(json.at("findings").as_array().unwrap().len(), 1);
+    assert_eq!(json.at("thinking"), "low");
     assert!(
-        json["timing"]["frames"]
+        json.at("timing").at("frames")
             .as_array()
             .unwrap()
             .iter()
-            .all(|f| f["status"] == "ok")
+            .all(|f| f.at("status") == "ok")
     );
     // Five frames (three finders, one gap sweep, one batched verifier), and the one request that was refused sent again.
     assert_eq!(world.requests().len(), 6);
@@ -925,10 +944,10 @@ fn cli_autoreview_verdict_follows_final_severity() {
     let world = World::new();
     let recorded = fixture();
     let (json, _) = assert_case(&world, &recorded, "scenario_fails");
-    assert_eq!(json["findings"][0]["finderSeverity"], "major");
-    assert_eq!(json["findings"][0]["severity"], "minor");
-    assert_eq!(json["findings"][0]["verification"], "confirmed");
-    assert_eq!(json["verdict"], "approve");
+    assert_eq!(json.at("findings").idx(0).at("finderSeverity"), "major");
+    assert_eq!(json.at("findings").idx(0).at("severity"), "minor");
+    assert_eq!(json.at("findings").idx(0).at("verification"), "confirmed");
+    assert_eq!(json.at("verdict"), "approve");
 }
 
 /// `--finder-models a,b`: the finder frames take the models in turn; the verifier stays on `--model`.
@@ -937,19 +956,19 @@ fn cli_autoreview_finder_models_are_mixed() {
     let world = World::new();
     let recorded = fixture();
     let mut mixed = case(&recorded, "fast").clone();
-    let args = mixed["args"].as_array_mut().unwrap();
+    let args = mixed.get_mut("args").and_then(Value::as_array_mut).unwrap();
     args.push(json!("--finder-models"));
     args.push(json!("groq/llama-3.3-70b-versatile,groq/llama-3.1-8b-instant"));
     let (code, stdout, stderr, requests, _) = run_case(&world, &mixed);
     assert_eq!(code, 0, "stderr {stderr:?}");
     assert_eq!(
-        stdout["finderModels"],
+        stdout.at("finderModels"),
         json!(["groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"])
     );
-    let on = |model: &str| requests.iter().filter(|request| request["model"] == model).count();
-    let finders = stdout["usage"]["byPhase"]["find"]["frames"].as_u64().unwrap() as usize;
+    let on = |model: &str| requests.iter().filter(|request| request.at("model") == model).count();
+    let finders = stdout.at("usage").at("byPhase").at("find").at("frames").as_u64().unwrap() as usize;
     assert!(finders >= 2, "the case needs two finder frames to mix");
-    let sweep = stdout["usage"]["byPhase"]["sweep"]["frames"].as_u64().unwrap_or(0) as usize;
+    let sweep = stdout.at("usage").at("byPhase").at("sweep").at("frames").as_u64().unwrap_or(0) as usize;
     assert_eq!(on("llama-3.1-8b-instant"), finders / 2 + sweep);
     assert_eq!(on("llama-3.3-70b-versatile"), requests.len() - finders / 2 - sweep);
 }
@@ -970,35 +989,35 @@ fn cli_autoreview_both_mode_investigates() {
     let recorded = fixture();
     let (json, raw) = assert_case(&world, &recorded, "both");
     assert_eq!(raw.trim().lines().count(), 1);
-    assert_eq!(json["mode"], "both");
-    assert_eq!(json["deepModel"], "groq/llama-3.1-8b-instant");
-    assert_eq!(json["deepThinking"], "low");
-    assert_eq!(json["verdict"], "request_changes");
-    let places: Vec<Value> = json["findings"]
+    assert_eq!(json.at("mode"), "both");
+    assert_eq!(json.at("deepModel"), "groq/llama-3.1-8b-instant");
+    assert_eq!(json.at("deepThinking"), "low");
+    assert_eq!(json.at("verdict"), "request_changes");
+    let places: Vec<Value> = json.at("findings")
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| json!([f["file"], f["line"], f["source"]]))
+        .map(|f| json!([f.at("file"), f.at("line"), f.at("source")]))
         .collect();
     assert_eq!(
         places,
         [json!(["calc.py", 4, "fast"]), json!(["calc.py", 12, "deep:claims"])]
     );
     assert_eq!(
-        json["findings"][1]["evidence"],
+        json.at("findings").idx(1).at("evidence"),
         "calc.py:12 `return total(items) / count` | `return total(items) / count` divides the truncated sum by the full count."
     );
-    assert!(!json["assurance"].as_str().unwrap().contains("investigator"));
-    let claims = json["timing"]["investigators"]
+    assert!(!json.at("assurance").as_str().unwrap().contains("investigator"));
+    let claims = json.at("timing").at("investigators")
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["lens"] == "claims")
+        .find(|item| item.at("lens") == "claims")
         .unwrap();
-    assert_eq!(claims["rounds"], 2);
-    assert_eq!(claims["requests"], 1);
-    assert_eq!(claims["rejected"], 1);
-    assert_eq!(claims["tokens"], 240);
+    assert_eq!(claims.at("rounds"), 2);
+    assert_eq!(claims.at("requests"), 1);
+    assert_eq!(claims.at("rejected"), 1);
+    assert_eq!(claims.at("tokens"), 240);
     let second = world
         .requests()
         .into_iter()
@@ -1014,7 +1033,7 @@ fn cli_autoreview_errors_and_usage() {
     let world = World::new();
     let recorded = fixture();
     let (stdout, _) = assert_case(&world, &recorded, "bad_commit");
-    assert_eq!(stdout, "");
+    assert_eq!(stdout.as_str(), Some(""));
     for name in ["usage_error", "unknown_option"] {
         assert_case(&world, &recorded, name);
     }
@@ -1023,7 +1042,7 @@ fn cli_autoreview_errors_and_usage() {
 /// "install writes a restarting user unit and prints how to enable it; uninstall removes it" (Linux).
 #[test]
 fn cli_autoreview_install_and_uninstall_service() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let run = |command: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_ultron"))
@@ -1074,8 +1093,8 @@ fn cli_autoreview_install_and_uninstall_service() {
 fn cli_autoreview_custom_provider_models_resolve() {
     let world = World::new();
     let models_path = world.work.join("agent/models.json");
-    let groq: Value = serde_json::from_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
-    let url = groq["providers"]["groq"]["baseUrl"].as_str().unwrap().to_string();
+    let groq: Value = ultron_json::from_json_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
+    let url = groq.at("providers").at("groq").at("baseUrl").as_str().unwrap().to_string();
     std::fs::write(
         &models_path,
         json!({"providers": {"revproxy": {
@@ -1135,14 +1154,14 @@ fn cli_autoreview_custom_provider_models_resolve() {
     let output = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["model"], "revproxy/rev-1");
+    let result: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    assert_eq!(result.at("model"), "revproxy/rev-1");
     let requests = world.requests();
     assert!(!requests.is_empty());
     let models: std::collections::BTreeSet<String> = requests
         .iter()
         .map(|body| {
-            serde_json::from_str::<Value>(body).unwrap()["model"]
+            ultron_json::parse(body).unwrap().at("model")
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -1186,21 +1205,21 @@ fn cli_autoreview_eval_reviews_reverted_commits() {
         "0".into(),
     ]);
     assert_eq!(code, 0, "{stderr}");
-    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let report: Value = ultron_json::from_json_str(&stdout).unwrap();
     assert_eq!(
-        report["summary"]["reverted"],
+        report.at("summary").at("reverted"),
         json!({"cases": 1, "blocked": 1, "blockedShare": 1.0})
     );
-    assert_eq!(report["cases"][0]["sha"], world.head.as_str());
-    assert_eq!(report["cases"][0]["parent"], world.base.as_str());
-    assert_eq!(report["cases"][0]["score"]["blocked"], true);
+    assert_eq!(report.at("cases").idx(0).at("sha"), world.head.as_str());
+    assert_eq!(report.at("cases").idx(0).at("parent"), world.base.as_str());
+    assert_eq!(report.at("cases").idx(0).at("score").at("blocked"), true);
     assert_eq!(
-        report["cases"][0]["score"]["findings"][0]["file"], "calc.py",
+        report.at("cases").idx(0).at("score").at("findings").idx(0).at("file"), "calc.py",
         "the block's findings are kept"
     );
     let kept: Value =
-        serde_json::from_str(&std::fs::read_to_string(report["report"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(kept["summary"], report["summary"], "the report is kept");
+        ultron_json::from_json_str(&std::fs::read_to_string(report.at("report").as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(kept.at("summary"), report.at("summary"), "the report is kept");
     assert!(
         stderr.contains(&format!("[1/1] reverted {} tweak total", &world.head[..8])),
         "{stderr}"
@@ -1276,10 +1295,10 @@ fn cli_autoreview_register_lists_failure_modes_and_the_checks_that_count() {
     .unwrap();
     let (code, stdout, stderr) = world.run(&["register".into(), "--repo".into(), "o/r".into(), "--json".into()]);
     assert_eq!(code, 0, "{stderr}");
-    let got: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(got["register"]["reviews"], 1);
-    assert_eq!(got["register"]["modes"][0]["id"], "dropped:contradicted");
-    assert_eq!(got["register"]["modes"][0]["count"], 2);
-    assert_eq!(got["proposals"], json!([]));
+    let got: Value = ultron_json::from_json_str(&stdout).unwrap();
+    assert_eq!(got.at("register").at("reviews"), 1);
+    assert_eq!(got.at("register").at("modes").idx(0).at("id"), "dropped:contradicted");
+    assert_eq!(got.at("register").at("modes").idx(0).at("count"), 2);
+    assert_eq!(got.at("proposals"), json!([]));
     assert!(!world.work.join("agent/autoreview/loki-proposals.json").exists());
 }

@@ -1,5 +1,5 @@
-//! The session value namespaces Ultron writes into a format-4 journal, and the versioned documents among them.
-//! Every crate that reads or writes one of these values names it from here.
+//! The session value namespaces Ultron writes into a format-4 journal, and the versioned
+//! documents among them. Every crate that reads or writes one of these values names it from here.
 
 /// `getName`/`setName` (key `""`).
 pub const SESSION_NAME: &str = "ultron.session.name";
@@ -37,15 +37,16 @@ pub const TASKS: &str = "ultron.tasks";
 pub const DEFINITIONS: &str = "ultron.definitions";
 /// The memory journal (`root`).
 pub const MEMORY_STATE: &str = "ultron.memory.state";
-/// Ultron's own module state, keyed by module (`stats`, `skills`, `durable`, `session-name`, ...). The TypeScript
-/// product keeps it opaque.
+/// Ultron's own module state, keyed by module (`stats`, `skills`, `durable`, `session-name`, ...).
+/// The TypeScript product keeps it opaque.
 pub const MODULE: &str = "ultron.module";
 /// The `ultron.module` list of the durable conversation runtime's commits (`{seq, writes}`).
 pub const DURABLE_KEY: &str = "durable";
 /// The local services' documents, keyed by service (`ultron.refinements`, `ultron.experiments`, ...).
 pub const LOCAL: &str = "ultron.local";
 
-/// A versioned Ultron document: the value at `namespace`/`key` whose `version_field` names its format.
+/// A versioned Ultron document: the value at `namespace`/`key` whose `version_field` names its
+/// format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Document {
     pub namespace: &'static str,
@@ -84,8 +85,8 @@ pub const REFINEMENTS: Document = Document::local("ultron.refinements");
 pub const EXPERIMENTS: Document = Document::local("ultron.experiments");
 pub const ARTIFACT_REFS: Document = Document::local("ultron.artifact-refs");
 
-/// The single-value documents a resuming session checks (format-version.ts `SINGLE_VALUES`); `ultron.module`
-/// documents are checked by key ([`module_version_field`]).
+/// The single-value documents a resuming session checks (format-version.ts `SINGLE_VALUES`);
+/// `ultron.module` documents are checked by key ([`module_version_field`]).
 pub const VERSIONED: [Document; 7] = [
     TASKS_ROOT,
     DEFINITIONS_ROOT,
@@ -96,7 +97,8 @@ pub const VERSIONED: [Document; 7] = [
     ARTIFACT_REFS,
 ];
 
-/// The version field of the `ultron.module` document `key` (`moduleField`): the skills catalog names it `format`.
+/// The version field of the `ultron.module` document `key` (`moduleField`): the skills catalog
+/// names it `format`.
 pub fn module_version_field(key: &str) -> &'static str {
     if key == "skills" { "format" } else { "version" }
 }

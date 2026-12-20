@@ -1,22 +1,21 @@
-//! A host given a base environment (the session's, `Host::with_base_env`) runs its commands from it, never from this
-//! process's: blocking bash and shell jobs see only its variables (plus the command's own, `with_env`), find tools on
-//! its PATH, and the sandbox's allowlisted variables are taken from it too.
+//! A host given a base environment (`Host::with_base_env`) runs its commands from it, never from this process's.
 
+use crate::common::{field, json_map, json_obj, tempdir};
 use host::{AllowAll, Host};
 use kernel::{HostHandler, Signal};
-use serde_json::{Map, Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use ultron_json::JsonValue;
 
-fn payload(value: Value) -> Map<String, Value> {
-    value.as_object().unwrap().clone()
-}
-
-fn host(root: &Path) -> Host {
+fn build_host(root: &Path) -> Host {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let tool = bin.join("w16tool");
-    std::fs::write(&tool, "#!/bin/sh\necho \"fake $W16F_SESSION_ONLY $W16F_EXTRA\"\n").unwrap();
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\necho \"fake $W16F_SESSION_ONLY $W16F_EXTRA\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     Host::new(root, root.join("jobs"), root, Box::new(AllowAll))
         .with_base_env(vec![
@@ -27,44 +26,64 @@ fn host(root: &Path) -> Host {
 }
 
 #[test]
-fn host_w16f_blocking_bash_and_shell_jobs_run_in_the_base_env_only() {
-    let dir = tempfile::tempdir().unwrap();
+fn bash_and_jobs_use_base_env() {
+    let dir = tempdir();
     let root = dir.path().canonicalize().unwrap();
-    let host = host(&root);
+    let host = build_host(&root);
     let signal = Signal::new();
-    // CARGO_MANIFEST_DIR is in this process's environment (cargo sets it), never in the commands'.
     let command = "w16tool; command -v ls || echo no-ls; echo \"[${CARGO_MANIFEST_DIR:-unset}]\"";
+
     let blocking = host
-        .handle("bash", payload(json!({"command": command})), &signal)
+        .handle("bash", json_map([("command", JsonValue::from(command))]), &signal)
         .unwrap();
-    assert_eq!(blocking["output"], "fake session extra\nno-ls\n[unset]\n");
+    assert_eq!(
+        field(&blocking, "output").as_str(),
+        Some("fake session extra\nno-ls\n[unset]\n")
+    );
+
     let job = host
         .handle(
             "shell.run",
-            payload(json!({"command": command, "yield_after": 0})),
+            json_map([
+                ("command", JsonValue::from(command)),
+                ("yield_after", JsonValue::from(0)),
+            ]),
             &signal,
         )
         .unwrap();
     let done = host
-        .handle("shell.result", payload(json!({"id": job["id"]})), &signal)
+        .handle(
+            "shell.result",
+            json_map([("id", field(&job, "id").clone())]),
+            &signal,
+        )
         .unwrap();
     assert_eq!(
-        (done["status"].as_str(), done["text"].as_str()),
-        (Some("completed"), Some("fake session extra\nno-ls\n[unset]\n"))
+        (
+            field(&done, "status").as_str(),
+            field(&done, "text").as_str()
+        ),
+        (
+            Some("completed"),
+            Some("fake session extra\nno-ls\n[unset]\n")
+        )
     );
 }
 
 #[test]
-fn host_w16f_the_sandbox_allowlist_takes_its_values_from_the_base_env() {
-    let dir = tempfile::tempdir().unwrap();
+fn sandbox_allowlist_uses_base_env() {
+    let dir = tempdir();
     let root = dir.path().canonicalize().unwrap();
-    let host = host(&root).sandboxed(&json!({"sandbox": {"mode": "auto"}}), &root, None);
+    let settings = json_obj([(
+        "sandbox",
+        json_obj([("mode", JsonValue::from("auto"))]),
+    )]);
+    let host = build_host(&root).sandboxed(&settings, &root, None);
     let env = &host.launcher().unwrap().policy.env;
     let path = env
         .iter()
         .find(|(key, _)| key == "PATH")
         .map(|(_, value)| value.as_str());
     assert_eq!(path, Some(root.join("bin").display().to_string().as_str()));
-    // HOME is allowlisted but absent from the base environment: not taken from this process.
     assert!(!env.iter().any(|(key, _)| key == "HOME"), "{env:?}");
 }

@@ -13,7 +13,8 @@ use g3_support::{Host, JournalStore, Tasks, rejects};
 use kernel::store::MemoryDocumentStore;
 use kernel_apis::family::{FamilyModule, FamilyOptions};
 use kernel_apis::{ApiModule, ProgressModule};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
@@ -28,7 +29,7 @@ fn spawn(host: &Host, prompt: &str, lane: Option<&str>) -> String {
         Some(lane) => host.call_in(lane, "agents.spawn", payload),
         None => host.call("agents.spawn", payload),
     };
-    task.unwrap()["id"].as_str().unwrap().to_string()
+    task.unwrap().at("id").as_str().unwrap().to_string()
 }
 
 fn subset(actual: &Value, expected: &Value) {
@@ -90,7 +91,7 @@ fn acceptance_a42_inspect_correct_and_stop_one_childs_subtree_while_the_sibling_
     );
     let history = host.call("progress.history", json!({"task_id": a})).unwrap();
     subset(
-        &history["receipts"],
+        history.at("receipts").as_value(),
         &json!([{"summary": "A scanned 3 files", "reporter_task_id": a}]),
     );
     subset(
@@ -156,11 +157,11 @@ fn acceptance_a42_inspect_correct_and_stop_one_childs_subtree_while_the_sibling_
     )
     .unwrap();
     let inbox = host.call_in(&lane_of(&b), "agent_message.receive", json!({})).unwrap();
-    let contents: Vec<_> = inbox["messages"]
+    let contents: Vec<_> = inbox.at("messages")
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["content"].clone())
+        .map(|m| m.at("content").clone())
         .collect();
     assert_eq!(contents, vec![json!("keep going")]);
     tasks.finish(&b, "B summary");
@@ -171,11 +172,11 @@ fn acceptance_a42_inspect_correct_and_stop_one_childs_subtree_while_the_sibling_
 
     // Evidence readback from durable records shows both outcomes.
     let status = host.call("agents.status", json!({})).unwrap();
-    let by_id: HashMap<String, Value> = status["tasks"]
+    let by_id: HashMap<String, Value> = status.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| (t["id"].as_str().unwrap().to_string(), t.clone()))
+        .map(|t| (t.at("id").as_str().unwrap().to_string(), t.clone()))
         .collect();
     subset(
         &by_id[&a],
@@ -191,11 +192,11 @@ fn acceptance_a42_inspect_correct_and_stop_one_childs_subtree_while_the_sibling_
         &json!({"state": "completed", "result": {"status": "succeeded"}}),
     );
     let stored = journal.0.lock().unwrap().clone().unwrap();
-    let states: HashMap<String, Value> = stored["tasks"]
+    let states: HashMap<String, Value> = stored.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| (t["id"].as_str().unwrap().to_string(), t["state"].clone()))
+        .map(|t| (t.at("id").as_str().unwrap().to_string(), t.at("state").clone()))
         .collect();
     let expected: HashMap<String, Value> = [
         (a.clone(), json!("cancelled")),
@@ -208,18 +209,18 @@ fn acceptance_a42_inspect_correct_and_stop_one_childs_subtree_while_the_sibling_
     assert_eq!(states, expected);
     let messages = host.call("agent_message.list", json!({})).unwrap();
     subset(
-        &messages["sent"],
+        messages.at("sent").as_value(),
         &json!([
             {"receiver_id": a, "state": "delivered", "delivered_via": "steer"},
             {"receiver_id": b, "state": "delivered", "delivered_via": "receive"},
         ]),
     );
     let b_history = host.call("progress.history", json!({"task_id": b})).unwrap();
-    let summaries: Vec<_> = b_history["receipts"]
+    let summaries: Vec<_> = b_history.at("receipts")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["summary"].clone())
+        .map(|r| r.at("summary").clone())
         .collect();
     assert_eq!(summaries, vec![json!("B read input"), json!("B drafted")]);
     subset(

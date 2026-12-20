@@ -3,6 +3,7 @@
 //! (crates/kernel) over the host stack the composition root builds ([`crate::compose`]), the provider call, and the
 //! clock lines (`ultron/clock-context.ts`) and REPL result footers a request carries.
 
+use crate::json_ext::JsonExt;
 mod rlm_tool;
 
 pub(crate) use rlm_tool::rlm_over;
@@ -16,7 +17,7 @@ use ai::{
     AbortSignal, AssistantMessage, EventSink, Message, Model, SimpleStreamOptions, StopReason, TextContent, Tool,
     TranscriptContext, Transport, UserContent, UserMessage, UserMessageContent,
 };
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -129,9 +130,9 @@ fn clock_texts(messages: &[Value], zone: &jsrt::localtime::Zone) -> Vec<(usize, 
 /// A durable conversation's compaction summary (a user message there; `compactionSummary` in TypeScript, which
 /// gets no clock line).
 fn is_compaction_summary(message: &Value) -> bool {
-    let text = match &message["content"] {
+    let text = match &message.at("content") {
         Value::String(text) => Some(text.as_str()),
-        Value::Array(blocks) => blocks.first().and_then(|block| block["text"].as_str()),
+        Value::Array(blocks) => blocks.first().and_then(|block| block.at("text").as_str()),
         _ => None,
     };
     text.is_some_and(|text| text.starts_with(session_journal::context::COMPACTION_SUMMARY_PREFIX))
@@ -221,7 +222,7 @@ pub fn add_result_footers(messages: &mut [Message], start_ms: i64) {
 pub fn to_llm(messages: &[Value]) -> Vec<Message> {
     session_journal::context::convert_to_llm(messages)
         .into_iter()
-        .filter_map(|m| serde_json::from_value(m).ok())
+        .filter_map(|m| ultron_json::JsonDecode::from_json(&m).ok())
         .collect()
 }
 
@@ -653,7 +654,7 @@ fn initial_choice(flags: &ModelFlags, env: &Env, continuing: bool) -> Option<Mod
 
 /// The thinking level a session starts with when nothing names one: the settings' level for `model`
 /// (`modelThinkingLevels`), else `defaultThinkingLevel`, else medium.
-fn initial_level(all: &serde_json::Map<String, Value>, model: &Model) -> String {
+fn initial_level(all: &ultron_json::JsonMap, model: &Model) -> String {
     config::keys::model_thinking_level(all, &model.provider, &model.id)
         .unwrap_or_else(|| model_scope::DEFAULT_THINKING_LEVEL.to_string())
 }
@@ -1017,7 +1018,8 @@ impl StreamFn for Provider {
 }
 
 pub fn error_message(model: &Model, error: String) -> AssistantMessage {
-    let mut message: AssistantMessage = serde_json::from_value(json!({
+    let mut message: AssistantMessage = ultron_json::JsonDecode::from_json(&json!({
+        "role": "assistant",
         "content": [], "api": model.api, "provider": model.provider, "model": model.id,
         "usage": ai::Usage::default(), "stopReason": "stop", "timestamp": now_ms(),
     }))

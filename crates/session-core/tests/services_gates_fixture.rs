@@ -3,10 +3,11 @@
 //! clock of the request's host, must return the same result or error and leave the same stored document (as JSON
 //! text) after every step, across reopens, tampered, newer and corrupt documents and failing writes.
 
+use crate::common::JsonExt;
 use kernel::Signal;
 use kernel::store::DocumentStore;
 use kernel_apis::{ApiModule, Request, TaskHost};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::services::ReleaseGateModule;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/gates.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// `createMemoryModuleStore` whose writes can be made to fail.
@@ -74,7 +75,7 @@ impl TaskHost for Clocked {
 fn services_release_gates_match_the_release_gate_module() {
     let mut requests = 0;
     for session in fixture().as_array().unwrap() {
-        let name = session["name"].as_str().unwrap();
+        let name = session.at("name").as_str().unwrap();
         let store = Arc::new(Store::default());
         let ids = Arc::new(AtomicU64::new(0));
         let open = || {
@@ -88,8 +89,8 @@ fn services_release_gates_match_the_release_gate_module() {
         let mut module = open();
         let mut started: Option<Result<(), String>> = None;
         let mut caller: Option<String> = None;
-        for (index, step) in session["steps"].as_array().unwrap().iter().enumerate() {
-            let args = step["step"].as_array().unwrap();
+        for (index, step) in session.at("steps").as_array().unwrap().iter().enumerate() {
+            let args = step.at("step").as_array().unwrap();
             let kind = args[0].as_str().unwrap();
             match kind {
                 "reopen" => {
@@ -101,12 +102,12 @@ fn services_release_gates_match_the_release_gate_module() {
                 "seed" => *store.document.lock().unwrap() = Some(args[1].clone()),
                 "tamper" => {
                     let mut saved = store.document.lock().unwrap().clone().unwrap();
-                    for check in saved["gates"][0]["checks"].as_array_mut().unwrap() {
-                        check["required"] = json!(false);
+                    for check in saved.get_mut("gates").unwrap().as_array_mut().unwrap()[0].get_mut("checks").unwrap().as_array_mut().unwrap() {
+                        check.set("required", json!(false));
                     }
                     *store.document.lock().unwrap() = Some(saved);
                 }
-                "failWrites" => store.fail.store(args[1] == true, Ordering::SeqCst),
+                "failWrites" => store.fail.store(args[1].as_bool() == Some(true), Ordering::SeqCst),
                 _ => {
                     requests += 1;
                     let start = started.get_or_insert_with(|| module.start(&host)).clone();
@@ -132,7 +133,7 @@ fn services_release_gates_match_the_release_gate_module() {
                     let document = store.document.lock().unwrap().clone().unwrap_or(Value::Null);
                     assert_eq!(
                         jsrt::json::stringify(&document),
-                        step["document"].as_str().unwrap(),
+                        step.at("document").as_str().unwrap(),
                         "{at}: document"
                     );
                 }

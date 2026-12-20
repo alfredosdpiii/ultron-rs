@@ -3,7 +3,9 @@
 use std::rc::Rc;
 
 use theme::{Fg, Theme};
-use tui::{Component, Loader, Text, strip_terminal_sequences};
+use tui::{Component, Text};
+use tui::select::Loader;
+use tui::utils::strip_terminal_sequences;
 
 use super::{bold, dynamic_border, fg_fn, key_hint, truncate_to_visual_lines};
 

@@ -1,5 +1,5 @@
 //! Port of upstream `test/session-checkpoints-migrations.test.ts`, run against every backend.
-//! Not ported: strict-JSON checks of migration results (a `serde_json::Value` is always strict JSON).
+//! Not ported: strict-JSON checks of migration results (an `ultron_json::Value` is always strict JSON).
 
 #![allow(clippy::type_complexity, reason = "test helper callback signatures")]
 
@@ -7,16 +7,18 @@ use crate::session_support;
 
 use chord_delta::{Op, path};
 use durable::{
-    DocDefinition, DocSemantics, Owner, SessionError, Storage, TaskDefinition, TaskId, TaskOptions, TaskOutcome,
-    TaskState, Tx,
+    DocDefinition, DocSemantics, Owner, SessionError, Storage, TaskDefinition, TaskId, TaskOptions,
+    TaskOutcome, TaskState, Tx,
 };
-use serde_json::{Value, json};
 use session_support::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue as Value, json_object};
 
 fn session_doc(kind: &str, version: u64, initial: Value) -> DocDefinition {
-    DocDefinition::new(kind, version, DocSemantics::Session, move |_| initial.clone())
+    DocDefinition::new(kind, version, DocSemantics::Session, move |_| {
+        initial.clone()
+    })
 }
 
 fn counter() -> Arc<AtomicUsize> {
@@ -24,7 +26,9 @@ fn counter() -> Arc<AtomicUsize> {
 }
 
 fn touch(t: &TestSession, doc: &durable::Doc) {
-    t.session.commit(|tx| tx.doc(doc, Owner::Session).map(drop)).unwrap();
+    t.session
+        .commit(|tx| tx.doc(doc, Owner::Session).map(drop))
+        .unwrap();
 }
 
 fn bump(t: &TestSession, doc: &durable::Doc, field: &str) {
@@ -32,7 +36,7 @@ fn bump(t: &TestSession, doc: &durable::Doc, field: &str) {
         .commit(|tx| {
             let draft = tx.doc(doc, Owner::Session)?;
             let count = draft.get(&path![field])?.unwrap().as_i64().unwrap();
-            Ok(draft.set(&path![field], json!(count + 1))?)
+            Ok(draft.set(&path![field], Value::from(count + 1))?)
         })
         .unwrap();
 }
@@ -49,7 +53,7 @@ fn task_doc(kind: &str, version: u64, initial: Value) -> DocDefinition {
 
 fn create_task(t: &TestSession) -> TaskId {
     let conversation_id = t.create_conversation();
-    let work = TaskDefinition::new("checkpoint.work", 1, |_| json!({}));
+    let work = TaskDefinition::new("checkpoint.work", 1, |_| json_object!());
     t.session
         .commit(|tx| {
             let options = TaskOptions {
@@ -62,13 +66,19 @@ fn create_task(t: &TestSession) -> TaskId {
 }
 
 /// Run `change`, then settle the task as completed in the same commit, which retires its documents.
-fn settle_task(t: &TestSession, task_id: TaskId, change: impl FnOnce(&mut Tx<'_>) -> Result<(), SessionError>) {
+fn settle_task(
+    t: &TestSession,
+    task_id: TaskId,
+    change: impl FnOnce(&mut Tx<'_>) -> Result<(), SessionError>,
+) {
     t.session
         .commit(|tx| {
             let mut task = tx.task(task_id)?.unwrap();
             change(tx)?;
             task.state = TaskState::Terminal {
-                outcome: TaskOutcome::Completed { result: Value::Null },
+                outcome: TaskOutcome::Completed {
+                    result: Value::Null,
+                },
             };
             tx.set_task(task)
         })
@@ -86,7 +96,7 @@ fn document_writes(writes: &[durable::StorageWrite]) -> Vec<Value> {
         .map(json)
         .filter(|w| {
             matches!(
-                w["type"].as_str(),
+                field(w, "type").as_str(),
                 Some("document.create" | "document.change" | "document.retire")
             )
         })
@@ -99,51 +109,60 @@ fn change_kinds(t: &TestSession) -> Vec<String> {
         .iter()
         .flatten()
         .map(json)
-        .filter(|w| w["type"] == "document.change")
-        .map(|w| w["content"]["kind"].as_str().unwrap().to_owned())
+        .filter(|w| field(w, "type").as_str() == Some("document.change"))
+        .map(|w| {
+            field(field(&w, "content"), "kind")
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
         .collect()
 }
 
 #[test]
-fn durable_session_checkpoints_call_the_predicate_with_its_definition() {
+fn predicate_called_with_its_definition() {
     each_backend(|backend| {
-        let doc = session_doc("checkpoint.receiver", 1, json!({ "count": 0 }))
+        let doc = session_doc("checkpoint.receiver", 1, jv(r#"{"count":0}"#))
             .checkpoint_when(|definition, value, _, _| {
-                Ok(value["count"].as_i64().unwrap()
-                    == (definition.initial)(&Value::Null)["count"].as_i64().unwrap() + 2)
+                let initial = (definition.initial)(&Value::Null);
+                Ok(field(value, "count").as_i64().unwrap()
+                    == field(&initial, "count").as_i64().unwrap() + 2)
             })
             .define()
             .unwrap();
         let t = TestSession::open(backend);
         for count in 0..=2 {
-            set(&t, &doc, "count", json!(count));
+            set(&t, &doc, "count", Value::from(count));
         }
         assert_eq!(change_kinds(&t), ["delta", "base"]);
     });
 }
 
 #[test]
-fn durable_session_checkpoints_select_bases_only_for_nonempty_batches_and_pass_the_prepared_revision_and_ops() {
+fn select_bases_for_nonempty_batches() {
     each_backend(|backend| {
         let calls: Arc<Mutex<Vec<(Value, Vec<Value>)>>> = Arc::default();
         let false_calls: Arc<Mutex<Vec<(Value, Vec<Value>)>>> = Arc::default();
         let (sink, false_sink) = (calls.clone(), false_calls.clone());
         let ops_json = |ops: &[Op]| ops.iter().map(Op::to_json).collect::<Vec<_>>();
-        let base_doc = session_doc("checkpoint.base", 1, json!({ "items": [] }))
+        let base_doc = session_doc("checkpoint.base", 1, jv(r#"{"items":[]}"#))
             .checkpoint_when(move |_, value, ops, _| {
                 sink.lock().unwrap().push((value.clone(), ops_json(ops)));
                 Ok(true)
             })
             .define()
             .unwrap();
-        let delta_doc = session_doc("checkpoint.delta", 1, json!({ "count": 0 }))
+        let delta_doc = session_doc("checkpoint.delta", 1, jv(r#"{"count":0}"#))
             .checkpoint_when(move |_, value, ops, _| {
-                false_sink.lock().unwrap().push((value.clone(), ops_json(ops)));
+                false_sink
+                    .lock()
+                    .unwrap()
+                    .push((value.clone(), ops_json(ops)));
                 Ok(false)
             })
             .define()
             .unwrap();
-        let default_doc = session_doc("checkpoint.default", 1, json!({ "count": 0 }))
+        let default_doc = session_doc("checkpoint.default", 1, jv(r#"{"count":0}"#))
             .define()
             .unwrap();
         let t = TestSession::open(backend);
@@ -156,25 +175,33 @@ fn durable_session_checkpoints_select_bases_only_for_nonempty_batches_and_pass_t
             })
             .unwrap();
         assert!(calls.lock().unwrap().is_empty() && false_calls.lock().unwrap().is_empty());
-        assert!(
-            document_writes(&t.storage.last_commit())
-                .iter()
-                .all(|w| w["type"] == "document.create" && w["content"]["kind"] == "base")
-        );
+        assert!(document_writes(&t.storage.last_commit()).iter().all(|w| {
+            field(w, "type").as_str() == Some("document.create")
+                && field(field(w, "content"), "kind").as_str() == Some("base")
+        }));
 
         t.session
             .commit(|tx| {
                 tx.doc(&base_doc, Owner::Session)?
-                    .push(&path!["items"], vec![json!("x")])?;
-                tx.doc(&delta_doc, Owner::Session)?.set(&path!["count"], json!(1))?;
-                tx.doc(&default_doc, Owner::Session)?.set(&path!["count"], json!(1))?;
+                    .push(&path!["items"], vec![Value::from("x")])?;
+                tx.doc(&delta_doc, Owner::Session)?
+                    .set(&path!["count"], Value::from(1))?;
+                tx.doc(&default_doc, Owner::Session)?
+                    .set(&path!["count"], Value::from(1))?;
                 Ok(())
             })
             .unwrap();
         let writes: Vec<Value> = document_writes(&t.storage.last_commit());
         assert_eq!(
-            writes.iter().map(|w| w["content"]["kind"].clone()).collect::<Vec<_>>(),
-            [json!("base"), json!("delta"), json!("delta")]
+            writes
+                .iter()
+                .map(|w| field(field(w, "content"), "kind").clone())
+                .collect::<Vec<_>>(),
+            [
+                Value::from("base"),
+                Value::from("delta"),
+                Value::from("delta")
+            ]
         );
         let (calls, false_calls) = (calls.lock().unwrap(), false_calls.lock().unwrap());
         assert_eq!(calls.len(), 1);
@@ -184,28 +211,33 @@ fn durable_session_checkpoints_select_bases_only_for_nonempty_batches_and_pass_t
         let published = document_changes(&t.last_publication());
         assert_eq!(calls[0].0, *snapshot);
         assert_eq!(calls[0].1, published[0].ops);
-        assert_eq!(calls[0].1, [json!(["p", ["items"], 0, 0, ["x"]])]);
+        assert_eq!(calls[0].1, [jv(r#"["p",["items"],0,0,["x"]]"#)]);
         assert_eq!(false_calls[0].0, *delta_snapshot);
         assert_eq!(false_calls[0].1, published[1].ops);
-        assert_eq!(Value::Array(false_calls[0].1.clone()), writes[1]["content"]["ops"]);
-        assert_eq!(writes[0]["content"]["value"], *snapshot);
+        assert_eq!(
+            Value::Array(false_calls[0].1.clone()),
+            *field(field(&writes[1], "content"), "ops")
+        );
+        assert_eq!(*field(field(&writes[0], "content"), "value"), *snapshot);
     });
 }
 
 #[test]
-fn durable_session_checkpoints_pass_the_stored_delta_count_since_the_newest_base() {
+fn pass_delta_count_since_newest_base() {
     each_backend(|backend| {
         let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
         let (v1_seen, v2_seen) = (seen.clone(), seen.clone());
-        let v1 = session_doc("checkpoint.deltas-since-base", 1, json!({ "count": 0 }))
+        let v1 = session_doc("checkpoint.deltas-since-base", 1, jv(r#"{"count":0}"#))
             .checkpoint_when(move |_, _, _, info| {
                 v1_seen.lock().unwrap().push(info.deltas_since_base);
                 Ok(info.deltas_since_base >= 2)
             })
             .define()
             .unwrap();
-        let v2 = session_doc("checkpoint.deltas-since-base", 2, json!({ "count": 0 }))
-            .migrate(|value, _| Ok(json!({ "count": value["count"] })))
+        let v2 = session_doc("checkpoint.deltas-since-base", 2, jv(r#"{"count":0}"#))
+            .migrate(|value, _| {
+                Ok(json_object!("count" => value.get("count").cloned().unwrap_or(Value::Null)))
+            })
             .checkpoint_when(move |_, _, _, info| {
                 v2_seen.lock().unwrap().push(info.deltas_since_base);
                 Ok(false)
@@ -214,6 +246,7 @@ fn durable_session_checkpoints_pass_the_stored_delta_count_since_the_newest_base
             .unwrap();
         let mut t = TestSession::open(backend);
         touch(&t, &v1);
+
         bump(&t, &v1, "count");
         bump(&t, &v1, "count");
         bump(&t, &v1, "count");
@@ -223,9 +256,17 @@ fn durable_session_checkpoints_pass_the_stored_delta_count_since_the_newest_base
         let commits = t.storage.commits();
         let kinds: Vec<Value> = commits[commits.len() - 4..]
             .iter()
-            .map(|writes| json(&writes[0])["content"]["kind"].clone())
+            .map(|writes| field(field(&json(&writes[0]), "content"), "kind").clone())
             .collect();
-        assert_eq!(kinds, [json!("delta"), json!("delta"), json!("base"), json!("delta")]);
+        assert_eq!(
+            kinds,
+            [
+                Value::from("delta"),
+                Value::from("delta"),
+                Value::from("base"),
+                Value::from("delta"),
+            ]
+        );
         // A required version base resets the count without calling the predicate.
         bump(&t, &v2, "count");
         bump(&t, &v2, "count");
@@ -233,17 +274,17 @@ fn durable_session_checkpoints_pass_the_stored_delta_count_since_the_newest_base
         let commits = t.storage.commits();
         assert_matches(
             &json(&commits[commits.len() - 2][0]),
-            json!({ "content": { "kind": "base", "version": 2 } }),
+            json_object!("content" => json_object!("kind" => "base", "version" => 2u64)),
         );
     });
 }
 
 #[test]
-fn durable_session_checkpoints_skip_the_predicate_for_empty_batches_but_call_it_for_structural_no_ops() {
+fn call_predicate_for_structural_no_ops() {
     each_backend(|backend| {
         let calls = counter();
         let counted = calls.clone();
-        let doc = session_doc("checkpoint.no-op", 1, json!({ "items": ["a", "b"] }))
+        let doc = session_doc("checkpoint.no-op", 1, jv(r#"{"items":["a","b"]}"#))
             .checkpoint_when(move |_, _, _, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(false)
@@ -256,7 +297,7 @@ fn durable_session_checkpoints_skip_the_predicate_for_empty_batches_but_call_it_
         t.session
             .commit(|tx| {
                 let value = tx.doc(&doc, Owner::Session)?;
-                value.push(&path!["items"], vec![json!("x")])?;
+                value.push(&path!["items"], vec![Value::from("x")])?;
                 value.pop(&path!["items"])?;
                 Ok(())
             })
@@ -274,18 +315,18 @@ fn durable_session_checkpoints_skip_the_predicate_for_empty_batches_but_call_it_
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_matches(
             &json(&t.storage.last_commit()[0]),
-            json!({ "type": "document.change", "content": { "kind": "delta" } }),
+            json_object!("type" => "document.change", "content" => json_object!("kind" => "delta")),
         );
     });
 }
 
 #[test]
-fn durable_session_checkpoints_roll_back_every_prepared_document_when_a_predicate_fails() {
+fn rollback_every_prepared_document() {
     each_backend(|backend| {
         let throw = Arc::new(AtomicBool::new(true));
         let first_calls = counter();
         let counted = first_calls.clone();
-        let first = session_doc("checkpoint.rollback.first", 1, json!({ "count": 0 }))
+        let first = session_doc("checkpoint.rollback.first", 1, jv(r#"{"count":0}"#))
             .checkpoint_when(move |_, _, _, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(false)
@@ -293,7 +334,7 @@ fn durable_session_checkpoints_roll_back_every_prepared_document_when_a_predicat
             .define()
             .unwrap();
         let throwing = throw.clone();
-        let second = session_doc("checkpoint.rollback.second", 1, json!({ "count": 0 }))
+        let second = session_doc("checkpoint.rollback.second", 1, jv(r#"{"count":0}"#))
             .checkpoint_when(move |_, _, _, _| {
                 if throwing.load(Ordering::SeqCst) {
                     Err("checkpoint failed".into())
@@ -316,8 +357,10 @@ fn durable_session_checkpoints_roll_back_every_prepared_document_when_a_predicat
         let error = t
             .session
             .commit(|tx| {
-                tx.doc(&first, Owner::Session)?.set(&path!["count"], json!(1))?;
-                tx.doc(&second, Owner::Session)?.set(&path!["count"], json!(2))?;
+                tx.doc(&first, Owner::Session)?
+                    .set(&path!["count"], Value::from(1))?;
+                tx.doc(&second, Owner::Session)?
+                    .set(&path!["count"], Value::from(2))?;
                 Ok(())
             })
             .unwrap_err();
@@ -330,22 +373,24 @@ fn durable_session_checkpoints_roll_back_every_prepared_document_when_a_predicat
         throw.store(false, Ordering::SeqCst);
         t.session
             .commit(|tx| {
-                tx.doc(&first, Owner::Session)?.set(&path!["count"], json!(3))?;
-                tx.doc(&second, Owner::Session)?.set(&path!["count"], json!(4))?;
+                tx.doc(&first, Owner::Session)?
+                    .set(&path!["count"], Value::from(3))?;
+                tx.doc(&second, Owner::Session)?
+                    .set(&path!["count"], Value::from(4))?;
                 Ok(())
             })
             .unwrap();
-        assert_eq!(*read(&t, &first).unwrap(), json!({ "count": 3 }));
-        assert_eq!(*read(&t, &second).unwrap(), json!({ "count": 4 }));
+        assert_eq!(*read(&t, &first).unwrap(), jv(r#"{"count":3}"#));
+        assert_eq!(*read(&t, &second).unwrap(), jv(r#"{"count":4}"#));
     });
 }
 
 #[test]
-fn durable_session_checkpoints_persist_repeated_false_decisions_as_deltas_and_replay_the_tail() {
+fn replay_deltas_after_false_decisions() {
     each_backend(|backend| {
         let calls = counter();
         let counted = calls.clone();
-        let doc = session_doc("checkpoint.tail", 1, json!({ "values": [] }))
+        let doc = session_doc("checkpoint.tail", 1, jv(r#"{"values":[]}"#))
             .checkpoint_when(move |_, _, _, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(false)
@@ -359,22 +404,27 @@ fn durable_session_checkpoints_persist_repeated_false_decisions_as_deltas_and_re
                 .commit(|tx| {
                     Ok(tx
                         .doc(&doc, Owner::Session)?
-                        .push(&path!["values"], vec![json!(value)])
-                        .map(drop)?)
+                        .push(&path!["values"], vec![Value::from(value)])?)
                 })
                 .unwrap();
         }
         assert_eq!(change_kinds(&t), vec!["delta"; 8]);
         assert_eq!(calls.load(Ordering::SeqCst), 8);
         t.reopen();
-        assert_eq!(*read(&t, &doc).unwrap(), json!({ "values": [1, 2, 3, 4, 5, 6, 7, 8] }));
+        assert_eq!(
+            *read(&t, &doc).unwrap(),
+            jv(r#"{"values":[1,2,3,4,5,6,7,8]}"#)
+        );
     });
 }
 
 #[test]
-fn durable_session_checkpoints_keep_a_prepared_root_replacement_as_a_delta_when_the_predicate_is_false() {
+fn keep_root_replacement_as_delta() {
     each_backend(|backend| {
-        let initial: serde_json::Map<String, Value> = (0..4_100).map(|i| (format!("field{i}"), json!(0))).collect();
+        let mut initial = JsonMap::with_capacity(4_100);
+        for index in 0..4_100 {
+            initial.insert(format!("field{index}"), Value::from(0));
+        }
         let doc = session_doc("checkpoint.root-replacement", 1, Value::Object(initial))
             .checkpoint_when(|_, _, _, _| Ok(false))
             .define()
@@ -385,28 +435,32 @@ fn durable_session_checkpoints_keep_a_prepared_root_replacement_as_a_delta_when_
             .commit(|tx| {
                 let value = tx.doc(&doc, Owner::Session)?;
                 for index in 0..4_100 {
-                    value.set(&path![format!("field{index}")], json!(1))?;
+                    value.set(&path![format!("field{index}")], Value::from(1))?;
                 }
                 Ok(())
             })
             .unwrap();
         let write = json(&t.storage.last_commit()[0]);
-        assert_eq!(write["type"], "document.change");
-        assert_eq!(write["content"]["kind"], "delta");
-        let ops = write["content"]["ops"].as_array().unwrap();
+        assert_eq!(field(&write, "type"), &Value::from("document.change"));
+        assert_eq!(
+            field(field(&write, "content"), "kind"),
+            &Value::from("delta")
+        );
+        let ops = field(field(&write, "content"), "ops").as_array().unwrap();
         assert_eq!(ops.len(), 1);
-        assert_eq!(ops[0][0], "r");
+        assert_eq!(ops[0].as_array().unwrap()[0].as_str(), Some("r"));
         t.reopen();
-        assert_eq!(read(&t, &doc).unwrap()["field4099"], 1);
+        let value = read(&t, &doc).unwrap();
+        assert_eq!(field(&value, "field4099"), &Value::from(1));
     });
 }
 
 #[test]
-fn durable_session_checkpoints_use_ordinary_checkpoint_selection_before_retirement() {
+fn ordinary_selection_before_retirement() {
     each_backend(|backend| {
         let calls = counter();
         let counted = calls.clone();
-        let doc = task_doc("checkpoint.retire", 1, json!({ "count": 0 }))
+        let doc = task_doc("checkpoint.retire", 1, jv(r#"{"count":0}"#))
             .checkpoint_when(move |_, _, _, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(true)
@@ -416,47 +470,55 @@ fn durable_session_checkpoints_use_ordinary_checkpoint_selection_before_retireme
         let t = TestSession::open(backend);
         let task_id = create_task(&t);
         let owner = Owner::Task(task_id);
-        t.session.commit(|tx| tx.doc(&doc, owner).map(drop)).unwrap();
+        t.session
+            .commit(|tx| tx.doc(&doc, owner).map(drop))
+            .unwrap();
         settle_task(&t, task_id, |tx| {
-            Ok(tx.doc(&doc, owner)?.set(&path!["count"], json!(1))?)
+            Ok(tx.doc(&doc, owner)?.set(&path!["count"], Value::from(1))?)
         });
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let writes = document_writes(&t.storage.last_commit());
         assert_eq!(writes.len(), 2);
         assert_matches(
             &writes[0],
-            json!({ "type": "document.change", "content": { "kind": "base" } }),
+            json_object!("type" => "document.change", "content" => json_object!("kind" => "base")),
         );
-        assert_matches(&writes[1], json!({ "type": "document.retire" }));
+        assert_matches(&writes[1], json_object!("type" => "document.retire"));
     });
 }
 
 #[test]
-fn durable_session_migrations_migrate_read_only_once_per_cold_load_and_write_nothing() {
+fn migrate_read_only_once_per_cold_load() {
     each_backend(|backend| {
-        let old = session_doc("migration.read-only", 1, json!({ "count": 2 }))
+        let old = session_doc("migration.read-only", 1, jv(r#"{"count":2}"#))
             .define()
             .unwrap();
         let calls = counter();
         let counted = calls.clone();
-        let current = session_doc("migration.read-only", 3, json!({ "count": 0, "labels": [] }))
+        let current = session_doc("migration.read-only", 3, jv(r#"{"count":0,"labels":[]}"#))
             .migrate(move |value, from| {
                 assert_eq!(from, 1);
                 counted.fetch_add(1, Ordering::SeqCst);
-                Ok(json!({ "count": value["count"], "labels": ["migrated"] }))
+                Ok(json_object!(
+                    "count" => value.get("count").cloned().unwrap_or(Value::Null),
+                    "labels" => vec![Value::from("migrated")],
+                ))
             })
             .define()
             .unwrap();
         let mut t = TestSession::open(backend);
         touch(&t, &old);
         t.reopen();
+
         let commits = t.storage.commit_count();
         let first = read(&t, &current).unwrap();
+
         assert!(Arc::ptr_eq(&read(&t, &current).unwrap(), &first));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(t.storage.commit_count(), commits);
-        assert_eq!(*first, json!({ "count": 2, "labels": ["migrated"] }));
+        assert_eq!(*first, jv(r#"{"count":2,"labels":["migrated"]}"#));
         t.reopen();
+
         let second = read(&t, &current).unwrap();
         assert!(!Arc::ptr_eq(&second, &first));
         assert_eq!(second, first);
@@ -466,15 +528,19 @@ fn durable_session_migrations_migrate_read_only_once_per_cold_load_and_write_not
 }
 
 #[test]
-fn durable_session_migrations_write_the_required_base_on_the_first_transaction_then_deltas() {
+fn write_required_base_then_deltas() {
     each_backend(|backend| {
-        let old = session_doc("migration.transition", 1, json!({ "count": 4 }))
+        let old = session_doc("migration.transition", 1, jv(r#"{"count":4}"#))
             .define()
             .unwrap();
         let checkpoints = counter();
         let counted = checkpoints.clone();
-        let current = session_doc("migration.transition", 3, json!({ "count": 0 }))
-            .migrate(|value, from| Ok(json!({ "count": value["count"].as_u64().unwrap() + from - 1 })))
+        let current = session_doc("migration.transition", 3, jv(r#"{"count":0}"#))
+            .migrate(|value, from| {
+                Ok(json_object!(
+                    "count" => value.get("count").and_then(Value::as_u64).unwrap() + from - 1
+                ))
+            })
             .checkpoint_when(move |_, _, _, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(false)
@@ -484,48 +550,64 @@ fn durable_session_migrations_write_the_required_base_on_the_first_transaction_t
         let mut t = TestSession::open(backend);
         touch(&t, &old);
         t.reopen();
-        assert_eq!(*read(&t, &current).unwrap(), json!({ "count": 4 }));
+        assert_eq!(*read(&t, &current).unwrap(), jv(r#"{"count":4}"#));
         let snapshot = read(&t, &current).unwrap();
         touch(&t, &current);
         assert_matches(
             &json(&t.storage.last_commit()[0]),
-            json!({ "type": "document.change", "content": { "kind": "base", "version": 3, "value": { "count": 4 } } }),
+            json_object!(
+                "type" => "document.change",
+                "content" => json_object!(
+                    "kind" => "base",
+                    "version" => 3u64,
+                    "value" => jv(r#"{"count":4}"#),
+                ),
+            ),
         );
         assert_eq!(checkpoints.load(Ordering::SeqCst), 0);
-        // The migration-only base is published.
         let published = document_changes(&t.last_publication());
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].version, Some(3));
-        assert_eq!(**published[0].value.as_ref().unwrap(), json!({ "count": 4 }));
+        assert_eq!(**published[0].value.as_ref().unwrap(), jv(r#"{"count":4}"#));
         assert!(published[0].ops.is_empty());
         assert!(Arc::ptr_eq(&read(&t, &current).unwrap(), &snapshot));
 
-        set(&t, &current, "count", json!(7));
+        set(&t, &current, "count", Value::from(7));
         assert_matches(
             &json(&t.storage.last_commit()[0]),
-            json!({ "type": "document.change", "content": { "kind": "delta", "version": 3 } }),
+            json_object!(
+                "type" => "document.change",
+                "content" => json_object!("kind" => "delta", "version" => 3u64),
+            ),
         );
         assert_eq!(checkpoints.load(Ordering::SeqCst), 1);
         t.reopen();
-        assert_eq!(*read(&t, &current).unwrap(), json!({ "count": 7 }));
+        assert_eq!(*read(&t, &current).unwrap(), jv(r#"{"count":7}"#));
     });
 }
 
 #[test]
-fn durable_session_migrations_roll_migration_and_edits_back_then_coalesce_later_edits_into_one_base() {
+fn coalesce_later_edits_into_one_base() {
     each_backend(|backend| {
-        let old = session_doc("migration.rollback", 1, json!({ "count": 1 }))
+        let old = session_doc("migration.rollback", 1, jv(r#"{"count":1}"#))
             .define()
             .unwrap();
         let migrations = counter();
         let counted = migrations.clone();
-        let current = session_doc("migration.rollback", 2, json!({ "count": 0, "migrated": false }))
-            .migrate(move |value, _| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Ok(json!({ "count": value["count"], "migrated": true }))
-            })
-            .define()
-            .unwrap();
+        let current = session_doc(
+            "migration.rollback",
+            2,
+            jv(r#"{"count":0,"migrated":false}"#),
+        )
+        .migrate(move |value, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(json_object!(
+                "count" => value.get("count").cloned().unwrap_or(Value::Null),
+                "migrated" => true,
+            ))
+        })
+        .define()
+        .unwrap();
         let mut t = TestSession::open(backend);
         touch(&t, &old);
         t.reopen();
@@ -533,27 +615,40 @@ fn durable_session_migrations_roll_migration_and_edits_back_then_coalesce_later_
         let error = t
             .session
             .commit(|tx| {
-                tx.doc(&current, Owner::Session)?.set(&path!["count"], json!(8))?;
+                tx.doc(&current, Owner::Session)?
+                    .set(&path!["count"], Value::from(8))?;
                 Err::<(), _>(SessionError::Error("rollback".into()))
             })
             .unwrap_err();
         assert_eq!(error.to_string(), "rollback");
         assert_eq!(t.storage.commit_count(), commits);
-        assert_eq!(*read(&t, &current).unwrap(), json!({ "count": 1, "migrated": true }));
+        assert_eq!(
+            *read(&t, &current).unwrap(),
+            jv(r#"{"count":1,"migrated":true}"#)
+        );
         assert_eq!(migrations.load(Ordering::SeqCst), 1);
         t.session
             .commit(|tx| {
                 let value = tx.doc(&current, Owner::Session)?;
-                value.set(&path!["count"], json!(9))?;
-                value.set(&path!["migrated"], json!(false))?;
+                value.set(&path!["count"], Value::from(9))?;
+                value.set(&path!["migrated"], Value::Bool(false))?;
                 Ok(())
             })
             .unwrap();
+        let committed = t.storage.last_commit();
+        let writes = document_writes(&committed);
+        let id = field(&json(&committed[0]), "id").clone();
         assert_eq!(
-            document_writes(&t.storage.last_commit()),
-            [
-                json!({ "type": "document.change", "id": json(&t.storage.last_commit()[0])["id"], "content": { "kind": "base", "version": 2, "value": { "count": 9, "migrated": false } } })
-            ]
+            writes,
+            vec![json_object!(
+                "type" => "document.change",
+                "id" => id,
+                "content" => json_object!(
+                    "kind" => "base",
+                    "version" => 2u64,
+                    "value" => jv(r#"{"count":9,"migrated":false}"#),
+                ),
+            )]
         );
         let published = document_changes(&t.last_publication()).remove(0);
         assert!(Arc::ptr_eq(
@@ -562,31 +657,40 @@ fn durable_session_migrations_roll_migration_and_edits_back_then_coalesce_later_
         ));
         assert_eq!(
             published.ops,
-            [json!(["s", ["count"], 9]), json!(["s", ["migrated"], false])]
+            [
+                jv(r#"["s",["count"],9]"#),
+                jv(r#"["s",["migrated"],false]"#)
+            ]
         );
         assert_eq!(migrations.load(Ordering::SeqCst), 1);
     });
 }
 
 #[test]
-fn durable_session_migrations_reject_newer_stored_versions_and_older_versions_without_migration() {
+fn reject_incompatible_stored_versions() {
     each_backend(|backend| {
-        let v2 = session_doc("migration.compatibility", 2, json!({ "count": 2 }))
+        let v2 = session_doc("migration.compatibility", 2, jv(r#"{"count":2}"#))
             .define()
             .unwrap();
-        let v1 = session_doc("migration.compatibility", 1, json!({ "count": 1 }))
+        let v1 = session_doc("migration.compatibility", 1, jv(r#"{"count":1}"#))
             .define()
             .unwrap();
-        let v3 = session_doc("migration.compatibility", 3, json!({ "count": 3 }))
+        let v3 = session_doc("migration.compatibility", 3, jv(r#"{"count":3}"#))
             .define()
             .unwrap();
         let mut t = TestSession::open(backend);
         touch(&t, &v2);
         t.reopen();
         let commits = t.storage.commit_count();
-        let id = json(&t.storage.last_commit()[0])["record"]["id"].clone();
+        let id = field(field(&json(&t.storage.last_commit()[0]), "record"), "id").clone();
         let newer = format!("Document {id} (migration.compatibility) has newer version 2 than 1");
-        assert_eq!(t.session.snapshot(&v1, Owner::Session).unwrap_err().to_string(), newer);
+        assert_eq!(
+            t.session
+                .snapshot(&v1, Owner::Session)
+                .unwrap_err()
+                .to_string(),
+            newer
+        );
         assert_eq!(
             t.session
                 .commit(|tx| tx.doc(&v1, Owner::Session).map(drop))
@@ -594,9 +698,13 @@ fn durable_session_migrations_reject_newer_stored_versions_and_older_versions_wi
                 .to_string(),
             newer
         );
-        let missing = format!("Document {id} (migration.compatibility) requires migration from version 2");
+        let missing =
+            format!("Document {id} (migration.compatibility) requires migration from version 2");
         assert_eq!(
-            t.session.snapshot(&v3, Owner::Session).unwrap_err().to_string(),
+            t.session
+                .snapshot(&v3, Owner::Session)
+                .unwrap_err()
+                .to_string(),
             missing
         );
         assert_eq!(
@@ -611,41 +719,56 @@ fn durable_session_migrations_reject_newer_stored_versions_and_older_versions_wi
 }
 
 #[test]
-fn durable_session_migrations_persist_a_required_base_before_retirement_without_the_predicate() {
+fn required_base_before_retirement() {
     each_backend(|backend| {
-        let old = task_doc("migration.retire", 1, json!({ "count": 1 })).define().unwrap();
-        let current = task_doc("migration.retire", 2, json!({ "count": 0 }))
-            .migrate(|value, _| Ok(json!({ "count": value["count"] })))
+        let old = task_doc("migration.retire", 1, jv(r#"{"count":1}"#))
+            .define()
+            .unwrap();
+        let current = task_doc("migration.retire", 2, jv(r#"{"count":0}"#))
+            .migrate(|value, _| {
+                Ok(json_object!("count" => value.get("count").cloned().unwrap_or(Value::Null)))
+            })
             .checkpoint_when(|_, _, _, _| Err("must not run".into()))
             .define()
             .unwrap();
         let mut t = TestSession::open(backend);
         let task_id = create_task(&t);
         let owner = Owner::Task(task_id);
-        t.session.commit(|tx| tx.doc(&old, owner).map(drop)).unwrap();
+        t.session
+            .commit(|tx| tx.doc(&old, owner).map(drop))
+            .unwrap();
         t.reopen();
         settle_task(&t, task_id, |tx| tx.doc(&current, owner).map(drop));
         let writes = document_writes(&t.storage.last_commit());
         assert_eq!(writes.len(), 2);
         assert_matches(
             &writes[0],
-            json!({ "type": "document.change", "content": { "kind": "base", "version": 2, "value": { "count": 1 } } }),
+            json_object!(
+                "type" => "document.change",
+                "content" => json_object!(
+                    "kind" => "base",
+                    "version" => 2u64,
+                    "value" => jv(r#"{"count":1}"#),
+                ),
+            ),
         );
-        assert_matches(&writes[1], json!({ "type": "document.retire" }));
+        assert_matches(&writes[1], json_object!("type" => "document.retire"));
     });
 }
 
 #[test]
-fn durable_session_migrations_leave_unaccessed_older_documents_untouched() {
+fn leave_unaccessed_documents_untouched() {
     each_backend(|backend| {
-        let first_v1 = session_doc("migration.lazy.first", 1, json!({ "count": 1 }))
+        let first_v1 = session_doc("migration.lazy.first", 1, jv(r#"{"count":1}"#))
             .define()
             .unwrap();
-        let second_v1 = session_doc("migration.lazy.second", 1, json!({ "count": 2 }))
+        let second_v1 = session_doc("migration.lazy.second", 1, jv(r#"{"count":2}"#))
             .define()
             .unwrap();
-        let first_v2 = session_doc("migration.lazy.first", 2, json!({ "count": 0 }))
-            .migrate(|value, _| Ok(json!({ "count": value["count"] })))
+        let first_v2 = session_doc("migration.lazy.first", 2, jv(r#"{"count":0}"#))
+            .migrate(|value, _| {
+                Ok(json_object!("count" => value.get("count").cloned().unwrap_or(Value::Null)))
+            })
             .define()
             .unwrap();
         let mut t = TestSession::open(backend);
@@ -658,7 +781,7 @@ fn durable_session_migrations_leave_unaccessed_older_documents_untouched() {
             .unwrap();
         t.reopen();
         let commits = t.storage.commit_count();
-        assert_eq!(*read(&t, &first_v2).unwrap(), json!({ "count": 1 }));
+        assert_eq!(*read(&t, &first_v2).unwrap(), jv(r#"{"count":1}"#));
         assert_eq!(t.storage.commit_count(), commits);
         let address = durable::DocumentAddress {
             kind: "migration.lazy.second".into(),
@@ -680,37 +803,46 @@ fn durable_session_migrations_leave_unaccessed_older_documents_untouched() {
 }
 
 fn v1_doc() -> durable::Doc {
-    session_doc("cache.versioned", 1, json!({ "name": "first" }))
+    session_doc("cache.versioned", 1, jv(r#"{"name":"first"}"#))
         .define()
         .unwrap()
 }
 
 fn v2_doc() -> durable::Doc {
-    session_doc("cache.versioned", 2, json!({ "names": [] }))
-        .migrate(|value, _| Ok(json!({ "names": [value["name"]] })))
+    session_doc("cache.versioned", 2, jv(r#"{"names":[]}"#))
+        .migrate(|value, _| {
+            Ok(json_object!("names" => vec![value.get("name").cloned().unwrap_or(Value::Null)]))
+        })
         .define()
         .unwrap()
 }
 
 #[test]
-fn durable_session_cache_migrates_a_document_cached_by_an_older_definition_without_unloading() {
+fn cache_migrates_without_unloading() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         touch(&t, &v1_doc());
-        assert_eq!(*read(&t, &v1_doc()).unwrap(), json!({ "name": "first" }));
+        assert_eq!(*read(&t, &v1_doc()).unwrap(), jv(r#"{"name":"first"}"#));
         // Reloaded extension code accesses the still-cached document with a newer definition.
-        assert_eq!(*read(&t, &v2_doc()).unwrap(), json!({ "names": ["first"] }));
+        assert_eq!(*read(&t, &v2_doc()).unwrap(), jv(r#"{"names":["first"]}"#));
         t.session
             .commit(|tx| {
                 Ok(tx
                     .doc(&v2_doc(), Owner::Session)?
-                    .push(&path!["names"], vec![json!("second")])
+                    .push(&path!["names"], vec![Value::from("second")])
                     .map(drop)?)
             })
             .unwrap();
         assert_matches(
             &document_writes(&t.storage.last_commit())[0],
-            json!({ "type": "document.change", "content": { "version": 2, "kind": "base", "value": { "names": ["first", "second"] } } }),
+            json_object!(
+                "type" => "document.change",
+                "content" => json_object!(
+                    "version" => 2u64,
+                    "kind" => "base",
+                    "value" => jv(r#"{"names":["first","second"]}"#),
+                ),
+            ),
         );
         let error = t.session.snapshot(&v1_doc(), Owner::Session).unwrap_err();
         assert!(error.to_string().contains("newer version 2"), "{error}");
@@ -718,14 +850,17 @@ fn durable_session_cache_migrates_a_document_cached_by_an_older_definition_witho
 }
 
 #[test]
-fn durable_session_cache_serves_an_older_definition_from_storage_after_an_in_memory_migration() {
+fn serve_older_definition_from_storage() {
     each_backend(|backend| {
         let mut t = TestSession::open(backend);
         touch(&t, &v1_doc());
         t.reopen();
-        assert_eq!(*read(&t, &v2_doc()).unwrap(), json!({ "names": ["first"] }));
-        assert_eq!(*read(&t, &v1_doc()).unwrap(), json!({ "name": "first" }));
-        set(&t, &v1_doc(), "name", json!("renamed"));
-        assert_eq!(*read(&t, &v2_doc()).unwrap(), json!({ "names": ["renamed"] }));
+        assert_eq!(*read(&t, &v2_doc()).unwrap(), jv(r#"{"names":["first"]}"#));
+        assert_eq!(*read(&t, &v1_doc()).unwrap(), jv(r#"{"name":"first"}"#));
+        set(&t, &v1_doc(), "name", Value::from("renamed"));
+        assert_eq!(
+            *read(&t, &v2_doc()).unwrap(),
+            jv(r#"{"names":["renamed"]}"#)
+        );
     });
 }

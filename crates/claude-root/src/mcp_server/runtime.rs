@@ -6,7 +6,7 @@ use super::args::{
 use crate::external_root::ExternalRoot;
 use crate::guide::{Audience, GuideOptions, claude_system_prompt};
 use crate::settings::ChildrenMode;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services, SubagentHost};
 use session_core::lane::Lane;
@@ -29,7 +29,7 @@ fn session_map_path(agent_dir: &Path, claude_session_id: &str) -> PathBuf {
 
 fn remembered_session(agent_dir: &Path, claude_session_id: &str) -> Option<Value> {
     let text = std::fs::read_to_string(session_map_path(agent_dir, claude_session_id)).ok()?;
-    serde_json::from_str(&text).ok()
+    ultron_json::parse(&text).ok()
 }
 
 /// The metadata JSON `JsonlSessionMetadata` remembers (TypeScript's field order).
@@ -48,14 +48,15 @@ fn metadata_json(metadata: &Metadata) -> Value {
 }
 
 fn metadata_from_json(value: &Value) -> Option<Metadata> {
+    use crate::json_ext::JsonExt;
     Some(Metadata {
-        id: value["id"].as_str()?.to_string(),
-        created_at: value["createdAt"].as_i64()?,
-        storage_version: value["storageVersion"].as_i64().unwrap_or(1),
-        cwd: value["cwd"].as_str()?.to_string(),
-        path: PathBuf::from(value["path"].as_str()?),
-        modified_at: value["modifiedAt"].as_f64().unwrap_or(0.0),
-        parent_session_id: value["parentSessionId"].as_str().map(str::to_string),
+        id: value.at("id").as_str()?.to_string(),
+        created_at: value.at("createdAt").as_i64()?,
+        storage_version: value.at("storageVersion").as_i64().unwrap_or(1),
+        cwd: value.at("cwd").as_str()?.to_string(),
+        path: PathBuf::from(value.at("path").as_str()?),
+        modified_at: value.at("modifiedAt").as_f64().unwrap_or(0.0),
+        parent_session_id: value.at("parentSessionId").as_str().map(str::to_string),
         legacy_parent_session_path: None,
     })
 }
@@ -381,7 +382,12 @@ pub(super) fn open_runtime(
         eprintln!("Warning: {diagnostic}");
     }
     let loki_notice = session_core::loki_notice::LokiNotice::start(&runtime.config);
-    let settings_child = runtime.config.settings["rlm"]["childModel"]
+    use crate::json_ext::JsonExt;
+    let settings_child = runtime
+        .config
+        .settings
+        .at("rlm")
+        .at("childModel")
         .as_str()
         .map(str::to_string);
     let subscription = subscription_model(resolved.root_model.as_deref(), &|id| {
@@ -537,7 +543,7 @@ fn claude_subagents(
     let value = |namespace: &str, key: &str| value_store(&session, namespace, key);
     Ok(SubagentHost {
         store: value(TASKS_ROOT.namespace, TASKS_ROOT.key),
-        runner: Box::new(move |stack: std::sync::Weak<session_core::compose::Stack>| {
+        runner: Box::new(move |stack: session_core::compose::StackRef| {
             Arc::new(move |run: delegation::host::ChildRun| {
                 let cwd = run.cwd.clone().unwrap_or_else(|| server.env.cwd.display().to_string());
                 let resources = crate::guide::PromptResources {

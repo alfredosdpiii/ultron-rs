@@ -15,7 +15,7 @@ use crate::setup_core::{self, Fetch, ProbeCommand};
 use ai::Model;
 use config::settings::SettingsManager;
 use interactive::selectors::AuthProvider;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -340,21 +340,10 @@ pub fn test_model(env: &Env, model: &Model) -> ModelTestResult {
     let mut options = ai::SimpleStreamOptions::default();
     options.base.api_key = key;
     options.base.signal = Some(abort.clone());
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            return ModelTestResult {
-                ok: false,
-                reply: None,
-                error: Some(error.to_string()),
-                ms: elapsed(started),
-            };
-        }
-    };
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    let message = runtime.block_on(async {
+    let message = ultron_async::block_on(async {
         let stream = provider.stream(model, &context, &options, &mut sink);
-        match tokio::time::timeout(MODEL_TEST_TIMEOUT, stream).await {
+        match ultron_async::timeout(MODEL_TEST_TIMEOUT, stream).await {
             Ok(message) => Ok(message),
             Err(_) => {
                 abort.abort();
@@ -377,9 +366,9 @@ fn finish_model_test(message: Result<ai::AssistantMessage, String>, ms: u64) -> 
             };
         }
     };
-    let stop = serde_json::to_value(message.stop_reason)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
+    let stop = ultron_json::JsonEncode::to_json(&message.stop_reason)
+        .as_str()
+        .map(str::to_string)
         .unwrap_or_default();
     if stop == "error" || stop == "aborted" {
         return ModelTestResult {
@@ -409,8 +398,8 @@ fn finish_model_test(message: Result<ai::AssistantMessage, String>, ms: u64) -> 
 /// `runDocker`: docker with the run's PATH and `extra` environment; exit status and stdout+stderr.
 pub fn run_docker(path: Option<String>) -> RunDocker {
     Arc::new(move |args: &[String], extra: &[(String, String)]| {
-        let mut command = std::process::Command::new("docker");
-        command.args(args).stdin(std::process::Stdio::null());
+        let mut command = proc_shim::command::Command::new("docker");
+        command.args(args).stdin(proc_shim::command::Stdio::null());
         if let Some(path) = &path {
             command.env("PATH", path);
         }

@@ -1,12 +1,13 @@
 //! `cli::acp::translate` and `cli::acp::changes` with literal inputs and expectations: prompt blocks to the user
 //! message, the RPC event stream to ACP updates, turn ends to stop reasons, replays, and the per-cell file changes.
 
+use crate::json_ext::JsonExt;
 use cli::acp::changes::Tracker;
 use cli::acp::translate::{
     Action, FileChanges, Translator, TurnEnd, replay, tool_call, tool_title, tool_update, turn_end, usage_update,
     user_message,
 };
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 #[test]
 fn cli_acp_user_message_joins_blocks() {
@@ -218,7 +219,7 @@ fn cli_acp_turn_ends() {
     let answer = |reason: &str, error: Option<&str>| {
         let mut m = json!({"role": "assistant", "stopReason": reason});
         if let Some(error) = error {
-            m["errorMessage"] = json!(error);
+            m.set("errorMessage", json!(error));
         }
         vec![json!({"role": "user"}), m, json!({"role": "toolResult"})]
     };
@@ -291,7 +292,7 @@ fn cli_acp_replay_of_a_conversation() {
         json!({"role": "custom", "content": "skip"}),
     ];
     let updates = replay(&messages);
-    let kinds: Vec<&str> = updates.iter().filter_map(|u| u["sessionUpdate"].as_str()).collect();
+    let kinds: Vec<&str> = updates.iter().filter_map(|u| u.at("sessionUpdate").as_str()).collect();
     assert_eq!(
         kinds,
         vec![
@@ -306,23 +307,23 @@ fn cli_acp_replay_of_a_conversation() {
             "tool_call_update"
         ]
     );
-    assert_eq!(updates[0]["content"], json!({"type": "text", "text": "plain"}));
+    assert_eq!(updates[0].at("content"), json!({"type": "text", "text": "plain"}));
     assert_eq!(
-        updates[2]["content"],
+        updates[2].at("content"),
         json!({"type": "image", "data": "D", "mimeType": "image/png"})
     );
-    assert_eq!(updates[3]["content"]["text"], "plan");
-    assert_eq!(updates[7]["toolCallId"], "c1");
-    assert_eq!(updates[7]["status"], "completed");
-    assert_eq!(updates[7]["content"][1]["content"]["text"], "```\n1\n```");
+    assert_eq!(updates[3].at("content").at("text"), "plan");
+    assert_eq!(updates[7].at("toolCallId"), "c1");
+    assert_eq!(updates[7].at("status"), "completed");
+    assert_eq!(updates[7].at("content").idx(1).at("content").at("text"), "```\n1\n```");
     // A cell with no result is reported failed at the end.
-    assert_eq!(updates[8]["toolCallId"], "c2");
-    assert_eq!(updates[8]["status"], "failed");
+    assert_eq!(updates[8].at("toolCallId"), "c2");
+    assert_eq!(updates[8].at("status"), "failed");
 }
 
 #[test]
 fn cli_acp_cell_changes_between_pictures() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     std::fs::write(dir.join("kept.txt"), "same").unwrap();
     std::fs::write(dir.join("gone.txt"), "bye").unwrap();
@@ -340,7 +341,7 @@ fn cli_acp_cell_changes_between_pictures() {
     // A new file diffs from nothing; a file never seen before has only its location.
     assert_eq!(
         changes.diffs,
-        vec![json!({"type": "diff", "path": dir.join("new.txt"), "oldText": null, "newText": "fresh\n"})]
+        vec![json!({"type": "diff", "path": dir.join("new.txt").display().to_string(), "oldText": null, "newText": "fresh\n"})]
     );
     // The next cell measures from the last picture, and diffs a file seen before against its text then.
     std::fs::write(dir.join("edit.txt"), "v3 even longer").unwrap();
@@ -349,7 +350,7 @@ fn cli_acp_cell_changes_between_pictures() {
     assert_eq!(
         changes.diffs,
         vec![
-            json!({"type": "diff", "path": dir.join("edit.txt"), "oldText": "v2 longer", "newText": "v3 even longer"})
+            json!({"type": "diff", "path": dir.join("edit.txt").display().to_string(), "oldText": "v2 longer", "newText": "v3 even longer"})
         ]
     );
     assert_eq!(tracker.cell_ended(&dir), FileChanges::default());

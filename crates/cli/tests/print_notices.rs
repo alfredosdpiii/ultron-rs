@@ -4,9 +4,9 @@
 //! the run (after the file's size before it), each once.
 
 use cli::print_mode::route_notices;
-use serde_json::json;
 
-fn assistant(text: &str, notice: Option<&str>) -> serde_json::Value {
+
+fn assistant(text: &str, notice: Option<&str>) -> ultron_json::JsonValue {
     let diagnostics = notice.map_or(
         json!([]),
         |n| json!([{"type": "claude_subscription_route", "timestamp": 1, "details": {"route": "api", "notice": n}}]),
@@ -17,7 +17,7 @@ fn assistant(text: &str, notice: Option<&str>) -> serde_json::Value {
 
 #[test]
 fn cli_print_route_notices_are_read_from_the_runs_new_messages_once() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
     let old = "Claude subscription limit reached; using API credits until 2026-09-21T15:13:20.000Z";
     let header = json!({"kind": "header", "id": "s"}).to_string();

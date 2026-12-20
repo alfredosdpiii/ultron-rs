@@ -3,6 +3,10 @@
 //! editor, footer, slash commands, selectors) on the `tui` crate. It renders plain view data and talks to its
 //! session through [`lane::LaneCommand`]s and [`lane::LaneEvent`]s; it never links the engine.
 
+#[macro_use]
+mod json_macro;
+mod json_ext;
+
 pub mod agent_hub;
 pub mod api_key_login;
 pub mod app;

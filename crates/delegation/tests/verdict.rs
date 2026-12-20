@@ -1,46 +1,68 @@
 //! Replays fixtures/verdict.json (recorded by fixtures/generate-verdict.mjs from verdict.ts): validateVerdict,
 //! isConcreteEvidence, workspacePath and verdictTag give the same verdicts, problems, paths and tags.
 
-use delegation::verdict::{is_concrete_evidence, left_items, validate_verdict, verdict_tag, workspace_path};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use delegation::verdict::{
+    is_concrete_evidence, left_items, validate_verdict, verdict_tag, workspace_path,
+};
 use std::path::Path;
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/verdict.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 #[test]
 fn delegation_validate_verdict_matches_typescript() {
-    for case in fixture()["validate"].as_array().unwrap() {
-        let actual = match validate_verdict(case["payload"].as_object().unwrap(), case["workspace"].as_str()) {
+    for case in fixture().at("validate").as_array().unwrap() {
+        let actual = match validate_verdict(
+            case.at("payload").as_object().unwrap(),
+            case.at("workspace").as_str(),
+        ) {
             Ok(verdict) => json!({ "verdict": verdict }),
             Err(problems) => json!({ "problems": problems }),
         };
-        assert_eq!(actual.to_string(), case["result"].to_string(), "{}", case["payload"]);
+        assert_eq!(
+            actual.to_string(),
+            case.at("result").to_string(),
+            "{}",
+            case.at("payload")
+        );
     }
 }
 
 #[test]
 fn delegation_concrete_evidence_matches_typescript() {
-    for case in fixture()["concrete"].as_array().unwrap() {
-        let text = case["text"].as_str().unwrap();
-        assert_eq!(is_concrete_evidence(text), case["concrete"] == true, "{text:?}");
+    for case in fixture().at("concrete").as_array().unwrap() {
+        let text = case.at("text").as_str().unwrap();
+        assert_eq!(
+            is_concrete_evidence(text),
+            case.at("concrete").as_bool() == Some(true),
+            "{text:?}"
+        );
     }
 }
 
 #[test]
 fn delegation_workspace_path_matches_typescript() {
-    for case in fixture()["paths"].as_array().unwrap() {
-        let actual = workspace_path(case["path"].as_str().unwrap(), case["workspace"].as_str());
-        assert_eq!(actual.as_deref(), case["result"].as_str(), "{case}");
+    for case in fixture().at("paths").as_array().unwrap() {
+        let actual = workspace_path(
+            case.at("path").as_str().unwrap(),
+            case.at("workspace").as_str(),
+        );
+        assert_eq!(actual.as_deref(), case.at("result").as_str(), "{case}");
     }
 }
 
 #[test]
 fn delegation_verdict_tag_matches_typescript() {
-    for case in fixture()["tags"].as_array().unwrap() {
-        assert_eq!(verdict_tag(&case["result"]).as_deref(), case["tag"].as_str(), "{case}");
+    for case in fixture().at("tags").as_array().unwrap() {
+        assert_eq!(
+            verdict_tag(case.at("result")).as_deref(),
+            case.at("tag").as_str(),
+            "{case}"
+        );
     }
 }
 
@@ -51,9 +73,9 @@ fn delegation_verdict_bounded_flattens_javascript_whitespace() {
     let payload = json!({"status": "a\u{85}b\u{feff}\u{feff}c"});
     let problems = validate_verdict(payload.as_object().unwrap(), None).unwrap_err();
     assert!(
-        problems
-            .iter()
-            .any(|i| i == "status must be \"passed\", \"failed\" or \"blocked\", not \"a\u{85}b c\""),
+        problems.iter().any(
+            |i| i == "status must be \"passed\", \"failed\" or \"blocked\", not \"a\u{85}b c\""
+        ),
         "{problems:?}"
     );
 }
@@ -67,13 +89,16 @@ fn delegation_verdict_keeps_left_items_and_tags_them() {
             .unwrap()
     };
     let verdict = validate_verdict(
-        &payload(json!(["  the retry path\n is untested ", "docs/api.md is stale"])),
+        &payload(json!([
+            "  the retry path\n is untested ",
+            "docs/api.md is stale"
+        ])),
         None,
     )
     .unwrap();
     assert_eq!(
-        verdict["left"],
-        json!(["the retry path is untested", "docs/api.md is stale"])
+        verdict.at("left"),
+        &json!(["the retry path is untested", "docs/api.md is stale"])
     );
     let result = json!({ "verdict": verdict, "check": { "outcome": "verified" } });
     assert_eq!(

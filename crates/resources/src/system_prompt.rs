@@ -1,9 +1,12 @@
-//! The structured system prompt (core/system-prompt.ts) and its rendered text (`getSystemMessageText`).
+//! The structured system prompt (`core/system-prompt.ts`) and its rendered text.
 
 use crate::context_files::ContextFile;
-use crate::skills::{Skill, bundled_skills_note, format_always_skills_for_prompt, format_skills_for_prompt};
+use crate::skills::Skill;
+use crate::skills::bundled_skills_note;
+use crate::skills::format_always_skills_for_prompt;
+use crate::skills::format_skills_for_prompt;
 
-/// Paths named in the `docs` section (config.ts `getReadmePath`, `getDocsPath`, `getExamplesPath`).
+/// Paths named in the `docs` section (`config.ts`).
 #[derive(Clone, Debug, Default)]
 pub struct DocPaths {
     pub readme: String,
@@ -11,7 +14,7 @@ pub struct DocPaths {
     pub examples: String,
 }
 
-/// `BuildSystemPromptOptions`, with TS defaults applied by `Default` (except `selected_tools`, see `new`).
+/// `BuildSystemPromptOptions`, with TS defaults applied by `Default` (except `selected_tools`).
 #[derive(Clone, Debug, Default)]
 pub struct BuildOptions {
     pub custom_prompt: Option<String>,
@@ -25,20 +28,19 @@ pub struct BuildOptions {
     pub context_files: Vec<ContextFile>,
     pub skills: Vec<Skill>,
     pub engineering: bool,
-    /// Top-level orchestrator mode: plan, delegate, monitor, and verify; never edit repository source files directly.
+    /// Top-level orchestrator mode: plan, delegate, monitor, and verify; never edit source files.
     pub orchestrator: bool,
-    /// Shared workstream folder path (`<repo>/.ultron/workstream`) for plans, PRDs, decisions, and handoffs.
+    /// Shared workstream folder path (`<repo>/.ultron/workstream`).
     pub workstream_dir: Option<String>,
-    /// Absolute path to `<bundled_skills>/pstack/rigor` so orchestrator briefs cite `worker.md` and playbooks.
+    /// Absolute path to `<bundled_skills>/pstack/rigor`.
     pub rigor_dir: Option<String>,
     pub include_harness_docs: bool,
     pub doc_paths: DocPaths,
     /// `getBundledSkillsDir()`: where bundled skills live, if any.
     pub bundled_skills_dir: Option<String>,
-    /// The persona's text (crate::persona), its own section after the context files and before the skills.
+    /// The persona's text (`crate::persona`), after context files and before skills.
     pub persona: Option<String>,
-    /// Engineering mode with the Rust guide: the model uses the bundled skills on its own
-    /// ([`crate::skills::bundled_skills_note`]).
+    /// Engineering mode with the Rust guide: proactive bundled skills.
     pub proactive_skills: bool,
 }
 
@@ -54,34 +56,46 @@ impl BuildOptions {
     }
 }
 
-/// Ordered (name, text) sections; `preamble` is untagged, every other one wrapped in `<name>` tags.
+/// Ordered (name, text) sections; `preamble` is untagged, others wrapped in `<name>` tags.
 pub type Sections = Vec<(String, String)>;
 
 fn lookup<'a, T>(pairs: &'a [(String, T)], name: &str) -> Option<&'a T> {
-    pairs.iter().find(|(key, _)| key == name).map(|(_, value)| value)
+    pairs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
 }
 
 fn valid_section_name(name: &str) -> bool {
     let mut bytes = name.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'_'
+                || byte == b'-'
+        })
 }
 
 fn add_rule(rules: &mut Vec<String>, rule: &str) {
     let rule = rule.trim();
-    if !rule.is_empty() && !rules.iter().any(|r| r == rule) {
+    if !rule.is_empty() && !rules.iter().any(|existing| existing == rule) {
         rules.push(rule.to_string());
     }
 }
 
 fn shell_file_ops_rule(selected_tools: &[String]) -> Option<&'static str> {
-    let has = |name: &str| selected_tools.iter().any(|t| t == name);
+    let has = |name: &str| selected_tools.iter().any(|tool| tool == name);
     if has("grep") || has("find") || has("ls") {
         return None;
     }
     match (has("bash"), has("powershell")) {
-        (true, true) => Some("Use bash or PowerShell for file operations like listing, searching, and finding files"),
-        (false, true) => Some("Use PowerShell for file operations like listing, searching, and finding files"),
+        (true, true) => {
+            Some("Use bash or PowerShell for file operations like listing, searching, and finding files")
+        }
+        (false, true) => {
+            Some("Use PowerShell for file operations like listing, searching, and finding files")
+        }
         (true, false) => Some("Use bash for file operations like ls, rg, find"),
         (false, false) => None,
     }
@@ -133,9 +147,9 @@ fn effective_skills(options: &BuildOptions) -> Vec<Skill> {
     options
         .skills
         .iter()
-        .map(|s| Skill {
+        .map(|skill| Skill {
             always_on_content: None,
-            ..s.clone()
+            ..skill.clone()
         })
         .collect()
 }
@@ -145,7 +159,8 @@ fn format_tools_section(options: &BuildOptions) -> String {
         .selected_tools
         .iter()
         .filter_map(|name| {
-            let snippet = lookup(&options.tool_snippets, name).filter(|s| !s.is_empty())?;
+            let snippet =
+                lookup(&options.tool_snippets, name).filter(|text| !text.is_empty())?;
             Some(format!("- {name}: {snippet}"))
         })
         .collect();
@@ -156,7 +171,8 @@ fn format_tools_section(options: &BuildOptions) -> String {
     };
     if options.include_harness_docs {
         format!(
-            "{tools}\n\nIn addition to the tools above, you may have access to other custom tools depending on the project."
+            "{tools}\n\nIn addition to the tools above, you may have access to other \
+             custom tools depending on the project."
         )
     } else {
         tools
@@ -164,21 +180,43 @@ fn format_tools_section(options: &BuildOptions) -> String {
 }
 
 fn format_docs_section(doc_paths: &DocPaths) -> String {
-    let DocPaths { readme, docs, examples } = doc_paths;
+    let DocPaths {
+        readme,
+        docs,
+        examples,
+    } = doc_paths;
     format!(
-        "Ultron documentation (read only when the user asks about Ultron itself, its SDK, extensions, themes, skills, or TUI):
-- Main documentation: {readme}
-- Additional docs: {docs}
-- Examples: {examples} (extensions, custom tools, SDK)
-- When reading Ultron docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory
-- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), Ultron packages (docs/packages.md), environment variables (docs/environment-variables.md)
-- When working on Ultron topics, read the docs and examples, and follow .md cross-references before implementing
-- Always read Ultron .md files completely and follow links to related docs (e.g., tui.md for TUI API details)"
+        concat!(
+            "Ultron documentation (read only when the user asks about Ultron itself, ",
+            "its SDK, extensions, themes, skills, or TUI):\n",
+            "- Main documentation: {readme}\n",
+            "- Additional docs: {docs}\n",
+            "- Examples: {examples} (extensions, custom tools, SDK)\n",
+            "- When reading Ultron docs or examples, resolve docs/... under Additional ",
+            "docs and examples/... under Examples, not the current working directory\n",
+            "- When asked about: extensions (docs/extensions.md, examples/extensions/), ",
+            "themes (docs/themes.md), skills (docs/skills.md), prompt templates ",
+            "(docs/prompt-templates.md), TUI components (docs/tui.md), keybindings ",
+            "(docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers ",
+            "(docs/custom-provider.md), adding models (docs/models.md), Ultron packages ",
+            "(docs/packages.md), environment variables (docs/environment-variables.md)\n",
+            "- When working on Ultron topics, read the docs and examples, and follow .md ",
+            "cross-references before implementing\n",
+            "- Always read Ultron .md files completely and follow links to related docs ",
+            "(e.g., tui.md for TUI API details)"
+        ),
+        readme = readme,
+        docs = docs,
+        examples = examples,
     )
 }
 
 fn add_preamble_sections(out: &mut Sections, options: &BuildOptions) {
-    if let Some(custom) = options.custom_prompt.as_deref().filter(|p| !p.is_empty()) {
+    if let Some(custom) = options
+        .custom_prompt
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
         set(out, "preamble", custom.to_string());
         return;
     }
@@ -204,46 +242,55 @@ fn add_preamble_sections(out: &mut Sections, options: &BuildOptions) {
     }
 }
 
-pub fn format_orchestrator_section(workstream_dir: Option<&str>, rigor_dir: Option<&str>) -> String {
+pub fn format_orchestrator_section(
+    workstream_dir: Option<&str>,
+    rigor_dir: Option<&str>,
+) -> String {
     let workspace = workstream_dir.unwrap_or(".ultron/workstream");
     let rigor = rigor_dir.unwrap_or("pstack/rigor");
     let pstack = rigor.strip_suffix("/rigor").unwrap_or("pstack");
     format!(
         concat!(
             "You are the top-level Orchestrator running the full pstack rigor protocol. ",
-            "You own the program, never the code: plan, decompose, delegate, drain completions ",
-            "on events, independently verify, merge, and escalate only true blockers or approvals.\n",
-            "- Hard boundary: repo writes and file-writing shell commands are blocked on root.\n",
-            "- Shared workstream folder: `{workspace}` (`ULTRON_WORKSTREAM_DIR` for all workers). ",
-            "Keep standing orders, PRDs, plans, data-shape sketches, decisions, and verdict ",
-            "records here as the single source of truth.\n",
-            "- Step 0 (Model router): `state[\"models\"]` (`code`, `hard`, `judgment`) is pre-seeded ",
-            "from `rlm.roles`; fill any missing role via `rlm.find_models` and match `thinking=`.\n",
+            "You own the program, never the code: plan, decompose, delegate, drain ",
+            "completions on events, independently verify, merge, and escalate only true ",
+            "blockers or approvals.\n",
+            "- Hard boundary: repo writes and file-writing shell commands are blocked on ",
+            "root.\n",
+            "- Shared workstream folder: `{workspace}` (`ULTRON_WORKSTREAM_DIR` for all ",
+            "workers). Keep standing orders, PRDs, plans, data-shape sketches, decisions, ",
+            "and verdict records here as the single source of truth.\n",
+            "- Step 0 (Model router): `state[\"models\"]` (`code`, `hard`, `judgment`) ",
+            "is pre-seeded from `rlm.roles`; fill any missing role via `rlm.find_models` ",
+            "and match `thinking=`.\n",
             "- Step 1 (Plan, data shape, pin-first): write the plan and named data shape ",
-            "(`{pstack}/architect/SKILL.md` for nontrivial work) in `{workspace}`. For refactors ",
-            "or risky edits, require the first unit to pin behavior (contract/equivalence test) ",
-            "and subtract dead weight before reshaping.\n",
-            "- Step 2 (Owner workers): delegate code edits to isolated worktree owners via ",
-            "`rlm.spawn(brief, name=..., worktree=True, role=\"code\"|\"hard\")` ",
+            "(`{pstack}/architect/SKILL.md` for nontrivial work) in `{workspace}`. For ",
+            "refactors or risky edits, require the first unit to pin behavior ",
+            "(contract/equivalence test) and subtract dead weight before reshaping.\n",
+            "- Step 2 (Owner workers): delegate code edits to isolated worktree owners ",
+            "via `rlm.spawn(brief, name=..., worktree=True, role=\"code\"|\"hard\")` ",
             "or `workflows.run`. Every worker brief MUST open with ",
             "`Read {rigor}/worker.md before anything else.`, then goal, scope, ",
-            "`ULTRON_WORKSTREAM_DIR`, matching playbook (`{rigor}/playbooks/<name>.md`), and ",
-            "acceptance bar. Send fix rounds and retries to fresh children by default.\n",
-            "- Step 3 (Mandatory pre-merge & Independent Verifier gate): never ship on an owner's ",
-            "word or green CI alone. Before merging any code change (wording-only excepted): ",
-            "(a) run Comment Sicko (`{pstack}/no-comments/SKILL.md`) via `rlm.map` on changed ",
-            "files; (b) run `{pstack}/blast-radius/SKILL.md` if callers or shared state lie ",
-            "outside the diff; (c) spawn an independent Verifier/Validator child (did not write ",
-            "the code) with `role=\"judgment\"` (different family where available) ",
-            "and a head-SHA `contract` that re-runs gates and proves load-bearing behavior on ",
-            "the real surface (tmux for CLI/TUI, browser MCP for web UI, or repo `verify-*` skill), ",
-            "returning `PASS`, `PASS+NOTES`, or `FAIL` (trust only `result[\"check\"][\"outcome\"] == \"verified\"`). ",
-            "Call `rlm.write_verifier_receipt(verdict, evidence)` to record ",
-            "`<git_dir>/ultron-review/verifier-receipt.json` before `gh pr merge` (structurally enforced).\n",
-            "- Step 4 (Shipping & cadence): follow `{rigor}/playbooks/orchestrate.md` and ",
-            "`{rigor}/playbooks/shipping.md`. Drain completions via `rlm.progress()` (never poll), ",
-            "verify trunk impact / `git patch-id` before merging, require verifier proof + root ",
-            "countersign to loosen any gate, and report status per `{pstack}/ketchup/SKILL.md`."
+            "`ULTRON_WORKSTREAM_DIR`, matching playbook (`{rigor}/playbooks/<name>.md`), ",
+            "and acceptance bar. Send fix rounds and retries to fresh children by default.\n",
+            "- Step 3 (Mandatory pre-merge & Independent Verifier gate): never ship on an ",
+            "owner's word or green CI alone. Before merging any code change (wording-only ",
+            "excepted): (a) run Comment Sicko (`{pstack}/no-comments/SKILL.md`) via ",
+            "`rlm.map` on changed files; (b) run `{pstack}/blast-radius/SKILL.md` if ",
+            "callers or shared state lie outside the diff; (c) spawn an independent ",
+            "Verifier/Validator child (did not write the code) with `role=\"judgment\"` ",
+            "(different family where available) and a head-SHA `contract` that re-runs ",
+            "gates and proves load-bearing behavior on the real surface (tmux for CLI/TUI, ",
+            "browser MCP for web UI, or repo `verify-*` skill), returning `PASS`, ",
+            "`PASS+NOTES`, or `FAIL` (trust only `result[\"check\"][\"outcome\"] == ",
+            "\"verified\"`). Call `rlm.write_verifier_receipt(verdict, evidence)` to ",
+            "record `<git_dir>/ultron-review/verifier-receipt.json` before `gh pr merge` ",
+            "(structurally enforced).\n",
+            "- Step 4 (Shipping & cadence): follow `{rigor}/playbooks/orchestrate.md` ",
+            "and `{rigor}/playbooks/shipping.md`. Drain completions via `rlm.progress()` ",
+            "(never poll), verify trunk impact / `git patch-id` before merging, require ",
+            "verifier proof + root countersign to loosen any gate, and report status per ",
+            "`{pstack}/ketchup/SKILL.md`."
         ),
         workspace = workspace,
         rigor = rigor,
@@ -265,15 +312,19 @@ fn format_skills_section(skills: &[Skill], options: &BuildOptions) -> Option<Str
     }
     let tool = ["read", "bash", "rlm"]
         .into_iter()
-        .find(|tool| options.selected_tools.iter().any(|t| t == tool))?;
+        .find(|name| options.selected_tools.iter().any(|selected| selected == name))?;
     let parts = [
         format_always_skills_for_prompt(skills),
         format_skills_for_prompt(skills, tool).trim().to_string(),
-        bundled_skills_note(skills, options.bundled_skills_dir.as_deref(), options.proactive_skills),
+        bundled_skills_note(
+            skills,
+            options.bundled_skills_dir.as_deref(),
+            options.proactive_skills,
+        ),
     ];
     let text = parts
         .into_iter()
-        .filter(|p| !p.is_empty())
+        .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
     (!text.is_empty()).then_some(text)
@@ -304,14 +355,17 @@ pub fn build_system_prompt_sections(options: &BuildOptions) -> Result<Sections, 
             format_context_files(&options.context_files),
         );
     }
-    if let Some(persona) = options.persona.as_deref().filter(|p| !p.is_empty()) {
+    if let Some(persona) = options.persona.as_deref().filter(|text| !text.is_empty()) {
         set(&mut out, "persona", crate::persona::section_text(persona));
     }
     if options.orchestrator {
         set(
             &mut out,
             "orchestrator",
-            format_orchestrator_section(options.workstream_dir.as_deref(), options.rigor_dir.as_deref()),
+            format_orchestrator_section(
+                options.workstream_dir.as_deref(),
+                options.rigor_dir.as_deref(),
+            ),
         );
     }
     if let Some(text) = format_skills_section(&skills, options) {
@@ -326,7 +380,7 @@ pub fn build_system_prompt_sections(options: &BuildOptions) -> Result<Sections, 
     Ok(out.into_iter().map(wrap_section).collect())
 }
 
-/// `buildSystemPrompt`: a forced prompt as is, else the sections joined as the system message replays them.
+/// `buildSystemPrompt`: a forced prompt as is, else the sections joined as rendered.
 pub fn build_system_prompt(options: &BuildOptions, force: Option<&str>) -> Result<String, String> {
     if let Some(force) = force {
         return Ok(force.to_string());
@@ -335,7 +389,7 @@ pub fn build_system_prompt(options: &BuildOptions, force: Option<&str>) -> Resul
     Ok(sections
         .into_iter()
         .map(|(_, text)| text)
-        .filter(|t| !t.is_empty())
+        .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n"))
 }

@@ -3,7 +3,10 @@
 //! more lanes, and a cell outliving its tool call is detached (its end arrives as an event) or cancelled (a parked
 //! cell keeps its kernel and variables; a busy one has its kernel killed).
 
-use delegation::host::{ChildRunner, CollectMode, Delegation, DelegationOptions, DetachedEnd, LaneCollect};
+use crate::common::JsonExt;
+use delegation::host::{
+    ChildRunner, CollectMode, Delegation, DelegationOptions, DetachedEnd, LaneCollect,
+};
 use kernel::{ExecutionResult, Kernel, KernelOptions, Status};
 use lanes::{CellEnd, CellOutcome, Lanes, LanesOptions};
 use std::path::{Path, PathBuf};
@@ -12,7 +15,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 /// Children started so far, and which gates are open.
@@ -44,7 +48,12 @@ impl Gates {
                 if run.signal.is_aborted() {
                     return Err("aborted".into());
                 }
-                state = gates.0.1.wait_timeout(state, Duration::from_millis(50)).unwrap().0;
+                state = gates
+                    .0
+                    .1
+                    .wait_timeout(state, Duration::from_millis(50))
+                    .unwrap()
+                    .0;
             }
             Ok(format!("reply-{index}"))
         })
@@ -52,7 +61,7 @@ impl Gates {
 }
 
 struct Root {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     host: Delegation,
     events: Receiver<DetachedEnd>,
     lanes: Lanes,
@@ -66,7 +75,10 @@ const HANG_GUARD: Duration = Duration::from_secs(120);
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "{what}: not reached in {HANG_GUARD:?}");
+        assert!(
+            Instant::now() < deadline,
+            "{what}: not reached in {HANG_GUARD:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -82,7 +94,7 @@ fn root_with_grace(collect: CollectMode, max_lanes: usize, cancel_grace: Duratio
 }
 
 fn root_per_lane(collect: LaneCollect, max_lanes: usize, cancel_grace: Duration) -> Root {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let gates = Gates::default();
     let mut options = DelegationOptions::new(gates.runner());
     options.collect = collect;
@@ -94,17 +106,24 @@ fn root_per_lane(collect: LaneCollect, max_lanes: usize, cancel_grace: Duration)
         create: Arc::new(move |_lane| {
             let mut options = KernelOptions::new(cwd.clone(), runtime());
             options.env = vec![
-                (config::paths::ENV_AGENT_DIR.into(), private.display().to_string()),
-                (config::paths::ENV_SERVER_DIR.into(), private.display().to_string()),
+                (
+                    config::paths::ENV_AGENT_DIR.into(),
+                    private.display().to_string(),
+                ),
+                (
+                    config::paths::ENV_SERVER_DIR.into(),
+                    private.display().to_string(),
+                ),
             ];
-            let null: Arc<dyn kernel::HostHandler> = Arc::new(
-                |_: &str, _: serde_json::Map<String, serde_json::Value>, _: &kernel::Signal| {
-                    Ok(serde_json::Value::Null)
-                },
-            );
+            let null: Arc<dyn kernel::HostHandler> =
+                Arc::new(|_: &str, _: ultron_json::JsonMap, _: &kernel::Signal| {
+                    Ok(ultron_json::JsonValue::Null)
+                });
             Kernel::new(options, null).map_err(|e| e.message().to_string())
         }),
-        handlers: Arc::new(move |lane, signal, park| Arc::new(handlers_host.cell_handler(lane, signal, park))),
+        handlers: Arc::new(move |lane, signal, park| {
+            Arc::new(handlers_host.cell_handler(lane, signal, park))
+        }),
         max_lanes,
         cancel_grace,
         pool: None,
@@ -162,18 +181,29 @@ fn delegation_host_collect_never_holds_a_cell() {
         )
     );
     // The non-waiting form reports the running child.
-    let poll = ok(&r.lanes, "main", "await rlm.host_request('rlm.results', {})");
-    assert_eq!(poll.result.unwrap(), format!("{{'results': [], 'running': ['{id}']}}"));
+    let poll = ok(
+        &r.lanes,
+        "main",
+        "await rlm.host_request('rlm.results', {})",
+    );
+    assert_eq!(
+        poll.result.unwrap(),
+        format!("{{'results': [], 'running': ['{id}']}}")
+    );
     // The same lane keeps serving cells while the child runs.
     assert_eq!(ok(&r.lanes, "main", "6 * 7").result.unwrap(), "42");
     // The host waits (between turns), and the end arrives as an event.
     assert_eq!(r.host.running("main"), vec![id.clone()]);
     r.gates.open(0);
     let event = r.events.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!(event.task["id"], id.as_str());
+    assert_eq!(event.task.at("id").as_str(), Some(id.as_str()));
     assert!(!event.awaited);
     assert!(r.host.running("main").is_empty());
-    let collected = ok(&r.lanes, "main", "(await rlm.collect([h]))[0]['result']['value']");
+    let collected = ok(
+        &r.lanes,
+        "main",
+        "(await rlm.collect([h]))[0]['result']['value']",
+    );
     assert_eq!(collected.result.unwrap(), "'reply-0'");
     r.lanes.close();
 }
@@ -183,7 +213,11 @@ fn delegation_host_collect_never_holds_a_cell() {
 #[test]
 fn delegation_parked_merge_detaches_and_other_lanes_run() {
     let r = root(CollectMode::Host, 2);
-    ok(&r.lanes, "main", "x = 41\nh = await rlm.spawn('brief', name='a')");
+    ok(
+        &r.lanes,
+        "main",
+        "x = 41\nh = await rlm.spawn('brief', name='a')",
+    );
     let started = Instant::now();
     let (cell, parked) = running(
         r.lanes
@@ -199,13 +233,25 @@ fn delegation_parked_merge_detaches_and_other_lanes_run() {
     // The parked lane refuses another cell; the root opens a second lane, which runs at once with its own state.
     assert_eq!(
         r.lanes.run("main", "1", BUDGET).unwrap_err(),
-        format!("REPL lane main is still running {cell}: cancel it, wait for its end, or run in another lane")
+        format!(
+            "REPL lane main is still running {cell}: cancel it, wait for its end, or run in another lane"
+        )
     );
-    assert_eq!(r.lanes.run("side", "1", BUDGET).unwrap_err(), "Unknown REPL lane: side");
+    assert_eq!(
+        r.lanes.run("side", "1", BUDGET).unwrap_err(),
+        "Unknown REPL lane: side"
+    );
     r.lanes.open("side").unwrap();
-    assert_eq!(ok(&r.lanes, "side", "'x' in globals()").result.unwrap(), "False");
+    assert_eq!(
+        ok(&r.lanes, "side", "'x' in globals()").result.unwrap(),
+        "False"
+    );
     // A cell can list lanes and cells; the parked one shows as parked and detached.
-    let cells = ok(&r.lanes, "side", "(await rlm.host_request('rlm.cells', {}))['cells']");
+    let cells = ok(
+        &r.lanes,
+        "side",
+        "(await rlm.host_request('rlm.cells', {}))['cells']",
+    );
     assert_eq!(
         cells.result.unwrap(),
         format!(
@@ -219,13 +265,19 @@ fn delegation_parked_merge_detaches_and_other_lanes_run() {
     // The child ends; the parked cell completes and its end arrives as an event, not as a tool result.
     r.gates.open(0);
     let end = r.ends.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!((end.cell.as_str(), end.lane.as_str()), (cell.as_str(), "main"));
+    assert_eq!(
+        (end.cell.as_str(), end.lane.as_str()),
+        (cell.as_str(), "main")
+    );
     assert_eq!(
         end.outcome.unwrap().stdout,
         "rlm.merge needs a working directory, and this session has none 42\n"
     );
     let event = r.events.recv_timeout(HANG_GUARD).unwrap();
-    assert!(event.awaited, "the child's end was awaited by the parked merge");
+    assert!(
+        event.awaited,
+        "the child's end was awaited by the parked merge"
+    );
     // The lane is free again, its state intact.
     assert_eq!(ok(&r.lanes, "main", "x").result.unwrap(), "41");
     r.lanes.close_lane("side").unwrap();
@@ -235,24 +287,46 @@ fn delegation_parked_merge_detaches_and_other_lanes_run() {
 #[test]
 fn delegation_cancel_parked_cell_keeps_kernel_state() {
     let r = root(CollectMode::Host, 2);
-    ok(&r.lanes, "main", "x = 7\nh = await rlm.spawn('brief', name='a')");
+    ok(
+        &r.lanes,
+        "main",
+        "x = 7\nh = await rlm.spawn('brief', name='a')",
+    );
     let pid = r.lanes.kernel("main").unwrap().pid().unwrap();
     let (cell, parked) = running(
         r.lanes
-            .run("main", "await rlm.merge([h], require_verifier=False)", BUDGET)
+            .run(
+                "main",
+                "await rlm.merge([h], require_verifier=False)",
+                BUDGET,
+            )
             .unwrap(),
     );
     assert!(parked);
     let started = Instant::now();
-    let outcome = r.lanes.cancel(&cell, "user pressed escape").unwrap().unwrap();
-    assert!(started.elapsed() < HANG_GUARD, "the wait ends without the grace period");
+    let outcome = r
+        .lanes
+        .cancel(&cell, "user pressed escape")
+        .unwrap()
+        .unwrap();
+    assert!(
+        started.elapsed() < HANG_GUARD,
+        "the wait ends without the grace period"
+    );
     assert_eq!(outcome.status, Status::Error);
     let error = outcome.error.unwrap();
     assert_eq!(
         (error.ename.as_str(), error.evalue.as_str()),
-        ("RuntimeError", "rlm.merge was cancelled: user pressed escape")
+        (
+            "RuntimeError",
+            "rlm.merge was cancelled: user pressed escape"
+        )
     );
-    assert_eq!(r.lanes.kernel("main").unwrap().pid(), Some(pid), "same kernel process");
+    assert_eq!(
+        r.lanes.kernel("main").unwrap().pid(),
+        Some(pid),
+        "same kernel process"
+    );
     assert_eq!(ok(&r.lanes, "main", "x").result.unwrap(), "7");
     // No CellEnd event for a cancelled cell: the canceller has its outcome.
     assert!(r.ends.try_recv().is_err());
@@ -271,7 +345,10 @@ fn delegation_cell_outliving_its_budget_detaches_or_cancels() {
     ok(
         &r.lanes,
         "main",
-        &format!("import os, time\ny = 5\ngo = {:?}", go.display().to_string()),
+        &format!(
+            "import os, time\ny = 5\ngo = {:?}",
+            go.display().to_string()
+        ),
     );
     // Over budget: the caller detaches it; its end arrives on the channel. The cell runs until the test creates
     // `go`, so it is still running when detached.
@@ -302,7 +379,9 @@ fn delegation_cell_outliving_its_budget_detaches_or_cancels() {
             .unwrap(),
     );
     std::fs::write(&go, "").unwrap();
-    wait_until("the late cell ends", || r.lanes.list()[0]["cell"].is_null());
+    wait_until("the late cell ends", || {
+        r.lanes.list().idx(0).at("cell").is_null()
+    });
     let late = r.lanes.detach(&cell).unwrap().unwrap().unwrap();
     assert_eq!(late.result.unwrap(), "'late'");
     // Over budget and cancelled: a normal sleep is interrupted in-band, preserving the kernel PID and namespace.
@@ -342,10 +421,16 @@ fn delegation_cell_outliving_its_budget_detaches_or_cancels() {
         .unwrap();
     assert!(started.elapsed() < HANG_GUARD);
     assert_eq!(cancelled.unwrap_err(), "stop");
-    assert_eq!(ok(&r.lanes, "main", "'y' in globals()").result.unwrap(), "False");
+    assert_eq!(
+        ok(&r.lanes, "main", "'y' in globals()").result.unwrap(),
+        "False"
+    );
     assert!(r.ends.try_recv().is_err());
     assert_ne!(r.lanes.kernel("main").unwrap().pid(), Some(pid));
-    assert_eq!(r.lanes.cancel("cell-404", "x").unwrap_err(), "Unknown cell: cell-404");
+    assert_eq!(
+        r.lanes.cancel("cell-404", "x").unwrap_err(),
+        "Unknown cell: cell-404"
+    );
     r.lanes.close();
 }
 
@@ -365,7 +450,10 @@ fn delegation_cell_cancels_another_lanes_cell_but_not_itself() {
         "side",
         &format!("await rlm.host_request('rlm.cell.cancel', {{'cell': '{cell}'}})"),
     );
-    assert_eq!(reply.result.unwrap(), "{'cancelled': True, 'status': 'error'}");
+    assert_eq!(
+        reply.result.unwrap(),
+        "{'cancelled': True, 'status': 'error'}"
+    );
     let own = ok(
         &r.lanes,
         "side",
@@ -394,7 +482,11 @@ fn delegation_in_cell_collect_holds_the_cell_unparked_and_honours_timeout_ms() {
     );
     assert_eq!(r.host.collect_mode("main"), CollectMode::InCell);
     assert_eq!(r.host.collect_mode("other"), CollectMode::Host);
-    ok(&r.lanes, "main", "x = 41\nh = await rlm.spawn('brief', name='a')");
+    ok(
+        &r.lanes,
+        "main",
+        "x = 41\nh = await rlm.spawn('brief', name='a')",
+    );
     let id = r.host.running("main").pop().unwrap();
     // A bounded wait ends with the children still running named, and they keep running.
     let timed_out = ok(
@@ -418,7 +510,11 @@ fn delegation_in_cell_collect_holds_the_cell_unparked_and_honours_timeout_ms() {
         .unwrap();
     // While it waits the cell is neither parked nor detached.
     r.lanes.open("side").unwrap();
-    let cells = ok(&r.lanes, "side", "(await rlm.host_request('rlm.cells', {}))['cells']");
+    let cells = ok(
+        &r.lanes,
+        "side",
+        "(await rlm.host_request('rlm.cells', {}))['cells']",
+    );
     assert_eq!(
         cells.result.unwrap(),
         format!(

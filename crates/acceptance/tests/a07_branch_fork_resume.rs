@@ -16,7 +16,8 @@ use delegation::usage::UsageLedger;
 use kernel::Signal;
 use kernel_apis::memory::MemoryBackend;
 use kernel_apis::{MemoryApi, MemoryService, ProgressModule, worker_gate};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use services_support::{Host, Setup, build, rejects};
 use session_core::services::local::{Branch, LocalServices, LocalServicesModule};
 use session_core::services::{SessionValues, instruction_hook};
@@ -49,7 +50,7 @@ impl MemoryBackend for Backend {
     fn namespace(&self) -> String {
         "fake://hindsight/a07".into()
     }
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         json!({
             "session": [format!("ultron:session:{}", self.session)],
             "project": ["ultron:project:a07"],
@@ -60,7 +61,7 @@ impl MemoryBackend for Backend {
         .clone()
     }
     fn recall(&self, request: &Value, _: &Signal) -> Result<Value, String> {
-        let tags = request["tags"].as_array().cloned().unwrap_or_default();
+        let tags = request.at("tags").as_array().cloned().unwrap_or_default();
         let results: Vec<Value> = self
             .hindsight
             .documents
@@ -73,16 +74,16 @@ impl MemoryBackend for Backend {
         Ok(json!({ "results": results }))
     }
     fn retain(&self, request: &Value, _: &Signal) -> Result<Value, String> {
-        let item = &request["items"][0];
-        let id = item["document_id"].as_str().unwrap().to_string();
+        let item = &request.at("items").idx(0);
+        let id = item.at("document_id").as_str().unwrap().to_string();
         let mut documents = self.hindsight.documents.lock().unwrap();
         documents.retain(|d| d.id != id);
         documents.push(Document {
             id,
-            original_text: item["content"].as_str().unwrap().into(),
-            tags: item["tags"].as_array().cloned().unwrap_or_default(),
+            original_text: item.at("content").as_str().unwrap().into(),
+            tags: item.at("tags").as_array().cloned().unwrap_or_default(),
         });
-        let operation = request["operation_id"].as_str().unwrap().to_string();
+        let operation = request.at("operation_id").as_str().unwrap().to_string();
         self.hindsight
             .operations
             .lock()
@@ -129,7 +130,7 @@ fn step() -> Value {
 }
 
 struct Env {
-    root: tempfile::TempDir,
+    root: crate::common::temp::TempDir,
     repo: SessionRepo,
     hindsight: Hindsight,
     effects: Arc<Mutex<Vec<Value>>>,
@@ -143,7 +144,7 @@ struct Resumed {
 
 impl Env {
     fn new() -> Env {
-        let root = tempfile::Builder::new().prefix("ultron-a07-").tempdir().unwrap();
+        let root = crate::common::temp::Builder::new().prefix("ultron-a07-").tempdir().unwrap();
         let repo = SessionRepo::new(&root.path().join("sessions"), SystemClock::shared());
         Env {
             root,
@@ -234,9 +235,9 @@ impl Resumed {
                 json!({ "definition": "rlm-child@1", "input": { "prompt": prompt } }),
             )
             .unwrap();
-        let result = self.call("agents.result", json!({ "id": task["id"] })).unwrap();
-        assert_eq!(result["status"], "succeeded", "{result}");
-        (task["id"].as_str().unwrap().into(), self.host.last_prompt())
+        let result = self.call("agents.result", json!({ "id": task.at("id") })).unwrap();
+        assert_eq!(result.at("status"), "succeeded", "{result}");
+        (task.at("id").as_str().unwrap().into(), self.host.last_prompt())
     }
 
     fn learn(&self, lesson: &str) -> String {
@@ -251,21 +252,21 @@ impl Resumed {
                 "refinements.propose",
                 json!({
                     "kind": "instruction", "target": "instruction:rlm-child",
-                    "baseVersion": current["version"].as_u64().unwrap_or(0), "content": lesson,
+                    "baseVersion": current.at("version").as_u64().unwrap_or(0), "content": lesson,
                     "evidence": [{ "ref": format!("lesson:{lesson}") }],
                 }),
             )
             .unwrap();
-        self.call("refinements.activate", json!({ "id": proposal["id"] }))
+        self.call("refinements.activate", json!({ "id": proposal.at("id") }))
             .unwrap();
-        proposal["id"].as_str().unwrap().into()
+        proposal.at("id").as_str().unwrap().into()
     }
 
     fn snapshot(&self) -> Value {
         let status = self.call("agents.status", json!({})).unwrap();
         json!({
-            "tasks": status["tasks"],
-            "usage": status["usage"]["usage"],
+            "tasks": status.at("tasks"),
+            "usage": status.at("usage").at("usage"),
             "refinements": self.call("refinements.list", json!({})).unwrap(),
             "memory": self.call("memory.list", json!({})).unwrap(),
         })
@@ -277,11 +278,11 @@ impl Resumed {
 }
 
 fn texts(recall: &Value) -> Vec<String> {
-    recall["results"]
+    recall.at("results")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["text"].as_str().unwrap().to_string())
+        .map(|r| r.at("text").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -332,16 +333,16 @@ fn acceptance_a07_resume_after_restart_restores_tasks_definitions_lessons_progre
     let history = resumed
         .call("progress.history", json!({ "task_id": child_id }))
         .unwrap();
-    assert_eq!(history["receipts"].as_array().unwrap().len(), 1);
-    assert_eq!(history["receipts"][0]["summary"], "analysis written");
+    assert_eq!(history.at("receipts").as_array().unwrap().len(), 1);
+    assert_eq!(history.at("receipts").idx(0).at("summary"), "analysis written");
     let current = resumed
         .call(
             "refinements.current",
             json!({ "kind": "instruction", "target": "instruction:rlm-child" }),
         )
         .unwrap();
-    assert_eq!(current["id"], lesson_id.as_str());
-    assert_eq!(current["content"], "Always check empty inputs.");
+    assert_eq!(current.at("id"), lesson_id.as_str());
+    assert_eq!(current.at("content"), "Always check empty inputs.");
     assert!(resumed.run_child("again").1.contains("Always check empty inputs."));
     let recalled = resumed
         .call(
@@ -349,10 +350,10 @@ fn acceptance_a07_resume_after_restart_restores_tasks_definitions_lessons_progre
             json!({ "query": "launcher", "taskId": "after-resume" }),
         )
         .unwrap();
-    let results = recalled["results"].as_array().unwrap();
+    let results = recalled.at("results").as_array().unwrap();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["id"], remembered["memoryId"]);
-    assert_eq!(results[0]["text"], "The launcher lives in bin/pi");
+    assert_eq!(results[0].at("id"), remembered.at("memoryId"));
+    assert_eq!(results[0].at("text"), "The launcher lives in bin/pi");
     resumed.close();
 }
 
@@ -437,7 +438,7 @@ fn acceptance_a07_a_fork_starts_from_the_source_state_then_lessons_written_on_ei
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["id"].as_str().unwrap().to_string())
+        .map(|r| r.at("id").as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids, [shared_lesson, source_lesson.clone()]);
     assert_eq!(
@@ -446,7 +447,7 @@ fn acceptance_a07_a_fork_starts_from_the_source_state_then_lessons_written_on_ei
                 "refinements.current",
                 json!({ "kind": "instruction", "target": "instruction:rlm-child" })
             )
-            .unwrap()["id"],
+            .unwrap().at("id"),
         source_lesson.as_str()
     );
     final_source.close();
@@ -479,7 +480,7 @@ fn acceptance_a07_rolling_back_a_lesson_on_one_branch_before_a_restart_does_not_
                 "refinements.current",
                 json!({ "kind": "instruction", "target": "instruction:rlm-child" })
             )
-            .unwrap()["id"],
+            .unwrap().at("id"),
         base.as_str()
     );
     assert!(
@@ -535,7 +536,7 @@ impl Lane {
             .branch_entries("main")
             .unwrap()
             .iter()
-            .map(|entry| entry["id"].as_str().unwrap().to_string())
+            .map(|entry| entry.at("id").as_str().unwrap().to_string())
             .collect();
         Branch {
             anchor: self.tip(),
@@ -565,7 +566,7 @@ fn acceptance_a07_a_lesson_from_an_abandoned_branch_never_applies_after_navigati
             json!({ "kind": "instruction", "target": "instruction:correctness-reviewer" }),
             on,
         )
-        .unwrap()["content"]
+        .unwrap().at("content")
             .as_str()
             .map(str::to_string)
     };
@@ -577,7 +578,7 @@ fn acceptance_a07_a_lesson_from_an_abandoned_branch_never_applies_after_navigati
             &services,
         )
         .unwrap();
-        call("refinements.activate", json!({ "id": proposed["id"] }), &services).unwrap();
+        call("refinements.activate", json!({ "id": proposed.at("id") }), &services).unwrap();
     };
 
     lane.prompt("first question");
@@ -607,8 +608,8 @@ fn acceptance_a07_a_lesson_from_an_abandoned_branch_never_applies_after_navigati
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["content"] == "Lesson learned on branch A.")
-        .unwrap()["id"]
+        .find(|r| r.at("content") == "Lesson learned on branch A.")
+        .unwrap().at("id")
         .clone();
     call("refinements.rollback", json!({ "id": lesson_a }), &services).unwrap();
     assert_eq!(current(&services), None);

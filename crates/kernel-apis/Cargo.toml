@@ -1,36 +1,32 @@
 [package]
 name = "ultron-kernel-apis"
 version.workspace = true
-description = "Host operations behind the thin Python kernel APIs: code skills and the skill catalog, memory, hints, images"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "kernel_apis"
 
 [dependencies]
-ai = { package = "ultron-ai", path = "../ai", version = "=1.0.2" }
-base64 = "=0.23.1"
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-fancy-regex = "=0.19.2"
-host = { package = "ultron-host", path = "../host", version = "=1.0.2" }
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
-memory-log = { package = "ultron-memory-log", path = "../memory-log", version = "=1.0.2" }
-model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
-protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
-resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-session-journal = { package = "ultron-session-journal", path = "../session-journal", version = "=1.0.2" }
-telemetry = { package = "ultron-telemetry", path = "../telemetry", version = "=1.0.2" }
-tempfile = "=3.27.0"
-tokio = { version = "=1.53.2", features = ["rt", "time"] }
-yaml-rust2 = "=0.13.0"
+ai = { package = "ultron-ai", path = "../ai" }
+config = { package = "ultron-config", path = "../config" }
+host = { package = "ultron-host", path = "../host" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+kernel = { package = "ultron-kernel", path = "../kernel" }
+memory-log = { package = "ultron-memory-log", path = "../memory-log" }
+model-scope = { package = "ultron-model-scope", path = "../model-scope" }
+proc_shim = { path = "../../ffi/proc_shim" }
+protocol = { package = "ultron-protocol", path = "../protocol" }
+resources = { package = "ultron-resources", path = "../resources" }
+session-journal = { package = "ultron-session-journal", path = "../session-journal" }
+signals = { package = "ultron-signals", path = "../signals" }
+telemetry = { package = "ultron-telemetry", path = "../telemetry" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_encoding = { path = "../../libs/ultron_encoding" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+ultron_sqlite = { path = "../../libs/ultron_sqlite" }
 
 [lints]
 workspace = true

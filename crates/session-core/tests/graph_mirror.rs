@@ -1,11 +1,12 @@
 //! The Neo4j mirror and memorantado's memory relations: the statements sent, their parameters and credentials,
 //! errors as text, and memorantado read page by page, without writing to it.
 
+use crate::common::JsonExt;
 use crate::graph_fakes::{FakeHttp, password, serve};
 use config::keys::{Neo4jSettings, neo4j_settings};
 use kernel::Signal;
 use knowledge::relations::{Kind, Relation};
-use serde_json::json;
+
 use session_core::graph::Neo4j;
 use std::sync::Arc;
 
@@ -48,7 +49,7 @@ fn neo4j(http: &Arc<FakeHttp>, with_password: bool) -> Neo4j {
 
 #[test]
 fn graph_settings_read_neo4j_only_when_its_url_is_set() {
-    let none = serde_json::Map::new();
+    let none = ultron_json::JsonMap::new();
     assert_eq!(neo4j_settings(&none), None);
     let set = settings("http://h:7474");
     assert_eq!(
@@ -97,10 +98,10 @@ fn graph_relations_are_merged_one_statement_per_kind_with_basic_auth() {
             .0
             .contains("[r:READS_CONFIG {repo: $repo, path: row.path, line: row.line}]")
     );
-    assert_eq!(statements[0].1["rows"].as_array().unwrap().len(), 2);
-    assert_eq!(statements[0].1["rows"][0]["evidence"], "repo://src/lib.rs#L4");
+    assert_eq!(statements[0].1.at("rows").as_array().unwrap().len(), 2);
+    assert_eq!(statements[0].1.at("rows").idx(0).at("evidence").as_str(), Some("repo://src/lib.rs#L4"));
     assert_eq!(
-        (statements[0].1["repo"].clone(), statements[0].1["rev"].clone()),
+        (statements[0].1.at("repo").clone(), statements[0].1.at("rev").clone()),
         (json!("local:/r"), json!("abc"))
     );
     assert!(statements[1].0.contains("TOUCHES_TABLE") && statements[1].0.contains(":Table"));
@@ -183,7 +184,7 @@ fn graph_replacing_a_repository_clears_it_first_and_drops_lone_nodes_after() {
 #[test]
 fn graph_memorantado_is_read_page_by_page_and_mirrored_with_its_links() {
     let http = Arc::new(FakeHttp::default());
-    let mut memories: Vec<serde_json::Value> = (1..=501)
+    let mut memories: Vec<ultron_json::JsonValue> = (1..=501)
         .map(|id| {
             json!({"id": id, "status": "active", "kind": "fact", "subject": "s", "content": "x".repeat(400),
             "tags": ["project:shop"], "key": null})
@@ -193,7 +194,7 @@ fn graph_memorantado_is_read_page_by_page_and_mirrored_with_its_links() {
         json!({"id": 600, "status": "superseded", "kind": "convention", "subject": "tests",
         "content": "old", "tags": [], "key": "k"}),
     );
-    memories[0]["supersedesId"] = json!(600);
+    memories[0].set("supersedesId", json!(600));
     *http.memories.lock().unwrap() = memories;
     *http.conflicts.lock().unwrap() = vec![
         json!({"id": 1, "memoryId": 2, "conflictingId": 3, "reason": "exclusive",
@@ -237,11 +238,9 @@ fn graph_memorantado_is_read_page_by_page_and_mirrored_with_its_links() {
     );
     // 502 memories in batches of 500, then one statement for each kind of link.
     assert_eq!(statements.len(), 5);
-    assert_eq!(statements[1].1["rows"].as_array().unwrap().len(), 500);
+    assert_eq!(statements[1].1.at("rows").as_array().unwrap().len(), 500);
     assert!(statements[3].0.contains("CREATE (a)-[:SUPERSEDES]->(b)"));
-    assert_eq!(
-        statements[4].1["rows"][0],
-        json!({"from": 2, "to": 3, "reason": "exclusive"})
+    assert_eq!(*(statements[4].1.at("rows").idx(0)), json!({"from": 2, "to": 3, "reason": "exclusive"})
     );
 }
 
@@ -267,6 +266,6 @@ fn graph_neo4j_over_http_posts_the_query_api() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, "/db/neo4j/query/v2");
     assert!(seen[0].1.starts_with("Basic "));
-    assert!(seen[0].2["statement"].as_str().unwrap().contains("SERVES_ROUTE"));
-    assert_eq!(seen[0].2["parameters"]["rows"][0]["object"], "GET /health");
+    assert!(seen[0].2.at("statement").as_str().unwrap().contains("SERVES_ROUTE"));
+    assert_eq!(seen[0].2.at("parameters").at("rows").idx(0).at("object").as_str(), Some("GET /health"));
 }

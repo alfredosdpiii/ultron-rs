@@ -1,5 +1,6 @@
 //! Pure-Rust local `MemoryBackend` backed by `ultron-memory-log` (L0 hot cache, L1 BM25 index, L2 JSONL event log).
 
+use crate::json_ext::JsonExt;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -9,7 +10,7 @@ use kernel::Signal;
 use kernel_apis::MemoryBackend;
 use kernel_apis::memory::{ErrorCode, worker_scope_tags};
 use memory_log::{CacheEntry, Event, EventRef, MemoryStore, NewEvent, SearchHit};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 const MEMORY_SESSION_ID: &str = "ultron-memory";
 const RECALL_LIMIT: usize = 24;
@@ -41,7 +42,7 @@ struct TagFilter {
 impl TagFilter {
     fn from_request(request: &Value) -> Self {
         let requested = string_array(request.get("tags"));
-        let exact = request["tags_match"].as_str() == Some("exact");
+        let exact = request.at("tags_match").as_str() == Some("exact");
         let global_tag = requested.iter().find(|tag| tag.starts_with("ultron:global:")).cloned();
         Self {
             requested,
@@ -76,12 +77,12 @@ struct ResolvedRecord {
 pub struct MemoryLogBackend {
     root: PathBuf,
     store: Arc<Mutex<MemoryStore>>,
-    filters: Map<String, Value>,
+    filters: Map,
 }
 
 impl MemoryLogBackend {
     /// Opens (or reuses the process-shared handle for) a `MemoryStore` at `root`.
-    pub fn open(root: impl AsRef<Path>, scope_tags: Map<String, Value>) -> Result<Self, String> {
+    pub fn open(root: impl AsRef<Path>, scope_tags: Map) -> Result<Self, String> {
         let root = root.as_ref().to_path_buf();
         let store = shared_store(&root)?;
         Ok(Self {
@@ -98,16 +99,16 @@ impl MemoryLogBackend {
     }
 
     fn retain_item(&self, store: &mut MemoryStore, item: &Value, now_ms: i64) -> Result<(), String> {
-        let content = item["content"]
+        let content = item.at("content")
             .as_str()
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
-        let doc_id = item["document_id"]
+        let doc_id = item.at("document_id")
             .as_str()
             .filter(|id| !id.is_empty())
             .unwrap_or("unnamed");
-        let update_mode = item["update_mode"].as_str().unwrap_or("replace");
+        let update_mode = item.at("update_mode").as_str().unwrap_or("replace");
         let tags = item.get("tags").cloned().unwrap_or_else(|| json!([]));
         let metadata = item.get("metadata").cloned().unwrap_or_else(|| json!({}));
 
@@ -181,7 +182,7 @@ impl MemoryBackend for MemoryLogBackend {
         format!("memory-log://{}", self.root.display())
     }
 
-    fn scope_tags(&self) -> Map<String, Value> {
+    fn scope_tags(&self) -> Map {
         self.filters.clone()
     }
 
@@ -194,7 +195,7 @@ impl MemoryBackend for MemoryLogBackend {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
 
-        let query = request["query"].as_str().unwrap_or_default().trim();
+        let query = request.at("query").as_str().unwrap_or_default().trim();
         if query.is_empty() {
             return Ok(json!({"results": []}));
         }
@@ -237,7 +238,7 @@ impl MemoryBackend for MemoryLogBackend {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
 
-        let items = request["items"]
+        let items = request.at("items")
             .as_array()
             .filter(|items| !items.is_empty())
             .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
@@ -348,11 +349,11 @@ impl MemoryBackend for MemoryLogBackend {
         if signal.is_aborted() {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
-        let query = request["query"].as_str().unwrap_or_default().trim();
+        let query = request.at("query").as_str().unwrap_or_default().trim();
         if query.is_empty() {
             return Ok(json!({"text": ""}));
         }
-        let max_tokens = request["max_tokens"].as_u64().unwrap_or(1024).clamp(64, 4096) as usize;
+        let max_tokens = request.at("max_tokens").as_u64().unwrap_or(1024).clamp(64, 4096) as usize;
         let char_budget = max_tokens * 4;
         let tag_filter = TagFilter::from_request(request);
         let now_ms = current_time_ms();
@@ -380,11 +381,11 @@ impl MemoryBackend for MemoryLogBackend {
         if signal.is_aborted() {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
-        if request["state"] != "invalidated" {
+        if request.at("state").as_str() != Some("invalidated") {
             return Err(ErrorCode::UnsupportedApi.as_str().to_string());
         }
         let now_ms = current_time_ms();
-        let reason = request["reason"].as_str().unwrap_or("invalidated");
+        let reason = request.at("reason").as_str().unwrap_or("invalidated");
         let mut store = jsrt::sync::lock(&self.store);
         let entry = store
             .cache_falsify(unit_id, now_ms)
@@ -416,11 +417,11 @@ impl MemoryBackend for MemoryLogBackend {
         if signal.is_aborted() {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
-        let id = request["id"]
+        let id = request.at("id")
             .as_str()
             .filter(|val| !val.is_empty())
             .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
-        let content = request["content"].as_str().unwrap_or_default();
+        let content = request.at("content").as_str().unwrap_or_default();
         let key = format!("brief:{id}");
         let now_ms = current_time_ms();
         let mut store = jsrt::sync::lock(&self.store);
@@ -441,10 +442,10 @@ impl MemoryBackend for MemoryLogBackend {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
         let wanted_tags = string_array(request.get("tags"));
-        let wanted_status = request["status"].as_str().unwrap_or("active");
-        let confirmed_before = request["confirmedBefore"].as_str().and_then(jsrt::date::parse_date);
-        let limit = request["limit"].as_u64().map_or(200, |val| val as usize);
-        let sort_confirmed = request["sort"].as_str() == Some("confirmed");
+        let wanted_status = request.at("status").as_str().unwrap_or("active");
+        let confirmed_before = request.at("confirmedBefore").as_str().and_then(jsrt::date::parse_date);
+        let limit = request.at("limit").as_u64().map_or(200, |val| val as usize);
+        let sort_confirmed = request.at("sort").as_str() == Some("confirmed");
 
         let store = jsrt::sync::lock(&self.store);
         let mut entries: Vec<CacheEntry> = store
@@ -483,7 +484,7 @@ impl MemoryBackend for MemoryLogBackend {
         if signal.is_aborted() {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
-        let text = request["text"]
+        let text = request.at("text")
             .as_str()
             .map(str::trim)
             .filter(|val| !val.is_empty())
@@ -537,10 +538,10 @@ impl MemoryBackend for MemoryLogBackend {
         if signal.is_aborted() {
             return Err(ErrorCode::Aborted.as_str().to_string());
         }
-        let left = request["id"]
+        let left = request.at("id")
             .as_str()
             .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
-        let right = request["conflictingId"]
+        let right = request.at("conflictingId")
             .as_str()
             .ok_or_else(|| ErrorCode::InvalidInput.as_str().to_string())?;
         let mut store = jsrt::sync::lock(&self.store);
@@ -659,9 +660,9 @@ fn hydrate_l1_hit(
 }
 
 fn wants_type(request: &Value, kind: &str) -> bool {
-    request["types"]
+    request.at("types")
         .as_array()
-        .is_none_or(|types| types.iter().any(|item| item == kind))
+        .is_none_or(|types| types.iter().any(|item| item.as_str() == Some(kind)))
 }
 
 fn string_array(value: Option<&Value>) -> Vec<String> {
@@ -714,7 +715,7 @@ fn unpack_cache_value(value: &Value) -> (String, Value, Value) {
     if let Some(text) = value.as_str() {
         return (text.to_string(), json!([]), json!({}));
     }
-    let text = value["text"].as_str().unwrap_or_default().to_string();
+    let text = value.at("text").as_str().unwrap_or_default().to_string();
     let tags = value.get("tags").cloned().unwrap_or_else(|| json!([]));
     let metadata = value.get("metadata").cloned().unwrap_or_else(|| json!({}));
     (text, tags, metadata)
@@ -780,7 +781,7 @@ fn is_confirmed_before(entry: &CacheEntry, cutoff: Option<i64>) -> bool {
 
 fn claim_json(entry: &CacheEntry) -> Value {
     let (text, tags, metadata) = unpack_cache_value(&entry.value);
-    let kind = metadata["ultron_type"].as_str().unwrap_or("fact");
+    let kind = metadata.at("ultron_type").as_str().unwrap_or("fact");
     let status = match entry.status {
         memory_log::BeliefStatus::Falsified => "invalidated",
         memory_log::BeliefStatus::Superseded => "superseded",
@@ -840,7 +841,7 @@ fn resolve_l2_event(store: &MemoryStore, id: &str) -> Option<ResolvedRecord> {
 }
 
 fn resolve_hit_full_text(store: &MemoryStore, hit: &Value) -> Option<String> {
-    let id = hit["id"].as_str()?;
+    let id = hit.at("id").as_str()?;
     if let Some(entry) = store.cache_peek(id) {
         if !entry.status.is_active() {
             return None;
@@ -850,19 +851,19 @@ fn resolve_hit_full_text(store: &MemoryStore, hit: &Value) -> Option<String> {
     if let Some(record) = resolve_l2_event(store, id) {
         return Some(record.text);
     }
-    hit["text"].as_str().map(str::to_string)
+    hit.at("text").as_str().map(str::to_string)
 }
 
 fn hydrate_reflect_entries(store: &MemoryStore, mut results: Vec<Value>) -> Vec<(String, String)> {
     results.sort_by(|left, right| {
-        let lscore = left["score"].as_f64().unwrap_or(0.0);
-        let rscore = right["score"].as_f64().unwrap_or(0.0);
+        let lscore = left.at("score").as_f64().unwrap_or(0.0);
+        let rscore = right.at("score").as_f64().unwrap_or(0.0);
         rscore.total_cmp(&lscore)
     });
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     for hit in results {
-        let Some(id) = hit["id"].as_str() else {
+        let Some(id) = hit.at("id").as_str() else {
             continue;
         };
         if !seen.insert(id.to_string()) {
@@ -931,7 +932,7 @@ mod tests {
     use super::*;
     use kernel::store::MemoryDocumentStore;
     use kernel_apis::{MemoryService, worker_gate};
-    use tempfile::tempdir;
+    use crate::test_tmp::tempdir;
 
     fn recall_exact(backend: &MemoryLogBackend, query: &str, tag: &str, signal: &Signal) -> Vec<Value> {
         let req = json!({
@@ -941,7 +942,7 @@ mod tests {
             "tags_match": "exact",
         });
         let out = backend.recall(&req, signal).unwrap();
-        out["results"].as_array().cloned().unwrap_or_default()
+        out.at("results").as_array().cloned().unwrap_or_default()
     }
 
     fn prepare_one(service: &MemoryService, query: &str, task: &str, scope: &str, signal: &Signal) -> String {
@@ -950,9 +951,9 @@ mod tests {
         req.insert("taskId".into(), json!(task));
         req.insert("scope".into(), json!(scope));
         let out = service.prepare(&req, signal).unwrap();
-        let hits = out["results"].as_array().unwrap();
+        let hits = out.at("results").as_array().unwrap();
         assert_eq!(hits.len(), 1);
-        hits[0]["text"].as_str().unwrap().to_string()
+        hits[0].at("text").as_str().unwrap().to_string()
     }
 
     #[test]
@@ -969,21 +970,21 @@ mod tests {
             "update_mode": "replace"
         });
         let retained = backend.retain(&json!({"items": [item]}), &signal).unwrap();
-        assert_eq!(retained["success"], true);
-        assert_eq!(retained["async"], false);
+        assert_eq!(retained.at("success").as_bool(), Some(true));
+        assert_eq!(retained.at("async").as_bool(), Some(false));
 
         let got = backend.get("doc-1", &signal).unwrap();
         assert_eq!(
-            got["original_text"],
-            "The deploy server runs in Lisbon timezone Europe/Lisbon"
+            got.at("original_text").as_str(),
+            Some("The deploy server runs in Lisbon timezone Europe/Lisbon")
         );
 
         let results = recall_exact(&backend, "Lisbon timezone", "ultron:project:abc", &signal);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0]["document_id"], "doc-1");
+        assert_eq!(results[0].at("document_id").as_str(), Some("doc-1"));
 
         let deleted = backend.delete("doc-1", &signal).unwrap();
-        assert_eq!(deleted["memory_units_deleted"], 1);
+        assert_eq!(deleted.at("memory_units_deleted").as_u64(), Some(1));
         assert!(backend.get("doc-1", &signal).is_err());
 
         let after_delete = recall_exact(&backend, "Lisbon timezone", "ultron:project:abc", &signal);
@@ -1018,7 +1019,7 @@ mod tests {
         prop.insert("scope".into(), json!("project"));
         prop.insert("evidence".into(), json!([{"ref": "Cargo.toml"}]));
         let proposed = service.propose(&prop, &signal).unwrap();
-        assert_eq!(proposed["state"], "stored");
+        assert_eq!(proposed.at("state").as_str(), Some("stored"));
 
         let proj_text = prepare_one(&service, "cargo workspace", "t1", "project", &signal);
         assert!(proj_text.contains("cargo workspace"));
@@ -1027,8 +1028,8 @@ mod tests {
         assert!(glob_text.contains("Alfama"));
 
         let turn_hits = service.recall_for_turn("Alfama cargo workspace", 10, &signal).unwrap();
-        assert!(turn_hits.iter().any(|hit| hit["scope"] == "project"));
-        assert!(turn_hits.iter().any(|hit| hit["scope"] == "global"));
+        assert!(turn_hits.iter().any(|hit| hit.at("scope").as_str() == Some("project")));
+        assert!(turn_hits.iter().any(|hit| hit.at("scope").as_str() == Some("global")));
     }
 
     #[test]
@@ -1100,10 +1101,10 @@ mod tests {
         let listed = backend
             .list(&json!({"tags": ["ultron:project:p1"], "sort": "confirmed"}), &signal)
             .unwrap();
-        assert_eq!(listed["claims"].as_array().unwrap().len(), 2);
+        assert_eq!(listed.at("claims").as_array().unwrap().len(), 2);
 
         let confirmed = backend.confirm("b1", &json!({}), &signal).unwrap();
-        assert_eq!(confirmed["beliefStatus"], "confirmed");
+        assert_eq!(confirmed.at("beliefStatus").as_str(), Some("confirmed"));
 
         let contested = backend
             .conflict(
@@ -1111,12 +1112,12 @@ mod tests {
                 &signal,
             )
             .unwrap();
-        assert_eq!(contested["status"], "contested");
+        assert_eq!(contested.at("status").as_str(), Some("contested"));
 
         let superseded = backend
             .supersede("b1", &json!({"text": "Build uses cargo workspace"}), &signal)
             .unwrap();
-        assert_eq!(superseded["text"], "Build uses cargo workspace");
+        assert_eq!(superseded.at("text").as_str(), Some("Build uses cargo workspace"));
 
         let falsified = backend
             .curate(
@@ -1125,12 +1126,12 @@ mod tests {
                 &signal,
             )
             .unwrap();
-        assert_eq!(falsified["status"], "invalidated");
+        assert_eq!(falsified.at("status").as_str(), Some("invalidated"));
 
         let active = backend
             .list(&json!({"tags": ["ultron:project:p1"], "status": "active"}), &signal)
             .unwrap();
-        assert_eq!(active["claims"].as_array().unwrap().len(), 1);
+        assert_eq!(active.at("claims").as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -1166,17 +1167,17 @@ Progress:
         let signal = Signal::new();
 
         let raw_l0 = backend.get(imported_key, &signal).unwrap();
-        assert_eq!(raw_l0["original_text"], imported_text);
-        assert_eq!(raw_l0["tags"], backend.scope_tags()["global"]);
+        assert_eq!(raw_l0.at("original_text").as_str(), Some(imported_text));
+        assert_eq!(raw_l0.at("tags"), backend.scope_tags().at("global"));
 
         let raw_l2 = backend.get(&l2_id, &signal).unwrap();
-        assert_eq!(raw_l2["original_text"], l2_text);
-        assert_eq!(raw_l2["tags"], backend.scope_tags()["global"]);
+        assert_eq!(raw_l2.at("original_text").as_str(), Some(l2_text));
+        assert_eq!(raw_l2.at("tags"), backend.scope_tags().at("global"));
 
         let raw_l2_unit = backend.unit(&l2_id, &signal).unwrap();
-        assert_eq!(raw_l2_unit["text"], l2_text);
-        assert_eq!(raw_l2_unit["state"], "active");
-        assert_eq!(raw_l2_unit["tags"], backend.scope_tags()["global"]);
+        assert_eq!(raw_l2_unit.at("text").as_str(), Some(l2_text));
+        assert_eq!(raw_l2_unit.at("state").as_str(), Some("active"));
+        assert_eq!(raw_l2_unit.at("tags"), backend.scope_tags().at("global"));
 
         assert_eq!(backend.get("no-such-id", &signal), Err("UNKNOWN_MEMORY".into()));
         assert_eq!(backend.unit("no-such-id", &signal), Err("UNKNOWN_MEMORY".into()));
@@ -1187,20 +1188,20 @@ Progress:
         let got_l0 = service
             .get(&json!({"id": imported_key}).as_object().unwrap().clone(), &signal)
             .unwrap();
-        assert_eq!(got_l0["scope"], "global");
-        assert_eq!(got_l0["state"], "stored");
-        assert_eq!(got_l0["content"], imported_text);
-        assert!(got_l0["operation"].is_null());
+        assert_eq!(got_l0.at("scope").as_str(), Some("global"));
+        assert_eq!(got_l0.at("state").as_str(), Some("stored"));
+        assert_eq!(got_l0.at("content").as_str(), Some(imported_text));
+        assert!(got_l0.at("operation").is_null());
 
         let got_l2 = service
             .get(&json!({"id": l2_id}).as_object().unwrap().clone(), &signal)
             .unwrap();
-        assert_eq!(got_l2["scope"], "global");
-        assert_eq!(got_l2["state"], "stored");
-        assert_eq!(got_l2["content"], l2_text);
+        assert_eq!(got_l2.at("scope").as_str(), Some("global"));
+        assert_eq!(got_l2.at("state").as_str(), Some("stored"));
+        assert_eq!(got_l2.at("content").as_str(), Some(l2_text));
 
         let backend_b = MemoryLogBackend::for_session(dir.path(), "s2", "/proj-b", "/home/u").unwrap();
-        let proj_b_tags = backend_b.scope_tags()["project"].clone();
+        let proj_b_tags = backend_b.scope_tags().at("project").clone();
         backend_b
             .retain(
                 &json!({"items": [{
@@ -1237,7 +1238,7 @@ Progress:
         if let Some(scope) = scope {
             req.insert("scope".into(), json!(scope));
         }
-        service.reflect(&req, signal).unwrap()["text"]
+        service.reflect(&req, signal).unwrap().at("text")
             .as_str()
             .unwrap()
             .to_string()
@@ -1293,12 +1294,12 @@ Next:
                 &json!({"items": [{
                     "document_id": "proj-a-note",
                     "content": "Project A deploys via cargo xtask release",
-                    "tags": backend_a.scope_tags()["project"],
+                    "tags": backend_a.scope_tags().at("project"),
                     "update_mode": "replace"
                 }, {
                     "document_id": "sess-a-note",
                     "content": "Session s1 working note on cargo xtask",
-                    "tags": backend_a.scope_tags()["session"],
+                    "tags": backend_a.scope_tags().at("session"),
                     "update_mode": "replace"
                 }]}),
                 &signal,
@@ -1309,7 +1310,7 @@ Next:
                 &json!({"items": [{
                     "document_id": "proj-b-note",
                     "content": "Project B secret cargo xtask credentials",
-                    "tags": backend_b.scope_tags()["project"],
+                    "tags": backend_b.scope_tags().at("project"),
                     "update_mode": "replace"
                 }]}),
                 &signal,
@@ -1349,14 +1350,14 @@ Next:
             .reflect(
                 &json!({
                     "query": "Global architecture guide unicode EOD dayshift",
-                    "tags": [backend_budget.scope_tags()["global"][0]],
+                    "tags": [backend_budget.scope_tags().at("global").idx(0)],
                     "tags_match": "any_strict",
                     "max_tokens": 64
                 }),
                 &signal,
             )
             .unwrap();
-        let budgeted_text = budgeted["text"].as_str().unwrap();
+        let budgeted_text = budgeted.at("text").as_str().unwrap();
         assert!(
             budgeted_text.len() <= 64 * 4,
             "must respect max_tokens * 4 byte/char cap"
@@ -1461,7 +1462,7 @@ Next:
             let doc_id = format!("ret-{}-{}", self.seed, self.next_doc);
             self.next_doc += 1;
             let is_global = self.rng.below(3) == 0;
-            let tags = self.backends[actor].scope_tags()[if is_global { "global" } else { "project" }].clone();
+            let tags = self.backends[actor].scope_tags().at(if is_global { "global" } else { "project" }).clone();
             let text = format!("Retained café — {tok} payload {}", "detail ".repeat(4))
                 .trim_end()
                 .to_string();
@@ -1501,7 +1502,7 @@ Next:
                 )
                 .unwrap_or_else(|e| panic!("{ctx}: propose failed: {e}"));
             self.docs.push(FuzzDoc {
-                id: prop["memoryId"].as_str().unwrap().to_string(),
+                id: prop.at("memoryId").as_str().unwrap().to_string(),
                 owner_proj: (!is_global).then_some(actor),
                 text,
                 token: tok,
@@ -1558,9 +1559,9 @@ Next:
             let res = self.services[actor].get(json!({"id": doc.id}).as_object().unwrap(), &self.signal);
             if visible {
                 let val = res.unwrap_or_else(|e| panic!("{ctx}: visible get failed for {}: {e}", doc.id));
-                assert_eq!(val["content"], doc.text, "{ctx}: content mismatch");
+                assert_eq!(val.at("content").as_str(), Some(doc.text.as_str()), "{ctx}: content mismatch");
                 let expected_scope = if doc.owner_proj.is_none() { "global" } else { "project" };
-                assert_eq!(val["scope"], expected_scope, "{ctx}: scope mismatch");
+                assert_eq!(val.at("scope").as_str(), Some(expected_scope), "{ctx}: scope mismatch");
             } else {
                 let err = res.unwrap_err();
                 assert_eq!(
@@ -1580,12 +1581,12 @@ Next:
             match doc.status {
                 DocStatus::Alive => {
                     let unit = res.unwrap_or_else(|e| panic!("{ctx}: unit failed: {e}"));
-                    assert_eq!(unit["state"], "active", "{ctx}: active unit state");
+                    assert_eq!(unit.at("state").as_str(), Some("active"), "{ctx}: active unit state");
                     assert!(!string_array(unit.get("tags")).is_empty(), "{ctx}: unit tags empty");
                 }
                 DocStatus::Falsified => {
                     let unit = res.unwrap_or_else(|e| panic!("{ctx}: falsified unit failed: {e}"));
-                    assert_eq!(unit["state"], "invalidated", "{ctx}: invalidated unit state");
+                    assert_eq!(unit.at("state").as_str(), Some("invalidated"), "{ctx}: invalidated unit state");
                 }
                 DocStatus::Deleted => {
                     assert_eq!(res, Err("UNKNOWN_MEMORY".into()), "{ctx}: deleted unit must miss");
@@ -1608,14 +1609,14 @@ Next:
                 .reflect(
                     &json!({
                         "query": query,
-                        "tags": self.backends[actor].scope_tags()["project"],
+                        "tags": self.backends[actor].scope_tags().at("project"),
                         "tags_match": "any_strict",
                         "max_tokens": cap_tokens
                     }),
                     &self.signal,
                 )
                 .unwrap_or_else(|e| panic!("{ctx}: backend reflect failed: {e}"));
-            let raw_text = raw["text"].as_str().unwrap();
+            let raw_text = raw.at("text").as_str().unwrap();
             assert!(
                 raw_text.len() <= (cap_tokens as usize) * 4,
                 "{ctx}: exceeded max_tokens"
@@ -1628,9 +1629,9 @@ Next:
             }
             let doc = &self.docs[self.rng.below(self.docs.len())];
             let scope_tags = self.backends[actor].scope_tags();
-            let tag = scope_tags["project"][0].as_str().unwrap();
+            let tag = scope_tags.at("project").idx(0).as_str().unwrap();
             for hit in recall_exact(&self.backends[actor], &doc.token, tag, &self.signal) {
-                self.assert_no_leaks(actor, hit["text"].as_str().unwrap_or_default(), ctx);
+                self.assert_no_leaks(actor, hit.at("text").as_str().unwrap_or_default(), ctx);
             }
         }
 

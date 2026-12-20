@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "interactive",
+    srcs = glob(["src/**/*.rs", "src/**/*.json", "src/**/*.txt"]),
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/assets:ultron_assets",
+        "//crates/config:config",
+        "//crates/jsrt:jsrt",
+        "//crates/model-scope:model_scope",
+        "//crates/protocol:protocol",
+        "//crates/rlm-views:rlm_views",
+        "//crates/theme:theme",
+        "//crates/tui:tui",
+        "//ffi/linux_shim:linux_shim",
+        "//ffi/proc_shim:proc_shim",
+        "//libs/ultron_encoding:ultron_encoding",
+        "//libs/ultron_json:ultron_json",
+        "//libs/ultron_regex:ultron_regex",
+        "//libs/ultron_unicode:ultron_unicode",
+    ],
+)

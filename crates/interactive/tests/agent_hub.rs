@@ -2,6 +2,7 @@
 //! taskSummary, formatCost, formatAge and the roster window arithmetic, recorded by
 //! fixtures/generate-omp-agent-hub.mjs), then drives the hub component over a plain view model.
 
+use crate::support::JsonExt;
 use crate::support;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,12 +13,12 @@ use interactive::agent_hub::{
 };
 use interactive::chat::ChatStyle;
 use interactive::copy_targets::TranscriptEntry;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use theme::Theme;
-use tui::strip_terminal_sequences;
+use tui::utils::strip_terminal_sequences;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/omp-agent-hub-parity.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/omp-agent-hub-parity.json")).unwrap()
 }
 
 fn status(s: &str) -> AgentStatus {
@@ -50,10 +51,10 @@ fn roster(v: &Value) -> Vec<AgentView> {
         .iter()
         .map(|r| {
             agent(
-                r["id"].as_str().unwrap(),
-                status(r["status"].as_str().unwrap()),
-                r["lastActivity"].as_i64().unwrap(),
-                r["parentId"].as_str(),
+                r.at("id").as_str().unwrap(),
+                status(r.at("status").as_str().unwrap()),
+                r.at("lastActivity").as_i64().unwrap(),
+                r.at("parentId").as_str(),
             )
         })
         .collect()
@@ -62,8 +63,8 @@ fn roster(v: &Value) -> Vec<AgentView> {
 #[test]
 fn interactive_agent_hub_roster_order_and_tree_match_omp() {
     let f = fixture();
-    let rosters: Vec<Vec<AgentView>> = f["rosters"].as_array().unwrap().iter().map(roster).collect();
-    for (refs, want) in rosters.iter().zip(f["sorted"].as_array().unwrap()) {
+    let rosters: Vec<Vec<AgentView>> = f.at("rosters").as_array().unwrap().iter().map(roster).collect();
+    for (refs, want) in rosters.iter().zip(f.at("sorted").as_array().unwrap()) {
         let mut sorted = refs.clone();
         sorted.sort_by(compare_roster_agents);
         let ids: Vec<&str> = sorted.iter().map(|r| r.id.as_str()).collect();
@@ -76,8 +77,8 @@ fn interactive_agent_hub_roster_order_and_tree_match_omp() {
                 .collect::<Vec<_>>()
         );
     }
-    for case in f["trees"].as_array().unwrap() {
-        let ids: Vec<&str> = case["ids"]
+    for case in f.at("trees").as_array().unwrap() {
+        let ids: Vec<&str> = case.at("ids")
             .as_array()
             .unwrap()
             .iter()
@@ -87,7 +88,7 @@ fn interactive_agent_hub_roster_order_and_tree_match_omp() {
             .iter()
             .find(|r| r.iter().map(|a| a.id.as_str()).eq(ids.iter().copied()))
             .unwrap();
-        let ranks: Option<HashMap<String, i64>> = case["ranks"].as_array().map(|r| {
+        let ranks: Option<HashMap<String, i64>> = case.at("ranks").as_array().map(|r| {
             ids.iter()
                 .zip(r)
                 .map(|(id, v)| (id.to_string(), v.as_i64().unwrap()))
@@ -98,7 +99,7 @@ fn interactive_agent_hub_roster_order_and_tree_match_omp() {
         let rows: Vec<&str> = tree.rows.iter().map(|&i| refs[i].id.as_str()).collect();
         assert_eq!(
             rows,
-            case["rows"]
+            case.at("rows")
                 .as_array()
                 .unwrap()
                 .iter()
@@ -106,13 +107,13 @@ fn interactive_agent_hub_roster_order_and_tree_match_omp() {
                 .collect::<Vec<_>>(),
             "{case}"
         );
-        for (id, d) in case["depth"].as_object().unwrap() {
+        for (id, d) in case.at("depth").as_object().unwrap() {
             assert_eq!(tree.depth[id] as u64, d.as_u64().unwrap(), "{id}");
         }
-        for (id, p) in case["parent"].as_object().unwrap() {
+        for (id, p) in case.at("parent").as_object().unwrap() {
             assert_eq!(tree.parent[id], p.as_str().unwrap(), "{id}");
         }
-        for (id, l) in case["last"].as_object().unwrap() {
+        for (id, l) in case.at("last").as_object().unwrap() {
             assert_eq!(tree.last_sibling[id], l.as_bool().unwrap(), "{id}");
         }
         let mut k = 0;
@@ -122,7 +123,7 @@ fn interactive_agent_hub_roster_order_and_tree_match_omp() {
                     .iter()
                     .map(|id| tree_prefix(id, width, &tree, continuation))
                     .collect();
-                let want: Vec<&str> = case["prefixes"][k]
+                let want: Vec<&str> = case.at("prefixes").idx(k)
                     .as_array()
                     .unwrap()
                     .iter()
@@ -138,24 +139,24 @@ fn interactive_agent_hub_roster_order_and_tree_match_omp() {
 #[test]
 fn interactive_agent_hub_formatting_and_window_match_omp() {
     let f = fixture();
-    for c in f["tasks"].as_array().unwrap() {
-        assert_eq!(task_summary(c[0].as_str().unwrap()), c[1].as_str().unwrap());
+    for c in f.at("tasks").as_array().unwrap() {
+        assert_eq!(task_summary(c.idx(0).as_str().unwrap()), c.idx(1).as_str().unwrap());
     }
-    for c in f["costs"].as_array().unwrap() {
-        assert_eq!(format_cost(c[0].as_f64().unwrap()), c[1].as_str().unwrap());
+    for c in f.at("costs").as_array().unwrap() {
+        assert_eq!(format_cost(c.idx(0).as_f64().unwrap()), c.idx(1).as_str().unwrap());
     }
-    for c in f["ages"].as_array().unwrap() {
-        assert_eq!(format_age(c[0].as_i64().unwrap()), c[1].as_str().unwrap());
+    for c in f.at("ages").as_array().unwrap() {
+        assert_eq!(format_age(c.idx(0).as_i64().unwrap()), c.idx(1).as_str().unwrap());
     }
-    for c in f["windows"].as_array().unwrap() {
-        let heights: Vec<usize> = c["heights"]
+    for c in f.at("windows").as_array().unwrap() {
+        let heights: Vec<usize> = c.at("heights")
             .as_array()
             .unwrap()
             .iter()
             .map(|h| h.as_u64().unwrap() as usize)
             .collect();
-        let selected = c["selected"].as_u64().unwrap() as usize;
-        let budget = c["budget"].as_u64().unwrap() as usize;
+        let selected = c.at("selected").as_u64().unwrap() as usize;
+        let budget = c.at("budget").as_u64().unwrap() as usize;
         let w = roster_window(&heights, selected, budget);
         let mut lines = Vec::new();
         let mut hits = Vec::new();
@@ -179,8 +180,8 @@ fn interactive_agent_hub_formatting_and_window_match_omp() {
                 hits.push(Value::Null);
             }
         }
-        assert_eq!(json!(lines), c["lines"], "{c}");
-        assert_eq!(Value::Array(hits), c["hits"], "{c}");
+        assert_eq!(&json!(lines), c.at("lines"), "{c}");
+        assert_eq!(&Value::Array(hits), c.at("hits"), "{c}");
     }
 }
 

@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "json_macro.rs"]
+mod json_macro;
+
 #[path = "idle_kernel_strip.rs"]
 mod idle_kernel_strip;
 #[path = "poller.rs"]

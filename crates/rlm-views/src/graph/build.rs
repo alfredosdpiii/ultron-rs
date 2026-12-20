@@ -1,12 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
 use jsrt::{number, utf16};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use crate::flat;
-use crate::visualizer::{CellStatus, RlmFrame, RlmJob, RlmRootCell, RlmSnapshot, RlmTask, RlmToolCall, Tri, short_id};
+use crate::visualizer::{
+    CellStatus, RlmFrame, RlmJob, RlmRootCell, RlmSnapshot, RlmTask, RlmToolCall, Tri, short_id,
+};
 
-use super::{GraphKind, GraphNode, GraphProgress, GraphStatus, count, d, is_finished, rollup, task_status};
+use super::{
+    GraphKind, GraphNode, GraphProgress, GraphStatus, count, d, is_finished, rollup, task_status,
+};
 
 fn frame_status(frame: &RlmFrame) -> GraphStatus {
     match frame.status.as_str() {
@@ -48,15 +52,21 @@ fn first_code_line(code: &str) -> String {
 }
 
 pub(super) fn min_defined(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    values.flatten().fold(None, |m, v| Some(m.map_or(v, |m: f64| m.min(v))))
+    values
+        .flatten()
+        .fold(None, |m, v| Some(m.map_or(v, |m: f64| m.min(v))))
 }
 
 pub(super) fn max_defined(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    values.flatten().fold(None, |m, v| Some(m.map_or(v, |m: f64| m.max(v))))
+    values
+        .flatten()
+        .fold(None, |m, v| Some(m.map_or(v, |m: f64| m.max(v))))
 }
 
 pub(super) fn sum(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
-    values.flatten().fold(None, |s, v| Some(s.unwrap_or(0.0) + v))
+    values
+        .flatten()
+        .fold(None, |s, v| Some(s.unwrap_or(0.0) + v))
 }
 
 fn non_empty(v: &Option<String>) -> Option<&str> {
@@ -161,7 +171,10 @@ fn task_details(task: &RlmTask, snapshot: &RlmSnapshot) -> Vec<(String, String)>
         details.push(d("retained", "open instance keeps this lane's kernel"));
     }
     if let Some(p) = snapshot.progress.get(&task.id) {
-        details.push(d("progress", format!("{} · {} receipts", p.classification, p.receipts)));
+        details.push(d(
+            "progress",
+            format!("{} · {} receipts", p.classification, p.receipts),
+        ));
     }
     details.push(d("fetch", fetch_hint(task)));
     details
@@ -193,31 +206,23 @@ fn task_node(task: &RlmTask, snapshot: &RlmSnapshot) -> GraphNode {
 }
 
 fn frame_budget_detail(first: &RlmFrame, calls: f64, tokens: f64) -> (String, String) {
-    match &first.budget {
-        Some(b) => {
-            let id = b.id.strip_prefix("budget-").unwrap_or(&b.id);
-            d(
-                "budget",
-                format!(
-                    "{} · calls {}/{} · tokens {}/{} · depth {}",
-                    utf16::head_lossy(id, 8),
-                    number::to_string(calls),
-                    b.calls.map_or("∞".to_string(), number::to_string),
-                    number::to_string(tokens),
-                    b.tokens.map_or("∞".to_string(), number::to_string),
-                    number::to_string(b.depth)
-                ),
-            )
-        }
-        None => d(
+    let Some(b) = &first.budget else {
+        return d(
             "spent",
-            format!(
-                "{} calls · {} tokens",
-                number::to_string(calls),
-                number::to_string(tokens)
-            ),
-        ),
-    }
+            format!("{} calls · {} tokens", number::to_string(calls), number::to_string(tokens)),
+        );
+    };
+    let id = b.id.strip_prefix("budget-").unwrap_or(&b.id);
+    let max_calls = b.calls.map_or("∞".to_string(), number::to_string);
+    let max_tokens = b.tokens.map_or("∞".to_string(), number::to_string);
+    let summary = format!(
+        "{} · calls {}/{max_calls} · tokens {}/{max_tokens} · depth {}",
+        utf16::head_lossy(id, 8),
+        number::to_string(calls),
+        number::to_string(tokens),
+        number::to_string(b.depth)
+    );
+    d("budget", summary)
 }
 
 fn frame_group_details(
@@ -235,7 +240,11 @@ fn frame_group_details(
             "frames",
             format!(
                 "{batch} ({} done · {} running · {} queued · {} incomplete · {} failed)",
-                progress.done, progress.running, progress.pending, progress.incomplete, progress.failed
+                progress.done,
+                progress.running,
+                progress.pending,
+                progress.incomplete,
+                progress.failed
             ),
         ));
     }
@@ -247,7 +256,10 @@ fn frame_group_details(
         .take(3)
         .collect();
     for f in &troubled {
-        let reason = f.reason.as_ref().map_or_default(|r| format!(" ({r})"));
+        let reason = f
+            .reason
+            .as_ref()
+            .map_or_else(String::new, |r| format!(" ({r})"));
         details.push(d(&f.status, format!("{}{reason}", f.id)));
     }
     if is_map {
@@ -294,7 +306,11 @@ fn frame_group_node(key: &str, frames: &[&RlmFrame]) -> GraphNode {
     };
     let mut node = GraphNode::new(
         format!("frames:{key}"),
-        if is_map { GraphKind::Fanout } else { GraphKind::Infer },
+        if is_map {
+            GraphKind::Fanout
+        } else {
+            GraphKind::Infer
+        },
         label,
         status,
     );
@@ -338,7 +354,10 @@ fn job_details(job: &RlmJob, exit: &str) -> Vec<(String, String)> {
     if let Some(t) = non_empty(&job.tail) {
         details.push(d("output", flat(t, 300)));
     }
-    details.push(d("fetch", format!("await (await rlm.job(\"{}\")).read()", job.id)));
+    details.push(d(
+        "fetch",
+        format!("await (await rlm.job(\"{}\")).read()", job.id),
+    ));
     details
 }
 
@@ -466,7 +485,11 @@ fn cell_node(cell: &RlmRootCell, index: usize) -> GraphNode {
     let mut node = GraphNode::new(
         format!("cell:{}", cell.tool_call_id),
         GraphKind::Cell,
-        format!("cell {}  {}", index + 1, flat(&first_code_line(&cell.code), 100)),
+        format!(
+            "cell {}  {}",
+            index + 1,
+            flat(&first_code_line(&cell.code), 100)
+        ),
         status,
     );
     node.started_at = cell.started_at;
@@ -482,7 +505,11 @@ fn cell_node(cell: &RlmRootCell, index: usize) -> GraphNode {
 
 fn sort_chronological(nodes: &mut [GraphNode]) {
     let key = |n: &GraphNode| n.started_at.unwrap_or(9_007_199_254_740_991.0);
-    nodes.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+    nodes.sort_by(|a, b| {
+        key(a)
+            .partial_cmp(&key(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     for n in nodes {
         sort_chronological(&mut n.children);
     }
@@ -528,10 +555,8 @@ impl GraphArena {
             let node = frame_group_node(key, frames);
             let at = node.started_at;
             let index = self.add(node);
-            for f in frames {
-                if let Some(id) = f.task_id.as_str() {
-                    self.frame_group_of.insert(id.to_string(), index);
-                }
+            for id in frames.iter().filter_map(|f| f.task_id.as_str()) {
+                self.frame_group_of.insert(id.to_string(), index);
             }
             let caller = frames[0]
                 .caller_task_id
@@ -543,36 +568,39 @@ impl GraphArena {
     }
 
     fn collect_tasks_and_orphans<'a>(&mut self, snapshot: &'a RlmSnapshot) -> Vec<&'a RlmTask> {
-        let frame_task_ids: HashSet<&str> = snapshot.frames.iter().filter_map(|f| f.task_id.as_str()).collect();
+        let frame_task_ids: HashSet<&str> = snapshot
+            .frames
+            .iter()
+            .filter_map(|f| f.task_id.as_str())
+            .collect();
         let mut orphan_order: Vec<String> = Vec::new();
         let mut orphans: HashMap<String, Vec<&RlmTask>> = HashMap::new();
         let mut tasks: Vec<&RlmTask> = Vec::new();
         for t in &snapshot.tasks {
-            if t.definition == "rlm-frame@1" {
-                if !frame_task_ids.contains(t.id.as_str()) {
-                    let parent = t.parent_id.clone().unwrap_or_default();
-                    if !orphans.contains_key(&parent) {
-                        orphan_order.push(parent.clone());
-                    }
-                    orphans.entry(parent).or_default().push(t);
-                }
+            if t.definition != "rlm-frame@1" {
+                tasks.push(t);
                 continue;
             }
-            tasks.push(t);
+            if frame_task_ids.contains(t.id.as_str()) {
+                continue;
+            }
+            let parent = t.parent_id.clone().unwrap_or_default();
+            if !orphans.contains_key(&parent) {
+                orphan_order.push(parent.clone());
+            }
+            orphans.entry(parent).or_default().push(t);
         }
         for parent in &orphan_order {
             let list = &orphans[parent];
             let statuses: Vec<GraphStatus> = list.iter().map(|t| task_status(&t.state)).collect();
             let progress = count(&statuses, statuses.len());
-            let started = min_defined(
-                list.iter()
-                    .map(|t| t.started_at.or(snapshot.timing.get(&t.id).and_then(|x| x.started_at))),
-            );
+            let started = min_defined(list.iter().map(|t| {
+                t.started_at
+                    .or(snapshot.timing.get(&t.id).and_then(|x| x.started_at))
+            }));
+            let scope = if parent.is_empty() { "root" } else { parent.as_str() };
             let mut node = GraphNode::new(
-                format!(
-                    "frametasks:{}",
-                    if parent.is_empty() { "root" } else { parent.as_str() }
-                ),
+                format!("frametasks:{scope}"),
                 GraphKind::Fanout,
                 format!("frames {}", list.len()),
                 rollup(&progress),
@@ -584,14 +612,19 @@ impl GraphArena {
                 d("traces", "await rlm.frames()"),
             ];
             let index = self.add(node);
-            self.items
-                .push((index, (!parent.is_empty()).then(|| parent.clone()), started, false));
+            self.items.push((
+                index,
+                (!parent.is_empty()).then(|| parent.clone()),
+                started,
+                false,
+            ));
         }
         tasks
     }
 
     fn add_workflow_group(&mut self, run: &str, group_tasks: &[&RlmTask], group_nodes: &[usize]) {
-        let statuses: Vec<GraphStatus> = group_nodes.iter().map(|&i| self.nodes[i].status).collect();
+        let statuses: Vec<GraphStatus> =
+            group_nodes.iter().map(|&i| self.nodes[i].status).collect();
         let progress = count(&statuses, statuses.len());
         let started = min_defined(group_nodes.iter().map(|&i| self.nodes[i].started_at));
         let status = rollup(&progress);
@@ -632,21 +665,26 @@ impl GraphArena {
             .join("; ");
         let node_names = group_tasks
             .iter()
-            .map(|t| t.workflow.as_ref().map_or_default(|w| w.node.clone()))
+            .map(|t| {
+                t.workflow
+                    .as_ref()
+                    .map_or_else(String::new, |w| w.node.clone())
+            })
             .collect::<Vec<_>>()
             .join(", ");
+        let joins_value = if join_text.is_empty() {
+            "none".to_string()
+        } else {
+            join_text
+        };
         node.details = vec![
             d("run", run),
             d("nodes", node_names),
+            d("joins", joins_value),
             d(
-                "joins",
-                if join_text.is_empty() {
-                    "none".to_string()
-                } else {
-                    join_text
-                },
+                "fetch",
+                "the workflows.run(...) call returns every node's outcome",
             ),
-            d("fetch", "the workflows.run(...) call returns every node's outcome"),
         ];
         let index = self.add(node);
         self.kids[index] = group_nodes.to_vec();
@@ -662,17 +700,21 @@ impl GraphArena {
             let at = node.started_at;
             let index = self.add(node);
             self.task_nodes.insert(t.id.clone(), index);
-            if let Some(w) = &t.workflow {
-                if !workflows.contains_key(&w.run) {
-                    workflow_order.push(w.run.clone());
-                }
-                let group = workflows.entry(w.run.clone()).or_default();
-                group.0.push(t);
-                group.1.push(index);
+            let Some(w) = &t.workflow else {
+                self.items.push((
+                    index,
+                    t.parent_id.clone().filter(|p| !p.is_empty()),
+                    at,
+                    false,
+                ));
                 continue;
+            };
+            if !workflows.contains_key(&w.run) {
+                workflow_order.push(w.run.clone());
             }
-            self.items
-                .push((index, t.parent_id.clone().filter(|p| !p.is_empty()), at, false));
+            let group = workflows.entry(w.run.clone()).or_default();
+            group.0.push(t);
+            group.1.push(index);
         }
         for run in &workflow_order {
             let (group_tasks, group_nodes) = &workflows[run];
@@ -694,7 +736,8 @@ impl GraphArena {
         };
         for job in &snapshot.jobs {
             let index = self.add(job_node(job, snapshot.now));
-            self.items.push((index, owner_of(&job.lane), job.started_at, false));
+            self.items
+                .push((index, owner_of(&job.lane), job.started_at, false));
         }
         for call in &snapshot.tool_calls {
             let index = self.add(tool_call_node(call, snapshot.now));
@@ -704,8 +747,10 @@ impl GraphArena {
     }
 
     fn break_task_cycles(&mut self, tasks: &[&RlmTask]) {
-        let parent_of: HashMap<&str, Option<&str>> =
-            tasks.iter().map(|t| (t.id.as_str(), t.parent_id.as_deref())).collect();
+        let parent_of: HashMap<&str, Option<&str>> = tasks
+            .iter()
+            .map(|t| (t.id.as_str(), t.parent_id.as_deref()))
+            .collect();
         for item in &mut self.items {
             let key = &self.nodes[item.0].key;
             if let Some(id) = key.strip_prefix("task:")
@@ -728,12 +773,12 @@ impl GraphArena {
         let mut earlier: Vec<usize> = Vec::new();
         let items = std::mem::take(&mut self.items);
         for (index, parent_task, at, outside) in items {
-            if let Some(p) = parent_task
-                .as_ref()
-                .and_then(|parent| self.task_nodes.get(parent).or_else(|| self.frame_group_of.get(parent)))
+            let parent_index = parent_task
+                .as_deref()
+                .and_then(|parent| self.task_nodes.get(parent).or(self.frame_group_of.get(parent)))
                 .copied()
-                .filter(|&p| p != index)
-            {
+                .filter(|&p| p != index);
+            if let Some(p) = parent_index {
                 self.kids[p].push(index);
                 continue;
             }
@@ -741,7 +786,8 @@ impl GraphArena {
                 self.kids[cell_indexes[c]].push(index);
                 continue;
             }
-            let current = turn_start.is_none() || at.is_some_and(|a| a >= turn_start.unwrap_or(0.0) - 1000.0);
+            let current =
+                turn_start.is_none() || at.is_some_and(|a| a >= turn_start.unwrap_or(0.0) - 1000.0);
             if current || !is_finished(self.nodes[index].status) {
                 turn_children.push(index);
             } else {
@@ -754,8 +800,15 @@ impl GraphArena {
     fn build_node(&self, i: usize, placed: &mut HashSet<usize>) -> GraphNode {
         placed.insert(i);
         let mut node = self.nodes[i].clone();
-        let children: Vec<usize> = self.kids[i].iter().filter(|c| !placed.contains(c)).copied().collect();
-        node.children = children.into_iter().map(|c| self.build_node(c, placed)).collect();
+        let children: Vec<usize> = self.kids[i]
+            .iter()
+            .filter(|c| !placed.contains(c))
+            .copied()
+            .collect();
+        node.children = children
+            .into_iter()
+            .map(|c| self.build_node(c, placed))
+            .collect();
         node
     }
 }
@@ -772,7 +825,12 @@ fn task_in_cycle(id: &str, parent_of: &HashMap<&str, Option<&str>>) -> bool {
     false
 }
 
-fn matching_cell_index(cell_list: &[RlmRootCell], at: Option<f64>, outside: bool, now: f64) -> Option<usize> {
+fn matching_cell_index(
+    cell_list: &[RlmRootCell],
+    at: Option<f64>,
+    outside: bool,
+    now: f64,
+) -> Option<usize> {
     let at = at.filter(|_| !outside)?;
     cell_list.iter().position(|c| {
         c.started_at
@@ -788,7 +846,10 @@ fn earlier_group_node(nodes: Vec<GraphNode>) -> GraphNode {
         format!("earlier turns · {} finished", nodes.len()),
         rollup(&count(&statuses, statuses.len())),
     );
-    node.details = vec![d("items", format!("{} nodes started before this turn", nodes.len()))];
+    node.details = vec![d(
+        "items",
+        format!("{} nodes started before this turn", nodes.len()),
+    )];
     node.children = nodes;
     node
 }
@@ -800,18 +861,24 @@ fn assemble_turn_node(
     loose: Vec<GraphNode>,
     turn_start: Option<f64>,
 ) -> GraphNode {
-    let statuses: Vec<GraphStatus> = cell_nodes.iter().chain(loose.iter()).map(|n| n.status).collect();
+    let statuses: Vec<GraphStatus> = cell_nodes
+        .iter()
+        .chain(loose.iter())
+        .map(|n| n.status)
+        .collect();
     let active = statuses
         .iter()
         .any(|s| matches!(s, GraphStatus::Running | GraphStatus::Pending));
     let usage = snapshot.usage.as_ref();
     let last_end = max_defined(cell_nodes.iter().chain(loose.iter()).map(|n| n.ended_at));
+
     let tokens = usage.and_then(|u| {
         u.turn_tokens
             .filter(|t| *t != 0.0)
             .or(u.usage_total_tokens.filter(|t| *t != 0.0))
     });
     let prompt = snapshot.turn.as_ref().and_then(|t| non_empty(&t.prompt));
+
     let mut details = Vec::new();
     if let Some(p) = prompt {
         details.push(d("prompt", flat(p, 300)));
@@ -821,7 +888,10 @@ fn assemble_turn_node(
     }
     details.push(d("cells", cell_nodes.len().to_string()));
     if let Some(t) = snapshot.truncated_tasks.filter(|t| *t != 0.0) {
-        details.push(d("listing", format!("{} older tasks not listed", number::to_string(t))));
+        details.push(d(
+            "listing",
+            format!("{} older tasks not listed", number::to_string(t)),
+        ));
     }
     let status = if active {
         GraphStatus::Running
@@ -844,7 +914,9 @@ fn assemble_turn_node(
     turn.started_at = turn_start.or(usage.and_then(|u| u.started_at));
     turn.ended_at = (!active).then_some(last_end).flatten();
     turn.tokens = tokens;
-    turn.cost = usage.and_then(|u| u.spent_usd.or(u.usage_cost)).filter(|c| *c > 0.0);
+    turn.cost = usage
+        .and_then(|u| u.spent_usd.or(u.usage_cost))
+        .filter(|c| *c > 0.0);
     turn.details = details;
     children.extend(cell_nodes);
     children.extend(loose);
@@ -871,16 +943,23 @@ pub fn build_rlm_graph(snapshot: &RlmSnapshot) -> GraphNode {
         .enumerate()
         .map(|(i, c)| arena.add(cell_node(c, i)))
         .collect();
-    let (turn_children, earlier) = arena.attach_items(&cell_list, &cell_indexes, turn_start, snapshot.now);
+    let (turn_children, earlier) =
+        arena.attach_items(&cell_list, &cell_indexes, turn_start, snapshot.now);
 
     let mut placed = HashSet::new();
     let mut children: Vec<GraphNode> = Vec::new();
     if !earlier.is_empty() {
-        let mut nodes: Vec<GraphNode> = earlier.iter().map(|&i| arena.build_node(i, &mut placed)).collect();
+        let mut nodes: Vec<GraphNode> = earlier
+            .iter()
+            .map(|&i| arena.build_node(i, &mut placed))
+            .collect();
         sort_chronological(&mut nodes);
         children.push(earlier_group_node(nodes));
     }
-    let mut cell_nodes: Vec<GraphNode> = cell_indexes.iter().map(|&i| arena.build_node(i, &mut placed)).collect();
+    let mut cell_nodes: Vec<GraphNode> = cell_indexes
+        .iter()
+        .map(|&i| arena.build_node(i, &mut placed))
+        .collect();
     for c in &mut cell_nodes {
         sort_chronological(&mut c.children);
     }

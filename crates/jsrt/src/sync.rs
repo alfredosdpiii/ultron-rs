@@ -1,9 +1,8 @@
-//! Locks that survive a panicking holder.
+//! Poison-tolerant mutex lock helper for shared runtime state.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// Lock `mutex`, taking the guard of a poisoned one: the state behind these locks stays consistent across a
-/// panic in another holder, and one failed request must not wedge every later one.
+/// Locks `mutex`, recovering the inner guard if another thread panicked while holding it.
 pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -14,13 +13,13 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn jsrt_lock_takes_a_poisoned_guard() {
+    fn recovers_poisoned_lock() {
         let shared = Arc::new(Mutex::new(1));
         let poisoner = Arc::clone(&shared);
         let _ = std::thread::spawn(move || {
             let mut guard = poisoner.lock().unwrap();
             *guard = 2;
-            panic!("poison the lock");
+            panic!("poison");
         })
         .join();
         assert!(shared.is_poisoned());
@@ -28,8 +27,8 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_lock_accepts_unsized_contents() {
-        let shared: Arc<Mutex<dyn std::fmt::Debug + Send>> = Arc::new(Mutex::new(7));
+    fn locks_trait_object_value() {
+        let shared: Arc<Mutex<Box<dyn std::fmt::Debug + Send>>> = Arc::new(Mutex::new(Box::new(7)));
         assert_eq!(format!("{:?}", &*lock(&shared)), "7");
     }
 }

@@ -7,7 +7,8 @@ use crate::memory_support;
 
 use kernel::store::MemoryDocumentStore;
 use memory_support::*;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 
 const STALE: &str = "The Pi launcher is /usr/local/bin/pi.";
@@ -19,7 +20,7 @@ fn column(results: &Value, keys: &[&str]) -> Vec<Value> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| Value::Array(keys.iter().map(|k| item[*k].clone()).collect()))
+        .map(|item| Value::Array(keys.iter().map(|k| item.at(k).clone()).collect()))
         .collect()
 }
 
@@ -49,9 +50,9 @@ fn acceptance_a17_corrected_claim_is_current_and_stale_claim_superseded_in_fresh
         &guess,
         &json!({"evidenceClass": "hypothesis", "gate": {"action": "keep"}}),
     );
-    assert_eq!(observed["evidenceClass"], "tool_evidence");
-    first.get(&p(json!({"id": guess["memoryId"]})), &sig()).unwrap();
-    first.get(&p(json!({"id": observed["memoryId"]})), &sig()).unwrap();
+    assert_eq!(observed.at("evidenceClass"), "tool_evidence");
+    first.get(&p(json!({"id": guess.at("memoryId")})), &sig()).unwrap();
+    first.get(&p(json!({"id": observed.at("memoryId")})), &sig()).unwrap();
 
     // Session 2: the hypothesis is recalled but visibly marked as unconfirmed.
     let second = open(&hindsight, &store, keep_gate());
@@ -62,35 +63,35 @@ fn acceptance_a17_corrected_claim_is_current_and_stale_claim_superseded_in_fresh
         )
         .unwrap();
     assert_eq!(
-        column(&before["results"], &["memoryId", "evidenceClass"]),
+        column(before.at("results").as_value(), &["memoryId", "evidenceClass"]),
         vec![
-            json!([guess["memoryId"], "hypothesis"]),
-            json!([observed["memoryId"], "tool_evidence"])
+            json!([guess.at("memoryId"), "hypothesis"]),
+            json!([observed.at("memoryId"), "tool_evidence"])
         ]
     );
-    let context = before["context"].as_str().unwrap();
+    let context = before.at("context").as_str().unwrap();
     assert!(context.contains(&format!("[unconfirmed hypothesis] {STALE}")));
     assert!(context.contains(&format!("[tool evidence] {NODE}")));
 
     // A user correction is a user statement, not verified tool evidence.
     let correction = second
         .correct(
-            &p(json!({"id": guess["memoryId"], "text": CORRECTED, "evidence": [{"ref": "user:session-2:message-7"}]})),
+            &p(json!({"id": guess.at("memoryId"), "text": CORRECTED, "evidence": [{"ref": "user:session-2:message-7"}]})),
             &sig(),
         )
         .unwrap();
     assert_match(
         &correction,
-        &json!({"kind": "correct", "memoryId": guess["memoryId"], "evidenceClass": "user_statement",
-            "supersedes": guess["id"], "state": "accepted"}),
+        &json!({"kind": "correct", "memoryId": guess.at("memoryId"), "evidenceClass": "user_statement",
+            "supersedes": guess.at("id"), "state": "accepted"}),
     );
-    let read = second.get(&p(json!({"id": guess["memoryId"]})), &sig()).unwrap();
+    let read = second.get(&p(json!({"id": guess.at("memoryId")})), &sig()).unwrap();
     assert_match(&read, &json!({"state": "stored", "content": CORRECTED}));
 
     // The backend index still returns the replaced unit. It must not win.
     hindsight.lock().stale.push(json!({
-        "id": "stale-unit", "text": STALE, "tags": tags("project"), "type": "world", "document_id": guess["memoryId"],
-        "metadata": {"ultron_operation": guess["id"], "ultron_evidence_class": "hypothesis"},
+        "id": "stale-unit", "text": STALE, "tags": tags("project"), "type": "world", "document_id": guess.at("memoryId"),
+        "metadata": {"ultron_operation": guess.at("id"), "ultron_evidence_class": "hypothesis"},
     }));
 
     // Session 3: prepare, why and list all present the correction as current.
@@ -102,38 +103,38 @@ fn acceptance_a17_corrected_claim_is_current_and_stale_claim_superseded_in_fresh
         )
         .unwrap();
     assert_eq!(
-        column(&after["results"], &["memoryId", "evidenceClass", "text"]),
+        column(after.at("results").as_value(), &["memoryId", "evidenceClass", "text"]),
         vec![
-            json!([guess["memoryId"], "user_statement", CORRECTED]),
-            json!([observed["memoryId"], "tool_evidence", NODE])
+            json!([guess.at("memoryId"), "user_statement", CORRECTED]),
+            json!([observed.at("memoryId"), "tool_evidence", NODE])
         ]
     );
-    let context = after["context"].as_str().unwrap();
+    let context = after.at("context").as_str().unwrap();
     assert!(context.contains(&format!("[user statement] {CORRECTED}")));
     assert!(!context.lines().any(|line| line.ends_with(STALE)));
 
-    let why = third.why(&json!("task-3")).unwrap()[0].clone();
-    let references = why["references"].as_array().unwrap();
+    let why = third.why(&json!("task-3")).unwrap().idx(0).clone();
+    let references = why.at("references").as_array().unwrap();
     assert_eq!(references.len(), 2);
-    assert!(references.iter().all(|r| r["id"].is_string()));
+    assert!(references.iter().all(|r| r.at("id").is_string()));
     assert_eq!(
         references
             .iter()
             .map(|r| json!([
-                r["textHash"],
-                r["memoryId"],
-                r["evidenceClass"],
+                r.at("textHash"),
+                r.at("memoryId"),
+                r.at("evidenceClass"),
                 r.as_object().unwrap().len()
             ]))
             .collect::<Vec<_>>(),
         vec![
-            json!([sha256(CORRECTED), guess["memoryId"], "user_statement", 4]),
-            json!([sha256(NODE), observed["memoryId"], "tool_evidence", 4]),
+            json!([sha256(CORRECTED), guess.at("memoryId"), "user_statement", 4]),
+            json!([sha256(NODE), observed.at("memoryId"), "tool_evidence", 4]),
         ]
     );
     assert_eq!(
-        why["excluded"],
-        json!([{"id": "stale-unit", "memoryId": guess["memoryId"], "reason": "superseded"}])
+        why.at("excluded"),
+        json!([{"id": "stale-unit", "memoryId": guess.at("memoryId"), "reason": "superseded"}])
     );
 
     let list = third.list().unwrap();
@@ -141,25 +142,25 @@ fn acceptance_a17_corrected_claim_is_current_and_stale_claim_superseded_in_fresh
         .as_array()
         .unwrap()
         .iter()
-        .filter(|op| op["memoryId"] == guess["memoryId"] && op["phase"] == "backend")
+        .filter(|op| op.at("memoryId") == guess.at("memoryId") && op.at("phase") == "backend")
         .collect();
-    let propose = claims.iter().find(|op| op["kind"] == "propose").unwrap();
-    let correct = claims.iter().find(|op| op["kind"] == "correct").unwrap();
+    let propose = claims.iter().find(|op| op.at("kind") == "propose").unwrap();
+    let correct = claims.iter().find(|op| op.at("kind") == "correct").unwrap();
     // History is linked, not rewritten: the stale claim keeps its own hash and class.
     assert_match(
         propose,
-        &json!({"evidenceClass": "hypothesis", "textHash": sha256(STALE), "state": "stored", "supersededBy": correct["id"]}),
+        &json!({"evidenceClass": "hypothesis", "textHash": sha256(STALE), "state": "stored", "supersededBy": correct.at("id")}),
     );
     assert_match(
         correct,
-        &json!({"evidenceClass": "user_statement", "textHash": sha256(CORRECTED), "supersedes": propose["id"], "state": "stored"}),
+        &json!({"evidenceClass": "user_statement", "textHash": sha256(CORRECTED), "supersedes": propose.at("id"), "state": "stored"}),
     );
     assert!(correct.get("supersededBy").is_none());
     let observed_op = list
         .as_array()
         .unwrap()
         .iter()
-        .find(|op| op["id"] == observed["id"])
+        .find(|op| op.at("id") == observed.at("id"))
         .unwrap();
     assert!(observed_op.get("supersededBy").is_none());
 
@@ -189,25 +190,25 @@ fn acceptance_a17_evidence_classes_stay_distinct_and_forged_journals_are_refused
             &sig(),
         )
         .unwrap();
-    assert_eq!(unmarked["evidenceClass"], "hypothesis");
+    assert_eq!(unmarked.at("evidenceClass"), "hypothesis");
 
     // The class travels with the write.
     let metadata: Vec<Value> = hindsight
         .retains()
         .iter()
-        .map(|b| b["items"][0]["metadata"].clone())
+        .map(|b| b.at("items").idx(0).at("metadata").clone())
         .collect();
     let expected: Vec<&str> = classes.iter().copied().chain(["hypothesis"]).collect();
     assert_eq!(metadata.len(), expected.len());
     for (metadata, class) in metadata.iter().zip(expected) {
         assert_eq!(metadata.as_object().unwrap().len(), 2);
-        assert!(metadata["ultron_operation"].is_string());
-        assert_eq!(metadata["ultron_evidence_class"], class);
+        assert!(metadata.at("ultron_operation").is_string());
+        assert_eq!(metadata.at("ultron_evidence_class"), class);
     }
     let prepared = open(&hindsight, &store, keep_gate())
         .prepare(&p(json!({"query": "claims", "taskId": "task"})), &sig())
         .unwrap();
-    let labels: Vec<&str> = prepared["context"].as_str().unwrap().split('\n').skip(1).collect();
+    let labels: Vec<&str> = prepared.at("context").as_str().unwrap().split('\n').skip(1).collect();
     assert_eq!(
         labels,
         [
@@ -228,23 +229,23 @@ fn acceptance_a17_evidence_classes_stay_distinct_and_forged_journals_are_refused
 
     // A supersession link to another document's claim is rejected on reopen rather than trusted.
     let journal = stored(&store);
-    let operations = journal["operations"].as_array().unwrap();
+    let operations = journal.at("operations").as_array().unwrap();
     let first = operations
         .iter()
-        .find(|op| op["kind"] == "propose" && op["phase"] == "backend")
+        .find(|op| op.at("kind") == "propose" && op.at("phase") == "backend")
         .unwrap();
-    let target = operations.iter().find(|op| op["id"] == unmarked["id"]).unwrap();
+    let target = operations.iter().find(|op| op.at("id") == unmarked.at("id")).unwrap();
     let with_correction = |supersedes: &Value| {
         let mut added = target.clone();
-        added["id"] = "added-correction".into();
-        added["kind"] = "correct".into();
-        added["supersedes"] = supersedes.clone();
+        added.set("id", "added-correction".into());
+        added.set("kind", "correct".into());
+        added.set("supersedes", supersedes.clone());
         let mut document = journal.clone();
-        document["operations"].as_array_mut().unwrap().push(added);
+        document.get_mut("operations").unwrap().as_array_mut().unwrap().push(added);
         let reopened = Arc::new(MemoryDocumentStore::new(Some(document)));
         open(&hindsight, &reopened, keep_gate()).list()
     };
     // Control: a link to the same document's earlier claim loads.
-    assert!(with_correction(&target["id"]).is_ok());
-    assert_eq!(with_correction(&first["id"]).unwrap_err().code, "INVALID_JOURNAL");
+    assert!(with_correction(target.at("id").as_value()).is_ok());
+    assert_eq!(with_correction(first.at("id").as_value()).unwrap_err().code, "INVALID_JOURNAL");
 }

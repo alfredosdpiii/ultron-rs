@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 
 use knowledge::extract::{Extractor, language, vendored};
 
@@ -12,10 +12,16 @@ use crate::discover::{DiscoveredComponent, DiscoveredFile, DiscoveredGraph};
 use crate::effects;
 use crate::fsm;
 use crate::model::{
-    ArchitectureEdge, BehaviorChangeCard, BehaviorChangeCategory, EdgeStatus, Error, Provenance, RevisionDiff,
-    SymbolEntry, WorkbenchSnapshot,
+    ArchitectureEdge, BehaviorChangeCard, BehaviorChangeCategory, EdgeStatus, Error, Provenance,
+    RevisionDiff, SymbolEntry, WorkbenchSnapshot,
 };
-use crate::projections::{self, GraphProjectionInput, ProjectionComparison, ProjectionExtraction, ProjectionKind};
+use crate::projections::{
+    self,
+    GraphProjectionInput,
+    ProjectionComparison,
+    ProjectionExtraction,
+    ProjectionKind,
+};
 use crate::reflexion;
 use crate::spec::ArchitectureSpec;
 
@@ -30,11 +36,12 @@ pub struct GitHead {
 /// Reads current branch name, short commit SHA, and dirty state from `repo_root`.
 #[must_use]
 pub fn read_git_head(repo_root: &Path) -> GitHead {
-    let branch =
-        git_stdout(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "detached".to_string());
-    let revision =
-        git_stdout(repo_root, &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "working-tree".to_string());
-    let is_dirty = git_stdout(repo_root, &["status", "--porcelain"]).is_some_and(|out| !out.trim().is_empty());
+    let branch = git_stdout(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_else(|| "detached".to_string());
+    let revision = git_stdout(repo_root, &["rev-parse", "--short", "HEAD"])
+        .unwrap_or_else(|| "working-tree".to_string());
+    let is_dirty = git_stdout(repo_root, &["status", "--porcelain"])
+        .is_some_and(|out| !out.trim().is_empty());
     GitHead {
         branch,
         revision,
@@ -62,7 +69,7 @@ pub fn compute_revision_diff(
     let projections: Vec<ProjectionComparison> = base_projs
         .iter()
         .zip(head_projs.iter())
-        .map(|(b, h)| projections::compare_extractions(b, h))
+        .map(|(base, head)| projections::compare_extractions(base, head))
         .collect();
 
     let base_comps: BTreeSet<String> = base_eval.components.iter().map(|c| c.id.clone()).collect();
@@ -136,7 +143,10 @@ pub fn compute_revision_diff(
     let impacted_state_machines: Vec<String> = live_snapshot
         .state_machines
         .iter()
-        .filter(|fsm| changed_set.contains(fsm.anchor_file.as_str()) || touched_set.contains(fsm.component_id.as_str()))
+        .filter(|fsm| {
+            changed_set.contains(fsm.anchor_file.as_str())
+                || touched_set.contains(fsm.component_id.as_str())
+        })
         .map(|fsm| fsm.id.clone())
         .collect();
 
@@ -151,14 +161,18 @@ pub fn compute_revision_diff(
     let affected_screens: Vec<String> = live_snapshot
         .overlays
         .iter()
-        .filter(|ov| {
-            touched_set.contains(ov.component_id.as_str())
-                || ov.symbol_id.as_deref().is_some_and(|path| changed_set.contains(path))
+        .filter(|overlay| {
+            touched_set.contains(overlay.component_id.as_str())
+                || overlay
+                    .symbol_id
+                    .as_deref()
+                    .is_some_and(|path| changed_set.contains(path))
         })
-        .map(|ov| ov.title.clone())
+        .map(|overlay| overlay.title.clone())
         .collect();
 
-    let behavior_cards = build_behavior_cards(&touched_components, &changed_set, &new_violations, live_snapshot);
+    let behavior_cards =
+        build_behavior_cards(&touched_components, &changed_set, &new_violations, live_snapshot);
 
     Ok(RevisionDiff {
         base_rev: base_rev.to_string(),
@@ -205,7 +219,7 @@ fn load_single_projection(
     let eval = reflexion::evaluate(&tree.graph, spec, &[]);
     tree.extract_projections(repo_root, rev, spec, &eval)
         .into_iter()
-        .find(|p| p.kind == kind)
+        .find(|proj| proj.kind == kind)
         .ok_or_else(|| Error(format!("missing projection {} at {rev}", kind.as_str())))
 }
 
@@ -259,7 +273,7 @@ fn build_behavior_cards(
 ) -> Vec<BehaviorChangeCard> {
     let mut cards = Vec::new();
     for comp_id in touched_components.iter().take(7) {
-        let Some(comp) = live.components.iter().find(|c| &c.id == comp_id) else {
+        let Some(comp) = live.components.iter().find(|comp| &comp.id == comp_id) else {
             continue;
         };
         let added_effects: Vec<String> = live
@@ -272,8 +286,8 @@ fn build_behavior_cards(
         let screens: Vec<String> = live
             .overlays
             .iter()
-            .filter(|ov| ov.component_id == comp.id)
-            .map(|ov| ov.title.clone())
+            .filter(|overlay| overlay.component_id == comp.id)
+            .map(|overlay| overlay.title.clone())
             .take(3)
             .collect();
         let unprotected_route = live
@@ -392,8 +406,8 @@ impl GitDiffCache {
         let entry = ParsedBlobEntry {
             content,
             symbols,
-            imports: extracted.imports.into_iter().map(|i| i.module).collect(),
-            constructs: extracted.constructs.into_iter().map(|c| c.kind).collect(),
+            imports: extracted.imports.into_iter().map(|imp| imp.module).collect(),
+            constructs: extracted.constructs.into_iter().map(|con| con.kind).collect(),
         };
         self.parsed.insert(key, entry.clone());
         Ok(Some(entry))
@@ -401,7 +415,10 @@ impl GitDiffCache {
 }
 
 /// Reads UTF-8 Git blobs in a single `git cat-file --batch` subprocess without pipe deadlock.
-pub fn batch_read_git_blobs(repo_root: &Path, shas: &[String]) -> Result<HashMap<String, String>, Error> {
+pub fn batch_read_git_blobs(
+    repo_root: &Path,
+    shas: &[String],
+) -> Result<HashMap<String, String>, Error> {
     let unique = deduplicate_shas(shas);
     if unique.is_empty() {
         return Ok(HashMap::new());
@@ -464,10 +481,10 @@ fn read_batch_blobs_stdout<R: BufRead>(reader: &mut R) -> Result<HashMap<String,
     let mut header = String::new();
     loop {
         header.clear();
-        let n = reader
+        let bytes_read = reader
             .read_line(&mut header)
             .map_err(|err| Error(format!("git cat-file --batch read error: {err}")))?;
-        if n == 0 {
+        if bytes_read == 0 {
             break;
         }
         let line = header.trim_end_matches(['\r', '\n']);
@@ -550,28 +567,7 @@ impl<'a> TreeScanner<'a> {
         let mut components = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         if let Some(spec) = spec {
-            for rule in &spec.components {
-                let root_path = rule
-                    .paths
-                    .first()
-                    .map_or_else(|| rule.id.clone(), |p| p.trim_end_matches("/**").to_string());
-                let folder = root_path.rsplit('/').next().unwrap_or(&root_path);
-                aliases.insert(folder.to_string(), rule.id.clone());
-                aliases.insert(folder.replace('-', "_"), rule.id.clone());
-                components.insert(
-                    rule.id.clone(),
-                    DiscoveredComponent {
-                        id: rule.id.clone(),
-                        name: rule.name.clone(),
-                        layer: rule.layer,
-                        description: rule.description.clone(),
-                        root_path,
-                        file_paths: Vec::new(),
-                        symbols: Vec::new(),
-                        function_edges: Vec::new(),
-                    },
-                );
-            }
+            seed_spec_components(spec, &mut components, &mut aliases);
         }
         Self {
             spec,
@@ -604,17 +600,24 @@ impl<'a> TreeScanner<'a> {
     }
 
     fn ingest_parsed_file(&mut self, rel_path: &str, blob_sha: String, parsed: ParsedBlobEntry) {
-        let comp_id = component_for_rev_path(rel_path, self.spec, &mut self.components, &mut self.aliases);
+        let comp_id =
+            component_for_rev_path(rel_path, self.spec, &mut self.components, &mut self.aliases);
         for module in &parsed.imports {
-            let root_ident = module.trim_start_matches('@').split([':', '/']).next().unwrap_or("");
-            if let Some(target) = self.aliases.get(root_ident)
-                && target != &comp_id
-            {
-                self.raw_edges
-                    .entry((comp_id.clone(), target.clone()))
-                    .or_default()
-                    .insert(rel_path.to_string());
+            let root_ident = module
+                .trim_start_matches('@')
+                .split([':', '/'])
+                .next()
+                .unwrap_or("");
+            let Some(target) = self.aliases.get(root_ident) else {
+                continue;
+            };
+            if target == &comp_id {
+                continue;
             }
+            self.raw_edges
+                .entry((comp_id.clone(), target.clone()))
+                .or_default()
+                .insert(rel_path.to_string());
         }
         if let Some(comp) = self.components.get_mut(&comp_id) {
             comp.file_paths.push(rel_path.to_string());
@@ -646,6 +649,37 @@ impl<'a> TreeScanner<'a> {
     }
 }
 
+fn seed_spec_components(
+    spec: &ArchitectureSpec,
+    components: &mut BTreeMap<String, DiscoveredComponent>,
+    aliases: &mut BTreeMap<String, String>,
+) {
+    for rule in &spec.components {
+        let root_path = rule
+            .paths
+            .first()
+            .map_or_else(
+                || rule.id.clone(),
+                |pat| pat.trim_end_matches("/**").to_string(),
+            );
+        let folder = root_path.rsplit('/').next().unwrap_or(&root_path);
+        aliases.insert(folder.to_string(), rule.id.clone());
+        aliases.insert(folder.replace('-', "_"), rule.id.clone());
+
+        let comp = DiscoveredComponent {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            layer: rule.layer,
+            description: rule.description.clone(),
+            root_path,
+            file_paths: Vec::new(),
+            symbols: Vec::new(),
+            function_edges: Vec::new(),
+        };
+        components.insert(rule.id.clone(), comp);
+    }
+}
+
 fn extract_git_tree_data(
     repo_root: &Path,
     rev: &str,
@@ -655,7 +689,7 @@ fn extract_git_tree_data(
     let listing = git_stdout(repo_root, &["ls-tree", "-r", "--full-tree", rev])
         .ok_or_else(|| Error(format!("git ls-tree failed for {rev}")))?;
     let entries = collect_tree_entries(&listing);
-    let shas: Vec<String> = entries.iter().map(|e| e.blob_sha.to_string()).collect();
+    let shas: Vec<String> = entries.iter().map(|entry| entry.blob_sha.to_string()).collect();
     cache.prefetch_blobs(repo_root, &shas)?;
     let mut scanner = TreeScanner::new(spec);
     for entry in &entries {
@@ -675,26 +709,27 @@ fn component_for_rev_path(
             if rule
                 .paths
                 .iter()
-                .any(|p| crate::discover::path_matches_glob(rel_path, p))
+                .any(|pat| crate::discover::path_matches_glob(rel_path, pat))
             {
                 return rule.id.clone();
             }
         }
     }
     let parts: Vec<&str> = rel_path.split('/').collect();
-    let (group, root_path) = if parts.len() >= 2 && matches!(parts[0], "crates" | "packages" | "apps" | "services") {
-        (parts[1].to_string(), format!("{}/{}", parts[0], parts[1]))
-    } else if parts.len() >= 2 {
-        (parts[0].to_string(), parts[0].to_string())
-    } else {
-        ("root".to_string(), ".".to_string())
-    };
+    let (group, root_path) =
+        if parts.len() >= 2 && matches!(parts[0], "crates" | "packages" | "apps" | "services") {
+            (parts[1].to_string(), format!("{}/{}", parts[0], parts[1]))
+        } else if parts.len() >= 2 {
+            (parts[0].to_string(), parts[0].to_string())
+        } else {
+            ("root".to_string(), ".".to_string())
+        };
     let id = format!(
         "component.{}",
         group
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
+            .map(|ch| if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
             } else {
                 '_'
             })
@@ -722,5 +757,7 @@ fn git_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    String::from_utf8(output.stdout).ok().map(|s| s.trim_end().to_string())
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|text| text.trim_end().to_string())
 }

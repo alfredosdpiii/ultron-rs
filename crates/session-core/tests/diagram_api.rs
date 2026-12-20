@@ -5,11 +5,12 @@
 //! the model's request. Without node on the session PATH the cell sees the one-line error. New in Rust: literal
 //! expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
-use base64::Engine;
+
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -49,13 +50,13 @@ fn lines(output: &str, prefix: &str) -> Vec<Value> {
     output
         .lines()
         .filter_map(|l| l.strip_prefix(&format!("{prefix} ")))
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect()
 }
 
 #[test]
 fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_model() {
-    let bin = tempfile::tempdir().unwrap();
+    let bin = crate::common::tempdir().unwrap();
     let bin = bin.path().canonicalize().unwrap().join("bin");
     fake_node(&bin);
     let first = [
@@ -81,7 +82,7 @@ fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_mode
         },
     );
     let ended = a.prompt("draw it");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let requests = a.requests();
     let results: Vec<Value> = requests.last().map(p_session_support::tool_results).unwrap();
     assert_eq!(results.len(), 2, "{results:?}");
@@ -94,20 +95,20 @@ fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_mode
             .as_array()
             .unwrap()
             .iter()
-            .filter(|b| b["type"] == "text")
-            .map(|b| b["text"].as_str().unwrap().to_string())
+            .filter(|b| b.at("type").as_str() == Some("text"))
+            .map(|b| b.at("text").as_str().unwrap().to_string())
             .collect::<Vec<_>>()
             .join("\n")
     };
     let images = |content: &Value| {
         content
             .as_array()
-            .map_or(0, |blocks| blocks.iter().filter(|b| b["type"] == "image").count())
+            .map_or(0, |blocks| blocks.iter().filter(|b| b.at("type").as_str() == Some("image")).count())
     };
     // The first cell: the files under the session's diagrams directory, the light theme (the setting).
     let output = texts(&results[0]);
     let result = &lines(&output, "result")[0];
-    let png_path = result["png_path"].as_str().unwrap();
+    let png_path = result.at("png_path").as_str().unwrap();
     let outputs = a.root.join("agent/rlm-output");
     assert!(
         png_path.starts_with(&outputs.display().to_string()) && png_path.ends_with("/diagrams/flowchart-1.png"),
@@ -115,13 +116,13 @@ fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_mode
     );
     assert_eq!(
         (
-            result["width"].clone(),
-            result["height"].clone(),
-            result["type"].clone()
+            result.at("width").clone(),
+            result.at("height").clone(),
+            result.at("type").clone()
         ),
         (json!(240), json!(120), json!("flowchart"))
     );
-    let svg = std::fs::read_to_string(result["svg_path"].as_str().unwrap()).unwrap();
+    let svg = std::fs::read_to_string(result.at("svg_path").as_str().unwrap()).unwrap();
     assert!(svg.contains(r##"fill="#e8e8f0""##) && !svg.contains("var("), "{svg}");
     // The model got the line, not the image.
     assert!(output.contains(&format!("\ndiagram: {png_path} (240x120)")), "{output}");
@@ -144,7 +145,7 @@ fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_mode
     // The second: to_model=True puts the image in the request, saved where path= says.
     let output = texts(&results[1]);
     let result = &lines(&output, "result")[0];
-    assert_eq!(result["png_path"], a.cwd.join("docs/flow.png").display().to_string());
+    assert_eq!(result.at("png_path").as_str(), Some(a.cwd.join("docs/flow.png").display().to_string().as_str()));
     assert_eq!(images(&results[1]), 1, "{output}");
     assert!(!output.contains("diagram: "), "{output}");
     // The committed results: the first carries the PNG for the TUI in details, the second in its content.
@@ -152,29 +153,28 @@ fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_mode
     for write in a.writes() {
         committed_results(&write, &mut committed);
     }
-    let by_call = |id: &str| committed.iter().rev().find(|r| r["toolCallId"] == id).unwrap().clone();
+    let by_call = |id: &str| committed.iter().rev().find(|r| r.at("toolCallId").as_str() == Some(id)).unwrap().clone();
     let first = by_call("toolu_1");
-    let shown = first["details"]["displayImages"]
+    let shown = first.at("details").at("displayImages")
         .as_array()
         .expect("displayImages")
         .clone();
     assert_eq!(shown.len(), 1, "{first}");
-    assert_eq!(shown[0]["mimeType"], "image/png");
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(shown[0]["data"].as_str().unwrap())
+    assert_eq!(shown[0].at("mimeType").as_str(), Some("image/png"));
+    let data = ultron_encoding::base64::decode_standard(shown[0].at("data").as_str().unwrap())
         .unwrap();
     assert_eq!(data, std::fs::read(png_path).unwrap());
-    assert!(first["content"].as_array().unwrap().iter().all(|b| b["type"] == "text"));
+    assert!(first.at("content").as_array().unwrap().iter().all(|b| b.at("type").as_str() == Some("text")));
     let second = by_call("toolu_2");
     assert!(
-        second["details"].get("displayImages").is_none(),
+        second.at("details").get("displayImages").is_none(),
         "{}",
-        second["details"]
+        second.at("details")
     );
-    assert_eq!(images(&second["content"]), 1);
+    assert_eq!(images(second.at("content")), 1);
     // The guide points at the API.
     assert!(
-        requests[0]["system"]
+        requests[0].at("system")
             .to_string()
             .contains("await diagram.mermaid(text)"),
         "the guide names diagram.mermaid"
@@ -183,7 +183,7 @@ fn session_core_diagram_mermaid_shows_the_png_to_the_user_and_a_line_to_the_mode
 
 #[test]
 fn session_core_diagram_mermaid_without_node_on_the_session_path_is_one_line() {
-    let empty = tempfile::tempdir().unwrap();
+    let empty = crate::common::tempdir().unwrap();
     let code = "try:\n    await diagram.mermaid('graph TD\\n  a-->b')\nexcept Exception as e:\n    print('error', type(e).__name__, str(e))";
     let a = actor(
         in_order(vec![tool("toolu_1", code), text("done")]),
@@ -193,7 +193,7 @@ fn session_core_diagram_mermaid_without_node_on_the_session_path_is_one_line() {
         },
     );
     let ended = a.prompt("draw it");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = p_session_support::tool_results(a.requests().last().unwrap());
     let output = results[0].to_string();
     assert!(
@@ -236,7 +236,7 @@ fn session_core_diagram_display_images_start_empty_with_each_cell() {
     let model = ai::models::builtin_model("anthropic", "claude-sonnet-4-5")
         .unwrap()
         .clone();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let images = ViewImages::new(model, tmp.path().to_path_buf(), tmp.path().join("agent"), false);
     images.display("main", b"late".to_vec(), "diagram: late".into());
     images.display("worker", b"other".to_vec(), "diagram: other".into());
@@ -257,7 +257,7 @@ fn session_core_diagram_display_images_start_empty_with_each_cell() {
 /// `setTerminalTheme`) over the session's `COLORFGBG`; a pair setting picks that side.
 #[test]
 fn session_core_diagram_auto_theme_follows_the_terminal_the_tui_reported() {
-    let bin = tempfile::tempdir().unwrap();
+    let bin = crate::common::tempdir().unwrap();
     let bin = bin.path().canonicalize().unwrap().join("bin");
     fake_node(&bin);
     let cell = "import json\nd = await diagram.mermaid('flowchart LR\\n  a --> b')\nprint('result', json.dumps(d))";
@@ -294,7 +294,7 @@ fn session_core_diagram_auto_theme_follows_the_terminal_the_tui_reported() {
             .unwrap_or_default()
             .to_string()
     };
-    assert_eq!(a.prompt("draw it")["error"], Value::Null);
+    assert_eq!(a.prompt("draw it").at("error"), &Value::Null);
     assert_eq!(surface(&a, 1), "#282832", "COLORFGBG's dark side");
     // The TUI's OSC 11 answer said light: as a client sends it over the worker's control service.
     let op = session_core::core::Op::from_json(&json!({"op": "setTerminalTheme", "theme": "light"})).unwrap();
@@ -304,6 +304,6 @@ fn session_core_diagram_auto_theme_follows_the_terminal_the_tui_reported() {
         a.call(session_core::core::Op::SetTerminalTheme { theme: "sepia".into() }),
         Err("theme must be light or dark, not \"sepia\"".into())
     );
-    assert_eq!(a.prompt("draw it again")["error"], Value::Null);
+    assert_eq!(a.prompt("draw it again").at("error"), &Value::Null);
     assert_eq!(surface(&a, 2), "#e8e8f0", "the reported light side");
 }

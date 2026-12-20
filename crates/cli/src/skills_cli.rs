@@ -5,6 +5,7 @@
 //! and without a terminal on stdin, and they show the proposal with its sha256 and ask before acting. `approve`
 //! publishes only the content it showed: an edit after that is refused (delegation::procedure::proposals::approve).
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use delegation::procedure::proposals;
 use std::io::{BufRead, IsTerminal, Write};
@@ -55,9 +56,9 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
 }
 
 /// A proposal as `show` prints it: its record, its SKILL.md and that file's sha256.
-fn shown(record: &serde_json::Value, content: &str) -> (String, String) {
+fn shown(record: &ultron_json::JsonValue, content: &str) -> (String, String) {
     let sha = jsrt::hash::sha256_hex(content.as_bytes());
-    let pretty = serde_json::to_string_pretty(record).unwrap_or_default();
+    let pretty = ultron_json::to_json_string_pretty(record);
     (format!("{pretty}\n\n{content}\nsha256: {sha}"), sha)
 }
 
@@ -70,7 +71,7 @@ fn refuse_decision(verb: &str, why: &str, err: &mut dyn Write) -> Result<i32, St
 fn confirm_decision(
     verb: &str,
     id: &str,
-    record: &serde_json::Value,
+    record: &ultron_json::JsonValue,
     content: &str,
     terminal: &mut dyn BufRead,
     out: &mut dyn Write,
@@ -78,7 +79,7 @@ fn confirm_decision(
     let (text, sha) = shown(record, content);
     let question = format!(
         "{verb} skill proposal {id} ({}, sha256 {})? Type yes to confirm: ",
-        record["name"].as_str().unwrap_or_default(),
+        record.at("name").as_str().unwrap_or_default(),
         &sha[..12]
     );
     write!(out, "{text}\n\n{question}")
@@ -100,7 +101,7 @@ fn apply_decision(
     let now = jsrt::date::now_ms() as i64;
     if verb == "approve" {
         proposals::approve(&dir, id, &paths.skills_dir(), now, sha)
-            .map(|record| format!("Published {}", record["path"].as_str().unwrap_or_default()))
+            .map(|record| format!("Published {}", record.at("path").as_str().unwrap_or_default()))
     } else {
         let reason = (!reason.is_empty()).then(|| reason.join(" "));
         proposals::reject(&dir, id, reason.as_deref(), now).map(|_| format!("Rejected {id}"))
@@ -169,11 +170,11 @@ fn reading(
                 .map(|r| {
                     format!(
                         "{}\t{}\t{}\t{}\t{}",
-                        r["id"].as_str().unwrap_or_default(),
-                        r["state"].as_str().unwrap_or_default(),
-                        r["name"].as_str().unwrap_or_default(),
-                        r["segments"].as_array().map_or(0, Vec::len),
-                        r["evidence"].as_array().map_or(0, Vec::len),
+                        r.at("id").as_str().unwrap_or_default(),
+                        r.at("state").as_str().unwrap_or_default(),
+                        r.at("name").as_str().unwrap_or_default(),
+                        r.at("segments").as_array().map_or(0, Vec::len),
+                        r.at("evidence").as_array().map_or(0, Vec::len),
                     )
                 })
                 .collect::<Vec<_>>()

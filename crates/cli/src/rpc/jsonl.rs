@@ -1,7 +1,7 @@
 //! `modes/rpc/jsonl.ts`: strict JSONL framing. Records are split on LF only (U+2028 and U+2029 stay inside
 //! payloads), a trailing CR is dropped, and a final record without LF is still delivered.
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read};
 
 /// `serializeJsonLine`: `JSON.stringify(value)` and LF.

@@ -9,6 +9,7 @@
 //! client without `--connect` over several discovered servers (`runClientOperation`). The server's `Radius: …`
 //! lines are the ones the TypeScript command printed (fixtures/radius_server.json).
 
+use crate::json_ext::JsonExt;
 use crate::radius_bridge;
 use crate::tui_harness;
 
@@ -101,8 +102,7 @@ impl ServerProcess {
 
     /// SIGTERM this test's own child and wait for it; returns its exit code.
     fn stop(&mut self) -> Option<i32> {
-        let pid = rustix::process::Pid::from_raw(self.child.id() as i32).unwrap();
-        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        proc_shim::kill(self.child.id() as i32, 15).unwrap();
         self.child.wait().unwrap().code()
     }
 }
@@ -120,12 +120,12 @@ impl Drop for ServerProcess {
 /// (fixtures/radius_server.mjs).
 fn recorded_status(scenario: &str) -> String {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/radius_server.json")).unwrap();
-    let cases: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    let cases: Vec<ultron_json::JsonValue> = ultron_json::from_json_str(&text).unwrap();
     let case = cases
         .iter()
-        .find(|c| c["name"] == scenario)
+        .find(|c| c.at("name") == scenario)
         .expect("a recorded scenario");
-    case["stdout"].as_str().unwrap().lines().nth(2).unwrap().to_string()
+    case.at("stdout").as_str().unwrap().lines().nth(2).unwrap().to_string()
 }
 
 fn run(command: &mut Command) -> (String, String, Option<i32>) {
@@ -526,16 +526,16 @@ impl Output {
 
 /// An Anthropic reply streaming `first` then `rest`, held after `first` until the mock is released.
 fn held_reply(first: &str, rest: &str) -> tui_harness::Reply {
-    let start = serde_json::json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 10, "output_tokens": 1}}});
+    let start = json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 10, "output_tokens": 1}}});
     tui_harness::Reply {
         chunks: tui_harness::sse(&[
             start,
-            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-            serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": first}}),
-            serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": rest}}),
-            serde_json::json!({"type": "content_block_stop", "index": 0}),
-            serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
-            serde_json::json!({"type": "message_stop"}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": first}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": rest}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
         ]),
         hold_after: Some(3),
     }

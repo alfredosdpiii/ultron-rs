@@ -1,7 +1,7 @@
 //! The global `claudeCode` settings (`getClaudeCodeSettings` of settings-manager.ts), plus the Rust-only
 //! `claudeCode.skipPermissions` (see [`crate::claude_cli::skip_permissions_args`]).
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::Path;
 
 /// What `rlm.spawn` subagents of a Claude root are (`--children`, `ULTRON_CLAUDE_CHILDREN`, `claudeCode.children`).
@@ -44,7 +44,7 @@ pub struct ClaudeCodeSettings {
 
 impl ClaudeCodeSettings {
     /// From the global settings object (project settings never configure Claude Code mode).
-    pub fn from_global(global: &serde_json::Map<String, Value>) -> ClaudeCodeSettings {
+    pub fn from_global(global: &ultron_json::JsonMap) -> ClaudeCodeSettings {
         let Some(Value::Object(configured)) = global.get("claudeCode") else {
             return ClaudeCodeSettings::default();
         };

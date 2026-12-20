@@ -3,19 +3,21 @@
 //! abandons the Harness without close, drops its held commit, and reopens what was committed.
 
 use crate::support;
+use crate::support::JsonAt;
 
 use durable::{
-    DocDefinition, DocSemantics, Owner, StorageError, StorageWrite, TaskId, TaskOptions, TaskQuery, TaskStatus,
+    DocDefinition, DocSemantics, Owner, StorageError, StorageWrite, TaskId, TaskOptions, TaskQuery,
+    TaskStatus,
 };
 use harness::scheduler::{
-    AbortResult, Extension, Harness, HarnessError, HarnessOptions, Registry, RegistryReader, RegistrySnapshot, Task,
-    TaskInspectionState,
+    AbortResult, Extension, Harness, HarnessError, HarnessOptions, Registry, RegistryReader,
+    RegistrySnapshot, Task, TaskInspectionState,
 };
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use support::*;
+use ultron_json::JsonValue as Value;
 
 fn create_in(harness: &Harness, task: &Task, input: Value) -> TaskId {
     let root = harness.root().unwrap();
@@ -47,19 +49,26 @@ impl TransferService {
 fn transfer_task(service: Arc<TransferService>, interrupt: Arc<Mutex<bool>>) -> Task {
     Task::define("test.transfer", 1, |_| json!({ "phase": "prepare" }))
         .phase("prepare", |task, runtime| {
-            runtime.memo_set("requested", task.input["amount"].clone(), &runtime.ctx())?;
+            runtime.memo_set("requested", task.input.at("amount").clone(), &runtime.ctx())?;
             let key = format!("transfer-{}", task.id.0);
             runtime.commit(&runtime.ctx(), |_, _| {
                 Ok(running(json!({ "phase": "apply", "key": key })))
             })
         })
         .phase("apply", move |task, runtime| {
-            let key = js(&task.state)["checkpoint"]["key"].as_str().unwrap().to_owned();
-            let receipt = service.apply(&key, task.input["amount"].as_u64().unwrap());
+            let key = js(&task.state)
+                .at("checkpoint")
+                .at("key")
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let receipt = service.apply(&key, task.input.at("amount").as_u64().unwrap());
             if std::mem::take(&mut *interrupt.lock().unwrap()) {
                 aborted(runtime)?;
             }
-            runtime.commit(&runtime.ctx(), |_, _| Ok(completed(json!({ "receipt": receipt }))))
+            runtime.commit(&runtime.ctx(), |_, _| {
+                Ok(completed(json!({ "receipt": receipt })))
+            })
         })
         .abort(|_, runtime| {
             runtime.commit(&runtime.ctx(), |_, _| {
@@ -95,25 +104,38 @@ fn status(harness: &Harness, id: TaskId) -> TaskStatus {
 // ─── task recovery ──────────────────────────────────────────────────────────────
 
 #[test]
-fn harness_recovery_resumes_an_intent_effect_outcome_task_interrupted_after_its_intent() {
+fn resumes_intent_effect_task() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let service = Arc::new(TransferService::default());
         let transfer = transfer_task(service.clone(), Arc::new(Mutex::new(true)));
-        let first = open_tasks(storage.clone(), vec![transfer.clone()], OpenOptions::default()).unwrap();
+        let first = open_tasks(
+            storage.clone(),
+            vec![transfer.clone()],
+            OpenOptions::default(),
+        )
+        .unwrap();
         let id = create_in(&first.harness, &transfer, json!({ "amount": 7 }));
         first.harness.resume().unwrap();
         eventually(|| service.calls.load(Ordering::SeqCst) == 1);
         first.harness.close().unwrap();
 
-        let second = open_tasks(storage.reopen(), vec![transfer.clone()], OpenOptions::default()).unwrap();
+        let second = open_tasks(
+            storage.reopen(),
+            vec![transfer.clone()],
+            OpenOptions::default(),
+        )
+        .unwrap();
         // Open reconciled `running` to `pending` and kept the checkpoint and memos; nothing ran yet.
         assert_matches(
             &js(&second.harness.get_task(id).unwrap().unwrap()),
             json!({
                 "abortRequested": false,
                 "memos": { "requested": 7 },
-                "state": { "status": "pending", "checkpoint": { "phase": "apply", "key": format!("transfer-{}", id.0) } },
+                "state": {
+                    "status": "pending",
+                    "checkpoint": { "phase": "apply", "key": format!("transfer-{}", id.0) },
+                },
             }),
         );
         assert_eq!(service.calls.load(Ordering::SeqCst), 1);
@@ -135,7 +157,7 @@ fn harness_recovery_resumes_an_intent_effect_outcome_task_interrupted_after_its_
 
 // #10549
 #[test]
-fn harness_recovery_keeps_started_at_across_close_and_reopen_and_stamps_ended_at() {
+fn keeps_started_at_across_reopen() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let service = Arc::new(TransferService::default());
@@ -159,18 +181,25 @@ fn harness_recovery_keeps_started_at_across_close_and_reopen_and_stamps_ended_at
         let second = open_tasks(storage.reopen(), vec![transfer], options()).unwrap();
         let reopened = second.harness.get_task(id).unwrap().unwrap();
         assert_eq!(
-            (reopened.state.status(), reopened.started_at, reopened.ended_at),
+            (
+                reopened.state.status(),
+                reopened.started_at,
+                reopened.ended_at
+            ),
             (TaskStatus::Pending, Some(2_000), None)
         );
         second.harness.resume().unwrap();
         let receipt = second.harness.wait_for_task(id, &bg()).unwrap();
-        assert_eq!((receipt.started_at, receipt.ended_at), (Some(2_000), Some(9_000)));
+        assert_eq!(
+            (receipt.started_at, receipt.ended_at),
+            (Some(2_000), Some(9_000))
+        );
         second.harness.close().unwrap();
     });
 }
 
 #[test]
-fn harness_recovery_resumes_abort_work_after_close_at_every_direct_task_abort_stage() {
+fn resumes_abort_at_every_stage() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let log = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -202,13 +231,25 @@ fn harness_recovery_resumes_abort_work_after_close_at_every_direct_task_abort_st
         let log_now = || log.lock().unwrap().clone();
 
         // Stage 1: the mark is committed while the run invocation is still active.
-        let opened = open_tasks(storage.clone(), vec![abortable.clone()], OpenOptions::default()).unwrap();
+        let opened = open_tasks(
+            storage.clone(),
+            vec![abortable.clone()],
+            OpenOptions::default(),
+        )
+        .unwrap();
         let id = create_in(&opened.harness, &abortable, Value::Null);
         opened.harness.resume().unwrap();
         eventually(|| log.lock().unwrap().len() == 1);
         let h = opened.harness.clone();
         let aborting = spawn(move || h.abort_task(id, &bg()));
-        eventually(|| opened.harness.get_task(id).unwrap().unwrap().abort_requested);
+        eventually(|| {
+            opened
+                .harness
+                .get_task(id)
+                .unwrap()
+                .unwrap()
+                .abort_requested
+        });
         let h = opened.harness.clone();
         let closing = spawn(move || h.close());
         // The close has sealed admission; it now joins the run.
@@ -219,7 +260,12 @@ fn harness_recovery_resumes_abort_work_after_close_at_every_direct_task_abort_st
         assert_eq!(log_now(), vec!["run"]);
 
         // Stage 2: reopen dispatches the abort invocation, never the run; close while it is active.
-        let opened = open_tasks(storage.reopen(), vec![abortable.clone()], OpenOptions::default()).unwrap();
+        let opened = open_tasks(
+            storage.reopen(),
+            vec![abortable.clone()],
+            OpenOptions::default(),
+        )
+        .unwrap();
         assert_matches(
             &js(&opened.harness.get_task(id).unwrap().unwrap()),
             json!({ "abortRequested": true, "state": { "status": "pending" } }),
@@ -231,7 +277,12 @@ fn harness_recovery_resumes_abort_work_after_close_at_every_direct_task_abort_st
 
         // Stage 3: a fresh abort invocation settles the task.
         *block.lock().unwrap() = false;
-        let opened = open_tasks(storage.reopen(), vec![abortable.clone()], OpenOptions::default()).unwrap();
+        let opened = open_tasks(
+            storage.reopen(),
+            vec![abortable.clone()],
+            OpenOptions::default(),
+        )
+        .unwrap();
         opened.harness.resume().unwrap();
         assert_eq!(
             outcome(&opened.harness.wait_for_task(id, &bg()).unwrap()),
@@ -245,7 +296,10 @@ fn harness_recovery_resumes_abort_work_after_close_at_every_direct_task_abort_st
         opened.harness.resume().unwrap();
         // Settle, then check nothing (more) happened: a slow machine can only let this pass wrongly.
         flush();
-        assert_eq!(opened.harness.abort_task(id, &bg()).unwrap(), AbortResult::Terminal);
+        assert_eq!(
+            opened.harness.abort_task(id, &bg()).unwrap(),
+            AbortResult::Terminal
+        );
         opened.harness.close().unwrap();
         assert_eq!(log_now(), vec!["run", "abort", "abort"]);
     });
@@ -279,19 +333,32 @@ fn crash_task(log: &Log, block_abort: bool) -> Task {
 
 fn recover(storage: &Controlled, log: &Log) -> (Opened, TaskId) {
     let reopened = storage.crash();
-    let opened = open_tasks(reopened, vec![crash_task(log, false)], OpenOptions::default()).unwrap();
+    let opened = open_tasks(
+        reopened,
+        vec![crash_task(log, false)],
+        OpenOptions::default(),
+    )
+    .unwrap();
     let query = TaskQuery {
         kind: Some("test.crash".into()),
         ..TaskQuery::default()
     };
-    let page = opened.harness.commit(|tx| Ok(tx.scan_tasks(&query, 1, None)?)).unwrap();
+    let page = opened
+        .harness
+        .commit(|tx| Ok(tx.scan_tasks(&query, 1, None)?))
+        .unwrap();
     let id = page.items[0].id;
     (opened, id)
 }
 
 fn crashed_run(backend: Backend, log: &Log) -> (Controlled, Opened, TaskId) {
     let storage = Controlled::new(backend);
-    let opened = open_tasks(storage.clone(), vec![crash_task(log, true)], OpenOptions::default()).unwrap();
+    let opened = open_tasks(
+        storage.clone(),
+        vec![crash_task(log, true)],
+        OpenOptions::default(),
+    )
+    .unwrap();
     let id = create_in(&opened.harness, &crash_task(log, true), Value::Null);
     opened.harness.resume().unwrap();
     eventually(|| log.lock().unwrap().len() == 1);
@@ -302,8 +369,14 @@ fn logged(log: &Log) -> Vec<String> {
     log.lock().unwrap().clone()
 }
 
+fn abort_and_wait(harness: &Harness, id: TaskId) {
+    harness.abort_task(id, &bg()).unwrap();
+    harness.resume().unwrap();
+    harness.wait_for_task(id, &bg()).unwrap();
+}
+
 #[test]
-fn harness_crash_while_the_mark_commit_is_in_storage_the_run_resumes() {
+fn crash_during_mark_resumes_run() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let (storage, opened, id) = crashed_run(backend, &log);
@@ -323,14 +396,21 @@ fn harness_crash_while_the_mark_commit_is_in_storage_the_run_resumes() {
 }
 
 #[test]
-fn harness_crash_after_the_mark_before_the_run_joins_only_the_abort_handler_runs() {
+fn crash_after_mark_runs_abort() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let (storage, opened, id) = crashed_run(backend, &log);
         // The run ignores its signal, so abort_task never finishes joining it.
         let h = opened.harness.clone();
         let joining = spawn(move || h.abort_task(id, &bg()));
-        eventually(|| opened.harness.get_task(id).unwrap().unwrap().abort_requested);
+        eventually(|| {
+            opened
+                .harness
+                .get_task(id)
+                .unwrap()
+                .unwrap()
+                .abort_requested
+        });
         // Settle, then check nothing (more) happened: a slow machine can only let this pass wrongly.
         flush();
         assert!(!joining.is_finished());
@@ -350,12 +430,13 @@ fn harness_crash_after_the_mark_before_the_run_joins_only_the_abort_handler_runs
 }
 
 #[test]
-fn harness_crash_while_the_abort_handler_runs_a_fresh_abort_invocation_settles_the_task() {
+fn crash_during_abort_retries_abort() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let storage = Controlled::new(backend);
         let crash = crash_task(&log, true);
-        let opened = open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
+        let opened =
+            open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
         let id = create_in(&opened.harness, &crash, Value::Null);
         opened.harness.abort_task(id, &bg()).unwrap();
         opened.harness.resume().unwrap();
@@ -374,12 +455,13 @@ fn harness_crash_while_the_abort_handler_runs_a_fresh_abort_invocation_settles_t
 }
 
 #[test]
-fn harness_crash_while_the_abort_outcome_is_in_storage_the_abort_handler_runs_again() {
+fn crash_during_abort_write_retries() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let storage = Controlled::new(backend);
         let (reached, proceed) = (Deferred::new(), Deferred::new());
         let (l, re, pr) = (log.clone(), reached.clone(), proceed.clone());
+
         let crash = Task::define("test.crash", 1, |_| step())
             .phase("run", |_, _| Ok(()))
             .abort(move |_, runtime| {
@@ -389,14 +471,18 @@ fn harness_crash_while_the_abort_outcome_is_in_storage_the_abort_handler_runs_ag
                 runtime.commit(&runtime.ctx(), |_, _| Ok(aborted_with("lost")))
             })
             .build();
-        let opened = open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
+
+        let opened =
+            open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
         let id = create_in(&opened.harness, &crash, Value::Null);
         opened.harness.abort_task(id, &bg()).unwrap();
         opened.harness.resume().unwrap();
         reached.wait();
+
         let held = storage.hold_commits();
         proceed.resolve();
         held.wait_entered();
+
         let (recovered, _) = recover(&storage, &log);
         recovered.harness.resume().unwrap();
         assert_eq!(
@@ -409,16 +495,16 @@ fn harness_crash_while_the_abort_outcome_is_in_storage_the_abort_handler_runs_ag
 }
 
 #[test]
-fn harness_crash_after_the_terminal_outcome_nothing_runs_again() {
+fn crash_after_terminal_runs_nothing() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let storage = Controlled::new(backend);
         let crash = crash_task(&log, false);
-        let opened = open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
+        let opened =
+            open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
         let id = create_in(&opened.harness, &crash, Value::Null);
-        opened.harness.abort_task(id, &bg()).unwrap();
-        opened.harness.resume().unwrap();
-        opened.harness.wait_for_task(id, &bg()).unwrap();
+        abort_and_wait(&opened.harness, id);
+
         let (recovered, _) = recover(&storage, &log);
         recovered.harness.resume().unwrap();
         // Settle, then check nothing (more) happened: a slow machine can only let this pass wrongly.
@@ -426,29 +512,34 @@ fn harness_crash_after_the_terminal_outcome_nothing_runs_again() {
         assert_eq!(logged(&log), vec!["abort"]);
         assert_eq!(
             js(&recovered.harness.get_task(id).unwrap().unwrap().state),
-            json!({ "status": "terminal", "outcome": { "status": "aborted", "reason": "recovered" } })
+            json!({
+                "status": "terminal",
+                "outcome": { "status": "aborted", "reason": "recovered" },
+            })
         );
         recovered.harness.close().unwrap();
     });
 }
 
 #[test]
-fn harness_crash_while_the_reservation_commit_is_in_storage_the_task_is_still_pending() {
+fn crash_during_reservation_pending() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let storage = Controlled::new(backend);
         let crash = crash_task(&log, false);
-        let opened = open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
+        let opened =
+            open_tasks(storage.clone(), vec![crash.clone()], OpenOptions::default()).unwrap();
         let id = create_in(&opened.harness, &crash, Value::Null);
+
         let held = storage.hold_commits();
         opened.harness.resume().unwrap();
         held.wait_entered();
+
         let (recovered, _) = recover(&storage, &log);
         assert_eq!(status(&recovered.harness, id), TaskStatus::Pending);
         assert!(logged(&log).is_empty());
-        recovered.harness.abort_task(id, &bg()).unwrap();
-        recovered.harness.resume().unwrap();
-        recovered.harness.wait_for_task(id, &bg()).unwrap();
+
+        abort_and_wait(&recovered.harness, id);
         assert_eq!(logged(&log), vec!["abort"]);
         recovered.harness.close().unwrap();
     });
@@ -457,7 +548,7 @@ fn harness_crash_while_the_reservation_commit_is_in_storage_the_task_is_still_pe
 // ─── blocked tasks ───────────────────────────────────────────────────────────────
 
 #[test]
-fn harness_blocked_keeps_a_task_with_a_missing_definition_pending_and_live_until_registration() {
+fn blocked_missing_def_stays_pending() {
     each_backend(|backend| {
         let v1 = versioned(1, "v1", None);
         let opened = open_tasks(Controlled::new(backend), vec![], OpenOptions::default()).unwrap();
@@ -483,11 +574,14 @@ fn harness_blocked_keeps_a_task_with_a_missing_definition_pending_and_live_until
 }
 
 #[test]
-fn harness_blocked_keeps_a_task_stored_by_a_newer_version_pending_until_a_fitting_definition() {
+fn blocked_newer_version_pending() {
     each_backend(|backend| {
         let registry = Registry::new();
         registry
-            .install(Extension::tasks("task:test.versioned", vec![versioned(1, "old", None)]))
+            .install(Extension::tasks(
+                "task:test.versioned",
+                vec![versioned(1, "old", None)],
+            ))
             .unwrap();
         let opened = open_tasks(
             Controlled::new(backend),
@@ -505,7 +599,10 @@ fn harness_blocked_keeps_a_task_stored_by_a_newer_version_pending_until_a_fittin
         assert_eq!(status(&opened.harness, id), TaskStatus::Pending);
         // The same extension name replaces the old one in place.
         registry
-            .install(Extension::tasks("task:test.versioned", vec![versioned(2, "new", None)]))
+            .install(Extension::tasks(
+                "task:test.versioned",
+                vec![versioned(2, "new", None)],
+            ))
             .unwrap();
         assert_eq!(
             outcome(&opened.harness.wait_for_task(id, &bg()).unwrap()),
@@ -516,7 +613,7 @@ fn harness_blocked_keeps_a_task_stored_by_a_newer_version_pending_until_a_fittin
 }
 
 #[test]
-fn harness_blocked_migrates_at_reservation_and_retries_a_failed_migration_only_for_a_new_definition() {
+fn blocked_migrates_on_new_def() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let opened = open_tasks(storage.clone(), vec![], OpenOptions::default()).unwrap();
@@ -588,21 +685,29 @@ fn harness_blocked_migrates_at_reservation_and_retries_a_failed_migration_only_f
 }
 
 #[test]
-fn harness_blocked_blocks_an_older_record_whose_newer_definition_has_no_migration() {
+fn blocked_without_migration() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let opened = open_tasks(storage.clone(), vec![], OpenOptions::default()).unwrap();
         let id = create_in(&opened.harness, &versioned(1, "v1", None), Value::Null);
         opened.harness.close().unwrap();
-        let opened = open_tasks(storage.reopen(), vec![versioned(2, "v2", None)], OpenOptions::default()).unwrap();
+        let opened = open_tasks(
+            storage.reopen(),
+            vec![versioned(2, "v2", None)],
+            OpenOptions::default(),
+        )
+        .unwrap();
         opened.harness.resume().unwrap();
         eventually(|| reports(&opened).len() == 1);
-        assert!(reports(&opened)[0].message().contains("has no migration from 1"));
+        assert!(
+            reports(&opened)[0]
+                .message()
+                .contains("has no migration from 1")
+        );
         assert_matches(
             &js(&opened.harness.get_task(id).unwrap().unwrap()),
             json!({ "version": 1, "state": { "status": "pending" } }),
         );
-        // Inspection shows why, without running task code.
         let inspection = opened.harness.inspect().unwrap();
         assert!(matches!(
             &inspection.tasks[0].state,
@@ -616,11 +721,16 @@ fn harness_blocked_blocks_an_older_record_whose_newer_definition_has_no_migratio
 }
 
 #[test]
-fn harness_blocked_settles_an_aborted_blocked_task_as_orphaned_and_retires_its_documents() {
+fn aborted_blocked_orphans_task() {
     each_backend(|backend| {
-        let scratch = DocDefinition::new("test.orphan-scratch", 1, DocSemantics::Task, |_| json!({ "n": 0 }))
-            .define()
-            .unwrap();
+        let scratch = DocDefinition::new(
+            "test.orphan-scratch",
+            1,
+            DocSemantics::Task,
+            |_| json!({ "n": 0 }),
+        )
+        .define()
+        .unwrap();
         let opened = open_tasks(Controlled::new(backend), vec![], OpenOptions::default()).unwrap();
         let root = opened.harness.root().unwrap();
         let id = root
@@ -637,18 +747,24 @@ fn harness_blocked_settles_an_aborted_blocked_task_as_orphaned_and_retires_its_d
             })
             .unwrap();
         // Before resume: the marking commit settles the blocked task directly.
-        assert_eq!(opened.harness.abort_task(id, &bg()).unwrap(), AbortResult::Marked);
+        assert_eq!(
+            opened.harness.abort_task(id, &bg()).unwrap(),
+            AbortResult::Marked
+        );
         assert_eq!(
             js(&opened.harness.get_task(id).unwrap().unwrap().state),
             json!({ "status": "terminal", "outcome": { "status": "orphaned", "reason": "missing_task" } })
         );
-        assert_eq!(opened.harness.snapshot(&scratch, Owner::Task(id)).unwrap(), None);
+        assert_eq!(
+            opened.harness.snapshot(&scratch, Owner::Task(id)).unwrap(),
+            None
+        );
         opened.harness.close().unwrap();
     });
 }
 
 #[test]
-fn harness_blocked_orphans_a_marked_task_whose_definition_disappeared_while_its_run_was_active() {
+fn orphans_when_def_vanishes() {
     each_backend(|backend| {
         let reached = Deferred::new();
         let re = reached.clone();
@@ -661,7 +777,10 @@ fn harness_blocked_orphans_a_marked_task_whose_definition_disappeared_while_its_
             .build();
         let registry = Registry::new();
         registry
-            .install(Extension::tasks("task:test.vanishing", vec![vanishing.clone()]))
+            .install(Extension::tasks(
+                "task:test.vanishing",
+                vec![vanishing.clone()],
+            ))
             .unwrap();
         let opened = open_tasks(
             Controlled::new(backend),
@@ -677,7 +796,10 @@ fn harness_blocked_orphans_a_marked_task_whose_definition_disappeared_while_its_
         reached.wait();
         registry.uninstall("task:test.vanishing");
         // An active run means the mark does not orphan directly; the scheduler orphans once the run has ended.
-        assert_eq!(opened.harness.abort_task(id, &bg()).unwrap(), AbortResult::Marked);
+        assert_eq!(
+            opened.harness.abort_task(id, &bg()).unwrap(),
+            AbortResult::Marked
+        );
         assert_eq!(
             outcome(&opened.harness.wait_for_task(id, &bg()).unwrap()),
             json!({ "status": "orphaned", "reason": "missing_task" })
@@ -687,12 +809,20 @@ fn harness_blocked_orphans_a_marked_task_whose_definition_disappeared_while_its_
 }
 
 #[test]
-fn harness_blocked_orphans_a_reopened_abort_marked_task_without_a_definition_once_scheduling_resumes() {
+fn orphans_reopened_marked_missing() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
-        let opened = open_tasks(storage.clone(), vec![versioned(1, "x", None)], OpenOptions::default()).unwrap();
+        let opened = open_tasks(
+            storage.clone(),
+            vec![versioned(1, "x", None)],
+            OpenOptions::default(),
+        )
+        .unwrap();
         let id = create_in(&opened.harness, &versioned(1, "x", None), Value::Null);
-        assert_eq!(opened.harness.abort_task(id, &bg()).unwrap(), AbortResult::Marked);
+        assert_eq!(
+            opened.harness.abort_task(id, &bg()).unwrap(),
+            AbortResult::Marked
+        );
         opened.harness.close().unwrap();
 
         let opened = open_tasks(storage.reopen(), vec![], OpenOptions::default()).unwrap();
@@ -729,7 +859,11 @@ fn handover_task(
         let (label, log, gates) = (label.to_owned(), log.clone(), gates.clone());
         move |_: &durable::TaskRecord, runtime: &harness::scheduler::TaskRuntime| {
             log.lock().unwrap().push(format!("{label}:{phase} start"));
-            let gate = if phase == "a" { gates.a.clone() } else { gates.b.clone() };
+            let gate = if phase == "a" {
+                gates.a.clone()
+            } else {
+                gates.b.clone()
+            };
             if let Some(gate) = gate {
                 gate.wait();
             }
@@ -794,11 +928,14 @@ fn start_handover(log: &Log, gates: Gates, storage: Controlled) -> (Opened, Task
 
 fn replace(opened: &Opened, task: Task) {
     // The same extension name replaces the old one in place.
-    opened.registry.install(Extension::tasks(HANDOVER, vec![task])).unwrap();
+    opened
+        .registry
+        .install(Extension::tasks(HANDOVER, vec![task]))
+        .unwrap();
 }
 
 #[test]
-fn harness_handover_at_the_next_phase_boundary_to_a_same_version_replacement() {
+fn handover_same_version_at_boundary() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let gate = Deferred::new();
@@ -807,15 +944,44 @@ fn harness_handover_at_the_next_phase_boundary_to_a_same_version_replacement() {
             ..Gates::default()
         };
         let (opened, id) = start_handover(&log, gates, Controlled::new(backend));
-        replace(&opened, handover_task("new", 1, &log, Gates::default(), None));
+        replace(
+            &opened,
+            handover_task("new", 1, &log, Gates::default(), None),
+        );
         gate.resolve();
         opened.harness.wait_for_task(id, &bg()).unwrap();
         assert_eq!(
             logged(&log),
-            vec!["old:a start", "old:a end", "new:b start", "new:b end", "new:c"]
+            vec![
+                "old:a start",
+                "old:a end",
+                "new:b start",
+                "new:b end",
+                "new:c"
+            ]
         );
         opened.harness.close().unwrap();
     });
+}
+
+fn memo_handover_task(label: &str, log: Log, gate: Deferred, reached: Deferred) -> Task {
+    let label_a = label.to_owned();
+    let label_b = label.to_owned();
+    Task::define("test.handover-memo", 1, |_| json!({ "phase": "a" }))
+        .phase("a", move |_, runtime| {
+            runtime.memo_set("picked", json!(label_a), &runtime.ctx())?;
+            reached.resolve();
+            gate.wait();
+            runtime.commit(&runtime.ctx(), |_, _| Ok(running(json!({ "phase": "b" }))))
+        })
+        .phase("b", move |_, runtime| {
+            // The candidate loses to the memo the old definition stored.
+            let picked = runtime.memo_set("picked", json!(label_b), &runtime.ctx())?;
+            let entry = format!("{label_b}:b {}", picked.as_str().unwrap());
+            log.lock().unwrap().push(entry);
+            runtime.commit(&runtime.ctx(), |_, _| Ok(completed(picked)))
+        })
+        .build()
 }
 
 #[test]
@@ -823,32 +989,12 @@ fn harness_handover_keeps_the_memos() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let (gate, reached) = (Deferred::new(), Deferred::new());
-        let memo_task = |label: &str| {
-            let (l1, l2, lg, g, r) = (
-                label.to_owned(),
-                label.to_owned(),
-                log.clone(),
-                gate.clone(),
-                reached.clone(),
-            );
-            Task::define("test.handover-memo", 1, |_| json!({ "phase": "a" }))
-                .phase("a", move |_, runtime| {
-                    runtime.memo_set("picked", json!(l1), &runtime.ctx())?;
-                    r.resolve();
-                    g.wait();
-                    runtime.commit(&runtime.ctx(), |_, _| Ok(running(json!({ "phase": "b" }))))
-                })
-                .phase("b", move |_, runtime| {
-                    // The candidate loses to the memo the old definition stored.
-                    let picked = runtime.memo_set("picked", json!(l2), &runtime.ctx())?;
-                    lg.lock().unwrap().push(format!("{l2}:b {}", picked.as_str().unwrap()));
-                    runtime.commit(&runtime.ctx(), |_, _| Ok(completed(picked)))
-                })
-                .build()
-        };
+        let old = memo_handover_task("old", log.clone(), gate.clone(), reached.clone());
+        let new = memo_handover_task("new", log.clone(), gate.clone(), reached.clone());
+
         let registry = Registry::new();
         registry
-            .install(Extension::tasks("task:memo", vec![memo_task("old")]))
+            .install(Extension::tasks("task:memo", vec![old.clone()]))
             .unwrap();
         let opened = open_tasks(
             Controlled::new(backend),
@@ -859,22 +1005,28 @@ fn harness_handover_keeps_the_memos() {
             },
         )
         .unwrap();
-        let id = create_in(&opened.harness, &memo_task("old"), Value::Null);
+
+        let id = create_in(&opened.harness, &old, Value::Null);
         opened.harness.resume().unwrap();
         reached.wait();
+
         registry
-            .install(Extension::tasks("task:memo", vec![memo_task("new")]))
+            .install(Extension::tasks("task:memo", vec![new]))
             .unwrap();
         gate.resolve();
+
         let receipt = opened.harness.wait_for_task(id, &bg()).unwrap();
-        assert_eq!(outcome(&receipt), json!({ "status": "completed", "result": "old" }));
+        assert_eq!(
+            outcome(&receipt),
+            json!({ "status": "completed", "result": "old" })
+        );
         assert_eq!(logged(&log), vec!["new:b old"]);
         opened.harness.close().unwrap();
     });
 }
 
 #[test]
-fn harness_handover_to_a_newer_version_with_a_migration() {
+fn handover_newer_version_migrates() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let gate = Deferred::new();
@@ -886,8 +1038,12 @@ fn harness_handover_to_a_newer_version_with_a_migration() {
             },
             Controlled::new(backend),
         );
-        let migrate: harness::scheduler::Migrate = Arc::new(|_, _, _| Ok((Value::Null, json!({ "phase": "c" }))));
-        replace(&opened, handover_task("v2", 2, &log, Gates::default(), Some(migrate)));
+        let migrate: harness::scheduler::Migrate =
+            Arc::new(|_, _, _| Ok((Value::Null, json!({ "phase": "c" }))));
+        replace(
+            &opened,
+            handover_task("v2", 2, &log, Gates::default(), Some(migrate)),
+        );
         gate.resolve();
         let receipt = opened.harness.wait_for_task(id, &bg()).unwrap();
         assert_eq!(receipt.version, 2);
@@ -897,7 +1053,7 @@ fn harness_handover_to_a_newer_version_with_a_migration() {
 }
 
 #[test]
-fn harness_handover_to_a_newer_version_whose_migration_fails_leaves_the_task_blocked() {
+fn handover_failed_migration_blocks() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let gate = Deferred::new();
@@ -909,7 +1065,8 @@ fn harness_handover_to_a_newer_version_whose_migration_fails_leaves_the_task_blo
             },
             Controlled::new(backend),
         );
-        let migrate: harness::scheduler::Migrate = Arc::new(|_, _, _| Err(HarnessError::msg("broken migration")));
+        let migrate: harness::scheduler::Migrate =
+            Arc::new(|_, _, _| Err(HarnessError::msg("broken migration")));
         replace(
             &opened,
             handover_task("broken", 2, &log, Gates::default(), Some(migrate)),
@@ -928,7 +1085,7 @@ fn harness_handover_to_a_newer_version_whose_migration_fails_leaves_the_task_blo
 }
 
 #[test]
-fn harness_handover_keeps_running_under_the_old_definition_when_no_replacement_can_take_the_task() {
+fn handover_stays_on_old_def() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let (gate_a, gate_b) = (Deferred::new(), Deferred::new());
@@ -942,12 +1099,21 @@ fn harness_handover_keeps_running_under_the_old_definition_when_no_replacement_c
         gate_a.resolve();
         eventually(|| logged(&log).contains(&"old:b start".to_owned()));
         // A newer definition without a migration cannot take the task either.
-        replace(&opened, handover_task("incompatible", 2, &log, Gates::default(), None));
+        replace(
+            &opened,
+            handover_task("incompatible", 2, &log, Gates::default(), None),
+        );
         gate_b.resolve();
         opened.harness.wait_for_task(id, &bg()).unwrap();
         assert_eq!(
             logged(&log),
-            vec!["old:a start", "old:a end", "old:b start", "old:b end", "old:c"]
+            vec![
+                "old:a start",
+                "old:a end",
+                "old:b start",
+                "old:b end",
+                "old:c"
+            ]
         );
         let causes: Vec<Option<String>> = reports(&opened)
             .iter()
@@ -955,14 +1121,17 @@ fn harness_handover_keeps_running_under_the_old_definition_when_no_replacement_c
             .collect();
         assert_eq!(
             causes,
-            vec![Some("missing_task".to_owned()), Some("incompatible_task".to_owned())]
+            vec![
+                Some("missing_task".to_owned()),
+                Some("incompatible_task".to_owned())
+            ]
         );
         opened.harness.close().unwrap();
     });
 }
 
 #[test]
-fn harness_handover_preserves_an_abort_mark_that_races_the_handover_commit() {
+fn handover_preserves_racing_abort() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let gate = Deferred::new();
@@ -981,7 +1150,10 @@ fn harness_handover_preserves_an_abort_mark_that_races_the_handover_commit() {
             })),
         };
         let (opened, id) = start_handover(&log, gates, storage.clone());
-        replace(&opened, handover_task("new", 1, &log, Gates::default(), None));
+        replace(
+            &opened,
+            handover_task("new", 1, &log, Gates::default(), None),
+        );
         gate.resolve();
         eventually(|| held.lock().unwrap().is_some());
         let gate = held.lock().unwrap().clone().unwrap();
@@ -1003,7 +1175,7 @@ fn harness_handover_preserves_an_abort_mark_that_races_the_handover_commit() {
             .filter_map(|write| match write {
                 StorageWrite::Task { value } if value.id == id => Some(format!(
                     "{}{}",
-                    js(&value.state)["status"].as_str().unwrap(),
+                    js(&value.state).at("status").as_str().unwrap(),
                     if value.abort_requested { "+mark" } else { "" }
                 )),
                 _ => None,
@@ -1050,7 +1222,7 @@ impl RegistryReader for CountingReader {
 }
 
 #[test]
-fn harness_open_releases_its_registry_subscription_and_closes_the_session_when_open_fails() {
+fn open_failure_cleans_up_resources() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let log: Log = Arc::default();
@@ -1063,7 +1235,8 @@ fn harness_open_releases_its_registry_subscription_and_closes_the_session_when_o
             })
             .build();
         // Leave a running task behind so open has a reconciliation commit to fail.
-        let first = open_tasks(storage.clone(), vec![stuck.clone()], OpenOptions::default()).unwrap();
+        let first =
+            open_tasks(storage.clone(), vec![stuck.clone()], OpenOptions::default()).unwrap();
         create_in(&first.harness, &stuck, Value::Null);
         first.harness.resume().unwrap();
         eventually(|| log.lock().unwrap().len() == 1);
@@ -1085,14 +1258,19 @@ fn harness_open_releases_its_registry_subscription_and_closes_the_session_when_o
 }
 
 #[test]
-fn harness_handover_rejects_a_runtime_commit_of_the_old_invocation_queued_behind_its_handover_commit() {
+fn handover_rejects_old_late_commit() {
     each_backend(|backend| {
         let log: Log = Arc::default();
         let gate = Deferred::new();
         let storage = Controlled::new(backend);
         let held: Arc<Mutex<Option<Gate>>> = Arc::default();
         let old_runtime: Arc<Mutex<Option<harness::scheduler::TaskRuntime>>> = Arc::default();
-        let (g, st, he, or) = (gate.clone(), storage.clone(), held.clone(), old_runtime.clone());
+        let (g, st, he, or) = (
+            gate.clone(),
+            storage.clone(),
+            held.clone(),
+            old_runtime.clone(),
+        );
         let old = Task::define("test.handover", 1, |_| json!({ "phase": "a" }))
             .phase("a", move |task, runtime| {
                 *or.lock().unwrap() = Some(runtime.clone());
@@ -1102,9 +1280,9 @@ fn harness_handover_rejects_a_runtime_commit_of_the_old_invocation_queued_behind
                 // entered storage queues behind it.
                 let id = task.id;
                 *he.lock().unwrap() = Some(st.hold_commits_when(move |writes| {
-                    writes
-                        .iter()
-                        .any(|write| matches!(write, StorageWrite::Task { value } if value.id == id))
+                    writes.iter().any(
+                        |write| matches!(write, StorageWrite::Task { value } if value.id == id),
+                    )
                 }));
                 Ok(())
             })
@@ -1112,7 +1290,9 @@ fn harness_handover_rejects_a_runtime_commit_of_the_old_invocation_queued_behind
             .phase("c", |_, _| Ok(()))
             .build();
         let registry = Registry::new();
-        registry.install(Extension::tasks(HANDOVER, vec![old.clone()])).unwrap();
+        registry
+            .install(Extension::tasks(HANDOVER, vec![old.clone()]))
+            .unwrap();
         let opened = open_tasks(
             storage,
             vec![],
@@ -1125,7 +1305,10 @@ fn harness_handover_rejects_a_runtime_commit_of_the_old_invocation_queued_behind
         let id = create_in(&opened.harness, &old, Value::Null);
         opened.harness.resume().unwrap();
         eventually(|| old_runtime.lock().unwrap().is_some());
-        replace(&opened, handover_task("new", 1, &log, Gates::default(), None));
+        replace(
+            &opened,
+            handover_task("new", 1, &log, Gates::default(), None),
+        );
         gate.resolve();
         eventually(|| held.lock().unwrap().is_some());
         let gate = held.lock().unwrap().clone().unwrap();

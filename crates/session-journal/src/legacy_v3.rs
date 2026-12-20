@@ -1,18 +1,24 @@
-//! `jsonl/legacy-v3.ts`: a Pi v3 session file (the format `crates/session-file` writes) read as format-4 writes.
-//! Retained records (messages, custom, custom messages, branch summaries, compactions) become entries with new
-//! UUIDv7 ids minted from their timestamps; model, thinking-level, active-tools, session-info and label records
-//! become the derived current values (name, labels, `main` tip, lane configuration).
+//! `jsonl/legacy-v3.ts`: a Pi v3 session file read as format-4 writes. Retained records
+//! (messages, custom, custom messages, branch summaries, compactions) become entries with new
+//! UUIDv7 ids minted from their timestamps; model, thinking-level, active-tools, session-info and
+//! label records become the derived current values.
 
 use crate::Clock;
 use crate::codec::{self, JSONL_FORMAT_VERSION, JSONL_STORAGE_VERSION, ParsedHeader};
 use crate::ns::{BRANCH_TIP, ENTRY_LABEL, LANE_CONFIG, LANE_STATE, SESSION_NAME};
 use crate::usage::{add_usage, empty_usage};
 use jsrt::json::number as num;
-use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
-const RETAINED: [&str; 5] = ["message", "custom", "custom_message", "branch_summary", "compaction"];
+const RETAINED: [&str; 5] = [
+    "message",
+    "custom",
+    "custom_message",
+    "branch_summary",
+    "compaction",
+];
 const ALL: [&str; 10] = [
     "message",
     "custom",
@@ -26,16 +32,19 @@ const ALL: [&str; 10] = [
     "label",
 ];
 
+static NULL_VALUE: Value = Value::Null;
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&NULL_VALUE)
+}
+
 #[derive(Clone, Debug)]
 struct Indexed {
     id: String,
     parent_id: Option<String>,
-    /// This node's new id, or its parent's mapped id when the node is discarded.
     mapped_id: Option<String>,
     kind: String,
-    /// Sequence of a retained node.
     seq: i64,
-    /// The record itself (structure and metadata only are needed, but the record is small to keep).
     record: Value,
 }
 
@@ -48,7 +57,7 @@ impl Indexed {
 /// `LegacyV3Source`: the captured complete records of a v3 file and the writes they normalize to.
 #[derive(Clone, Debug)]
 pub struct LegacyV3Source {
-    pub header: Map<String, Value>,
+    pub header: Map,
     pub imported_usage: Value,
     pub next_seq: i64,
     pub values: Vec<Value>,
@@ -68,23 +77,29 @@ fn ts_value(record: &Value) -> Value {
 }
 
 fn set_value(namespace: &str, key: &str, value: Value, seq: i64) -> Value {
-    json!({"kind": "value", "op": "set", "namespace": namespace, "key": key, "value": value, "seq": seq})
+    json_object!(
+        "kind" => "value",
+        "op" => "set",
+        "namespace" => namespace,
+        "key" => key,
+        "value" => value,
+        "seq" => seq,
+    )
 }
 
 /// `metadataFromLegacyV3Header` as a normalized format-4 header (without `nextSeq`).
-pub fn normalize_header(header: &Map<String, Value>) -> Map<String, Value> {
+pub fn normalize_header(header: &Map) -> Map {
     let mut out = Map::new();
     out.insert("v".into(), JSONL_FORMAT_VERSION.into());
     out.insert("kind".into(), "header".into());
-    out.insert("id".into(), header["id"].clone());
-    out.insert(
-        "createdAt".into(),
-        codec::header_str(header, "timestamp")
-            .and_then(jsrt::date::parse_date)
-            .map_or(Value::Null, Value::from),
-    );
+    out.insert("id".into(), header.get("id").cloned().unwrap_or(Value::Null));
+    let created_at = codec::header_str(header, "timestamp")
+        .and_then(jsrt::date::parse_date)
+        .map_or(Value::Null, Value::from);
+    out.insert("createdAt".into(), created_at);
     out.insert("storageVersion".into(), JSONL_STORAGE_VERSION.into());
-    out.insert("cwd".into(), header["cwd"].clone());
+    out.insert("cwd".into(), header.get("cwd").cloned().unwrap_or(Value::Null));
+
     if let Some(parent) = codec::header_str(header, "parentSession") {
         match parent_session_id(parent) {
             Some(id) => out.insert("parentSessionId".into(), id.into()),
@@ -105,8 +120,8 @@ fn parent_session_id(path: &str) -> Option<String> {
 }
 
 fn parse_record(line: &str) -> Result<Value, String> {
-    let record: Value =
-        serde_json::from_str(line).map_err(|_| "Invalid legacy v3 JSONL record: not valid JSON".to_string())?;
+    let record = ultron_json::parse(line)
+        .map_err(|_| "Invalid legacy v3 JSONL record: not valid JSON".to_string())?;
     let kind = record.get("type");
     match kind.and_then(Value::as_str) {
         Some(t) if ALL.contains(&t) => Ok(record),
@@ -122,10 +137,11 @@ fn parse_record(line: &str) -> Result<Value, String> {
 }
 
 fn legacy_usage(record: &Value) -> Option<&Value> {
-    match record["type"].as_str()? {
+    match record.get("type").and_then(Value::as_str)? {
         "message" => {
-            let message = &record["message"];
-            matches!(message["role"].as_str(), Some("assistant" | "toolResult"))
+            let message = record.get("message")?;
+            let role = message.get("role").and_then(Value::as_str);
+            matches!(role, Some("assistant" | "toolResult"))
                 .then(|| message.get("usage"))
                 .flatten()
         }
@@ -137,27 +153,44 @@ fn legacy_usage(record: &Value) -> Option<&Value> {
 fn imported_custom_message(record: &Value) -> Value {
     let mut message = Map::new();
     message.insert("role".into(), "custom".into());
-    message.insert("customType".into(), record["customType"].clone());
-    message.insert("content".into(), record["content"].clone());
+    message.insert("customType".into(), field(record, "customType").clone());
+    message.insert("content".into(), field(record, "content").clone());
     if let Some(details) = record.get("details") {
         message.insert("details".into(), details.clone());
     }
-    message.insert("display".into(), record.get("display").cloned().unwrap_or(Value::Null));
+    message.insert(
+        "display".into(),
+        record.get("display").cloned().unwrap_or(Value::Null),
+    );
     message.insert("timestamp".into(), ts_value(record));
     Value::Object(message)
 }
 
 /// `createBranchSummaryMessage`.
 pub fn branch_summary_message(summary: &Value, from_id: Value, timestamp: Value) -> Value {
-    json!({"role": "branchSummary", "summary": summary, "fromId": from_id, "timestamp": timestamp})
+    json_object!(
+        "role" => "branchSummary",
+        "summary" => summary.clone(),
+        "fromId" => from_id,
+        "timestamp" => timestamp,
+    )
 }
 
 /// `createCompactionSummaryMessage`.
-pub fn compaction_summary_message(summary: &Value, tokens_before: &Value, timestamp: Value) -> Value {
-    json!({"role": "compactionSummary", "summary": summary, "tokensBefore": tokens_before, "timestamp": timestamp})
+pub fn compaction_summary_message(
+    summary: &Value,
+    tokens_before: &Value,
+    timestamp: Value,
+) -> Value {
+    json_object!(
+        "role" => "compactionSummary",
+        "summary" => summary.clone(),
+        "tokensBefore" => tokens_before.clone(),
+        "timestamp" => timestamp,
+    )
 }
 
-fn parse_v3_header(path: &Path, first: Option<&str>) -> Result<Map<String, Value>, String> {
+fn parse_v3_header(path: &Path, first: Option<&str>) -> Result<Map, String> {
     let Some(first) = first.filter(|l| !l.is_empty()) else {
         return Err(format!("Invalid JSONL storage {}: missing header", path.display()));
     };
@@ -180,11 +213,19 @@ fn index_v3_record(
 ) -> Result<Indexed, String> {
     let line_number = entries.len() + 2;
     let record = parse_record(line)?;
-    let id = record.get("id").and_then(Value::as_str).unwrap_or("null").to_string();
+    let id = record
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("null")
+        .to_string();
     if by_id.contains_key(&id) {
         return Err(format!("Duplicate legacy v3 entry id: {id}"));
     }
-    let parent_id = record.get("parentId").and_then(Value::as_str).map(str::to_string);
+
+    let parent_id = record
+        .get("parentId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let mapped_parent = match &parent_id {
         None => Some(None),
         Some(parent) => by_id.get(parent).map(|&i| entries[i].mapped_id.clone()),
@@ -195,7 +236,12 @@ fn index_v3_record(
             parent_id.as_deref().unwrap_or("null")
         ));
     };
-    let kind = record["type"].as_str().unwrap_or("").to_string();
+
+    let kind = record
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let mut indexed = Indexed {
         id,
         parent_id,
@@ -286,7 +332,8 @@ impl LegacyV3Source {
         }
         let mut labels: Vec<(String, Value)> = Vec::new();
         for entry in self.entries.iter().filter(|e| e.kind == "label") {
-            let Some(target) = self.resolve(entry.record.get("targetId").and_then(Value::as_str))? else {
+            let target_id = entry.record.get("targetId").and_then(Value::as_str);
+            let Some(target) = self.resolve(target_id)? else {
                 continue;
             };
             let label = entry.record.get("label").cloned().unwrap_or(Value::Null);
@@ -308,18 +355,43 @@ impl LegacyV3Source {
         seq += 1;
         if let Some(configuration) = self.selected_configuration(final_id) {
             values.push(set_value(LANE_CONFIG, "main", configuration, seq));
-            values.push(set_value(
-                LANE_STATE,
-                "main",
-                json!({"currentOperationId": null, "lastOperationId": null, "inbox": []}),
-                seq + 1,
-            ));
+            let idle = json_object!(
+                "currentOperationId" => Value::Null,
+                "lastOperationId" => Value::Null,
+                "inbox" => Value::Array(Vec::new()),
+            );
+            values.push(set_value(LANE_STATE, "main", idle, seq + 1));
         }
         Ok(values)
     }
 
+    fn apply_config_entry(
+        entry: &Indexed,
+        model: &mut Option<Value>,
+        thinking: &mut Option<Value>,
+        tools: &mut Option<Value>,
+    ) {
+        let r = &entry.record;
+        match entry.kind.as_str() {
+            "model_change" => {
+                *model = Some(json_object!(
+                    "provider" => field(r, "provider").clone(),
+                    "modelId" => field(r, "modelId").clone(),
+                ));
+            }
+            "thinking_level_change" => {
+                *thinking = Some(r.get("thinkingLevel").cloned().unwrap_or(Value::Null));
+            }
+            _ => {
+                let empty = Value::Array(Vec::new());
+                *tools = Some(r.get("activeToolNames").cloned().unwrap_or(empty));
+            }
+        }
+    }
+
     fn selected_configuration(&self, selected: Option<&str>) -> Option<Value> {
-        let mut remaining: HashSet<&str> = ["model_change", "thinking_level_change", "active_tools_change"].into();
+        let mut remaining: HashSet<&str> =
+            ["model_change", "thinking_level_change", "active_tools_change"].into();
         let (mut model, mut thinking, mut tools) = (None, None, None);
         let mut current = selected.map(str::to_string);
         while let Some(id) = current {
@@ -328,17 +400,17 @@ impl LegacyV3Source {
             }
             let entry = &self.entries[self.by_id[&id]];
             if remaining.remove(entry.kind.as_str()) {
-                let r = &entry.record;
-                match entry.kind.as_str() {
-                    "model_change" => model = Some(json!({"provider": r["provider"], "modelId": r["modelId"]})),
-                    "thinking_level_change" => thinking = Some(r.get("thinkingLevel").cloned().unwrap_or(Value::Null)),
-                    _ => tools = Some(r.get("activeToolNames").cloned().unwrap_or(json!([]))),
-                }
+                Self::apply_config_entry(entry, &mut model, &mut thinking, &mut tools);
             }
             current = entry.parent_id.clone();
         }
         let (model, thinking) = (model?, thinking?);
-        Some(json!({"model": model, "thinkingLevel": thinking, "activeToolNames": tools.unwrap_or(json!([]))}))
+        let tools = tools.unwrap_or_else(|| Value::Array(Vec::new()));
+        Some(json_object!(
+            "model" => model,
+            "thinkingLevel" => thinking,
+            "activeToolNames" => tools,
+        ))
     }
 
     /// Retained entries' `(id, parentId, seq)` with new ids.
@@ -388,16 +460,18 @@ impl LegacyV3Source {
     fn context_message(&self, entry: &Indexed) -> Result<Option<Value>, String> {
         let r = &entry.record;
         Ok(match entry.kind.as_str() {
-            "message" => Some(r["message"].clone()),
+            "message" => Some(field(r, "message").clone()),
             "custom_message" => Some(imported_custom_message(r)),
-            "branch_summary" if jsrt::value::truthy(r.get("summary")) => Some(branch_summary_message(
-                &r["summary"],
-                self.resolve_from_id(r.get("fromId").and_then(Value::as_str))?,
-                ts_value(r),
-            )),
+            "branch_summary" if jsrt::value::truthy(r.get("summary")) => {
+                Some(branch_summary_message(
+                    field(r, "summary"),
+                    self.resolve_from_id(r.get("fromId").and_then(Value::as_str))?,
+                    ts_value(r),
+                ))
+            }
             "compaction" => Some(compaction_summary_message(
-                &r["summary"],
-                &r["tokensBefore"],
+                field(r, "summary"),
+                field(r, "tokensBefore"),
                 ts_value(r),
             )),
             _ => None,
@@ -412,39 +486,39 @@ impl LegacyV3Source {
         out.insert("parentId".into(), self.resolve_value(entry.parent_id.as_deref())?);
         out.insert("seq".into(), entry.seq.into());
         out.insert("timestamp".into(), ts_value(r));
-        let copy = |out: &mut Map<String, Value>, key: &str| {
+        let copy = |out: &mut Map, key: &str| {
             if let Some(v) = r.get(key) {
                 out.insert(key.into(), v.clone());
             }
         };
+        let from_hook = r.get("fromHook").cloned().unwrap_or(false.into());
+
         match entry.kind.as_str() {
             "message" => {
                 out.insert("type".into(), "message".into());
-                out.insert("message".into(), r["message"].clone());
+                out.insert("message".into(), field(r, "message").clone());
             }
             "custom_message" => {
                 out.insert("type".into(), "message".into());
                 out.insert("message".into(), imported_custom_message(r));
             }
             "branch_summary" => {
+                let from_id = self.resolve_from_id(r.get("fromId").and_then(Value::as_str))?;
                 out.insert("type".into(), "branch_summary".into());
-                out.insert(
-                    "fromId".into(),
-                    self.resolve_from_id(r.get("fromId").and_then(Value::as_str))?,
-                );
-                copy(&mut out, "summary");
-                copy(&mut out, "details");
-                copy(&mut out, "usage");
-                out.insert("fromHook".into(), r.get("fromHook").cloned().unwrap_or(false.into()));
+                out.insert("fromId".into(), from_id);
+                for k in ["summary", "details", "usage"] {
+                    copy(&mut out, k);
+                }
+                out.insert("fromHook".into(), from_hook);
             }
             "compaction" => {
                 out.insert("type".into(), "compaction".into());
                 copy(&mut out, "summary");
                 out.insert("retainedTail".into(), Value::Array(tail));
-                copy(&mut out, "tokensBefore");
-                copy(&mut out, "details");
-                copy(&mut out, "usage");
-                out.insert("fromHook".into(), r.get("fromHook").cloned().unwrap_or(false.into()));
+                for k in ["tokensBefore", "details", "usage"] {
+                    copy(&mut out, k);
+                }
+                out.insert("fromHook".into(), from_hook);
             }
             _ => {
                 out.insert("type".into(), "custom".into());
@@ -455,23 +529,30 @@ impl LegacyV3Source {
         Ok(Value::Object(out))
     }
 
-    fn required_tail_indices(&self, is_selected: &dyn Fn(&str) -> bool) -> Result<HashSet<usize>, String> {
+    fn required_tail_indices(
+        &self,
+        is_selected: &dyn Fn(&str) -> bool,
+    ) -> Result<HashSet<usize>, String> {
         let mut required = HashSet::new();
         for entry in self.entries.iter().filter(|e| e.kind == "compaction") {
             if !is_selected(entry.mapped_id.as_deref().unwrap_or("")) {
                 continue;
             }
-            for index in self.retained_tail(entry)? {
-                let tail = &self.entries[index];
-                if tail.retained() && tail.kind != "custom" {
-                    required.insert(index);
-                }
-            }
+            let tail_indices = self.retained_tail(entry)?;
+            required.extend(
+                tail_indices
+                    .into_iter()
+                    .filter(|&i| self.entries[i].retained() && self.entries[i].kind != "custom"),
+            );
         }
         Ok(required)
     }
 
-    fn compaction_tail(&self, entry: &Indexed, tail_messages: &HashMap<usize, Value>) -> Result<Vec<Value>, String> {
+    fn compaction_tail(
+        &self,
+        entry: &Indexed,
+        tail_messages: &HashMap<usize, Value>,
+    ) -> Result<Vec<Value>, String> {
         if entry.kind != "compaction" {
             return Ok(Vec::new());
         }
@@ -484,8 +565,8 @@ impl LegacyV3Source {
         Ok(tail)
     }
 
-    /// `writes(context, isEntrySelected)`: the normalized entries (optionally only selected new ids), then the
-    /// derived current values.
+    /// `writes(context, isEntrySelected)`: the normalized entries (optionally only selected new
+    /// ids), then the derived current values.
     pub fn writes(&self, selected: Option<&dyn Fn(&str) -> bool>) -> Result<Vec<Value>, String> {
         let is_selected = |id: &str| selected.is_none_or(|f| f(id));
         let required = self.required_tail_indices(&is_selected)?;
@@ -508,7 +589,7 @@ impl LegacyV3Source {
     }
 
     /// The header with the source's sequence high-water mark.
-    pub fn header_with_next_seq(&self) -> Map<String, Value> {
+    pub fn header_with_next_seq(&self) -> Map {
         let mut header = self.header.clone();
         header.insert("nextSeq".into(), num(self.next_seq as f64));
         header

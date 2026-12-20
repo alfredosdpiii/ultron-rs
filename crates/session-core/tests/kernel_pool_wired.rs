@@ -4,8 +4,9 @@
 //! first lane's state comes back in a new process. `rlm.pool` reports the pool; with every kernel running or pinned a
 //! new lane is refused with the pool's capacity error.
 
+use crate::common::JsonExt;
 use lanes::CellOutcome;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services, Stack};
 use std::path::Path;
@@ -42,7 +43,7 @@ fn stack(root: &Path, max_live: u64) -> Arc<Stack> {
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     let model = ai::models::builtin_models("anthropic").next().unwrap().clone();
@@ -63,7 +64,7 @@ fn run(stack: &Stack, lane: &str, code: &str) -> String {
 
 #[test]
 fn session_core_a43_a_second_lane_evicts_the_idle_first_one_after_a_snapshot_and_the_first_lanes_state_comes_back() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let stack = stack(dir.path(), 1);
     assert!(
         run(&stack, "lane-a", "state['answer'] = 42\nimport os\nos.getpid()")
@@ -80,17 +81,17 @@ fn session_core_a43_a_second_lane_evicts_the_idle_first_one_after_a_snapshot_and
     assert_ne!(run(&stack, "lane-a", "os.getpid()"), first_pid);
 
     // `rlm.pool` from a cell: the lane's own kernel is the one live kernel, leased by that cell.
-    let pool: Value = serde_json::from_str(&run(
+    let pool: Value = ultron_json::from_json_str(&run(
         &stack,
         "lane-a",
         "import json\nprint(json.dumps(await rlm.host_request('rlm.pool', {})))",
     ))
     .unwrap();
-    assert_eq!((&pool["live"], &pool["maxLive"]), (&json!(1), &json!(1)));
-    assert_eq!(pool["lanes"][0]["lane"], "lane-a");
-    assert_eq!(pool["lanes"][0]["running"], 1);
+    assert_eq!((pool.at("live"), pool.at("maxLive")), (&json!(1), &json!(1)));
+    assert_eq!(pool.at("lanes").idx(0).at("lane").as_str(), Some("lane-a"));
+    assert_eq!(pool.at("lanes").idx(0).at("running").as_u64(), Some(1));
     // Lane A, then lane B made room (main never ran a cell, so it never held a kernel).
-    assert_eq!(pool["evictions"], 2);
+    assert_eq!(pool.at("evictions").as_u64(), Some(2));
     let refused = run(
         &stack,
         "lane-a",
@@ -102,7 +103,7 @@ fn session_core_a43_a_second_lane_evicts_the_idle_first_one_after_a_snapshot_and
 
 #[test]
 fn session_core_a43_a_pinned_lane_is_never_evicted_and_a_full_pool_refuses_a_new_lane() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let stack = stack(dir.path(), 2);
     run(&stack, "lane-a", "state['kept'] = 1");
     // The instances module pins a retained lane through the typed-agent host.

@@ -10,8 +10,9 @@
 //! Each commit is also shown to an [`Observer`] after it is durable: the session actor projects the runtime's
 //! progress (answers, cell results) onto the TypeScript transcript from there.
 
+use crate::json_ext::JsonExt;
 use durable::{MemoryStorage, PreparedCommit, Seq, StorageError, StorageWrite};
-use serde_json::json;
+
 use session_journal::{Session, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -36,10 +37,10 @@ pub fn stored_commits(session: &Session) -> Result<Vec<(u64, Vec<StorageWrite>)>
         .read_list(session_journal::ns::MODULE, session_journal::ns::DURABLE_KEY)
         .into_iter()
         .map(|element| {
-            let seq = element.value["seq"]
+            let seq = element.value.at("seq")
                 .as_u64()
                 .ok_or_else(|| StorageError::Corrupt("A durable record has no seq".into()))?;
-            let writes: Vec<StorageWrite> = serde_json::from_value(element.value["writes"].clone())
+            let writes: Vec<StorageWrite> = ultron_json::JsonDecode::from_json(element.value.at("writes"))
                 .map_err(|e| StorageError::Corrupt(format!("A durable record does not parse: {e}")))?;
             Ok((seq, writes))
         })
@@ -57,7 +58,7 @@ pub fn open(session: SharedSession, observer: Option<Observer>) -> Result<Memory
     Ok(memory.with_commit_sink(Box::new(move |prepared: &PreparedCommit| {
         let record = json!({
             "seq": prepared.seq.0,
-            "writes": serde_json::to_value(&prepared.writes).map_err(|e| failed(e.to_string()))?,
+            "writes": ultron_json::JsonEncode::to_json(&prepared.writes),
         });
         lock(&session)
             .commit(&[Write::append(

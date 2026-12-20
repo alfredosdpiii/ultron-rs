@@ -2,114 +2,172 @@
 //! images endpoint, through the real HTTP transport: the request the ported images API sends, the files the module
 //! saves and the errors a cell sees.
 
-use base64::Engine;
+use crate::common::JsonExt;
 use kernel::{HostHandler, Signal};
 use kernel_apis::images::DEFAULT_IMAGE_MODEL;
 use kernel_apis::{ImagesConfig, ImagesModule, KernelApis};
-use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use ultron_json::{JsonMap, JsonValue};
 
 /// One recorded request: the path, the headers (lowercase names) and the JSON body.
 #[derive(Clone, Debug)]
 struct Seen {
     path: String,
     headers: Vec<(String, String)>,
-    body: Value,
+    body: JsonValue,
 }
 
 impl Seen {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
+fn read_headers(reader: &mut BufReader<TcpStream>) -> (Vec<(String, String)>, usize) {
+    let mut headers = Vec::new();
+    let mut length = 0;
+
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+            break;
+        }
+        let Some((name, val)) = header.split_once(':') else {
+            continue;
+        };
+        let key = name.trim().to_ascii_lowercase();
+        let value = val.trim().to_string();
+        if key == "content-length" {
+            length = value.parse().unwrap();
+        }
+        headers.push((key, value));
+    }
+
+    (headers, length)
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    record: &Mutex<Vec<Seen>>,
+    replies: &[(u16, JsonValue)],
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+
+    let path = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    let (headers, length) = read_headers(&mut reader);
+    let mut body = vec![0; length];
+    if reader.read_exact(&mut body).is_err() {
+        return;
+    }
+
+    let parsed = std::str::from_utf8(&body)
+        .ok()
+        .and_then(|s| ultron_json::parse(s).ok())
+        .unwrap_or(JsonValue::Null);
+    let index = {
+        let mut seen = record.lock().unwrap();
+        seen.push(Seen {
+            path,
+            headers,
+            body: parsed,
+        });
+        seen.len() - 1
+    };
+
+    let (status, reply) = replies[index.min(replies.len() - 1)].clone();
+    let reply = reply.to_string();
+    let head = format!(
+        concat!(
+            "HTTP/1.1 {status} X\r\n",
+            "content-type: application/json\r\n",
+            "content-length: {len}\r\n",
+            "connection: close\r\n\r\n"
+        ),
+        status = status,
+        len = reply.len(),
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(reply.as_bytes());
+}
+
 /// Replies (status, JSON body) in order; past the end, the last one again.
-fn fake(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+fn fake(replies: Vec<(u16, JsonValue)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://127.0.0.1:{}/api/v1", listener.local_addr().unwrap().port());
+    let base = format!(
+        "http://127.0.0.1:{}/api/v1",
+        listener.local_addr().unwrap().port()
+    );
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
+
     std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_err() {
-                continue;
-            }
-            let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
-            let mut headers = Vec::new();
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = header.split_once(':') {
-                    let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
-                    if k == "content-length" {
-                        length = v.parse().unwrap();
-                    }
-                    headers.push((k, v));
-                }
-            }
-            let mut body = vec![0; length];
-            if reader.read_exact(&mut body).is_err() {
-                continue;
-            }
-            let index = {
-                let mut seen = record.lock().unwrap();
-                seen.push(Seen {
-                    path,
-                    headers,
-                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
-                });
-                seen.len() - 1
-            };
-            let (status, reply) = replies[index.min(replies.len() - 1)].clone();
-            let reply = reply.to_string();
-            let head = format!(
-                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                reply.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(reply.as_bytes());
+            let Ok(stream) = stream else { return };
+            handle_connection(stream, &record, &replies);
         }
     });
+
     (base, seen)
 }
 
 fn b64(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(bytes)
+    ultron_encoding::base64::encode(bytes)
 }
 
 /// An OpenRouter images answer carrying `images` as (mime, bytes) data URLs, with optional text.
-fn answer(images: &[(&str, &[u8])], text: Option<&str>) -> Value {
-    let images: Vec<Value> = images
+fn answer(images: &[(&str, &[u8])], text: Option<&str>) -> JsonValue {
+    let images: Vec<JsonValue> = images
         .iter()
-        .map(|(mime, bytes)| json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{}", b64(bytes))}}))
+        .map(|(mime, bytes)| {
+            let url = format!("data:{mime};base64,{}", b64(bytes));
+            json!({"type": "image_url", "image_url": {"url": url}})
+        })
         .collect();
-    json!({"id": "gen-1", "choices": [{"message": {"role": "assistant", "content": text, "images": images}}]})
+    json!({
+        "id": "gen-1",
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": text,
+                "images": images,
+            }
+        }],
+    })
 }
 
 struct Setup {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     root: PathBuf,
     apis: KernelApis,
 }
 
 impl Setup {
-    fn call(&self, kind: &str, payload: Value) -> Result<Value, String> {
-        let payload: Map<String, Value> = payload.as_object().cloned().unwrap();
+    fn call(&self, kind: &str, payload: JsonValue) -> Result<JsonValue, String> {
+        let payload: JsonMap = payload.as_object().cloned().unwrap();
         self.apis.handle(kind, payload, &Signal::new())
     }
 }
 
-fn setup(base_url: Option<String>, default_model: Option<&str>, key: Option<&str>) -> Setup {
-    let dir = tempfile::tempdir().unwrap();
+fn setup(
+    base_url: Option<String>,
+    default_model: Option<&str>,
+    key: Option<&str>,
+) -> Setup {
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("cwd")).unwrap();
     let key = key.map(str::to_string);
@@ -118,10 +176,13 @@ fn setup(base_url: Option<String>, default_model: Option<&str>, key: Option<&str
         base_url,
         out_dir: root.join("out/images"),
         cwd: root.join("cwd"),
-        api_key: Arc::new(move |provider: &str| Ok(key.clone().filter(|_| provider == "openrouter"))),
+        api_key: Arc::new(move |provider: &str| {
+            Ok(key.clone().filter(|_| provider == "openrouter"))
+        }),
         transport: Arc::new(ai::ReqwestTransport::new(None)),
     });
-    let inner = Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Err(format!("unhandled {kind}")));
+    let inner =
+        Arc::new(|kind: &str, _: JsonMap, _: &Signal| Err(format!("unhandled {kind}")));
     Setup {
         _dir: dir,
         root,
@@ -130,11 +191,17 @@ fn setup(base_url: Option<String>, default_model: Option<&str>, key: Option<&str
 }
 
 #[test]
-fn kernel_apis_images_generate_sends_the_openrouter_request_and_saves_the_image() {
-    let (base, seen) = fake(vec![(200, answer(&[("image/png", b"PNG-BYTES")], Some("Here it is")))]);
+fn images_generate_saves_image() {
+    let (base, seen) = fake(vec![(
+        200,
+        answer(&[("image/png", b"PNG-BYTES")], Some("Here it is")),
+    )]);
     let s = setup(Some(base), None, Some("or-key"));
     let result = s
-        .call("images.generate", json!({"prompt": "a red fox", "size": "16:9"}))
+        .call(
+            "images.generate",
+            json!({"prompt": "a red fox", "size": "16:9"}),
+        )
         .unwrap();
     let path = s.root.join("out/images/image-1.png");
     assert_eq!(
@@ -159,10 +226,13 @@ fn kernel_apis_images_generate_sends_the_openrouter_request_and_saves_the_image(
 }
 
 #[test]
-fn kernel_apis_images_n_requests_until_enough_images_and_out_names_the_files() {
+fn images_n_and_out_naming() {
     let (base, seen) = fake(vec![
         (200, answer(&[("image/jpeg", b"one")], None)),
-        (200, answer(&[("image/webp", b"two"), ("image/webp", b"three")], None)),
+        (
+            200,
+            answer(&[("image/webp", b"two"), ("image/webp", b"three")], None),
+        ),
     ]);
     // The `images.model` setting (an image-only model) and a resolution size; `out` relative to the cwd.
     let s = setup(Some(base), Some("openai/gpt-image-1"), Some("k"));
@@ -173,26 +243,40 @@ fn kernel_apis_images_n_requests_until_enough_images_and_out_names_the_files() {
         )
         .unwrap();
     let cwd = s.root.join("cwd");
-    let paths = ["art/logo-1.jpg", "art/logo-2.webp", "art/logo-3.webp"].map(|p| cwd.join(p));
+    let paths =
+        ["art/logo-1.jpg", "art/logo-2.webp", "art/logo-3.webp"].map(|p| cwd.join(p));
+    let path_strings: Vec<String> = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
     assert_eq!(
         result,
-        json!({"paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "model": "openrouter/openai/gpt-image-1"})
+        json!({"paths": path_strings, "model": "openrouter/openai/gpt-image-1"})
     );
     let contents: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
-    assert_eq!(contents, [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
+    assert_eq!(
+        contents,
+        [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2, "two requests gave three images");
     for request in seen.iter() {
-        assert_eq!(request.body["model"], "openai/gpt-image-1");
-        assert_eq!(request.body["modalities"], json!(["image"]));
-        assert_eq!(request.body["image_config"], json!({"image_size": "2K"}));
+        assert_eq!(
+            request.body.at("model").as_str(),
+            Some("openai/gpt-image-1")
+        );
+        assert_eq!(request.body.at("modalities"), &json!(["image"]));
+        assert_eq!(
+            request.body.at("image_config"),
+            &json!({"image_size": "2K"})
+        );
     }
     drop(seen);
     // An explicit model (bare catalog id) beats the setting; no size sends no image_config; a second call into the
     // default directory takes the next free numbers.
     let (base, seen) = fake(vec![(200, answer(&[("image/png", b"a")], None))]);
     let s2 = Setup {
-        apis: KernelApis::new(Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| {
+        apis: KernelApis::new(Arc::new(|kind: &str, _: JsonMap, _: &Signal| {
             Err(format!("unhandled {kind}"))
         }))
         .with(Arc::new(ImagesModule::new(ImagesConfig {
@@ -213,26 +297,35 @@ fn kernel_apis_images_n_requests_until_enough_images_and_out_names_the_files() {
             json!({"prompt": "x", "model": "black-forest-labs/flux.2-pro"}),
         )
         .unwrap();
-    assert_eq!(result["model"], "openrouter/black-forest-labs/flux.2-pro");
     assert_eq!(
-        result["paths"],
-        json!([s2.root.join("out/images/image-2.png").display().to_string()])
+        result.at("model").as_str(),
+        Some("openrouter/black-forest-labs/flux.2-pro")
+    );
+    assert_eq!(
+        result.at("paths"),
+        &json!([s2.root.join("out/images/image-2.png").display().to_string()])
     );
     let body = seen.lock().unwrap()[0].body.clone();
-    assert_eq!(body["model"], "black-forest-labs/flux.2-pro");
+    assert_eq!(
+        body.at("model").as_str(),
+        Some("black-forest-labs/flux.2-pro")
+    );
     assert!(body.get("image_config").is_none(), "{body}");
 }
 
 #[test]
-fn kernel_apis_images_errors_reach_the_cell_and_nothing_is_written() {
+fn images_errors_write_nothing() {
     let (base, _) = fake(vec![(
         400,
         json!({"error": {"message": "Prompt rejected by moderation", "code": 400}}),
     )]);
     let s = setup(Some(base), None, Some("k"));
-    let error = s.call("images.generate", json!({"prompt": "x"})).unwrap_err();
+    let error = s
+        .call("images.generate", json!({"prompt": "x"}))
+        .unwrap_err();
     assert!(
-        error.starts_with("Image generation failed: ") && error.contains("Prompt rejected by moderation"),
+        error.starts_with("Image generation failed: ")
+            && error.contains("Prompt rejected by moderation"),
         "{error}"
     );
     assert!(!s.root.join("out").exists());
@@ -240,7 +333,8 @@ fn kernel_apis_images_errors_reach_the_cell_and_nothing_is_written() {
     let (base, _) = fake(vec![(200, answer(&[], Some("I cannot draw that")))]);
     let s = setup(Some(base), None, Some("k"));
     assert_eq!(
-        s.call("images.generate", json!({"prompt": "x"})).unwrap_err(),
+        s.call("images.generate", json!({"prompt": "x"}))
+            .unwrap_err(),
         "Image generation failed: google/gemini-2.5-flash-image returned no image: I cannot draw that"
     );
     // n=2 where the second request fails: the first image is not written either.
@@ -250,7 +344,8 @@ fn kernel_apis_images_errors_reach_the_cell_and_nothing_is_written() {
     ]);
     let s = setup(Some(base), None, Some("k"));
     assert_eq!(
-        s.call("images.generate", json!({"prompt": "x", "n": 2})).unwrap_err(),
+        s.call("images.generate", json!({"prompt": "x", "n": 2}))
+            .unwrap_err(),
         "Image generation failed: google/gemini-2.5-flash-image returned no image"
     );
     assert!(!s.root.join("out").exists());
@@ -259,12 +354,16 @@ fn kernel_apis_images_errors_reach_the_cell_and_nothing_is_written() {
     let (base, seen) = fake(vec![(200, answer(&[("image/png", b"a")], None))]);
     let s = setup(Some(base.clone()), None, None);
     assert_eq!(
-        s.call("images.generate", json!({"prompt": "x"})).unwrap_err(),
+        s.call("images.generate", json!({"prompt": "x"}))
+            .unwrap_err(),
         "No API key for openrouter image models: set OPENROUTER_API_KEY or log in with /login"
     );
     let s = setup(Some(base), None, Some("k"));
     let cases = [
-        (json!({}), "images.generate prompt must be a non-empty string"),
+        (
+            json!({}),
+            "images.generate prompt must be a non-empty string",
+        ),
         (
             json!({"prompt": "  "}),
             "images.generate prompt must be a non-empty string",
@@ -313,7 +412,7 @@ fn kernel_apis_images_errors_reach_the_cell_and_nothing_is_written() {
 }
 
 #[test]
-fn kernel_apis_images_models_lists_the_catalog_as_provider_slash_id() {
+fn images_models_lists_catalog() {
     let s = setup(None, None, None);
     let models = s.call("images.models", json!({})).unwrap();
     let models = models.as_array().unwrap();
@@ -323,19 +422,21 @@ fn kernel_apis_images_models_lists_the_catalog_as_provider_slash_id() {
     assert_eq!(
         models
             .iter()
-            .map(|m| m["model"].as_str().unwrap().to_string())
+            .map(|m| m.at("model").as_str().unwrap().to_string())
             .collect::<Vec<_>>(),
         catalog
     );
-    assert!(
-        models.contains(&json!({"model": DEFAULT_IMAGE_MODEL, "name": "Google: Nano Banana (Gemini 2.5 Flash Image)"}))
-    );
+    let expected_default = json!({
+        "model": DEFAULT_IMAGE_MODEL,
+        "name": "Google: Nano Banana (Gemini 2.5 Flash Image)",
+    });
+    assert!(models.contains(&expected_default));
 }
 
 /// How a call's model, size and `out` reach the request and the saved files: a `provider/id` model, a resolution and
 /// an aspect ratio, the extension of every image type, and each way `out` names the files.
 #[test]
-fn kernel_apis_images_models_sizes_and_out_name_the_request_and_files() {
+fn images_models_sizes_and_out() {
     let image = |mime: &'static str| (mime, b"i".as_slice());
     let (base, seen) = fake(vec![
         (
@@ -350,7 +451,10 @@ fn kernel_apis_images_models_sizes_and_out_name_the_request_and_files() {
                 None,
             ),
         ),
-        (200, answer(&[image("image/svg+xml"), image("image/x")], None)),
+        (
+            200,
+            answer(&[image("image/svg+xml"), image("image/x")], None),
+        ),
         (200, answer(&[image("image/png")], None)),
         (200, answer(&[image("image/png")], None)),
         (200, answer(&[image("image/png"), image("image/png")], None)),
@@ -359,12 +463,29 @@ fn kernel_apis_images_models_sizes_and_out_name_the_request_and_files() {
     let s = setup(Some(base), None, Some("k"));
     let cwd = s.root.join("cwd");
     std::fs::create_dir_all(cwd.join("art")).unwrap();
-    let paths = |payload: Value| s.call("images.generate", payload).unwrap()["paths"].clone();
-    let shown = |files: &[PathBuf]| json!(files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
+    let paths = |payload: JsonValue| {
+        s.call("images.generate", payload)
+            .unwrap()
+            .at("paths")
+            .clone()
+    };
+    let shown = |files: &[PathBuf]| {
+        json!(
+            files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+        )
+    };
     let out = s.root.join("out/images");
     assert_eq!(
-        paths(json!({"prompt": "x", "model": "openrouter/openai/gpt-image-1", "size": "4K", "n": 4})),
-        shown(&["image-1.png", "image-2.jpg", "image-3.webp", "image-4.gif"].map(|f| out.join(f)))
+        paths(
+            json!({"prompt": "x", "model": "openrouter/openai/gpt-image-1", "size": "4K", "n": 4})
+        ),
+        shown(
+            &["image-1.png", "image-2.jpg", "image-3.webp", "image-4.gif"]
+                .map(|f| out.join(f))
+        )
     );
     assert_eq!(
         paths(json!({"prompt": "x", "size": "21:9", "n": 2, "out": "pics"})),
@@ -382,24 +503,36 @@ fn kernel_apis_images_models_sizes_and_out_name_the_request_and_files() {
         paths(json!({"prompt": "x", "n": 2, "out": "dog.jpeg"})),
         shown(&[cwd.join("dog-1.jpeg"), cwd.join("dog-2.jpeg")])
     );
-    // An existing directory gets numbered names.
     assert_eq!(
         paths(json!({"prompt": "x", "out": "art"})),
         shown(&[cwd.join("art/image-1.gif")])
     );
-    let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|r| r.body.clone()).collect();
-    assert_eq!(bodies[0]["model"], "openai/gpt-image-1");
-    assert_eq!(bodies[0]["image_config"], json!({"image_size": "4K"}));
-    assert_eq!(bodies[1]["image_config"], json!({"aspect_ratio": "21:9"}));
+    let bodies: Vec<JsonValue> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.body.clone())
+        .collect();
+    assert_eq!(bodies[0].at("model").as_str(), Some("openai/gpt-image-1"));
+    assert_eq!(bodies[0].at("image_config"), &json!({"image_size": "4K"}));
+    assert_eq!(
+        bodies[1].at("image_config"),
+        &json!({"aspect_ratio": "21:9"})
+    );
     assert!(
-        s.call("images.generate", json!({"prompt": "x", "model": "openrouter/"}))
-            .is_err()
+        s.call(
+            "images.generate",
+            json!({"prompt": "x", "model": "openrouter/"})
+        )
+        .is_err()
     );
     for bad in ["4k", "16:", ":9", "0:1", "16:9:1", "a:b", "3K"] {
         assert_eq!(
             s.call("images.generate", json!({"prompt": "x", "size": bad}))
                 .unwrap_err(),
-            format!("Unsupported image size: {bad}; use an aspect ratio such as \"16:9\" or one of 1K, 2K, 4K")
+            format!(
+                "Unsupported image size: {bad}; use an aspect ratio such as \"16:9\" or one of 1K, 2K, 4K"
+            )
         );
     }
     assert_eq!(seen.lock().unwrap().len(), 6, "refused calls send nothing");

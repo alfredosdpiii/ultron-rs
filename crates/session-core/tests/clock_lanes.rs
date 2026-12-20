@@ -1,23 +1,24 @@
 //! Clock lines (clock-context.ts): the root and subagent lanes (`ultron.rlm-child.*`) see the local time with its UTC
 //! offset before a user message that opens their conversation; the zone is the session's `TZ`.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, text, tool, tool_results};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 /// The user texts of a request as sent, clock lines included.
 fn raw_user_texts(request: &Value) -> Vec<String> {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| match &m["content"] {
+        .filter(|m| m.at("role").as_str() == Some("user"))
+        .flat_map(|m| match m.at("content") {
             Value::String(text) => vec![text.clone()],
             Value::Array(blocks) => blocks
                 .iter()
-                .filter_map(|b| b["text"].as_str().map(str::to_string))
+                .filter_map(|b| b.at("text").as_str().map(str::to_string))
                 .collect(),
             _ => Vec::new(),
         })

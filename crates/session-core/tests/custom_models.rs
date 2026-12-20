@@ -7,14 +7,14 @@ use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::types::{Message, TranscriptContext, UserMessage, UserMessageContent};
 use ai::{Body, HttpRequest, HttpResponse, SimpleStreamOptions, StopReason, Transport};
-use serde_json::json;
+
 use session_core::lane::{self, Provider};
 use session_core::{ModelFlags, RunEnv};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-fn models_json() -> serde_json::Value {
+fn models_json() -> ultron_json::JsonValue {
     json!({"providers": {
         "stubproxy": {
             "baseUrl": "http://127.0.0.1:9/v1",
@@ -56,7 +56,7 @@ fn flags(model: &str) -> ModelFlags {
 
 #[test]
 fn session_core_custom_models_resolve_from_models_json() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let env = env(dir.path(), &[]);
     let model = lane::resolve_model(&flags("stubproxy/sol"), &env).unwrap();
     assert_eq!(
@@ -102,7 +102,7 @@ fn session_core_custom_models_resolve_from_models_json() {
 
 #[test]
 fn session_core_custom_models_available_and_keyed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let without = env(dir.path(), &[]);
     let ids = |env: &RunEnv| -> Vec<String> {
         lane::available_models(env)
@@ -164,7 +164,7 @@ struct Completions {
 impl Transport for Completions {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         self.requests.lock().unwrap().push(request);
-        let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
+        let chunk = |delta: ultron_json::JsonValue, finish: ultron_json::JsonValue| {
             format!(
                 "data: {}\n\n",
                 json!({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "sol", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
@@ -172,7 +172,7 @@ impl Transport for Completions {
             .into_bytes()
         };
         let chunks = vec![
-            chunk(json!({"role": "assistant", "content": "ok"}), serde_json::Value::Null),
+            chunk(json!({"role": "assistant", "content": "ok"}), ultron_json::JsonValue::Null),
             chunk(json!({}), json!("stop")),
             b"data: [DONE]\n\n".to_vec(),
         ];
@@ -190,7 +190,7 @@ impl Transport for Completions {
 
 #[test]
 fn session_core_lane_provider_sends_models_json_headers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let env = env(dir.path(), &[("STUB_KEY", "k-1"), ("PROXY_TOKEN", "tok")]);
     let model = lane::resolve_model(&flags("stubproxy/sol"), &env).unwrap();
     let transport = Completions::default();
@@ -203,12 +203,8 @@ fn session_core_lane_provider_sends_models_json_headers() {
     };
     let mut options = SimpleStreamOptions::default();
     options.base.api_key = lane::api_key(&ModelFlags::default(), &env, "stubproxy");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    let message = runtime.block_on(provider.stream(&model, &context, &options, &mut sink));
+    let message = ultron_async::block_on(provider.stream(&model, &context, &options, &mut sink));
     assert_eq!(message.stop_reason, StopReason::Stop, "{:?}", message.error_message);
     let requests = transport.requests.lock().unwrap();
     let request = &requests[0];
@@ -227,7 +223,7 @@ fn session_core_lane_provider_sends_models_json_headers() {
     drop(requests);
     let unresolved = env_without_token(dir.path());
     let model = lane::resolve_model(&flags("stubproxy/sol"), &unresolved).unwrap();
-    let message = runtime.block_on(provider.stream(&model, &context, &options, &mut sink));
+    let message = ultron_async::block_on(provider.stream(&model, &context, &options, &mut sink));
     assert_eq!(message.stop_reason, StopReason::Error);
     assert_eq!(
         message.error_message.as_deref(),

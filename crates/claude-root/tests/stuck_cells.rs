@@ -13,7 +13,8 @@
 use claude_root::control::ControlClient;
 use claude_root::mcp_protocol::serve;
 use claude_root::mcp_server::{Running, start};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -30,7 +31,7 @@ fn python() -> String {
 }
 
 fn repo() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo")).unwrap()
 }
 
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -43,12 +44,12 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 
 /// A private root: HOME, agent and server dirs, the work dir, and `bin/git`, which blocks reading `w/git.fifo`.
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
 }
 
 impl Root {
     fn new() -> Root {
-        let dir = tempfile::Builder::new().prefix("ucs-").tempdir_in("/tmp").unwrap();
+        let dir = crate::common::tempdir_in("/tmp", "ucs-").unwrap();
         for sub in ["h", "a", "s", "r", "w", "tmp", "bin"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
@@ -182,8 +183,8 @@ impl Server {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { return };
-                let message: Value = serde_json::from_str(&line).unwrap();
-                if let Some(id) = message["id"].as_u64() {
+                let message: Value = ultron_json::parse(&line).unwrap();
+                if let Some(id) = message.at("id").as_u64() {
                     sink.0.lock().unwrap().insert(id, message);
                     sink.1.notify_all();
                 }
@@ -235,10 +236,10 @@ impl Server {
     /// A call's result text, and whether it is an error.
     fn result(&self, id: u64) -> (String, bool) {
         let reply = self.reply(id);
-        let result = &reply["result"];
+        let result = &reply.at("result");
         (
-            result["content"][0]["text"].as_str().unwrap_or_default().to_string(),
-            result["isError"] == true,
+            result.at("content").idx(0).at("text").as_str().unwrap_or_default().to_string(),
+            result.at("isError").as_bool() == Some(true),
         )
     }
 
@@ -251,7 +252,7 @@ impl Server {
 
     fn pending_events(&self) -> u64 {
         let mut client = ControlClient::connect(Path::new(&self.running.socket()), HANG_GUARD).unwrap();
-        client.request("status", Default::default(), HANG_GUARD).unwrap()["pendingEvents"]
+        client.request("status", Default::default(), HANG_GUARD).unwrap().at("pendingEvents")
             .as_u64()
             .unwrap_or(0)
     }
@@ -364,6 +365,27 @@ fn claude_root_mcp_stuck_cell_left_to_end_arrives_as_a_cell_done_event() {
     server.close();
 }
 
+fn park_block_on<F: std::future::Future>(future: F) -> F::Output {
+    struct ThreadWaker(std::thread::Thread);
+    impl std::task::Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park();
+    }
+}
+
 #[test]
 fn claude_root_native_root_lane_routes_past_a_busy_lane_and_rlm_cancel_stops_the_cell() {
     let root = Root::new();
@@ -378,13 +400,9 @@ fn claude_root_native_root_lane_routes_past_a_busy_lane_and_rlm_cancel_stops_the
     let model = ai::models::builtin_models("anthropic").next().unwrap().clone();
     let lane = Arc::new(session_core::lane::Lane::open(&runtime, &model, None, "native").unwrap());
     let run = |lane: &session_core::lane::Lane, code: &str| -> Result<String, String> {
-        let tokio = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         let signal = ai::AbortSignal::new();
         let update = |_| {};
-        let result = tokio.block_on(agent::AgentTool::execute(
+        let result = park_block_on(agent::AgentTool::execute(
             &*lane.tool,
             "call",
             json!({"code": code}),

@@ -8,7 +8,7 @@
 
 use crate::RunEnv as Env;
 use ai::auth::{AuthContext, AuthOverrides, FileCredentialStore, ProviderAuth};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -223,7 +223,7 @@ pub fn api_key_request_auth(env: &Env, provider: &str) -> Result<Option<ai::auth
 
 /// The string members of a credential's `env` object.
 fn string_map(value: Option<&Value>) -> std::collections::HashMap<String, String> {
-    value.and_then(Value::as_object).map_or_default(|env| {
+    value.and_then(Value::as_object).map_or_else(Default::default, |env| {
         env.iter()
             .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
             .collect()
@@ -319,21 +319,30 @@ fn oauth_auth(
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                runtime
-                    .block_on(ai::auth::resolve_provider_auth(
-                        provider,
-                        &auth,
-                        &store,
-                        &ctx,
-                        &AuthOverrides {
-                            min_oauth_validity_ms: min_validity_ms,
-                            ..AuthOverrides::default()
-                        },
-                    ))
+                struct ThreadWaker(std::thread::Thread);
+                impl std::task::Wake for ThreadWaker {
+                    fn wake(self: Arc<Self>) {
+                        self.0.unpark();
+                    }
+                    fn wake_by_ref(self: &Arc<Self>) {
+                        self.0.unpark();
+                    }
+                }
+                let overrides = AuthOverrides {
+                    min_oauth_validity_ms: min_validity_ms,
+                    ..AuthOverrides::default()
+                };
+                let fut = ai::auth::resolve_provider_auth(provider, &auth, &store, &ctx, &overrides);
+                let waker = std::task::Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+                let mut cx = std::task::Context::from_waker(&waker);
+                let mut fut = std::pin::pin!(fut);
+                let result = loop {
+                    if let std::task::Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                        break out;
+                    }
+                    std::thread::park();
+                };
+                result
                     .map(|result| result.map(|r| r.auth))
                     .map_err(|e| e.message())
             })

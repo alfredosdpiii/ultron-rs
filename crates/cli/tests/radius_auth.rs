@@ -3,7 +3,8 @@
 //! OAuth token refreshed on the provider's own gateway (a loopback server answering as the recording's did). Each
 //! case runs the Rust binary in a private temp HOME / agent dir with only the environment it names.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
@@ -38,7 +39,7 @@ fn gateway(requests: Arc<Mutex<Vec<Value>>>) -> u16 {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let form: serde_json::Map<String, Value> = String::from_utf8(body)
+            let form: ultron_json::JsonMap = String::from_utf8(body)
                 .unwrap()
                 .split('&')
                 .filter_map(|pair| pair.split_once('='))
@@ -70,25 +71,25 @@ fn now_ms() -> i64 {
 
 #[test]
 fn cli_auth_for_radius_providers_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/radius_auth.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/radius_auth.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 15);
     for case in cases {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let port = gateway(requests.clone());
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let agent = tmp.path().join("agent");
         std::fs::create_dir_all(&agent).unwrap();
         let fill = |v: &Value| v.to_string().replace("<port>", &port.to_string());
-        std::fs::write(agent.join("models.json"), fill(&case["models"])).unwrap();
-        if !case["auth"].is_null() {
-            let mut auth = case["auth"].clone();
-            if auth["gw"]["expires"] == "+1h" {
-                auth["gw"]["expires"] = json!(now_ms() + 3_600_000);
+        std::fs::write(agent.join("models.json"), fill(case.at("models").as_value())).unwrap();
+        if !case.at("auth").is_null() {
+            let mut auth = case.at("auth").clone();
+            if auth.at("gw").at("expires") == "+1h" {
+                auth.get_mut("gw").unwrap().set("expires", json!(now_ms() + 3_600_000));
             }
             std::fs::write(agent.join("auth.json"), auth.to_string()).unwrap();
         }
-        let args: Vec<&str> = case["args"]
+        let args: Vec<&str> = case.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -107,7 +108,7 @@ fn cli_auth_for_radius_providers_matches_typescript() {
             .env(config::env::OFFLINE_ENV, "1")
             .env(config::paths::ENV_AGENT_DIR, &agent)
             .env(config::paths::ENV_SERVER_DIR, tmp.path().join("server"));
-        for (k, v) in case["env"].as_object().unwrap() {
+        for (k, v) in case.at("env").as_object().unwrap() {
             command.env(k, v.as_str().unwrap());
         }
         let output = command.output().unwrap();
@@ -115,32 +116,32 @@ fn cli_auth_for_radius_providers_matches_typescript() {
         let name = args.join(" ");
         assert_eq!(
             unport(&output.stdout),
-            case["stdout"].as_str().unwrap(),
+            case.at("stdout").as_str().unwrap(),
             "{name}: stdout"
         );
         assert_eq!(
             unport(&output.stderr),
-            case["stderr"].as_str().unwrap(),
+            case.at("stderr").as_str().unwrap(),
             "{name}: stderr"
         );
         assert_eq!(
             output.status.code(),
-            case["code"].as_i64().map(|c| c as i32),
+            case.at("code").as_i64().map(|c| c as i32),
             "{name}: exit code"
         );
         assert_eq!(
             Value::Array(requests.lock().unwrap().clone()),
-            case["requests"],
+            case.at("requests"),
             "{name}: gateway requests"
         );
         let stored = std::fs::read_to_string(agent.join("auth.json"))
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|t| ultron_json::parse(&t).ok())
             .and_then(|auth| auth.get("gw").cloned())
             .map_or(
                 Value::Null,
-                |gw| json!({"type": gw["type"], "access": gw["access"], "refresh": gw["refresh"]}),
+                |gw| json!({"type": gw.at("type"), "access": gw.at("access"), "refresh": gw.at("refresh")}),
             );
-        assert_eq!(stored, case["stored"], "{name}: auth.json");
+        assert_eq!(stored, case.at("stored"), "{name}: auth.json");
     }
 }

@@ -3,21 +3,28 @@
 //! and reopens. It runs over a MemoryStorage kept across reopen, or over one that reopens by replaying its
 //! acknowledged commits, the way the product's journal-backed storage reopens (`replay_support`).
 
-#![allow(dead_code, reason = "shared test helper used across integration test binaries")]
+#![allow(
+    dead_code,
+    reason = "shared test helper used across integration test binaries"
+)]
+
+#[macro_use]
+mod json_macro;
 
 use durable::TaskOptions;
 use durable::{
-    ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId, DocumentPoint,
-    DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, MemoryStorage, Page, Seq, Storage, StorageError,
-    StorageWrite, StoredDocument, StoredEntry, SubmissionId, SubmissionQuery, SubmissionRecord, TaskId, TaskQuery,
-    TaskRecord,
+    ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentId,
+    DocumentPoint, DocumentQuery, DocumentRecord, EntryId, EntryQuery, EntryRecord, MemoryStorage,
+    Page, Seq, Storage, StorageError, StorageWrite, StoredDocument, StoredEntry, SubmissionId,
+    SubmissionQuery, SubmissionRecord, TaskId, TaskQuery, TaskRecord,
 };
 use harness::scheduler::{
-    Cancel, Conversation, Ctx, Extension, Harness, HarnessError, HarnessOptions, NextState, Registry, Task, TaskRuntime,
+    Cancel, Conversation, Ctx, Extension, Harness, HarnessError, HarnessOptions, NextState,
+    Registry, Task, TaskRuntime,
 };
-use serde_json::{Value, json};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use ultron_json::JsonValue as Value;
 
 #[path = "../../../durable/tests/replay_support/mod.rs"]
 mod replay;
@@ -46,7 +53,9 @@ impl Gate {
     pub fn wait_entered(&self) {
         let (state, changed) = &*self.0;
         let state = state.lock().unwrap();
-        let (state, _) = changed.wait_timeout_while(state, HANG_GUARD, |state| !state.0).unwrap();
+        let (state, _) = changed
+            .wait_timeout_while(state, HANG_GUARD, |state| !state.0)
+            .unwrap();
         assert!(state.0, "gate never entered");
     }
 
@@ -166,7 +175,10 @@ impl Controlled {
     }
 
     /// Hold the first commit for which `when` holds, until the gate is released.
-    pub fn hold_commits_when(&self, when: impl Fn(&[StorageWrite]) -> bool + Send + 'static) -> Gate {
+    pub fn hold_commits_when(
+        &self,
+        when: impl Fn(&[StorageWrite]) -> bool + Send + 'static,
+    ) -> Gate {
         let gate = Gate::default();
         self.control().conditional_gate = Some((Box::new(when), gate.clone()));
         gate
@@ -190,7 +202,10 @@ impl Controlled {
     }
 
     /// Fail the first commit for which `filter` returns an error.
-    pub fn fail_commit_when(&self, filter: impl FnMut(&[StorageWrite]) -> Option<StorageError> + Send + 'static) {
+    pub fn fail_commit_when(
+        &self,
+        filter: impl FnMut(&[StorageWrite]) -> Option<StorageError> + Send + 'static,
+    ) {
         self.control().filter = Some(Box::new(filter));
     }
 
@@ -235,7 +250,9 @@ impl Storage for Controlled {
             let mut control = self.control();
             control.commits.push(writes.clone());
             let conditional = match &control.conditional_gate {
-                Some((when, _)) if when(&writes) => control.conditional_gate.take().map(|(_, gate)| gate),
+                Some((when, _)) if when(&writes) => {
+                    control.conditional_gate.take().map(|(_, gate)| gate)
+                }
                 _ => None,
             };
             conditional.or_else(|| control.commit_gate.clone())
@@ -295,7 +312,11 @@ impl Storage for Controlled {
         self.read(|storage| storage.entry(id))
     }
 
-    fn visible_entry(&self, conversation_id: ConversationId, id: EntryId) -> Result<Option<StoredEntry>> {
+    fn visible_entry(
+        &self,
+        conversation_id: ConversationId,
+        id: EntryId,
+    ) -> Result<Option<StoredEntry>> {
         self.read(|storage| storage.visible_entry(conversation_id, id))
     }
 
@@ -307,7 +328,12 @@ impl Storage for Controlled {
         self.read(|storage| storage.find_latest_head_marker(conversation_id, at_or_before))
     }
 
-    fn scan_entries(&self, query: &EntryQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<EntryRecord>> {
+    fn scan_entries(
+        &self,
+        query: &EntryQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<EntryRecord>> {
         self.read(|storage| storage.scan_entries(query, limit, cursor))
     }
 
@@ -318,7 +344,12 @@ impl Storage for Controlled {
         self.read(|storage| storage.task(id))
     }
 
-    fn scan_tasks(&self, query: &TaskQuery, limit: usize, cursor: Option<&Cursor>) -> Result<Page<TaskRecord>> {
+    fn scan_tasks(
+        &self,
+        query: &TaskQuery,
+        limit: usize,
+        cursor: Option<&Cursor>,
+    ) -> Result<Page<TaskRecord>> {
         self.read(|storage| storage.scan_tasks(query, limit, cursor))
     }
 
@@ -343,7 +374,11 @@ impl Storage for Controlled {
         self.read(|storage| storage.submission_by_request(conversation_id, request_id))
     }
 
-    fn find_document(&self, address: &DocumentAddress, at: DocumentPoint) -> Result<Option<DocumentRecord>> {
+    fn find_document(
+        &self,
+        address: &DocumentAddress,
+        at: DocumentPoint,
+    ) -> Result<Option<DocumentRecord>> {
         self.read(|storage| storage.find_document(address, at))
     }
 
@@ -379,7 +414,8 @@ impl Storage for Controlled {
 // ─── task-support.ts ───────────────────────────────────────────────────────────
 
 /// A thread's result, filled in by a task handler.
-pub type Pending<T> = Arc<Mutex<Option<std::thread::JoinHandle<std::result::Result<T, HarnessError>>>>>;
+pub type Pending<T> =
+    Arc<Mutex<Option<std::thread::JoinHandle<std::result::Result<T, HarnessError>>>>>;
 
 pub type Reports = Arc<Mutex<Vec<HarnessError>>>;
 
@@ -413,7 +449,9 @@ pub fn open_tasks(
     let reports: Reports = Arc::default();
     let sink = reports.clone();
     let mut harness_options = HarnessOptions::new(Arc::new(registry.clone()));
-    harness_options.on_report = Some(Arc::new(move |error| sink.lock().unwrap().push(error.clone())));
+    harness_options.on_report = Some(Arc::new(move |error| {
+        sink.lock().unwrap().push(error.clone())
+    }));
     if let Some(now) = options.now {
         harness_options.now = Some(Arc::new(move || Ok(now())));
     }
@@ -508,8 +546,8 @@ pub fn step() -> Value {
 }
 
 /// The JSON of a value, for `toMatchObject`-style comparisons.
-pub fn js<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap()
+pub fn js<T: ultron_json::JsonEncode>(value: &T) -> Value {
+    value.to_json()
 }
 
 /// Whether `actual` contains every field of `expected` (recursively; arrays compared element-wise).
@@ -519,7 +557,8 @@ pub fn matches(actual: &Value, expected: &Value) -> bool {
             .iter()
             .all(|(key, value)| actual.get(key).is_some_and(|found| matches(found, value))),
         (Value::Array(actual), Value::Array(expected)) => {
-            actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, e)| matches(a, e))
+            actual.len() == expected.len()
+                && actual.iter().zip(expected).all(|(a, e)| matches(a, e))
         }
         _ => actual == expected,
     }
@@ -527,10 +566,15 @@ pub fn matches(actual: &Value, expected: &Value) -> bool {
 
 #[track_caller]
 pub fn assert_matches(actual: &Value, expected: Value) {
-    assert!(matches(actual, &expected), "{actual:#} does not match {expected:#}");
+    assert!(
+        matches(actual, &expected),
+        "{actual:#} does not match {expected:#}"
+    );
 }
 
-pub fn spawn<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+pub fn spawn<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
     std::thread::spawn(f)
 }
 
@@ -542,12 +586,19 @@ pub fn settled<T>(handle: &std::thread::JoinHandle<T>) -> bool {
 
 // ─── harness-tasks.test.ts helpers ─────────────────────────────────────────────
 
-pub type RunFn = Arc<dyn Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError> + Send + Sync>;
+pub type RunFn = Arc<
+    dyn Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError>
+        + Send
+        + Sync,
+>;
 
 /// A one-phase task; the default abort handler settles `aborted` with reason "test".
 pub fn one_step(
     name: &str,
-    run: impl Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError> + Send + Sync + 'static,
+    run: impl Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError>
+    + Send
+    + Sync
+    + 'static,
 ) -> Task {
     one_step_abort(name, run, |_, runtime| {
         runtime.commit(&runtime.ctx(), |_, _| Ok(aborted_with("test")))
@@ -556,8 +607,14 @@ pub fn one_step(
 
 pub fn one_step_abort(
     name: &str,
-    run: impl Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError> + Send + Sync + 'static,
-    abort: impl Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError> + Send + Sync + 'static,
+    run: impl Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError>
+    + Send
+    + Sync
+    + 'static,
+    abort: impl Fn(&durable::TaskRecord, &TaskRuntime) -> std::result::Result<(), HarnessError>
+    + Send
+    + Sync
+    + 'static,
 ) -> Task {
     let run: RunFn = Arc::new(run);
     Task::define(name, 1, |_| step())
@@ -589,15 +646,47 @@ pub fn start(conversation: &Conversation, task: &Task, background: bool) -> Task
         .unwrap()
 }
 
-pub fn open_root(backend: Backend, tasks: Vec<Task>, options: OpenOptions) -> (Opened, Conversation, Controlled) {
+pub fn open_root(
+    backend: Backend,
+    tasks: Vec<Task>,
+    options: OpenOptions,
+) -> (Opened, Conversation, Controlled) {
     let storage = Controlled::new(backend);
     let opened = open_tasks(storage.clone(), tasks, options).unwrap();
     let root = opened.harness.root().unwrap();
     (opened, root, storage)
 }
 
+static NULL_VALUE: Value = Value::Null;
+
+/// Indexing helper matching `serde_json::Value.at("key")` / `Value[index]` semantics for tests.
+pub trait JsonAt {
+    fn at(&self, key: &str) -> &Value;
+    fn idx(&self, index: usize) -> &Value;
+}
+
+impl JsonAt for Value {
+    fn at(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or(&NULL_VALUE)
+    }
+
+    fn idx(&self, index: usize) -> &Value {
+        self.get_index(index).unwrap_or(&NULL_VALUE)
+    }
+}
+
+impl JsonAt for ultron_json::JsonMap {
+    fn at(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or(&NULL_VALUE)
+    }
+
+    fn idx(&self, _index: usize) -> &Value {
+        &NULL_VALUE
+    }
+}
+
 pub fn outcome(record: &durable::TaskRecord) -> Value {
-    js(&record.state)["outcome"].clone()
+    js(&record.state).at("outcome").clone()
 }
 
 pub fn each_backend(case: impl Fn(Backend)) {

@@ -12,6 +12,7 @@
 //! requests resent, cells reported interrupted, subagents reattached, and shell jobs that outlived the worker
 //! followed; a sandboxed job dies with its worker) when the next client attaches.
 
+use crate::json_ext::JsonExt;
 use super::events::RpcEventTranslator;
 use super::{Input, Output, Reply};
 use crate::Env;
@@ -19,7 +20,7 @@ use crate::args::Args;
 use crate::client::session::SessionLink;
 use crate::print_mode::Target;
 use protocol::watch::{QueueKind, WatchEvent};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -75,7 +76,7 @@ pub enum RunTrack {
 impl RunTrack {
     /// The state after `event`, and whether `event` is the link settling a lost run (a failed `run_end` is due).
     pub fn next(self, event: &Value) -> (RunTrack, bool) {
-        match (event["type"].as_str(), event["state"].as_str()) {
+        match (event.at("type").as_str(), event.at("state").as_str()) {
             (Some("run_start"), _) => (RunTrack::Running, false),
             (Some("run_end"), _) => (RunTrack::Idle, false),
             (Some("connection"), Some("reconnecting")) if self != RunTrack::Idle => (RunTrack::Lost, false),
@@ -181,7 +182,7 @@ impl<'a> Remote<'a> {
     fn switch_to(&mut self, id: &str) -> Result<(), String> {
         let link = self.link.as_mut().ok_or("The session is closed")?;
         link.attach(id)?;
-        self.run = if self.read(Op::State)["isStreaming"] == true {
+        self.run = if self.read(Op::State).at("isStreaming").as_bool() == Some(true) {
             RunTrack::Running
         } else {
             RunTrack::Idle
@@ -276,7 +277,7 @@ impl Remote<'_> {
             images,
             queue: None,
         })?;
-        if let Some(reply) = reply.filter(|r| r["command"].is_string()) {
+        if let Some(reply) = reply.filter(|r| r.at("command").is_string()) {
             self.command_reply = Some(reply);
             return Ok(());
         }
@@ -463,14 +464,14 @@ impl Remote<'_> {
             })?
             .unwrap_or_default();
         Ok((
-            data["entries"].as_array().cloned().unwrap_or_default(),
-            data["leafId"].clone(),
+            data.at("entries").as_array().cloned().unwrap_or_default(),
+            data.at("leafId").clone(),
         ))
     }
 
     pub fn tree(&self) -> (Value, Value) {
         let data = self.read(Op::Tree);
-        (data["tree"].clone(), data["leafId"].clone())
+        (data.at("tree").clone(), data.at("leafId").clone())
     }
 
     pub fn last_assistant_text(&self) -> Option<String> {
@@ -512,13 +513,13 @@ impl Remote<'_> {
     /// Write the session's active branch as an HTML page; returns the path written.
     pub fn export_html(&mut self, output_path: Option<&str>) -> Result<String, String> {
         let described = self.op(Op::Describe)?.unwrap_or_default();
-        let id = described["sessionId"].as_str().unwrap_or_default().to_string();
-        let created_at = described["sessionFile"]
+        let id = described.at("sessionId").as_str().unwrap_or_default().to_string();
+        let created_at = described.at("sessionFile")
             .as_str()
             .and_then(|file| crate::session::read_header(std::path::Path::new(file)).ok()?.native())
             .and_then(|header| header.get("createdAt")?.as_f64())
             .unwrap_or_else(|| jsrt::date::now_ms() as f64);
-        let entries = described["entries"].as_array().cloned().unwrap_or_default();
+        let entries = described.at("entries").as_array().cloned().unwrap_or_default();
         let cwd = self.env.cwd.display().to_string();
         let data = crate::export_html::native_entries_data(&id, &cwd, created_at, &entries);
         crate::export_html::write_native_session_html(&data, &id, output_path, self.env)

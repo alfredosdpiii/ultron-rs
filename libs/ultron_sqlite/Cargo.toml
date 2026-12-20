@@ -1,0 +1,11 @@
+[package]
+name = "ultron_sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sqlite_shim = { path = "../../ffi/sqlite_shim" }
+
+[lints]
+workspace = true

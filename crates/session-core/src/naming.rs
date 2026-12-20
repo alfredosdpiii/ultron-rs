@@ -4,11 +4,12 @@
 //! and `sessionNaming.model` (`provider/id`, or an id of the session's provider). The model defaults to the
 //! session provider's cheapest catalog model, else the session model.
 
+use crate::json_ext::JsonExt;
 use ai::{
     AbortSignal, AssistantContent, AssistantMessage, Message, Model, SimpleStreamOptions, StopReason, StreamOptions,
     TextContent, TranscriptContext, UserContent, UserMessage, UserMessageContent,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -30,10 +31,10 @@ pub struct NamingSettings {
 
 /// `sessionNaming` of the merged settings.
 pub fn naming_settings(settings: &Value) -> NamingSettings {
-    let section = &settings["sessionNaming"];
+    let section = &settings.at("sessionNaming");
     NamingSettings {
-        enabled: section["enabled"].as_bool() != Some(false),
-        model: section["model"]
+        enabled: section.at("enabled").as_bool() != Some(false),
+        model: section.at("model")
             .as_str()
             .map(str::to_string)
             .filter(|m| !m.trim().is_empty()),
@@ -60,7 +61,7 @@ pub fn naming_model(setting: Option<&str>, session: &Model, supported: &dyn Fn(&
     let cheapest = ai::models::builtin_models(&session.provider)
         .filter(|m| supported(&m.api) && m.input.iter().any(|i| i == "text") && price(m) > 0.0)
         .filter(|m| {
-            m.compat.as_ref().and_then(|c| c.get("supportsMidConvoEffort")) != Some(&serde_json::Value::Bool(true))
+            m.compat.as_ref().and_then(|c| c.get("supportsMidConvoEffort")) != Some(&ultron_json::JsonValue::Bool(true))
         })
         .min_by(|l, r| {
             l.reasoning
@@ -132,21 +133,15 @@ impl Pending {
         let (done_tx, done) = channel();
         let abort = signal.clone();
         std::thread::spawn(move || {
-            let result = (|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()?;
+            let result = {
                 let request = request(&text);
                 let options = options_with_signal(key, Some(abort));
                 let mut sink = |_: &ai::AssistantMessageEvent| {};
                 let call = <crate::lane::Provider as agent::StreamFn>::stream(
                     &provider, &model, &request, &options, &mut sink,
                 );
-                runtime
-                    .block_on(async { tokio::time::timeout(TIMEOUT, call).await })
-                    .ok()
-            })();
+                ultron_async::block_on(async { ultron_async::time::timeout(TIMEOUT, call).await }).ok()
+            };
             if let Some(title) = result {
                 let _ = tx.send(crate::core::Input::Title(Box::new(title)));
             }

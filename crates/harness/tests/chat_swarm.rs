@@ -5,21 +5,22 @@
 
 use crate::chat_support;
 use crate::support;
+use crate::support::JsonAt;
 
 use std::sync::{Arc, Mutex};
 
-use ai::Message;
+use ai_types::Message;
 use chat_support::*;
 use durable::{ConversationId, ConversationOwnership, SubmissionStatus, TaskId, TaskStatus};
 use harness::chat::faux::{FauxStep, rlm_call, text_message};
 use harness::chat::host_ops::HostOps;
 use harness::chat::{CellCall, CellResult, ChatHarness, SubmissionDraft};
 use harness::scheduler::Cancel;
-use serde_json::{Map, Value, json};
 use support::*;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 fn op(ops: &HostOps, kind: &str, value: Value, call: &CellCall) -> Result<Value, String> {
-    let payload: Map<String, Value> = value.as_object().unwrap().clone();
+    let payload: Map = value.as_object().unwrap().clone();
     ops.handle(kind, &payload, call, &Cancel::new())
         .expect("a host operation")
 }
@@ -35,32 +36,36 @@ fn call_from(conversation: ConversationId) -> CellCall {
     }
 }
 
+fn route_message(
+    context: &ai_types::TranscriptContext,
+    answer: fn(&str) -> String,
+) -> Result<ai_types::AssistantMessage, harness::scheduler::HarnessError> {
+    let users: Vec<String> = context
+        .messages
+        .iter()
+        .filter(|message| matches!(message, Message::User(_)))
+        .filter_map(text_of)
+        .collect();
+    let answered = context
+        .messages
+        .iter()
+        .any(|message| matches!(message, Message::ToolResult(_)));
+    if users.first().map(String::as_str) == Some("go") {
+        return Ok(if answered {
+            text_message("done")
+        } else {
+            rlm_call("delegate", "c1")
+        });
+    }
+    let last = users.last().map_or_default(String::as_str);
+    Ok(text_message(&answer(last)))
+}
+
 /// Faux responses routed by conversation: the root (first user `go`) runs `delegate` then says `done`; a child
 /// answers its brief and each follow-up with `answer(question)`.
 fn route(setup: &Setup, answer: fn(&str) -> String) {
     let steps = (0..60)
-        .map(|_| {
-            FauxStep::factory(move |context, _, _| {
-                let users: Vec<String> = context
-                    .messages
-                    .iter()
-                    .filter(|message| matches!(message, Message::User(_)))
-                    .filter_map(text_of)
-                    .collect();
-                let answered = context
-                    .messages
-                    .iter()
-                    .any(|message| matches!(message, Message::ToolResult(_)));
-                if users.first().map(String::as_str) == Some("go") {
-                    return Ok(if answered {
-                        text_message("done")
-                    } else {
-                        rlm_call("delegate", "c1")
-                    });
-                }
-                Ok(text_message(&answer(users.last().map_or_default(String::as_str))))
-            })
-        })
+        .map(|_| FauxStep::factory(move |context, _, _| route_message(context, answer)))
         .collect();
     setup.faux.set_responses(steps);
 }
@@ -88,18 +93,16 @@ fn delegate(
 fn spawn_kept(setup: &Setup, handle: Arc<Mutex<Option<Value>>>) {
     delegate(setup, move |ops, call, signal| {
         let payload = |value: Value| value.as_object().unwrap().clone();
-        let spawned = ops
-            .handle(
-                "rlm.spawn",
-                &payload(json!({ "prompt": "You own the parser.", "kwargs": { "name": "parser" }, "keep": true })),
-                call,
-                signal,
-            )
-            .unwrap()?;
+        let spawn_args = payload(json!({
+            "prompt": "You own the parser.",
+            "kwargs": { "name": "parser" },
+            "keep": true
+        }));
+        let spawned = ops.handle("rlm.spawn", &spawn_args, call, signal).unwrap()?;
         let collected = ops
             .handle(
                 "rlm.collect",
-                &payload(json!({ "selectors": [spawned["rlm_child_id"]] })),
+                &payload(json!({ "selectors": [spawned.at("rlm_child_id")] })),
                 call,
                 signal,
             )
@@ -111,7 +114,12 @@ fn spawn_kept(setup: &Setup, handle: Arc<Mutex<Option<Value>>>) {
 
 fn child_task(handle: &Arc<Mutex<Option<Value>>>) -> TaskId {
     TaskId(
-        handle.lock().unwrap().as_ref().unwrap()["rlm_child_id"]
+        handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .at("rlm_child_id")
             .as_str()
             .unwrap()
             .parse()
@@ -120,7 +128,7 @@ fn child_task(handle: &Arc<Mutex<Option<Value>>>) -> TaskId {
 }
 
 #[test]
-fn harness_chat_swarm_keeps_a_persistent_child_alive_and_answers_follow_ups_through_its_inbox_across_reopen() {
+fn persistent_child_reopen() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -128,6 +136,7 @@ fn harness_chat_swarm_keeps_a_persistent_child_alive_and_answers_follow_ups_thro
         route(&setup, child_answer);
         let handle: Arc<Mutex<Option<Value>>> = Arc::default();
         spawn_kept(&setup, handle.clone());
+
         let (chat, root) = open_chat(storage.clone(), &setup);
         assert_eq!(
             root.submit(SubmissionDraft::input("go"))
@@ -137,15 +146,21 @@ fn harness_chat_swarm_keeps_a_persistent_child_alive_and_answers_follow_ups_thro
                 .status,
             SubmissionStatus::Done
         );
+
         let child = child_task(&handle);
         // The kept child answered its brief and stays alive as a background task of the root conversation.
         let record = chat.get_task(child).unwrap().unwrap();
         assert!(record.background);
         assert_eq!(record.owner, None);
+        let result = json!({ "status": "succeeded", "value": "I know the parser." });
         assert_matches(
             &js(&record.state),
-            json!({ "status": "running", "checkpoint": { "phase": "idle", "result": { "status": "succeeded", "value": "I know the parser." } } }),
+            json!({
+                "status": "running",
+                "checkpoint": { "phase": "idle", "result": result }
+            }),
         );
+
         chat.wait_for_idle(&bg()).unwrap();
         let ops = HostOps::new(chat.clone());
         let asked = op(
@@ -172,9 +187,11 @@ fn harness_chat_swarm_keeps_a_persistent_child_alive_and_answers_follow_ups_thro
             &call_from(root.id),
         )
         .unwrap();
-        assert_eq!(asked["value"], "re: Still there?");
+        assert_eq!(asked.at("value").as_str(), Some("re: Still there?"));
         let conversation = ConversationId(
-            js(&chat.get_task(child).unwrap().unwrap().state)["checkpoint"]["conversation"]
+            js(&chat.get_task(child).unwrap().unwrap().state)
+                .at("checkpoint")
+                .at("conversation")
                 .as_u64()
                 .unwrap(),
         );
@@ -217,48 +234,57 @@ fn harness_chat_swarm_keeps_a_persistent_child_alive_and_answers_follow_ups_thro
             json!({ "child": child.0.to_string(), "question": "?" }),
             &call_from(root.id),
         );
-        assert_eq!(ended.unwrap_err(), format!("Subagent {} has ended", child.0));
+        assert_eq!(
+            ended.unwrap_err(),
+            format!("Subagent {} has ended", child.0)
+        );
         chat.close().unwrap();
     }
 }
 
+fn route_stuck_message(
+    context: &ai_types::TranscriptContext,
+    signal: &Cancel,
+) -> Result<ai_types::AssistantMessage, harness::scheduler::HarnessError> {
+    let users: Vec<String> = context
+        .messages
+        .iter()
+        .filter(|message| matches!(message, Message::User(_)))
+        .filter_map(text_of)
+        .collect();
+    let answered = context
+        .messages
+        .iter()
+        .any(|message| matches!(message, Message::ToolResult(_)));
+    if users.first().map(String::as_str) == Some("go") {
+        return Ok(if answered {
+            text_message("done")
+        } else {
+            rlm_call("delegate", "c1")
+        });
+    }
+    let last = users.last().map_or_default(String::as_str);
+    if last == "Stuck?" {
+        return Err(signal.wait());
+    }
+    Ok(text_message(&child_answer(last)))
+}
+
 #[test]
-fn harness_chat_swarm_ask_returns_a_timeout_when_a_kept_child_never_answers() {
+fn ask_timeout_when_child_hangs() {
     let setup = Setup::new();
     // As `route`, but the follow-up "Stuck?" is never answered: the request blocks until it is cancelled.
     let steps = (0..20)
-        .map(|_| {
-            FauxStep::factory(move |context, _, signal| {
-                let users: Vec<String> = context
-                    .messages
-                    .iter()
-                    .filter(|message| matches!(message, Message::User(_)))
-                    .filter_map(text_of)
-                    .collect();
-                let answered = context
-                    .messages
-                    .iter()
-                    .any(|message| matches!(message, Message::ToolResult(_)));
-                if users.first().map(String::as_str) == Some("go") {
-                    return Ok(if answered {
-                        text_message("done")
-                    } else {
-                        rlm_call("delegate", "c1")
-                    });
-                }
-                let last = users.last().map_or_default(String::as_str);
-                if last == "Stuck?" {
-                    return Err(signal.wait());
-                }
-                Ok(text_message(&child_answer(last)))
-            })
-        })
+        .map(|_| FauxStep::factory(move |context, _, signal| route_stuck_message(context, signal)))
         .collect();
     setup.faux.set_responses(steps);
     let handle: Arc<Mutex<Option<Value>>> = Arc::default();
     spawn_kept(&setup, handle.clone());
     let (chat, root) = open_chat(Controlled::new(Backend::Replay), &setup);
-    root.submit(SubmissionDraft::input("go")).unwrap().wait(&bg()).unwrap();
+    root.submit(SubmissionDraft::input("go"))
+        .unwrap()
+        .wait(&bg())
+        .unwrap();
     let child = child_task(&handle);
     chat.wait_for_idle(&bg()).unwrap();
     let ops = HostOps::new(chat.clone());
@@ -272,10 +298,11 @@ fn harness_chat_swarm_ask_returns_a_timeout_when_a_kept_child_never_answers() {
     .unwrap();
     // Well under the default ask timeout: the call's own `timeout_ms` bounded the wait.
     assert!(started.elapsed() < HANG_GUARD);
-    assert_eq!(asked["status"], "timeout", "{asked}");
-    assert_eq!(asked["id"], child.0.to_string());
+    assert_eq!(asked.at("status").as_str(), Some("timeout"), "{asked}");
+    assert_eq!(asked.at("id").as_str(), Some(child.0.to_string().as_str()));
     assert!(
-        asked["error"]
+        asked
+            .at("error")
             .as_str()
             .unwrap()
             .contains("it is still working on the question"),
@@ -283,7 +310,7 @@ fn harness_chat_swarm_ask_returns_a_timeout_when_a_kept_child_never_answers() {
     );
     // It names the call that stops the child (`rlm.cancel(id)` from Python is a cell cancel, not a child's).
     assert!(
-        asked["error"].as_str().unwrap().ends_with(&format!(
+        asked.at("error").as_str().unwrap().ends_with(&format!(
             "or stop it with `await rlm.delete_subagent(\"{}\")`.",
             child.0
         )),
@@ -307,7 +334,7 @@ fn harness_chat_swarm_ask_returns_a_timeout_when_a_kept_child_never_answers() {
 }
 
 #[test]
-fn harness_chat_swarm_refuses_to_ask_an_ordinary_child() {
+fn refuses_to_ask_ordinary_child() {
     each_backend(|backend| {
         let setup = Setup::new();
         route(&setup, child_answer);
@@ -326,7 +353,7 @@ fn harness_chat_swarm_refuses_to_ask_an_ordinary_child() {
             let error = ops
                 .handle(
                     "rlm.ask",
-                    &payload(json!({ "child": spawned["rlm_child_id"], "question": "more?" })),
+                    &payload(json!({ "child": spawned.at("rlm_child_id"), "question": "more?" })),
                     call,
                     signal,
                 )
@@ -336,7 +363,10 @@ fn harness_chat_swarm_refuses_to_ask_an_ordinary_child() {
             Ok(CellResult::text("ok"))
         });
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        root.submit(SubmissionDraft::input("go")).unwrap().wait(&bg()).unwrap();
+        root.submit(SubmissionDraft::input("go"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         let error = asked.lock().unwrap().clone().unwrap();
         assert!(
             error.ends_with("is not persistent; spawn it with keep=True to ask it follow-ups"),
@@ -357,7 +387,7 @@ fn conversations(chat: &ChatHarness, count: usize) -> Vec<ConversationId> {
 }
 
 #[test]
-fn harness_chat_swarm_registers_what_agents_hold_and_routes_a_question_to_the_agent_with_the_context() {
+fn registers_agents_and_routes() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -368,7 +398,18 @@ fn harness_chat_swarm_registers_what_agents_hold_and_routes_a_question_to_the_ag
         let [lexer, docs] = conversations(&chat, 2)[..] else {
             unreachable!()
         };
-        op(&ops, "swarm.register", json!({ "name": "lexer-agent", "topics": ["tokenizer", "lexer"], "files": ["src/lexer.rs"], "work": "fixed the string escape bug" }), &call_from(lexer)).unwrap();
+        op(
+            &ops,
+            "swarm.register",
+            json!({
+                "name": "lexer-agent",
+                "topics": ["tokenizer", "lexer"],
+                "files": ["src/lexer.rs"],
+                "work": "fixed the string escape bug"
+            }),
+            &call_from(lexer),
+        )
+        .unwrap();
         op(
             &ops,
             "swarm.register",
@@ -412,11 +453,11 @@ fn harness_chat_swarm_registers_what_agents_hold_and_routes_a_question_to_the_ag
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| entry["name"].as_str().unwrap())
+            .map(|entry| entry.at("name").as_str().unwrap())
             .collect();
         assert_eq!(names, ["lexer-agent"]);
         // src/lexer.rs is a file (2), unicode a topic (2) and recent work (1).
-        assert_eq!(routed[0]["score"], 5);
+        assert_eq!(routed.idx(0).at("score").as_u64(), Some(5));
         let routed = op(
             &ops,
             "swarm.route",
@@ -424,10 +465,16 @@ fn harness_chat_swarm_registers_what_agents_hold_and_routes_a_question_to_the_ag
             &call_from(root.id),
         )
         .unwrap();
-        assert_eq!(routed[0]["name"], "docs-agent");
+        assert_eq!(routed.idx(0).at("name").as_str(), Some("docs-agent"));
         assert_eq!(routed.as_array().unwrap().len(), 1);
         assert_eq!(
-            op(&ops, "swarm.route", json!({ "query": "weather" }), &call_from(root.id)).unwrap(),
+            op(
+                &ops,
+                "swarm.route",
+                json!({ "query": "weather" }),
+                &call_from(root.id)
+            )
+            .unwrap(),
             json!([])
         );
         chat.close().unwrap();
@@ -435,19 +482,24 @@ fn harness_chat_swarm_registers_what_agents_hold_and_routes_a_question_to_the_ag
 }
 
 #[test]
-fn harness_chat_swarm_registers_spawned_children_with_their_brief_as_recent_work() {
+fn registers_children_with_brief() {
     each_backend(|backend| {
         let setup = Setup::new();
         route(&setup, child_answer);
         let handle: Arc<Mutex<Option<Value>>> = Arc::default();
         spawn_kept(&setup, handle.clone());
+
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        root.submit(SubmissionDraft::input("go")).unwrap().wait(&bg()).unwrap();
+        root.submit(SubmissionDraft::input("go"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
+
         let ops = HostOps::new(chat.clone());
         let agents = op(&ops, "swarm.agents", json!({}), &call_from(root.id)).unwrap();
         let child = child_task(&handle);
         assert_matches(
-            &agents["parser"],
+            agents.at("parser"),
             json!({ "recent": ["You own the parser."], "child": child.0.to_string() }),
         );
         let routed = op(
@@ -457,7 +509,7 @@ fn harness_chat_swarm_registers_spawned_children_with_their_brief_as_recent_work
             &call_from(root.id),
         )
         .unwrap();
-        assert_eq!(routed[0]["name"], "parser");
+        assert_eq!(routed.idx(0).at("name").as_str(), Some("parser"));
         op(
             &ops,
             "rlm.cancel",
@@ -470,7 +522,7 @@ fn harness_chat_swarm_registers_spawned_children_with_their_brief_as_recent_work
 }
 
 #[test]
-fn harness_chat_swarm_delivers_durable_peer_messages_and_marks_them_read() {
+fn delivers_peer_messages() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -481,8 +533,20 @@ fn harness_chat_swarm_delivers_durable_peer_messages_and_marks_them_read() {
         let [a, b] = conversations(&chat, 2)[..] else {
             unreachable!()
         };
-        op(&ops, "swarm.register", json!({ "name": "alice" }), &call_from(a)).unwrap();
-        op(&ops, "swarm.register", json!({ "name": "bob" }), &call_from(b)).unwrap();
+        op(
+            &ops,
+            "swarm.register",
+            json!({ "name": "alice" }),
+            &call_from(a),
+        )
+        .unwrap();
+        op(
+            &ops,
+            "swarm.register",
+            json!({ "name": "bob" }),
+            &call_from(b),
+        )
+        .unwrap();
         assert_eq!(
             op(
                 &ops,
@@ -512,7 +576,10 @@ fn harness_chat_swarm_delivers_durable_peer_messages_and_marks_them_read() {
             ])
         );
         // Read once: they are marked read in the same commit.
-        assert_eq!(op(&ops, "swarm.inbox", json!({}), &call_from(b)).unwrap(), json!([]));
+        assert_eq!(
+            op(&ops, "swarm.inbox", json!({}), &call_from(b)).unwrap(),
+            json!([])
+        );
         assert_eq!(
             op(&ops, "swarm.inbox", json!({ "all": true }), &call_from(b))
                 .unwrap()
@@ -521,20 +588,26 @@ fn harness_chat_swarm_delivers_durable_peer_messages_and_marks_them_read() {
                 .len(),
             2
         );
-        assert_eq!(op(&ops, "swarm.inbox", json!({}), &call_from(a)).unwrap(), json!([]));
+        assert_eq!(
+            op(&ops, "swarm.inbox", json!({}), &call_from(a)).unwrap(),
+            json!([])
+        );
         chat.close().unwrap();
     }
 }
 
 #[test]
-fn harness_chat_swarm_wakes_a_persistent_child_with_a_message_as_a_follow_up() {
+fn wakes_persistent_child() {
     each_backend(|backend| {
         let setup = Setup::new();
         route(&setup, child_answer);
         let handle: Arc<Mutex<Option<Value>>> = Arc::default();
         spawn_kept(&setup, handle.clone());
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        root.submit(SubmissionDraft::input("go")).unwrap().wait(&bg()).unwrap();
+        root.submit(SubmissionDraft::input("go"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         let ops = HostOps::new(chat.clone());
         assert_eq!(
             op(
@@ -548,7 +621,9 @@ fn harness_chat_swarm_wakes_a_persistent_child_with_a_message_as_a_follow_up() {
         );
         let child = child_task(&handle);
         let conversation = ConversationId(
-            js(&chat.get_task(child).unwrap().unwrap().state)["checkpoint"]["conversation"]
+            js(&chat.get_task(child).unwrap().unwrap().state)
+                .at("checkpoint")
+                .at("conversation")
                 .as_u64()
                 .unwrap(),
         );
@@ -574,7 +649,7 @@ fn harness_chat_swarm_wakes_a_persistent_child_with_a_message_as_a_follow_up() {
 }
 
 #[test]
-fn harness_chat_swarm_keeps_a_durable_task_board_with_exclusive_claims() {
+fn durable_board_exclusive_claims() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -585,8 +660,20 @@ fn harness_chat_swarm_keeps_a_durable_task_board_with_exclusive_claims() {
         let [a, b] = conversations(&chat, 2)[..] else {
             unreachable!()
         };
-        op(&ops, "swarm.register", json!({ "name": "alice" }), &call_from(a)).unwrap();
-        op(&ops, "swarm.register", json!({ "name": "bob" }), &call_from(b)).unwrap();
+        op(
+            &ops,
+            "swarm.register",
+            json!({ "name": "alice" }),
+            &call_from(a),
+        )
+        .unwrap();
+        op(
+            &ops,
+            "swarm.register",
+            json!({ "name": "bob" }),
+            &call_from(b),
+        )
+        .unwrap();
         assert_eq!(
             op(
                 &ops,
@@ -595,9 +682,23 @@ fn harness_chat_swarm_keeps_a_durable_task_board_with_exclusive_claims() {
                 &call_from(root.id)
             )
             .unwrap(),
-            json!({ "id": 1, "title": "fix lexer", "status": "open", "by": "root", "notes": [], "updatedAt": 3, "detail": "escapes" })
+            json!({
+                "id": 1,
+                "title": "fix lexer",
+                "status": "open",
+                "by": "root",
+                "notes": [],
+                "updatedAt": 3,
+                "detail": "escapes"
+            })
         );
-        op(&ops, "board.add", json!({ "title": "write docs" }), &call_from(root.id)).unwrap();
+        op(
+            &ops,
+            "board.add",
+            json!({ "title": "write docs" }),
+            &call_from(root.id),
+        )
+        .unwrap();
         assert_matches(
             &op(&ops, "board.claim", json!({ "id": 1 }), &call_from(a)).unwrap(),
             json!({ "status": "claimed", "owner": "alice" }),
@@ -618,19 +719,28 @@ fn harness_chat_swarm_keeps_a_durable_task_board_with_exclusive_claims() {
                 &call_from(a),
             )
             .unwrap(),
-            json!({ "status": "done", "owner": "alice", "notes": [{ "by": "alice", "text": "merged", "at": 3 }] }),
+            json!({
+                "status": "done",
+                "owner": "alice",
+                "notes": [{ "by": "alice", "text": "merged", "at": 3 }]
+            }),
         );
         assert_eq!(
             op(&ops, "board.claim", json!({ "id": 1 }), &call_from(b)).unwrap_err(),
             "Board task 1 is done"
         );
-        let open: Vec<Value> = op(&ops, "board.list", json!({ "status": "open" }), &call_from(root.id))
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|task| task["title"].clone())
-            .collect();
+        let open: Vec<Value> = op(
+            &ops,
+            "board.list",
+            json!({ "status": "open" }),
+            &call_from(root.id),
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task.at("title").clone())
+        .collect();
         assert_eq!(open, [json!("write docs")]);
         assert_eq!(
             op(&ops, "board.list", json!({}), &call_from(root.id))
@@ -641,7 +751,13 @@ fn harness_chat_swarm_keeps_a_durable_task_board_with_exclusive_claims() {
             2
         );
         assert_eq!(
-            op(&ops, "board.update", json!({ "id": 7 }), &call_from(root.id)).unwrap_err(),
+            op(
+                &ops,
+                "board.update",
+                json!({ "id": 7 }),
+                &call_from(root.id)
+            )
+            .unwrap_err(),
             "No board task 7"
         );
         chat.close().unwrap();
@@ -651,7 +767,7 @@ fn harness_chat_swarm_keeps_a_durable_task_board_with_exclusive_claims() {
 /// Board moves follow one rule: `board.update` to `claimed` makes the caller the owner (it set no owner), only the
 /// owner (or the root) releases, finishes or drops a claimed task, and a finished or dropped task stays so.
 #[test]
-fn harness_chat_swarm_board_status_moves_follow_one_transition_rule() {
+fn board_status_transition_rule() {
     let storage = Controlled::new(Backend::Replay);
     let setup = Setup::new();
     setup.fix_clock(3);
@@ -660,10 +776,28 @@ fn harness_chat_swarm_board_status_moves_follow_one_transition_rule() {
     let [a, b] = conversations(&chat, 2)[..] else {
         unreachable!()
     };
-    op(&ops, "swarm.register", json!({ "name": "alice" }), &call_from(a)).unwrap();
-    op(&ops, "swarm.register", json!({ "name": "bob" }), &call_from(b)).unwrap();
+    op(
+        &ops,
+        "swarm.register",
+        json!({ "name": "alice" }),
+        &call_from(a),
+    )
+    .unwrap();
+    op(
+        &ops,
+        "swarm.register",
+        json!({ "name": "bob" }),
+        &call_from(b),
+    )
+    .unwrap();
     for title in ["one", "two", "three"] {
-        op(&ops, "board.add", json!({ "title": title }), &call_from(root.id)).unwrap();
+        op(
+            &ops,
+            "board.add",
+            json!({ "title": title }),
+            &call_from(root.id),
+        )
+        .unwrap();
     }
     let update = |id: u64, status: &str, from: ConversationId| {
         op(
@@ -692,21 +826,28 @@ fn harness_chat_swarm_board_status_moves_follow_one_transition_rule() {
         json!({ "status": "done", "owner": "alice" }),
     );
     for (status, from) in [("open", a), ("claimed", b), ("dropped", root.id)] {
-        assert_eq!(update(1, status, from).unwrap_err(), "Board task 1 is done", "{status}");
+        assert_eq!(
+            update(1, status, from).unwrap_err(),
+            "Board task 1 is done",
+            "{status}"
+        );
     }
     // A dropped task stays dropped.
     update(2, "dropped", b).unwrap();
-    assert_eq!(update(2, "claimed", a).unwrap_err(), "Board task 2 is dropped");
+    assert_eq!(
+        update(2, "claimed", a).unwrap_err(),
+        "Board task 2 is dropped"
+    );
     // The root settles a claim its holder left; a release clears the owner.
     op(&ops, "board.claim", json!({ "id": 3 }), &call_from(b)).unwrap();
     let released = update(3, "open", root.id).unwrap();
-    assert_eq!(released["status"], "open");
+    assert_eq!(released.at("status").as_str(), Some("open"));
     assert!(released.get("owner").is_none(), "{released}");
     chat.close().unwrap();
 }
 
 #[test]
-fn harness_chat_swarm_keeps_shared_notes_and_refuses_a_stale_writer() {
+fn shared_notes_refuses_stale_writer() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -716,7 +857,13 @@ fn harness_chat_swarm_keeps_shared_notes_and_refuses_a_stale_writer() {
         let [a] = conversations(&chat, 1)[..] else {
             unreachable!()
         };
-        op(&ops, "swarm.register", json!({ "name": "alice" }), &call_from(a)).unwrap();
+        op(
+            &ops,
+            "swarm.register",
+            json!({ "name": "alice" }),
+            &call_from(a),
+        )
+        .unwrap();
         assert_eq!(
             op(&ops, "notes.read", json!({}), &call_from(root.id)).unwrap(),
             json!({ "text": "", "version": 0 })
@@ -767,8 +914,11 @@ fn harness_chat_swarm_keeps_shared_notes_and_refuses_a_stale_writer() {
             json!({ "version": 3 })
         );
         assert_eq!(
-            op(&ops, "notes.read", json!({}), &call_from(root.id)).unwrap()["text"],
-            "rewritten"
+            op(&ops, "notes.read", json!({}), &call_from(root.id))
+                .unwrap()
+                .at("text")
+                .as_str(),
+            Some("rewritten")
         );
         chat.close().unwrap();
     }
@@ -778,62 +928,86 @@ fn harness_chat_swarm_keeps_shared_notes_and_refuses_a_stale_writer() {
 /// a child conversation in the session's directory, so `worktree=`, `worktree_setup=`, `depth=`, `fork=` and `cwd=` are
 /// refused with what to do instead, never silently dropped (the handle used to say `"worktree": null`), and no child
 /// is started; their unset values (False, None, 0) are accepted.
+fn keep_option_cases() -> [Value; 7] {
+    [
+        json!({ "name": "w", "worktree": true }),
+        json!({ "name": "w", "worktree": "auto" }),
+        json!({ "name": "w", "worktree_setup": { "link": [] } }),
+        json!({ "name": "w", "depth": 1 }),
+        json!({ "name": "w", "fork": true }),
+        json!({ "name": "w", "cwd": "repo" }),
+        json!({
+            "name": "ok",
+            "worktree": false,
+            "depth": 0,
+            "fork": false,
+            "worktree_setup": null
+        }),
+    ]
+}
+
 #[test]
-fn harness_chat_swarm_refuses_options_a_persistent_child_cannot_honour() {
+fn refuses_unsupported_keep_options() {
     each_backend(|backend| {
         let setup = Setup::new();
         route(&setup, child_answer);
         let seen: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
         let sink = seen.clone();
         delegate(&setup, move |ops, call, signal| {
-            let payload = |value: Value| value.as_object().unwrap().clone();
-            for kwargs in [
-                json!({ "name": "w", "worktree": true }),
-                json!({ "name": "w", "worktree": "auto" }),
-                json!({ "name": "w", "worktree_setup": { "link": [] } }),
-                json!({ "name": "w", "depth": 1 }),
-                json!({ "name": "w", "fork": true }),
-                json!({ "name": "w", "cwd": "repo" }),
-                json!({ "name": "ok", "worktree": false, "depth": 0, "fork": false, "worktree_setup": null }),
-            ] {
-                let spawned = ops
-                    .handle(
-                        "rlm.spawn",
-                        &payload(json!({ "prompt": "You own the parser.", "kwargs": kwargs, "keep": true })),
-                        call,
-                        signal,
-                    )
-                    .unwrap();
+            for kwargs in keep_option_cases() {
+                let args = json!({
+                    "prompt": "You own the parser.",
+                    "kwargs": kwargs,
+                    "keep": true
+                });
+                let map = args.as_object().unwrap();
+                let spawned = ops.handle("rlm.spawn", map, call, signal).unwrap();
                 sink.lock().unwrap().push(spawned);
             }
-            let listed = ops.handle("rlm.list_subagents", &Map::new(), call, signal).unwrap();
+            let listed = ops
+                .handle("rlm.list_subagents", &Map::new(), call, signal)
+                .unwrap();
             sink.lock().unwrap().push(listed);
+
             Ok(CellResult::text("ok"))
         });
+
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        root.submit(SubmissionDraft::input("go")).unwrap().wait(&bg()).unwrap();
+        root.submit(SubmissionDraft::input("go"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 8);
-        for (result, key) in seen
-            .iter()
-            .zip(["worktree", "worktree", "worktree_setup", "depth", "fork", "cwd"])
-        {
-            assert_eq!(
-                result.as_ref().unwrap_err(),
-                &format!(
-                    "rlm.spawn(keep=True) does not support {key}=: a persistent child works in the session's directory without a worktree, nested subagents or a forked conversation; drop {key}= or spawn without keep=True"
-                )
+        for (result, key) in seen.iter().zip([
+            "worktree",
+            "worktree",
+            "worktree_setup",
+            "depth",
+            "fork",
+            "cwd",
+        ]) {
+            let expected = format!(
+                concat!(
+                    "rlm.spawn(keep=True) does not support {key}=: ",
+                    "a persistent child works in the session's directory ",
+                    "without a worktree, nested subagents or a forked conversation; ",
+                    "drop {key}= or spawn without keep=True"
+                ),
+                key = key
             );
+            assert_eq!(result.as_ref().unwrap_err(), &expected);
         }
         let accepted = seen[6].as_ref().unwrap();
-        assert_eq!(accepted["name"], "ok", "{accepted}");
+        assert_eq!(accepted.at("name").as_str(), Some("ok"), "{accepted}");
         // Only the accepted spawn started a child.
         let listed = seen[7].as_ref().unwrap();
-        let names: Vec<&Value> = listed["subagents"]
+        let names: Vec<&Value> = listed
+            .at("subagents")
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| &c["name"])
+            .map(|c| c.at("name"))
             .collect();
         assert_eq!(names, [&json!("ok")], "{listed}");
         chat.close().unwrap();

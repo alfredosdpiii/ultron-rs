@@ -1,14 +1,14 @@
-//! Config and credential files are replaced, never truncated in place, and a trust store that cannot be read does
-//! not trust a project in a worker.
+//! Config and credential files are replaced atomically, never truncated in
+//! place, and an unreadable trust store fails closed in a worker.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use serde_json::json;
+use ultron_json::JsonValue;
 
-/// A hard link to the old file keeps the old text when the file is replaced by a rename; a write that truncates and
-/// rewrites the same inode changes it under the link (and a crash in between leaves it empty).
+use crate::common::TempDir;
+
 fn assert_replaced(path: &Path, write: impl FnOnce()) {
     let dir = path.parent().unwrap();
     let old = dir.join("old-inode");
@@ -25,88 +25,105 @@ fn assert_replaced(path: &Path, write: impl FnOnce()) {
     fs::remove_file(&old).unwrap();
     let leftovers: Vec<_> = fs::read_dir(dir)
         .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".tmp"))
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
 }
 
+use config::paths::{AgentPaths, create_private_if_missing, write_private};
+
+fn file_mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn seed_file(dir: &TempDir, name: &str, content: &str) -> std::path::PathBuf {
+    let path = dir.path().join(name);
+    fs::write(&path, content).unwrap();
+    path
+}
+
 #[test]
-fn config_write_private_replaces_the_file_by_rename_with_mode_0600() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
-    fs::write(&path, "{\"a\":1}").unwrap();
+fn write_private_replaces_with_0600() {
+    let dir = TempDir::new("write-priv");
+    let path = seed_file(&dir, "auth.json", r#"{"a":1}"#);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_replaced(&path, || config::paths::write_private(&path, "{\"b\":2}").unwrap());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"b\":2}");
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+    assert_replaced(&path, || write_private(&path, r#"{"b":2}"#).expect("atomic write"));
+
+    let written = fs::read_to_string(&path).unwrap();
+    assert_eq!((written.as_str(), file_mode(&path)), (r#"{"b":2}"#, 0o600));
 }
 
 #[test]
-fn config_write_private_follows_a_symlink_and_keeps_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().join("real.json");
+fn write_private_follows_symlink() {
+    let dir = TempDir::new("write-sym");
+    let real = seed_file(&dir, "real.json", "{}");
     let link = dir.path().join("auth.json");
-    fs::write(&real, "{}").unwrap();
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    config::paths::write_private(&link, "{\"x\":true}").unwrap();
+    write_private(&link, r#"{"x":true}"#).unwrap();
     assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-    assert_eq!(fs::read_to_string(&real).unwrap(), "{\"x\":true}");
+    assert_eq!(fs::read_to_string(&real).unwrap(), r#"{"x":true}"#);
 }
 
 #[test]
-fn config_a_failed_write_private_leaves_the_old_file_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.json");
-    fs::write(&path, "{\"keep\":1}").unwrap();
-    // The file itself stays writable, so only a write that goes through a new file in the directory fails here.
+fn failed_write_private_keeps_old_file() {
+    let dir = TempDir::new("write-fail");
+    let path = seed_file(&dir, "settings.json", r#"{"keep":1}"#);
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
-    let result = config::paths::write_private(&path, "{\"new\":2}");
+    let result = write_private(&path, r#"{"new":2}"#);
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     assert!(result.is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"keep\":1}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"keep":1}"#);
 }
 
 #[test]
-fn config_create_private_if_missing_never_replaces_an_existing_file() {
-    let dir = tempfile::tempdir().unwrap();
+fn create_private_never_replaces_file() {
+    let dir = TempDir::new("create-priv");
     let path = dir.path().join("mcp-auth.json");
-    config::paths::create_private_if_missing(&path, "{}").unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    fs::write(&path, "{\"server\":{}}").unwrap();
-    config::paths::create_private_if_missing(&path, "{}").unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{\"server\":{}}");
+
+    create_private_if_missing(&path, "{}").unwrap();
+    let initial = (fs::read_to_string(&path).unwrap(), file_mode(&path));
+    assert_eq!(initial, ("{}".into(), 0o600));
+
+    let existing = r#"{"server":{}}"#;
+    fs::write(&path, existing).unwrap();
+    create_private_if_missing(&path, "{}").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), existing);
 }
 
 #[test]
-fn config_auth_trust_and_settings_writes_replace_their_files() {
-    let dir = tempfile::tempdir().unwrap();
+fn auth_trust_settings_replace_files() {
+    let dir = TempDir::new("replace-all");
     let agent = dir.path().join("agent");
+    let project = dir.path().join("project");
     fs::create_dir_all(&agent).unwrap();
-    let paths = config::paths::AgentPaths::new(agent.clone());
+    fs::create_dir_all(&project).unwrap();
+    let paths = AgentPaths::new(agent.clone());
 
-    fs::write(paths.auth(), "{\"other\":{\"type\":\"api_key\",\"key\":\"k\"}}").unwrap();
-    let mut auth = config::auth::AuthStorage::create(paths.auth());
-    assert_replaced(&paths.auth(), || {
-        auth.modify("p", |_| Some(json!({"type": "api_key", "key": "x"})))
-            .unwrap();
+    let auth_path = paths.auth();
+    fs::write(&auth_path, r#"{"other":{"type":"api_key","key":"k"}}"#).unwrap();
+    let mut auth = config::auth::AuthStorage::create(&auth_path);
+    let cred = ultron_json::parse(r#"{"type":"api_key","key":"x"}"#).unwrap();
+    assert_replaced(&auth_path, || {
+        auth.modify("p", |_| Some(cred.clone())).unwrap();
     });
 
-    let project = dir.path().join("project");
-    fs::create_dir_all(&project).unwrap();
-    fs::write(paths.trust(), "{}\n").unwrap();
+    let trust_path = paths.trust();
+    fs::write(&trust_path, "{}\n").unwrap();
     let store = config::trust::ProjectTrustStore::new(&agent);
-    assert_replaced(&paths.trust(), || store.set(&project, Some(true)).unwrap());
+    assert_replaced(&trust_path, || store.set(&project, Some(true)).unwrap());
     assert_eq!(store.get(&project).unwrap(), Some(true));
 
-    fs::write(paths.settings(), "{}").unwrap();
+    let settings_path = paths.settings();
+    fs::write(&settings_path, "{}").unwrap();
     let mut settings = config::settings::SettingsManager::create(&project, &agent, false);
-    assert_replaced(&paths.settings(), || settings.set_global("theme", Some(json!("dark"))));
+    assert_replaced(&settings_path, || {
+        settings.set_global("theme", Some(JsonValue::from("dark")));
+    });
     assert!(settings.drain_errors().is_empty());
 }
 
-/// A project with a resource that needs trust, a stored "do not trust" decision, and the default `ask`.
 fn distrusted_project(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
     let cwd = root.join("work");
     let agent = root.join("agent");
@@ -123,8 +140,8 @@ fn distrusted_project(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, s
 }
 
 #[test]
-fn config_worker_trust_fails_closed_on_a_torn_trust_store() {
-    let dir = tempfile::tempdir().unwrap();
+fn worker_trust_fails_closed_on_torn() {
+    let dir = TempDir::new("trust-torn");
     let (cwd, agent, home) = distrusted_project(dir.path());
     let trust = config::paths::AgentPaths::new(agent.clone()).trust();
     let text = fs::read_to_string(&trust).unwrap();
@@ -133,8 +150,8 @@ fn config_worker_trust_fails_closed_on_a_torn_trust_store() {
 }
 
 #[test]
-fn config_worker_trust_fails_closed_while_the_trust_store_lock_is_held() {
-    let dir = tempfile::tempdir().unwrap();
+fn worker_trust_fails_closed_on_lock() {
+    let dir = TempDir::new("trust-lock");
     let (cwd, agent, home) = distrusted_project(dir.path());
     let trust = config::paths::AgentPaths::new(agent.clone()).trust();
     let mut lock = trust.into_os_string();

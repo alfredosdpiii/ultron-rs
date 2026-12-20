@@ -69,7 +69,7 @@ fn typed(app: &mut App, text: &str) {
 fn screen(app: &mut App) -> String {
     app.render(80, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -132,7 +132,7 @@ fn interactive_radius_recovery_ends_with_input_back() {
 fn shows_cursor(app: &mut App, width: usize) -> bool {
     app.render(width, 30)
         .iter()
-        .any(|line| line.contains(tui::CURSOR_MARKER))
+        .any(|line| line.contains(tui::frame::CURSOR_MARKER))
 }
 
 #[test]

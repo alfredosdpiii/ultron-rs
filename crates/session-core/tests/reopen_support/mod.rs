@@ -2,8 +2,9 @@
 //! successor worker opens a session (no process is killed and no signal is sent: the first actor hands the session
 //! over, or closes, through its own input). Built on `p_session_support` (its scripted loopback server and replies).
 
+use crate::common::JsonExt;
 use super::p_session_support::{HANG, Log, Script, server};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::{Input, Op};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -13,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 pub struct Home {
     pub root: PathBuf,
     pub cwd: PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 /// What a session's events are handed to as they are emitted (on the actor's thread), with the actor's input.
@@ -29,7 +30,7 @@ pub struct Worker {
 
 impl Home {
     pub fn new(settings: Option<Value>) -> Home {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::common::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let cwd = root.join("cwd");
         std::fs::create_dir_all(root.join("agent")).unwrap();
@@ -66,7 +67,7 @@ impl Home {
             .unwrap()
             .lines()
             .skip(1)
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| ultron_json::from_json_str::<Value>(l).ok())
             .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
             .collect()
     }
@@ -75,8 +76,8 @@ impl Home {
     pub fn values(&self, namespace: &str) -> Vec<Value> {
         self.writes()
             .into_iter()
-            .filter(|w| w["namespace"] == namespace && w["op"] == "set")
-            .map(|w| w["value"].clone())
+            .filter(|w| w.at("namespace").as_str() == Some(namespace) && w.at("op").as_str() == Some("set"))
+            .map(|w| w.at("value").clone())
             .collect()
     }
 
@@ -124,7 +125,7 @@ impl Home {
             home: self.root.clone(),
             var: Arc::new(move |key| all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
             package: config::paths::normalize(
-                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
             ),
         };
         let repo = session_journal::SessionRepo::new(&self.sessions(), session_journal::SystemClock::shared());

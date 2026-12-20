@@ -15,7 +15,8 @@ use agents_support::{Fixture, Options, adapter, fixture_with_stores, lock, wait_
 use delegation::usage::{UsageLedger, UsageOptions};
 use kernel::Signal;
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -200,8 +201,8 @@ impl Setup {
             usage: Some(usage),
             deterministic: Some(adapter(move |_, input, _, signal| {
                 calls.fetch_add(1, Ordering::SeqCst);
-                let amount = input["amount"].as_u64().unwrap();
-                let key = input["idempotency_key"].as_str().unwrap();
+                let amount = input.at("amount").as_u64().unwrap();
+                let key = input.at("idempotency_key").as_str().unwrap();
                 service.post(key, amount, signal)
             })),
             ..Options::default()
@@ -246,11 +247,11 @@ fn interrupted() -> Value {
 }
 
 fn task_states(document: &Value) -> Vec<(String, String)> {
-    document["tasks"]
+    document.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| (t["id"].as_str().unwrap().into(), t["state"].as_str().unwrap().into()))
+        .map(|t| (t.at("id").as_str().unwrap().into(), t.at("state").as_str().unwrap().into()))
         .collect()
 }
 
@@ -264,7 +265,7 @@ fn acceptance_a21_a_lost_response_followed_by_an_owner_crash_is_not_replayed_and
         .unwrap();
     fixture.service.set_lose_response(true);
     let spawned = first.call("agents.spawn", charge("order-1", 500)).unwrap();
-    let id = spawned["id"].as_str().unwrap().to_string();
+    let id = spawned.at("id").as_str().unwrap().to_string();
     wait_for("the charge request", HANG, || fixture.service.request_keys().len() == 1);
     assert_eq!(
         task_states(&fixture.tasks.document().unwrap()),
@@ -275,8 +276,8 @@ fn acceptance_a21_a_lost_response_followed_by_an_owner_crash_is_not_replayed_and
     fixture.service.set_lose_response(false);
     let restarted = fixture.owner(None);
     let inspected = restarted.call("agents.inspect", json!({ "id": id })).unwrap();
-    assert_eq!(inspected["state"], "interrupted", "{inspected}");
-    assert_eq!(inspected["result"], interrupted(), "{inspected}");
+    assert_eq!(inspected.at("state"), "interrupted", "{inspected}");
+    assert_eq!(inspected.at("result"), interrupted(), "{inspected}");
     // Restart alone replays nothing.
     assert_eq!(fixture.service.request_keys().len(), 1);
 
@@ -292,14 +293,14 @@ fn acceptance_a21_a_lost_response_followed_by_an_owner_crash_is_not_replayed_and
 
     // The uncertainty is explicit in accounting too: the ended owner's reservation settles as unknown.
     let status = restarted.call("agents.status", json!({})).unwrap();
-    assert_eq!(status["usage"]["activeReservations"], 0, "{status}");
+    assert_eq!(status.at("usage").at("activeReservations"), 0, "{status}");
     let ledger = fixture.usage.document().unwrap();
-    let roots = ledger["roots"].as_object().unwrap();
-    let calls = roots.values().next().unwrap()["calls"].as_array().unwrap();
+    let roots = ledger.at("roots").as_object().unwrap();
+    let calls = roots.values().next().unwrap().at("calls").as_array().unwrap();
     assert_eq!(calls.len(), 1, "{ledger}");
-    assert_eq!(calls[0]["kind"], "task");
-    assert_eq!(calls[0]["requestKey"], "task:order-1");
-    assert_eq!(calls[0]["status"], "unknown");
+    assert_eq!(calls[0].at("kind"), "task");
+    assert_eq!(calls[0].at("requestKey"), "task:order-1");
+    assert_eq!(calls[0].at("status"), "unknown");
 }
 
 #[test]
@@ -312,16 +313,16 @@ fn acceptance_a21_crashes_before_launch_after_the_effects_response_and_after_com
 
     // Boundary 1: admission committed, owner dies before the task is marked running.
     let before_launch = fixture.owner(Some(Arc::new(|next: &Value, _| {
-        next["tasks"]
+        next.at("tasks")
             .as_array()
             .unwrap()
             .iter()
-            .any(|task| task["state"] == "running")
+            .any(|task| task.at("state") == "running")
     })));
     let spawned = before_launch.call("agents.spawn", charge("order-2", 500)).unwrap();
     // The owner's end is observed through its own result (TS: a 20 ms pause): its journal refuses further work
     // (`task-store.ts` DURABILITY_ERROR) and the launch never happened.
-    let ended = before_launch.call("agents.result", json!({ "id": spawned["id"] }));
+    let ended = before_launch.call("agents.result", json!({ "id": spawned.at("id") }));
     assert_eq!(
         ended,
         Err("Task store durability is uncertain; reopen the owner".to_string())
@@ -331,45 +332,45 @@ fn acceptance_a21_crashes_before_launch_after_the_effects_response_and_after_com
 
     // Boundary 2: the service responded, but the owner died before committing the terminal result.
     let before_commit = fixture.owner(Some(Arc::new(|next: &Value, _| {
-        next["tasks"]
+        next.at("tasks")
             .as_array()
             .unwrap()
             .iter()
-            .any(|task| task["key"] == "task:order-3" && task["state"] == "completed")
+            .any(|task| task.at("key") == "task:order-3" && task.at("state") == "completed")
     })));
     let lost = before_commit
         .call("agents.invoke", charge("order-3", 500))
         .unwrap_or_else(|error| json!({ "status": format!("rejected: {error}") }));
-    assert_ne!(lost["status"], "succeeded", "{lost}");
+    assert_ne!(lost.at("status"), "succeeded", "{lost}");
     assert_eq!(fixture.service.request_keys(), ["order-3"]);
 
     // Boundary 3: everything committed, but the caller lost the response and retries.
     let committed = fixture.owner(None);
     let success = committed.call("agents.invoke", charge("order-4", 500)).unwrap();
-    assert_eq!(success["status"], "succeeded", "{success}");
-    assert_eq!(success["value"], json!({ "charge": "charge-2", "amount": 500 }));
+    assert_eq!(success.at("status"), "succeeded", "{success}");
+    assert_eq!(success.at("value"), json!({ "charge": "charge-2", "amount": 500 }));
 
     let restarted = fixture.owner(None);
     let replayed = |key: &str| restarted.call("agents.invoke", charge(key, 500)).unwrap();
-    assert_eq!(replayed("order-2")["status"], "interrupted");
-    assert_eq!(replayed("order-3")["status"], "interrupted");
+    assert_eq!(replayed("order-2").at("status"), "interrupted");
+    assert_eq!(replayed("order-3").at("status"), "interrupted");
     assert_eq!(replayed("order-4"), success);
     assert_eq!(fixture.service.request_keys(), ["order-3", "order-4"]);
     assert_eq!(fixture.adapter_calls(), 2);
 
     // Retrying an uncertain effect is an explicit new request; the service's own key still dedupes it.
     let mut retry = charge("order-3", 500);
-    retry["key"] = json!("task:order-3:retry-1");
+    retry.set("key", json!("task:order-3:retry-1"));
     let explicit_retry = restarted.call("agents.invoke", retry).unwrap();
-    assert_eq!(explicit_retry["status"], "succeeded", "{explicit_retry}");
-    assert_eq!(explicit_retry["value"], json!({ "charge": "charge-1", "amount": 500 }));
+    assert_eq!(explicit_retry.at("status"), "succeeded", "{explicit_retry}");
+    assert_eq!(explicit_retry.at("value"), json!({ "charge": "charge-1", "amount": 500 }));
     assert_eq!(fixture.service.effect_count(), 2);
     let status = restarted.call("agents.status", json!({})).unwrap();
-    let states: Vec<&Value> = status["tasks"]
+    let states: Vec<&Value> = status.at("tasks")
         .as_array()
         .unwrap()
         .iter()
-        .map(|task| &task["state"])
+        .map(|task| task.at("state").as_value())
         .collect();
     assert_eq!(
         states,

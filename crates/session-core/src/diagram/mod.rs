@@ -12,23 +12,25 @@
 //! installed from a registry at run time.
 
 pub mod contrast;
+pub mod raster;
 pub mod svg;
 
+use crate::json_ext::JsonExt;
 use kernel_apis::{ApiModule, Request};
-use resvg::usvg::fontdb;
-use serde_json::{Value, json};
+use raster::FontDatabase;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use svg::DiagramPalette;
+use ultron_json::{JsonMap, JsonValue};
 
 /// Pele 1.7.0's `dist/pele.js` (see `assets/pele/VERSION`).
-pub const PELE_JS: &[u8] = include_bytes!("../../assets/pele/pele.js");
+pub const PELE_JS: &[u8] = include_str!("pele.js").as_bytes();
 /// Pele's MIT license, written beside it.
-pub const PELE_LICENSE: &[u8] = include_bytes!("../../assets/pele/LICENSE");
+pub const PELE_LICENSE: &[u8] = include_str!("LICENSE").as_bytes();
 /// The runner node runs: Mermaid text on stdin, one JSON line on stdout.
-pub const RUNNER: &[u8] = include_bytes!("runner.mjs");
+pub const RUNNER: &[u8] = include_str!("runner.mjs").as_bytes();
 /// How long node may take.
 pub const NODE_TIMEOUT: Duration = Duration::from_secs(20);
 /// At most this much of node's output is read (Pele's own SVG limit is 4,000,000 characters).
@@ -83,7 +85,7 @@ pub struct DiagramConfig {
     pub theme: Arc<dyn Fn() -> ThemeInputs + Send + Sync>,
     pub show: ShowDiagram,
     /// The fonts text is drawn with (`None`: the system's).
-    pub fonts: Option<Arc<fontdb::Database>>,
+    pub fonts: Option<Arc<FontDatabase>>,
     pub timeout: Duration,
 }
 
@@ -134,7 +136,7 @@ pub fn install_pele(cache_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&staging).map_err(failed)?;
     let written = [("pele.mjs", PELE_JS), ("LICENSE", PELE_LICENSE), ("runner.mjs", RUNNER)]
         .iter()
-        .try_for_each(|(name, bytes)| std::fs::write(staging.join(name), bytes));
+        .try_for_each(|(name, bytes)| std::fs::write(staging.join(name), *bytes));
     if let Err(error) = written {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(failed(error));
@@ -162,27 +164,29 @@ pub struct PeleOutput {
 /// The runner's JSON answer: the SVG, or Pele's error as the call's error.
 pub fn parse_runner_output(stdout: &str) -> Result<PeleOutput, String> {
     let line = stdout.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let answer: Value =
-        serde_json::from_str(line).map_err(|_| "diagram.mermaid: the renderer answered no JSON".to_string())?;
-    if answer["ok"] != true {
-        let message = answer["error"].as_str().unwrap_or("Pele failed").to_string();
-        let line = answer["line"]
+    let answer: JsonValue =
+        ultron_json::parse(line).map_err(|_| "diagram.mermaid: the renderer answered no JSON".to_string())?;
+    if answer.at("ok").as_bool() != Some(true) {
+        let message = answer.at("error").as_str().unwrap_or("Pele failed").to_string();
+        let line = answer
+            .at("line")
             .as_u64()
             .filter(|l| *l > 0 && !message.contains(&format!("line {l}")));
         return Err(match line {
             Some(line) => format!(
                 "{message} (line {line}, column {})",
-                answer["column"].as_u64().unwrap_or(0)
+                answer.at("column").as_u64().unwrap_or(0)
             ),
             None => message,
         });
     }
-    let svg = answer["svg"]
+    let svg = answer
+        .at("svg")
         .as_str()
         .filter(|svg| svg.contains("<svg"))
         .ok_or("diagram.mermaid: the renderer answered no SVG")?;
     Ok(PeleOutput {
-        kind: answer["type"].as_str().unwrap_or("diagram").to_string(),
+        kind: answer.at("type").as_str().unwrap_or("diagram").to_string(),
         svg: svg.to_string(),
     })
 }
@@ -248,8 +252,8 @@ pub fn output_paths(path: Option<&Path>, default_dir: &Path, slug: &str) -> (Pat
 
 fn flag(request: &Request<'_>, key: &str, default: bool) -> Result<bool, String> {
     match request.payload.get(key) {
-        None | Some(Value::Null) => Ok(default),
-        Some(Value::Bool(b)) => Ok(*b),
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::Bool(b)) => Ok(*b),
         Some(_) => Err(format!("diagram.mermaid {key} must be True or False")),
     }
 }
@@ -262,7 +266,7 @@ struct MermaidArgs<'a> {
     path: Option<PathBuf>,
 }
 
-fn check_child_end(end: signals::child::End, timeout_secs: u64) -> Result<std::process::ExitStatus, String> {
+fn check_child_end(end: signals::child::End, timeout_secs: u64) -> Result<ExitStatus, String> {
     match end {
         signals::child::End::Exited(Some(status)) => Ok(status),
         signals::child::End::Exited(None) => Err("diagram.mermaid: node's exit status could not be read".into()),
@@ -271,7 +275,7 @@ fn check_child_end(end: signals::child::End, timeout_secs: u64) -> Result<std::p
     }
 }
 
-fn parse_node_output(status: std::process::ExitStatus, stdout: &[u8], stderr: &[u8]) -> Result<PeleOutput, String> {
+fn parse_node_output(status: ExitStatus, stdout: &[u8], stderr: &[u8]) -> Result<PeleOutput, String> {
     let out = String::from_utf8_lossy(stdout);
     match parse_runner_output(&out) {
         Ok(output) => Ok(output),
@@ -285,18 +289,18 @@ fn parse_node_output(status: std::process::ExitStatus, stdout: &[u8], stderr: &[
     }
 }
 
-fn parse_theme(payload: &serde_json::Map<String, Value>) -> Result<&str, String> {
+fn parse_theme(payload: &JsonMap) -> Result<&str, String> {
     match payload.get("theme") {
-        None | Some(Value::Null) => Ok("auto"),
-        Some(Value::String(theme)) => Ok(theme.as_str()),
+        None | Some(JsonValue::Null) => Ok("auto"),
+        Some(JsonValue::String(theme)) => Ok(theme.as_str()),
         Some(_) => Err("diagram.mermaid theme must be \"auto\", \"dark\" or \"light\"".into()),
     }
 }
 
-fn parse_output_path(payload: &serde_json::Map<String, Value>, cwd: &Path) -> Result<Option<PathBuf>, String> {
+fn parse_output_path(payload: &JsonMap, cwd: &Path) -> Result<Option<PathBuf>, String> {
     match payload.get("path") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(path)) if !path.trim().is_empty() => Ok(Some(cwd.join(path))),
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(path)) if !path.trim().is_empty() => Ok(Some(cwd.join(path))),
         Some(_) => Err("diagram.mermaid path must be a non-empty string".into()),
     }
 }
@@ -358,7 +362,7 @@ impl DiagramModule {
 
     fn parse_mermaid_args<'a>(&self, request: &'a Request<'_>) -> Result<MermaidArgs<'a>, String> {
         let text = match request.payload.get("text") {
-            Some(Value::String(text)) if !text.trim().is_empty() => text.as_str(),
+            Some(JsonValue::String(text)) if !text.trim().is_empty() => text.as_str(),
             _ => return Err("diagram.mermaid text must be a non-empty string".into()),
         };
         Ok(MermaidArgs {
@@ -370,7 +374,7 @@ impl DiagramModule {
         })
     }
 
-    fn mermaid(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn mermaid(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         kernel::ops::fields(request.kind, request.payload)?;
         let args = self.parse_mermaid_args(request)?;
         let palette = self.palette(args.theme)?;
@@ -411,7 +415,7 @@ impl ApiModule for DiagramModule {
         &["diagram."]
     }
 
-    fn handle(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         match request.kind {
             "diagram.mermaid" => self.mermaid(request),
             other => Err(format!("Unknown diagram request: {other}")),

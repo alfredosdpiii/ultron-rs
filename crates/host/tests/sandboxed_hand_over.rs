@@ -1,24 +1,19 @@
-//! Sandboxed shell jobs survive their worker, as unsandboxed ones do (durable_jobs.rs): a child process (this test
-//! binary in the child role) owns a sandboxed `Host` with a file journal, starts a job and is SIGKILLed. The job
-//! keeps running (its sandbox's parent-death tie, bwrap's `--die-with-parent` or the `setpriv --pdeathsig` of unshare
-//! and the Docker client, watches a keeper shell, not the worker), still isolated (it cannot write the home), and a
-//! new sandboxed `Host` over the same journal adopts it and follows it to its end with its whole output. Run under
-//! every backend that works here; the others are skipped with a `SKIPPED` line (`backends_support`).
-//!
-//! Every wait is on a condition (a file, a process ending), with a 120 s hang guard only.
+//! Sandboxed shell jobs survive their worker, as unsandboxed ones do.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
 #[path = "../../sandbox/tests/backends_support/mod.rs"]
 mod backends_support;
+mod common;
 
+use common::{TempDir, field, json_obj, parse_json};
 use host::{AllowAll, Host};
 use kernel::store::FileDocumentStore;
 use kernel::{HostHandler, Signal};
 use sandbox::launcher::Mechanism;
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use ultron_json::JsonValue;
 
 const CHILD: &str = "ULTRON_HOST_SANDBOXED_HAND_OVER_CHILD";
 const CHILD_MECHANISM: &str = "ULTRON_HOST_SANDBOXED_HAND_OVER_MECHANISM";
@@ -32,35 +27,46 @@ fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-fn call(host: &Host, kind: &str, payload: Value) -> Value {
-    let Value::Object(payload) = payload else {
+fn call(host: &Host, kind: &str, payload: JsonValue) -> JsonValue {
+    let JsonValue::Object(payload) = payload else {
         unreachable!()
     };
     host.handle(kind, payload, &Signal::new())
-        .unwrap_or_else(|e| panic!("{kind}: {e}"))
+        .unwrap_or_else(|error| panic!("{kind}: {error}"))
 }
 
 fn alive(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'))
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        !stat
+            .rsplit(')')
+            .next()
+            .unwrap_or("")
+            .trim_start()
+            .starts_with('Z')
+    })
 }
 
-/// `base/home/project` is the project; the home is visible read-only inside the sandbox.
 fn host_in(base: &Path, mechanism: Mechanism) -> Host {
     let (home, project) = (base.join("home"), base.join("home/project"));
-    let settings = json!({ "sandbox": {
-        "mode": "required",
-        "network": false,
-        "image": backends_support::docker_image().ok(),
-    } });
+    let settings = json_obj([(
+        "sandbox",
+        json_obj([
+            ("mode", JsonValue::from("required")),
+            ("network", JsonValue::from(false)),
+            (
+                "image",
+                backends_support::docker_image()
+                    .ok()
+                    .map_or(JsonValue::Null, JsonValue::from),
+            ),
+        ]),
+    )]);
     Host::new(&project, project.join(".jobs"), &project, Box::new(AllowAll))
         .sandboxed_with_mechanism(&settings, &home, None, Some(mechanism))
         .with_journal(Arc::new(FileDocumentStore::new(base.join("jobs.json"))))
         .expect("journal")
 }
 
-/// The child role: start a sandboxed job that waits for `go`, report its id and pid once it printed its first lines,
-/// then block until killed.
 fn child(base: &Path) -> ! {
     let mechanism = std::env::var(CHILD_MECHANISM)
         .ok()
@@ -69,15 +75,30 @@ fn child(base: &Path) -> ! {
     let host = host_in(base, mechanism);
     let escape = base.join("home/escaped").display().to_string();
     let command = format!(
-        "echo before; (echo x > {escape}) 2>/dev/null && echo escaped || echo blocked; while [ ! -e go ]; do sleep 0.05; done; echo after"
+        concat!(
+            "echo before; (echo x > {escape}) 2>/dev/null && echo escaped || echo blocked; ",
+            "while [ ! -e go ]; do sleep 0.05; done; echo after"
+        ),
+        escape = escape,
     );
-    let job = call(&host, "shell.run", json!({ "command": command, "yield_after": 0 }));
-    let id = job["id"].as_str().unwrap().to_string();
+    let job = call(
+        &host,
+        "shell.run",
+        json_obj([
+            ("command", JsonValue::from(command)),
+            ("yield_after", JsonValue::from(0)),
+        ]),
+    );
+    let id = field(&job, "id").as_str().unwrap().to_string();
     let raw = base.join("home/project/.jobs").join(format!("{id}.out"));
     wait_for("the job's first lines", || {
         std::fs::read_to_string(&raw).is_ok_and(|text| text.lines().count() >= 2)
     });
-    std::fs::write(base.join("ready.tmp"), json!({ "id": id }).to_string()).unwrap();
+    std::fs::write(
+        base.join("ready.tmp"),
+        json_obj([("id", JsonValue::from(id))]).to_string(),
+    )
+    .unwrap();
     std::fs::rename(base.join("ready.tmp"), base.join("ready.json")).unwrap();
     loop {
         std::thread::park();
@@ -85,19 +106,18 @@ fn child(base: &Path) -> ! {
 }
 
 #[test]
-fn host_sandboxed_job_survives_a_killed_worker_and_the_next_host_adopts_it() {
+fn sandboxed_job_survives_worker() {
     if let Some(dir) = std::env::var_os(CHILD) {
         child(&PathBuf::from(dir));
     }
-    // Probed with the bare tools (`backends_support`), so a launcher bug fails instead of skipping.
+    let tmp_root = option_env!("CARGO_TARGET_TMPDIR")
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new("/tmp"));
     for mechanism in backends_support::machine_backends()
         .into_iter()
         .filter_map(Mechanism::parse)
     {
-        let temp = tempfile::Builder::new()
-            .prefix("host-hand-over-")
-            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-            .unwrap();
+        let temp = TempDir::in_dir(tmp_root, "host-hand-over");
         let base = temp.path().canonicalize().unwrap();
         std::fs::create_dir_all(base.join("home/project")).unwrap();
         hand_over(&base, mechanism);
@@ -109,7 +129,7 @@ fn hand_over(base: &Path, mechanism: Mechanism) {
     let mut worker = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "host_sandboxed_job_survives_a_killed_worker_and_the_next_host_adopts_it",
+            "sandboxed_job_survives_worker",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -121,57 +141,84 @@ fn hand_over(base: &Path, mechanism: Mechanism) {
     wait_for("the child's job", || base.join("ready.json").exists());
     worker.kill().unwrap();
     worker.wait().unwrap();
-    let ready: Value = serde_json::from_str(&std::fs::read_to_string(base.join("ready.json")).unwrap()).unwrap();
-    let id = ready["id"].as_str().unwrap().to_string();
-    let journal: Value = serde_json::from_str(&std::fs::read_to_string(base.join("jobs.json")).unwrap()).unwrap();
-    let record = journal["jobs"]
+
+    let ready = parse_json(&std::fs::read_to_string(base.join("ready.json")).unwrap());
+    let id = field(&ready, "id").as_str().unwrap().to_string();
+    let journal = parse_json(&std::fs::read_to_string(base.join("jobs.json")).unwrap());
+    let record = field(&journal, "jobs")
         .as_array()
         .unwrap()
         .iter()
-        .find(|job| job["id"] == id.as_str())
+        .find(|job| field(job, "id").as_str() == Some(id.as_str()))
         .cloned()
         .unwrap();
-    let pid = record["pid"].as_i64().unwrap() as i32;
-    // The worker is gone; its sandboxed job is not.
+    let pid = field(&record, "pid").as_i64().unwrap() as i32;
     assert!(alive(pid), "{name}: the sandboxed job died with its worker");
 
     let host = host_in(base, mechanism);
-    let got = call(&host, "shell.get", json!({ "id": id }));
+    let got = call(
+        &host,
+        "shell.get",
+        json_obj([("id", JsonValue::from(id.as_str()))]),
+    );
     assert_eq!(
-        (&got["status"], &got["running"]),
-        (&json!("running"), &json!(true)),
+        (
+            field(&got, "status").as_str(),
+            field(&got, "running").as_bool(),
+        ),
+        (Some("running"), Some(true)),
         "{name}: {got}"
     );
     std::fs::write(base.join("home/project/go"), "").unwrap();
-    let done = call(&host, "shell.result", json!({ "id": id }));
+    let done = call(
+        &host,
+        "shell.result",
+        json_obj([("id", JsonValue::from(id.as_str()))]),
+    );
     assert_eq!(
-        (&done["status"], &done["ok"], &done["exit_code"], &done["text"]),
         (
-            &json!("completed"),
-            &json!(true),
-            &json!(0),
-            &json!("before\nblocked\nafter\n")
+            field(&done, "status").as_str(),
+            field(&done, "ok").as_bool(),
+            field(&done, "exit_code").as_i64(),
+            field(&done, "text").as_str(),
+        ),
+        (
+            Some("completed"),
+            Some(true),
+            Some(0),
+            Some("before\nblocked\nafter\n"),
         ),
         "{name}: {done}"
     );
-    // Still isolated after the hand-over: the home stayed read-only.
     assert!(!base.join("home/escaped").exists(), "{name}");
     wait_for("the job's process to go", || !alive(pid));
 
-    // Not tied to its worker, a sandboxed job is still stopped whole by its owner: cancelling kills the sandbox's
-    // process group, and with it every process inside.
     let marker = format!("hand-over-marker-{}-{name}", std::process::id());
     let job = call(
         &host,
         "shell.run",
-        json!({ "command": format!("echo {marker}; while true; do sleep 0.05; done"), "yield_after": 0 }),
+        json_obj([
+            (
+                "command",
+                JsonValue::from(format!("echo {marker}; while true; do sleep 0.05; done")),
+            ),
+            ("yield_after", JsonValue::from(0)),
+        ]),
     );
-    let id = job["id"].as_str().unwrap().to_string();
+    let id = field(&job, "id").as_str().unwrap().to_string();
     wait_for("the second job's process", || {
         !backends_support::processes_with(&marker).is_empty()
     });
-    let cancelled = call(&host, "shell.cancel", json!({ "id": id }));
-    assert_eq!(cancelled["status"], "cancelled", "{name}: {cancelled}");
+    let cancelled = call(
+        &host,
+        "shell.cancel",
+        json_obj([("id", JsonValue::from(id.as_str()))]),
+    );
+    assert_eq!(
+        field(&cancelled, "status").as_str(),
+        Some("cancelled"),
+        "{name}: {cancelled}"
+    );
     wait_for("every process of the cancelled sandbox to go", || {
         backends_support::processes_with(&marker).is_empty()
     });

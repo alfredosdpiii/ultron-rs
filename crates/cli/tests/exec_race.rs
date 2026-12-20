@@ -55,7 +55,7 @@ fn launch_while_forking(dir: &Path) -> Vec<String> {
 
 #[test]
 fn cli_exec_race_installed_scripts_always_launch_while_other_threads_fork() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let failures = launch_while_forking(dir.path());
     assert!(
         failures.is_empty(),

@@ -17,6 +17,7 @@
 //! - No `session/request_permission`: there is no per-tool approval, and the worker's dialogs (`/mcp`'s, which a
 //!   prompt does not raise) are answered as dismissed; its notices go to stderr.
 
+use crate::json_ext::JsonExt;
 pub mod changes;
 pub mod translate;
 
@@ -25,7 +26,7 @@ use crate::args::Args;
 use crate::print_mode::Target;
 use crate::rpc::Output;
 use crate::rpc::remote::{Event, Remote};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -69,7 +70,7 @@ impl RpcError {
     fn to_json(&self) -> Value {
         let mut error = json!({"code": self.code, "message": self.message});
         if let Some(data) = &self.data {
-            error["data"] = data.clone();
+            error.set("data", data.clone());
         }
         error
     }
@@ -148,7 +149,7 @@ pub struct Server {
 type Reply = Result<Value, RpcError>;
 
 fn params_str<'v>(params: &'v Value, key: &str) -> Result<&'v str, RpcError> {
-    params[key]
+    params.at(key)
         .as_str()
         .ok_or_else(|| RpcError::new(INVALID_PARAMS, format!("Invalid params: {key} must be a string")))
 }
@@ -192,7 +193,7 @@ impl Server {
         if line.trim().is_empty() {
             return;
         }
-        let message: Value = match serde_json::from_str(line) {
+        let message: Value = match ultron_json::from_json_str(line) {
             Ok(message) => message,
             Err(error) => {
                 self.respond(
@@ -202,7 +203,7 @@ impl Server {
                 return;
             }
         };
-        let Some(method) = message["method"].as_str() else {
+        let Some(method) = message.at("method").as_str() else {
             if message.get("id").is_none() {
                 self.respond(&Value::Null, Err(RpcError::new(INVALID_REQUEST, "Invalid request")));
             }
@@ -232,7 +233,7 @@ impl Server {
 
     fn notification(&mut self, method: &str, params: &Value) {
         if method == "session/cancel"
-            && let Some(id) = params["sessionId"].as_str()
+            && let Some(id) = params.at("sessionId").as_str()
         {
             self.cancel(id);
         }
@@ -241,7 +242,7 @@ impl Server {
     fn request(&mut self, method: &str, params: &Value) -> Reply {
         match method {
             "initialize" => {
-                if !params["protocolVersion"].is_u64() {
+                if params.at("protocolVersion").as_u64().is_none() {
                     return Err(RpcError::new(
                         INVALID_PARAMS,
                         "Invalid params: protocolVersion must be a number",
@@ -294,7 +295,7 @@ impl Server {
     }
 
     fn note_mcp_servers(params: &Value) {
-        let count = params["mcpServers"].as_array().map_or(0, Vec::len);
+        let count = params.at("mcpServers").as_array().map_or(0, Vec::len);
         if count > 0 {
             eprintln!(
                 "ultron acp: {count} MCP server(s) from the client are not used; add them to Ultron's mcp.json (the session's MCP gateway reads it)"
@@ -319,7 +320,7 @@ impl Server {
                 self.name_pending &= name.is_none();
             }
         }
-        let id = slot.remote.state()["sessionId"]
+        let id = slot.remote.state().at("sessionId")
             .as_str()
             .unwrap_or_default()
             .to_string();
@@ -346,7 +347,7 @@ impl Server {
         let args = if named { self.parsed } else { self.unnamed };
         let remote = Remote::open(args, env, target, remote_tx).map_err(internal)?;
         self.name_pending &= !named;
-        let id = remote.state()["sessionId"].as_str().unwrap_or_default().to_string();
+        let id = remote.state().at("sessionId").as_str().unwrap_or_default().to_string();
         let capture = Arc::new(Mutex::new(Vec::new()));
         self.slots.push(Slot {
             cwd: cwd.to_path_buf(),
@@ -373,11 +374,11 @@ impl Server {
     fn config_options(&self, index: usize) -> Value {
         let remote = &self.slots[index].remote;
         let state = remote.state();
-        let model = &state["model"];
+        let model = &state.at("model");
         let current = format!(
             "{}/{}",
-            model["provider"].as_str().unwrap_or_default(),
-            model["id"].as_str().unwrap_or_default()
+            model.at("provider").as_str().unwrap_or_default(),
+            model.at("id").as_str().unwrap_or_default()
         );
         let mut models: Vec<Value> = remote
             .available_models()
@@ -385,16 +386,16 @@ impl Server {
             .map(|m| {
                 let value = format!(
                     "{}/{}",
-                    m["provider"].as_str().unwrap_or_default(),
-                    m["id"].as_str().unwrap_or_default()
+                    m.at("provider").as_str().unwrap_or_default(),
+                    m.at("id").as_str().unwrap_or_default()
                 );
-                json!({"value": value, "name": m["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(&value)})
+                json!({"value": value, "name": m.at("name").as_str().filter(|n| !n.is_empty()).unwrap_or(&value)})
             })
             .collect();
-        if !models.iter().any(|m| m["value"] == current.as_str()) {
+        if !models.iter().any(|m| m.at("value").as_str() == Some(current.as_str())) {
             models.insert(
                 0,
-                json!({"value": current, "name": model["name"].as_str().unwrap_or(&current)}),
+                json!({"value": current, "name": model.at("name").as_str().unwrap_or(&current)}),
             );
         }
         let levels: Vec<Value> = remote
@@ -406,7 +407,7 @@ impl Server {
             json!({"id": "model", "name": "Model", "category": "model", "type": "select",
             "currentValue": current, "options": models}),
         ];
-        if let Some(level) = state["thinkingLevel"].as_str()
+        if let Some(level) = state.at("thinkingLevel").as_str()
             && !levels.is_empty()
         {
             options.push(
@@ -454,7 +455,7 @@ impl Server {
     }
 
     fn list(&mut self, params: &Value) -> Reply {
-        let cwd = match params["cwd"].as_str() {
+        let cwd = match params.at("cwd").as_str() {
             Some(_) => Self::cwd(params)?,
             None => self.env.cwd.clone(),
         };
@@ -523,7 +524,7 @@ impl Server {
 
     fn prompt(&mut self, id: &Value, params: &Value) -> Result<(), RpcError> {
         let session_id = params_str(params, "sessionId")?.to_string();
-        let blocks = params["prompt"]
+        let blocks = params.at("prompt")
             .as_array()
             .ok_or_else(|| RpcError::new(INVALID_PARAMS, "Invalid params: prompt must be an array"))?;
         let message = translate::user_message(blocks).map_err(|e| RpcError::new(INVALID_PARAMS, e))?;
@@ -541,7 +542,7 @@ impl Server {
             .map_err(|e| RpcError::new(INTERNAL_ERROR, e))?;
         if let Some(reply) = slot.remote.take_command_reply() {
             slot.tracker.end();
-            let text = reply["text"].as_str().unwrap_or_default().to_string();
+            let text = reply.at("text").as_str().unwrap_or_default().to_string();
             self.notify(&session_id, translate::chunk("agent_message_chunk", &text));
             self.respond(id, Ok(json!({"stopReason": "end_turn"})));
             return Ok(());
@@ -576,7 +577,7 @@ impl Server {
     fn drain(&mut self, index: usize) {
         let bytes = std::mem::take(&mut *jsrt::sync::lock(&self.slots[index].capture));
         for line in String::from_utf8_lossy(&bytes).lines() {
-            let Ok(line) = serde_json::from_str::<Value>(line) else {
+            let Ok(line) = ultron_json::parse(line) else {
                 continue;
             };
             let actions = self.slots[index].translator.translate(&line);
@@ -590,7 +591,7 @@ impl Server {
         let slot = &mut self.slots[index];
         let to = match (&session, &slot.turn) {
             (Some(session), Some(_)) => Some(session.clone()),
-            _ => (update["sessionUpdate"] == "session_info_update").then(|| slot.attached.clone()),
+            _ => (update.at("sessionUpdate").as_str() == Some("session_info_update")).then(|| slot.attached.clone()),
         };
         if let Some(to) = to {
             self.notify(&to, update);
@@ -601,7 +602,7 @@ impl Server {
         let slot = &mut self.slots[index];
         slot.tracker.end();
         let Some(turn) = slot.turn.take() else { return };
-        let window = slot.remote.state()["model"]["contextWindow"].as_u64();
+        let window = slot.remote.state().at("model").at("contextWindow").as_u64();
         if let Some(usage) = translate::usage_update(&messages, window) {
             self.notify(&turn.session_id, usage);
         }
@@ -643,12 +644,12 @@ impl Server {
     /// A dialog or notice of the worker (`/mcp`'s, the MCP gateway's): a notice goes to stderr; a dialog is answered
     /// as dismissed so the worker does not wait.
     fn extension_ui(&mut self, index: usize, request: &Value) {
-        let method = request["method"].as_str().unwrap_or_default();
+        let method = request.at("method").as_str().unwrap_or_default();
         if method == "notify" {
-            eprintln!("ultron acp: {}", request["message"].as_str().unwrap_or_default());
+            eprintln!("ultron acp: {}", request.at("message").as_str().unwrap_or_default());
             return;
         }
-        if let Some(id) = request["id"].as_str()
+        if let Some(id) = request.at("id").as_str()
             && ["confirm", "select", "input", "editor"].contains(&method)
         {
             self.slots[index]

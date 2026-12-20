@@ -4,9 +4,13 @@
 //! session, leaving the global default model alone. Its own test binary: the durable mark is per process.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+mod common;
+
+use common::JsonExt;
 use config::settings::{SettingsManager, set_durable_process};
 use daemon::worker_settings::{self, Live};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn live() -> Live {
     Live {
@@ -19,7 +23,7 @@ fn live() -> Live {
 
 #[test]
 fn daemon_worker_settings_durable_model_is_a_durable_workers_setting() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
@@ -34,7 +38,10 @@ fn daemon_worker_settings_durable_model_is_a_durable_workers_setting() {
     // Not a durable worker: no such value.
     assert_eq!(values(&settings).get("durable.model"), None);
     set_durable_process();
-    assert_eq!(values(&settings)["durable.model"], "claude-code/claude-opus-5-5");
+    assert_eq!(
+        values(&settings).at("durable.model").as_str(),
+        Some("claude-code/claude-opus-5-5")
+    );
     let (applied, changes) = worker_settings::apply(
         &mut settings,
         "durable.model",
@@ -44,12 +51,15 @@ fn daemon_worker_settings_durable_model_is_a_durable_workers_setting() {
     .unwrap();
     assert_eq!((applied.name(), changes.len()), ("restart", 0));
     let file =
-        || -> Value { serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap() };
+        || -> Value { ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap() };
     assert_eq!(
         file(),
         json!({"defaultProvider": "cliproxyapi", "defaultModel": "gpt-6-astra", "durable": {"model": "anthropic/claude-haiku-4-5"}})
     );
-    assert_eq!(values(&settings)["durable.model"], "anthropic/claude-haiku-4-5");
+    assert_eq!(
+        values(&settings).at("durable.model").as_str(),
+        Some("anthropic/claude-haiku-4-5")
+    );
     assert_eq!(
         worker_settings::apply(&mut settings, "durable.model", &json!("opus"), None).unwrap_err(),
         "durable.model must be provider/model (or null to clear it)"
@@ -59,5 +69,8 @@ fn daemon_worker_settings_durable_model_is_a_durable_workers_setting() {
         file(),
         json!({"defaultProvider": "cliproxyapi", "defaultModel": "gpt-6-astra", "durable": {}})
     );
-    assert_eq!(values(&settings)["durable.model"], "claude-code/claude-opus-5-5");
+    assert_eq!(
+        values(&settings).at("durable.model").as_str(),
+        Some("claude-code/claude-opus-5-5")
+    );
 }

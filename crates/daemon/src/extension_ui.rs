@@ -4,7 +4,8 @@
 //! Pi's RPC wire format (`extension_ui_request`). While a client polls, a dialog waits for its answer; with nobody
 //! polling, dialogs resolve at once with Pi's defaults and notifications are dropped, as in Pi's print mode.
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -117,12 +118,15 @@ impl ExtensionUiBridge {
         self.serving_in(&self.lock())
     }
 
-    fn item(state: &mut State, request: Map<String, Value>) -> Value {
+    fn item(state: &mut State, request: Map) -> Value {
         state.seq += 1;
         let mut wire = Map::new();
         wire.insert("type".into(), json!("extension_ui_request"));
-        wire.extend(request);
-        wire.retain(|_, v| !v.is_null());
+        for (k, v) in request {
+            if !v.is_null() {
+                wire.insert(k, v);
+            }
+        }
         json!({ "seq": state.seq, "request": wire })
     }
 
@@ -130,8 +134,8 @@ impl ExtensionUiBridge {
         let dialogs = state.dialogs.iter().map(|(_, d)| d.item.clone());
         let Some(after) = after else { return dialogs.collect() };
         let mut items: Vec<Value> = state.events.iter().cloned().chain(dialogs).collect();
-        items.retain(|i| i["seq"].as_u64().unwrap_or(0) > after);
-        items.sort_by_key(|i| i["seq"].as_u64().unwrap_or(0));
+        items.retain(|i| i.at("seq").as_u64().unwrap_or(0) > after);
+        items.sort_by_key(|i| i.at("seq").as_u64().unwrap_or(0));
         items
     }
 
@@ -172,7 +176,7 @@ impl ExtensionUiBridge {
         let (mut state, requests) = self.wait_for_requests(state, after, wait);
         let cursor = match after {
             None => state.seq,
-            Some(after) => requests.iter().filter_map(|i| i["seq"].as_u64()).fold(after, u64::max),
+            Some(after) => requests.iter().filter_map(|i| i.at("seq").as_u64()).fold(after, u64::max),
         };
         state.polls -= 1;
         state.last_poll_end = Some(Instant::now());
@@ -191,7 +195,7 @@ impl ExtensionUiBridge {
     }
 
     /// A notification or other fire-and-forget request (dropped when nobody serves).
-    pub fn emit(&self, request: Map<String, Value>) {
+    pub fn emit(&self, request: Map) {
         let mut state = self.lock();
         if !self.serving_in(&state) {
             return;
@@ -208,7 +212,7 @@ impl ExtensionUiBridge {
     /// A dialog: the client's answer (`None`: cancelled, timed out, nobody serving, or `cancelled` said so).
     pub fn dialog(
         &self,
-        request: Map<String, Value>,
+        request: Map,
         timeout: Option<Duration>,
         cancelled: &dyn Fn() -> bool,
     ) -> Option<Value> {
@@ -253,7 +257,7 @@ impl ExtensionUiBridge {
 /// `/mcp`'s UI over the bridge (`createContext`): dialogs and notifications go to the serving client.
 pub struct BridgeUi(pub Arc<ExtensionUiBridge>);
 
-fn request(fields: &[(&str, Value)]) -> Map<String, Value> {
+fn request(fields: &[(&str, Value)]) -> Map {
     fields.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
 }
 
@@ -275,7 +279,7 @@ impl mcp::gateway::CommandUi for BridgeUi {
             request(&[
                 ("method", json!("select")),
                 ("title", json!(title)),
-                ("options", json!(options)),
+                ("options", json!(options.to_vec())),
             ]),
             None,
             &|| false,

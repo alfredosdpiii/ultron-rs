@@ -2,17 +2,23 @@
 //! scripted OpenAI-compatible provider over real HTTP, and a runner for the `ultron` binary in private directories.
 #![allow(dead_code, reason = "shared test helper used across integration test binaries")]
 
+pub mod json_ext;
+pub mod temp;
+
+pub use json_ext::JsonExt;
+
 use kernel::{ExecutionResult, HostHandler, Kernel, KernelOptions, Signal, Status};
-use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 pub fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir.join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 pub fn kernel_in(cwd: &Path, handler: Arc<dyn HostHandler>) -> Kernel {
@@ -20,7 +26,7 @@ pub fn kernel_in(cwd: &Path, handler: Arc<dyn HostHandler>) -> Kernel {
 }
 
 pub fn null_handler() -> Arc<dyn HostHandler> {
-    Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null))
+    Arc::new(|_: &str, _: Map, _: &Signal| Ok(Value::Null))
 }
 
 /// Records every host request type, then answers it with `answer`.
@@ -31,7 +37,7 @@ pub struct Recorder<F> {
 
 impl<F> Recorder<F>
 where
-    F: Fn(&str, Map<String, Value>, &Signal) -> Result<Value, String> + Send + Sync,
+    F: Fn(&str, Map, &Signal) -> Result<Value, String> + Send + Sync,
 {
     pub fn new(answer: F) -> (Arc<Self>, Arc<Mutex<Vec<String>>>) {
         let kinds = Arc::new(Mutex::new(Vec::new()));
@@ -47,9 +53,9 @@ where
 
 impl<F> HostHandler for Recorder<F>
 where
-    F: Fn(&str, Map<String, Value>, &Signal) -> Result<Value, String> + Send + Sync,
+    F: Fn(&str, Map, &Signal) -> Result<Value, String> + Send + Sync,
 {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         self.kinds.lock().unwrap().push(kind.to_string());
         (self.answer)(kind, payload, signal)
     }
@@ -92,9 +98,16 @@ pub fn read_pids(path: &Path, count: usize) -> Vec<u32> {
     let mut pids = Vec::new();
     wait_until("the cell's pid file", || {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        pids = match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(map)) => map.values().filter_map(Value::as_u64).map(|p| p as u32).collect(),
-            _ => text.split_whitespace().filter_map(|p| p.parse().ok()).collect(),
+        pids = match ultron_json::parse(&text) {
+            Ok(Value::Object(map)) => map
+                .values()
+                .filter_map(Value::as_u64)
+                .map(|p| p as u32)
+                .collect(),
+            _ => text
+                .split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .collect(),
         };
         pids.len() == count && pids.iter().all(|pid| *pid > 0)
     });
@@ -110,12 +123,13 @@ pub struct Request {
 
 impl Request {
     pub fn system(&self) -> String {
-        self.body["messages"]
+        self.body
+            .at("messages")
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| m["role"] == "system" || m["role"] == "developer")
-            .map(|m| content_text(&m["content"]))
+            .filter(|m| m.at("role") == "system" || m.at("role") == "developer")
+            .map(|m| content_text(m.at("content").as_value()))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -130,12 +144,13 @@ impl Request {
 
     /// Text of every message with `role`, in order.
     pub fn messages(&self, role: &str) -> Vec<String> {
-        self.body["messages"]
+        self.body
+            .at("messages")
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| m["role"] == role)
-            .map(|m| content_text(&m["content"]))
+            .filter(|m| m.at("role") == role)
+            .map(|m| content_text(m.at("content").as_value()))
             .collect()
     }
 
@@ -150,7 +165,7 @@ fn content_text(content: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
             .iter()
-            .filter_map(|part| part["text"].as_str())
+            .filter_map(|part| part.at("text").as_str())
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -175,6 +190,92 @@ pub struct Provider {
     pub requests: Arc<Mutex<Vec<Request>>>,
 }
 
+fn read_http_body(reader: &mut BufReader<std::net::TcpStream>) -> Option<String> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return None;
+    }
+
+    let mut length = 0usize;
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).unwrap();
+        if header.trim().is_empty() {
+            break;
+        }
+        if let Some((key, value)) = header.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    Some(String::from_utf8(body).unwrap())
+}
+
+fn wait_for_hang_or_close(
+    stream: &std::net::TcpStream,
+    reader: &mut BufReader<std::net::TcpStream>,
+    text: String,
+) -> Option<Reply> {
+    let _ = stream.set_read_timeout(Some(HANG));
+    let mut rest = [0u8; 256];
+    loop {
+        match reader.read(&mut rest) {
+            Ok(0) => return None,
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Some(Reply::Text(text));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn handle_provider_connection(
+    mut stream: std::net::TcpStream,
+    seen: &Arc<Mutex<Vec<Request>>>,
+    script: &(dyn Fn(&Request) -> Reply + Send + Sync),
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let Some(raw) = read_http_body(&mut reader) else {
+        return;
+    };
+
+    let request = Request {
+        body: ultron_json::parse(&raw).unwrap(),
+        raw,
+    };
+    seen.lock().unwrap().push(request.clone());
+
+    let reply = match script(&request) {
+        Reply::Hang(text) => match wait_for_hang_or_close(&stream, &mut reader, text) {
+            Some(reply) => reply,
+            None => return,
+        },
+        reply => reply,
+    };
+
+    let body = sse(reply);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\n\
+         content-type: text/event-stream\r\n\
+         content-length: {}\r\n\
+         connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
 impl Provider {
     pub fn start(script: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Provider {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -182,71 +283,18 @@ impl Provider {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
         let script = Arc::new(script);
+
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
+                let Ok(stream) = stream else { return };
                 let seen = seen.clone();
                 let script = script.clone();
                 std::thread::spawn(move || {
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let mut length = 0;
-                    loop {
-                        let mut header = String::new();
-                        reader.read_line(&mut header).unwrap();
-                        if header.trim().is_empty() {
-                            break;
-                        }
-                        if let Some((k, v)) = header.split_once(':')
-                            && k.eq_ignore_ascii_case("content-length")
-                        {
-                            length = v.trim().parse().unwrap();
-                        }
-                    }
-                    let mut body = vec![0; length];
-                    reader.read_exact(&mut body).unwrap();
-                    let raw = String::from_utf8(body).unwrap();
-                    let request = Request {
-                        body: serde_json::from_str(&raw).unwrap(),
-                        raw,
-                    };
-                    seen.lock().unwrap().push(request.clone());
-                    let reply = match script(&request) {
-                        Reply::Hang(text) => {
-                            let _ = stream.set_read_timeout(Some(HANG));
-                            let mut rest = [0u8; 256];
-                            loop {
-                                match reader.read(&mut rest) {
-                                    Ok(0) => return,
-                                    Ok(_) => continue,
-                                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                                    Err(e)
-                                        if matches!(
-                                            e.kind(),
-                                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                                        ) =>
-                                    {
-                                        break Reply::Text(text);
-                                    }
-                                    Err(_) => return,
-                                }
-                            }
-                        }
-                        reply => reply,
-                    };
-                    let sse = sse(reply);
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                        sse.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(sse.as_bytes());
+                    handle_provider_connection(stream, &seen, script.as_ref());
                 });
             }
         });
+
         Provider { port, requests }
     }
 
@@ -265,11 +313,14 @@ impl Provider {
 
 fn chunk(delta: Value, finish: Value, usage: Option<Value>) -> String {
     let mut event = json!({
-        "id": "chatcmpl-acceptance", "object": "chat.completion.chunk", "created": 1, "model": "llama-3.3-70b-versatile",
+        "id": "chatcmpl-acceptance",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "llama-3.3-70b-versatile",
         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
     });
     if let Some(usage) = usage {
-        event["usage"] = usage;
+        event.set("usage", usage);
     }
     format!("data: {event}\n\n")
 }
@@ -303,22 +354,20 @@ fn sse(reply: Reply) -> String {
 /// Private agent, server and project directories for one `ultron` run, with `models.json` pointing the built-in
 /// `groq/llama-3.3-70b-versatile` (an OpenAI-completions model) at the scripted provider.
 pub struct Install {
-    pub root: tempfile::TempDir,
+    pub root: temp::TempDir,
 }
 
 pub const MODEL: &str = "groq/llama-3.3-70b-versatile";
 
 impl Install {
     pub fn new(provider: &Provider) -> Install {
-        let root = tempfile::tempdir().unwrap();
+        let root = temp::tempdir().unwrap();
         let install = Install { root };
         std::fs::create_dir_all(install.agent()).unwrap();
         std::fs::create_dir_all(install.project()).unwrap();
-        std::fs::write(
-            install.agent().join("models.json"),
-            json!({"providers": {"groq": {"baseUrl": format!("http://127.0.0.1:{}/v1", provider.port)}}}).to_string(),
-        )
-        .unwrap();
+        let base_url = format!("http://127.0.0.1:{}/v1", provider.port);
+        let models = json!({"providers": {"groq": {"baseUrl": base_url}}});
+        std::fs::write(install.agent().join("models.json"), models.to_string()).unwrap();
         install
     }
 
@@ -426,7 +475,7 @@ impl Install {
 pub fn rpc_tool_results(messages: &[Value]) -> Vec<String> {
     messages
         .iter()
-        .filter(|m| m["role"] == "toolResult")
-        .map(|m| content_text(&m["content"]))
+        .filter(|m| m.at("role") == "toolResult")
+        .map(|m| content_text(m.at("content").as_value()))
         .collect()
 }

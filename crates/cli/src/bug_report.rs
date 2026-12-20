@@ -4,10 +4,11 @@
 //! upload to the Radius gateway (`PI_RADIUS_GATEWAY`, else `https://radius.pi.dev`) or its zip export into the
 //! working directory, and the `ultron.bug-report` entry that records it in the session.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use crate::client::session::SessionLink;
 use crate::telemetry::bug_report::BugReportBundle;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::core::Op;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,8 +35,8 @@ pub fn gateway_url(env: &Env) -> String {
 
 /// `new URL(gateway).host`: the host, with its port when it is not the scheme's default.
 pub fn gateway_host(gateway: &str) -> String {
-    match url::Url::parse(gateway) {
-        Ok(url) => match (url.host_str(), url.port()) {
+    match ultron_encoding::Url::parse(gateway) {
+        Ok(url) => match (url.host_str(), url.port().filter(|p| Some(*p) != url.default_port())) {
             (Some(host), Some(port)) => format!("{host}:{port}"),
             (Some(host), None) => host.to_string(),
             _ => String::new(),
@@ -47,7 +48,7 @@ pub fn gateway_host(gateway: &str) -> String {
 /// The host details `collectEnvironment` reads (`os.release()`, `os.version()` from the kernel). The Rust build runs
 /// no Node: the runtime names the build.
 fn host() -> crate::telemetry::bug_report::Host {
-    let read = |path: &str| std::fs::read_to_string(path).map_or_default(|s| s.trim().to_string());
+    let read = |path: &str| std::fs::read_to_string(path).map_or_else(|_| String::new(), |s| s.trim().to_string());
     let (platform, arch) = (jsrt::process::platform(), jsrt::process::arch());
     crate::telemetry::bug_report::Host {
         version: config::version().to_string(),
@@ -74,13 +75,13 @@ fn session_jsonl(
     let mut parent = Value::Null;
     for entry in branch {
         let mut entry = entry.clone();
-        entry["parentId"] = parent;
-        parent = entry["id"].clone();
+        entry.set("parentId", parent);
+        parent = entry.at("id").clone();
         lines.push(entry);
     }
     lines.push(json!({
         "type": "custom", "customType": "ultron.share", "id": share_id, "parentId": parent, "timestamp": timestamp,
-        "data": {"systemPrompt": share["systemPrompt"], "tools": share["tools"]},
+        "data": {"systemPrompt": share.at("systemPrompt"), "tools": share.at("tools")},
     }));
     let text: Vec<String> = lines.iter().map(Value::to_string).collect();
     format!("{}\n", text.join("\n"))
@@ -239,7 +240,7 @@ fn provider_definition(
     };
     let mut definition = json!({"id": provider, "name": name, "auth": auth});
     if let Some(url) = base_url {
-        definition["baseUrl"] = json!(url);
+        definition.set("baseUrl", json!(url));
     }
     definition
 }
@@ -292,7 +293,7 @@ pub fn provider_info(env: &Env, provider: &str, runtime_key: bool) -> crate::tel
     crate::telemetry::bug_report::ProviderInfo {
         provider: definition,
         auth_status,
-        using_oauth: stored.is_some_and(|kind| kind == "oauth"),
+        using_oauth: stored.is_some_and(|kind| kind.as_str() == Some("oauth")),
         registered_by_extension: false,
     }
 }
@@ -302,14 +303,14 @@ pub fn build_bundle(link: &SessionLink, env: &Env, request: &Request) -> Result<
     let now = jsrt::date::now_ms();
     let described = link.op(&Op::Describe)?.unwrap_or_default();
     let state = link.op(&Op::State)?.unwrap_or_default();
-    let session_id = described["sessionId"].as_str().unwrap_or_default().to_string();
+    let session_id = described.at("sessionId").as_str().unwrap_or_default().to_string();
     let cwd = env.cwd.display().to_string();
     let agent_dir = env.agent_dir();
     let trusted = config::trust::worker_project_trusted(&env.cwd, &agent_dir, &env.home);
     let settings = config::settings::SettingsManager::create(&env.cwd, &agent_dir, trusted);
     let model = described.get("model").filter(|m| m.is_object());
     let provider = model
-        .and_then(|m| m["provider"].as_str())
+        .and_then(|m| m.at("provider").as_str())
         .map(|p| provider_info(env, p, request.runtime_key));
     let vars: BTreeMap<String, String> = std::env::vars().collect();
     let host = host();
@@ -317,8 +318,8 @@ pub fn build_bundle(link: &SessionLink, env: &Env, request: &Request) -> Result<
     let created_at = jsrt::date::iso_string(now);
     let global = Value::Object(settings.global_settings().clone());
     let project = Value::Object(settings.project_settings().clone());
-    let messages = described["messages"].as_array().map_or(0, Vec::len) as u64;
-    let thinking = state["thinkingLevel"].as_str().unwrap_or("off").to_string();
+    let messages = described.at("messages").as_array().map_or(0, Vec::len) as u64;
+    let thinking = state.at("thinkingLevel").as_str().unwrap_or("off").to_string();
     let metadata =
         crate::telemetry::bug_report::collect_bug_report_metadata(&crate::telemetry::bug_report::MetadataInput {
             id: &id,
@@ -339,7 +340,7 @@ pub fn build_bundle(link: &SessionLink, env: &Env, request: &Request) -> Result<
             host: &host,
             env: &vars,
         });
-    let entries = link.op(&Op::Entries { since: None })?.unwrap_or_default()["entries"]
+    let entries = link.op(&Op::Entries { since: None })?.unwrap_or_default().at("entries")
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -347,7 +348,7 @@ pub fn build_bundle(link: &SessionLink, env: &Env, request: &Request) -> Result<
     let diagnostics = crate::telemetry::bug_report::collect_bug_report_diagnostics(&session_id, &entries, &crashes);
     let session = if request.include_session {
         let share = link.op(&Op::ShareContext)?.unwrap_or_default();
-        let branch = described["entries"].as_array().cloned().unwrap_or_default();
+        let branch = described.at("entries").as_array().cloned().unwrap_or_default();
         let share_id: String = jsrt::random::uuid_v4().chars().take(8).collect();
         Some(session_jsonl(
             &session_id,
@@ -376,46 +377,45 @@ pub fn upload(
     token: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Option<String>, String> {
-    let url = url::Url::parse(gateway)
+    let url = ultron_encoding::Url::parse(gateway)
         .and_then(|base| base.join("/v1/bug-reports"))
         .map_err(|e| e.to_string())?;
     let boundary = format!("----ultron-bug-report-{}", jsrt::random::uuid_v4());
     let body = crate::telemetry::bug_report::multipart(bundle, &boundary);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    runtime.block_on(async {
-        let mut request = reqwest::Client::new()
-            .post(url)
-            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
-            .body(body);
-        if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+    let mut request = ultron_http::Request::post(&url.to_string(), body).map_err(|e| e.to_string())?;
+    request
+        .headers
+        .insert("content-type", &format!("multipart/form-data; boundary={boundary}"));
+    if let Some(token) = token {
+        request.headers.insert("authorization", &format!("Bearer {token}"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = ultron_http::Client::new()
+            .map_err(|_| "fetch failed".to_string())
+            .and_then(|client| client.send(&request).map_err(|_| "fetch failed".to_string()));
+        let _ = tx.send(result);
+    });
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
         }
-        let work = async {
-            let response = request.send().await.map_err(|_| "fetch failed".to_string())?;
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            Ok::<_, String>((status, text))
-        };
-        let cancelled = async {
-            while !cancel.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(result) => {
+                let response = result?;
+                let text = String::from_utf8_lossy(&response.body).into_owned();
+                return crate::telemetry::bug_report::upload_answer(response.status.0, response.status.reason(), &text)
+                    .map(Some);
             }
-        };
-        let (status, text) = tokio::select! {
-            answer = work => answer?,
-            () = cancelled => return Ok(None),
-        };
-        crate::telemetry::bug_report::upload_answer(status.as_u16(), status.canonical_reason().unwrap_or(""), &text)
-            .map(Some)
-    })
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("fetch failed".to_string()),
+        }
+    }
 }
 
 /// `exportZip`'s archive: `pi-bug-report-<id>.zip` in `cwd`, stamped with the local time now.
 pub fn export(bundle: &BugReportBundle, env: &Env) -> Result<PathBuf, String> {
-    let id = bundle.metadata["id"].as_str().unwrap_or_default();
+    let id = bundle.metadata.at("id").as_str().unwrap_or_default();
     let path = env
         .cwd
         .join(crate::telemetry::bug_report::bug_report_archive_file_name(id));
@@ -445,13 +445,13 @@ pub fn record(
 ) -> Result<(), String> {
     let metadata = &bundle.metadata;
     let mut data = Map::new();
-    data.insert("id".into(), metadata["id"].clone());
-    data.insert("createdAt".into(), metadata["createdAt"].clone());
-    if !metadata["hint"].is_null() {
-        data.insert("hint".into(), metadata["hint"].clone());
+    data.insert("id".into(), metadata.at("id").clone());
+    data.insert("createdAt".into(), metadata.at("createdAt").clone());
+    if !metadata.at("hint").is_null() {
+        data.insert("hint".into(), metadata.at("hint").clone());
     }
-    data.insert("sessionIncluded".into(), metadata["session"]["included"].clone());
-    data.insert("summaryIncluded".into(), metadata["session"]["summaryIncluded"].clone());
+    data.insert("sessionIncluded".into(), metadata.at("session").at("included").clone());
+    data.insert("summaryIncluded".into(), metadata.at("session").at("summaryIncluded").clone());
     for (key, value) in delivery.as_object().into_iter().flatten() {
         data.insert(key.clone(), value.clone());
     }
@@ -459,7 +459,7 @@ pub fn record(
         custom_type: crate::telemetry::bug_report::BUG_REPORT_CUSTOM_ENTRY_TYPE.into(),
         data: Value::Object(data),
     })?;
-    if bundle.diagnostics["crashes"].as_array().is_some_and(|c| !c.is_empty()) {
+    if bundle.diagnostics.at("crashes").as_array().is_some_and(|c| !c.is_empty()) {
         crate::telemetry::crash_log::clear_crash_log(&crate::telemetry::crash_log::crash_log_path(&env.agent_dir()));
     }
     Ok(())
@@ -480,7 +480,7 @@ fn export_and_record(
     let _ = record(op, env, bundle, json!({"delivery": "zip", "path": shown}));
     BugReportOutcome::Exported {
         path: shown,
-        id: bundle.metadata["id"].as_str().unwrap_or_default().to_string(),
+        id: bundle.metadata.at("id").as_str().unwrap_or_default().to_string(),
     }
 }
 

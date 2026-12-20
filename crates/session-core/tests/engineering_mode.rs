@@ -2,7 +2,7 @@
 //! in the root system prompt, and a change of the settings applies from the session's next request without a new
 //! worker (session-worker.ts `currentSystemPrompt`). Private temp profile; no model or kernel runs.
 
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::RunEnv;
 use session_core::compose::{Runtime, Services};
 use std::path::Path;
@@ -39,7 +39,7 @@ fn runtime(root: &Path, settings: Value) -> (Runtime, std::path::PathBuf) {
         cwd,
         home,
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let runtime = Runtime::new(&env, "print", root.join("sessions"), Services::default()).unwrap();
     (runtime, settings_path)
@@ -47,7 +47,7 @@ fn runtime(root: &Path, settings: Value) -> (Runtime, std::path::PathBuf) {
 
 #[test]
 fn session_core_engineering_mode_puts_the_always_on_skills_in_the_prompt_and_follows_the_settings() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let settings = json!({"alwaysSkills": ["eng-rule", "missing-rule"], "engineering": true});
     let (runtime, settings_path) = runtime(dir.path(), settings);
     let on = runtime.system.current();
@@ -82,7 +82,7 @@ fn session_core_engineering_mode_puts_the_always_on_skills_in_the_prompt_and_fol
 
 #[test]
 fn session_core_without_engineering_mode_always_on_skills_are_listed_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (runtime, _) = runtime(dir.path(), json!({"alwaysSkills": ["eng-rule"]}));
     let prompt = runtime.system.current();
     assert!(!prompt.contains(BODY), "{prompt}");

@@ -1,26 +1,48 @@
 //! `telemetry` end to end: real format-4 session files synced into a store and queried.
-#![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
-use serde_json::{Value, json};
+mod common;
+
+use common::TempDir;
 use session_journal::{Session, SessionRepo, TestClock, Write};
 use std::path::PathBuf;
 use telemetry::query::{self, CostGroupBy, QueryFilter};
 use telemetry::{export_atel, open, sync};
+use ultron_json::{JsonValue, json_object, parse};
+use ultron_sqlite::Connection;
 
-fn assistant(model: &str, tokens: i64, cost: f64, calls: Value) -> Value {
-    let mut content = vec![json!({"type": "text", "text": "working"})];
-    content.extend(calls.as_array().cloned().unwrap_or_default());
-    json!({"role": "assistant", "model": model, "content": content,
-           "usage": {"totalTokens": tokens, "cost": {"total": cost}}})
+fn assistant(model: &str, tokens: i64, cost: f64, calls: Vec<JsonValue>) -> JsonValue {
+    let mut content = vec![json_object!("type" => "text", "text" => "working")];
+    content.extend(calls);
+    let usage = json_object!(
+        "totalTokens" => tokens,
+        "cost" => json_object!("total" => cost),
+    );
+    json_object!(
+        "role" => "assistant",
+        "model" => model,
+        "content" => content,
+        "usage" => usage,
+    )
 }
 
-fn call(id: &str, name: &str, arguments: Value) -> Value {
-    json!({"type": "toolCall", "id": id, "name": name, "arguments": arguments})
+fn call(id: &str, name: &str, arguments: JsonValue) -> JsonValue {
+    json_object!(
+        "type" => "toolCall",
+        "id" => id,
+        "name" => name,
+        "arguments" => arguments,
+    )
 }
 
-fn result(id: &str, name: &str, text: &str, is_error: bool) -> Value {
-    json!({"role": "toolResult", "toolCallId": id, "toolName": name,
-           "content": [{"type": "text", "text": text}], "isError": is_error})
+fn tool_result(id: &str, name: &str, text: &str, is_error: bool) -> JsonValue {
+    let content = vec![json_object!("type" => "text", "text" => text)];
+    json_object!(
+        "role" => "toolResult",
+        "toolCallId" => id,
+        "toolName" => name,
+        "content" => content,
+        "isError" => is_error,
+    )
 }
 
 const CELL: &str = "out = await bash('''git status --short''')
@@ -30,14 +52,14 @@ await edit(path=\"/home/bryan/p/a.rs\", old_str=\"a\", new_str=\"b\")
 await write(\"/home/bryan/p/b.rs\", \"x\")";
 
 struct Store {
-    dir: tempfile::TempDir,
+    dir: TempDir,
     repo: SessionRepo,
     roots: Vec<PathBuf>,
 }
 
 impl Store {
-    fn new() -> Store {
-        let dir = tempfile::tempdir().unwrap();
+    fn new(tag: &str) -> Store {
+        let dir = TempDir::new(tag);
         let root = dir.path().join("sessions");
         let repo = SessionRepo::new(&root, TestClock::shared(1_790_000_000_000, 10));
         Store {
@@ -47,56 +69,73 @@ impl Store {
         }
     }
 
-    fn db(&self) -> rusqlite::Connection {
+    fn db(&self) -> Connection {
         open(&self.dir.path().join("t/telemetry.sqlite")).unwrap()
     }
 }
 
-fn append(session: &mut Session, messages: &[Value]) {
+fn append(session: &mut Session, messages: &[JsonValue]) {
     for message in messages {
         session.append_message("main", message.clone()).unwrap();
     }
 }
 
-/// A session with a failing bash call, a failing `rlm` cell, a `git show` per sha, and a call left pending.
+/// Builds a session with a failing bash call, a failing `rlm` cell, a `git show` per sha, and a
+/// call left pending.
 fn work(store: &Store, id: &str, model: &str, shas: &[&str]) -> Session {
     let mut session = store.repo.create("/w", Some(id), None).unwrap();
     session
-        .commit(&[Write::set("ultron.branch.tip", "main", Value::Null)])
+        .commit(&[Write::set("ultron.branch.tip", "main", JsonValue::Null)])
         .unwrap();
+
     append(
         &mut session,
         &[
-            json!({"role": "user", "content": "go"}),
+            json_object!("role" => "user", "content" => "go"),
             assistant(
                 model,
                 100,
                 0.5,
-                json!([call("b1", "bash", json!({"command": "cargo test -p x"}))]),
+                vec![call(
+                    "b1",
+                    "bash",
+                    json_object!("command" => "cargo test -p x"),
+                )],
             ),
-            result("b1", "bash", "failed\n[exit code 101]", false),
-            assistant(model, 50, 0.25, json!([call("r1", "rlm", json!({"code": CELL}))])),
-            result("r1", "rlm", "boom", true),
+            tool_result("b1", "bash", "failed\n[exit code 101]", false),
+            assistant(
+                model,
+                50,
+                0.25,
+                vec![call("r1", "rlm", json_object!("code" => CELL))],
+            ),
+            tool_result("r1", "rlm", "boom", true),
         ],
     );
+
     for (index, sha) in shas.iter().enumerate() {
         let call_id = format!("g{index}");
-        let command = json!({"command": format!("git show {sha} --stat")});
+        let command = json_object!("command" => format!("git show {sha} --stat"));
         append(
             &mut session,
             &[
-                assistant(model, 10, 0.0, json!([call(&call_id, "bash", command)])),
-                result(&call_id, "bash", "ok", false),
+                assistant(model, 10, 0.0, vec![call(&call_id, "bash", command)]),
+                tool_result(&call_id, "bash", "ok", false),
             ],
         );
     }
+
     append(
         &mut session,
         &[assistant(
             model,
             1,
             0.0,
-            json!([call("p1", "read", json!({"path": "/w/README.md"}))]),
+            vec![call(
+                "p1",
+                "read",
+                json_object!("path" => "/w/README.md"),
+            )],
         )],
     );
     session
@@ -105,12 +144,17 @@ fn work(store: &Store, id: &str, model: &str, shas: &[&str]) -> Session {
 const NOW: i64 = 1_800_000_000_000;
 
 #[test]
-fn telemetry_sync_is_incremental_and_reingests_an_appended_file() {
-    let store = Store::new();
-    let mut a = work(&store, "a", "m1", &["3f2a9c1d"]);
+fn sync_is_incremental_and_reingests() {
+    let store = Store::new("sync");
+    let mut session = work(&store, "a", "m1", &["3f2a9c1d"]);
     let mut db = store.db();
+
     let first = sync(&mut db, &store.roots, None, None, NOW).unwrap();
-    assert_eq!((first.scanned, first.ingested, first.skipped), (1, 1, 0), "{first:?}");
+    assert_eq!(
+        (first.scanned, first.ingested, first.skipped),
+        (1, 1, 0),
+        "{first:?}"
+    );
     let second = sync(&mut db, &store.roots, None, None, NOW).unwrap();
     assert_eq!(
         (second.scanned, second.ingested, second.skipped),
@@ -119,23 +163,36 @@ fn telemetry_sync_is_incremental_and_reingests_an_appended_file() {
     );
 
     let before = query::actions(&db, &QueryFilter::default()).unwrap().len();
-    append(&mut a, &[result("p1", "read", "readme", false)]);
+    append(&mut session, &[tool_result("p1", "read", "readme", false)]);
     let third = sync(&mut db, &store.roots, None, None, NOW).unwrap();
-    assert_eq!((third.ingested, third.skipped), (1, 0), "appended file re-ingested");
+    assert_eq!(
+        (third.ingested, third.skipped),
+        (1, 0),
+        "appended file re-ingested"
+    );
+
     let after = query::actions(&db, &QueryFilter::default()).unwrap();
-    assert_eq!(after.len(), before, "re-ingest replaces rows, never duplicates them");
+    assert_eq!(
+        after.len(),
+        before,
+        "re-ingest replaces rows, never duplicates them"
+    );
     let read = query::action(&db, "a:p1").unwrap().unwrap();
     assert_eq!(read.status, "ok", "the pending call is now paired");
-    let files: i64 = db
-        .query_row("SELECT COUNT(*) FROM ingested_files", [], |row| row.get(0))
+
+    let files = db
+        .query_row("SELECT COUNT(*) FROM ingested_files", &[], |row| {
+            row.get::<i64>(0)
+        })
+        .unwrap()
         .unwrap();
     assert_eq!(files, 1);
 }
 
 #[test]
-fn telemetry_pairs_calls_with_results_and_reads_exit_codes() {
-    let store = Store::new();
-    let _a = work(&store, "a", "m1", &[]);
+fn pairs_calls_and_reads_exit_codes() {
+    let store = Store::new("pairs");
+    let _session = work(&store, "a", "m1", &[]);
     let mut db = store.db();
     sync(&mut db, &store.roots, None, None, NOW).unwrap();
 
@@ -160,28 +217,41 @@ fn telemetry_pairs_calls_with_results_and_reads_exit_codes() {
     assert_eq!(rlm.error_text.as_deref(), Some("boom"));
 
     let pending = query::action(&db, "a:p1").unwrap().unwrap();
-    assert_eq!((pending.status.as_str(), pending.duration_ms), ("pending", None));
+    assert_eq!(
+        (pending.status.as_str(), pending.duration_ms),
+        ("pending", None)
+    );
 
     let sessions = query::sessions(&db, &QueryFilter::default()).unwrap();
     assert_eq!(sessions.len(), 1);
-    let s = &sessions[0];
-    assert_eq!((s.action_count, s.error_count, s.total_tokens), (3, 2, 151));
-    assert_eq!(s.model.as_deref(), Some("m1"));
+    let row = &sessions[0];
+    assert_eq!(
+        (row.action_count, row.error_count, row.total_tokens),
+        (3, 2, 151)
+    );
+    assert_eq!(row.model.as_deref(), Some("m1"));
 }
 
 #[test]
-fn telemetry_extracts_rlm_operations_and_groups_patterns() {
-    let store = Store::new();
-    let _a = work(&store, "a", "m1", &["3f2a9c1d", "9b8e7d6c5a"]);
-    let _b = work(&store, "b", "m1", &["0123abcd"]);
+fn extracts_rlm_ops_and_groups_patterns() {
+    let store = Store::new("patterns");
+    let _first = work(&store, "a", "m1", &["3f2a9c1d", "9b8e7d6c5a"]);
+    let _second = work(&store, "b", "m1", &["0123abcd"]);
     let mut db = store.db();
     sync(&mut db, &store.roots, None, None, NOW).unwrap();
 
     let ops: Vec<(String, Option<String>, Option<String>, String)> = query::timeline(&db, "a", None)
         .unwrap()
         .into_iter()
-        .filter(|a| a.kind == "rlm_op")
-        .map(|a| (a.tool_name, a.command, a.parent_action_id, a.status))
+        .filter(|action| action.kind == "rlm_op")
+        .map(|action| {
+            (
+                action.tool_name,
+                action.command,
+                action.parent_action_id,
+                action.status,
+            )
+        })
         .collect();
     let expected: Vec<(String, Option<String>, Option<String>, String)> = [
         ("bash", "git status --short"),
@@ -191,20 +261,41 @@ fn telemetry_extracts_rlm_operations_and_groups_patterns() {
         ("write", "/home/bryan/p/b.rs"),
     ]
     .into_iter()
-    .map(|(tool, command)| (tool.into(), Some(command.into()), Some("a:r1".into()), "error".into()))
+    .map(|(tool, command)| {
+        (
+            tool.into(),
+            Some(command.into()),
+            Some("a:r1".into()),
+            "error".into(),
+        )
+    })
     .collect();
     assert_eq!(ops, expected, "operations inherit the cell's status");
 
     let patterns = query::patterns(&db, &QueryFilter::default(), 2).unwrap();
     let show = patterns
         .iter()
-        .find(|p| p.normalized_command == "git show <hex> --stat")
+        .find(|pat| pat.normalized_command == "git show <hex> --stat")
         .expect("git show grouped across hashes and sessions");
-    assert_eq!((show.tool_name.as_str(), show.count, show.error_count), ("bash", 3, 0));
+    assert_eq!(
+        (show.tool_name.as_str(), show.count, show.error_count),
+        ("bash", 3, 0)
+    );
     assert_eq!(patterns[0].count, 3, "most frequent first");
-    let edit = patterns.iter().find(|p| p.tool_name == "edit").unwrap();
-    assert_eq!((edit.normalized_command.as_str(), edit.count), ("~/p/a.rs", 2));
-    assert!(query::patterns(&db, &QueryFilter::default(), 4).unwrap().is_empty());
+
+    let edit = patterns
+        .iter()
+        .find(|pat| pat.tool_name == "edit")
+        .unwrap();
+    assert_eq!(
+        (edit.normalized_command.as_str(), edit.count),
+        ("~/p/a.rs", 2)
+    );
+    assert!(
+        query::patterns(&db, &QueryFilter::default(), 4)
+            .unwrap()
+            .is_empty()
+    );
 
     let failed = query::actions(
         &db,
@@ -216,9 +307,10 @@ fn telemetry_extracts_rlm_operations_and_groups_patterns() {
         },
     )
     .unwrap();
-    let mut failed_ids: Vec<&str> = failed.iter().map(|a| a.id.as_str()).collect();
+    let mut failed_ids: Vec<&str> = failed.iter().map(|action| action.id.as_str()).collect();
     failed_ids.sort_unstable();
     assert_eq!(failed_ids, ["b:b1", "b:r1"]);
+
     let searched = query::actions(
         &db,
         &QueryFilter {
@@ -232,11 +324,12 @@ fn telemetry_extracts_rlm_operations_and_groups_patterns() {
 }
 
 #[test]
-fn telemetry_frozen_scope_never_changes_after_more_work() {
-    let store = Store::new();
-    let mut a = work(&store, "a", "m1", &["3f2a9c1d"]);
+fn frozen_scope_stays_stable_after_work() {
+    let store = Store::new("scope");
+    let mut session = work(&store, "a", "m1", &["3f2a9c1d"]);
     let mut db = store.db();
     sync(&mut db, &store.roots, None, None, NOW).unwrap();
+
     let scope = query::scope_freeze(&db, "before", Some("/w"), NOW).unwrap();
     assert_eq!(scope.session_ids, ["a"]);
     assert!(
@@ -248,30 +341,34 @@ fn telemetry_frozen_scope_never_changes_after_more_work() {
         scope: Some("before".into()),
         ..QueryFilter::default()
     };
-    let snapshot = |db: &rusqlite::Connection| {
+    let snapshot = |conn: &Connection| {
         (
-            query::summary(db, &filter).unwrap(),
-            query::sessions(db, &filter).unwrap(),
-            query::actions(db, &filter).unwrap(),
-            query::patterns(db, &filter, 1).unwrap(),
-            query::cost(db, &filter, CostGroupBy::Model).unwrap(),
+            query::summary(conn, &filter).unwrap(),
+            query::sessions(conn, &filter).unwrap(),
+            query::actions(conn, &filter).unwrap(),
+            query::patterns(conn, &filter, 1).unwrap(),
+            query::cost(conn, &filter, CostGroupBy::Model).unwrap(),
         )
     };
     let frozen = snapshot(&db);
     assert_eq!(frozen.0.sessions, 1);
     assert_eq!(frozen.0.pending, 0, "pending calls are outside every scope");
 
-    append(&mut a, &[result("p1", "read", "readme", false)]);
+    append(&mut session, &[tool_result("p1", "read", "readme", false)]);
     append(
-        &mut a,
+        &mut session,
         &[
             assistant(
                 "m2",
                 7,
                 1.0,
-                json!([call("n1", "bash", json!({"command": "git show 3f2a9c1d --stat"}))]),
+                vec![call(
+                    "n1",
+                    "bash",
+                    json_object!("command" => "git show 3f2a9c1d --stat"),
+                )],
             ),
-            result("n1", "bash", "[exit code 1]", false),
+            tool_result("n1", "bash", "[exit code 1]", false),
         ],
     );
     let _later = work(&store, "z", "m1", &["3f2a9c1d"]);
@@ -283,6 +380,7 @@ fn telemetry_frozen_scope_never_changes_after_more_work() {
         frozen,
         "scoped results are unchanged by later entries and sessions"
     );
+
     let everything = query::summary(&db, &QueryFilter::default()).unwrap();
     assert_eq!(everything.sessions, 2);
     assert!(everything.actions > frozen.0.actions);
@@ -298,10 +396,10 @@ fn telemetry_frozen_scope_never_changes_after_more_work() {
 }
 
 #[test]
-fn telemetry_cost_groups_by_model_and_session() {
-    let store = Store::new();
-    let _a = work(&store, "a", "m1", &[]);
-    let _b = work(&store, "b", "m2", &["3f2a9c1d"]);
+fn cost_groups_by_model_and_session() {
+    let store = Store::new("cost");
+    let _first = work(&store, "a", "m1", &[]);
+    let _second = work(&store, "b", "m2", &["3f2a9c1d"]);
     let mut db = store.db();
     sync(&mut db, &store.roots, None, None, NOW).unwrap();
 
@@ -309,10 +407,13 @@ fn telemetry_cost_groups_by_model_and_session() {
     let mut rows: Vec<(String, i64, i64)> = by_model
         .rows
         .iter()
-        .map(|r| (r.key.clone(), r.messages, r.total_tokens))
+        .map(|row| (row.key.clone(), row.messages, row.total_tokens))
         .collect();
     rows.sort();
-    assert_eq!(rows, [("m1".to_string(), 3, 151), ("m2".to_string(), 4, 161)]);
+    assert_eq!(
+        rows,
+        [("m1".to_string(), 3, 151), ("m2".to_string(), 4, 161)]
+    );
     assert_eq!(by_model.total_tokens, 312);
     assert!((by_model.total_cost - 1.5).abs() < 1e-9);
 
@@ -334,25 +435,35 @@ fn telemetry_cost_groups_by_model_and_session() {
 
 #[test]
 fn telemetry_exports_atel_events() {
-    let store = Store::new();
-    let _a = work(&store, "a", "m1", &["3f2a9c1d"]);
+    let store = Store::new("export");
+    let _session = work(&store, "a", "m1", &["3f2a9c1d"]);
     let mut db = store.db();
     sync(&mut db, &store.roots, None, None, NOW).unwrap();
+
     let target = store.dir.path().join("out/atel.sqlite");
     let filter = QueryFilter::default();
     let report = export_atel(&db, &target, &filter).unwrap();
-    assert_eq!(report.exported_events, query::actions(&db, &filter).unwrap().len());
+    assert_eq!(
+        report.exported_events,
+        query::actions(&db, &filter).unwrap().len()
+    );
 
-    let exported = rusqlite::Connection::open(&target).unwrap();
-    let (count, payload): (i64, String) = exported
+    let exported = Connection::open(&target).unwrap();
+    let (count, payload) = exported
         .query_row(
             "SELECT COUNT(*), (SELECT payload_json FROM events WHERE id = 'a:b1') FROM events",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            &[],
+            |row| Ok((row.get::<i64>(0)?, row.get::<String>(1)?)),
         )
+        .unwrap()
         .unwrap();
     assert_eq!(usize::try_from(count).unwrap(), report.exported_events);
-    assert_eq!(serde_json::from_str::<Value>(&payload).unwrap()["exit_code"], 101);
+    let parsed = parse(&payload).unwrap();
+    assert_eq!(
+        parsed.get("exit_code").and_then(JsonValue::as_i64),
+        Some(101)
+    );
+
     let again = export_atel(&db, &target, &filter).unwrap();
     assert_eq!(
         again.exported_events, report.exported_events,

@@ -1,6 +1,6 @@
 use chord_delta::{DeltaError, Draft, Seg};
 use durable::{ConversationId, Owner, SessionError};
-use serde_json::Value;
+use ultron_json::{JsonDecode, JsonEncode, JsonValue as Value};
 
 use crate::scheduler::{HarnessError, Result};
 
@@ -46,10 +46,10 @@ pub(crate) fn strict(value: Value) -> Value {
 }
 
 /// Serialize a value that always serializes.
-pub(crate) fn to_value<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("serializable")
+pub(crate) fn to_value<T: JsonEncode>(value: &T) -> Value {
+    value.to_json()
 }
 
-pub(crate) fn from_value<T: serde::de::DeserializeOwned>(value: Value, what: &str) -> Result<T> {
-    serde_json::from_value(value).map_err(|error| HarnessError::Error(format!("Malformed {what}: {error}")))
+pub(crate) fn from_value<T: JsonDecode>(value: Value, what: &str) -> Result<T> {
+    T::from_json(&value).map_err(|error| HarnessError::Error(format!("Malformed {what}: {error}")))
 }

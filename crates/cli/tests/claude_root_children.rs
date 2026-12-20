@@ -5,9 +5,10 @@
 //! socket with its one-time token (`child.finish`), its final reply is the task's result, and the end reaches the
 //! root as a `child_done` event at the top of its next rlm result.
 
+use crate::json_ext::JsonExt;
 use crate::executable_support;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -35,8 +36,8 @@ impl Server {
         loop {
             let mut text = String::new();
             assert!(self.stdout.read_line(&mut text).unwrap() > 0, "the server exited");
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::from_json_str(&text).unwrap();
+            if message.at("id") == id {
                 return message;
             }
         }
@@ -44,7 +45,7 @@ impl Server {
 
     fn cell(&mut self, id: u64, code: &str) -> String {
         let reply = self.call(id, "tools/call", json!({"name": "rlm", "arguments": {"code": code}}));
-        reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+        reply.at("result").at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 }
 
@@ -59,12 +60,12 @@ fn request(socket: &Path, request: Value) -> Value {
     writeln!(writer, "{request}").unwrap();
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).unwrap();
-    serde_json::from_str(&line).unwrap()
+    ultron_json::from_json_str(&line).unwrap()
 }
 
 #[test]
 fn claude_root_mcp_spawns_claude_code_children_and_relays_their_verdict() {
-    let dir = tempfile::Builder::new().prefix("ucc-").tempdir_in("/tmp").unwrap();
+    let dir = crate::test_temp::Builder::new().prefix("ucc-").tempdir_in("/tmp").unwrap();
     let root = dir.path();
     for sub in ["h", "a", "s", "r", "w", "bin", "tmp"] {
         std::fs::create_dir(root.join(sub)).unwrap();
@@ -119,7 +120,7 @@ fn claude_root_mcp_spawns_claude_code_children_and_relays_their_verdict() {
     let deadline = Instant::now() + HANG_GUARD;
     loop {
         let status = control(&socket, "status");
-        if status["result"]["pendingEvents"].as_u64().unwrap_or(0) >= 1 {
+        if status.at("result").at("pendingEvents").as_u64().unwrap_or(0) >= 1 {
             break;
         }
         assert!(Instant::now() < deadline, "the child never ended: {status}");
@@ -136,29 +137,29 @@ fn claude_root_mcp_spawns_claude_code_children_and_relays_their_verdict() {
         &socket,
         json!({"id": 2, "op": "inspect", "request": "usage.report", "payload": {}}),
     );
-    let usage = &report["result"]["usage"];
-    let subagents = &usage["lanes"]["subagents"];
+    let usage = report.at("result").at("usage").as_value();
+    let subagents = usage.at("lanes").at("subagents").as_value();
     assert_eq!(
-        (&subagents["input"], &subagents["output"], &subagents["totalTokens"]),
+        (subagents.at("input").as_value(), subagents.at("output").as_value(), subagents.at("totalTokens").as_value()),
         (&json!(3), &json!(2), &json!(5)),
         "{report}"
     );
-    let model = usage["models"]
+    let model = usage.at("models")
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["model"] == "claude-code/claude-opus-5-5")
+        .find(|m| m.at("model") == "claude-code/claude-opus-5-5")
         .unwrap_or_else(|| panic!("{report}"));
-    assert_eq!(model["totalTokens"], 5, "{report}");
+    assert_eq!(model.at("totalTokens"), 5, "{report}");
 
     let records: Vec<Value> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect();
     assert_eq!(records.len(), 1);
     let record = &records[0];
-    let args: Vec<&str> = record["args"]
+    let args: Vec<&str> = record.at("args")
         .as_array()
         .unwrap()
         .iter()
@@ -173,10 +174,10 @@ fn claude_root_mcp_spawns_claude_code_children_and_relays_their_verdict() {
     assert_eq!(value("--setting-sources"), "");
     assert!(args.contains(&"--dangerously-skip-permissions"));
     assert!(args.contains(&"--strict-mcp-config"));
-    let config: Value = serde_json::from_str(value("--mcp-config")).unwrap();
-    let ultron = &config["mcpServers"]["ultron"];
-    assert_eq!(ultron["command"], "/opt/ultron/bin/ultron");
-    let server_args: Vec<&str> = ultron["args"]
+    let config: Value = ultron_json::from_json_str(value("--mcp-config")).unwrap();
+    let ultron = config.at("mcpServers").at("ultron").as_value();
+    assert_eq!(ultron.at("command"), "/opt/ultron/bin/ultron");
+    let server_args: Vec<&str> = ultron.at("args")
         .as_array()
         .unwrap()
         .iter()
@@ -190,11 +191,11 @@ fn claude_root_mcp_spawns_claude_code_children_and_relays_their_verdict() {
         after("--parent-lane").starts_with("ultron.rlm-child."),
         "{server_args:?}"
     );
-    assert_eq!(ultron["env"][host::PARENT_TOKEN_ENV].as_str().unwrap().len(), 48);
-    assert_eq!(record["brief"], "please give a verdict");
-    assert_eq!(record["env_has_session"], false);
+    assert_eq!(ultron.at("env").at(host::PARENT_TOKEN_ENV).as_str().unwrap().len(), 48);
+    assert_eq!(record.at("brief"), "please give a verdict");
+    assert_eq!(record.at("env_has_session"), false);
     // The verdict was accepted from the token holder.
-    assert_eq!(record["finish"]["ok"], true, "{record}");
+    assert_eq!(record.at("finish").at("ok"), true, "{record}");
 
     drop(server.stdin);
     assert!(server.child.wait().unwrap().success());

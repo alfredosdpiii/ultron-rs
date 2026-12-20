@@ -12,11 +12,12 @@
 //! keeps the counters in memory and the next change tries again; a stored document in a format this build does not
 //! know is left as it is.
 
+use crate::json_ext::JsonExt;
 mod external_root;
 
 use crate::durable_store::{SharedSession, lock as lock_session};
 use jsrt::sync;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::Write;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -180,12 +181,12 @@ fn keep(map: &mut Value, key: &str, value: &str) {
     let Some(map) = map.as_object_mut() else {
         return;
     };
-    map.shift_remove(key);
+    map.remove(key);
     map.insert(key.to_string(), json!(value));
     let excess = map.len().saturating_sub(MAX_KEYS);
     let old: Vec<String> = map.keys().take(excess).cloned().collect();
     for key in old {
-        map.shift_remove(&key);
+        map.remove(&key);
     }
 }
 
@@ -229,7 +230,7 @@ impl SessionStats {
         }
         match read.map(|saved| read_stored(saved.as_ref())) {
             Ok(Stored::Document(mut stored)) => {
-                stored["root"] = state.document["root"].clone();
+                stored.set("root", state.document.at("root").clone());
                 state.document = stored;
             }
             Ok(Stored::Foreign) | Err(_) => state.foreign = true,
@@ -261,7 +262,7 @@ impl SessionStats {
 
     fn schedule(&self, state: &mut State) {
         state.dirty = true;
-        state.document["updatedAt"] = json!((self.shared.now)());
+        state.document.set("updatedAt", json!((self.shared.now)()));
         if state.timer || state.closed {
             return;
         }
@@ -291,16 +292,33 @@ impl SessionStats {
     pub fn cell(&self, lane: &str, code: &str, failed: bool, masked: usize) {
         let (apis, cells) = (cell_apis(code), stats_lane(lane));
         self.change(move |document| {
-            let cells = &mut document["cells"][cells];
-            add(&mut cells["count"], 1.0);
-            if failed {
-                add(&mut cells["failed"], 1.0);
+            let Some(cells) = document
+                .get_mut("cells")
+                .and_then(|c| c.get_mut(cells))
+            else {
+                return;
+            };
+            if let Some(count) = cells.get_mut("count") {
+                add(count, 1.0);
             }
-            for api in &apis {
-                let entry = &mut cells["apis"][*api];
-                add(entry, 1.0);
+            if failed
+                && let Some(f) = cells.get_mut("failed")
+            {
+                add(f, 1.0);
             }
-            add(&mut document["secretsMasked"], masked as f64);
+            if let Some(api_map) = cells.get_mut("apis").and_then(Value::as_object_mut) {
+                for api in &apis {
+                    if !api_map.contains_key(api) {
+                        api_map.insert((*api).to_string(), json!(0));
+                    }
+                    if let Some(entry) = api_map.get_mut(api) {
+                        add(entry, 1.0);
+                    }
+                }
+            }
+            if let Some(secrets) = document.get_mut("secretsMasked") {
+                add(secrets, masked as f64);
+            }
         });
     }
 
@@ -308,14 +326,18 @@ impl SessionStats {
     pub fn host_call(&self, kind: &str) {
         let kind = kind.to_string();
         self.change(move |document| {
-            let Some(calls) = document["hostCalls"].as_object_mut() else {
+            let Some(calls) = document.get_mut("hostCalls").and_then(Value::as_object_mut) else {
                 return;
             };
             if !calls.contains_key(&kind) && calls.len() >= MAX_KEYS {
                 return;
             }
-            let entry = calls.entry(kind.clone()).or_insert(json!(0));
-            add(entry, 1.0);
+            if !calls.contains_key(&kind) {
+                calls.insert(kind.clone(), json!(0));
+            }
+            if let Some(entry) = calls.get_mut(&kind) {
+                add(entry, 1.0);
+            }
         });
     }
 
@@ -326,23 +348,40 @@ impl SessionStats {
         let (blocked, unchecked) = (record.outcome == "blocked", record.outcome == "unchecked");
         let findings = matches!(record.outcome, "findings" | "unchecked");
         self.change(move |document| {
-            let Some(guards) = document["guards"].as_object_mut() else {
+            let Some(guards) = document.get_mut("guards").and_then(Value::as_object_mut) else {
                 return;
             };
-            let guard = guards.entry(name.clone()).or_insert_with(empty_guard);
-            add(&mut guard["ms"], count(Some(&json!(ms))));
+            if !guards.contains_key(&name) {
+                guards.insert(name.clone(), empty_guard());
+            }
+            let Some(guard) = guards.get_mut(&name) else {
+                return;
+            };
+            if let Some(v) = guard.get_mut("ms") {
+                add(v, count(Some(&json!(ms))));
+            }
             if before {
-                add(&mut guard["checks"], 1.0);
-                if blocked {
-                    add(&mut guard["blocked"], 1.0);
+                if let Some(v) = guard.get_mut("checks") {
+                    add(v, 1.0);
                 }
-                if unchecked {
-                    add(&mut guard["unchecked"], 1.0);
+                if blocked
+                    && let Some(v) = guard.get_mut("blocked")
+                {
+                    add(v, 1.0);
+                }
+                if unchecked
+                    && let Some(v) = guard.get_mut("unchecked")
+                {
+                    add(v, 1.0);
                 }
             } else {
-                add(&mut guard["afterChecks"], 1.0);
-                if findings {
-                    add(&mut guard["afterFindings"], 1.0);
+                if let Some(v) = guard.get_mut("afterChecks") {
+                    add(v, 1.0);
+                }
+                if findings
+                    && let Some(v) = guard.get_mut("afterFindings")
+                {
+                    add(v, 1.0);
                 }
             }
         });
@@ -353,24 +392,40 @@ impl SessionStats {
         let Some(kind) = classify_nudge(message) else {
             return;
         };
-        self.change(move |document| add(&mut document["nudges"][kind], 1.0));
+        self.change(move |document| {
+            if let Some(v) = document.get_mut("nudges").and_then(|n| n.get_mut(kind)) {
+                add(v, 1.0);
+            }
+        });
     }
 
     /// A tool call, model request or admission refused because a root's limit was hit.
     pub fn usage_limit_block(&self) {
-        self.change(|document| add(&mut document["usageLimitBlocks"], 1.0));
+        self.change(|document| {
+            if let Some(v) = document.get_mut("usageLimitBlocks") {
+                add(v, 1.0);
+            }
+        });
     }
 
     /// How `rlm.merge` ended for a worktree child.
     pub fn merge(&self, task_id: &str, status: &str) {
         let (task_id, status) = (task_id.to_string(), status.to_string());
-        self.change(move |document| keep(&mut document["merges"], &task_id, &status));
+        self.change(move |document| {
+            if let Some(v) = document.get_mut("merges") {
+                keep(v, &task_id, &status);
+            }
+        });
     }
 
     /// The model an `rlm.spawn` subagent ran on.
     pub fn child_model(&self, task_id: &str, model: &str) {
         let (task_id, model) = (task_id.to_string(), model.to_string());
-        self.change(move |document| keep(&mut document["childModels"], &task_id, &model));
+        self.change(move |document| {
+            if let Some(v) = document.get_mut("childModels") {
+                keep(v, &task_id, &model);
+            }
+        });
     }
 
     /// A turn of an external root began (Claude Code's UserPromptSubmit, or its first cell).
@@ -383,7 +438,11 @@ impl SessionStats {
             let now = (self.shared.now)();
             state.open_turns.insert(turn.to_string(), now);
         }
-        self.change(|document| add(&mut document["externalTurns"]["count"], 1.0));
+        self.change(|document| {
+            if let Some(v) = document.get_mut("externalTurns").and_then(|t| t.get_mut("count")) {
+                add(v, 1.0);
+            }
+        });
     }
 
     pub fn external_turn_ended(&self, turn: &str) {
@@ -394,7 +453,11 @@ impl SessionStats {
             };
             (self.shared.now)().saturating_sub(started)
         };
-        self.change(move |document| add(&mut document["externalTurns"]["wallMs"], elapsed as f64));
+        self.change(move |document| {
+            if let Some(v) = document.get_mut("externalTurns").and_then(|t| t.get_mut("wallMs")) {
+                add(v, elapsed as f64);
+            }
+        });
     }
 
     /// The counters as they are now, saved or not.

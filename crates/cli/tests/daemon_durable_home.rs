@@ -4,10 +4,11 @@
 //! replaced, `--list` lists them; `-p` / `--mode json` send to it; a client that goes away mid-run leaves the run
 //! going on the durable server, and the next client sees it.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use common::{HANG_GUARD, Home, assert_none_mentioning, text_reply};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -49,7 +50,7 @@ fn gated_provider(replies: Vec<String>, gate: PathBuf) -> (u16, Arc<Mutex<Vec<Va
                 reader.read_exact(&mut body).unwrap();
                 seen.lock()
                     .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    .push(ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null));
                 let end = Instant::now() + HANG_GUARD;
                 while i == 0 && !gate.exists() && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(10));
@@ -109,7 +110,7 @@ fn run(home: &Home, args: &[&str]) -> (i32, String, String) {
 fn json_run(home: &Home, args: &[&str]) -> Value {
     let (code, out, err) = run(home, args);
     assert_eq!(code, 0, "{err}");
-    serde_json::from_str(out.trim()).unwrap_or_else(|_| panic!("{out}"))
+    ultron_json::from_json_str(out.trim()).unwrap_or_else(|_| panic!("{out}"))
 }
 
 fn durable_dir(home: &Home) -> PathBuf {
@@ -176,11 +177,11 @@ fn cli_ultron_s_home_session_is_created_once_reused_replaced_and_listed() {
     assert_eq!((code, out.as_str()), (0, "answer 0\n"), "{err}");
     let first = home_id(&home);
     // A second client and a client after a server restart reuse it.
-    assert_eq!(json_run(&home, &["--mode", "json", "two"])["sessionId"], first.as_str());
+    assert_eq!(json_run(&home, &["--mode", "json", "two"]).at("sessionId"), first.as_str());
     stop(&home);
     let again = json_run(&home, &["--mode", "json", "three"]);
     assert_eq!(
-        (again["sessionId"].as_str(), again["text"].as_str()),
+        (again.at("sessionId").as_str(), again.at("text").as_str()),
         (Some(first.as_str()), Some("answer 2"))
     );
     let listed = daemon::catalog::list(&home.sessions());
@@ -192,7 +193,7 @@ fn cli_ultron_s_home_session_is_created_once_reused_replaced_and_listed() {
     assert!(third.to_string().contains("answer 1"), "{third}");
     // `--new` makes a fresh one home.
     let fresh = json_run(&home, &["--new", "--mode", "json", "four"]);
-    let second = fresh["sessionId"].as_str().unwrap().to_string();
+    let second = fresh.at("sessionId").as_str().unwrap().to_string();
     assert_ne!(second, first);
     assert_eq!(home_id(&home), second);
     let (code, out, _) = run(&home, &["--list"]);
@@ -208,7 +209,7 @@ fn cli_ultron_s_home_session_is_created_once_reused_replaced_and_listed() {
     assert!(rows[0][2].ends_with('Z'), "{out}");
     // `--session <id>` sends to another without moving home; with `--home` it becomes home.
     assert_eq!(
-        json_run(&home, &["--session", &first, "--mode", "json", "five"])["sessionId"],
+        json_run(&home, &["--session", &first, "--mode", "json", "five"]).at("sessionId"),
         first.as_str()
     );
     assert_eq!(home_id(&home), second);
@@ -220,7 +221,7 @@ fn cli_ultron_s_home_session_is_created_once_reused_replaced_and_listed() {
     stop(&home);
     std::fs::remove_file(session_file(&home, &first)).unwrap();
     let replaced = json_run(&home, &["--mode", "json", "seven"]);
-    let third_id = replaced["sessionId"].as_str().unwrap().to_string();
+    let third_id = replaced.at("sessionId").as_str().unwrap().to_string();
     assert!(third_id != first && third_id != second);
     assert_eq!(home_id(&home), third_id);
     stop(&home);
@@ -228,7 +229,7 @@ fn cli_ultron_s_home_session_is_created_once_reused_replaced_and_listed() {
 
 #[test]
 fn cli_ultron_s_client_gone_mid_run_leaves_the_run_going_and_the_next_client_sees_it() {
-    let gates = tempfile::tempdir().unwrap();
+    let gates = crate::test_temp::tempdir().unwrap();
     let gate = gates.path().join("gate");
     let (port, requests) = gated_provider(
         vec![text_reply("long answer"), text_reply("after answer")],
@@ -259,7 +260,7 @@ fn cli_ultron_s_client_gone_mid_run_leaves_the_run_going_and_the_next_client_see
     // The next client attaches to the same session and its turn follows the finished one.
     let next = json_run(&home, &["--mode", "json", "next"]);
     assert_eq!(
-        (next["sessionId"].as_str(), next["text"].as_str()),
+        (next.at("sessionId").as_str(), next.at("text").as_str()),
         (Some(id.as_str()), Some("after answer"))
     );
     let second = requests.lock().unwrap()[1].clone();
@@ -283,30 +284,30 @@ fn cli_ultron_s_continue_session_id_and_fork_select_other_sessions() {
     let replies = (0..6).map(|i| text_reply(&format!("answer {i}"))).collect();
     let provider = common::provider(replies, Duration::ZERO);
     let home = Home::new(provider.port);
-    let first = json_run(&home, &["--mode", "json", "one"])["sessionId"]
+    let first = json_run(&home, &["--mode", "json", "one"]).at("sessionId")
         .as_str()
         .unwrap()
         .to_string();
-    let second = json_run(&home, &["--new", "--mode", "json", "two"])["sessionId"]
+    let second = json_run(&home, &["--new", "--mode", "json", "two"]).at("sessionId")
         .as_str()
         .unwrap()
         .to_string();
     // `--session <id>` touches the first one last: `-c` continues it, the home stays the second.
     json_run(&home, &["--session", &first, "--mode", "json", "three"]);
     assert_eq!(
-        json_run(&home, &["-c", "--mode", "json", "four"])["sessionId"],
+        json_run(&home, &["-c", "--mode", "json", "four"]).at("sessionId"),
         first.as_str()
     );
     assert_eq!(home_id(&home), second);
     // `--session-id`: that session, created when it is missing.
     let named = "0193a000-0000-7000-8000-00000000c0de";
     assert_eq!(
-        json_run(&home, &["--session-id", named, "--mode", "json", "five"])["sessionId"],
+        json_run(&home, &["--session-id", named, "--mode", "json", "five"]).at("sessionId"),
         named
     );
     // `--fork <id>`: a new session copied from that one.
     let forked = json_run(&home, &["--fork", &first, "--mode", "json", "six"]);
-    let forked_id = forked["sessionId"].as_str().unwrap();
+    let forked_id = forked.at("sessionId").as_str().unwrap();
     assert!(
         ![first.as_str(), second.as_str(), named].contains(&forked_id),
         "{forked}"

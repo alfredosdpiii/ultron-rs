@@ -4,7 +4,7 @@
 //! and exits 0, so a missing server never blocks a prompt.
 
 use crate::control::{ControlClient, ServerQuery, control_dir, find_server};
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -99,18 +99,18 @@ pub fn run_hook(event: &str, socket: Option<PathBuf>, input: &str, var: &dyn Fn(
     run_hook_inner(event, socket, input, var).unwrap_or_default()
 }
 
-fn parse_hook_input(raw: &str) -> Option<Map<String, Value>> {
+fn parse_hook_input(raw: &str) -> Option<Map> {
     if raw.trim().is_empty() {
         return Some(Map::new());
     }
-    match serde_json::from_str::<Value>(raw).ok()? {
+    match ultron_json::parse(raw).ok()? {
         Value::Object(input) => Some(input),
         _ => Some(Map::new()),
     }
 }
 
 fn discover_hook_socket(
-    input: &Map<String, Value>,
+    input: &Map,
     var: &dyn Fn(&str) -> Option<String>,
     deadline: Instant,
 ) -> Option<PathBuf> {

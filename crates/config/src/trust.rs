@@ -1,16 +1,17 @@
-//! Project trust (`trust-manager.ts`, `project-trust.ts`): `<agent>/trust.json` maps canonical directories to
-//! `true`/`false`; a decision applies to every directory below it.
+//! Project trust (`trust-manager.ts`, `project-trust.ts`): `<agent>/trust.json`
+//! maps canonical directories to `true`/`false`; a decision applies to every
+//! directory below it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap, JsonValue};
 
 use crate::json::parse;
 use crate::lock::{SYNC, acquire};
 use crate::paths::{CONFIG_DIR_NAME, normalize};
 
-const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES: [&str; 8] = [
+const PROJECT_CONFIG_RESOURCES: [&str; 8] = [
     "settings.json",
     "mcp.json",
     "extensions",
@@ -54,8 +55,8 @@ pub fn parent_path(cwd: &Path) -> Option<PathBuf> {
 /// The choices of the trust prompt, in display order.
 pub fn trust_options(cwd: &Path, include_session_only: bool) -> Vec<TrustOption> {
     let path = normalize_cwd(cwd);
-    let update = |path: &Path, decision| TrustUpdate {
-        path: path.to_path_buf(),
+    let update = |target: &Path, decision| TrustUpdate {
+        path: target.to_path_buf(),
         decision,
     };
     let mut options = vec![TrustOption {
@@ -97,13 +98,13 @@ pub fn trust_options(cwd: &Path, include_session_only: bool) -> Vec<TrustOption>
     options
 }
 
-/// Whether `cwd` has project resources that need trust: a `.pi` entry, or any `.agents/skills` from `cwd` up to
-/// the root other than the user's own `~/.agents/skills`.
+/// Whether `cwd` has project resources that need trust: a `.pi` entry, or any
+/// `.agents/skills` from `cwd` up to the root other than `~/.agents/skills`.
 pub fn has_trust_requiring_project_resources(cwd: &Path, home: &Path) -> bool {
     let user_skills = normalize_cwd(home).join(".agents").join("skills");
     let mut dir = normalize_cwd(cwd);
     let config_dir = dir.join(CONFIG_DIR_NAME);
-    if TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES
+    if PROJECT_CONFIG_RESOURCES
         .iter()
         .any(|entry| config_dir.join(entry).exists())
     {
@@ -118,6 +119,15 @@ pub fn has_trust_requiring_project_resources(cwd: &Path, home: &Path) -> bool {
             Some(parent) => dir = parent.to_path_buf(),
             None => return false,
         }
+    }
+}
+
+fn nearest_decision(data: &JsonMap, mut dir: PathBuf) -> Option<(PathBuf, bool)> {
+    loop {
+        if let Some(JsonValue::Bool(decision)) = data.get(&dir.to_string_lossy()) {
+            return Some((dir, *decision));
+        }
+        dir = dir.parent()?.to_path_buf();
     }
 }
 
@@ -137,51 +147,45 @@ impl ProjectTrustStore {
         }
     }
 
-    fn with_lock<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    fn with_lock<T>(&self, func: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let dir = self.path.parent().expect("trust.json has a parent");
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir).map_err(|err| err.to_string())?;
         let mut lock = self.path.as_os_str().to_os_string();
         lock.push(".lock");
-        let _lock = acquire(Path::new(&lock), SYNC).map_err(|e| e.to_string())?;
-        f()
+        let _lock = acquire(Path::new(&lock), SYNC).map_err(|err| err.to_string())?;
+        func()
     }
 
-    fn read(&self) -> Result<Map<String, Value>, String> {
+    fn read(&self) -> Result<JsonMap, String> {
         let display = self.path.display();
         let content = match fs::read_to_string(&self.path) {
             Ok(content) => content,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-            Err(e) => return Err(format!("Failed to read trust store {display}: {e}")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(JsonMap::new()),
+            Err(err) => return Err(format!("Failed to read trust store {display}: {err}")),
         };
-        let parsed = parse(&content).map_err(|e| format!("Failed to read trust store {display}: {e}"))?;
-        let Value::Object(data) = parsed else {
+        let parsed = parse(&content)
+            .map_err(|err| format!("Failed to read trust store {display}: {err}"))?;
+        let JsonValue::Object(data) = parsed else {
             return Err(format!("Invalid trust store {display}: expected an object"));
         };
         for (key, value) in &data {
             if !(value.is_boolean() || value.is_null()) {
-                let key = Value::String(key.clone());
+                let shown_key = JsonValue::String(key.clone());
                 return Err(format!(
-                    "Invalid trust store {display}: value for {key} must be true, false, or null"
+                    "Invalid trust store {display}: value for {shown_key} \
+                     must be true, false, or null"
                 ));
             }
         }
         Ok(data)
     }
 
-    /// The nearest stored decision at or above `cwd`, with the directory it was stored for.
+    /// The nearest stored decision at or above `cwd`, with the directory it was
+    /// stored for.
     pub fn get_entry(&self, cwd: &Path) -> Result<Option<(PathBuf, bool)>, String> {
         self.with_lock(|| {
             let data = self.read()?;
-            let mut dir = normalize_cwd(cwd);
-            loop {
-                if let Some(Value::Bool(decision)) = data.get(&*dir.to_string_lossy()) {
-                    return Ok(Some((dir, *decision)));
-                }
-                match dir.parent() {
-                    Some(parent) => dir = parent.to_path_buf(),
-                    None => return Ok(None),
-                }
-            }
+            Ok(nearest_decision(&data, normalize_cwd(cwd)))
         })
     }
 
@@ -196,7 +200,7 @@ impl ProjectTrustStore {
         }])
     }
 
-    /// Apply the updates and rewrite the file with sorted keys and a trailing newline.
+    /// Apply updates and rewrite the file with sorted keys and trailing newline.
     pub fn set_many(&self, updates: &[TrustUpdate]) -> Result<(), String> {
         self.with_lock(|| {
             let mut data = self.read()?;
@@ -204,28 +208,32 @@ impl ProjectTrustStore {
                 let key = normalize_cwd(&update.path).to_string_lossy().into_owned();
                 match update.decision {
                     Some(decision) => data.insert(key, decision.into()),
-                    None => data.shift_remove(&key),
+                    None => data.remove(&key),
                 };
             }
             let mut keys: Vec<&String> = data.keys().collect();
             jsrt::utf16::sort(&mut keys);
-            let sorted: Map<String, Value> = keys.into_iter().map(|k| (k.clone(), data[k].clone())).collect();
-            let text = format!("{}\n", jsrt::json::stringify_pretty(&Value::Object(sorted)));
-            crate::paths::write_private(&self.path, &text).map_err(|e| e.to_string())
+            let sorted: JsonMap = keys
+                .into_iter()
+                .filter_map(|key| data.get(key).cloned().map(|val| (key.clone(), val)))
+                .collect();
+            let text = format!("{}\n", jsrt::json::stringify_pretty(&JsonValue::Object(sorted)));
+            crate::paths::write_private(&self.path, &text).map_err(|err| err.to_string())
         })
     }
 }
 
-/// Outcome of `resolveProjectTrusted` before extensions and the interactive prompt.
+/// Outcome of `resolveProjectTrusted` before extensions and the interactive
+/// prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustResolution {
     Trusted(bool),
-    /// No stored decision and `defaultProjectTrust` is `ask`: show the prompt (or refuse without a UI).
+    /// No stored decision and `defaultProjectTrust` is `ask`.
     Ask,
 }
 
-/// `resolveProjectTrusted` without project-trust extensions: override, then "nothing to trust", then the stored
-/// decision, then `defaultProjectTrust`.
+/// `resolveProjectTrusted` without project-trust extensions: override, then
+/// "nothing to trust", then the stored decision, then `defaultProjectTrust`.
 pub fn resolve_project_trusted(
     cwd: &Path,
     home: &Path,
@@ -249,15 +257,12 @@ pub fn resolve_project_trusted(
     })
 }
 
-/// Set (`1` or `0`) in a session worker's environment by a run with `--approve` / `--no-approve` (`-a` / `-na`):
-/// the run's project trust override, which [`worker_project_trusted`] answers with.
+/// Set (`1` or `0`) in a session worker's environment by `--approve` /
+/// `--no-approve` (`-a` / `-na`).
 pub const TRUST_OVERRIDE_ENV: &str = "__ULTRON_PROJECT_TRUST";
 
-/// `workerProjectTrusted` (worker-settings.ts): whether a session worker loads the project's settings and
-/// resources. A project without trust-requiring resources is trusted; else the saved `/trust` decision for `cwd`;
-/// else `defaultProjectTrust` (global only) is not "never" ("ask" cannot prompt in a worker, so it trusts). A trust
-/// store that cannot be read (held lock, torn or invalid `trust.json`) fails closed: the decision stored there may
-/// be "do not trust", so the project is not trusted.
+/// `workerProjectTrusted`: whether a session worker loads the project's
+/// settings and resources. Fails closed if the trust store cannot be read.
 pub fn worker_project_trusted(cwd: &Path, agent_dir: &Path, home: &Path) -> bool {
     match std::env::var(TRUST_OVERRIDE_ENV).as_deref() {
         Ok("1") => return true,
@@ -275,5 +280,6 @@ pub fn worker_project_trusted(cwd: &Path, agent_dir: &Path, home: &Path) -> bool
             return false;
         }
     }
-    crate::settings::SettingsManager::create(cwd, agent_dir, false).default_project_trust() != "never"
+    crate::settings::SettingsManager::create(cwd, agent_dir, false).default_project_trust()
+        != "never"
 }

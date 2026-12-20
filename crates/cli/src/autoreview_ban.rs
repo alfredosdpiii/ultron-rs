@@ -5,7 +5,7 @@
 use review::ban::{
     ALL, BanList, add_ban, describe_key, normalize_login, remove_ban, same_login, valid_account_key, valid_login,
 };
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 use crate::Env;
 
@@ -54,7 +54,7 @@ pub fn summary(list: &BanList) -> String {
     }
 }
 
-fn read_ban_map(settings: &config::settings::SettingsManager) -> Map<String, Value> {
+fn read_ban_map(settings: &config::settings::SettingsManager) -> Map {
     match settings
         .global_settings()
         .get("autoreview")
@@ -65,7 +65,7 @@ fn read_ban_map(settings: &config::settings::SettingsManager) -> Map<String, Val
     }
 }
 
-fn unchanged_ban_result(ban: Map<String, Value>, login: &str, target: &str, add: bool) -> Result<String, Refused> {
+fn unchanged_ban_result(ban: Map, login: &str, target: &str, add: bool) -> Result<String, Refused> {
     if add {
         return Ok(format!("{login} is already banned for {target}"));
     }

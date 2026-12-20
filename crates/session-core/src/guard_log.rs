@@ -5,7 +5,7 @@
 //! write errors are ignored.
 
 use host::file_hooks::{GuardRecord, OnRecord};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ pub const LOKI_LOG_ENV: &str = "ULTRON_LOKI_LOG";
 fn log_line(at: u64, record: &GuardRecord) -> String {
     let mut line = json!({ "at": at });
     if let (Value::Object(line), Value::Object(fields)) = (&mut line, record.to_json()) {
-        line.extend(fields);
+        for (k, v) in fields { line.insert(k, v); }
     }
     format!("{line}\n")
 }
@@ -86,7 +86,7 @@ pub fn loki_setup(config: &crate::compose::Config) {
     let record = setup_record(mode, python.as_deref(), started.elapsed().as_millis() as u64);
     let mut line = json!({ "at": jsrt::date::now_ms() as u64 });
     if let (Value::Object(line), Value::Object(fields)) = (&mut line, record) {
-        line.extend(fields);
+        for (k, v) in fields { line.insert(k, v); }
     }
     append(&target, &format!("{line}\n"));
 }

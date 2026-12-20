@@ -12,9 +12,9 @@ use support::Sent;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneCommand, LaneEvent, SessionListing, SessionOpened};
-use serde_json::json;
-use tui::KeybindingsManager;
-use tui::strip_terminal_sequences;
+
+use tui::keybindings::KeybindingsManager;
+use tui::utils::strip_terminal_sequences;
 
 const W: usize = 80;
 const H: usize = 40;
@@ -308,7 +308,7 @@ fn interactive_mouse_press_in_selector_search_lines_moves_their_cursor() {
 /// steps (text rows) take none.
 #[test]
 fn interactive_mouse_click_in_the_bug_report_editor_moves_its_cursor() {
-    use tui::{MouseButton, MouseEvent, MouseEventType};
+    use tui::mouse::{MouseButton, MouseEvent, MouseEventType};
     let theme = support::dark_theme();
     let mut flow = interactive::bug_report::BugFlow::new(
         theme,

@@ -4,10 +4,11 @@
 //! fixes it, and the saved SVG is checked. The default suite never runs node; the opt-in real-node test in
 //! tests/diagram.rs (`ULTRON_MERMAID_TEST_NODE=1`) runs the same check on Pele's live output.
 
+use crate::common::JsonExt;
 use kernel::{HostHandler, Signal};
 use kernel_apis::KernelApis;
-use resvg::usvg::fontdb;
-use serde_json::{Map, Value, json};
+use session_core::diagram::raster::FontDatabase;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::diagram::contrast::{
     LabelColor, contrast, ensure_contrast_report, label_backdrops, parse_rgb, readable_color,
 };
@@ -19,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn samples() -> Vec<Value> {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/diagrams.json")).unwrap();
-    fixture["samples"].as_array().unwrap().clone()
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/diagrams.json")).unwrap();
+    fixture.at("samples").as_array().unwrap().clone()
 }
 
 fn palette(theme: &str) -> DiagramPalette {
@@ -29,12 +30,12 @@ fn palette(theme: &str) -> DiagramPalette {
 
 /// A temp root with a fake `node` that prints `$HOME/answer.json`.
 struct Setup {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     root: PathBuf,
 }
 
 fn setup() -> Setup {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     for sub in ["bin", "home", "cwd", "agent"] {
         std::fs::create_dir_all(root.join(sub)).unwrap();
@@ -57,7 +58,7 @@ impl Setup {
 
     fn render_with(&self, sample: &Value, setting: &str, custom_dir: &Path) -> String {
         let custom_dir = custom_dir.to_path_buf();
-        let answer = json!({"ok": true, "type": sample["type"], "svg": sample["svg"]});
+        let answer = json!({"ok": true, "type": sample.at("type"), "svg": sample.at("svg")});
         std::fs::write(self.root.join("home/answer.json"), answer.to_string()).unwrap();
         let setting = setting.to_string();
         let show: ShowDiagram = Arc::new(|_| Ok(()));
@@ -74,18 +75,18 @@ impl Setup {
                 custom_dir: custom_dir.clone(),
             }),
             show,
-            fonts: Some(Arc::new(fontdb::Database::new())),
+            fonts: Some(Arc::new(FontDatabase::new())),
             timeout: Duration::from_secs(120),
         };
-        let apis = KernelApis::new(Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| {
+        let apis = KernelApis::new(Arc::new(|kind: &str, _: Map, _: &Signal| {
             Err(format!("unhandled {kind}"))
         }))
         .with(Arc::new(DiagramModule::new(config)));
-        let payload = json!({"text": sample["text"], "show": false});
+        let payload = json!({"text": sample.at("text"), "show": false});
         let result = apis
             .handle("diagram.mermaid", payload.as_object().unwrap().clone(), &Signal::new())
             .unwrap();
-        std::fs::read_to_string(result["svg_path"].as_str().unwrap()).unwrap()
+        std::fs::read_to_string(result.at("svg_path").as_str().unwrap()).unwrap()
     }
 }
 
@@ -114,12 +115,12 @@ fn diagram_contrast_every_label_of_every_kind_is_readable_in_both_themes() {
     for theme in ["dark", "light"] {
         let palette = palette(theme);
         for sample in samples() {
-            let kind = sample["type"].as_str().unwrap().to_string();
+            let kind = sample.at("type").as_str().unwrap().to_string();
             let saved = s.render(&sample, theme);
             let labels = label_backdrops(&saved, &palette);
             assert!(!labels.is_empty(), "{theme} {kind}: no labels found");
             assert_eq!(failing(&labels), Vec::<String>::new(), "{theme} {kind}");
-            let unfixed = label_backdrops(&flatten_svg(sample["svg"].as_str().unwrap(), &palette), &palette);
+            let unfixed = label_backdrops(&flatten_svg(sample.at("svg").as_str().unwrap(), &palette), &palette);
             for label in failing(&unfixed) {
                 before.push(format!("{theme} {kind}: {label}"));
             }
@@ -149,8 +150,8 @@ fn diagram_contrast_dark_percentages_on_dark_slices_get_the_text_colour() {
     let s = setup();
     let custom = s.root.join("themes");
     std::fs::create_dir_all(&custom).unwrap();
-    let mut json: Value = serde_json::from_str(include_str!("../../theme/src/dark.json")).unwrap();
-    json["name"] = json!("midnight");
+    let mut json: Value = ultron_json::from_json_str(include_str!("../../theme/src/dark.json")).unwrap();
+    json.set("name", json!("midnight"));
     for (token, color) in [
         ("accent", "#1f3a68"),
         ("success", "#1d4d2b"),
@@ -161,13 +162,13 @@ fn diagram_contrast_dark_percentages_on_dark_slices_get_the_text_colour() {
         ("mdHeading", "#4a3a10"),
         ("syntaxType", "#174848"),
     ] {
-        json["colors"][token] = json!(color);
+        json.get_mut("colors").unwrap().set(token, json!(color));
     }
     std::fs::write(custom.join("midnight.json"), json.to_string()).unwrap();
     let palette = select_palette("auto", Some("midnight"), None, &custom).unwrap();
     assert_eq!(palette.get("--pele-series-1"), Some("#1f3a68"));
-    let pie = samples().into_iter().find(|s| s["type"] == "pie").unwrap();
-    let unfixed = label_backdrops(&flatten_svg(pie["svg"].as_str().unwrap(), &palette), &palette);
+    let pie = samples().into_iter().find(|s| s.at("type").as_str() == Some("pie")).unwrap();
+    let unfixed = label_backdrops(&flatten_svg(pie.at("svg").as_str().unwrap(), &palette), &palette);
     let dark_on_dark = unfixed
         .iter()
         .filter(|l| l.drawn == (0x18, 0x18, 0x1e) && contrast(l.drawn, l.backdrop) < 2.0)
@@ -186,7 +187,7 @@ fn diagram_contrast_dark_percentages_on_dark_slices_get_the_text_colour() {
 #[test]
 fn diagram_contrast_pie_percentages_contrast_with_their_own_slice() {
     let s = setup();
-    let pie = samples().into_iter().find(|s| s["type"] == "pie").unwrap();
+    let pie = samples().into_iter().find(|s| s.at("type").as_str() == Some("pie")).unwrap();
     for theme in ["dark", "light"] {
         let saved = s.render(&pie, theme);
         // The slices: (start angle, end angle, fill) from `M0,0Lx1,y1A... x2,y2Z`, clockwise from 12 o'clock.

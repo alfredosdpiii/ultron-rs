@@ -9,7 +9,7 @@
 /// `reviewPrompt`: the model-facing prompt for `/review <args>`.
 pub fn review_prompt(args: &str) -> String {
     let trimmed = jsrt::string::trim(args);
-    let literal = serde_json::to_string(trimmed).unwrap_or_else(|_| "\"\"".into());
+    let literal = ultron_json::to_json_string(&trimmed);
     let mut lines = vec![
         if trimmed.is_empty() {
             "/review".to_string()

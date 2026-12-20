@@ -1,10 +1,11 @@
 //! Interactive TUI helper operations: session import/export/share, credentials, trust, debug log, and plugins.
 
+use crate::json_ext::JsonExt;
 use super::PI_AGENT_DIR_ENV;
 use crate::Env;
 use crate::client::session::SessionLink as Link;
 use interactive::lane::{BashResult, LaneEvent, ModelInfo, PromptImage, SessionListing};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::sync::Arc;
 
@@ -22,13 +23,13 @@ pub fn import_pi(link: &Link, path: &str) -> LaneEvent {
         Ok(result) => result,
         Err(error) => return LaneEvent::Status(format!("Error: Failed to import session: {error}")),
     };
-    let session_id = result["session"]["sessionId"].as_str().unwrap_or_default().to_string();
-    let imported = if result["alreadyImported"] == true {
+    let session_id = result.at("session").at("sessionId").as_str().unwrap_or_default().to_string();
+    let imported = if result.at("alreadyImported").as_bool() == Some(true) {
         format!("Already imported as session {session_id}")
     } else {
         format!(
             "Imported {} entries from {path} as session {session_id}",
-            result["imported"].as_u64().unwrap_or(0)
+            result.at("imported").as_u64().unwrap_or(0)
         )
     };
     let current = session_id == link.session_id();
@@ -53,16 +54,16 @@ pub(super) fn image_values(images: Vec<PromptImage>) -> Vec<Value> {
 }
 
 pub(super) fn model_info(model: &Value) -> ModelInfo {
-    if let Ok(model) = serde_json::from_value::<ai::Model>(model.clone()) {
+    if let Ok(model) = <ai::Model as ultron_json::JsonDecode>::from_json(model) {
         return catalog_info(&model);
     }
     ModelInfo {
-        provider: model["provider"].as_str().unwrap_or_default().to_string(),
-        id: model["id"].as_str().unwrap_or_default().to_string(),
-        name: model["name"].as_str().unwrap_or_default().to_string(),
-        api: model["api"].as_str().unwrap_or_default().to_string(),
-        reasoning: model["reasoning"] == true,
-        context_window: model["contextWindow"].as_u64().unwrap_or(0),
+        provider: model.at("provider").as_str().unwrap_or_default().to_string(),
+        id: model.at("id").as_str().unwrap_or_default().to_string(),
+        name: model.at("name").as_str().unwrap_or_default().to_string(),
+        api: model.at("api").as_str().unwrap_or_default().to_string(),
+        reasoning: model.at("reasoning").as_bool() == Some(true),
+        context_window: model.at("contextWindow").as_u64().unwrap_or(0),
         thinking_levels: Vec::new(),
     }
 }
@@ -122,7 +123,7 @@ pub(super) fn session_call(link: &Link, service: &str, member: &str, args: Value
 /// `/trust`: the worker's `readSettings` and the trust choices for its cwd (`getProjectTrustOptions`).
 pub(super) fn read_trust(link: &Link) -> Result<interactive::trust_selector::TrustView, String> {
     let read = session_call(link, protocol::names::SESSION_CONTROL, "readSettings", json!([]))?.unwrap_or_default();
-    let cwd = read["cwd"].as_str().unwrap_or_default().to_string();
+    let cwd = read.at("cwd").as_str().unwrap_or_default().to_string();
     let display = |p: &std::path::Path| p.display().to_string();
     let choices = config::trust::trust_options(std::path::Path::new(&cwd), false)
         .into_iter()
@@ -136,10 +137,10 @@ pub(super) fn read_trust(link: &Link) -> Result<interactive::trust_selector::Tru
     Ok(interactive::trust_selector::TrustView {
         cwd,
         choices,
-        saved: read["savedTrust"]["path"]
+        saved: read.at("savedTrust").at("path")
             .as_str()
-            .map(|path| (path.to_string(), read["savedTrust"]["decision"] == true)),
-        project_trusted: read["projectTrusted"] == true,
+            .map(|path| (path.to_string(), read.at("savedTrust").at("decision").as_bool() == Some(true))),
+        project_trusted: read.at("projectTrusted").as_bool() == Some(true),
     })
 }
 
@@ -181,7 +182,7 @@ pub(super) fn write_debug_log(
             daemon::session_control::platform(),
             std::process::id()
         ),
-        cwd: std::env::current_dir().map_or_default(|d| d.display().to_string()),
+        cwd: std::env::current_dir().map_or_else(|_| String::new(), |d| d.display().to_string()),
         server_id: Some(server_id),
         transport: Some(link.remote_route().map_or("unix", |r| r.transport()).into()),
         socket_path: match link.remote_route() {
@@ -248,9 +249,9 @@ pub(super) fn reload_plugins(link: &Link) -> Result<(), String> {
 }
 
 fn check_gh_auth() -> Result<(), String> {
-    let auth = std::process::Command::new("gh")
+    let auth = proc_shim::command::Command::new("gh")
         .args(["auth", "status"])
-        .stdin(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
         .output();
     match auth {
         Err(_) => Err("Error: GitHub CLI (gh) is not installed. Install it from https://cli.github.com/".into()),
@@ -276,8 +277,8 @@ fn parse_gist_output(out: &signals::child::Output, env: &Env) -> Result<String, 
     let preview = crate::export_html::share_viewer_url(&|k| (env.var)(k), gist_id);
     Ok(format!(
         "Share URL: {}\nGist: {}",
-        tui::hyperlink(&preview, &preview),
-        tui::hyperlink(&gist_url, &gist_url)
+        tui::image::hyperlink(&preview, &preview),
+        tui::image::hyperlink(&gist_url, &gist_url)
     ))
 }
 
@@ -329,11 +330,11 @@ pub(super) fn share_session(
 /// `gh gist create --public=false <file>`, killed when `cancel` aborts (`None` then).
 fn gist_create(file: &std::path::Path, cancel: &kernel::Signal) -> std::io::Result<Option<signals::child::Output>> {
     let out = cancel.run_child(
-        std::process::Command::new("gh")
+        proc_shim::command::Command::new("gh")
             .args(["gist", "create", "--public=false"])
             .arg(file)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped()),
+            .stdout(proc_shim::command::Stdio::piped())
+            .stderr(proc_shim::command::Stdio::piped()),
         None,
         signals::child::Bound::default(),
     )?;
@@ -356,7 +357,7 @@ pub(super) fn credentials_saved(
         "{done}. Reloading the Session's credentials…"
     )));
     send(LaneEvent::Catalog(catalog(env)));
-    let model = link.op(&Op::Describe).ok().flatten().map(|d| model_info(&d["model"]));
+    let model = link.op(&Op::Describe).ok().flatten().map(|d| model_info(d.at("model")));
     let hint = match model {
         None => format!(". Use /model to select one of {name}'s models"),
         Some(m) if m.id.is_empty() => format!(". Use /model to select one of {name}'s models"),
@@ -492,7 +493,7 @@ pub fn login_options(env: &Env, auth: &std::path::Path) -> Vec<interactive::sele
         .list()
         .unwrap_or_default()
         .into_iter()
-        .map(|(id, c)| (id, c["type"].as_str().unwrap_or("api_key").to_string()))
+        .map(|(id, c)| (id, c.at("type").as_str().unwrap_or("api_key").to_string()))
         .collect();
     let source = ai::env::EnvSource {
         lookup: &*env.var,
@@ -560,11 +561,11 @@ pub(super) fn start_call(
 
 pub(super) fn bash_result(value: &Value) -> BashResult {
     BashResult {
-        output: value["output"].as_str().unwrap_or_default().to_string(),
-        exit_code: value["exitCode"].as_i64(),
-        cancelled: value["cancelled"] == true,
-        truncated: value["truncated"] == true,
-        full_output_path: value["fullOutputPath"].as_str().map(str::to_string),
+        output: value.at("output").as_str().unwrap_or_default().to_string(),
+        exit_code: value.at("exitCode").as_i64(),
+        cancelled: value.at("cancelled").as_bool() == Some(true),
+        truncated: value.at("truncated").as_bool() == Some(true),
+        full_output_path: value.at("fullOutputPath").as_str().map(str::to_string),
     }
 }
 
@@ -579,7 +580,7 @@ pub(super) fn fork_to(link: &mut Link, fork_path: Value) -> Result<(), String> {
 }
 
 fn session_file_stem(described: &Value, session_id: &str) -> String {
-    described["sessionFile"]
+    described.at("sessionFile")
         .as_str()
         .and_then(|f| std::path::Path::new(f).file_name())
         .map_or_else(
@@ -612,11 +613,11 @@ pub(super) fn export_session(
     let read = link.op(&Op::Entries { since: None })?.unwrap_or_default();
     let described = link.op(&Op::Describe)?.unwrap_or_default();
     let session_id = link.session_id();
-    let entries = read["entries"].as_array().cloned().unwrap_or_default();
+    let entries = read.at("entries").as_array().cloned().unwrap_or_default();
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let timestamp = entries
         .first()
-        .and_then(|e| e["timestamp"].as_str())
+        .and_then(|e| e.at("timestamp").as_str())
         .map_or_else(|| jsrt::date::iso_string(jsrt::date::now_ms()), str::to_string);
     let header = json!({"type": "session", "version": 3, "id": session_id, "timestamp": timestamp,
         "cwd": cwd.display().to_string()});
@@ -624,7 +625,7 @@ pub(super) fn export_session(
         return export_jsonl(&cwd, path, &header, &entries);
     }
     let stem = session_file_stem(&described, &session_id);
-    let data = json!({"header": header, "entries": entries, "leafId": read["leafId"]});
+    let data = json!({"header": header, "entries": entries, "leafId": read.at("leafId")});
     let html = crate::export_html::export_page(&data, theme, env)?;
     let path = config::paths::normalize(
         &cwd.join(output.map_or_else(|| format!("ultron-session-{stem}.html"), str::to_string)),
@@ -636,7 +637,7 @@ pub(super) fn export_session(
 /// `/usage`: the session report of the session's file (`renderSessionReport`), as `ultron usage` prints it.
 pub(super) fn usage_report(link: &Link, env: &Env) -> Result<String, String> {
     let described = link.op(&Op::Describe)?.unwrap_or_default();
-    let file = described["sessionFile"]
+    let file = described.at("sessionFile")
         .as_str()
         .ok_or("The Session worker returned no session report")?;
     let log = usage::log::read_session_log(std::path::Path::new(file)).map_err(|e| e.message().to_string())?;

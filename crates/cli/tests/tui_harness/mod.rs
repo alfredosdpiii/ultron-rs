@@ -1,7 +1,8 @@
 //! The tmux harness of the interactive TUI tests: the scripted Anthropic SSE server, screen normalization, private
 //! temp dirs, one TUI process per tmux server.
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -26,21 +27,21 @@ pub struct Reply {
 pub fn sse(events: &[Value]) -> Vec<String> {
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
 /// An Anthropic text reply (`text()` of the generator).
 pub fn text_reply(text: &str) -> Reply {
-    let start = serde_json::json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 10, "output_tokens": 1}}});
+    let start = json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5", "content": [], "stop_reason": null, "usage": {"input_tokens": 10, "output_tokens": 1}}});
     Reply {
         chunks: sse(&[
             start,
-            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-            serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
-            serde_json::json!({"type": "content_block_stop", "index": 0}),
-            serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
-            serde_json::json!({"type": "message_stop"}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            json!({"type": "message_stop"}),
         ]),
         hold_after: None,
     }
@@ -623,18 +624,18 @@ fn pids_in(root: &Path) -> Vec<u32> {
 }
 
 pub fn replies(scenario: &Value) -> Vec<Reply> {
-    scenario["replies"]
+    scenario.at("replies")
         .as_array()
         .unwrap()
         .iter()
         .map(|r| Reply {
-            chunks: r["chunks"]
+            chunks: r.at("chunks")
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|c| c.as_str().unwrap().to_string())
                 .collect(),
-            hold_after: r["holdAfter"].as_u64().map(|n| n as usize),
+            hold_after: r.at("holdAfter").as_u64().map(|n| n as usize),
         })
         .collect()
 }

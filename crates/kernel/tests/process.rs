@@ -1,33 +1,36 @@
-//! Process-level tests: the Rust supervisor drives the real runtime.py. Expectations are ported from the TypeScript
-//! kernel tests (packages/coding-agent/test/ultron-kernel*.test.ts) with their literal values.
+//! Process-level tests driving the real `runtime.py` through `Kernel`.
 
-use kernel::{ExecutionResult, HostHandler, Kernel, KernelError, KernelOptions, LimitOverrides, Signal, Status};
-use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use kernel::{
+    ExecutionResult, HostHandler, Kernel, KernelError, KernelOptions, LimitOverrides, Signal,
+    Status,
+};
+use ultron_json::{JsonMap, JsonValue};
+
+use crate::common::{TempDir, clean_test_env, json_arr, json_obj, runtime_path, test_options};
+
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
-
-fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
-}
+const HANG_GUARD: Duration = Duration::from_secs(120);
 
 fn null_handler() -> Arc<dyn HostHandler> {
-    Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null))
+    Arc::new(|_: &str, _: JsonMap, _: &Signal| Ok(JsonValue::Null))
 }
 
 fn options() -> KernelOptions {
-    crate::test_options(env!("CARGO_MANIFEST_DIR"), runtime())
+    test_options(env!("CARGO_MANIFEST_DIR"), runtime_path())
 }
 
-fn kernel_with(mut options: KernelOptions, handler: Arc<dyn HostHandler>) -> Kernel {
-    if options.base_env.is_none() {
-        options.base_env = Some(crate::clean_test_env());
+fn kernel_with(mut opts: KernelOptions, handler: Arc<dyn HostHandler>) -> Kernel {
+    if opts.base_env.is_none() {
+        opts.base_env = Some(clean_test_env());
     }
-    Kernel::new(options, handler).expect("kernel options")
+    Kernel::new(opts, handler).expect("kernel options")
 }
 
 fn kernel() -> Kernel {
@@ -40,7 +43,6 @@ fn run(kernel: &Kernel, code: &str) -> ExecutionResult {
         .unwrap_or_else(|error| panic!("{code}: {error}"))
 }
 
-/// The result text of a cell that must succeed.
 fn value(kernel: &Kernel, code: &str) -> String {
     let result = run(kernel, code);
     assert_eq!(result.status, Status::Ok, "{code}: {result:?}");
@@ -56,19 +58,17 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|stat| !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'))
 }
 
-/// A hang guard, never a timing expectation: every wait in these tests is for a condition.
-const HANG_GUARD: Duration = Duration::from_secs(120);
-
-/// Polls `ready` until it holds; panics only after the hang guard.
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "{what}: not reached in {HANG_GUARD:?}");
+        assert!(
+            Instant::now() < deadline,
+            "{what}: not reached in {HANG_GUARD:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-/// Whether `pid` ends (or is a zombie) within the hang guard.
 fn gone(pid: u32) -> bool {
     let deadline = Instant::now() + HANG_GUARD;
     loop {
@@ -82,7 +82,6 @@ fn gone(pid: u32) -> bool {
     }
 }
 
-/// A gate the test opens once; handlers block on it.
 #[derive(Default)]
 struct Gate(Mutex<bool>, Condvar);
 
@@ -91,21 +90,22 @@ impl Gate {
         *self.0.lock().unwrap() = true;
         self.1.notify_all();
     }
+
     fn wait(&self) {
         let open = self.0.lock().unwrap();
         drop(self.1.wait_while(open, |open| !*open).unwrap());
     }
 }
 
-// ultron-kernel.test.ts: "preserves Python state and returns host replies and Python errors"
 #[test]
-fn kernel_preserves_state_and_returns_host_replies_and_python_errors() {
-    let handler: Arc<dyn HostHandler> = Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| {
-        if kind == "agents.list" {
-            return Ok(json!([{"id": "identity"}]));
-        }
-        Err("Unknown request".to_string())
-    });
+fn preserves_state_and_host_replies() {
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(|kind: &str, _: JsonMap, _: &Signal| {
+            if kind == "agents.list" {
+                return Ok(json_arr([json_obj([("id", JsonValue::from("identity"))])]));
+            }
+            Err("Unknown request".to_string())
+        });
     let kernel = kernel_with(options(), handler);
     let first = run(&kernel, "answer = 42\nprint('ready')\nanswer");
     assert_eq!(
@@ -117,39 +117,53 @@ fn kernel_preserves_state_and_returns_host_replies_and_python_errors() {
     let error = run(&kernel, "raise ValueError('bad')");
     assert_eq!(error.status, Status::Error);
     let error = error.error.unwrap();
-    assert_eq!((error.ename.as_str(), error.evalue.as_str()), ("ValueError", "bad"));
-    assert_eq!(error.traceback.last().map(String::as_str), Some("ValueError: bad"));
-    let refused = run(&kernel, "await rlm.host_request('other.thing', {})").error.unwrap();
+    assert_eq!(
+        (error.ename.as_str(), error.evalue.as_str()),
+        ("ValueError", "bad")
+    );
+    assert_eq!(
+        error.traceback.last().map(String::as_str),
+        Some("ValueError: bad")
+    );
+    let refused = run(&kernel, "await rlm.host_request('other.thing', {})")
+        .error
+        .unwrap();
     assert_eq!(
         (refused.ename.as_str(), refused.evalue.as_str()),
         ("RuntimeError", "Unknown request")
     );
 }
 
-// ultron-kernel.test.ts: "queued cancellation leaves the active cell running"
 #[test]
-fn kernel_queued_cancellation_leaves_the_active_cell_running() {
+fn queued_cancel_keeps_active_cell() {
     let gate = Arc::new(Gate::default());
     let (entered, entered_rx) = mpsc::channel();
     let handler_gate = gate.clone();
-    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map<String, Value>, _: &Signal| {
-        let _ = entered.send(());
-        handler_gate.wait();
-        Ok(Value::from("completed"))
-    });
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(move |_: &str, _: JsonMap, _: &Signal| {
+            let _ = entered.send(());
+            handler_gate.wait();
+            Ok(JsonValue::from("completed"))
+        });
     let kernel = Arc::new(kernel_with(options(), handler));
     let active_kernel = kernel.clone();
-    let active = std::thread::spawn(move || active_kernel.execute("await agents.list()", None, None));
+    let active =
+        std::thread::spawn(move || active_kernel.execute("await agents.list()", None, None));
     entered_rx.recv_timeout(HANG_GUARD).unwrap();
+
     let pid = kernel.pid().unwrap();
     let signal = Signal::new();
     let queued_kernel = kernel.clone();
     let queued_signal = signal.clone();
-    let queued = std::thread::spawn(move || queued_kernel.execute("1 + 1", Some(&queued_signal), None));
-    // The queued call is behind the active cell before it is cancelled.
+    let queued =
+        std::thread::spawn(move || queued_kernel.execute("1 + 1", Some(&queued_signal), None));
+
     wait_until("the second call is queued", || kernel.pending_calls() == 2);
     signal.abort("cancel queued");
-    assert_eq!(queued.join().unwrap(), Err(KernelError::new("cancel queued")));
+    assert_eq!(
+        queued.join().unwrap(),
+        Err(KernelError::new("cancel queued"))
+    );
     gate.open();
     let active = active.join().unwrap().unwrap();
     assert_eq!(
@@ -160,18 +174,18 @@ fn kernel_queued_cancellation_leaves_the_active_cell_running() {
     assert_eq!(kernel.pid(), Some(pid));
 }
 
-// ultron-kernel.test.ts: "active cancellation stops Python and propagates to host work"
 #[test]
-fn kernel_active_cancellation_kills_the_kernel_and_aborts_host_work() {
+fn active_cancel_kills_kernel_and_host() {
     let (entered, entered_rx) = mpsc::channel();
     let host_aborted = Arc::new(Mutex::new(None));
     let seen = host_aborted.clone();
-    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map<String, Value>, signal: &Signal| {
-        let _ = entered.send(());
-        signal.wait(HANG_GUARD);
-        *seen.lock().unwrap() = signal.reason();
-        Ok(json!([]))
-    });
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(move |_: &str, _: JsonMap, signal: &Signal| {
+            let _ = entered.send(());
+            signal.wait(HANG_GUARD);
+            *seen.lock().unwrap() = signal.reason();
+            Ok(json_arr([]))
+        });
     let kernel = Arc::new(kernel_with(options(), handler));
     let pid_before = {
         assert_eq!(value(&kernel, "'started'"), "'started'");
@@ -180,52 +194,69 @@ fn kernel_active_cancellation_kills_the_kernel_and_aborts_host_work() {
     let signal = Signal::new();
     let running = kernel.clone();
     let running_signal = signal.clone();
-    let executing = std::thread::spawn(move || running.execute("await agents.list()", Some(&running_signal), None));
+    let executing = std::thread::spawn(move || {
+        running.execute("await agents.list()", Some(&running_signal), None)
+    });
+
     entered_rx.recv_timeout(HANG_GUARD).unwrap();
     signal.abort("cancel active");
-    assert_eq!(executing.join().unwrap(), Err(KernelError::new("cancel active")));
+    assert_eq!(
+        executing.join().unwrap(),
+        Err(KernelError::new("cancel active"))
+    );
     wait_until("the host work sees the abort", || {
         host_aborted.lock().unwrap().is_some()
     });
-    assert_eq!(host_aborted.lock().unwrap().as_deref(), Some("cancel active"));
+    assert_eq!(
+        host_aborted.lock().unwrap().as_deref(),
+        Some("cancel active")
+    );
     assert!(gone(pid_before), "the cancelled kernel process is gone");
     assert_eq!(value(&kernel, "'fresh'"), "'fresh'");
     assert_ne!(kernel.pid(), Some(pid_before));
 }
 
 #[test]
-fn kernel_cancellation_interrupts_a_busy_python_cell_and_the_next_cell_starts_fresh() {
+fn cancel_stops_busy_cell_starts_fresh() {
     let kernel = Arc::new(kernel());
     assert_eq!(value(&kernel, "kept = 1\n'ok'"), "'ok'");
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new("kernel-busy-cancel");
     let entered = directory.path().join("entered");
     let signal = Signal::new();
     let busy = kernel.clone();
     let busy_signal = signal.clone();
+
     let code = format!(
         "open({:?}, 'w').close()\nwhile True:\n    pass",
         entered.display().to_string()
     );
     let executing = std::thread::spawn(move || busy.execute(&code, Some(&busy_signal), None));
-    // The cell is spinning in Python before it is cancelled (a signal aborted earlier never reaches the kernel).
     wait_until("the busy cell runs", || entered.exists());
+
     signal.abort("stop");
     assert_eq!(executing.join().unwrap(), Err(KernelError::new("stop")));
     assert_eq!(value(&kernel, "'kept' in globals()"), "False");
-    // A signal aborted before the call rejects it without touching the kernel.
+
     let pid = kernel.pid();
-    assert_eq!(kernel.execute("1", Some(&signal), None), Err(KernelError::new("stop")));
+    assert_eq!(
+        kernel.execute("1", Some(&signal), None),
+        Err(KernelError::new("stop"))
+    );
     assert_eq!(kernel.pid(), pid);
 }
 
-// ultron-kernel.test.ts: "rejects malformed protocol and startup stalls"
 #[test]
-fn kernel_rejects_malformed_protocol_and_startup_stalls() {
-    let directory = tempfile::tempdir().unwrap();
+fn rejects_malformed_and_stalled_start() {
+    let directory = TempDir::new("kernel-malformed");
     let invalid = directory.path().join("invalid.py");
     std::fs::write(
         &invalid,
-        "import os, time\nprint('plain output', flush=True)\nos.write(3, b'not JSON\\n')\ntime.sleep(30)\n",
+        concat!(
+            "import os, time\n",
+            "print('plain output', flush=True)\n",
+            "os.write(3, b'not JSON\\n')\n",
+            "time.sleep(30)\n",
+        ),
     )
     .unwrap();
     let kernel = kernel_with(KernelOptions::new(directory.path(), &invalid), null_handler());
@@ -238,21 +269,20 @@ fn kernel_rejects_malformed_protocol_and_startup_stalls() {
     );
     let stalled = directory.path().join("stalled.py");
     std::fs::write(&stalled, "import time\ntime.sleep(3600)\n").unwrap();
-    let mut options = KernelOptions::new(directory.path(), &stalled);
-    options.startup_timeout = Duration::from_millis(100);
-    let hanging = kernel_with(options, null_handler());
+    let mut opts = KernelOptions::new(directory.path(), &stalled);
+    opts.startup_timeout = Duration::from_millis(100);
+    let hanging = kernel_with(opts, null_handler());
     let started = Instant::now();
     assert_eq!(
         failure(&hanging, "1"),
         KernelError::new("RLM kernel startup timed out after 100ms")
     );
-    // The startup timeout fires, not the stalled script's hour-long sleep.
     assert!(started.elapsed() < HANG_GUARD);
 }
 
 #[test]
-fn kernel_protocol_violations_end_the_kernel_with_explicit_errors() {
-    let directory = tempfile::tempdir().unwrap();
+fn protocol_violations_report_errors() {
+    let directory = TempDir::new("kernel-proto-viol");
     let cases = [
         (
             "os.write(3, b'[1]\\n')",
@@ -287,7 +317,10 @@ fn kernel_protocol_violations_end_the_kernel_with_explicit_errors() {
             "RLM kernel invalid protocol frame: done event requires an id",
         ),
         (
-            "os.write(3, b'{\"event\": \"host_request\", \"id\": \"h\", \"type\": \"t\", \"payload\": []}\\n')",
+            concat!(
+                "os.write(3, b'{\"event\": \"host_request\", \"id\": \"h\", ",
+                "\"type\": \"t\", \"payload\": []}\\n')",
+            ),
             "RLM kernel invalid protocol frame: host_request payload must be an object",
         ),
         ("os._exit(5)", "RLM kernel exited (5)"),
@@ -300,17 +333,30 @@ fn kernel_protocol_violations_end_the_kernel_with_explicit_errors() {
         let script = directory.path().join("bad.py");
         std::fs::write(
             &script,
-            format!("import os, time\nos.write(3, b'{{\"event\": \"ready\"}}\\n')\nos.read(4, 1)\n{action}\ntime.sleep(30)\n"),
+            format!(
+                concat!(
+                    "import os, time\n",
+                    "os.write(3, b'{{\"event\": \"ready\"}}\\n')\n",
+                    "os.read(4, 1)\n{action}\ntime.sleep(30)\n",
+                ),
+                action = action,
+            ),
         )
         .unwrap();
         let kernel = kernel_with(KernelOptions::new(directory.path(), &script), null_handler());
         assert_eq!(failure(&kernel, "1"), KernelError::new(expected), "{action}");
     }
-    // A done frame with an unknown status, sent for the running cell.
+
     let script = directory.path().join("status.py");
     std::fs::write(
         &script,
-        "import os, json, time\nos.write(3, b'{\"event\": \"ready\"}\\n')\nrequest = json.loads(os.fdopen(4).readline())\nos.write(3, json.dumps({'event': 'done', 'id': request['id'], 'status': 'maybe'}).encode() + b'\\n')\ntime.sleep(30)\n",
+        concat!(
+            "import os, json, time\n",
+            "os.write(3, b'{\"event\": \"ready\"}\\n')\n",
+            "request = json.loads(os.fdopen(4).readline())\n",
+            "os.write(3, json.dumps({'event': 'done', 'id': request['id'], ",
+            "'status': 'maybe'}).encode() + b'\\n')\ntime.sleep(30)\n",
+        ),
     )
     .unwrap();
     let kernel = kernel_with(KernelOptions::new(directory.path(), &script), null_handler());
@@ -320,9 +366,8 @@ fn kernel_protocol_violations_end_the_kernel_with_explicit_errors() {
     );
 }
 
-// ultron-kernel.test.ts: "rejects oversized input without losing existing Python state"
 #[test]
-fn kernel_rejects_oversized_input_without_losing_state() {
+fn rejects_oversized_input_keeps_state() {
     let kernel = kernel();
     run(&kernel, "answer = 42");
     let error = failure(&kernel, &format!("#{}", "x".repeat(MIB)));
@@ -334,14 +379,14 @@ fn kernel_rejects_oversized_input_without_losing_state() {
 }
 
 #[test]
-fn kernel_crash_rejects_the_running_and_queued_cells_and_the_next_cell_restarts() {
+fn crash_rejects_queued_then_restarts() {
     let kernel = Arc::new(kernel());
     assert_eq!(
         value(&kernel, "kept = 'x'\nimport os\nos.getpid()"),
         kernel.pid().unwrap().to_string()
     );
     let pid = kernel.pid().unwrap();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new("kernel-crash");
     let go = directory.path().join("go");
     let crashing = kernel.clone();
     let code = format!(
@@ -350,10 +395,11 @@ fn kernel_crash_rejects_the_running_and_queued_cells_and_the_next_cell_restarts(
     );
     let crash = std::thread::spawn(move || crashing.execute(&code, None, None));
     wait_until("the crashing cell runs", || kernel.pending_calls() == 1);
+
     let queued = kernel.clone();
     let queued = std::thread::spawn(move || queued.execute("'never runs'", None, None));
-    // The second cell is queued behind the running one before that one crashes.
     wait_until("the second cell is queued", || kernel.pending_calls() == 2);
+
     std::fs::write(&go, "").unwrap();
     let crashed = crash.join().unwrap().unwrap_err();
     assert!(crashed.message().starts_with("RLM kernel exited (3)"), "{crashed}");
@@ -365,26 +411,29 @@ fn kernel_crash_rejects_the_running_and_queued_cells_and_the_next_cell_restarts(
 }
 
 #[test]
-fn kernel_exit_reports_the_stderr_tail_and_killed_processes() {
+fn exit_reports_stderr_and_signals() {
     let kernel = kernel();
     run(&kernel, "import os, sys\nos.write(2, b'diagnostic line\\n')");
     let error = failure(&kernel, "os._exit(4)");
     assert!(error.message().starts_with("RLM kernel exited (4): "), "{error}");
     assert!(error.message().ends_with("diagnostic line\n"), "{error}");
     let error = failure(&kernel, "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)");
-    assert!(error.message().starts_with("RLM kernel exited (SIGTERM)"), "{error}");
+    assert!(
+        error.message().starts_with("RLM kernel exited (SIGTERM)"),
+        "{error}"
+    );
     assert!(!error.message().contains("out-of-memory"));
     let error = failure(&kernel, "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)");
     assert!(
-        error
-            .message()
-            .starts_with("RLM kernel exited (SIGKILL); the system out-of-memory killer may have stopped it"),
+        error.message().starts_with(
+            "RLM kernel exited (SIGKILL); the system out-of-memory killer may have stopped it"
+        ),
         "{error}"
     );
 }
 
 #[test]
-fn kernel_shutdown_kills_the_process_tree_and_rejects_later_calls() {
+fn shutdown_kills_tree_rejects_calls() {
     let kernel = kernel();
     let child = value(
         &kernel,
@@ -400,12 +449,15 @@ fn kernel_shutdown_kills_the_process_tree_and_rejects_later_calls() {
         kernel.execute("1", None, None),
         Err(KernelError::new("RLM kernel is shut down"))
     );
-    assert_eq!(kernel.start(), Err(KernelError::new("RLM kernel is shut down")));
+    assert_eq!(
+        kernel.start(),
+        Err(KernelError::new("RLM kernel is shut down"))
+    );
     assert!(!kernel.is_running());
 }
 
 #[test]
-fn kernel_host_requests_round_trip_with_per_cell_handlers_and_limits() {
+fn host_requests_round_trip_and_limits() {
     let echo: Arc<dyn HostHandler> = Arc::new(kernel::EchoHandler);
     let kernel = kernel_with(options(), echo);
     assert_eq!(
@@ -416,24 +468,33 @@ fn kernel_host_requests_round_trip_with_per_cell_handlers_and_limits() {
         "{'type': 'test.echo', 'payload': {'n': 1, 'list': [1, 'two']}}"
     );
     let override_handler: Arc<dyn HostHandler> =
-        Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Ok(Value::from(format!("cell handler: {kind}"))));
+        Arc::new(|kind: &str, _: JsonMap, _: &Signal| {
+            Ok(JsonValue::from(format!("cell handler: {kind}")))
+        });
     let result = kernel
         .execute("await rlm.host_request('x.y')", None, Some(override_handler))
         .unwrap();
     assert_eq!(result.result.as_deref(), Some("'cell handler: x.y'"));
-    // A request from a task its finished cell left running is refused. The task waits for `go` (created once the cell
-    // has returned) and touches `asked` once its request is answered.
-    let directory = tempfile::tempdir().unwrap();
+
+    let directory = TempDir::new("kernel-host-late");
     let go = directory.path().join("go");
     let asked = directory.path().join("asked");
-    run(
-        &kernel,
-        &format!(
-            "import asyncio, os\nasync def later():\n    while not os.path.exists({go:?}):\n        await asyncio.sleep(0.01)\n    try:\n        return await rlm.host_request('test.echo', {{}})\n    finally:\n        open({asked:?}, 'w').close()\nlate = asyncio.ensure_future(later())",
-            go = go.display().to_string(),
-            asked = asked.display().to_string(),
+    let late_code = format!(
+        concat!(
+            "import asyncio, os\n",
+            "async def later():\n",
+            "    while not os.path.exists({go:?}):\n",
+            "        await asyncio.sleep(0.01)\n",
+            "    try:\n",
+            "        return await rlm.host_request('test.echo', {{}})\n",
+            "    finally:\n",
+            "        open({asked:?}, 'w').close()\n",
+            "late = asyncio.ensure_future(later())",
         ),
+        go = go.display().to_string(),
+        asked = asked.display().to_string(),
     );
+    run(&kernel, &late_code);
     std::fs::write(&go, "").unwrap();
     wait_until("the late request is answered", || asked.exists());
     let late = value(
@@ -441,39 +502,51 @@ fn kernel_host_requests_round_trip_with_per_cell_handlers_and_limits() {
         "try:\n    await late\nexcept Exception as error:\n    message = str(error)\nmessage",
     );
     assert_eq!(late, "'RLM host request from a cell that has finished'");
-    // A reply that cannot be encoded within a frame becomes an error in Python.
+
     let big: Arc<dyn HostHandler> =
-        Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::from("b".repeat(MIB))));
+        Arc::new(|_: &str, _: JsonMap, _: &Signal| Ok(JsonValue::from("b".repeat(MIB))));
     let result = kernel
         .execute("await rlm.host_request('big')", None, Some(big))
         .unwrap()
         .error
         .unwrap();
-    assert_eq!(result.evalue, "RLM kernel outbound frame exceeds 1 MiB (1048576 bytes)");
+    assert_eq!(
+        result.evalue,
+        "RLM kernel outbound frame exceeds 1 MiB (1048576 bytes)"
+    );
 }
 
-/// A request from a task an earlier cell left running, made while a later cell runs, is refused instead of running
-/// under the later cell's handler, and what that task prints is not the later cell's output.
 #[test]
-fn kernel_host_request_from_a_finished_cells_task_is_not_the_running_cells() {
+fn finished_cell_task_isolated_from_new() {
     let kernel = kernel();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new("kernel-stale-task");
     let go = directory.path().join("go");
-    run(
-        &kernel,
-        &format!(
-            "import asyncio, os\nasync def later():\n    while not os.path.exists({go:?}):\n        await asyncio.sleep(0.01)\n    print('stale print')\n    return await rlm.host_request('test.echo', {{}})\nlate = asyncio.ensure_future(later())",
-            go = go.display().to_string(),
+    let stale_code = format!(
+        concat!(
+            "import asyncio, os\n",
+            "async def later():\n",
+            "    while not os.path.exists({go:?}):\n",
+            "        await asyncio.sleep(0.01)\n",
+            "    print('stale print')\n",
+            "    return await rlm.host_request('test.echo', {{}})\n",
+            "late = asyncio.ensure_future(later())",
         ),
+        go = go.display().to_string(),
     );
+    run(&kernel, &stale_code);
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let later_cell: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map<String, Value>, _: &Signal| {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Ok(Value::from("later cell's handler"))
-    });
+    let later_cell: Arc<dyn HostHandler> =
+        Arc::new(move |_: &str, _: JsonMap, _: &Signal| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(JsonValue::from("later cell's handler"))
+        });
     let code = format!(
-        "open({go:?}, 'w').close()\ntry:\n    message = await late\nexcept Exception as error:\n    message = str(error)\nmessage",
+        concat!(
+            "open({go:?}, 'w').close()\n",
+            "try:\n    message = await late\n",
+            "except Exception as error:\n    message = str(error)\nmessage",
+        ),
         go = go.display().to_string(),
     );
     let result = kernel.execute(&code, None, Some(later_cell)).unwrap();
@@ -482,7 +555,7 @@ fn kernel_host_request_from_a_finished_cells_task_is_not_the_running_cells() {
         Some("'RLM host request from a cell that has finished'"),
         "{result:?}"
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "the later cell's handler never ran");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!result.stdout.contains("stale print"), "{result:?}");
     assert!(
         result
@@ -492,109 +565,126 @@ fn kernel_host_request_from_a_finished_cells_task_is_not_the_running_cells() {
     );
 }
 
-/// A request still in flight when its cell completes is answered (its signal aborted), so a later `await` of it
-/// returns instead of waiting forever.
 #[test]
-fn kernel_host_request_in_flight_when_its_cell_completes_is_still_answered() {
-    let handler: Arc<dyn HostHandler> = Arc::new(|_: &str, _: Map<String, Value>, signal: &Signal| {
-        assert!(signal.wait(HANG_GUARD), "the cell's end aborts the request");
-        Err(signal.reason().unwrap_or_default())
-    });
+fn inflight_request_answered_on_end() {
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(|_: &str, _: JsonMap, signal: &Signal| {
+            assert!(signal.wait(HANG_GUARD), "the cell's end aborts the request");
+            Err(signal.reason().unwrap_or_default())
+        });
     let kernel = kernel_with(options(), handler);
     run(
         &kernel,
-        "import asyncio\npending = asyncio.ensure_future(rlm.host_request('test.slow'))\nawait asyncio.sleep(0)",
+        concat!(
+            "import asyncio\n",
+            "pending = asyncio.ensure_future(rlm.host_request('test.slow'))\n",
+            "await asyncio.sleep(0)",
+        ),
     );
     let late = value(
         &kernel,
-        "try:\n    await asyncio.wait_for(pending, 60)\nexcept Exception as error:\n    message = f'{type(error).__name__}: {error}'\nmessage",
+        concat!(
+            "try:\n    await asyncio.wait_for(pending, 60)\n",
+            "except Exception as error:\n    message = f'{type(error).__name__}: {error}'\n",
+            "message",
+        ),
     );
     assert_eq!(late, "'RuntimeError: RLM cell completed'");
 }
 
-/// A request's signal ends with its cell even after the handler returned: handlers keep it (session-core tells a shell
-/// job's cell ending from a cancel by the signal of the request that started the job).
 #[test]
-fn kernel_host_request_signal_kept_by_a_handler_ends_with_its_cell() {
+fn kept_request_signal_ends_with_cell() {
     let kept = Arc::new(Mutex::new(None::<Signal>));
     let keep = kept.clone();
-    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map<String, Value>, signal: &Signal| {
-        *keep.lock().unwrap() = Some(signal.clone());
-        Ok(Value::Null)
-    });
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(move |_: &str, _: JsonMap, signal: &Signal| {
+            *keep.lock().unwrap() = Some(signal.clone());
+            Ok(JsonValue::Null)
+        });
     let kernel = kernel_with(options(), handler);
     run(&kernel, "await rlm.host_request('test.keep')");
     let signal = kept.lock().unwrap().clone().unwrap();
-    assert!(
-        signal.wait(HANG_GUARD),
-        "the kept signal is aborted once the cell completed"
-    );
+    assert!(signal.wait(HANG_GUARD));
     assert_eq!(signal.reason().as_deref(), Some("RLM cell completed"));
 }
 
-/// Cancelling the task that awaits a host request cancels the request on the host, not only in Python; a handler's
-/// empty error is still an error.
 #[test]
-fn kernel_cancelled_host_request_is_cancelled_on_the_host() {
+fn cancelled_host_request_aborts_host() {
     let reasons = Arc::new(Mutex::new(Vec::new()));
     let seen = reasons.clone();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new("kernel-cancel-host");
     let stopped = directory.path().join("stopped");
     let marker = stopped.clone();
-    let handler: Arc<dyn HostHandler> = Arc::new(move |kind: &str, _: Map<String, Value>, signal: &Signal| {
-        if kind == "test.empty_error" {
-            return Err(String::new());
-        }
-        signal.wait(HANG_GUARD);
-        seen.lock().unwrap().push(signal.reason().unwrap_or_default());
-        std::fs::write(&marker, "").unwrap();
-        Ok(Value::Null)
-    });
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(move |kind: &str, _: JsonMap, signal: &Signal| {
+            if kind == "test.empty_error" {
+                return Err(String::new());
+            }
+            signal.wait(HANG_GUARD);
+            seen.lock().unwrap().push(signal.reason().unwrap_or_default());
+            std::fs::write(&marker, "").unwrap();
+            Ok(JsonValue::Null)
+        });
     let kernel = kernel_with(options(), handler);
     let code = format!(
-        "import asyncio, os\ntry:\n    await asyncio.wait_for(rlm.host_request('test.slow'), 0.05)\nexcept asyncio.TimeoutError:\n    pass\nfor _ in range(6000):\n    if os.path.exists({stopped:?}):\n        break\n    await asyncio.sleep(0.01)\nos.path.exists({stopped:?})",
+        concat!(
+            "import asyncio, os\n",
+            "try:\n    await asyncio.wait_for(rlm.host_request('test.slow'), 0.05)\n",
+            "except asyncio.TimeoutError:\n    pass\n",
+            "for _ in range(6000):\n",
+            "    if os.path.exists({stopped:?}):\n        break\n",
+            "    await asyncio.sleep(0.01)\n",
+            "os.path.exists({stopped:?})",
+        ),
         stopped = stopped.display().to_string(),
     );
     assert_eq!(value(&kernel, &code), "True");
     assert_eq!(*reasons.lock().unwrap(), ["RLM host request cancelled"]);
+
     assert_eq!(
         value(
             &kernel,
-            "try:\n    outcome = repr(await rlm.host_request('test.empty_error'))\nexcept RuntimeError as error:\n    outcome = f'RuntimeError({error})'\noutcome"
+            concat!(
+                "try:\n    outcome = repr(await rlm.host_request('test.empty_error'))\n",
+                "except RuntimeError as error:\n    outcome = f'RuntimeError({error})'\noutcome",
+            ),
         ),
         "'RuntimeError()'"
     );
-    // A request whose frame cannot be written is not left registered.
     assert_eq!(
         value(
             &kernel,
-            "import sys\nruntime = sys.modules['__main__']\norig_write = runtime._write_frame\ndef broken(line):\n    raise OSError('pipe closed')\nruntime._write_frame = broken\ntry:\n    await rlm.host_request('test.echo')\nexcept OSError:\n    pass\nfinally:\n    runtime._write_frame = orig_write\nlen(runtime._STATE.bridge._host_requests)"
+            concat!(
+                "import sys\nruntime = sys.modules['__main__']\n",
+                "orig_write = runtime._write_frame\n",
+                "def broken(line):\n    raise OSError('pipe closed')\n",
+                "runtime._write_frame = broken\n",
+                "try:\n    await rlm.host_request('test.echo')\n",
+                "except OSError:\n    pass\n",
+                "finally:\n    runtime._write_frame = orig_write\n",
+                "len(runtime._STATE.bridge._host_requests)",
+            ),
         ),
         "0"
     );
 }
 
-/// A failing reset (a malformed agent-class store) is reported as that request's error; the kernel keeps running.
 #[test]
-fn kernel_reset_scratch_failure_is_the_requests_error_not_a_protocol_violation() {
+fn reset_scratch_error_keeps_kernel() {
     let kernel = kernel();
     run(&kernel, "state = {'__agents__': {'classes': [1], 'instances': {}}}");
     let pid = kernel.pid();
     let reset = kernel.reset_scratch().unwrap();
     assert_eq!(reset.status, Status::Error, "{reset:?}");
-    assert_eq!(kernel.pid(), pid, "the kernel was not restarted");
+    assert_eq!(kernel.pid(), pid);
     assert_eq!(value(&kernel, "1 + 1"), "2");
 }
 
-/// The runtime runs one op at a time: a reset or snapshot sent while a cell waits on a host reply waits for the cell,
-/// and the reader keeps reading the reply meanwhile (the runtime driven directly over stdin and stdout).
 #[test]
-fn runtime_ops_wait_for_the_running_cell_without_blocking_its_host_replies() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
-    let directory = tempfile::tempdir().unwrap();
+fn runtime_ops_wait_without_blocking() {
+    let directory = TempDir::new("kernel-runtime-ops");
     let mut child = Command::new(kernel::env::python(|name| std::env::var(name).ok()))
-        .arg(runtime())
+        .arg(runtime_path())
         .current_dir(directory.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -603,33 +693,63 @@ fn runtime_ops_wait_for_the_running_cell_without_blocking_its_host_replies() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let output = BufReader::new(child.stdout.take().unwrap());
-    let (frames, received) = mpsc::channel::<Value>();
+    let (frames, received) = mpsc::channel::<JsonValue>();
+
     std::thread::spawn(move || {
         for line in output.lines().map_while(Result::ok) {
-            if frames.send(serde_json::from_str(&line).unwrap()).is_err() {
+            if frames.send(ultron_json::parse(&line).unwrap()).is_err() {
                 return;
             }
         }
     });
+
     let next = || received.recv_timeout(HANG_GUARD).expect("runtime frame");
-    let mut send = |frame: Value| writeln!(input, "{frame}").and_then(|()| input.flush()).unwrap();
-    assert_eq!(next()["event"], "ready");
-    send(json!({"request": "execute", "id": "c1", "code": "await rlm.host_request('t')"}));
+    let mut send = |frame: JsonValue| {
+        let encoded = ultron_json::stringify_exact(&frame);
+        writeln!(input, "{encoded}").and_then(|()| input.flush()).unwrap();
+    };
+    assert_eq!(next().get("event").and_then(JsonValue::as_str), Some("ready"));
+
+    send(json_obj([
+        ("request", JsonValue::from("execute")),
+        ("id", JsonValue::from("c1")),
+        ("code", JsonValue::from("await rlm.host_request('t')")),
+    ]));
     let request = next();
     assert_eq!(
-        (&request["event"], &request["cell"]),
-        (&json!("host_request"), &json!("c1"))
+        (
+            request.get("event").and_then(JsonValue::as_str),
+            request.get("cell").and_then(JsonValue::as_str),
+        ),
+        (Some("host_request"), Some("c1"))
     );
-    send(json!({"request": "reset_scratch", "id": "r1"}));
+
+    send(json_obj([
+        ("request", JsonValue::from("reset_scratch")),
+        ("id", JsonValue::from("r1")),
+    ]));
     let path = directory.path().join("snap").display().to_string();
-    send(json!({"request": "snapshot", "id": "s1", "path": path}));
-    send(json!({"request": "host_reply", "id": request["id"], "payload": 5}));
+    send(json_obj([
+        ("request", JsonValue::from("snapshot")),
+        ("id", JsonValue::from("s1")),
+        ("path", JsonValue::from(path)),
+    ]));
+
+    send(json_obj([
+        ("request", JsonValue::from("host_reply")),
+        ("id", request.get("id").unwrap().clone()),
+        ("payload", JsonValue::from(5)),
+    ]));
     let mut done = Vec::new();
     while done.len() < 3 {
         let frame = next();
-        if frame["event"] == "done" {
-            assert_eq!(frame["status"], "ok", "{frame}");
-            done.push(frame["id"].as_str().unwrap().to_string());
+        if frame.get("event").and_then(JsonValue::as_str) == Some("done") {
+            assert_eq!(
+                frame.get("status").and_then(JsonValue::as_str),
+                Some("ok"),
+                "{frame}"
+            );
+            done.push(frame.get("id").unwrap().as_str().unwrap().to_string());
         }
     }
     assert_eq!(done, ["c1", "r1", "s1"]);
@@ -639,40 +759,47 @@ fn runtime_ops_wait_for_the_running_cell_without_blocking_its_host_replies() {
 }
 
 #[test]
-fn kernel_host_requests_beyond_sixteen_in_flight_are_refused() {
+fn host_requests_past_16_are_refused() {
     let in_flight = Arc::new(AtomicUsize::new(0));
     let counter = in_flight.clone();
-    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map<String, Value>, _: &Signal| {
-        counter.fetch_add(1, Ordering::SeqCst);
-        let deadline = Instant::now() + HANG_GUARD;
-        while counter.load(Ordering::SeqCst) < 16 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Ok(Value::from("ok"))
-    });
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(move |_: &str, _: JsonMap, _: &Signal| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let deadline = Instant::now() + HANG_GUARD;
+            while counter.load(Ordering::SeqCst) < 16 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(JsonValue::from("ok"))
+        });
     let kernel = kernel_with(options(), handler);
     let result = value(
         &kernel,
-        "import asyncio\nresults = await asyncio.gather(*[rlm.host_request('slow', {}) for _ in range(17)], return_exceptions=True)\n[str(r) for r in results if isinstance(r, Exception)], results.count('ok')",
+        concat!(
+            "import asyncio\n",
+            "results = await asyncio.gather(*[rlm.host_request('slow', {}) for _ in range(17)], ",
+            "return_exceptions=True)\n",
+            "[str(r) for r in results if isinstance(r, Exception)], results.count('ok')",
+        ),
     );
     assert_eq!(result, "(['RLM host request concurrency exceeds 16'], 16)");
     assert_eq!(in_flight.load(Ordering::SeqCst), 16);
 }
 
 #[test]
-fn kernel_lone_surrogates_from_python_become_replacement_characters() {
+fn lone_surrogates_become_replacement() {
     let kernel = kernel_with(options(), Arc::new(kernel::EchoHandler));
     assert_eq!(
         value(
             &kernel,
-            "(await rlm.host_request('test.echo', {'s': '\\udcff', 'pair': '\\ud83c\\udf89'}))['payload']"
+            "(await rlm.host_request('test.echo', \
+             {'s': '\\udcff', 'pair': '\\ud83c\\udf89'}))['payload']"
         ),
         "{'s': '\u{fffd}', 'pair': '🎉'}"
     );
 }
 
 #[test]
-fn kernel_top_level_await_and_persistent_namespace() {
+fn top_level_await_and_namespace() {
     let kernel = kernel();
     assert_eq!(
         value(
@@ -689,11 +816,14 @@ fn kernel_top_level_await_and_persistent_namespace() {
     assert_eq!(value(&kernel, "results"), "[2, 4]");
     run(&kernel, "state['keep'] = 1\nscratch = 2");
     assert_eq!(kernel.reset_scratch().unwrap().status, Status::Ok);
-    assert_eq!(value(&kernel, "state, 'scratch' in globals()"), "({'keep': 1}, False)");
+    assert_eq!(
+        value(&kernel, "state, 'scratch' in globals()"),
+        "({'keep': 1}, False)"
+    );
 }
 
 #[test]
-fn kernel_start_and_running_state() {
+fn start_and_running_state() {
     let kernel = kernel();
     assert!(!kernel.is_running());
     kernel.start().unwrap();
@@ -722,11 +852,9 @@ fn kernel_start_and_running_state() {
     );
 }
 
-// ultron-kernel-raw-output.test.ts
 fn with_kernel(check: impl FnOnce(&Kernel)) {
     let kernel = kernel();
     let first = run(&kernel, "import os, subprocess, sys\nkept = 'intact'\nos.getpid()");
-    // Interpreter output before the runtime is ready is startup diagnostics, not cell output.
     assert_eq!(
         (first.status, first.stdout.as_str(), first.stderr.as_str()),
         (Status::Ok, "", "")
@@ -737,7 +865,7 @@ fn with_kernel(check: impl FnOnce(&Kernel)) {
 }
 
 #[test]
-fn kernel_raw_write_of_3_mb_lands_whole_in_stdout() {
+fn raw_write_3mb_lands_whole() {
     with_kernel(|kernel| {
         let result = run(kernel, "os.write(1, b'<' + b'x' * 3_000_000 + b'>')\n'done'");
         assert_eq!(result.result.as_deref(), Some("'done'"));
@@ -747,7 +875,7 @@ fn kernel_raw_write_of_3_mb_lands_whole_in_stdout() {
 }
 
 #[test]
-fn kernel_raw_output_over_4_mib_keeps_head_and_tail() {
+fn raw_output_over_4mib_keeps_ends() {
     with_kernel(|kernel| {
         let result = run(kernel, "os.write(1, b'H' + b'y' * 6_000_000 + b'T')\n1");
         assert_eq!(result.result.as_deref(), Some("1"));
@@ -755,13 +883,14 @@ fn kernel_raw_output_over_4_mib_keeps_head_and_tail() {
         assert!(result.stdout.starts_with("Hyyy") && result.stdout.ends_with("yyyT"));
         let cut = 6_000_002 - 4 * MIB;
         assert!(result.stdout.contains(&format!(
-            "\n[... {cut} characters of raw fd 1 output cut from the middle: over the RLM kernel's 4 MiB per-cell output limit ...]\n"
+            "\n[... {cut} characters of raw fd 1 output cut from the middle: \
+             over the RLM kernel's 4 MiB per-cell output limit ...]\n"
         )));
     });
 }
 
 #[test]
-fn kernel_os_system_subprocesses_and_original_stdout_write_into_the_cell() {
+fn os_system_and_orig_stdout_captured() {
     with_kernel(|kernel| {
         let shell = run(kernel, "os.system('yes | head -c 2000000')");
         assert_eq!(shell.result.as_deref(), Some("0"));
@@ -779,52 +908,66 @@ fn kernel_os_system_subprocesses_and_original_stdout_write_into_the_cell() {
 }
 
 #[test]
-fn kernel_c_stdio_output_is_flushed_into_the_cell() {
+fn c_stdio_flushed_into_cell() {
     with_kernel(|kernel| {
         let result = run(
             kernel,
             "import ctypes\nctypes.CDLL(None).printf(b'from C %d\\n', 42)\nNone",
         );
-        assert_eq!((result.status, result.stdout.as_str()), (Status::Ok, "from C 42\n"));
+        assert_eq!(
+            (result.status, result.stdout.as_str()),
+            (Status::Ok, "from C 42\n")
+        );
     });
 }
 
 #[test]
-fn kernel_fd_2_writes_land_in_stderr() {
+fn fd2_writes_land_in_stderr() {
     with_kernel(|kernel| {
         let result = run(
             kernel,
-            "os.write(2, b'raw error\\n')\nprint('buffered error', file=sys.__stderr__)\nsubprocess.run(['sh', '-c', 'echo from child >&2'])\nNone",
+            concat!(
+                "os.write(2, b'raw error\\n')\n",
+                "print('buffered error', file=sys.__stderr__)\n",
+                "subprocess.run(['sh', '-c', 'echo from child >&2'])\nNone",
+            ),
         );
         assert_eq!(
             (result.stdout.as_str(), result.stderr.as_str()),
             ("", "raw error\nbuffered error\nfrom child\n")
         );
         let flood = run(kernel, "os.write(2, b'e' * 3_000_000)\n2");
-        assert_eq!((flood.result.as_deref(), flood.stderr.len()), (Some("2"), 3_000_000));
+        assert_eq!(
+            (flood.result.as_deref(), flood.stderr.len()),
+            (Some("2"), 3_000_000)
+        );
     });
 }
 
 #[test]
-fn kernel_print_and_raw_writes_are_ordered_deterministically() {
+fn print_and_raw_ordered_consistently() {
+    let code = concat!(
+        "for i in range(3):\n",
+        "    print(f'print {i}')\n",
+        "    os.write(1, f'raw {i}\\n'.encode())\n",
+        "    subprocess.run(['echo', f'child {i}'])",
+    );
+    let expected =
+        "print 0\nprint 1\nprint 2\nraw 0\nchild 0\nraw 1\nchild 1\nraw 2\nchild 2\n";
     with_kernel(|kernel| {
         for _ in 0..20 {
-            let result = run(
-                kernel,
-                "for i in range(3):\n    print(f'print {i}')\n    os.write(1, f'raw {i}\\n'.encode())\n    subprocess.run(['echo', f'child {i}'])",
-            );
-            assert_eq!(
-                result.stdout,
-                "print 0\nprint 1\nprint 2\nraw 0\nchild 0\nraw 1\nchild 1\nraw 2\nchild 2\n"
-            );
+            assert_eq!(run(kernel, code).stdout, expected);
         }
     });
 }
 
 #[test]
-fn kernel_failing_cell_still_collects_raw_output() {
+fn failing_cell_collects_raw_output() {
     with_kernel(|kernel| {
-        let result = run(kernel, "os.write(1, b'before failure\\n')\nraise ValueError('boom')");
+        let result = run(
+            kernel,
+            "os.write(1, b'before failure\\n')\nraise ValueError('boom')",
+        );
         assert_eq!(result.status, Status::Error);
         assert_eq!(result.error.unwrap().ename, "ValueError");
         assert_eq!(result.stdout, "before failure\n");
@@ -832,44 +975,59 @@ fn kernel_failing_cell_still_collects_raw_output() {
 }
 
 #[test]
-fn kernel_output_from_outside_a_cell_is_reported_once_at_the_next_cell() {
+fn orphan_output_reported_once() {
     with_kernel(|kernel| {
-        // stderr, not stdout: the host's stderr tail shows when the host has read the late output, so the next cell
-        // starts only after it (fd 1 and fd 2 share this code path).
-        let directory = tempfile::tempdir().unwrap();
+        let directory = TempDir::new("kernel-orphan");
         let go = directory.path().join("go");
         let started = run(
             kernel,
             &format!(
-                "bg_proc = subprocess.Popen(['sh', '-c', 'i=0; while [ ! -e {} ] && [ $i -lt 12000 ]; do sleep 0.01; i=$((i+1)); done; echo late output >&2'])\n'started'",
-                go.display()
+                concat!(
+                    "bg_proc = subprocess.Popen(['sh', '-c', ",
+                    "'i=0; while [ ! -e {} ] && [ $i -lt 12000 ]; do sleep 0.01; ",
+                    "i=$((i+1)); done; echo late output >&2'])\n'started'",
+                ),
+                go.display(),
             ),
         );
         assert_eq!(
             (started.stderr.as_str(), started.result.as_deref()),
             ("", Some("'started'"))
         );
+
         std::fs::write(&go, "").unwrap();
         wait_until("the host reads the late output", || {
             kernel.stderr_tail().ends_with("late output\n")
         });
+
         let next = run(kernel, "bg_proc.wait()\nprint('next cell', file=sys.stderr)");
         assert_eq!(
             next.stderr,
-            "[kernel output written outside a cell, before this one (a background thread or process):]\nlate output\n[end of output from outside a cell]\nnext cell\n"
+            concat!(
+                "[kernel output written outside a cell, before this one ",
+                "(a background thread or process):]\nlate output\n",
+                "[end of output from outside a cell]\nnext cell\n",
+            )
         );
         assert_eq!(run(kernel, "print('clean', file=sys.stderr)").stderr, "clean\n");
     });
 }
 
 #[test]
-fn kernel_protocol_descriptors_are_not_inherited() {
+fn protocol_fds_not_inherited() {
     with_kernel(|kernel| {
-        let result = value(
-            kernel,
-            "probe = \"import os\\nfor fd in (3, 4):\\n    try:\\n        os.fstat(fd); print(fd, 'open')\\n    except OSError: print(fd, 'closed')\"\ninherited = subprocess.run([sys.executable, '-c', probe], close_fds=False, capture_output=True, text=True).stdout\nshell = os.system('echo junk >&3 2>/dev/null; echo junk >&4 2>/dev/null')\ninherited, shell != 0, os.get_inheritable(3), os.get_inheritable(4)",
+        let code = concat!(
+            "probe = \"import os\\nfor fd in (3, 4):\\n    try:\\n        ",
+            "os.fstat(fd); print(fd, 'open')\\n    except OSError: print(fd, 'closed')\"\n",
+            "inherited = subprocess.run([sys.executable, '-c', probe], close_fds=False, ",
+            "capture_output=True, text=True).stdout\n",
+            "shell = os.system('echo junk >&3 2>/dev/null; echo junk >&4 2>/dev/null')\n",
+            "inherited, shell != 0, os.get_inheritable(3), os.get_inheritable(4)",
         );
-        assert_eq!(result, "('3 closed\\n4 closed\\n', True, False, False)");
+        assert_eq!(
+            value(kernel, code),
+            "('3 closed\\n4 closed\\n', True, False, False)"
+        );
     });
 }
 
@@ -891,9 +1049,8 @@ fn kernel_stdin_is_empty() {
     });
 }
 
-// ultron-kernel-long-session.test.ts
 #[test]
-fn kernel_200_cells_of_64_kb_keep_one_generation() {
+fn many_cells_keep_one_generation() {
     let kernel = kernel_with(
         KernelOptions {
             env: vec![(kernel::env::RLM_OUTPUT_BYTES_ENV.into(), "131072".into())],
@@ -907,29 +1064,41 @@ fn kernel_200_cells_of_64_kb_keep_one_generation() {
             &kernel,
             &format!("print('{}' * {}, end='')\nkept['answer']", cell % 10, 64 * KIB),
         );
-        assert_eq!((result.stdout.len(), result.result.as_deref()), (64 * KIB, Some("42")));
+        assert_eq!(
+            (result.stdout.len(), result.result.as_deref()),
+            (64 * KIB, Some("42"))
+        );
     }
     assert_eq!(value(&kernel, "os.getpid()"), pid);
     assert_eq!(value(&kernel, "kept"), "{'answer': 42}");
 }
 
 #[test]
-fn kernel_bridge_requests_over_4_mib_keep_one_generation() {
+fn bridge_requests_over_4mib_keep_gen() {
     let requests = Arc::new(AtomicUsize::new(0));
     let counted = requests.clone();
-    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, payload: Map<String, Value>, _: &Signal| {
-        counted.fetch_add(1, Ordering::SeqCst);
-        let size = payload.get("text").and_then(Value::as_str).map_or(0, str::len);
-        Ok(json!({"size": size, "echo": "r".repeat(64 * KIB)}))
-    });
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(move |_: &str, payload: JsonMap, _: &Signal| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let size = payload.get("text").and_then(JsonValue::as_str).map_or(0, str::len);
+            Ok(json_obj([
+                ("size", JsonValue::from(size)),
+                ("echo", JsonValue::from("r".repeat(64 * KIB))),
+            ]))
+        });
     let kernel = kernel_with(options(), handler);
     let pid = value(&kernel, "import os\nstate_value = 'survives'\nos.getpid()");
     for _ in 0..4 {
         let result = value(
             &kernel,
             &format!(
-                "sizes = []\nfor _ in range(64):\n    reply = await rlm.host_request('test.echo', {{'text': 'q' * {}}})\n    sizes.append((reply['size'], len(reply['echo'])))\nset(sizes), len(sizes)",
-                64 * KIB
+                concat!(
+                    "sizes = []\nfor _ in range(64):\n",
+                    "    reply = await rlm.host_request('test.echo', {{'text': 'q' * {}}})\n",
+                    "    sizes.append((reply['size'], len(reply['echo'])))\n",
+                    "set(sizes), len(sizes)",
+                ),
+                64 * KIB,
             ),
         );
         assert_eq!(result, format!("({{({}, {})}}, 64)", 64 * KIB, 64 * KIB));
@@ -940,7 +1109,7 @@ fn kernel_bridge_requests_over_4_mib_keep_one_generation() {
 }
 
 #[test]
-fn kernel_single_output_over_the_frame_is_cut_in_the_cell() {
+fn single_output_over_frame_is_cut() {
     let kernel = kernel_with(
         KernelOptions {
             env: vec![(kernel::env::RLM_OUTPUT_BYTES_ENV.into(), (4 * MIB).to_string())],
@@ -951,7 +1120,10 @@ fn kernel_single_output_over_the_frame_is_cut_in_the_cell() {
     let pid = value(&kernel, "import os\nbefore = 'kept'\nos.getpid()");
     let result = run(
         &kernel,
-        "import sys\nprint('h' + 'x' * (3 * 1024 * 1024) + 't')\nprint('\\u00e9' * (1024 * 1024), file=sys.stderr)\n7",
+        concat!(
+            "import sys\nprint('h' + 'x' * (3 * 1024 * 1024) + 't')\n",
+            "print('\\u00e9' * (1024 * 1024), file=sys.stderr)\n7",
+        ),
     );
     assert_eq!(result.result.as_deref(), Some("7"));
     assert!(result.stdout.len() < MIB);
@@ -962,11 +1134,14 @@ fn kernel_single_output_over_the_frame_is_cut_in_the_cell() {
 }
 
 #[test]
-fn kernel_raw_output_across_many_cells_keeps_one_generation() {
+fn raw_output_many_cells_keeps_gen() {
     let kernel = kernel();
     let pid = value(&kernel, "import os\nkept = 'raw'\nos.getpid()");
     for cell in 0..40 {
-        let result = run(&kernel, &format!("os.write(1, b'{}' * {})\nkept", cell % 10, 512 * KIB));
+        let result = run(
+            &kernel,
+            &format!("os.write(1, b'{}' * {})\nkept", cell % 10, 512 * KIB),
+        );
         assert_eq!(result.result.as_deref(), Some("'raw'"));
         assert_eq!(result.stdout, (cell % 10).to_string().repeat(512 * KIB));
     }
@@ -974,8 +1149,8 @@ fn kernel_raw_output_across_many_cells_keeps_one_generation() {
 }
 
 #[test]
-fn kernel_host_bounds_a_cells_accumulated_output() {
-    let directory = tempfile::tempdir().unwrap();
+fn host_bounds_accumulated_cell_output() {
+    let directory = TempDir::new("kernel-flood");
     let flooding = directory.path().join("flooding.py");
     std::fs::write(
         &flooding,
@@ -989,7 +1164,10 @@ fn kernel_host_bounds_a_cells_accumulated_output() {
             "for line in (os.fdopen(4) if private else sys.stdin):",
             "    request = json.loads(line)",
             "    if request.get('request') == 'execute':",
-            "        for _ in range(12): emit(event='stdout', id=request['id'], text='s' * (900 * 1024))",
+            concat!(
+                "        for _ in range(12): emit(event='stdout', id=request['id'], ",
+                "text='s' * (900 * 1024))",
+            ),
             "        emit(event='result', id=request['id'], result=str(len(request['code'])))",
             "    emit(event='done', id=request['id'], status='ok')",
         ]
@@ -1003,7 +1181,8 @@ fn kernel_host_bounds_a_cells_accumulated_output() {
         assert_eq!(
             result.stdout,
             format!(
-                "{}\n[... further output dropped: over the RLM kernel's 4 MiB per-cell output limit ...]\n",
+                "{}\n[... further output dropped: over the RLM kernel's 4 MiB \
+                 per-cell output limit ...]\n",
                 "s".repeat(4 * MIB)
             )
         );
@@ -1011,7 +1190,6 @@ fn kernel_host_bounds_a_cells_accumulated_output() {
     assert!(kernel.is_running());
 }
 
-// ultron-kernel-resource-limits.test.ts
 fn limited(memory: u64, cpu: u64) -> Kernel {
     kernel_with(
         KernelOptions {
@@ -1026,20 +1204,15 @@ fn limited(memory: u64, cpu: u64) -> Kernel {
 }
 
 #[test]
-fn kernel_default_limits_reach_the_kernel() {
-    let kernel = kernel_with(
-        KernelOptions {
-            limits: LimitOverrides {
-                max_memory_mb: Some(4096),
-                max_cpu_seconds: Some(1800),
-            },
-            ..options()
-        },
-        null_handler(),
-    );
+fn default_limits_reach_kernel() {
+    let kernel = limited(4096, 1800);
     let result = value(
         &kernel,
-        "import resource\ndata = bytearray(200 * 1024 * 1024)\nsum(range(2_000_000))\n(resource.getrlimit(resource.RLIMIT_DATA), resource.getrlimit(resource.RLIMIT_CPU)[0] > 0, len(data))",
+        concat!(
+            "import resource\ndata = bytearray(200 * 1024 * 1024)\nsum(range(2_000_000))\n",
+            "(resource.getrlimit(resource.RLIMIT_DATA), ",
+            "resource.getrlimit(resource.RLIMIT_CPU)[0] > 0, len(data))",
+        ),
     );
     assert_eq!(
         result,
@@ -1049,17 +1222,23 @@ fn kernel_default_limits_reach_the_kernel() {
     assert_eq!(
         value(
             &unlimited,
-            "import resource\nresource.getrlimit(resource.RLIMIT_DATA)[0] != 4096 * 1024 * 1024 and resource.getrlimit(resource.RLIMIT_CPU)[0] == resource.RLIM_INFINITY"
+            concat!(
+                "import resource\n",
+                "resource.getrlimit(resource.RLIMIT_DATA)[0] != 4096 * 1024 * 1024 ",
+                "and resource.getrlimit(resource.RLIMIT_CPU)[0] == resource.RLIM_INFINITY",
+            ),
         ),
         "True"
     );
 }
 
 #[test]
-fn kernel_memory_limit_fails_in_band_and_keeps_state() {
+fn memory_limit_in_band_keeps_state() {
     let kernel = limited(256, 0);
     run(&kernel, "kept = 'still here'");
-    let failed = run(&kernel, "hog = bytearray(512 * 1024 * 1024)").error.unwrap();
+    let failed = run(&kernel, "hog = bytearray(512 * 1024 * 1024)")
+        .error
+        .unwrap();
     assert_eq!(failed.ename, "MemoryError");
     assert!(
         failed
@@ -1070,31 +1249,31 @@ fn kernel_memory_limit_fails_in_band_and_keeps_state() {
         value(&kernel, "(kept, 'hog' in globals(), 6 * 7)"),
         "('still here', False, 42)"
     );
-    assert_eq!(failure_or_error(&kernel), Status::Error);
-}
-
-fn failure_or_error(kernel: &Kernel) -> Status {
-    run(
-        kernel,
-        "import resource\nresource.setrlimit(resource.RLIMIT_DATA, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))",
-    )
-    .status
+    let raise_limit = run(
+        &kernel,
+        "import resource\nresource.setrlimit(resource.RLIMIT_DATA, \
+         (resource.RLIM_INFINITY, resource.RLIM_INFINITY))",
+    );
+    assert_eq!(raise_limit.status, Status::Error);
 }
 
 #[test]
-fn kernel_memory_exit_is_reported_and_replaced() {
+fn memory_exit_reported_and_replaced() {
     let kernel = limited(256, 1800);
     run(&kernel, "before = 1");
     let error = failure(&kernel, "import os\nos._exit(86)");
     assert_eq!(
         error.message(),
-        "RLM kernel exceeded its memory limit (256 MiB per process, ULTRON_RLM_MAX_MEMORY_MB) and was stopped; the next cell starts a fresh kernel without earlier Python state"
+        concat!(
+            "RLM kernel exceeded its memory limit (256 MiB per process, ULTRON_RLM_MAX_MEMORY_MB) ",
+            "and was stopped; the next cell starts a fresh kernel without earlier Python state",
+        )
     );
     assert_eq!(value(&kernel, "('before' in globals(), 1 + 1)"), "(False, 2)");
 }
 
 #[test]
-fn kernel_cpu_limit_stops_a_python_loop_in_band() {
+fn cpu_limit_stops_python_loop() {
     let kernel = limited(4096, 1);
     run(&kernel, "kept = 5");
     let burned = run(&kernel, "while True:\n    pass").error.unwrap();
@@ -1104,15 +1283,16 @@ fn kernel_cpu_limit_stops_a_python_loop_in_band() {
 }
 
 #[test]
-fn kernel_cpu_backstop_kills_a_cell_that_swallows_the_limit_or_sits_in_c() {
-    let kernel = limited(4096, 1);
-    let expected = KernelError::new(
-        "RLM kernel exceeded its CPU limit (1 CPU-seconds per cell, ULTRON_RLM_MAX_CPU_SECONDS) and was stopped; the next cell starts a fresh kernel without earlier Python state",
+fn cpu_backstop_kills_unstoppable_cell() {
+    let kernel = Arc::new(limited(4096, 1));
+    let expected = KernelError::new(concat!(
+        "RLM kernel exceeded its CPU limit (1 CPU-seconds per cell, ULTRON_RLM_MAX_CPU_SECONDS) ",
+        "and was stopped; the next cell starts a fresh kernel without earlier Python state",
+    ));
+    let swallow = concat!(
+        "while True:\n    try:\n        while True:\n            pass\n",
+        "    except BaseException:\n        pass",
     );
-    let swallow =
-        "while True:\n    try:\n        while True:\n            pass\n    except BaseException:\n        pass";
-    let kernel = Arc::new(kernel);
-    // Bounded: without the backstop these cells never end; shut the kernel down instead of hanging.
     let bounded = |code: &'static str| {
         let (sender, receiver) = mpsc::channel();
         let running = kernel.clone();
@@ -1131,17 +1311,25 @@ fn kernel_cpu_backstop_kills_a_cell_that_swallows_the_limit_or_sits_in_c() {
 }
 
 #[test]
-fn kernel_limits_propagate_to_subprocesses() {
+fn limits_propagate_to_subprocesses() {
     let kernel = limited(256, 2);
-    let result = value(
-        &kernel,
-        "import subprocess, sys\ncode = 'import resource; print(resource.getrlimit(resource.RLIMIT_DATA)[0], resource.getrlimit(resource.RLIMIT_CPU)[0], resource.getrlimit(resource.RLIMIT_CORE)[1]); bytearray(512 * 1024 * 1024)'\nchild = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)\ndata, cpu, core = map(int, child.stdout.split())\n(data, 0 < cpu < 60, child.returncode != 0, 'MemoryError' in child.stderr, core)",
+    let code = concat!(
+        "import subprocess, sys\n",
+        "code = 'import resource; print(resource.getrlimit(resource.RLIMIT_DATA)[0], ",
+        "resource.getrlimit(resource.RLIMIT_CPU)[0], ",
+        "resource.getrlimit(resource.RLIMIT_CORE)[1]); bytearray(512 * 1024 * 1024)'\n",
+        "child = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)\n",
+        "data, cpu, core = map(int, child.stdout.split())\n",
+        "(data, 0 < cpu < 60, child.returncode != 0, 'MemoryError' in child.stderr, core)",
     );
-    assert_eq!(result, format!("({}, True, True, True, 0)", 256 * MIB));
+    assert_eq!(
+        value(&kernel, code),
+        format!("({}, True, True, True, 0)", 256 * MIB)
+    );
 }
 
 #[test]
-fn kernel_environment_reaches_python_without_credentials() {
+fn env_reaches_python_no_credentials() {
     let kernel = kernel_with(
         KernelOptions {
             env: vec![
@@ -1155,7 +1343,9 @@ fn kernel_environment_reaches_python_without_credentials() {
     assert_eq!(
         value(
             &kernel,
-            "import os\n[os.environ.get(name) for name in ('NO_COLOR', 'PYTHONDONTWRITEBYTECODE', 'ULTRON_RLM_OUTPUT_BYTES', 'EXTRA_TOKEN', 'PLAIN_EXTRA')]"
+            "import os\n[os.environ.get(name) for name in \
+             ('NO_COLOR', 'PYTHONDONTWRITEBYTECODE', 'ULTRON_RLM_OUTPUT_BYTES', \
+              'EXTRA_TOKEN', 'PLAIN_EXTRA')]"
         ),
         "['1', '1', '20000', 'explicit', '1']"
     );
@@ -1163,49 +1353,46 @@ fn kernel_environment_reaches_python_without_credentials() {
         value(&kernel, "os.getcwd()"),
         format!("'{}'", env!("CARGO_MANIFEST_DIR"))
     );
-    // The kernel leads its own process group.
     assert_eq!(value(&kernel, "os.getpgrp() == os.getpid()"), "True");
 }
 
 #[test]
-fn kernel_interrupt_active_stops_async_and_sync_cells_while_keeping_pid_and_namespace() {
+fn interrupt_active_keeps_pid_and_vars() {
     let kernel = Arc::new(kernel_with(options(), null_handler()));
     run(&kernel, "kept = 'alive_across_interrupt'");
     let pid_before = kernel.pid().unwrap();
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = TempDir::new("kernel-interrupt");
     for (label, body) in [
         ("async", "import asyncio\nawait asyncio.sleep(30)"),
         ("sync", "while True:\n    pass"),
     ] {
         let entered = directory.path().join(label);
-        let code = format!("open({:?}, 'w').close()\n{body}", entered.display().to_string());
+        let code = format!(
+            "open({:?}, 'w').close()\n{body}",
+            entered.display().to_string()
+        );
         let (tx, rx) = mpsc::channel();
         let running = kernel.clone();
         std::thread::spawn(move || {
             let _ = tx.send(running.execute(&code, None, None));
         });
+
         wait_until(&format!("{label} cell starts running"), || entered.exists());
         assert!(kernel.interrupt_active(), "{label} cell must be active");
+
         let outcome = rx
             .recv_timeout(Duration::from_secs(5))
             .unwrap_or_else(|_| panic!("{label} cell did not unwind after interrupt_active"))
-            .unwrap_or_else(|err| panic!("{label} interrupt killed kernel instead of unwinding: {err}"));
-        assert_eq!(outcome.status, Status::Error, "{label} cell should end with error");
+            .unwrap_or_else(|err| panic!("{label} interrupt killed kernel: {err}"));
+        assert_eq!(outcome.status, Status::Error, "{label} cell should error");
+
         let err = outcome.error.unwrap();
         assert!(
             err.ename == "CancelledError" || err.ename == "KeyboardInterrupt",
             "{label} unexpected error: {err:?}"
         );
-        assert_eq!(
-            kernel.pid(),
-            Some(pid_before),
-            "{label} interrupt must preserve the kernel PID"
-        );
-        assert_eq!(
-            value(&kernel, "kept"),
-            "'alive_across_interrupt'",
-            "{label} interrupt must preserve non-state Python variables"
-        );
+        assert_eq!(kernel.pid(), Some(pid_before));
+        assert_eq!(value(&kernel, "kept"), "'alive_across_interrupt'");
     }
 }

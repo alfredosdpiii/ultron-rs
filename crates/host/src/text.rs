@@ -1,5 +1,6 @@
-//! Output text handling shared by the blocking bash and shell jobs, ported from utils/ansi.ts (stripAnsi),
-//! utils/shell.ts (sanitizeBinaryOutput), core/tools/truncate.ts (truncateTail) and the streaming TextDecoder.
+//! Output text handling shared by the blocking bash and shell jobs, ported from utils/ansi.ts
+//! (`stripAnsi`), utils/shell.ts (`sanitizeBinaryOutput`), core/tools/truncate.ts (`truncateTail`),
+//! and the streaming TextDecoder.
 
 const ESC: char = '\u{1b}';
 const CSI: char = '\u{9b}';
@@ -16,31 +17,25 @@ impl Decoder {
         let bytes = std::mem::take(&mut self.pending);
         let mut out = String::new();
         let mut rest = &bytes[..];
+
         loop {
-            match std::str::from_utf8(rest) {
-                Ok(text) => {
-                    out.push_str(text);
-                    break;
-                }
-                Err(error) => {
-                    let (valid, after) = rest.split_at(error.valid_up_to());
-                    out.push_str(std::str::from_utf8(valid).unwrap_or_default());
-                    match error.error_len() {
-                        Some(len) => {
-                            out.push('\u{fffd}');
-                            rest = &after[len..];
-                        }
-                        None if stream => {
-                            self.pending = after.to_vec();
-                            break;
-                        }
-                        None => {
-                            out.push('\u{fffd}');
-                            break;
-                        }
-                    }
-                }
+            let Err(error) = std::str::from_utf8(rest) else {
+                out.push_str(std::str::from_utf8(rest).unwrap_or_default());
+                break;
+            };
+            let (valid, after) = rest.split_at(error.valid_up_to());
+            out.push_str(std::str::from_utf8(valid).unwrap_or_default());
+            if let Some(len) = error.error_len() {
+                out.push('\u{fffd}');
+                rest = &after[len..];
+                continue;
             }
+            if stream {
+                self.pending = after.to_vec();
+            } else {
+                out.push('\u{fffd}');
+            }
+            break;
         }
         out
     }
@@ -50,9 +45,11 @@ impl Decoder {
 pub fn clean(text: &str) -> String {
     strip_ansi(text)
         .chars()
-        .filter(|&c| {
-            let code = c as u32;
-            !(code <= 0x1f && !matches!(code, 0x09 | 0x0a) || (0xfff9..=0xfffb).contains(&code))
+        .filter(|&ch| {
+            let code = ch as u32;
+            let is_ctrl = code <= 0x1f && !matches!(code, 0x09 | 0x0a);
+            let is_interlinear = (0xfff9..=0xfffb).contains(&code);
+            !(is_ctrl || is_interlinear)
         })
         .collect()
 }
@@ -63,52 +60,53 @@ pub fn strip_ansi(text: &str) -> String {
     }
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        match osc_end(&chars, i).or_else(|| csi_end(&chars, i)) {
-            Some(end) => i = end,
+    let mut index = 0;
+
+    while index < chars.len() {
+        match osc_end(&chars, index).or_else(|| csi_end(&chars, index)) {
+            Some(end) => index = end,
             None => {
-                out.push(chars[i]);
-                i += 1;
+                out.push(chars[index]);
+                index += 1;
             }
         }
     }
     out
 }
 
-/// `\u001B\][\s\S]*?(?:\u0007|\u001B\|\u009C)`
-fn osc_end(chars: &[char], i: usize) -> Option<usize> {
-    if chars.get(i) != Some(&ESC) || chars.get(i + 1) != Some(&']') {
+/// `\u001B\][\s\S]*?(?:\u0007|\u001B\\|\u009C)`
+fn osc_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&ESC) || chars.get(start + 1) != Some(&']') {
         return None;
     }
-    let mut j = i + 2;
-    while j < chars.len() {
-        match chars[j] {
-            '\u{7}' | '\u{9c}' => return Some(j + 1),
-            ESC if chars.get(j + 1) == Some(&'\\') => return Some(j + 2),
-            _ => j += 1,
+    let mut cursor = start + 2;
+    while cursor < chars.len() {
+        match chars[cursor] {
+            '\u{7}' | '\u{9c}' => return Some(cursor + 1),
+            ESC if chars.get(cursor + 1) == Some(&'\\') => return Some(cursor + 2),
+            _ => cursor += 1,
         }
     }
     None
 }
 
-/// `[\u001B\u009B][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]`, with the regex's backtracking.
-fn csi_end(chars: &[char], i: usize) -> Option<usize> {
-    if !matches!(chars.get(i), Some(&ESC) | Some(&CSI)) {
+/// `[\u001B\u009B][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]`, with regex backtracking.
+fn csi_end(chars: &[char], start: usize) -> Option<usize> {
+    if !matches!(chars.get(start), Some(&ESC) | Some(&CSI)) {
         return None;
     }
-    let start = i + 1;
+    let body = start + 1;
     let mut most = 0;
-    while chars.get(start + most).is_some_and(|c| "[]()#;?".contains(*c)) {
+    while chars.get(body + most).is_some_and(|ch| "[]()#;?".contains(*ch)) {
         most += 1;
     }
     for intermediates in (0..=most).rev() {
-        let p = start + intermediates;
+        let param_start = body + intermediates;
         let mut ends = Vec::new();
-        param_ends(chars, p, &mut ends);
-        ends.push(p);
+        param_ends(chars, param_start, &mut ends);
+        ends.push(param_start);
         for end in ends {
-            if chars.get(end).is_some_and(|&c| is_final(c)) {
+            if chars.get(end).is_some_and(|&ch| is_final(ch)) {
                 return Some(end + 1);
             }
         }
@@ -117,44 +115,44 @@ fn csi_end(chars: &[char], i: usize) -> Option<usize> {
 }
 
 fn digits(chars: &[char], at: usize, max: usize) -> usize {
-    let mut n = 0;
-    while n < max && chars.get(at + n).is_some_and(char::is_ascii_digit) {
-        n += 1;
+    let mut count = 0;
+    while count < max && chars.get(at + count).is_some_and(char::is_ascii_digit) {
+        count += 1;
     }
-    n
+    count
 }
 
-/// End positions of `\d{1,4}(?:[;:]\d{0,4})*` at `p`, most preferred (greedy) first.
-fn param_ends(chars: &[char], p: usize, ends: &mut Vec<usize>) {
-    for n in (1..=digits(chars, p, 4)).rev() {
-        separators(chars, p + n, ends);
+/// End positions of `\d{1,4}(?:[;:]\d{0,4})*` at `pos`, greedy first.
+fn param_ends(chars: &[char], pos: usize, ends: &mut Vec<usize>) {
+    for count in (1..=digits(chars, pos, 4)).rev() {
+        separators(chars, pos + count, ends);
     }
 }
 
 fn separators(chars: &[char], at: usize, ends: &mut Vec<usize>) {
-    if chars.get(at).is_some_and(|&c| c == ';' || c == ':') {
-        for n in (0..=digits(chars, at + 1, 4)).rev() {
-            separators(chars, at + 1 + n, ends);
+    if chars.get(at).is_some_and(|&ch| ch == ';' || ch == ':') {
+        for count in (0..=digits(chars, at + 1, 4)).rev() {
+            separators(chars, at + 1 + count, ends);
         }
     }
     ends.push(at);
 }
 
-fn is_final(c: char) -> bool {
-    c.is_ascii_digit()
-        || ('A'..='P').contains(&c)
-        || ('R'..='T').contains(&c)
-        || c == 'Z'
-        || c == 'c'
-        || ('f'..='n').contains(&c)
-        || ('q'..='u').contains(&c)
-        || matches!(c, 'y' | '=' | '>' | '<' | '~')
+fn is_final(ch: char) -> bool {
+    ch.is_ascii_digit()
+        || ('A'..='P').contains(&ch)
+        || ('R'..='T').contains(&ch)
+        || ch == 'Z'
+        || ch == 'c'
+        || ('f'..='n').contains(&ch)
+        || ('q'..='u').contains(&ch)
+        || matches!(ch, 'y' | '=' | '>' | '<' | '~')
 }
 
 pub const DEFAULT_MAX_BYTES: usize = 50 * 1024;
 pub const DEFAULT_MAX_LINES: usize = 2000;
 
-/// truncateTail with the default limits: the last lines that fit, else the end of the last line. `None` when the text fits.
+/// Keeps the last lines that fit within default limits, else the end of the last line; `None` when it fits.
 pub fn truncate_tail(content: &str) -> Option<String> {
     let mut lines: Vec<&str> = if content.is_empty() {
         Vec::new()
@@ -167,6 +165,7 @@ pub fn truncate_tail(content: &str) -> Option<String> {
     if lines.len() <= DEFAULT_MAX_LINES && content.len() <= DEFAULT_MAX_BYTES {
         return None;
     }
+
     let mut kept: Vec<String> = Vec::new();
     let mut bytes = 0;
     for line in lines.iter().rev() {
@@ -183,6 +182,7 @@ pub fn truncate_tail(content: &str) -> Option<String> {
         kept.push((*line).to_owned());
         bytes += size;
     }
+
     kept.reverse();
     Some(kept.join("\n"))
 }

@@ -1,10 +1,11 @@
 //! `TaskJournal::reopen`: a new owner keeps the unfinished tasks it reattaches `running` and records the others
 //! `interrupted`, in one write (specs/spawn-collect, `fix_two_restarts`). New in Rust: literal expectations.
 
+use crate::support::JsonAt;
 use harness::task_store::{TaskJournal, TaskState};
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 #[derive(Clone, Default)]
 struct Store {
@@ -26,37 +27,55 @@ impl DocumentStore for Store {
 const FINGERPRINT: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn task(id: &str, state: &str) -> Value {
-    json!({"id": id, "definition": "rlm-child@1", "fingerprint": FINGERPRINT, "key": format!("k-{id}"), "state": state})
+    json!({
+        "id": id,
+        "definition": "rlm-child@1",
+        "fingerprint": FINGERPRINT,
+        "key": format!("k-{id}"),
+        "state": state,
+    })
 }
 
 fn seeded() -> Store {
-    let store = Store::default();
-    *store.value.lock().unwrap() =
-        Some(json!({"version": 1, "tasks": [task("a", "running"), task("b", "admitted"), task("c", "running")]}));
-    store
+    let initial = json!({
+        "version": 1,
+        "tasks": [
+            task("a", "running"),
+            task("b", "admitted"),
+            task("c", "running"),
+        ],
+    });
+    Store {
+        value: Arc::new(Mutex::new(Some(initial))),
+        writes: Arc::default(),
+    }
 }
 
 fn states(store: &Store) -> Vec<(String, String)> {
     let document = store.value.lock().unwrap().clone().unwrap();
-    document["tasks"]
+    document
+        .at("tasks")
         .as_array()
         .unwrap()
         .iter()
         .map(|t| {
             (
-                t["id"].as_str().unwrap().to_string(),
-                t["state"].as_str().unwrap().to_string(),
+                t.at("id").as_str().unwrap().to_string(),
+                t.at("state").as_str().unwrap().to_string(),
             )
         })
         .collect()
 }
 
 fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
-    items.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    items
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
 }
 
 #[test]
-fn task_store_reopen_keeps_the_reattached_tasks_running_in_one_write() {
+fn reopen_keeps_reattached_running() {
     let store = seeded();
     let mut journal = TaskJournal::new(store.clone());
     let tasks = journal.reopen(&mut |task| task.id != "c").unwrap();
@@ -65,7 +84,12 @@ fn task_store_reopen_keeps_the_reattached_tasks_running_in_one_write() {
         states(&store),
         pairs(&[("a", "running"), ("b", "running"), ("c", "interrupted")])
     );
-    assert!(tasks.iter().filter(|t| t.id != "c").all(|t| t.result.is_none()));
+    assert!(
+        tasks
+            .iter()
+            .filter(|t| t.id != "c")
+            .all(|t| t.result.is_none())
+    );
     // A kept task ends as any task does, and its end is journaled.
     let reply = json!({"status": "succeeded", "value": "done", "verification": "unverified"});
     let ended = journal
@@ -88,13 +112,17 @@ fn task_store_reopen_keeps_the_reattached_tasks_running_in_one_write() {
 }
 
 #[test]
-fn task_store_reopen_after_the_first_use_moves_the_recovered_tasks_back() {
+fn reopen_after_list_restores_recovered() {
     let store = seeded();
     let mut journal = TaskJournal::new(store.clone());
     journal.list().unwrap();
     assert_eq!(
         states(&store),
-        pairs(&[("a", "interrupted"), ("b", "interrupted"), ("c", "interrupted")])
+        pairs(&[
+            ("a", "interrupted"),
+            ("b", "interrupted"),
+            ("c", "interrupted")
+        ])
     );
     journal.reopen(&mut |task| task.id == "a").unwrap();
     assert_eq!(

@@ -4,8 +4,9 @@
 //! refuses a note holding a secret, and a rerun leaves unchanged notes alone; a session composed in the project then
 //! reads an imported record with `memory.get`.
 
+use crate::json_ext::JsonExt;
 use kernel::Signal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -48,15 +49,15 @@ impl Fake {
         write!(stream, "GET /__log HTTP/1.1\r\nhost: fake\r\nconnection: close\r\n\r\n").unwrap();
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
-        let log: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let log: Value = ultron_json::from_json_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
         log.as_array()
             .unwrap()
             .iter()
             .filter(|entry| {
-                entry["line"].as_str().unwrap().starts_with("POST")
-                    && entry["line"].as_str().unwrap().contains("/memories ")
+                entry.at("line").as_str().unwrap().starts_with("POST")
+                    && entry.at("line").as_str().unwrap().contains("/memories ")
             })
-            .map(|entry| serde_json::from_str(entry["body"].as_str().unwrap()).unwrap())
+            .map(|entry| ultron_json::from_json_str(entry.at("body").as_str().unwrap()).unwrap())
             .collect()
     }
 }
@@ -70,13 +71,13 @@ impl Drop for Fake {
 }
 
 struct Machine {
-    _dir: tempfile::TempDir,
+    _dir: crate::test_temp::TempDir,
     home: PathBuf,
 }
 
 impl Machine {
     fn new() -> Machine {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
         std::fs::create_dir_all(home.join(".ultron/agent")).unwrap();
         std::fs::write(
@@ -108,7 +109,7 @@ impl Machine {
             home: self.home.clone(),
             var: Arc::new(move |key| all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
             package: config::paths::normalize(
-                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent"),
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent"),
             ),
         }
     }
@@ -181,20 +182,20 @@ fn cli_memory_import_codex_dry_run_import_and_rerun() {
     );
     let retains = fake.retains();
     assert_eq!(retains.len(), 2);
-    let item = &retains[0]["items"][0];
-    assert_eq!(item["content"], "Short answers");
-    assert_eq!(item["metadata"]["ultron_type"], "preference");
-    assert_eq!(item["metadata"]["ultron_evidence_class"], "user_statement");
+    let item = retains[0].at("items").idx(0).as_value();
+    assert_eq!(item.at("content"), "Short answers");
+    assert_eq!(item.at("metadata").at("ultron_type"), "preference");
+    assert_eq!(item.at("metadata").at("ultron_evidence_class"), "user_statement");
     let home_tag = format!(
         "ultron:global:{}",
         hindsight::resolve::directory_identity(&machine.home.display().to_string())
     );
-    assert_eq!(item["tags"], json!([home_tag]));
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
-    let records = saved["records"].as_array().unwrap();
+    assert_eq!(item.at("tags"), json!([home_tag]));
+    let saved: Value = ultron_json::from_json_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
+    let records = saved.at("records").as_array().unwrap();
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["source"], "Codex ~/.codex/memories/memory_summary.md");
-    assert_eq!(records[0]["scope"], "global");
+    assert_eq!(records[0].at("source"), "Codex ~/.codex/memories/memory_summary.md");
+    assert_eq!(records[0].at("scope"), "global");
 
     // A rerun leaves both alone; an edited note replaces its record (same document).
     let (code, out, _) = run(&["memory", "import", "--from", "codex"], &env);
@@ -206,7 +207,7 @@ fn cli_memory_import_codex_dry_run_import_and_rerun() {
     assert_eq!(fake.retains().len(), 2);
 
     // A session of any project on the machine reads the global record by id.
-    let id = records[0]["id"].as_str().unwrap().to_string();
+    let id = records[0].at("id").as_str().unwrap().to_string();
     let other = machine.home.join("elsewhere");
     std::fs::create_dir_all(&other).unwrap();
     let session_env = machine.env(&other, &[(hindsight::resolve::HINDSIGHT_URL_ENV, fake.base())]);
@@ -219,13 +220,13 @@ fn cli_memory_import_codex_dry_run_import_and_rerun() {
     .unwrap();
     let model = ai::models::builtin_models("anthropic").next().unwrap().clone();
     let stack = runtime.stack(&model, None, "s-reader").unwrap();
-    let payload: Map<String, Value> = json!({"id": id}).as_object().unwrap().clone();
+    let payload: Map = json!({"id": id}).as_object().unwrap().clone();
     let read = stack
         .cell_handler("main", None)
         .handle("memory.get", payload, &Signal::new())
         .unwrap();
-    assert_eq!(read["content"], "Short answers");
-    assert_eq!(read["record"]["source"], "Codex ~/.codex/memories/memory_summary.md");
+    assert_eq!(read.at("content"), "Short answers");
+    assert_eq!(read.at("record").at("source"), "Codex ~/.codex/memories/memory_summary.md");
 }
 
 #[test]
@@ -258,9 +259,9 @@ fn cli_memory_import_claude_code_project_notes_and_errors() {
         "ultron:project:{}",
         hindsight::resolve::directory_identity(&checkout.display().to_string())
     );
-    assert_eq!(retains[0]["items"][0]["tags"], json!([project_tag]));
+    assert_eq!(retains[0].at("items").idx(0).at("tags"), json!([project_tag]));
     assert_eq!(
-        retains[0]["items"][0]["metadata"]["ultron_situation"],
+        retains[0].at("items").idx(0).at("metadata").at("ultron_situation"),
         "when building the app"
     );
 

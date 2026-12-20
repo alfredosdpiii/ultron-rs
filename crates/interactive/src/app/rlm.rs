@@ -1,5 +1,6 @@
 //! RLM visualizer, side-pane auto-open, status polling, and wave summary for [`super::App`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 impl App {
@@ -18,7 +19,7 @@ impl App {
         self.send(LaneCommand::RlmInspect {
             tag: "detached".into(),
             request: "rlm.detached".into(),
-            payload: serde_json::json!({}),
+            payload: json!({}),
         });
     }
 
@@ -76,7 +77,7 @@ impl App {
     pub(super) fn rlm_status(&self) -> rlm_views::visualizer::AgentsStatus {
         use rlm_views::visualizer::parse_agents_status;
         let mut status = self.rlm_poll.status().cloned().unwrap_or_default();
-        let subagents = parse_agents_status(&serde_json::json!({"tasks": self.rlm_agents["subagents"]}));
+        let subagents = parse_agents_status(&json!({"tasks": self.rlm_agents.at("subagents")}));
         for task in subagents.tasks {
             if !status.tasks.iter().any(|known| known.id == task.id) {
                 status.tasks.push(task);
@@ -100,7 +101,7 @@ impl App {
             self.rlm_round = false;
             self.detached_cells = result
                 .ok()
-                .map_or_default(|v| rlm_views::running::parse_detached_cells(&v));
+                .map_or_else(Default::default, |v| rlm_views::running::parse_detached_cells(&v));
             return self.update_work_active();
         }
         let lane = &self.lane;
@@ -277,23 +278,23 @@ impl App {
             let done: std::collections::HashSet<&str> = self
                 .transcript
                 .iter()
-                .filter(|m| m["role"] == "toolResult")
-                .filter_map(|m| m["toolCallId"].as_str())
+                .filter(|m| m.at("role").as_str() == Some("toolResult"))
+                .filter_map(|m| m.at("toolCallId").as_str())
                 .collect();
             self.transcript
                 .iter()
                 .rev()
-                .find(|m| m["role"] == "assistant")
-                .and_then(|m| m["content"].as_array())
+                .find(|m| m.at("role").as_str() == Some("assistant"))
+                .and_then(|m| m.at("content").as_array())
                 .into_iter()
                 .flatten()
-                .filter(|b| b["type"] == "toolCall")
-                .filter(|b| !done.contains(b["id"].as_str().unwrap_or("")))
+                .filter(|b| b.at("type").as_str() == Some("toolCall"))
+                .filter(|b| !done.contains(b.at("id").as_str().unwrap_or("")))
                 .map(|b| RunningTool {
                     status: "running".into(),
-                    tool_call_id: b["id"].as_str().unwrap_or("").to_string(),
-                    tool_name: b["name"].as_str().unwrap_or("").to_string(),
-                    args: b["arguments"].clone(),
+                    tool_call_id: b.at("id").as_str().unwrap_or("").to_string(),
+                    tool_name: b.at("name").as_str().unwrap_or("").to_string(),
+                    args: b.at("arguments").clone(),
                     ..RunningTool::default()
                 })
                 .collect()

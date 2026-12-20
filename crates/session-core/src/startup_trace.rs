@@ -11,7 +11,7 @@ pub const TRACE_ENV: &str = "ULTRON_STARTUP_TRACE";
 
 /// The trace line of `label` at `at` for process `pid` started at `origin` (`JSON.stringify` key order).
 pub fn trace_line(at: f64, origin: f64, pid: u32, label: &str) -> String {
-    let line = serde_json::json!({"at": at, "origin": origin, "pid": pid, "label": label});
+    let line = json!({"at": at, "origin": origin, "pid": pid, "label": label});
     format!("{line}\n")
 }
 

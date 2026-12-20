@@ -7,20 +7,28 @@
 
 use std::sync::Arc;
 
-pub use ai::overflow::is_context_overflow;
-use ai::{AssistantMessage, AssistantMessageEvent, DeferredHandle, Model, TranscriptContext};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+pub use ai_types::overflow::is_context_overflow;
+use ai_types::{AssistantMessage, AssistantMessageEvent, DeferredHandle, Model, TranscriptContext};
+use ultron_json::{JsonDecode, JsonMap as Map, JsonValue as Value};
 
 use super::inbox::{QueueMode, QueueModes};
 use crate::scheduler::{Cancel, HarnessError, Result};
 
 /// A model by provider and ID, as `ultron.agent` and generation checkpoints pin it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRef {
     pub provider: String,
     pub model_id: String,
+}
+
+mod json_codec {
+    use super::ModelRef;
+    use ultron_json::impl_json_struct;
+
+    impl_json_struct!(ModelRef {
+        required provider: "provider",
+        required model_id: "modelId",
+    });
 }
 
 impl ModelRef {
@@ -36,7 +44,7 @@ impl ModelRef {
 /// `temperature`), the provider session ID, and the reasoning level (`None` for thinking off).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamRequest {
-    pub options: Map<String, Value>,
+    pub options: Map,
     pub session_id: Option<String>,
     pub reasoning: Option<String>,
     /// The conversation the request is for (e.g. to charge its usage to the work that owns it).
@@ -47,10 +55,10 @@ pub struct StreamRequest {
 }
 
 impl StreamRequest {
-    /// The request as `ai::SimpleStreamOptions` (the signal is set by the caller).
-    pub fn simple_options(&self) -> ai::SimpleStreamOptions {
-        let mut options: ai::SimpleStreamOptions =
-            serde_json::from_value(Value::Object(self.options.clone())).unwrap_or_default();
+    /// The request as `ai_types::SimpleStreamOptions` (the signal is set by the caller).
+    pub fn simple_options(&self) -> ai_types::SimpleStreamOptions {
+        let mut options = ai_types::SimpleStreamOptions::from_json(&Value::Object(self.options.clone()))
+            .unwrap_or_default();
         options.base.session_id = self.session_id.clone();
         options.reasoning = self.reasoning.clone();
         options
@@ -73,12 +81,22 @@ pub trait Models: Send + Sync {
     ) -> Result<AssistantMessage>;
 
     /// Poll a deferred response; a still deferred result keeps stop reason `deferred`.
-    fn fetch_deferred(&self, model: &Model, handle: &DeferredHandle, signal: &Cancel) -> Result<AssistantMessage> {
+    fn fetch_deferred(
+        &self,
+        model: &Model,
+        handle: &DeferredHandle,
+        signal: &Cancel,
+    ) -> Result<AssistantMessage> {
         let _ = (model, handle, signal);
         Err(HarnessError::msg("This provider has no deferred responses"))
     }
 
-    fn cancel_deferred(&self, model: &Model, handle: &DeferredHandle, signal: &Cancel) -> Result<()> {
+    fn cancel_deferred(
+        &self,
+        model: &Model,
+        handle: &DeferredHandle,
+        signal: &Cancel,
+    ) -> Result<()> {
         let _ = (model, handle, signal);
         Ok(())
     }
@@ -116,8 +134,8 @@ pub enum ToolExecution {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// Request options pinned at preparation (`ConversationStreamOptions`).
-    pub stream: Map<String, Value>,
-    pub retry: ai::retry::RetryPolicy,
+    pub stream: Map,
+    pub retry: ai_types::retry::RetryPolicy,
     pub compaction: CompactionPolicy,
     /// Throttle of committed generation partials.
     pub partial_interval_ms: u64,
@@ -136,7 +154,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             stream: Map::new(),
-            retry: ai::retry::RetryPolicy::default(),
+            retry: ai_types::retry::RetryPolicy::default(),
             compaction: CompactionPolicy::default(),
             partial_interval_ms: 100,
             output_interval_ms: 100,

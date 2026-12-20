@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ultron_async",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//ffi/linux_shim",
+    ],
+)

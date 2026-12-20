@@ -1,25 +1,26 @@
-//! TypeBox 1.x `Value.Convert` (typebox/build/value/convert), the conversion `validateToolArguments` applies to a
-//! TypeBox tool schema before its JSON-schema coercion. TypeBox dispatches on a schema's hidden `~kind`; a declared
-//! tool schema is its JSON form, so the kind is read from the shape: `anyOf` is a Union, `const` a Literal, and
-//! otherwise `type` (`object` with `properties`, `array` with one `items` schema, `string`, `number`, `integer`,
-//! `boolean`, `null`). Other kinds (Record, Tuple, Ref, Intersect, Enum, BigInt) convert nothing, as TypeBox does for
-//! a value of no kind.
+//! TypeBox 1.x `Value.Convert`, applied to a TypeBox tool schema before JSON-schema coercion.
 
-use serde_json::Value;
+use ultron_json::{JsonNumber, JsonValue as Value};
 
 use crate::tool::valid;
 
-/// `FromType`: the converted value (TypeBox mutates objects in place and returns them; this returns the result).
+fn prop<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&Value::Null)
+}
+
+/// `FromType`: the converted value.
 pub(crate) fn convert(schema: &Value, value: Value) -> Value {
-    if let Some(members) = schema["anyOf"].as_array() {
+    if let Some(members) = prop(schema, "anyOf").as_array() {
         return from_union(schema, members, value);
     }
     if let Some(constant) = schema.get("const") {
         return from_literal(constant, value);
     }
-    match schema["type"].as_str() {
-        Some("object") if schema["properties"].is_object() => from_object(schema, value),
-        Some("array") if schema["items"].is_object() => from_array(&schema["items"], value),
+    match prop(schema, "type").as_str() {
+        Some("object") if prop(schema, "properties").is_object() => from_object(schema, value),
+        Some("array") if prop(schema, "items").is_object() => {
+            from_array(prop(schema, "items"), value)
+        }
         Some(kind) => from_primitive(kind, value),
         None => value,
     }
@@ -30,51 +31,72 @@ fn from_array(item_schema: &Value, value: Value) -> Value {
         Value::Array(items) => items,
         other => vec![other],
     };
-    Value::Array(items.into_iter().map(|item| convert(item_schema, item)).collect())
+    Value::Array(
+        items
+            .into_iter()
+            .map(|item| convert(item_schema, item))
+            .collect(),
+    )
 }
 
 fn from_primitive(kind: &str, value: Value) -> Value {
     match kind {
         "string" => try_string(&value).unwrap_or(value),
         "number" => try_number(&value).map_or(value, jsrt::json::number),
-        "integer" => try_number(&value).map_or(value, |n| jsrt::json::number(n.trunc())),
+        "integer" => try_number(&value).map_or(value, |num| jsrt::json::number(num.trunc())),
         "boolean" => try_boolean(&value).map_or(value, Value::Bool),
         "null" if try_null(&value) => Value::Null,
         _ => value,
     }
 }
 
-/// `FromObject`: each present property by its schema; then, when `additionalProperties` is a schema, TypeBox's
-/// `FromAdditionalProperties`, which converts every key that differs from a property name once per such property
-/// (so a known property is converted again by the additional schema whenever another property exists).
+fn convert_object_entry(object: &mut ultron_json::JsonMap, key: &str, schema: &Value) {
+    let Some(slot) = object.get_mut(key) else {
+        return;
+    };
+    let item = std::mem::replace(slot, Value::Null);
+    *slot = convert(schema, item);
+}
+
+/// `FromObject`: each present property by its schema; then TypeBox's `FromAdditionalProperties`.
 fn from_object(schema: &Value, value: Value) -> Value {
     let Value::Object(mut object) = value else {
         return value;
     };
-    let properties = schema["properties"].as_object().cloned().unwrap_or_default();
+    let properties = prop(schema, "properties")
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     let keys: Vec<String> = object.keys().cloned().collect();
+
     for (name, property) in &properties {
-        for key in &keys {
-            if key == name {
-                let item = object[key].take();
-                object[key] = convert(property, item);
-            }
+        if object.contains_key(name) {
+            convert_object_entry(&mut object, name, property);
         }
     }
-    if let Some(additional) = schema.get("additionalProperties").filter(|a| a.is_object()) {
-        for name in properties.keys() {
-            for key in &keys {
-                if key != name {
-                    let item = object[key].take();
-                    object[key] = convert(additional, item);
-                }
-            }
-        }
+
+    if let Some(additional) = schema.get("additionalProperties").filter(|val| val.is_object()) {
+        convert_additional_entries(&mut object, &properties, &keys, additional);
     }
     Value::Object(object)
 }
 
-/// `FromUnion`: unchanged when a member accepts the value; else the first member's conversion the union accepts.
+fn convert_additional_entries(
+    object: &mut ultron_json::JsonMap,
+    properties: &ultron_json::JsonMap,
+    keys: &[String],
+    additional: &Value,
+) {
+    for name in properties.keys() {
+        for key in keys {
+            if key != name {
+                convert_object_entry(object, key, additional);
+            }
+        }
+    }
+}
+
+/// `FromUnion`: unchanged when a member accepts the value; else first member conversion accepted.
 fn from_union(schema: &Value, members: &[Value], value: Value) -> Value {
     if members.iter().any(|member| valid(&value, member)) {
         return value;
@@ -86,10 +108,10 @@ fn from_union(schema: &Value, members: &[Value], value: Value) -> Value {
         .unwrap_or(value)
 }
 
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
-        _ => a == b,
+fn same(lhs: &Value, rhs: &Value) -> bool {
+    match (lhs, rhs) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
+        _ => lhs == rhs,
     }
 }
 
@@ -112,42 +134,45 @@ fn from_literal(constant: &Value, value: Value) -> Value {
 
 fn try_string(value: &Value) -> Option<Value> {
     match value {
-        Value::Bool(b) => Some(Value::String(b.to_string())),
-        Value::Number(n) => Some(Value::String(jsrt::number::to_string(n.as_f64().unwrap_or(0.0)))),
+        Value::Bool(flag) => Some(Value::String(flag.to_string())),
+        Value::Number(num) => Some(Value::String(jsrt::number::to_string(
+            num.as_f64().unwrap_or(0.0),
+        ))),
         Value::Null => Some(Value::String("null".into())),
         Value::String(_) => Some(value.clone()),
         _ => None,
     }
 }
 
-/// `TryNumber`: finite numbers only; a string by unary plus, then `true`/`false`, then a `123n` BigInt literal in the
-/// safe range.
+/// `TryNumber`: finite numbers only; strings via unary plus, then `true`/`false`, then BigInt.
 fn try_number(value: &Value) -> Option<f64> {
     match value {
-        Value::Bool(b) => Some(f64::from(u8::from(*b))),
-        Value::Number(n) => n.as_f64().filter(|n| n.is_finite()),
+        Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
+        Value::Number(num) => num.as_f64().filter(|val| val.is_finite()),
         Value::Null => Some(0.0),
-        Value::String(text) => {
-            let coerced = jsrt::value::number(value);
-            if coerced.is_finite() {
-                return Some(coerced);
-            }
-            let lower = text.to_lowercase();
-            if lower == "false" {
-                return Some(0.0);
-            }
-            if lower == "true" {
-                return Some(1.0);
-            }
-            big_int(text).filter(|n| n.abs() <= jsrt::number::MAX_SAFE_INTEGER as f64)
-        }
+        Value::String(text) => try_number_from_string(value, text),
         _ => None,
     }
 }
 
+fn try_number_from_string(value: &Value, text: &str) -> Option<f64> {
+    let coerced = jsrt::value::number(value);
+    if coerced.is_finite() {
+        return Some(coerced);
+    }
+    let lower = text.to_lowercase();
+    if lower == "false" {
+        return Some(0.0);
+    }
+    if lower == "true" {
+        return Some(1.0);
+    }
+    big_int(text).filter(|num| num.abs() <= jsrt::number::MAX_SAFE_INTEGER as f64)
+}
+
 fn is_decimal_int(text: &str) -> bool {
     let digits = text.strip_prefix('-').unwrap_or(text);
-    let all_digits = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let all_digits = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
     all_digits && (digits == "0" || !digits.starts_with('0'))
 }
 
@@ -156,7 +181,8 @@ fn big_int_digits(text: &str) -> Option<&str> {
         return is_decimal_int(body).then_some(body);
     }
     if let Some((whole, fraction)) = text.split_once('.') {
-        let valid_fraction = !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit());
+        let valid_fraction =
+            !fraction.is_empty() && fraction.bytes().all(|byte| byte.is_ascii_digit());
         return (is_decimal_int(whole) && valid_fraction).then_some(whole);
     }
     is_decimal_int(text).then_some(text)
@@ -174,7 +200,7 @@ fn big_int(text: &str) -> Option<f64> {
     }
 }
 
-fn number_to_boolean(number: &serde_json::Number) -> Option<bool> {
+fn number_to_boolean(number: &JsonNumber) -> Option<bool> {
     match number.as_f64() {
         Some(0.0) => Some(false),
         Some(1.0) => Some(true),
@@ -192,7 +218,7 @@ fn string_to_boolean(text: &str) -> Option<bool> {
 
 fn try_boolean(value: &Value) -> Option<bool> {
     match value {
-        Value::Bool(b) => Some(*b),
+        Value::Bool(flag) => Some(*flag),
         Value::Number(number) => number_to_boolean(number),
         Value::Null => Some(false),
         Value::String(text) => string_to_boolean(text),
@@ -202,8 +228,8 @@ fn try_boolean(value: &Value) -> Option<bool> {
 
 fn try_null(value: &Value) -> bool {
     match value {
-        Value::Bool(b) => !b,
-        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::Bool(flag) => !flag,
+        Value::Number(num) => num.as_f64() == Some(0.0),
         Value::Null => true,
         Value::String(text) => {
             let lower = text.to_lowercase();
@@ -216,7 +242,7 @@ fn try_null(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use ultron_json::{json_object, parse};
 
     #[test]
     fn test_big_int_formats() {
@@ -233,27 +259,39 @@ mod tests {
 
     #[test]
     fn test_try_boolean_values() {
-        assert_eq!(try_boolean(&json!(0)), Some(false));
-        assert_eq!(try_boolean(&json!(1.0)), Some(true));
-        assert_eq!(try_boolean(&json!(2)), None);
-        assert_eq!(try_boolean(&json!("0")), Some(false));
-        assert_eq!(try_boolean(&json!("1")), Some(true));
-        assert_eq!(try_boolean(&json!("True")), Some(true));
-        assert_eq!(try_boolean(&json!("FALSE")), Some(false));
-        assert_eq!(try_boolean(&json!("yes")), None);
+        assert_eq!(try_boolean(&Value::from(0)), Some(false));
+        assert_eq!(try_boolean(&Value::from(1.0)), Some(true));
+        assert_eq!(try_boolean(&Value::from(2)), None);
+        assert_eq!(try_boolean(&Value::from("0")), Some(false));
+        assert_eq!(try_boolean(&Value::from("1")), Some(true));
+        assert_eq!(try_boolean(&Value::from("True")), Some(true));
+        assert_eq!(try_boolean(&Value::from("FALSE")), Some(false));
+        assert_eq!(try_boolean(&Value::from("yes")), None);
         assert_eq!(try_boolean(&Value::Null), Some(false));
     }
 
     #[test]
     fn test_convert_guards() {
-        let obj_no_props = json!({ "type": "object" });
-        assert_eq!(convert(&obj_no_props, json!({"a": "1"})), json!({"a": "1"}));
+        let obj_no_props = json_object!("type" => "object");
+        assert_eq!(
+            convert(&obj_no_props, json_object!("a" => "1")),
+            json_object!("a" => "1")
+        );
 
-        let arr_no_items = json!({ "type": "array" });
-        assert_eq!(convert(&arr_no_items, json!("x")), json!("x"));
+        let arr_no_items = json_object!("type" => "array");
+        assert_eq!(convert(&arr_no_items, Value::from("x")), Value::from("x"));
 
-        let arr_with_items = json!({ "type": "array", "items": { "type": "number" } });
-        assert_eq!(convert(&arr_with_items, json!("42")), json!([42]));
-        assert_eq!(convert(&arr_with_items, json!(["1", "2"])), json!([1, 2]));
+        let arr_with_items = json_object!(
+            "type" => "array",
+            "items" => json_object!("type" => "number")
+        );
+        assert_eq!(
+            convert(&arr_with_items, Value::from("42")),
+            parse("[42]").unwrap()
+        );
+        assert_eq!(
+            convert(&arr_with_items, parse(r#"["1", "2"]"#).unwrap()),
+            parse("[1, 2]").unwrap()
+        );
     }
 }

@@ -8,10 +8,10 @@
 
 use crate::hints::HintsModule;
 use crate::util::{Clock, system_clock};
-use fancy_regex::Regex;
-use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
+use ultron_json::{JsonMap, JsonValue};
+use ultron_regex::Regex;
 
 pub const HINTS_ENV: &str = "ULTRON_HINTS";
 pub const HINTS_MAX_ENV: &str = "ULTRON_HINTS_MAX";
@@ -50,20 +50,25 @@ fn regex(pattern: &str) -> Regex {
 
 static TRUNCATION_MARKER: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\[\.\.\. \d+ bytes truncated(?:; [^\n]*?)? \.\.\.\]"));
-static FILE_READ: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\.read\(\s*\)|\.read_text\(|\.read_bytes\(|\.readlines\(|\bopen\("));
+static FILE_READ: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"\.read\(\s*\)|\.read_text\(|\.read_bytes\(|\.readlines\(|\bopen\(")
+});
 static BIG_STRING: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^<str: ([\d,]+) chars"));
 static SLEEP: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:time|asyncio)\.sleep\("));
-static LOOP: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^\s*(?:while|for|async\s+for)\b"));
+static LOOP: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?m)^\s*(?:while|for|async\s+for)\b"));
 static STATUS_CHECK: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"\.running\b|\.status\b|\.done\(|\.result\(|\.inspect\(|rlm\.jobs\(|rlm\.job\(|list_subagents\(|agents\.tasks\(|agents\.status\(|background\.list\(",
-    )
+    regex(concat!(
+        r"\.running\b|\.status\b|\.done\(|\.result\(|\.inspect\(|",
+        r"rlm\.jobs\(|rlm\.job\(|list_subagents\(|agents\.tasks\(|",
+        r"agents\.status\(|background\.list\(",
+    ))
 });
-static QUERY_COMMANDS: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:grep|egrep|fgrep|rg|diff|cmp|test|\[)\b"));
+static QUERY_COMMANDS: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^\s*(?:grep|egrep|fgrep|rg|diff|cmp|test|\[)\b"));
 
 fn matches(re: &Regex, text: &str) -> bool {
-    re.is_match(text).unwrap_or(false)
+    re.is_match(text)
 }
 
 /// Hints are off unless ULTRON_HINTS is on (or 1, true, yes).
@@ -89,7 +94,7 @@ pub fn read_handle_bytes(value: Option<&str>) -> u64 {
 }
 
 /// Whether a finished `bash` command failed: a timeout, or a non-zero exit (1 is an answer for a query command).
-pub fn bash_failed(command: &str, exit_code: &Value, timed_out: bool) -> bool {
+pub fn bash_failed(command: &str, exit_code: &JsonValue, timed_out: bool) -> bool {
     if timed_out {
         return true;
     }
@@ -169,7 +174,13 @@ pub struct LoopDetector {
     lanes: HashMap<String, LaneLoop>,
 }
 
-fn record_loop_cell(state: &mut LaneLoop, hash: String, failed: bool, ename: Option<&str>, limits: LoopLimits) {
+fn record_loop_cell(
+    state: &mut LaneLoop,
+    hash: String,
+    failed: bool,
+    ename: Option<&str>,
+    limits: LoopLimits,
+) {
     state.history.push((hash.clone(), failed));
     if state.history.len() > limits.alternation * 2 + 2 {
         state.history.remove(0);
@@ -196,7 +207,12 @@ fn record_loop_cell(state: &mut LaneLoop, hash: String, failed: bool, ename: Opt
     }
 }
 
-fn make_trip(state: &mut LaneLoop, level: u8, reason: &'static str, count: usize) -> LoopTrip {
+fn make_trip(
+    state: &mut LaneLoop,
+    level: u8,
+    reason: &'static str,
+    count: usize,
+) -> LoopTrip {
     state.level = level;
     if reason == "total" {
         state.total_level = level;
@@ -212,7 +228,12 @@ fn make_trip(state: &mut LaneLoop, level: u8, reason: &'static str, count: usize
     }
 }
 
-fn check_streak_trip(state: &mut LaneLoop, limits: LoopLimits, run: usize, alternating: bool) -> Option<LoopTrip> {
+fn check_streak_trip(
+    state: &mut LaneLoop,
+    limits: LoopLimits,
+    run: usize,
+    alternating: bool,
+) -> Option<LoopTrip> {
     let mult = match state.level {
         0 => 1,
         1 => 2,
@@ -229,7 +250,11 @@ fn check_streak_trip(state: &mut LaneLoop, limits: LoopLimits, run: usize, alter
     None
 }
 
-fn check_total_trip(state: &mut LaneLoop, limits: LoopLimits, failed: bool) -> Option<LoopTrip> {
+fn check_total_trip(
+    state: &mut LaneLoop,
+    limits: LoopLimits,
+    failed: bool,
+) -> Option<LoopTrip> {
     if limits.total == 0 || !failed {
         return None;
     }
@@ -256,17 +281,25 @@ impl LoopDetector {
     }
 
     /// A cell on `lane` ended; a trip when this cell makes the lane look stuck.
-    pub fn cell_ended(&mut self, lane: &str, code: &str, failed: bool, ename: Option<&str>) -> Option<LoopTrip> {
+    pub fn cell_ended(
+        &mut self,
+        lane: &str,
+        code: &str,
+        failed: bool,
+        ename: Option<&str>,
+    ) -> Option<LoopTrip> {
         let limits = self.limits;
         let state = self.lanes.entry(lane.to_string()).or_default();
-        let hash = jsrt::hash::sha256_hex(normalize_cell(code).as_bytes())[..16].to_string();
+        let hash =
+            jsrt::hash::sha256_hex(normalize_cell(code).as_bytes())[..16].to_string();
         record_loop_cell(state, hash, failed, ename, limits);
         let n = state.history.len();
         let hashes: Vec<&str> = state.history.iter().map(|(h, _)| h.as_str()).collect();
         let run = alternation_length(&hashes);
         let run_failures = state.history[n - run..].iter().filter(|(_, f)| *f).count();
         let alternating = run >= limits.alternation && run_failures * 2 >= run;
-        check_streak_trip(state, limits, run, alternating).or_else(|| check_total_trip(state, limits, failed))
+        check_streak_trip(state, limits, run, alternating)
+            .or_else(|| check_total_trip(state, limits, failed))
     }
 
     pub fn reset(&mut self, lane: &str) {
@@ -292,11 +325,21 @@ pub fn loop_hint_text(trip: &LoopTrip) -> String {
     };
     if trip.level == 1 {
         format!(
-            "{what}; you look stuck. Before the next cell, state three different hypotheses for why it fails, then run one cell that tests the most likely one instead of retrying a variant."
+            concat!(
+                "{what}; you look stuck. Before the next cell, state three different ",
+                "hypotheses for why it fails, then run one cell that tests the most ",
+                "likely one instead of retrying a variant."
+            ),
+            what = what,
         )
     } else {
         format!(
-            "{what}, even after the last hint. Stop repeating this approach: name three hypotheses you have not tested yet and test the most likely; if none holds, say what blocks you."
+            concat!(
+                "{what}, even after the last hint. Stop repeating this approach: name ",
+                "three hypotheses you have not tested yet and test the most likely; ",
+                "if none holds, say what blocks you."
+            ),
+            what = what,
         )
     }
 }
@@ -420,7 +463,12 @@ impl CellHints {
         let (previous, count) = lanes.get(lane)?.repeat.as_ref()?;
         (*count >= CELL_REPEATS * 2 && previous == code.trim()).then(|| {
             format!(
-                "Not run: this exact cell already ran {count} times in a row and succeeded each time. Use the output you have, run something different, or end your turn and wait for the event."
+                concat!(
+                    "Not run: this exact cell already ran {count} times in a row and ",
+                    "succeeded each time. Use the output you have, run something ",
+                    "different, or end your turn and wait for the event."
+                ),
+                count = count,
             )
         })
     }
@@ -443,7 +491,10 @@ impl CellHints {
         if !self.active() {
             return;
         }
-        jsrt::sync::lock(&self.lanes).entry(lane.to_string()).or_default().cell = Some(Cell {
+        jsrt::sync::lock(&self.lanes)
+            .entry(lane.to_string())
+            .or_default()
+            .cell = Some(Cell {
             code: code.to_string(),
             ..Cell::default()
         });
@@ -454,8 +505,8 @@ impl CellHints {
         &self,
         lane: &str,
         kind: &str,
-        payload: &Map<String, Value>,
-        result: Option<&Value>,
+        payload: &JsonMap,
+        result: Option<&JsonValue>,
         started_at: i64,
     ) {
         let now = self.now();
@@ -463,8 +514,9 @@ impl CellHints {
         let Some(cell) = lanes.get_mut(lane).and_then(|s| s.cell.as_mut()) else {
             return;
         };
-        let reply = result.and_then(Value::as_object);
-        let running = reply.is_some_and(|r| r.get("running") == Some(&Value::Bool(true)));
+        let reply = result.and_then(JsonValue::as_object);
+        let running =
+            reply.is_some_and(|r| r.get("running") == Some(&JsonValue::Bool(true)));
         if kind == "bash" {
             observe_bash(cell, payload, reply, running);
         }
@@ -490,8 +542,13 @@ impl CellHints {
             let state = lanes.entry(lane.to_string()).or_default();
             let cell = state.cell.take()?;
             let candidates = self.candidates(state, &cell, outcome, next_call);
-            state.previous_status = cell.status_calls.iter().map(|(k, _)| k.clone()).collect();
-            (candidates, cell.code, outcome.ename.is_some() || cell.bash_failed)
+            state.previous_status =
+                cell.status_calls.iter().map(|(k, _)| k.clone()).collect();
+            (
+                candidates,
+                cell.code,
+                outcome.ename.is_some() || cell.bash_failed,
+            )
         };
         let (trip, level) = {
             let mut loops = jsrt::sync::lock(&self.loops);
@@ -507,7 +564,8 @@ impl CellHints {
         if candidates.is_empty() {
             return None;
         }
-        self.module.fire(lane, &candidates, self.options.max_per_tag, level > 0)
+        self.module
+            .fire(lane, &candidates, self.options.max_per_tag, level > 0)
     }
 
     /// Every hint this cell earned, most specific first.
@@ -522,7 +580,12 @@ impl CellHints {
         let repeat = update_cell_streaks(state, cell, outcome);
         let mut found: Vec<(&'static str, String)> = Vec::new();
         found.extend(detached_hint(cell, events, next_call));
-        found.extend(blocked_hint(cell, events, next_call, self.options.blocked_seconds));
+        found.extend(blocked_hint(
+            cell,
+            events,
+            next_call,
+            self.options.blocked_seconds,
+        ));
         found.extend(poll_loop_hint(state, cell, events, next_call));
         found.extend(repeated_failure_hint(state));
         push_output_hints(cell, outcome, self.options.read_handle_bytes, &mut found);
@@ -531,29 +594,37 @@ impl CellHints {
     }
 }
 
-fn observe_bash(cell: &mut Cell, payload: &Map<String, Value>, reply: Option<&Map<String, Value>>, running: bool) {
+fn observe_bash(
+    cell: &mut Cell,
+    payload: &JsonMap,
+    reply: Option<&JsonMap>,
+    running: bool,
+) {
     if running {
         let id = reply
             .and_then(|r| r.get("job"))
             .and_then(|j| j.get("id"))
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .unwrap_or("a job");
-        let waited = payload.get("yield_after").and_then(Value::as_f64);
+        let waited = payload.get("yield_after").and_then(JsonValue::as_f64);
         cell.detached.push((id.to_string(), waited));
     } else if let Some(reply) = reply {
         cell.bash_failed = bash_failed(
-            payload.get("command").and_then(Value::as_str).unwrap_or(""),
-            reply.get("exit_code").unwrap_or(&Value::Null),
-            reply.get("timed_out") == Some(&Value::Bool(true)),
+            payload
+                .get("command")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(""),
+            reply.get("exit_code").unwrap_or(&JsonValue::Null),
+            reply.get("timed_out") == Some(&JsonValue::Bool(true)),
         );
     }
 }
 
-fn observe_status_call(cell: &mut Cell, kind: &str, payload: &Map<String, Value>, running: bool) {
+fn observe_status_call(cell: &mut Cell, kind: &str, payload: &JsonMap, running: bool) {
     if (kind == "shell.get" || kind == "shell.result") && !running {
         return;
     }
-    let key = match payload.get("id").and_then(Value::as_str) {
+    let key = match payload.get("id").and_then(JsonValue::as_str) {
         Some(id) => format!("{kind}:{id}"),
         None => kind.to_string(),
     };
@@ -569,7 +640,9 @@ fn update_cell_streaks(
     outcome: &CellOutcome<'_>,
 ) -> Option<(&'static str, String)> {
     state.failure = match (outcome.ename, state.failure.take()) {
-        (Some(ename), Some((previous, count))) if previous == ename => Some((previous, count + 1)),
+        (Some(ename), Some((previous, count))) if previous == ename => {
+            Some((previous, count + 1))
+        }
         (Some(ename), _) => Some((ename.to_string(), 1)),
         (None, _) => None,
     };
@@ -582,40 +655,78 @@ fn update_cell_streaks(
     } else {
         None
     };
-    state
-        .repeat
-        .as_ref()
-        .filter(|(_, count)| *count == CELL_REPEATS || *count == CELL_REPEATS * 2)
-        .map(|(_, count)| {
-            (
-                "repeated-cell",
-                format!(
-                    "This exact cell has now run {count} times in a row and succeeded each time; rerunning it will not tell you more. Use the output you have, keep values in variables instead of recomputing them, and wait for running work once (`await job.result()`, `await rlm.collect(...)`) instead of checking again."
-                ),
-            )
-        })
+    let (_, count) = state.repeat.as_ref()?;
+    if *count != CELL_REPEATS && *count != CELL_REPEATS * 2 {
+        return None;
+    }
+
+    let message = format!(
+        concat!(
+            "This exact cell has now run {count} times in a row and succeeded ",
+            "each time; rerunning it will not tell you more. Use the output ",
+            "you have, keep values in variables instead of recomputing them, ",
+            "and wait for running work once (`await job.result()`, ",
+            "`await rlm.collect(...)`) instead of checking again."
+        ),
+        count = count,
+    );
+    Some(("repeated-cell", message))
 }
 
-fn detached_hint(cell: &Cell, events: bool, next_call: bool) -> Option<(&'static str, String)> {
+fn detached_hint(
+    cell: &Cell,
+    events: bool,
+    next_call: bool,
+) -> Option<(&'static str, String)> {
     let (id, waited) = cell.detached.first()?;
-    let after = waited.map_or(String::new(), |w| format!(" after {} s", jsrt::number::to_string(w)));
+    let after = waited.map_or(String::new(), |w| {
+        format!(" after {} s", jsrt::number::to_string(w))
+    });
     let text = if events && next_call {
         format!(
-            "The command was still running{after}, so it continues as job {id}. Do other work meanwhile: its completion is reported as a <runtime_event> at the top of a later rlm result, and `await <result>.job.result()` waits for it when your answer needs it (nothing wakes you after you reply). (`yield_after=None` blocks until a command ends; `yield_after=0` detaches at once.)"
+            concat!(
+                "The command was still running{after}, so it continues as job {id}. ",
+                "Do other work meanwhile: its completion is reported as a ",
+                "<runtime_event> at the top of a later rlm result, and ",
+                "`await <result>.job.result()` waits for it when your answer needs it ",
+                "(nothing wakes you after you reply). (`yield_after=None` blocks until ",
+                "a command ends; `yield_after=0` detaches at once.)"
+            ),
+            after = after,
+            id = id,
         )
     } else if events {
         format!(
-            "The command was still running{after}, so it continues as job {id}. Do not wait for it: do other work or end your turn; its completion arrives as a <runtime_event> that starts your next turn. (`yield_after=None` blocks until a command ends; `yield_after=0` detaches at once.)"
+            concat!(
+                "The command was still running{after}, so it continues as job {id}. ",
+                "Do not wait for it: do other work or end your turn; its completion ",
+                "arrives as a <runtime_event> that starts your next turn. ",
+                "(`yield_after=None` blocks until a command ends; `yield_after=0` ",
+                "detaches at once.)"
+            ),
+            after = after,
+            id = id,
         )
     } else {
         format!(
-            "The command was still running{after}, so it continues as job {id}; `await <result>.job.result()` waits for it. (`yield_after=None` blocks until a command ends.)"
+            concat!(
+                "The command was still running{after}, so it continues as job {id}; ",
+                "`await <result>.job.result()` waits for it. (`yield_after=None` ",
+                "blocks until a command ends.)"
+            ),
+            after = after,
+            id = id,
         )
     };
     Some(("job-detached", text))
 }
 
-fn blocked_hint(cell: &Cell, events: bool, next_call: bool, blocked_seconds: f64) -> Option<(&'static str, String)> {
+fn blocked_hint(
+    cell: &Cell,
+    events: bool,
+    next_call: bool,
+    blocked_seconds: f64,
+) -> Option<(&'static str, String)> {
     let waited_ms = union_ms(&cell.waits);
     if !events || next_call || (waited_ms as f64) < blocked_seconds * 1000.0 {
         return None;
@@ -634,14 +745,23 @@ fn blocked_hint(cell: &Cell, events: bool, next_call: bool, blocked_seconds: f64
     Some((
         "blocked-on-job",
         format!(
-            "This cell spent {} s waiting in {}. You could have ended your turn instead: completions arrive as <runtime_event> messages that start a new turn, so wait only when you need the result now.",
+            concat!(
+                "This cell spent {} s waiting in {}. You could have ended your turn ",
+                "instead: completions arrive as <runtime_event> messages that start a ",
+                "new turn, so wait only when you need the result now."
+            ),
             jsrt::number::round(waited_ms as f64 / 1000.0) as i64,
             calls.join(", ")
         ),
     ))
 }
 
-fn poll_loop_hint(state: &LaneState, cell: &Cell, events: bool, next_call: bool) -> Option<(&'static str, String)> {
+fn poll_loop_hint(
+    state: &LaneState,
+    cell: &Cell,
+    events: bool,
+    next_call: bool,
+) -> Option<(&'static str, String)> {
     let repeated = cell
         .status_calls
         .iter()
@@ -653,7 +773,9 @@ fn poll_loop_hint(state: &LaneState, cell: &Cell, events: bool, next_call: bool)
         .map(|(k, _)| k)
         .find(|k| state.previous_status.contains(*k))
         .cloned();
-    let sleep_loop = matches(&SLEEP, &cell.code) && matches(&LOOP, &cell.code) && matches(&STATUS_CHECK, &cell.code);
+    let sleep_loop = matches(&SLEEP, &cell.code)
+        && matches(&LOOP, &cell.code)
+        && matches(&STATUS_CHECK, &cell.code);
     if repeated.is_none() && again.is_none() && !sleep_loop {
         return None;
     }
@@ -662,11 +784,21 @@ fn poll_loop_hint(state: &LaneState, cell: &Cell, events: bool, next_call: bool)
         None => "Sleeping in a loop around a status check".into(),
     };
     let advice = if events && next_call {
-        "Completions are reported on their own at the top of your next rlm result: do other work instead of checking or sleeping, and when only that result is left, wait once (`await job.result()`, `await rlm.collect(...)`)."
+        concat!(
+            "Completions are reported on their own at the top of your next rlm result: ",
+            "do other work instead of checking or sleeping, and when only that result is ",
+            "left, wait once (`await job.result()`, `await rlm.collect(...)`)."
+        )
     } else if events {
-        "Completions arrive as <runtime_event> messages on their own: do other work or end your turn instead of checking or sleeping."
+        concat!(
+            "Completions arrive as <runtime_event> messages on their own: do other work ",
+            "or end your turn instead of checking or sleeping."
+        )
     } else {
-        "Wait once with `await job.result()`, `await rlm.collect(...)` or `await agents.result(id)` instead of checking and sleeping."
+        concat!(
+            "Wait once with `await job.result()`, `await rlm.collect(...)` or ",
+            "`await agents.result(id)` instead of checking and sleeping."
+        )
     };
     Some(("poll-loop", format!("{lead} look like polling. {advice}")))
 }
@@ -677,7 +809,13 @@ fn repeated_failure_hint(state: &LaneState) -> Option<(&'static str, String)> {
         (
             "repeated-failure",
             format!(
-                "{ename} {count} cells in a row. Read the traceback carefully (the failing line and the message) and change your approach instead of retrying a variant of the same cell."
+                concat!(
+                    "{ename} {count} cells in a row. Read the traceback carefully ",
+                    "(the failing line and the message) and change your approach instead ",
+                    "of retrying a variant of the same cell."
+                ),
+                ename = ename,
+                count = count,
             ),
         )
     })
@@ -692,24 +830,31 @@ fn push_output_hints(
     let truncated = matches(&TRUNCATION_MARKER, outcome.text);
     let big_string_chars = BIG_STRING
         .captures(outcome.text)
-        .ok()
-        .flatten()
         .and_then(|c| c.get(1).map(|m| m.as_str().replace(',', "")))
         .and_then(|digits| digits.parse::<u64>().ok())
         .unwrap_or(0);
     if matches(&FILE_READ, &cell.code) && (truncated || big_string_chars > handle_bytes) {
-        found.push((
-            "large-read",
-            format!(
-                "This cell read a large file into a string. `await read(path)` returns a ContextHandle for files over {} KiB: use h.search(regex), h.lines(a, b), h.chunks(n) or rlm.map(task, h.chunks(n)) and print only what you need.",
-                jsrt::number::round(handle_bytes as f64 / 1024.0) as i64
+        let kib = jsrt::number::round(handle_bytes as f64 / 1024.0) as i64;
+        let message = format!(
+            concat!(
+                "This cell read a large file into a string. `await read(path)` returns ",
+                "a ContextHandle for files over {kib} KiB: use h.search(regex), ",
+                "h.lines(a, b), h.chunks(n) or rlm.map(task, h.chunks(n)) and print ",
+                "only what you need."
             ),
-        ));
+            kib = kib,
+        );
+        found.push(("large-read", message));
     }
     if truncated {
         found.push((
             "output-truncated",
-            "The output was cut in the middle. Keep large data in variables and print slices, counts or matches, or load big text as a handle (`h = await rlm.load(text_or_path)`; `h.search`, `h.lines`).".into(),
+            concat!(
+                "The output was cut in the middle. Keep large data in variables and print ",
+                "slices, counts or matches, or load big text as a handle ",
+                "(`h = await rlm.load(text_or_path)`; `h.search`, `h.lines`)."
+            )
+            .into(),
         ));
     }
 }

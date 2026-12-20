@@ -1,10 +1,11 @@
 //! The session services exposed by a session worker over Chord.
 
+use crate::json_ext::JsonExt;
 use super::{Extensions, LifecycleRef, RESTART_EXIT_CODE, Watch, call_core, queue, request, save_default_model};
 use crate::chord::{Provider, Service, ServiceError, ServiceResult};
 use crate::lane::Lane;
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use session_core::core::{Input, Op};
 use std::sync::mpsc::Sender;
@@ -12,14 +13,14 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 fn run_prompt_method(core: &Sender<Input>, lifecycle: &LifecycleRef, args: &[Value]) -> ServiceResult {
-    let typed = request(args)["message"]
+    let typed = request(args).at("message")
         .as_str()
         .ok_or_else(|| ServiceError::internal("Invalid prompt request"))?;
     if let Some((name, op)) = crate::session_commands::command(typed) {
         return Ok(Some(crate::session_commands::answer(name, call_core(core, op)?)));
     }
     let message = typed.to_string();
-    let images = request(args)["images"].as_array().cloned().unwrap_or_default();
+    let images = request(args).at("images").as_array().cloned().unwrap_or_default();
     let lifecycle = jsrt::sync::lock(lifecycle).clone();
     let marker = format!("prompt-{}", jsrt::random::uuid_v4());
     if let Some(lifecycle) = &lifecycle {
@@ -42,7 +43,7 @@ fn agent_service(core: &Sender<Input>, lifecycle: LifecycleRef, progress: Arc<cr
             call_core(&cancel_core, Op::CancelQueued { entry_id })
         })
         .method("compact", move |args| {
-            let instructions = request(&args)["customInstructions"].as_str().map(str::to_string);
+            let instructions = request(&args).at("customInstructions").as_str().map(str::to_string);
             call_core(&compact_core, Op::Compact { instructions })
         })
         .method("followUp", move |args| queue(&follow_core, QueueKind::FollowUp, &args))
@@ -51,10 +52,10 @@ fn agent_service(core: &Sender<Input>, lifecycle: LifecycleRef, progress: Arc<cr
             call_core(
                 &navigate_core,
                 Op::Navigate {
-                    target_id: req["targetId"].as_str().map(str::to_string),
-                    summarize: req["summarize"] == true,
-                    instructions: req["customInstructions"].as_str().map(str::to_string),
-                    label: req["label"].as_str().map(str::to_string),
+                    target_id: req.at("targetId").as_str().map(str::to_string),
+                    summarize: req.at("summarize").as_bool() == Some(true),
+                    instructions: req.at("customInstructions").as_str().map(str::to_string),
+                    label: req.at("label").as_str().map(str::to_string),
                 },
             )
         })
@@ -64,7 +65,7 @@ fn agent_service(core: &Sender<Input>, lifecycle: LifecycleRef, progress: Arc<cr
         .method("resume", move |_| {
             let recovered = call_core(&resume_core, Op::Recover)?.unwrap_or_default();
             let response = crate::session_control::resume_response(&recovered, progress.run());
-            if let Some(run) = response["operationId"].as_str() {
+            if let Some(run) = response.at("operationId").as_str() {
                 progress.wait_until_not(run, None);
             }
             Ok(Some(response))
@@ -144,7 +145,7 @@ fn session_control_service(
         .method("readTree", move |_| {
             let entries = call_core(&tree_core, Op::Entries { since: None })?.unwrap_or_default();
             Ok(Some(
-                json!({"entries": entries["entries"], "leafId": entries["leafId"]}),
+                json!({"entries": entries.at("entries"), "leafId": entries.at("leafId")}),
             ))
         })
         .method("setName", move |args| {
@@ -200,7 +201,7 @@ fn models_service(core: &Sender<Input>, models_state: Arc<crate::chord::State>, 
                 || {
                     session_core::lane::available_models(&refresh_env)
                         .iter()
-                        .filter_map(|m| serde_json::to_value(m).ok())
+                        .map(ultron_json::JsonEncode::to_json)
                         .collect()
                 },
                 &session,
@@ -208,13 +209,15 @@ fn models_service(core: &Sender<Input>, models_state: Arc<crate::chord::State>, 
         })
         .method("select", move |args| {
             let target = request(&args);
-            let provider = target["provider"].as_str().unwrap_or_default().to_string();
-            let model_id = target["modelId"].as_str().unwrap_or_default().to_string();
+            let provider = target.at("provider").as_str().unwrap_or_default().to_string();
+            let model_id = target.at("modelId").as_str().unwrap_or_default().to_string();
             let model = call_core(&select_core, Op::SetModel { provider, model_id })?;
             if let Some(model) = &model {
                 save_default_model(&select_env, model);
                 select_state.change(|state| {
-                    state["configuration"]["model"] = json!({"provider": model["provider"], "modelId": model["id"]});
+                    if let Some(cfg) = state.get_mut("configuration") {
+                        cfg.set("model", json!({"provider": model.at("provider"), "modelId": model.at("id")}));
+                    }
                 });
             }
             Ok(model)
@@ -222,7 +225,11 @@ fn models_service(core: &Sender<Input>, models_state: Arc<crate::chord::State>, 
         .method("selectThinking", move |args| {
             let level = args.first().and_then(Value::as_str).unwrap_or_default().to_string();
             call_core(&thinking_core, Op::SetThinking { level: level.clone() })?;
-            thinking_state.change(|state| state["configuration"]["thinkingLevel"] = json!(level));
+            thinking_state.change(|state| {
+                if let Some(cfg) = state.get_mut("configuration") {
+                    cfg.set("thinkingLevel", json!(level));
+                }
+            });
             Ok(None)
         })
         .state("state", models_state)

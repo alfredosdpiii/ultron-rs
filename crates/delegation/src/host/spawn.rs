@@ -1,6 +1,7 @@
 //! Subagent spawning, worktree allocation, child execution, contract enforcement, and completion.
 
 use super::*;
+use crate::json_ext::JsonExt;
 
 struct SpawnWorkspace {
     mode: WorktreeMode,
@@ -35,21 +36,32 @@ fn parse_worktree_mode(value: Option<&Value>) -> Result<WorktreeMode, String> {
     }
 }
 
-fn resolve_spawn_cwd(value: Option<&Value>, spawner_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+fn resolve_spawn_cwd(
+    value: Option<&Value>,
+    spawner_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(raw)) => {
             let path = spawner_dir.map_or_else(|| PathBuf::from(raw), |dir| dir.join(raw));
             match std::fs::canonicalize(&path) {
                 Ok(dir) if dir.is_dir() => Ok(Some(dir)),
-                _ => Err(format!("cwd={raw:?} is not an existing directory ({})", path.display())),
+                _ => Err(format!(
+                    "cwd={raw:?} is not an existing directory ({})",
+                    path.display()
+                )),
             }
         }
         Some(_) => Err("cwd must be a directory path string".into()),
     }
 }
 
-fn parse_child_depth(value: Option<&Value>, allowance: i64, depth: i64, limit: u32) -> Result<i64, String> {
+fn parse_child_depth(
+    value: Option<&Value>,
+    allowance: i64,
+    depth: i64,
+    limit: u32,
+) -> Result<i64, String> {
     let child_depth = match value {
         None => 0,
         Some(value) => number::safe_integer(value)
@@ -82,7 +94,7 @@ fn spawn_fingerprint(
         "timeout_ms": timeout_ms,
     });
     if let Some(contract) = contract {
-        fingerprinted["contract"] = contract.describe();
+        fingerprinted.set("contract", contract.describe());
     }
     task_fingerprint(&fingerprinted)
 }
@@ -97,7 +109,11 @@ impl Delegation {
         let limit = self.inner.spawn_depth;
         let (depth, allowance) = {
             let state = sync::lock(&self.inner.state);
-            let children: Vec<String> = state.line(parent).into_iter().filter(|id| state.is_child(id)).collect();
+            let children: Vec<String> = state
+                .line(parent)
+                .into_iter()
+                .filter(|id| state.is_child(id))
+                .collect();
             let allowance = children
                 .first()
                 .and_then(|id| state.task(id))
@@ -132,11 +148,12 @@ impl Delegation {
 
     fn parse_spawn_workspace(
         &self,
-        kwargs: &Map<String, Value>,
+        kwargs: &Map,
         parent: Option<&str>,
     ) -> Result<SpawnWorkspace, String> {
         let mode = parse_worktree_mode(kwargs.get("worktree"))?;
-        let spawner_dir = sync::lock(&self.inner.state).workspace_of(parent, self.inner.workspace.as_deref());
+        let spawner_dir =
+            sync::lock(&self.inner.state).workspace_of(parent, self.inner.workspace.as_deref());
         let cwd = resolve_spawn_cwd(kwargs.get("cwd"), spawner_dir.as_deref())?;
         let setup = check_worktree_setup(kwargs.get("worktree_setup"))?;
         if setup.is_some() && mode == WorktreeMode::Off {
@@ -152,7 +169,7 @@ impl Delegation {
 
     fn parse_spawn_context(
         &self,
-        kwargs: &Map<String, Value>,
+        kwargs: &Map,
         lane: &str,
     ) -> Result<(SpawnContext, Option<String>), String> {
         let context = SpawnContext::of(kwargs.get("context"), kwargs.get("fork"))?;
@@ -162,7 +179,7 @@ impl Delegation {
 
     fn parse_spawn_spec(
         &self,
-        payload: &Map<String, Value>,
+        payload: &Map,
         parent: Option<&str>,
         lane: &str,
         depth: i64,
@@ -175,7 +192,12 @@ impl Delegation {
         let (context, fork_at) = self.parse_spawn_context(kwargs, lane)?;
         let name = nonempty_string(kwargs.get("name"), "name")?;
         let ws = self.parse_spawn_workspace(kwargs, parent)?;
-        let child_depth = parse_child_depth(kwargs.get("depth"), allowance, depth, self.inner.spawn_depth)?;
+        let child_depth = parse_child_depth(
+            kwargs.get("depth"),
+            allowance,
+            depth,
+            self.inner.spawn_depth,
+        )?;
         let model = self.resolve_spawn_model(kwargs.get("model"))?;
         let timeout_ms = crate::timeout_ms(kwargs.get("timeout_ms").filter(|t| t.is_number()))?;
         Ok((
@@ -202,10 +224,15 @@ impl Delegation {
             return Ok(None);
         }
         let Some(hook) = jsrt::sync::lock(&self.inner.fork_point).clone() else {
-            return Err("rlm.spawn fork=True is not available when subagents run as external processes".into());
+            return Err(
+                "rlm.spawn fork=True is not available when subagents run as external processes"
+                    .into(),
+            );
         };
         hook(lane)?
-            .ok_or_else(|| "rlm.spawn fork=True: your lane has no finished conversation to fork yet".into())
+            .ok_or_else(|| {
+                "rlm.spawn fork=True: your lane has no finished conversation to fork yet".into()
+            })
             .map(Some)
     }
 
@@ -237,10 +264,11 @@ impl Delegation {
         {
             return Err("Parent task is already ended or cancelled".into());
         }
-        let (record, _) = state
-            .journal
-            .admit(CHILD, &fingerprint, &jsrt::random::uuid_v4(), parent)?;
-        let id = record["id"].as_str().unwrap_or_default().to_string();
+        let (record, _) =
+            state
+                .journal
+                .admit(CHILD, &fingerprint, &jsrt::random::uuid_v4(), parent)?;
+        let id = record.at("id").as_str().unwrap_or_default().to_string();
         let record = state.journal.transition(&id, "running", None)?;
         state.tasks.push(Task {
             id: id.clone(),
@@ -274,7 +302,12 @@ impl Delegation {
             contract: spec.contract.clone(),
             git_baseline: None,
         });
-        let level = root_level + state.line(Some(&id)).iter().filter(|a| state.is_child(a)).count() as u32;
+        let level = root_level
+            + state
+                .line(Some(&id))
+                .iter()
+                .filter(|a| state.is_child(a))
+                .count() as u32;
         Ok((id, level, record_error))
     }
 
@@ -307,7 +340,7 @@ impl Delegation {
             state
                 .workspace_of(Some(task_id), None)
                 .map(|dir| dir.display().to_string()),
-            inherited.map_or_default(wt::worktree_env),
+            inherited.map_or_else(Default::default, wt::worktree_env),
             brief,
         )
     }
@@ -347,7 +380,9 @@ impl Delegation {
         };
         {
             let mut state = sync::lock(&self.inner.state);
-            state.lane_tasks.insert(lane_name.clone(), task_id.to_string());
+            state
+                .lane_tasks
+                .insert(lane_name.clone(), task_id.to_string());
             if let Some(task) = state.task_mut(task_id) {
                 task.lane_name = Some(lane_name);
             }
@@ -369,14 +404,15 @@ impl Delegation {
 
     pub(super) fn spawn(
         &self,
-        payload: &Map<String, Value>,
+        payload: &Map,
         parent: Option<&str>,
         lane: &str,
     ) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["prompt", "kwargs"])?;
         let root = jsrt::sync::lock(&self.inner.root).clone();
         let (depth, allowance) = self.check_spawn_allowance(parent, root.level, root.allowance)?;
-        let (spec, raw_thinking) = self.parse_spawn_spec(payload, parent, lane, depth, allowance)?;
+        let (spec, raw_thinking) =
+            self.parse_spawn_spec(payload, parent, lane, depth, allowance)?;
         let worktree = self.new_worktree(
             spec.mode,
             &spec.name,
@@ -417,7 +453,9 @@ impl Delegation {
             if mode == WorktreeMode::Auto {
                 return Ok(None);
             }
-            return Err("worktree=True needs a working directory, and this session has none".into());
+            return Err(
+                "worktree=True needs a working directory, and this session has none".into(),
+            );
         };
         let default_setup = (self.inner.worktree_setup)();
         let setup = merged_setup(default_setup.as_ref(), setup);
@@ -438,7 +476,9 @@ impl Delegation {
     pub(super) fn run_child(&self, run: ChildRun) {
         let id = run.task_id.clone();
         let signal = run.signal.clone();
-        let contract = sync::lock(&self.inner.state).task(&id).and_then(|t| t.contract.clone());
+        let contract = sync::lock(&self.inner.state)
+            .task(&id)
+            .and_then(|t| t.contract.clone());
         let started = self.child_start(&id, &signal);
         let reply = match &started {
             Ok(()) => (self.inner.runner)(run.clone()),
@@ -449,10 +489,12 @@ impl Delegation {
         }
         let result = self.reply_result(&id, reply);
         let result = match &contract {
-            Some(contract) => match self.enforce_contract(&id, contract, Some(run), result, &signal) {
-                Some(result) => result,
-                None => return,
-            },
+            Some(contract) => {
+                match self.enforce_contract(&id, contract, Some(run), result, &signal) {
+                    Some(result) => result,
+                    None => return,
+                }
+            }
             None => result,
         };
         let result = self.with_limit_reason(&id, result);
@@ -465,7 +507,9 @@ impl Delegation {
             Ok(text) => self.child_result(id, &text),
             Err(error) => Err(error),
         };
-        result.unwrap_or_else(|error| json!({ "status": "failed", "error": error, "verification": "unverified" }))
+        result.unwrap_or_else(
+            |error| json!({ "status": "failed", "error": error, "verification": "unverified" }),
+        )
     }
 
     /// Hold a child's `result` to its contract ([`enforce`]): a retry re-runs `run` (with no run to repeat, the
@@ -479,7 +523,9 @@ impl Delegation {
         result: Value,
         signal: &Signal,
     ) -> Option<Value> {
-        let name = run.as_ref().map_or_else(|| id.to_string(), |run| run.name.clone());
+        let name = run
+            .as_ref()
+            .map_or_else(|| id.to_string(), |run| run.name.clone());
         let mut check = || {
             let report = self.check_contract(id, contract, signal);
             (!signal.is_aborted()).then_some(report)
@@ -531,14 +577,19 @@ impl Delegation {
         let task = state.task(id)?;
         let mut described = task.contract.as_ref()?.describe();
         if let Some(baseline) = &task.git_baseline {
-            described["baseline"] = baseline.describe();
+            described.set("baseline", baseline.describe());
         }
         Some(described)
     }
 
     /// Run a child's contract checks in its working directory (its worktree's, else the shared one), on the files
     /// as they are now, against the snapshot taken when it started.
-    pub(super) fn check_contract(&self, id: &str, contract: &SpawnContract, signal: &Signal) -> Value {
+    pub(super) fn check_contract(
+        &self,
+        id: &str,
+        contract: &SpawnContract,
+        signal: &Signal,
+    ) -> Value {
         let (verdict, before, baseline, workspace, env) = {
             let state = sync::lock(&self.inner.state);
             let Some(task) = state.task(id) else {
@@ -549,12 +600,16 @@ impl Delegation {
                 task.before.clone(),
                 task.git_baseline.clone(),
                 state.workspace_of(Some(id), self.inner.workspace.as_deref()),
-                state.worktree_of(Some(id)).map_or_default(wt::worktree_env),
+                state.worktree_of(Some(id)).map_or_else(Default::default, wt::worktree_env),
             )
         };
         let diff = match (&before, &baseline, &workspace) {
-            (Some(before), _, Some(_)) => diff_snapshots(before, &snapshot_workspace(&before.root)).ok(),
-            (None, Some(baseline), Some(workspace)) => baseline.changes(workspace, &self.inner.command_env).ok(),
+            (Some(before), _, Some(_)) => {
+                diff_snapshots(before, &snapshot_workspace(&before.root)).ok()
+            }
+            (None, Some(baseline), Some(workspace)) => {
+                baseline.changes(workspace, &self.inner.command_env).ok()
+            }
             _ => None,
         };
         let place = CheckPlace {
@@ -612,7 +667,7 @@ impl Delegation {
             .iter()
             .filter_map(|other| state.task(other))
             .filter_map(|other| match &other.outcome {
-                Some(Ok(result)) => result["verdict"]["changed_files"].as_array().cloned(),
+                Some(Ok(result)) => result.at("verdict").at("changed_files").as_array().cloned(),
                 _ => None,
             })
             .flatten()
@@ -639,29 +694,48 @@ impl Delegation {
         let mut check = match (before, after) {
             (Some(before), Some(after)) => {
                 let declared: Vec<String> = verdict
-                    .and_then(|v| v["changed_files"].as_array())
-                    .map_or_default(|files| files.iter().filter_map(|f| f.as_str().map(String::from)).collect());
+                    .and_then(|v| v.at("changed_files").as_array())
+                    .map_or_else(Default::default, |files| {
+                        files
+                            .iter()
+                            .filter_map(|f| f.as_str().map(String::from))
+                            .collect()
+                    });
                 let diff = diff_snapshots(before, after)?;
-                let mut check = check_files(&declared, &before.root, before, after, &diff, explained, concurrent);
+                let mut check = check_files(
+                    &declared,
+                    &before.root,
+                    before,
+                    after,
+                    &diff,
+                    explained,
+                    concurrent,
+                );
                 if verdict.is_none() {
-                    check["outcome"] = json!(if invalid { "invalid" } else { "unchecked" });
-                    check["reason"] = json!("the subagent ended without a verdict (rlm.finish)");
+                    check.set(
+                        "outcome",
+                        json!(if invalid { "invalid" } else { "unchecked" }),
+                    );
+                    check.set(
+                        "reason",
+                        json!("the subagent ended without a verdict (rlm.finish)"),
+                    );
                 }
                 check
             }
             _ => json!({
                 "outcome": if invalid { "invalid" } else { "unchecked" },
                 "unobserved": [], "unreported": [], "unlisted": [],
-                "concurrent": concurrent,
+                "concurrent": concurrent.to_vec(),
                 "reason": "no workspace to compare",
             }),
         };
         if invalid {
-            check["problems"] = json!(problems);
+            check.set("problems", json!(problems.to_vec()));
         }
         let outside = self.outside_writes(id);
         if !outside.is_empty() {
-            check["outside"] = json!(outside);
+            check.set("outside", json!(outside));
         }
         Ok(check)
     }
@@ -681,7 +755,10 @@ impl Delegation {
             )
         };
         let value = resolve_child_reply_value(text, verdict.as_ref())?;
-        let after = before.as_ref().and(workspace.as_deref()).map(snapshot_workspace);
+        let after = before
+            .as_ref()
+            .and(workspace.as_deref())
+            .map(snapshot_workspace);
         let (concurrent, explained) = self.concurrent_explained(id)?;
         let check = self.build_child_check(
             id,
@@ -693,7 +770,13 @@ impl Delegation {
             &explained,
             &concurrent,
         )?;
-        Ok(assemble_child_result(value, verdict, check, invalid, before.is_some()))
+        Ok(assemble_child_result(
+            value,
+            verdict,
+            check,
+            invalid,
+            before.is_some(),
+        ))
     }
 
     /// `outsideWrites`: files in the parent's tree that changed while a worktree child ran, minus what other tasks
@@ -712,13 +795,17 @@ impl Delegation {
             let explained: Vec<String> = state
                 .tasks
                 .iter()
-                .filter(|other| other.id != id && state.workspace_of(Some(&other.id), shared) == target)
+                .filter(|other| {
+                    other.id != id && state.workspace_of(Some(&other.id), shared) == target
+                })
                 .filter_map(|other| match &other.outcome {
-                    Some(Ok(result)) => result["verdict"]["changed_files"].as_array().cloned(),
+                    Some(Ok(result)) => {
+                        result.at("verdict").at("changed_files").as_array().cloned()
+                    }
                     _ => other
                         .verdict
                         .as_ref()
-                        .and_then(|v| v["changed_files"].as_array().cloned()),
+                        .and_then(|v| v.at("changed_files").as_array().cloned()),
                 })
                 .flatten()
                 .filter_map(|p| p.as_str().map(String::from))
@@ -726,7 +813,7 @@ impl Delegation {
             (before.root.clone(), before.clone(), explained)
         };
         let after = snapshot_workspace(&root);
-        diff_snapshots(&before, &after).map_or_default(|diff| {
+        diff_snapshots(&before, &after).map_or_else(|_| Default::default(), |diff| {
             diff.changed
                 .into_iter()
                 .filter(|path| !explained.contains(path))
@@ -749,7 +836,8 @@ impl Delegation {
             .filter(|other| other.id != task.id && other.lane_name.is_some())
             .filter(|other| state.workspace_of(Some(&other.id), shared) == workspace)
             .filter(|other| {
-                other.started_at.is_some_and(|s| s <= end) && other.ended_at.unwrap_or(f64::INFINITY) >= start
+                other.started_at.is_some_and(|s| s <= end)
+                    && other.ended_at.unwrap_or(f64::INFINITY) >= start
             })
             .filter(|other| !ancestors.contains(&other.id))
             .filter(|other| !state.line(other.parent_id.as_deref()).contains(&task.id))
@@ -757,7 +845,11 @@ impl Delegation {
             .collect()
     }
 
-    fn claim_finishing(&self, id: &str, result: &Value) -> Result<Option<Result<Value, String>>, String> {
+    fn claim_finishing(
+        &self,
+        id: &str,
+        result: &Value,
+    ) -> Result<Option<Result<Value, String>>, String> {
         let mut state = sync::lock(&self.inner.state);
         loop {
             let task = state.task(id).ok_or("Unknown Ultron task")?;
@@ -767,19 +859,28 @@ impl Delegation {
             if !task.finishing {
                 break;
             }
-            state = self.inner.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = self
+                .inner
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         let task = state.task_mut(id).ok_or("Unknown Ultron task")?;
         task.finishing = true;
-        if result["status"] == "cancelled" {
-            task.signal.abort(result["error"].as_str().unwrap_or("cancelled"));
+        if result.at("status").as_str() == Some("cancelled") {
+            task.signal
+                .abort(result.at("error").as_str().unwrap_or("cancelled"));
         }
         Ok(None)
     }
 
-    fn commit_task_end(&self, id: &str, result: Value) -> Result<(Option<DetachedEnd>, Option<Value>), String> {
+    fn commit_task_end(
+        &self,
+        id: &str,
+        result: Value,
+    ) -> Result<(Option<DetachedEnd>, Option<Value>), String> {
         let mut state = sync::lock(&self.inner.state);
-        let terminal = terminal_state_name(result["status"].as_str());
+        let terminal = terminal_state_name(result.at("status").as_str());
         let committed = state.journal.transition(id, &terminal, Some(result));
         let now = (self.inner.now)();
         let closed = state.closed;
@@ -798,7 +899,7 @@ impl Delegation {
         task.signal.abort("ended");
         let outcome = committed.map(|record| {
             task.record = record.clone();
-            record["result"].clone()
+            record.at("result").clone()
         });
         task.outcome = Some(outcome.clone());
         let ended = outcome.is_ok().then(|| public_record(&task.record));
@@ -828,7 +929,7 @@ impl Delegation {
             observer(record);
         }
         if let Some(event) = event {
-            return Ok(event.task["result"].clone());
+            return Ok(event.task.at("result").clone());
         }
         let state = sync::lock(&self.inner.state);
         state
@@ -878,20 +979,20 @@ impl Delegation {
         if empty {
             self.merged(id, "empty");
         }
-        result["worktree"] = info;
+        result.set("worktree", info);
         result
     }
 }
 
 fn worktree_commit_meta(verdict: Option<&Value>, result: &Value) -> (String, String) {
     let status = verdict
-        .and_then(|v| v["status"].as_str())
-        .or(result["status"].as_str())
+        .and_then(|v| v.at("status").as_str())
+        .or(result.at("status").as_str())
         .unwrap_or("")
         .to_string();
-    let summary = match verdict.and_then(|v| v["summary"].as_str()) {
+    let summary = match verdict.and_then(|v| v.at("summary").as_str()) {
         Some(summary) => summary.to_string(),
-        None => match (&result["value"], &result["error"]) {
+        None => match (&result.at("value"), &result.at("error")) {
             (Value::String(value), _) => value.clone(),
             (_, Value::String(error)) => error.clone(),
             _ => String::new(),
@@ -900,10 +1001,7 @@ fn worktree_commit_meta(verdict: Option<&Value>, result: &Value) -> (String, Str
     (status, summary)
 }
 
-fn extract_spawn_kwargs<'a>(
-    payload: &'a Map<String, Value>,
-    empty: &'a Map<String, Value>,
-) -> Result<&'a Map<String, Value>, String> {
+fn extract_spawn_kwargs<'a>(payload: &'a Map, empty: &'a Map) -> Result<&'a Map, String> {
     let kwargs = match payload.get("kwargs") {
         None => empty,
         Some(Value::Object(map)) => map,
@@ -930,7 +1028,10 @@ fn extract_spawn_kwargs<'a>(
     Ok(kwargs)
 }
 
-fn cleanup_on_err<T>(result: Result<T, String>, worktree: &Option<WorktreeRecord>) -> Result<T, String> {
+fn cleanup_on_err<T>(
+    result: Result<T, String>,
+    worktree: &Option<WorktreeRecord>,
+) -> Result<T, String> {
     if result.is_err()
         && let Some(record) = worktree
     {
@@ -939,7 +1040,10 @@ fn cleanup_on_err<T>(result: Result<T, String>, worktree: &Option<WorktreeRecord
     result
 }
 
-fn parse_thinking_or_cleanup(raw: Option<&Value>, worktree: &Option<WorktreeRecord>) -> Result<Option<String>, String> {
+fn parse_thinking_or_cleanup(
+    raw: Option<&Value>,
+    worktree: &Option<WorktreeRecord>,
+) -> Result<Option<String>, String> {
     let parsed = raw.map(model_scope::thinking_level).transpose();
     cleanup_on_err(parsed, worktree)
 }
@@ -955,7 +1059,7 @@ fn format_spawn_reply(
         |w| json!({ "branch": w.branch, "path": w.path, "cwd": w.cwd }),
     );
     if let Some(error) = record_error {
-        worktree["record_error"] = error.into();
+        worktree.set("record_error", error.into());
     }
     json!({
         "rlm_child_id": task_id,
@@ -973,21 +1077,27 @@ fn resolve_child_reply_value(text: &str, verdict: Option<&Value>) -> Result<Valu
         return Err("Agent produced no assistant result at the completed tip".into());
     }
     Ok(if text.trim().is_empty() {
-        verdict.map_or(Value::Null, |v| v["summary"].clone())
+        verdict.map_or(Value::Null, |v| v.at("summary").clone())
     } else {
         json!(text)
     })
 }
 
-fn assemble_child_result(value: Value, verdict: Option<Value>, check: Value, invalid: bool, has_before: bool) -> Value {
+fn assemble_child_result(
+    value: Value,
+    verdict: Option<Value>,
+    check: Value,
+    invalid: bool,
+    has_before: bool,
+) -> Value {
     let nothing_checked = verdict.is_none() && !invalid && !has_before;
     let mut result = json!({ "status": "succeeded", "value": value, "verification": "unverified",
                              "verdict": verdict.clone().unwrap_or(Value::Null) });
     if !nothing_checked {
-        result["check"] = check;
+        result.set("check", check);
     }
     if verdict.is_none() {
-        result["unverified"] = json!(true);
+        result.set("unverified", json!(true));
     }
     result
 }
@@ -1054,10 +1164,10 @@ fn commit_worktree_ok(
         "base": record.base, "commit": commit.commit, "changed_files": commit.changed_files,
         "diffstat": commit.diffstat });
     if empty && !keep {
-        info["removed"] = json!(true);
+        info.set("removed", json!(true));
     }
     if let Err(error) = saved {
-        info["record_error"] = error.message.into();
+        info.set("record_error", error.message.into());
     }
     (info, empty)
 }
@@ -1078,7 +1188,7 @@ fn commit_worktree_record(
                 "base": record.base, "commit": null, "changed_files": [], "diffstat": "",
                 "error": format!("committing the worktree failed: {}", error.message) });
             if let Err(error) = wt::save_record(record) {
-                info["record_error"] = error.message.into();
+                info.set("record_error", error.message.into());
             }
             (info, false)
         }

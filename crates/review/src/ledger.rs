@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use ai::OrderedMap;
+use ultron_json::{impl_json_string_enum, impl_json_struct};
 
 pub const MIN_SAMPLES: u32 = 5;
 pub const LOWER_BELOW: f64 = 0.5;
@@ -12,14 +12,18 @@ pub const FATE_DAYS: i64 = 180;
 pub const MAX_FATES_PER_REPO: usize = 400;
 const DAY_MS: i64 = 86_400_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FateKind {
     Accepted,
     Rejected,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl_json_string_enum!(FateKind {
+    Accepted => "accepted",
+    Rejected => "rejected",
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Fate {
     /// The posted finding's id within its pull request.
     pub id: String,
@@ -39,7 +43,21 @@ pub struct Fate {
     pub at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+impl_json_struct!(Fate {
+    required id: "id",
+    required pull: "pull",
+    required file: "file",
+    required line: "line",
+    required category: "category",
+    required kind: "kind",
+    required level: "level",
+    required claim: "claim",
+    required fate: "fate",
+    required how: "how",
+    required at: "at",
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Lesson {
     pub category: String,
     pub kind: String,
@@ -49,23 +67,34 @@ pub struct Lesson {
     pub lowered: bool,
 }
 
+impl_json_struct!(Lesson {
+    required category: "category",
+    required kind: "kind",
+    required accepted: "accepted",
+    required rejected: "rejected",
+    required lowered: "lowered",
+});
+
 /// What a review thread shows about a posted finding.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThreadState {
     pub id: String,
     pub resolved: bool,
-    #[serde(default)]
     pub thumbs_up: u32,
-    #[serde(default)]
     pub thumbs_down: u32,
     /// Human replies in the thread (excluding the reviewing account's own comments).
-    #[serde(default)]
     pub replies: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl_json_struct!(ThreadState {
+    required id: "id",
+    required resolved: "resolved",
+    default thumbs_up: "thumbsUp" = 0,
+    default thumbs_down: "thumbsDown" = 0,
+    default replies: "replies" = Vec::new(),
+});
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PostedFinding {
     pub id: String,
     pub file: String,
@@ -77,6 +106,18 @@ pub struct PostedFinding {
     pub comment_id: Option<i64>,
     pub status: String,
 }
+
+impl_json_struct!(PostedFinding {
+    required id: "id",
+    required file: "file",
+    required line: "line",
+    required claim: "claim",
+    required severity: "severity",
+    optional category: "category",
+    optional kind: "kind",
+    optional comment_id: "commentId",
+    required status: "status",
+});
 
 #[derive(Debug, Clone, Default)]
 pub struct FateInput {
@@ -265,7 +306,7 @@ pub fn without_unposted_merges(ledger: &[Fate], unposted: &HashSet<(String, Stri
 
 /// The ledger with these fates added; a finding's later fate replaces its earlier one, bounded per repository.
 pub fn merge_fates(ledger: &[Fate], fates: &[Fate]) -> Vec<Fate> {
-    let mut by_key: IndexMap<String, Fate> = IndexMap::new();
+    let mut by_key: OrderedMap<String, Fate> = OrderedMap::new();
     for fate in ledger.iter().chain(fates) {
         by_key.insert(format!("{}:{}", fate.pull, fate.id), fate.clone());
     }
@@ -278,7 +319,7 @@ pub fn merge_fates(ledger: &[Fate], fates: &[Fate]) -> Vec<Fate> {
 /// The rules a repository's recent fates support.
 pub fn lessons_for(ledger: &[Fate], now: &str) -> Vec<Lesson> {
     let since = jsrt::date::parse_date(now).map(|now| now - FATE_DAYS * DAY_MS);
-    let mut groups: IndexMap<(String, String), (u32, u32)> = IndexMap::new();
+    let mut groups: OrderedMap<(String, String), (u32, u32)> = OrderedMap::new();
     for fate in ledger {
         let Some(at) = jsrt::date::parse_date(&fate.at) else {
             continue;
@@ -286,10 +327,16 @@ pub fn lessons_for(ledger: &[Fate], now: &str) -> Vec<Lesson> {
         if since.is_none_or(|since| at < since) {
             continue;
         }
-        let group = groups.entry((fate.category.clone(), fate.kind.clone())).or_default();
+        let key = (fate.category.clone(), fate.kind.clone());
+        let counts = if let Some(existing) = groups.get_mut(&key) {
+            existing
+        } else {
+            groups.insert(key.clone(), (0, 0));
+            groups.get_mut(&key).expect("just inserted")
+        };
         match fate.fate {
-            FateKind::Accepted => group.0 += 1,
-            FateKind::Rejected => group.1 += 1,
+            FateKind::Accepted => counts.0 += 1,
+            FateKind::Rejected => counts.1 += 1,
         }
     }
     let mut lessons: Vec<Lesson> = groups

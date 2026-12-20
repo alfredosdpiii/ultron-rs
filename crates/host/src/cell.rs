@@ -1,9 +1,5 @@
-//! One cell's tool result text: `UltronRlmKernel.executeCell` (experimental/session-worker.ts) over
-//! `truncateToolOutput` (ultron/rlm/output-truncation.ts) and `maskCellOutputCounted` (ultron/rlm/output-secrets.ts).
-//!
-//! A cell's stdout, stderr and value are joined by newlines, secrets are masked, and an oversized text keeps its head
-//! and tail (the whole text spilled to a private file when a spill directory is given). A failed cell becomes
-//! [`CellFailure`]: what it printed, then the traceback.
+//! One cell's tool result text: `UltronRlmKernel.executeCell` over `truncateToolOutput` and
+//! `maskCellOutputCounted`.
 
 use crate::secrets::OutputMasker;
 use kernel::{ExecutionResult, Status};
@@ -55,6 +51,7 @@ fn join_present(parts: &[&str]) -> String {
 pub fn cell_output(result: &ExecutionResult, format: &CellFormat<'_>) -> Result<CellOutput, CellFailure> {
     let stdout = drop_final_newline(&result.stdout);
     let stderr = drop_final_newline(&result.stderr);
+
     if result.status == Status::Error {
         let ename = result
             .error
@@ -65,7 +62,10 @@ pub fn cell_output(result: &ExecutionResult, format: &CellFormat<'_>) -> Result<
             .as_ref()
             .map_or("Execution failed", |error| error.evalue.as_str());
         let summary = format!("{ename}: {evalue}");
-        let traceback = result.error.as_ref().map_or_default(|error| error.traceback.join("\n"));
+        let traceback = result
+            .error
+            .as_ref()
+            .map_or_else(String::new, |error| error.traceback.join("\n"));
         let failure = if traceback.is_empty() {
             summary
         } else if traceback.ends_with(&summary) {
@@ -82,6 +82,7 @@ pub fn cell_output(result: &ExecutionResult, format: &CellFormat<'_>) -> Result<
             masked,
         });
     }
+
     let value = result.result.as_deref().unwrap_or("");
     let (text, masked) = format
         .masker
@@ -97,20 +98,26 @@ pub fn cell_output(result: &ExecutionResult, format: &CellFormat<'_>) -> Result<
 pub fn spill_output(text: &str, dir: &Path, name: &str) -> Option<String> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir).ok()?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+
     let mut files: Vec<(SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".txt"))
         .map(|entry| {
-            let modified = entry.metadata().and_then(|meta| meta.modified()).unwrap_or(UNIX_EPOCH);
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(UNIX_EPOCH);
             (modified, entry.path())
         })
         .collect();
     files.sort();
+
     let excess = files.len().saturating_sub(SPILL_KEEP - 1);
     for (_, path) in files.iter().take(excess) {
         std::fs::remove_file(path).ok()?;
     }
+
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
@@ -131,6 +138,7 @@ pub fn truncate_tool_output(text: &str, max_bytes: usize, spill_dir: Option<&Pat
     if data.len() <= max_bytes {
         return text.to_string();
     }
+
     let saved = spill_dir.and_then(|dir| spill_output(text, dir, "cell"));
     let keep = max_bytes / 2;
     let head = String::from_utf8_lossy(&data[..keep]);
@@ -139,15 +147,22 @@ pub fn truncate_tool_output(text: &str, max_bytes: usize, spill_dir: Option<&Pat
     let tail = tail.strip_prefix('\u{fffd}').unwrap_or(&tail);
     let lines = text.matches('\n').count() + 1;
     let elided = data.len() - 2 * keep;
-    let saved = saved.map_or_else(String::new, |path| format!("; full output in {path}"));
+    let saved_note = saved.map_or_else(String::new, |path| format!("; full output in {path}"));
+
     [
         format!(
-            "Warning: truncated output ({} bytes, {lines} lines; the middle {elided} bytes were cut). Process large data in Python and print only what you need.",
-            data.len()
+            concat!(
+                "Warning: truncated output ({total} bytes, {lines} lines; ",
+                "the middle {elided} bytes were cut). ",
+                "Process large data in Python and print only what you need."
+            ),
+            total = data.len(),
+            lines = lines,
+            elided = elided,
         ),
         String::new(),
         head.to_string(),
-        format!("[... {elided} bytes truncated{saved} ...]"),
+        format!("[... {elided} bytes truncated{saved_note} ...]"),
         tail.to_string(),
     ]
     .join("\n")

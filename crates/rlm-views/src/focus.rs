@@ -5,12 +5,15 @@
 use std::collections::{HashMap, HashSet};
 use theme::Fg;
 
-use serde_json::Value;
-use tui::{KeybindingsManager, SgrMouse, parse_sgr_mouse, truncate_to_width, visible_width};
+use tui::keybindings::KeybindingsManager;
+use tui::mouse::{SgrMouse, parse_sgr_mouse};
+use tui::{truncate_to_width, visible_width};
+use ultron_json::JsonValue as Value;
 
 use super::graph::{
-    CollapseState, GraphRow, RowRenderOptions, budget_gauges, build_rlm_graph, frame_trace_details, graph_active,
-    graph_totals, layout_graph, render_details, render_gauges, render_graph_row, render_kernel_strip, spinner_glyph,
+    CollapseState, GraphRow, RowRenderOptions, budget_gauges, build_rlm_graph, frame_trace_details,
+    graph_active, graph_totals, layout_graph, render_details, render_gauges, render_graph_row,
+    render_kernel_strip, spinner_glyph,
 };
 use super::visualizer::{RlmSnapshot, RlmStyle};
 
@@ -62,7 +65,12 @@ fn select(state: &FocusState, rows: &[GraphRow], index: isize) -> FocusState {
 
 /// Apply one navigation action; `page` is how many rows a page moves. `Collapse` toggles the selected subtree; on a
 /// leaf it folds the parent and selects it.
-pub fn apply_focus_action(state: &FocusState, rows: &[GraphRow], action: FocusAction, page: usize) -> FocusState {
+pub fn apply_focus_action(
+    state: &FocusState,
+    rows: &[GraphRow],
+    action: FocusAction,
+    page: usize,
+) -> FocusState {
     let Some(index) = selected_row(state, rows) else {
         return state.clone();
     };
@@ -176,7 +184,12 @@ fn focus_header(
     if let Some(h) = o.hints.as_deref().filter(|h| !h.is_empty()) {
         head.push(style.fg(Fg::Dim, h));
     }
-    head.extend(render_gauges(&budget_gauges(snapshot, graph), bound, style, 2));
+    head.extend(render_gauges(
+        &budget_gauges(snapshot, graph),
+        bound,
+        style,
+        2,
+    ));
     if let Some(strip) = render_kernel_strip(snapshot, bound, style) {
         head.push(strip);
     }
@@ -203,7 +216,9 @@ fn render_focus_body(
         body.push(render_graph_row(row, bound, row_options));
         line_keys.push(row.node.key.clone());
         if state.details.contains(&row.node.key) {
-            let extra = extra_details.and_then(|m| m.get(&row.node.key)).map(Vec::as_slice);
+            let extra = extra_details
+                .and_then(|m| m.get(&row.node.key))
+                .map(Vec::as_slice);
             let details = render_details(row, extra, bound, row_options, 10);
             if Some(index) == selected {
                 selected_span = 1 + details.len();
@@ -277,7 +292,15 @@ pub fn render_focus_view(
         render_focus_body(&rows, selected, state, bound, &row_options, o.extra_details);
     let header_rows = head.len();
     let room = height.saturating_sub(header_rows).max(1);
-    let (visible, scroll) = focus_window(&body, o.scroll, selected_line, selected_span, room, bound, style);
+    let (visible, scroll) = focus_window(
+        &body,
+        o.scroll,
+        selected_line,
+        selected_span,
+        room,
+        bound,
+        style,
+    );
     let line_keys: Vec<String> = all_line_keys.into_iter().skip(scroll).take(room).collect();
     let mut lines: Vec<String> = head
         .into_iter()
@@ -308,7 +331,11 @@ const ACTIONS: [(FocusAction, &str); 6] = [
 
 fn key_label(keys: &KeybindingsManager, action: &str) -> String {
     let k = keys.get_keys(action);
-    if k.is_empty() { "unbound".into() } else { k.join("/") }
+    if k.is_empty() {
+        "unbound".into()
+    } else {
+        k.join("/")
+    }
 }
 
 /// Key hints from the live bindings, e.g. "up/k down/j move · enter details · c collapse · escape back".
@@ -356,12 +383,22 @@ impl RlmGraphFocus {
         Self::default()
     }
 
-    fn handle_mouse(&mut self, mouse: &SgrMouse, snapshot: &RlmSnapshot, height: usize) -> FocusEvent {
+    fn handle_mouse(
+        &mut self,
+        mouse: &SgrMouse,
+        snapshot: &RlmSnapshot,
+        height: usize,
+    ) -> FocusEvent {
         if let Some(wheel) = mouse.wheel {
-            let action = if wheel < 0 { FocusAction::Up } else { FocusAction::Down };
+            let action = if wheel < 0 {
+                FocusAction::Up
+            } else {
+                FocusAction::Down
+            };
             let graph = build_rlm_graph(snapshot);
             let rows = layout_graph(&graph, &self.state.collapse);
-            self.state = apply_focus_action(&self.state, &rows, action, height.saturating_sub(8).max(1));
+            self.state =
+                apply_focus_action(&self.state, &rows, action, height.saturating_sub(8).max(1));
             return FocusEvent::Render;
         }
         if !mouse.left_click || mouse.row < self.last_header_rows as i64 {
@@ -420,12 +457,17 @@ impl RlmGraphFocus {
         if keys.matches(data, "app.rlm.graph.exit") {
             return FocusEvent::Exit;
         }
-        let Some(action) = ACTIONS.iter().find(|(_, id)| keys.matches(data, id)).map(|(a, _)| *a) else {
+        let Some(action) = ACTIONS
+            .iter()
+            .find(|(_, id)| keys.matches(data, id))
+            .map(|(a, _)| *a)
+        else {
             return FocusEvent::Ignored;
         };
         let graph = build_rlm_graph(snapshot);
         let rows = layout_graph(&graph, &self.state.collapse);
-        self.state = apply_focus_action(&self.state, &rows, action, height.saturating_sub(8).max(1));
+        self.state =
+            apply_focus_action(&self.state, &rows, action, height.saturating_sub(8).max(1));
         if action == FocusAction::Details {
             return self.maybe_load_trace(&rows);
         }
@@ -507,20 +549,16 @@ mod mouse_tests {
     fn focus_handles_sgr_click_and_wheel() {
         let keys = KeybindingsManager::new(Vec::new(), Default::default(), Default::default());
         let style = RlmStyle::plain();
+        let worker = |id: &str, name: &str, state: &str| RlmTask {
+            id: id.into(),
+            name: Some(name.into()),
+            state: state.into(),
+            ..RlmTask::default()
+        };
         let snap = RlmSnapshot {
             tasks: vec![
-                RlmTask {
-                    id: "t1".into(),
-                    name: Some("worker-a".into()),
-                    state: "running".into(),
-                    ..RlmTask::default()
-                },
-                RlmTask {
-                    id: "t2".into(),
-                    name: Some("worker-b".into()),
-                    state: "succeeded".into(),
-                    ..RlmTask::default()
-                },
+                worker("t1", "worker-a", "running"),
+                worker("t2", "worker-b", "succeeded"),
             ],
             ..RlmSnapshot::default()
         };
@@ -538,7 +576,10 @@ mod mouse_tests {
         // Left-clicking the first body row selects the first key again.
         let click_row = focus.last_header_rows + 1;
         let click = format!("\x1b[<0;5;{click_row}M");
-        assert_eq!(focus.handle_input(&keys, &click, &snap, 20), FocusEvent::Render);
+        assert_eq!(
+            focus.handle_input(&keys, &click, &snap, 20),
+            FocusEvent::Render
+        );
         assert_eq!(focus.state.selected_key, first_key);
     }
 }

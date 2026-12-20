@@ -5,7 +5,12 @@
 //! ~/.ultron or ~/.claude, and nothing reaches the network.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
-#[path = "../../ai/tests/claude_subscription_support/isolate.rs"]
+#[macro_use]
+#[path = "../src/json_macro.rs"]
+mod json_macro;
+mod common;
+use crate::common::JsonExt;
+#[path = "common/isolate.rs"]
 mod isolate;
 
 use agent::StreamFn;
@@ -18,7 +23,7 @@ use ai::types::{
 };
 use ai::{AssistantMessage, Body, HttpRequest, HttpResponse, SimpleStreamOptions, StopReason, Transport};
 use isolate::seal;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::lane::Provider;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -56,7 +61,7 @@ impl Transport for Api {
         ];
         let chunks: Vec<Vec<u8>> = events
             .iter()
-            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()).into_bytes())
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()).into_bytes())
             .collect();
         let mut headers = HeaderMap::new();
         headers.insert("content-type".into(), "text/event-stream".into());
@@ -76,7 +81,7 @@ fn python() -> String {
 
 /// The fake `claude` answering with native's recorded usage-limit error; its runs are logged.
 fn fake_claude(dir: &Path) -> (Config, PathBuf) {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude.py");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/ai/claude-subscription/claude.py");
     // The interpreter runs the fixture: an executable written here could be exec'd while another test thread's
     // fork still holds its write descriptor (ETXTBSY under parallel load).
     std::fs::create_dir_all(dir.join("tmp")).unwrap();
@@ -157,16 +162,12 @@ fn call_on(provider: &Provider, model: &ai::Model) -> (AssistantMessage, usize) 
             *events.lock().unwrap() += 1;
         }
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let message = runtime.block_on(provider.stream(model, &context(), &SimpleStreamOptions::default(), &mut sink));
+    let message = ultron_async::block_on(provider.stream(model, &context(), &SimpleStreamOptions::default(), &mut sink));
     (message, events.into_inner().unwrap())
 }
 
 struct Lane {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
     log: PathBuf,
     api: Api,
     clock: Arc<AtomicI64>,
@@ -174,7 +175,7 @@ struct Lane {
 }
 
 fn lane() -> Lane {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let (config, log) = fake_claude(dir.path());
     let agent = dir.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
@@ -216,8 +217,8 @@ fn session_core_lane_claude_subscription_falls_back_to_api_credits_and_holds() {
         .find(|d| d.kind == ROUTE_DIAGNOSTIC)
         .and_then(|d| d.details.clone())
         .unwrap();
-    assert_eq!(route["route"], "api");
-    assert_eq!(route["until"], Value::from(NOW + 3_600_000));
+    assert_eq!(route.at("route").as_str(), Some("api"));
+    assert_eq!(*route.at("until"), Value::from(NOW + 3_600_000));
     {
         let requests = lane.api.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
@@ -230,16 +231,17 @@ fn session_core_lane_claude_subscription_falls_back_to_api_credits_and_holds() {
                 .map(|(_, v)| v.as_str()),
             Some(KEY)
         );
-        let body: Value = serde_json::from_str(&requests[0].body).unwrap();
-        assert_eq!(body["model"], "claude-opus-5-5");
-        let loaded: Vec<&Value> = body["tools"]
+        let body: Value = ultron_json::from_json_str(&requests[0].body).unwrap();
+        assert_eq!(body.at("model").as_str(), Some("claude-opus-5-5"));
+        let loaded: Vec<&Value> = body
+            .at("tools")
             .as_array()
             .unwrap()
             .iter()
-            .filter(|t| t["defer_loading"] != true)
+            .filter(|t| t.at("defer_loading").as_bool() != Some(true))
             .collect();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0]["name"], "rlm");
+        assert_eq!(loaded[0].at("name").as_str(), Some("rlm"));
     }
     assert_eq!(runs(&lane.log), 1);
 

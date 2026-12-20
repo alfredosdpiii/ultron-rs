@@ -11,11 +11,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use tui::ServiceThread;
+use tui::service::ServiceThread;
 
 /// Default notification title and application name.
 pub const APP_NAME: &str = "ultron";

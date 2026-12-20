@@ -2,17 +2,18 @@
 //! fixtures/generate-transcript-search.mjs) against `interactive::transcript_search`, and tests the selection, highlight
 //! and fullscreen view behavior ported from tui-alt-screen.ts over the scrollback/viewport split.
 
+use crate::support::JsonExt;
 use crate::support;
 use interactive::transcript_search::{
     SearchBar, SearchIndex, SearchMatch, SearchOutcome, SearchSegment, SelectionMode, TranscriptSearch, highlight_row,
     match_key, select_match,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use tui::Component;
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/transcript-search-parity.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/transcript-search-parity.json")).unwrap()
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -38,28 +39,28 @@ fn seg(row: usize, start_col: usize, end_col: usize) -> SearchSegment {
 #[test]
 fn tui_transcript_search_matches_like_ts() {
     let f = fixture();
-    let cases = f["matches"].as_array().unwrap();
+    let cases = f.at("matches").as_array().unwrap();
     assert!(cases.len() > 200);
     for case in cases {
         // `findAltScreenSearchMatches` through the index the search bar uses.
         let got = SearchIndex::default()
-            .search(&strings(&case["lines"]), case["query"].as_str().unwrap())
+            .search(&strings(case.at("lines")), case.at("query").as_str().unwrap())
             .0
             .to_vec();
-        let want: Vec<SearchMatch> = case["matches"]
+        let want: Vec<SearchMatch> = case.at("matches")
             .as_array()
             .unwrap()
             .iter()
             .map(|m| SearchMatch {
-                segments: m["segments"]
+                segments: m.at("segments")
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|s| {
                         seg(
-                            s["row"].as_u64().unwrap() as usize,
-                            s["startCol"].as_u64().unwrap() as usize,
-                            s["endCol"].as_u64().unwrap() as usize,
+                            s.at("row").as_u64().unwrap() as usize,
+                            s.at("startCol").as_u64().unwrap() as usize,
+                            s.at("endCol").as_u64().unwrap() as usize,
                         )
                     })
                     .collect(),
@@ -73,11 +74,11 @@ fn tui_transcript_search_matches_like_ts() {
 fn tui_transcript_search_index_reports_changes_like_ts() {
     let f = fixture();
     let mut index = SearchIndex::default();
-    for step in f["indexSteps"].as_array().unwrap() {
-        let (matches, changed) = index.search(&strings(&step["lines"]), step["query"].as_str().unwrap());
-        assert_eq!(changed, step["changed"].as_bool().unwrap(), "{step}");
+    for step in f.at("indexSteps").as_array().unwrap() {
+        let (matches, changed) = index.search(&strings(step.at("lines")), step.at("query").as_str().unwrap());
+        assert_eq!(changed, step.at("changed").as_bool().unwrap(), "{step}");
         let got: Vec<String> = matches.iter().map(match_key).collect();
-        assert_eq!(got, strings(&step["keys"]), "{step}");
+        assert_eq!(got, strings(step.at("keys")), "{step}");
     }
 }
 
@@ -85,24 +86,24 @@ fn tui_transcript_search_index_reports_changes_like_ts() {
 fn tui_transcript_search_bar_renders_and_hit_tests_like_ts() {
     let f = fixture();
     let k = keys();
-    for case in f["bars"].as_array().unwrap() {
+    for case in f.at("bars").as_array().unwrap() {
         let mut bar = SearchBar::new(
             &k,
             Box::new(|t, hovered| if hovered { format!("[{t}]") } else { t.to_string() }),
         );
-        for ch in case["query"].as_str().unwrap().chars() {
+        for ch in case.at("query").as_str().unwrap().chars() {
             bar.handle_input(&ch.to_string());
         }
-        let index = case["index"].as_i64().unwrap();
-        bar.set_result(usize::try_from(index).ok(), case["count"].as_u64().unwrap() as usize);
-        let hovered = case["hovered"].as_i64().unwrap();
+        let index = case.at("index").as_i64().unwrap();
+        bar.set_result(usize::try_from(index).ok(), case.at("count").as_u64().unwrap() as usize);
+        let hovered = case.at("hovered").as_i64().unwrap();
         bar.set_hovered((hovered != 0).then_some(hovered as i8));
-        let width = case["width"].as_u64().unwrap() as usize;
-        assert_eq!(bar.render(width), strings(&case["lines"]), "{case}");
+        let width = case.at("width").as_u64().unwrap() as usize;
+        assert_eq!(bar.render(width), strings(case.at("lines")), "{case}");
         let hits: Vec<i64> = (0..width)
             .map(|col| bar.navigation_at(2, col).map_or(0, i64::from))
             .collect();
-        let want: Vec<i64> = case["hits"]
+        let want: Vec<i64> = case.at("hits")
             .as_array()
             .unwrap()
             .iter()
@@ -111,7 +112,7 @@ fn tui_transcript_search_bar_renders_and_hit_tests_like_ts() {
         assert_eq!(hits, want, "{case}");
         assert_eq!(
             bar.navigation_at(1, 3).map_or(0, i64::from),
-            case["row1"].as_i64().unwrap()
+            case.at("row1").as_i64().unwrap()
         );
     }
 }
@@ -182,21 +183,21 @@ fn tui_transcript_search_highlights_rows_like_ts() {
     let f = fixture();
     let u = |t: &str| format!("<{t}>");
     let c = |t: &str| format!("[{t}]");
-    for case in f["highlights"].as_array().unwrap() {
-        let ranges: Vec<(usize, usize, bool)> = case["ranges"]
+    for case in f.at("highlights").as_array().unwrap() {
+        let ranges: Vec<(usize, usize, bool)> = case.at("ranges")
             .as_array()
             .unwrap()
             .iter()
             .map(|r| {
                 (
-                    r["startCol"].as_u64().unwrap() as usize,
-                    r["endCol"].as_u64().unwrap() as usize,
-                    r["current"].as_bool().unwrap(),
+                    r.at("startCol").as_u64().unwrap() as usize,
+                    r.at("endCol").as_u64().unwrap() as usize,
+                    r.at("current").as_bool().unwrap(),
                 )
             })
             .collect();
-        let got = highlight_row(case["line"].as_str().unwrap(), &ranges, &u, &c);
-        assert_eq!(got, case["out"].as_str().unwrap(), "{case}");
+        let got = highlight_row(case.at("line").as_str().unwrap(), &ranges, &u, &c);
+        assert_eq!(got, case.at("out").as_str().unwrap(), "{case}");
     }
 }
 

@@ -5,10 +5,11 @@
 //! A `compact` during a run aborts the run first; tree navigation's branch summary (driven on the session actor
 //! directly, RPC has no navigate command) is `isCompacting`, abortable and exclusive with compaction.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ fn reply(input: u64, text: &str) -> String {
     ];
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -40,7 +41,7 @@ fn reply(input: u64, text: &str) -> String {
 const HOLD_MODEL: &str = "(hold)";
 
 fn is_summary(body: &Value) -> bool {
-    body["system"].to_string().contains("context summarization assistant")
+    body.at("system").to_string().contains("context summarization assistant")
 }
 
 /// What happened to a held summary request.
@@ -92,9 +93,9 @@ fn provider_scripted(
             if reader.read_exact(&mut body).is_err() {
                 continue;
             }
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let body: Value = ultron_json::parse(&String::from_utf8_lossy(&body)).unwrap_or(Value::Null);
             seen.lock().unwrap().push(body.clone());
-            let text = if body["system"].to_string().contains(common::NAMING_SYSTEM) {
+            let text = if body.at("system").to_string().contains(common::NAMING_SYSTEM) {
                 reply(10, "A title")
             } else if is_summary(&body) {
                 if std::mem::take(&mut hold) {
@@ -145,7 +146,7 @@ struct Fixture {
     held: Receiver<Held>,
     root: PathBuf,
     _reaper: Reaper,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
 }
 
 /// The binary in RPC mode against [`provider_scripted`].
@@ -156,7 +157,7 @@ fn start(replies: Vec<String>, hold: bool) -> Fixture {
 /// [`start`] whose first summary requests get `summaries`, with `settings` as settings.json.
 fn start_full(replies: Vec<String>, summaries: Vec<String>, hold: bool, settings: Option<Value>) -> Fixture {
     let (port, requests, held) = provider_scripted(replies, summaries, "## Goal\nSummary from the model.", hold);
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_temp::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let (agent_dir, cwd) = (root.join("agent"), root.join("cwd"));
     std::fs::create_dir_all(&agent_dir).unwrap();
@@ -238,7 +239,7 @@ impl Fixture {
         let text = std::fs::read_to_string(&files[0]).unwrap();
         text.lines()
             .skip(1)
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| ultron_json::parse(l).ok())
             .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
             .collect()
     }
@@ -246,7 +247,7 @@ impl Fixture {
     fn compaction_entries(&self) -> Vec<Value> {
         self.writes()
             .into_iter()
-            .filter(|w| w["kind"] == "entry" && w["type"] == "compaction")
+            .filter(|w| w.at("kind") == "entry" && w.at("type") == "compaction")
             .collect()
     }
 
@@ -254,9 +255,9 @@ impl Fixture {
     fn results(&self) -> Vec<(String, String)> {
         self.writes()
             .iter()
-            .filter(|w| w["namespace"] == session_journal::ns::OP_RESULT && w["op"] == "set")
+            .filter(|w| w.at("namespace") == session_journal::ns::OP_RESULT && w.at("op") == "set")
             .map(|w| {
-                let text = |key: &str| w["value"][key].as_str().unwrap_or_default().to_string();
+                let text = |key: &str| w.at("value").at(key).as_str().unwrap_or_default().to_string();
                 (text("kind"), text("status"))
             })
             .collect()
@@ -267,20 +268,20 @@ impl Fixture {
         let writes = self.writes();
         let preparations = writes
             .iter()
-            .filter(|w| w["namespace"] == "ultron.op.preparation")
-            .map(|w| if w["op"] == "set" { 1 } else { -1 })
+            .filter(|w| w.at("namespace") == "ultron.op.preparation")
+            .map(|w| if w.at("op") == "set" { 1 } else { -1 })
             .sum();
         let lane = writes
             .iter()
-            .rfind(|w| w["namespace"] == "ultron.lane.state")
-            .map_or(Value::Null, |w| w["value"]["currentOperationId"].clone());
+            .rfind(|w| w.at("namespace") == "ultron.lane.state")
+            .map_or(Value::Null, |w| w.at("value").at("currentOperationId").clone());
         (preparations, lane)
     }
 
     /// The response to the command with `id`, sent after the last mark.
     fn response(&mut self, id: &str) -> Value {
         self.client
-            .wait_for(&|l| l["type"] == "response" && l["id"] == id, HANG)
+            .wait_for(&|l| l.at("type") == "response" && l.at("id") == id, HANG)
             .unwrap()
     }
 
@@ -304,7 +305,7 @@ impl Fixture {
         self.client
             .transcript
             .iter()
-            .position(|l| l["type"] == kind)
+            .position(|l| l.at("type") == kind)
             .unwrap_or_else(|| panic!("no {kind}"))
     }
 
@@ -312,7 +313,7 @@ impl Fixture {
         self.client
             .transcript
             .iter()
-            .filter(|l| l["type"] == kind)
+            .filter(|l| l.at("type") == kind)
             .cloned()
             .collect()
     }
@@ -332,30 +333,30 @@ fn cli_rpc_compaction_abort_cancels_a_manual_compaction() {
         .unwrap();
     assert_eq!(f.held(), Held::Seen);
     let state = f.client.get_state().unwrap();
-    assert_eq!(state["isCompacting"], true, "{state}");
-    assert_eq!(state["isStreaming"], false, "{state}");
+    assert_eq!(state.at("isCompacting"), true, "{state}");
+    assert_eq!(state.at("isStreaming"), false, "{state}");
     // A prompt meanwhile is refused, as AgentSession refuses one during a manual compaction.
     let refused = f
         .client
         .send(json!({"type": "prompt", "message": "too early"}))
         .unwrap();
-    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused.at("success"), false, "{refused}");
     assert!(
-        refused["error"].as_str().unwrap().contains("compaction is in progress"),
+        refused.at("error").as_str().unwrap().contains("compaction is in progress"),
         "{refused}"
     );
     let aborted = f.client.send(json!({"type": "abort"})).unwrap();
-    assert_eq!(aborted["success"], true, "{aborted}");
+    assert_eq!(aborted.at("success"), true, "{aborted}");
     assert_eq!(f.held(), Held::Dropped, "the summary request was cancelled");
     let compact = f.response("compact-1");
-    assert_eq!(compact["success"], false, "{compact}");
-    assert_eq!(compact["error"], "Compaction cancelled");
-    let end = f.client.wait_for(&|l| l["type"] == "compaction_end", HANG).unwrap();
+    assert_eq!(compact.at("success"), false, "{compact}");
+    assert_eq!(compact.at("error"), "Compaction cancelled");
+    let end = f.client.wait_for(&|l| l.at("type") == "compaction_end", HANG).unwrap();
     assert_eq!(
         end,
         json!({"type": "compaction_end", "reason": "manual", "aborted": true, "willRetry": false})
     );
-    assert_eq!(f.client.get_state().unwrap()["isCompacting"], false);
+    assert_eq!(f.client.get_state().unwrap().at("isCompacting"), false);
     assert!(f.compaction_entries().is_empty());
     assert_eq!(
         f.results().last().unwrap(),
@@ -366,7 +367,7 @@ fn cli_rpc_compaction_abort_cancels_a_manual_compaction() {
     f.client.prompt_and_wait("after", HANG).unwrap();
     assert_eq!(f.client.get_last_assistant_text().unwrap().as_deref(), Some("After."));
     let last = f.requests.lock().unwrap().last().cloned().unwrap();
-    assert!(last["messages"].to_string().contains("Hello."), "{last}");
+    assert!(last.at("messages").to_string().contains("Hello."), "{last}");
     let (_, code) = f.client.finish(HANG);
     assert_eq!(code, Some(0));
 }
@@ -384,19 +385,19 @@ fn cli_rpc_compaction_abort_cancels_an_automatic_compaction_with_its_run() {
     assert_eq!(f.held(), Held::Seen);
     let state = f.client.get_state().unwrap();
     assert_eq!(
-        (&state["isCompacting"], &state["isStreaming"]),
+        (state.at("isCompacting").as_value(), state.at("isStreaming").as_value()),
         (&json!(true), &json!(true)),
         "{state}"
     );
-    assert_eq!(f.client.send(json!({"type": "abort"})).unwrap()["success"], true);
+    assert_eq!(f.client.send(json!({"type": "abort"})).unwrap().at("success"), true);
     assert_eq!(f.held(), Held::Dropped, "the summary request was cancelled");
-    f.client.wait_for(&|l| l["type"] == "agent_settled", HANG).unwrap();
+    f.client.wait_for(&|l| l.at("type") == "agent_settled", HANG).unwrap();
     let ends = f.events("compaction_end");
     assert_eq!(
         ends,
         [json!({"type": "compaction_end", "reason": "threshold", "aborted": true, "willRetry": false})]
     );
-    assert_eq!(f.client.get_state().unwrap()["isCompacting"], false);
+    assert_eq!(f.client.get_state().unwrap().at("isCompacting"), false);
     assert!(f.compaction_entries().is_empty());
     assert_eq!(f.results().last().unwrap(), &("run".to_string(), "aborted".to_string()));
     assert_eq!(f.open_state(), (0, Value::Null));
@@ -405,7 +406,7 @@ fn cli_rpc_compaction_abort_cancels_an_automatic_compaction_with_its_run() {
     assert!(
         events
             .iter()
-            .any(|e| e["type"] == "compaction_end" && e["aborted"] == false),
+            .any(|e| e.at("type") == "compaction_end" && e.at("aborted") == false),
         "{events:#?}"
     );
     assert_eq!(f.client.get_last_assistant_text().unwrap().as_deref(), Some("Next."));
@@ -418,13 +419,13 @@ fn cli_rpc_compaction_abort_cancels_an_automatic_compaction_with_its_run() {
 fn entry_kinds(writes: &[Value]) -> Vec<(String, String, String)> {
     writes
         .iter()
-        .filter(|w| w["kind"] == "entry")
+        .filter(|w| w.at("kind") == "entry")
         .map(|w| {
             let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
             (
-                text(&w["type"]),
-                text(&w["message"]["role"]),
-                text(&w["message"]["stopReason"]),
+                text(w.at("type").as_value()),
+                text(w.at("message").at("role").as_value()),
+                text(w.at("message").at("stopReason").as_value()),
             )
         })
         .collect()
@@ -449,9 +450,9 @@ fn cli_rpc_compaction_compact_during_a_run_aborts_the_run_first() {
         .unwrap();
     assert_eq!(f.held(), Held::Dropped, "the response was aborted");
     let compact = f.response("compact-1");
-    assert_eq!(compact["success"], true, "{compact}");
-    assert_eq!(compact["data"]["summary"], "## Goal\nSummary from the model.");
-    let reasons = |kind: &str| -> Vec<Value> { f.events(kind).iter().map(|e| e["reason"].clone()).collect() };
+    assert_eq!(compact.at("success"), true, "{compact}");
+    assert_eq!(compact.at("data").at("summary"), "## Goal\nSummary from the model.");
+    let reasons = |kind: &str| -> Vec<Value> { f.events(kind).iter().map(|e| e.at("reason").clone()).collect() };
     assert_eq!(reasons("compaction_start"), [json!("manual")]);
     assert_eq!(reasons("compaction_end"), [json!("manual")]);
     assert!(
@@ -479,7 +480,7 @@ fn cli_rpc_compaction_compact_during_a_run_aborts_the_run_first() {
     assert_eq!(f.client.get_last_assistant_text().unwrap().as_deref(), Some("After."));
     let last = f.requests.lock().unwrap().last().cloned().unwrap();
     assert!(
-        last["messages"].to_string().contains("Summary from the model."),
+        last.at("messages").to_string().contains("Summary from the model."),
         "{last}"
     );
     let (_, code) = f.client.finish(HANG);
@@ -504,7 +505,7 @@ fn cli_rpc_compaction_compact_during_a_run_recovers_and_cancels() {
     assert_eq!(f.held(), Held::Seen, "the summary request");
     let state = f.client.get_state().unwrap();
     assert_eq!(
-        (&state["isCompacting"], &state["isStreaming"]),
+        (state.at("isCompacting").as_value(), state.at("isStreaming").as_value()),
         (&json!(true), &json!(false)),
         "{state}"
     );
@@ -515,22 +516,22 @@ fn cli_rpc_compaction_compact_during_a_run_recovers_and_cancels() {
     let tip = session.branch_tip("main").flatten().unwrap();
     let entry = session.state().entry(&tip).unwrap().clone();
     assert_eq!(
-        (&entry["message"]["role"], &entry["message"]["stopReason"]),
+        (entry.at("message").at("role").as_value(), entry.at("message").at("stopReason").as_value()),
         (&json!("assistant"), &json!("aborted")),
         "{entry}"
     );
     let operation = recovered.operation_id.unwrap();
     let result = session.value(session_journal::ns::OP_RESULT, &operation).unwrap();
     assert_eq!(
-        (&result["kind"], &result["error"]["code"]),
+        (result.at("kind").as_value(), result.at("error").at("code").as_value()),
         (&json!("compaction"), &json!("interrupted"))
     );
     assert_eq!(session.state().scan_values("ultron.op.preparation", "").len(), 0);
     // Live: abort cancels the compaction.
-    assert_eq!(f.client.send(json!({"type": "abort"})).unwrap()["success"], true);
+    assert_eq!(f.client.send(json!({"type": "abort"})).unwrap().at("success"), true);
     assert_eq!(f.held(), Held::Dropped, "the summary request was cancelled");
     let compact = f.response("compact-1");
-    assert_eq!(compact["error"], "Compaction cancelled", "{compact}");
+    assert_eq!(compact.at("error"), "Compaction cancelled", "{compact}");
     let results = f.results();
     assert_eq!(
         results[results.len() - 2..],
@@ -557,7 +558,7 @@ struct Actor {
     requests: Arc<Mutex<Vec<Value>>>,
     held: Receiver<Held>,
     root: PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::test_temp::TempDir,
 }
 
 fn actor(replies: Vec<String>, hold: bool) -> Actor {
@@ -592,7 +593,7 @@ fn actor_full(replies: Vec<String>, summaries: Vec<String>, hold: bool, settings
         cwd: sandbox.cwd.clone(),
         home: sandbox.root.clone(),
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let root = sandbox.sessions_dir();
     let repo = session_journal::SessionRepo::new(&root, session_journal::SystemClock::shared());
@@ -651,7 +652,7 @@ impl Actor {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(ran["error"], Value::Null, "{ran}");
+        assert_eq!(ran.at("error"), Value::Null, "{ran}");
     }
 
     fn entries(&self) -> (Vec<Value>, Value) {
@@ -659,11 +660,11 @@ impl Actor {
             .call(session_core::core::Op::Entries { since: None })
             .unwrap()
             .unwrap();
-        (read["entries"].as_array().unwrap().clone(), read["leafId"].clone())
+        (read.at("entries").as_array().unwrap().clone(), read.at("leafId").clone())
     }
 
     fn is_compacting(&self) -> bool {
-        self.call(session_core::core::Op::State).unwrap().unwrap()["isCompacting"] == true
+        self.call(session_core::core::Op::State).unwrap().unwrap().at("isCompacting") == true
     }
 
     fn events(&self, kind: &str) -> Vec<Value> {
@@ -671,7 +672,7 @@ impl Actor {
             .lock()
             .unwrap()
             .iter()
-            .filter(|e| e["type"] == kind)
+            .filter(|e| e.at("type") == kind)
             .cloned()
             .collect()
     }
@@ -682,7 +683,7 @@ impl Actor {
         let text = std::fs::read_to_string(&files[0]).unwrap();
         text.lines()
             .skip(1)
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| ultron_json::parse(l).ok())
             .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
             .collect()
     }
@@ -692,25 +693,25 @@ impl Actor {
         let writes = self.writes();
         let states = writes
             .iter()
-            .filter(|w| w["namespace"] == session_journal::ns::OP_STATE && w["key"] == id && w["op"] == "set")
-            .map(|w| w["value"]["at"].as_str().unwrap().to_string())
+            .filter(|w| w.at("namespace") == session_journal::ns::OP_STATE && w.at("key") == id && w.at("op") == "set")
+            .map(|w| w.at("value").at("at").as_str().unwrap().to_string())
             .collect();
         let result = writes
             .iter()
-            .rfind(|w| w["namespace"] == session_journal::ns::OP_RESULT && w["key"] == id)
-            .map_or(Value::Null, |w| w["value"].clone());
+            .rfind(|w| w.at("namespace") == session_journal::ns::OP_RESULT && w.at("key") == id)
+            .map_or(Value::Null, |w| w.at("value").clone());
         (states, result)
     }
 
     /// The label of tree entry `id`, if any.
     fn label(&self, id: &str) -> Value {
         let tree = self.call(session_core::core::Op::Tree).unwrap().unwrap();
-        let mut stack: Vec<Value> = tree["tree"].as_array().unwrap().clone();
+        let mut stack: Vec<Value> = tree.at("tree").as_array().unwrap().clone();
         while let Some(node) = stack.pop() {
-            if node["entry"]["id"] == id {
+            if node.at("entry").at("id") == id {
                 return node.get("label").cloned().unwrap_or(Value::Null);
             }
-            stack.extend(node["children"].as_array().cloned().unwrap_or_default());
+            stack.extend(node.at("children").as_array().cloned().unwrap_or_default());
         }
         Value::Null
     }
@@ -752,8 +753,8 @@ fn two_exchanges(a: &Actor) -> (String, Value) {
     let (entries, leaf) = a.entries();
     let first_answer = entries
         .iter()
-        .find(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
-        .unwrap()["id"]
+        .find(|e| e.at("type") == "message" && e.at("message").at("role") == "assistant")
+        .unwrap().at("id")
         .as_str()
         .unwrap()
         .to_string();
@@ -796,12 +797,12 @@ fn cli_rpc_compaction_branch_summary_is_compacting_and_abortable() {
         .unwrap()
         .clone();
     assert_eq!(
-        (&result["kind"], &result["error"]["code"]),
+        (result.at("kind").as_value(), result.at("error").at("code").as_value()),
         (&json!("navigation"), &json!("interrupted"))
     );
     assert!(session.state().scan_values("ultron.op.preparation", "").is_empty());
     assert_eq!(json!(session.branch_tip("main").flatten()), leaf);
-    assert!(session.state().entries().iter().all(|e| e["type"] != "branch_summary"));
+    assert!(session.state().entries().iter().all(|e| e.at("type") != "branch_summary"));
     a.call(session_core::core::Op::Abort).unwrap();
     assert_eq!(a.held(), Held::Dropped, "the summary request was cancelled");
     let answer = navigation.recv_timeout(HANG).unwrap();
@@ -809,7 +810,7 @@ fn cli_rpc_compaction_branch_summary_is_compacting_and_abortable() {
     assert!(!a.is_compacting());
     let end = a.events("navigation_end").pop().unwrap();
     assert_eq!(
-        (&end["status"], &end["tipId"], &end["fromTipId"]),
+        (end.at("status").as_value(), end.at("tipId").as_value(), end.at("fromTipId").as_value()),
         (&json!("aborted"), &leaf, &leaf),
         "{end}"
     );
@@ -821,7 +822,7 @@ fn cli_rpc_compaction_branch_summary_is_compacting_and_abortable() {
     let (entries, leaf_now) = a.entries();
     let summary = entries.last().unwrap();
     assert_eq!(
-        (&summary["type"], &summary["parentId"], &summary["summary"]),
+        (summary.at("type").as_value(), summary.at("parentId").as_value(), summary.at("summary").as_value()),
         (
             &json!("branch_summary"),
             &json!(target),
@@ -831,7 +832,7 @@ fn cli_rpc_compaction_branch_summary_is_compacting_and_abortable() {
         ),
         "{summary}"
     );
-    assert_eq!(summarized["tipId"], leaf_now);
+    assert_eq!(summarized.at("tipId"), leaf_now);
     assert_eq!(
         a.requests.lock().unwrap().len(),
         4,
@@ -873,15 +874,15 @@ fn cli_rpc_compaction_navigation_and_compaction_exclude_each_other() {
         "Branch summarization cancelled"
     );
     let compacted = compacted.recv_timeout(HANG).unwrap().unwrap().unwrap();
-    assert_eq!(compacted["summary"], "## Goal\nSummary from the model.");
+    assert_eq!(compacted.at("summary"), "## Goal\nSummary from the model.");
     let (entries, _) = b.entries();
     let last = entries.last().unwrap();
     assert_eq!(
-        (&last["type"], &last["parentId"]),
+        (last.at("type").as_value(), last.at("parentId").as_value()),
         (&json!("compaction"), &leaf),
         "{last}"
     );
-    assert!(entries.iter().all(|e| e["type"] != "branch_summary"));
+    assert!(entries.iter().all(|e| e.at("type") != "branch_summary"));
 }
 
 fn summarizing(target: &str, label: Option<&str>) -> session_core::core::Op {
@@ -903,7 +904,7 @@ fn cli_rpc_compaction_navigation_is_journaled_as_an_operation() {
     let (target, leaf) = two_exchanges(&a);
     let answer = a.call(summarizing(&target, Some("checkpoint"))).unwrap().unwrap();
     let start = a.events("navigation_start").pop().unwrap();
-    let operation = start["runId"].as_str().unwrap().to_string();
+    let operation = start.at("runId").as_str().unwrap().to_string();
     let (states, result) = a.operation_trace(&operation);
     assert_eq!(
         states,
@@ -917,30 +918,30 @@ fn cli_rpc_compaction_navigation_is_journaled_as_an_operation() {
     );
     assert_eq!(
         (
-            &result["kind"],
-            &result["status"],
-            &result["fromTipId"],
-            &result["tipId"]
+            result.at("kind").as_value(),
+            result.at("status").as_value(),
+            result.at("fromTipId").as_value(),
+            result.at("tipId").as_value()
         ),
-        (&json!("navigation"), &json!("completed"), &leaf, &answer["tipId"])
+        (&json!("navigation"), &json!("completed"), &leaf, answer.at("tipId").as_value())
     );
     let end = a.events("navigation_end").pop().unwrap();
     assert_eq!(
-        (&end["runId"], &end["status"]),
+        (end.at("runId").as_value(), end.at("status").as_value()),
         (&json!(operation), &json!("completed"))
     );
     let preparations: Vec<Value> = a
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == "ultron.op.preparation")
+        .filter(|w| w.at("namespace") == "ultron.op.preparation")
         .collect();
     assert_eq!(preparations.len(), 2, "set at admission, removed at the end");
-    assert_eq!(preparations[0]["value"]["kind"], "branch_summary");
-    assert_eq!(a.label(answer["tipId"].as_str().unwrap()), "checkpoint");
+    assert_eq!(preparations[0].at("value").at("kind"), "branch_summary");
+    assert_eq!(a.label(answer.at("tipId").as_str().unwrap()).as_str(), Some("checkpoint"));
 
     // Without a summary, to the first answer.
     let (entries, _) = a.entries();
-    let answer_id = entries[1]["id"].as_str().unwrap().to_string();
+    let answer_id = entries[1].at("id").as_str().unwrap().to_string();
     let answer = a
         .call(session_core::core::Op::Navigate {
             target_id: Some(answer_id.clone()),
@@ -951,17 +952,17 @@ fn cli_rpc_compaction_navigation_is_journaled_as_an_operation() {
         .unwrap()
         .unwrap();
     assert_eq!(answer, json!({"tipId": answer_id}));
-    let operation = a.events("navigation_start").pop().unwrap()["runId"]
+    let operation = a.events("navigation_start").pop().unwrap().at("runId")
         .as_str()
         .unwrap()
         .to_string();
     let (states, result) = a.operation_trace(&operation);
     assert_eq!(states, ["navigation.ready_to_commit"]);
     assert_eq!(
-        (&result["status"], &result["tipId"]),
+        (result.at("status").as_value(), result.at("tipId").as_value()),
         (&json!("completed"), &json!(answer_id))
     );
-    assert_eq!(a.label(&answer_id), "start");
+    assert_eq!(a.label(&answer_id).as_str(), Some("start"));
 }
 
 /// AgentSession `navigateTree` resolves the selected entry: selecting a user message moves the tip to before it
@@ -974,8 +975,8 @@ fn cli_rpc_compaction_navigation_resolves_a_selected_user_message() {
     let (first_answer, leaf) = two_exchanges(&a);
     let (entries, _) = a.entries();
     let (first_ask, second_ask) = (
-        entries[0]["id"].as_str().unwrap().to_string(),
-        entries[2]["id"].as_str().unwrap().to_string(),
+        entries[0].at("id").as_str().unwrap().to_string(),
+        entries[2].at("id").as_str().unwrap().to_string(),
     );
     // Already there: nothing happens.
     assert_eq!(
@@ -995,19 +996,19 @@ fn cli_rpc_compaction_navigation_resolves_a_selected_user_message() {
         .unwrap();
     assert_eq!(answer, json!({"tipId": null, "editorText": "first ask"}));
     assert_eq!(a.entries().1, Value::Null);
-    assert_eq!(a.label(&first_ask), "start");
-    let operation = a.events("navigation_start").pop().unwrap()["runId"]
+    assert_eq!(a.label(&first_ask).as_str(), Some("start"));
+    let operation = a.events("navigation_start").pop().unwrap().at("runId")
         .as_str()
         .unwrap()
         .to_string();
     let state = a
         .writes()
         .into_iter()
-        .find(|w| w["namespace"] == session_journal::ns::OP_STATE && w["key"] == operation.as_str())
-        .unwrap()["value"]
+        .find(|w| w.at("namespace") == session_journal::ns::OP_STATE && w.at("key") == operation.as_str())
+        .unwrap().at("value")
         .clone();
     assert_eq!(
-        (&state["targetId"], &state["label"], &state["labelEntryId"]),
+        (state.at("targetId").as_value(), state.at("label").as_value(), state.at("labelEntryId").as_value()),
         (&Value::Null, &json!("start"), &json!(first_ask))
     );
 
@@ -1022,13 +1023,13 @@ fn cli_rpc_compaction_navigation_resolves_a_selected_user_message() {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(answer["editorText"], "second ask");
+    assert_eq!(answer.at("editorText"), "second ask");
     let summary = a.entries().0.last().cloned().unwrap();
     assert_eq!(
-        (&summary["type"], &summary["parentId"], &answer["tipId"]),
-        (&json!("branch_summary"), &json!(first_answer), &summary["id"])
+        (summary.at("type").as_value(), summary.at("parentId").as_value(), answer.at("tipId").as_value()),
+        (&json!("branch_summary"), &json!(first_answer), summary.at("id").as_value())
     );
-    assert_eq!(a.label(summary["id"].as_str().unwrap()), "summary");
+    assert_eq!(a.label(summary.at("id").as_str().unwrap()).as_str(), Some("summary"));
     assert_eq!(a.label(&second_ask), Value::Null);
     assert_eq!(a.call(navigate("nope", false)).unwrap_err(), "Entry nope not found");
 }
@@ -1066,8 +1067,8 @@ impl Actor {
         let id = self
             .writes()
             .iter()
-            .rfind(|w| w["namespace"] == session_journal::ns::OP_RESULT)
-            .map(|w| w["key"].as_str().unwrap().to_string())
+            .rfind(|w| w.at("namespace") == session_journal::ns::OP_RESULT)
+            .map(|w| w.at("key").as_str().unwrap().to_string())
             .unwrap();
         let (states, result) = self.operation_trace(&id);
         (id, states, result)
@@ -1095,7 +1096,7 @@ fn cli_rpc_compaction_manual_summary_retries_a_transient_error() {
         .call(session_core::core::Op::Compact { instructions: None })
         .unwrap()
         .unwrap();
-    assert_eq!(compacted["summary"], "## Goal\nSummary from the model.");
+    assert_eq!(compacted.at("summary"), "## Goal\nSummary from the model.");
     assert_eq!(a.summaries(), 2);
     let (operation, states, result) = a.last_operation();
     assert_eq!(
@@ -1113,41 +1114,41 @@ fn cli_rpc_compaction_manual_summary_retries_a_transient_error() {
         ]
     );
     assert_eq!(
-        (&result["kind"], &result["status"]),
+        (result.at("kind").as_value(), result.at("status").as_value()),
         (&json!("compaction"), &json!("completed"))
     );
     let waiting = a
         .writes()
         .into_iter()
-        .find(|w| w["namespace"] == session_journal::ns::OP_STATE && w["value"]["at"] == "summary.retry_wait")
-        .unwrap()["value"]
+        .find(|w| w.at("namespace") == session_journal::ns::OP_STATE && w.at("value").at("at") == "summary.retry_wait")
+        .unwrap().at("value")
         .clone();
-    assert_eq!(waiting["nextAttempt"], 2);
+    assert_eq!(waiting.at("nextAttempt"), 2);
     assert!(
-        waiting["errorMessage"].as_str().unwrap().contains("Overloaded"),
+        waiting.at("errorMessage").as_str().unwrap().contains("Overloaded"),
         "{waiting}"
     );
     assert_eq!(
-        waiting["summaryContext"]["retryPolicy"],
+        waiting.at("summaryContext").at("retryPolicy"),
         json!({"maxAttempts": 4, "baseDelayMs": 1, "maxAgentDelayMs": 60000})
     );
-    let task = waiting["task"]["taskId"].clone();
+    let task = waiting.at("task").at("taskId").clone();
     let scheduled = a.events("retry_scheduled").pop().unwrap();
     assert_eq!(
         (
-            &scheduled["runId"],
-            &scheduled["step"],
-            &scheduled["attempt"],
-            &scheduled["maxAttempts"],
-            &scheduled["delayMs"]
+            scheduled.at("runId").as_value(),
+            scheduled.at("step").as_value(),
+            scheduled.at("attempt").as_value(),
+            scheduled.at("maxAttempts").as_value(),
+            scheduled.at("delayMs").as_value()
         ),
         (&json!(operation), &task, &json!(2), &json!(4), &json!(1))
     );
-    assert_eq!(scheduled["notBefore"], waiting["notBefore"]);
+    assert_eq!(scheduled.at("notBefore"), waiting.at("notBefore"));
     let start = a.events("retry_start").pop().unwrap();
-    assert_eq!((&start["step"], &start["attempt"]), (&task, &json!(2)));
+    assert_eq!((start.at("step").as_value(), start.at("attempt").as_value()), (&task, &json!(2)));
     let end = a.events("retry_end").pop().unwrap();
-    assert_eq!((&end["attempt"], &end["success"]), (&json!(2), &json!(true)));
+    assert_eq!((end.at("attempt").as_value(), end.at("success").as_value()), (&json!(2), &json!(true)));
 }
 
 /// A worker killed while a summary waits to retry (`summary.retry_wait`) leaves the compaction to settle
@@ -1165,7 +1166,7 @@ fn cli_rpc_compaction_retry_wait_is_recoverable_and_abortable() {
     let compaction = a.start(session_core::core::Op::Compact { instructions: None });
     let scheduled = a.wait_event("retry_scheduled");
     // `retryDelayMs` caps the wait at `maxAgentDelayMs`.
-    assert_eq!(scheduled["delayMs"], 60000);
+    assert_eq!(scheduled.at("delayMs"), 60000);
     assert!(a.is_compacting());
     let (recovered, session) = a.settled_copy();
     assert_eq!(recovered.status.as_deref(), Some("failed"));
@@ -1174,7 +1175,7 @@ fn cli_rpc_compaction_retry_wait_is_recoverable_and_abortable() {
         .unwrap()
         .clone();
     assert_eq!(
-        (&result["kind"], &result["error"]["code"]),
+        (result.at("kind").as_value(), result.at("error").at("code").as_value()),
         (&json!("compaction"), &json!("interrupted"))
     );
     assert_eq!(json!(session.branch_tip("main").flatten()), leaf);
@@ -1186,7 +1187,7 @@ fn cli_rpc_compaction_retry_wait_is_recoverable_and_abortable() {
     );
     let (_, states, result) = a.last_operation();
     assert_eq!(states.last().unwrap(), "summary.retry_wait");
-    assert_eq!(result["status"], "aborted");
+    assert_eq!(result.at("status"), "aborted");
     assert_eq!(a.summaries(), 1);
     assert!(a.events("retry_start").is_empty());
     assert!(!a.is_compacting());
@@ -1207,11 +1208,11 @@ fn cli_rpc_compaction_branch_summary_and_run_compaction_retry() {
     let (_, states, result) = a.last_operation();
     assert!(states.iter().any(|i: &String| i == "summary.retry_wait"), "{states:?}");
     assert_eq!(
-        (&result["kind"], &result["status"]),
+        (result.at("kind").as_value(), result.at("status").as_value()),
         (&json!("navigation"), &json!("completed"))
     );
-    assert_eq!(a.entries().0.last().unwrap()["type"], "branch_summary");
-    assert_eq!(a.events("retry_end").pop().unwrap()["success"], true);
+    assert_eq!(a.entries().0.last().unwrap().at("type"), "branch_summary");
+    assert_eq!(a.events("retry_end").pop().unwrap().at("success"), true);
 
     let a = actor_full(
         vec![reply(990_000, "Big.")],
@@ -1223,33 +1224,33 @@ fn cli_rpc_compaction_branch_summary_and_run_compaction_retry() {
     let (operation, states, result) = a.last_operation();
     assert!(states.iter().any(|i: &String| i == "summary.retry_wait"), "{states:?}");
     assert_eq!(
-        (&result["kind"], &result["status"]),
+        (result.at("kind").as_value(), result.at("status").as_value()),
         (&json!("run"), &json!("completed"))
     );
     // The run's compaction task waits for attempt 2, then runs it.
     let summary_states: Vec<Value> = a
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == session_journal::ns::OP_STATE && w["key"] == operation.as_str())
-        .map(|w| w["value"].clone())
-        .filter(|v| v["at"].as_str().is_some_and(|at| at.starts_with("summary.")))
+        .filter(|w| w.at("namespace") == session_journal::ns::OP_STATE && w.at("key") == operation.as_str())
+        .map(|w| w.at("value").clone())
+        .filter(|v| v.at("at").as_str().is_some_and(|at| at.starts_with("summary.")))
         .collect();
     let wait = summary_states
         .iter()
-        .position(|v| v["at"] == "summary.retry_wait")
+        .position(|v| v.at("at") == "summary.retry_wait")
         .unwrap();
-    assert_eq!(summary_states[wait]["nextAttempt"], 2);
-    assert_eq!(summary_states[wait]["task"]["reason"], "threshold");
+    assert_eq!(summary_states[wait].at("nextAttempt"), 2);
+    assert_eq!(summary_states[wait].at("task").at("reason"), "threshold");
     assert_eq!(
         (
-            &summary_states[wait + 1]["at"],
-            &summary_states[wait + 1]["nextAttempt"]
+            summary_states[wait + 1].at("at").as_value(),
+            summary_states[wait + 1].at("nextAttempt").as_value()
         ),
         (&json!("summary.ready"), &json!(2))
     );
-    assert_eq!(summary_states[wait + 2]["attempt"], 2);
+    assert_eq!(summary_states[wait + 2].at("attempt"), 2);
     assert_eq!(a.summaries(), 2);
-    assert!(a.entries().0.iter().any(|e| e["type"] == "compaction"));
+    assert!(a.entries().0.iter().any(|e| e.at("type") == "compaction"));
 }
 
 /// No retry for an error that is not transient, nor when `retry.enabled` is off (one attempt): the compaction
@@ -1274,7 +1275,7 @@ fn cli_rpc_compaction_summary_retry_needs_a_transient_error_and_retries_on() {
         assert_eq!(a.summaries(), 1);
         let (_, states, result) = a.last_operation();
         assert!(!states.iter().any(|i: &String| i == "summary.retry_wait"), "{states:?}");
-        assert_eq!(result["status"], "failed");
+        assert_eq!(result.at("status"), "failed");
         assert!(a.events("retry_scheduled").is_empty());
     }
 }
@@ -1306,12 +1307,12 @@ fn cli_rpc_compaction_summarizes_in_parts_when_the_model_refuses_the_history_as_
         .call(session_core::core::Op::Compact { instructions: None })
         .unwrap()
         .unwrap();
-    assert_eq!(compacted["summary"], "## Goal\nSummary from the model.");
+    assert_eq!(compacted.at("summary"), "## Goal\nSummary from the model.");
     let requests = a.requests.lock().unwrap().clone();
     let summaries: Vec<String> = requests
         .iter()
         .filter(|body| is_summary(body))
-        .map(|body| body["messages"].to_string())
+        .map(|body| body.at("messages").to_string())
         .collect();
     let held = |n: usize| -> Vec<&str> {
         let in_request = |ask: &&str| summaries[n].contains(&format!("{ask}. "));
@@ -1327,7 +1328,7 @@ fn cli_rpc_compaction_summarizes_in_parts_when_the_model_refuses_the_history_as_
     let (_, states, result) = a.last_operation();
     assert!(!states.iter().any(|i: &String| i == "summary.retry_wait"), "{states:?}");
     assert_eq!(
-        (&result["kind"], &result["status"]),
+        (result.at("kind").as_value(), result.at("status").as_value()),
         (&json!("compaction"), &json!("completed"))
     );
 }
@@ -1344,7 +1345,7 @@ fn cli_rpc_compaction_summary_retry_emits_agent_session_events() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|e| e["type"].as_str().is_some_and(|t| t.starts_with("summarization_retry")))
+            .filter(|e| e.at("type").as_str().is_some_and(|t| t.starts_with("summarization_retry")))
             .cloned()
             .collect()
     };
@@ -1398,12 +1399,12 @@ fn cli_rpc_compaction_summary_retry_emits_agent_session_events() {
     let compaction = a.start(session_core::core::Op::Compact { instructions: None });
     let scheduled = a.wait_event("summarization_retry_scheduled");
     assert_eq!(
-        (&scheduled["maxAttempts"], &scheduled["delayMs"]),
+        (scheduled.at("maxAttempts").as_value(), scheduled.at("delayMs").as_value()),
         (&json!(1), &json!(60000))
     );
     a.call(session_core::core::Op::Abort).unwrap();
     compaction.recv_timeout(HANG).unwrap().unwrap_err();
-    let types: Vec<Value> = retry_events(&a).iter().map(|e| e["type"].clone()).collect();
+    let types: Vec<Value> = retry_events(&a).iter().map(|e| e.at("type").clone()).collect();
     assert_eq!(
         types,
         [
@@ -1426,20 +1427,20 @@ fn cli_rpc_compaction_summary_retry_events_on_rpc() {
     f.client.prompt_and_wait("hello", HANG).unwrap();
     f.client.mark();
     let compact = f.client.send(json!({"type": "compact"})).unwrap();
-    assert_eq!(compact["success"], true, "{compact}");
-    f.client.wait_for(&|l| l["type"] == "compaction_end", HANG).unwrap();
+    assert_eq!(compact.at("success"), true, "{compact}");
+    f.client.wait_for(&|l| l.at("type") == "compaction_end", HANG).unwrap();
     let shown: Vec<Value> = f
         .client
         .transcript
         .iter()
         .filter(|l| {
-            l["type"]
+            l.at("type")
                 .as_str()
                 .is_some_and(|t| t.starts_with("summarization_retry") || t.starts_with("compaction_"))
         })
         .cloned()
         .collect();
-    let types: Vec<&str> = shown.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    let types: Vec<&str> = shown.iter().map(|e| e.at("type").as_str().unwrap()).collect();
     assert_eq!(
         types,
         [
@@ -1474,14 +1475,14 @@ fn cli_rpc_new_session_during_a_run_switches_and_the_old_turn_runs_on() {
         .unwrap();
     assert_eq!(f.held(), Held::Seen);
     let before = f.client.get_state().unwrap();
-    assert_eq!(before["isStreaming"], true, "{before}");
+    assert_eq!(before.at("isStreaming"), true, "{before}");
     let created = f.client.send(json!({"type": "new_session", "id": "n1"})).unwrap();
-    assert_eq!(created["success"], true, "{created}");
-    assert_eq!(created["data"], json!({"cancelled": false}));
+    assert_eq!(created.at("success"), true, "{created}");
+    assert_eq!(created.at("data"), json!({"cancelled": false}));
     let state = f.client.get_state().unwrap();
-    assert_ne!(state["sessionId"], before["sessionId"]);
+    assert_ne!(state.at("sessionId"), before.at("sessionId"));
     assert_eq!(
-        (&state["isStreaming"], &state["messageCount"]),
+        (state.at("isStreaming").as_value(), state.at("messageCount").as_value()),
         (&json!(false), &json!(0)),
         "{state}"
     );
@@ -1490,19 +1491,19 @@ fn cli_rpc_new_session_during_a_run_switches_and_the_old_turn_runs_on() {
     assert_eq!(f.client.get_last_assistant_text().unwrap().as_deref(), Some("Fresh."));
     let switched = f
         .client
-        .send(json!({"type": "switch_session", "sessionPath": before["sessionId"]}))
+        .send(json!({"type": "switch_session", "sessionPath": before.at("sessionId")}))
         .unwrap();
-    assert_eq!(switched["success"], true, "{switched}");
+    assert_eq!(switched.at("success"), true, "{switched}");
     let back = f.client.get_state().unwrap();
-    assert_eq!(back["sessionId"], before["sessionId"]);
-    assert_eq!(back["isStreaming"], true, "the old turn still runs: {back}");
+    assert_eq!(back.at("sessionId"), before.at("sessionId"));
+    assert_eq!(back.at("isStreaming"), true, "the old turn still runs: {back}");
     // Attached to a running session again, a prompt without streamingBehavior is refused as in TS.
     let refused = f.client.send(json!({"type": "prompt", "message": "again"})).unwrap();
     assert_eq!(
-        refused["error"],
+        refused.at("error"),
         "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
     );
-    assert_eq!(f.client.send(json!({"type": "abort"})).unwrap()["success"], true);
+    assert_eq!(f.client.send(json!({"type": "abort"})).unwrap().at("success"), true);
     assert_eq!(f.held(), Held::Dropped, "only the abort ended the held response");
     let (_, code) = f.client.finish(HANG);
     assert_eq!(code, Some(0));

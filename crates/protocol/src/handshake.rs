@@ -1,12 +1,14 @@
-//! The client side of the handshake (packages/client connection.ts `#handleMessage` while connecting): the client
-//! sends `hello`; the server's first message must be its `hello` for the expected server ID, or a `hello_error`.
+//! The client side of the handshake: the client sends `hello`; the server's first message must be
+//! its `hello` for the expected server ID, or a `hello_error`.
+
+use std::fmt;
+use std::io::{self, ErrorKind, Read, Write};
 
 use crate::framing::{DEFAULT_MAX_FRAME_LENGTH, MAX_SERVER_FRAME_LENGTH};
 use crate::message::{
-    ClientMessage, PROTOCOL_VERSION, ProtocolError, ServerMessage, ServerMessageDecoder, encode_client_message,
+    ClientMessage, PROTOCOL_VERSION, ProtocolError, ServerMessage, ServerMessageDecoder,
+    encode_client_message,
 };
-use std::fmt;
-use std::io::{self, ErrorKind, Read, Write};
 
 #[derive(Debug)]
 pub enum HelloError {
@@ -20,17 +22,18 @@ pub enum HelloError {
 }
 
 impl fmt::Display for HelloError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            HelloError::Rejected(error) => f.write_str(&error.message),
-            HelloError::Invalid(message) => f.write_str(message),
-            HelloError::Closed => f.write_str("Byte transport closed"),
-            HelloError::Io(error) => error.fmt(f),
+            HelloError::Rejected(error) => formatter.write_str(&error.message),
+            HelloError::Invalid(message) => formatter.write_str(message),
+            HelloError::Closed => formatter.write_str("Byte transport closed"),
+            HelloError::Io(error) => error.fmt(formatter),
         }
     }
 }
 
-/// The server's messages after its hello: a connection decodes the rest of the stream with `decoder`.
+/// The server's messages after its hello: a connection decodes the rest of the stream with
+/// `decoder`.
 pub struct Connected {
     pub decoder: ServerMessageDecoder,
     pub queued: Vec<ServerMessage>,
@@ -46,22 +49,27 @@ pub fn client_hello() -> Vec<u8> {
     .expect("a hello frame encodes")
 }
 
-fn read_first_batch(read: &mut dyn Read, decoder: &mut ServerMessageDecoder) -> Result<Vec<ServerMessage>, HelloError> {
+fn read_first_batch(
+    read: &mut dyn Read,
+    decoder: &mut ServerMessageDecoder,
+) -> Result<Vec<ServerMessage>, HelloError> {
     let mut buffer = vec![0u8; 64 * 1024];
     let mut queued = Vec::new();
     while queued.is_empty() {
-        let n = match read.read(&mut buffer) {
-            Ok(n) => n,
+        let count = match read.read(&mut buffer) {
+            Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(HelloError::Io(error)),
         };
-        if n == 0 {
+        if count == 0 {
             return Err(match decoder.end() {
                 Err(error) => HelloError::Invalid(error.0),
                 Ok(()) => HelloError::Closed,
             });
         }
-        queued = decoder.push(&buffer[..n]).map_err(|e| HelloError::Invalid(e.0))?;
+        queued = decoder
+            .push(&buffer[..count])
+            .map_err(|error| HelloError::Invalid(error.0))?;
     }
     Ok(queued)
 }
@@ -73,11 +81,14 @@ fn verify_server_hello(first: ServerMessage, server_id: &str) -> Result<(), Hell
         ServerMessage::Hello { server_id: id, .. } => Err(HelloError::Invalid(format!(
             "Connected server {id:?} does not match {server_id:?}"
         ))),
-        _ => Err(HelloError::Invalid("Expected server hello as first message".into())),
+        _ => Err(HelloError::Invalid(
+            "Expected server hello as first message".into(),
+        )),
     }
 }
 
-/// Wait on `read` for the server's answer to a client hello already sent: its hello for `server_id`.
+/// Wait on `read` for the server's answer to a client hello already sent: its hello for
+/// `server_id`.
 pub fn read_hello(read: &mut dyn Read, server_id: &str) -> Result<Connected, HelloError> {
     let mut decoder = ServerMessageDecoder::new(MAX_SERVER_FRAME_LENGTH).unwrap_or_default();
     let mut queued = read_first_batch(read, &mut decoder)?;

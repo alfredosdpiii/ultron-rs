@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 
 use chord_delta::Seg;
 use durable::{ConversationId, Doc, DocDefinition, DocSemantics, Owner, ROOT_CONVERSATION_ID, Tx};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 use super::util::d;
 use super::{ChatHarness, SubmissionDraft, WhenBusy};
@@ -32,8 +32,10 @@ fn session_doc(kind: &str, initial: Value) -> Doc {
         .expect("valid swarm document")
 }
 
-pub static AGENTS: LazyLock<Doc> = LazyLock::new(|| session_doc("ultron.agents", json!({ "agents": {} })));
-pub(crate) static MAIL: LazyLock<Doc> = LazyLock::new(|| session_doc("ultron.mail", json!({ "boxes": {}, "next": 1 })));
+pub static AGENTS: LazyLock<Doc> =
+    LazyLock::new(|| session_doc("ultron.agents", json!({ "agents": {} })));
+pub(crate) static MAIL: LazyLock<Doc> =
+    LazyLock::new(|| session_doc("ultron.mail", json!({ "boxes": {}, "next": 1 })));
 pub(crate) static BOARD: LazyLock<Doc> =
     LazyLock::new(|| session_doc("ultron.board", json!({ "tasks": [], "next": 1 })));
 pub(crate) static NOTES: LazyLock<Doc> =
@@ -57,19 +59,21 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-fn merge_string_field(entry: &mut Value, payload: &Map<String, Value>, field: &str) {
+fn merge_string_field(entry: &mut Value, payload: &Map, field: &str) {
     let mut values = string_list(entry.get(field));
     for value in string_list(payload.get(field)) {
         if !values.contains(&value) {
             values.push(value);
         }
     }
-    entry[field] = json!(values);
+    if let Some(map) = entry.as_object_mut() {
+        map.insert(field.to_owned(), json!(values));
+    }
 }
 
 fn apply_register_fields(
     entry: &mut Value,
-    payload: &Map<String, Value>,
+    payload: &Map,
     conversation: Option<ConversationId>,
     child: Option<String>,
     now: u64,
@@ -85,17 +89,19 @@ fn apply_register_fields(
         recent.push(work.to_owned());
     }
     let start = recent.len().saturating_sub(MAX_RECENT);
-    entry["recent"] = json!(recent[start..]);
-    if let Some(conversation) = conversation {
-        entry["conversation"] = json!(conversation.0);
+    if let Some(map) = entry.as_object_mut() {
+        map.insert("recent".to_owned(), json!(recent[start..].to_vec()));
+        if let Some(conversation) = conversation {
+            map.insert("conversation".to_owned(), json!(conversation.0));
+        }
+        if let Some(child) = child {
+            map.insert("child".to_owned(), json!(child));
+        }
+        if let Some(summary) = payload.get("summary").and_then(Value::as_str) {
+            map.insert("summary".to_owned(), json!(summary));
+        }
+        map.insert("updatedAt".to_owned(), json!(now));
     }
-    if let Some(child) = child {
-        entry["child"] = json!(child);
-    }
-    if let Some(summary) = payload.get("summary").and_then(Value::as_str) {
-        entry["summary"] = json!(summary);
-    }
-    entry["updatedAt"] = json!(now);
 }
 
 /// An agent's registry entry, merged: topics and files are sets, recent work is the newest [`MAX_RECENT`] items.
@@ -104,15 +110,15 @@ pub fn register(
     name: &str,
     conversation: Option<ConversationId>,
     child: Option<String>,
-    payload: &Map<String, Value>,
+    payload: &Map,
     now: u64,
 ) -> Result<Value> {
     if name.trim().is_empty() {
         return Err(msg("An agent needs a non-empty name"));
     }
     let doc = tx.doc(&AGENTS, Owner::Session)?;
-    let current =
-        d(doc.get(&path(&["agents", name])))?.unwrap_or_else(|| json!({ "topics": [], "files": [], "recent": [] }));
+    let current = d(doc.get(&path(&["agents", name])))?
+        .unwrap_or_else(|| json!({ "topics": [], "files": [], "recent": [] }));
     let mut entry = current.clone();
     apply_register_fields(&mut entry, payload, conversation, child, now);
     if entry != current {
@@ -133,15 +139,17 @@ pub fn name_of(tx: &mut Tx<'_>, conversation: ConversationId) -> Result<Option<S
     Ok(all.as_object().and_then(|agents| {
         agents
             .iter()
-            .find(|(_, entry)| entry["conversation"].as_u64() == Some(conversation.0))
+            .find(|(_, entry)| {
+                entry.get("conversation").and_then(Value::as_u64) == Some(conversation.0)
+            })
             .map(|(name, _)| name.clone())
     }))
 }
 
 /// Words too common to route by.
 const STOPWORDS: [&str; 24] = [
-    "the", "and", "for", "with", "this", "that", "from", "into", "what", "who", "why", "does", "how", "are", "was",
-    "has", "have", "not", "but", "you", "your", "can", "its", "any",
+    "the", "and", "for", "with", "this", "that", "from", "into", "what", "who", "why", "does",
+    "how", "are", "was", "has", "have", "not", "but", "you", "your", "can", "its", "any",
 ];
 
 fn words(text: &str) -> Vec<String> {
@@ -165,7 +173,12 @@ pub fn route(tx: &mut Tx<'_>, query: &str) -> Result<Value> {
             .collect();
         let weak: Vec<String> = string_list(entry.get("recent"))
             .into_iter()
-            .chain(entry["summary"].as_str().map(str::to_owned))
+            .chain(
+                entry
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
             .flat_map(|item| words(&item))
             .collect();
         let score: u64 = query
@@ -190,7 +203,10 @@ fn trim_mailbox(doc: &chord_delta::Draft, to: &str) -> Result<()> {
     if let Some(items) = messages.as_array()
         && items.len() > MAX_MAIL
     {
-        let drop = items.iter().position(|message| message["read"] == true).unwrap_or(0);
+        let drop = items
+            .iter()
+            .position(|message| message.get("read").and_then(Value::as_bool) == Some(true))
+            .unwrap_or(0);
         d(doc.splice(&path(&["boxes", to]), drop, 1, Vec::new()))?;
     }
     Ok(())
@@ -220,21 +236,27 @@ pub fn send(tx: &mut Tx<'_>, from: &str, to: &str, text: &str, now: u64) -> Resu
     Ok(id)
 }
 
+fn mail_read_path(name: &str, index: usize) -> [Seg; 4] {
+    [
+        Seg::from("boxes"),
+        Seg::from(name),
+        Seg::from(index),
+        Seg::from("read"),
+    ]
+}
+
 /// `name`'s messages (only unread ones unless `all`); with `mark`, they become read in the same commit.
 pub fn inbox(tx: &mut Tx<'_>, name: &str, all: bool, mark: bool) -> Result<Value> {
     let doc = tx.doc(&MAIL, Owner::Session)?;
     let messages = d(doc.get(&path(&["boxes", name])))?.unwrap_or(json!([]));
     let mut out = Vec::new();
     for (index, message) in messages.as_array().into_iter().flatten().enumerate() {
-        let unread = message["read"] == false;
+        let unread = message.get("read").and_then(Value::as_bool) == Some(false);
         if all || unread {
             out.push(message.clone());
         }
         if mark && unread {
-            d(doc.set(
-                &[Seg::from("boxes"), Seg::from(name), Seg::from(index), Seg::from("read")],
-                json!(true),
-            ))?;
+            d(doc.set(&mail_read_path(name, index), json!(true)))?;
         }
     }
     Ok(json!(out))
@@ -248,7 +270,7 @@ fn board_index(tx: &mut Tx<'_>, id: u64) -> Result<(chord_delta::Draft, usize, V
         .into_iter()
         .flatten()
         .enumerate()
-        .find(|(_, task)| task["id"].as_u64() == Some(id))
+        .find(|(_, task)| task.get("id").and_then(Value::as_u64) == Some(id))
         .map(|(index, task)| (index, task.clone()))
         .ok_or_else(|| msg(format!("No board task {id}")))?;
     Ok((doc, index, task))
@@ -259,7 +281,13 @@ fn task_path(index: usize, field: &str) -> Vec<Seg> {
 }
 
 /// Add a task to the board; returns it.
-pub(crate) fn board_add(tx: &mut Tx<'_>, by: &str, title: &str, detail: Option<&str>, now: u64) -> Result<Value> {
+pub(crate) fn board_add(
+    tx: &mut Tx<'_>,
+    by: &str,
+    title: &str,
+    detail: Option<&str>,
+    now: u64,
+) -> Result<Value> {
     if title.trim().is_empty() {
         return Err(msg("A board task needs a title"));
     }
@@ -268,9 +296,18 @@ pub(crate) fn board_add(tx: &mut Tx<'_>, by: &str, title: &str, detail: Option<&
         .and_then(|next| next.as_u64())
         .unwrap_or(1);
     d(doc.set(&path(&["next"]), json!(id + 1)))?;
-    let mut task = json!({ "id": id, "title": title, "status": "open", "by": by, "notes": [], "updatedAt": now });
-    if let Some(detail) = detail {
-        task["detail"] = json!(detail);
+    let mut task = json!({
+        "id": id,
+        "title": title,
+        "status": "open",
+        "by": by,
+        "notes": [],
+        "updatedAt": now,
+    });
+    if let Some(detail) = detail
+        && let Some(map) = task.as_object_mut()
+    {
+        map.insert("detail".to_owned(), json!(detail));
     }
     d(doc.push(&path(&["tasks"]), vec![task.clone()]))?;
     Ok(task)
@@ -313,17 +350,19 @@ const BOARD_COORDINATOR: &str = "root";
 /// has after it (`None`: none). A claim takes an open task (the claimant's own claim again is no change); only the
 /// owner (or the coordinator) releases, finishes or drops a claimed task; a finished or dropped task stays so.
 fn board_transition(id: u64, task: &Value, by: &str, to: BoardStatus) -> Result<Option<String>> {
-    let from = task["status"]
-        .as_str()
+    let from = task
+        .get("status")
+        .and_then(Value::as_str)
         .and_then(BoardStatus::parse)
         .unwrap_or(BoardStatus::Open);
-    let owner = task["owner"].as_str();
+    let owner = task.get("owner").and_then(Value::as_str);
     match from {
         BoardStatus::Done | BoardStatus::Dropped if from != to => {
             return Err(msg(format!("Board task {id} is {}", from.as_str())));
         }
         BoardStatus::Claimed
-            if owner.is_some_and(|owner| owner != by) && (to == BoardStatus::Claimed || by != BOARD_COORDINATOR) =>
+            if owner.is_some_and(|owner| owner != by)
+                && (to == BoardStatus::Claimed || by != BOARD_COORDINATOR) =>
         {
             return Err(msg(format!(
                 "Board task {id} is claimed by {}",
@@ -348,11 +387,15 @@ fn board_set_status(
     owner: Option<String>,
 ) -> Result<()> {
     d(doc.set(&task_path(index, "status"), json!(to.as_str())))?;
-    task["status"] = json!(to.as_str());
+    if let Some(map) = task.as_object_mut() {
+        map.insert("status".to_owned(), json!(to.as_str()));
+    }
     match owner {
         Some(owner) => {
             d(doc.set(&task_path(index, "owner"), json!(owner)))?;
-            task["owner"] = json!(owner);
+            if let Some(map) = task.as_object_mut() {
+                map.insert("owner".to_owned(), json!(owner));
+            }
         }
         None if task.get("owner").is_some() => {
             d(doc.delete(&task_path(index, "owner")))?;
@@ -367,12 +410,16 @@ fn board_set_status(
 pub(crate) fn board_claim(tx: &mut Tx<'_>, owner: &str, id: u64, now: u64) -> Result<Value> {
     let (doc, index, mut task) = board_index(tx, id)?;
     let after = board_transition(id, &task, owner, BoardStatus::Claimed)?;
-    if task["status"] == "claimed" && task["owner"] == owner {
+    if task.get("status").and_then(Value::as_str) == Some("claimed")
+        && task.get("owner").and_then(Value::as_str) == Some(owner)
+    {
         return Ok(task);
     }
     board_set_status(&doc, index, &mut task, BoardStatus::Claimed, after)?;
     d(doc.set(&task_path(index, "updatedAt"), json!(now)))?;
-    task["updatedAt"] = json!(now);
+    if let Some(map) = task.as_object_mut() {
+        map.insert("updatedAt".to_owned(), json!(now));
+    }
     Ok(task)
 }
 
@@ -386,7 +433,7 @@ fn append_board_note(
 ) -> Result<()> {
     let entry = json!({ "by": by, "text": note, "at": now });
     d(doc.push(&task_path(index, "notes"), vec![entry.clone()]))?;
-    if let Some(notes) = task["notes"].as_array_mut() {
+    if let Some(notes) = task.get_mut("notes").and_then(Value::as_array_mut) {
         notes.push(entry);
     }
     Ok(())
@@ -403,7 +450,8 @@ pub(crate) fn board_update(
 ) -> Result<Value> {
     let (doc, index, mut task) = board_index(tx, id)?;
     if let Some(status) = status {
-        let to = BoardStatus::parse(status).ok_or_else(|| msg(format!("Unknown board status {status}")))?;
+        let to = BoardStatus::parse(status)
+            .ok_or_else(|| msg(format!("Unknown board status {status}")))?;
         let owner = board_transition(id, &task, by, to)?;
         board_set_status(&doc, index, &mut task, to, owner)?;
     }
@@ -411,7 +459,9 @@ pub(crate) fn board_update(
         append_board_note(&doc, index, &mut task, by, note, now)?;
     }
     d(doc.set(&task_path(index, "updatedAt"), json!(now)))?;
-    task["updatedAt"] = json!(now);
+    if let Some(map) = task.as_object_mut() {
+        map.insert("updatedAt".to_owned(), json!(now));
+    }
     Ok(task)
 }
 
@@ -423,7 +473,8 @@ pub(crate) fn board_list(tx: &mut Tx<'_>, status: Option<&str>) -> Result<Value>
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|task| status.is_none_or(|status| task["status"] == status))
+            .filter(|task| status
+                .is_none_or(|status| task.get("status").and_then(Value::as_str) == Some(status)))
             .cloned()
             .collect::<Vec<_>>()
     ))
@@ -490,7 +541,7 @@ pub(crate) type RootInbox<'a> = &'a dyn Fn(&str, &str, &str);
 
 fn serve_swarm_send(
     chat: &ChatHarness,
-    payload: &Map<String, Value>,
+    payload: &Map,
     caller: &Caller,
     now: u64,
 ) -> std::result::Result<Value, String> {
@@ -499,15 +550,21 @@ fn serve_swarm_send(
         .and_then(Value::as_str)
         .ok_or("swarm.send needs a recipient")?
         .to_owned();
+
     let body = payload
         .get("text")
         .and_then(Value::as_str)
         .ok_or("swarm.send needs text")?
         .to_owned();
+
     let id = chat
         .commit(|tx| send(tx, &caller.name, &to, &body, now))
         .map_err(|error| error.message())?;
-    let wake = payload.get("wake").and_then(Value::as_bool).unwrap_or(false);
+
+    let wake = payload
+        .get("wake")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let woke = wake && wake_recipient(chat, caller, &to, &body).map_err(|error| error.message())?;
     Ok(json!({"id": id, "woke": woke}))
 }
@@ -515,7 +572,7 @@ fn serve_swarm_send(
 fn serve_swarm(
     chat: &ChatHarness,
     kind: &str,
-    payload: &Map<String, Value>,
+    payload: &Map,
     caller: &Caller,
     now: u64,
 ) -> std::result::Result<Value, String> {
@@ -538,7 +595,11 @@ fn serve_swarm(
             let name = text("name").unwrap_or(me).to_owned();
             chat.commit(|tx| inbox(tx, &name, all, mark))
         }
-        other => return Err(format!("{other} is not one of the session's shared records")),
+        other => {
+            return Err(format!(
+                "{other} is not one of the session's shared records"
+            ));
+        }
     };
     result.map_err(|error| error.message())
 }
@@ -546,7 +607,7 @@ fn serve_swarm(
 fn serve_board(
     chat: &ChatHarness,
     kind: &str,
-    payload: &Map<String, Value>,
+    payload: &Map,
     caller: &Caller,
     now: u64,
 ) -> std::result::Result<Value, String> {
@@ -558,23 +619,31 @@ fn serve_board(
             let detail = text("detail").map(str::to_owned);
             chat.commit(|tx| board_add(tx, me, &title, detail.as_deref(), now))
         }
-        "board.claim" | "board.update" => {
+        "board.claim" => {
             let id = payload
                 .get("id")
                 .and_then(Value::as_u64)
                 .ok_or("A board task id is a number")?;
-            if kind == "board.claim" {
-                chat.commit(|tx| board_claim(tx, me, id, now))
-            } else {
-                let (status, note) = (text("status").map(str::to_owned), text("note").map(str::to_owned));
-                chat.commit(|tx| board_update(tx, me, id, status.as_deref(), note.as_deref(), now))
-            }
+            chat.commit(|tx| board_claim(tx, me, id, now))
+        }
+        "board.update" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or("A board task id is a number")?;
+            let status = text("status").map(str::to_owned);
+            let note = text("note").map(str::to_owned);
+            chat.commit(|tx| board_update(tx, me, id, status.as_deref(), note.as_deref(), now))
         }
         "board.list" => {
             let status = text("status").map(str::to_owned);
             chat.commit(|tx| board_list(tx, status.as_deref()))
         }
-        other => return Err(format!("{other} is not one of the session's shared records")),
+        other => {
+            return Err(format!(
+                "{other} is not one of the session's shared records"
+            ));
+        }
     };
     result.map_err(|error| error.message())
 }
@@ -582,7 +651,7 @@ fn serve_board(
 fn serve_notes(
     chat: &ChatHarness,
     kind: &str,
-    payload: &Map<String, Value>,
+    payload: &Map,
     caller: &Caller,
 ) -> std::result::Result<Value, String> {
     let text = |key: &str| payload.get(key).and_then(Value::as_str);
@@ -598,7 +667,11 @@ fn serve_notes(
             let expect = payload.get("expect_version").and_then(Value::as_u64);
             chat.commit(|tx| notes_write(tx, &body, expect))
         }
-        other => return Err(format!("{other} is not one of the session's shared records")),
+        other => {
+            return Err(format!(
+                "{other} is not one of the session's shared records"
+            ));
+        }
     };
     result.map_err(|error| error.message())
 }
@@ -609,7 +682,7 @@ fn serve_notes(
 pub fn serve(
     chat: &ChatHarness,
     kind: &str,
-    payload: &Map<String, Value>,
+    payload: &Map,
     caller: &Caller,
 ) -> std::result::Result<Value, String> {
     let now = chat.now();
@@ -627,7 +700,9 @@ pub fn serve(
 /// Wake the recipient `to` of a message from `caller`; returns whether one was woken.
 fn wake_recipient(chat: &ChatHarness, caller: &Caller, to: &str, body: &str) -> Result<bool> {
     let agents = chat.commit(agents)?;
-    let target = agents.get(to).map(|entry| entry["conversation"].as_u64());
+    let target = agents
+        .get(to)
+        .map(|entry| entry.get("conversation").and_then(Value::as_u64));
     if let Some(root_inbox) = caller.root_inbox {
         let root = target.map_or(to == "root", |conversation| {
             conversation == Some(ROOT_CONVERSATION_ID.0)
@@ -643,7 +718,8 @@ fn wake_recipient(chat: &ChatHarness, caller: &Caller, to: &str, body: &str) -> 
     let Some(handle) = chat.conversation(ConversationId(target))? else {
         return Ok(false);
     };
-    let draft = SubmissionDraft::input(format!("Message from {}: {body}", caller.name)).when_busy(WhenBusy::FollowUp);
+    let draft = SubmissionDraft::input(format!("Message from {}: {body}", caller.name))
+        .when_busy(WhenBusy::FollowUp);
     handle.submit(draft)?;
     Ok(true)
 }

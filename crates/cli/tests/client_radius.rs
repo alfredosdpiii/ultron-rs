@@ -3,13 +3,14 @@
 //! `RadiusClientReconnect` by `crates/server/fixtures/generate-radius-relay.mjs`), with a fake gateway on 127.0.0.1;
 //! plus the client TUI's recovery statuses (`client-tui.ts` `#handleConnectionState`, `#handleAttachmentState`).
 
+use crate::json_ext::JsonExt;
 use crate::client_server_support as support;
 
 use cli::client::radius::{
     AttachmentState, ByteTransportHandlers, Cancellation, ConnectionState, RadiusClientReconnect, ReconnectClient,
     RecoveryView, attachment_state_view, connect_radius_client_transport, connection_state_view,
 };
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use server::radius_relay::{RelayAuth, RelayAuthResolver};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -17,17 +18,17 @@ use support::gateway::{Gateway, HANG_GUARD, hex, unhex};
 use websocket::Message;
 
 static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../server/fixtures/radius-relay.json")).expect("fixture parses")
+    ultron_json::from_json_str(include_str!("../../server/fixtures/radius-relay.json")).expect("fixture parses")
 });
 
 const SERVER_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 fn scenarios(kind: &str) -> Vec<&'static Value> {
-    FIXTURE["scenarios"]
+    FIXTURE.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .filter(|s| s["kind"] == kind)
+        .filter(|s| s.at("kind") == kind)
         .collect()
 }
 
@@ -60,8 +61,8 @@ fn run_client(scenario: &Value) -> Value {
     let gateway = Gateway::start();
     let (tx, rx): (Sender<Value>, Receiver<Value>) = channel();
     let auth = FixedAuth(gateway.origin());
-    let steps = scenario["steps"].as_array().unwrap();
-    let refuse = steps[0]["connect"].get("fail").is_some();
+    let steps = scenario.at("steps").as_array().unwrap();
+    let refuse = steps[0].at("connect").get("fail").is_some();
     let (opened_tx, opened_rx) = channel();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -95,7 +96,7 @@ fn run_client(scenario: &Value) -> Value {
                 socket.send(Message::Text(text.into()));
                 next_event(&mut events);
             } else if let Some(close) = step.get("close") {
-                socket.close(close[0].as_u64().unwrap() as u16, close[1].as_str().unwrap());
+                socket.close(close.idx(0).as_u64().unwrap() as u16, close.idx(1).as_str().unwrap());
                 next_event(&mut events);
             } else if step.get("drop").is_some() {
                 socket.drop_connection();
@@ -111,7 +112,7 @@ fn run_client(scenario: &Value) -> Value {
         } else {
             let s = socket.snapshot();
             vec![
-                json!({"sent": s["sent"], "closed": s["closed"], "path": s["path"], "protocol": s["protocol"], "authorization": s["authorization"]}),
+                json!({"sent": s.at("sent"), "closed": s.at("closed"), "path": s.at("path"), "protocol": s.at("protocol"), "authorization": s.at("authorization")}),
             ]
         };
         json!({ "sockets": sockets, "openError": open_error, "events": events })
@@ -124,19 +125,19 @@ fn client_radius_transport_replays_recorded_typescript_scenarios() {
     let all = scenarios("client");
     assert_eq!(all.len(), 6);
     for scenario in all {
-        let name = scenario["name"].as_str().unwrap();
+        let name = scenario.at("name").as_str().unwrap();
         let rust = run_client(scenario);
-        let expected_sockets: Vec<Value> = scenario["sockets"]
+        let expected_sockets: Vec<Value> = scenario.at("sockets")
             .as_array()
             .unwrap()
             .iter()
-            .filter(|_| scenario["openError"].is_null())
-            .map(|s| json!({"sent": s["sent"], "closed": s["closed"], "path": s["path"], "protocol": s["protocol"], "authorization": s["authorization"]}))
+            .filter(|_| scenario.at("openError").is_null())
+            .map(|s| json!({"sent": s.at("sent"), "closed": s.at("closed"), "path": s.at("path"), "protocol": s.at("protocol"), "authorization": s.at("authorization")}))
             .collect();
         for (what, expected, actual) in [
-            ("sockets", json!(expected_sockets), rust["sockets"].clone()),
-            ("openError", scenario["openError"].clone(), rust["openError"].clone()),
-            ("events", scenario["events"].clone(), rust["events"].clone()),
+            ("sockets", json!(expected_sockets), rust.at("sockets").clone()),
+            ("openError", scenario.at("openError").clone(), rust.at("openError").clone()),
+            ("events", scenario.at("events").clone(), rust.at("events").clone()),
         ] {
             if expected != actual {
                 failures.push(format!("{name}: {what}\n  expected {expected}\n  actual   {actual}"));
@@ -201,17 +202,17 @@ fn run_reconnect(scenario: &Value) -> (Vec<String>, Vec<u64>) {
     let log = Arc::new(Mutex::new(Vec::new()));
     let client = Arc::new(FakeClient {
         state: Mutex::new((true, ConnectionState::Connected)),
-        reconnects: Mutex::new(strings(&scenario["reconnects"])),
+        reconnects: Mutex::new(strings(scenario.at("reconnects").as_value())),
         log: log.clone(),
         reconnector: OnceLock::new(),
     });
-    let reattaches = Arc::new(Mutex::new(strings(&scenario["reattaches"])));
+    let reattaches = Arc::new(Mutex::new(strings(scenario.at("reattaches").as_value())));
     let reattach_log = log.clone();
     let delays = Arc::new(Mutex::new(Vec::new()));
     let recorded = delays.clone();
     let reconnector = Arc::new(RadiusClientReconnect::new(
         client.clone(),
-        scenario["attached"].as_str().map(str::to_string),
+        scenario.at("attached").as_str().map(str::to_string),
         Arc::new(move |session: &str| {
             reattach_log.lock().unwrap().push(format!("reattach {session}"));
             let mut outcomes = reattaches.lock().unwrap();
@@ -228,11 +229,11 @@ fn run_reconnect(scenario: &Value) -> (Vec<String>, Vec<u64>) {
         })),
     ));
     let _ = client.reconnector.set(reconnector.clone());
-    for step in scenario["steps"].as_array().unwrap() {
+    for step in scenario.at("steps").as_array().unwrap() {
         match step {
             Value::String(s) if s == "disconnect" => client.disconnect("lost"),
             Value::String(s) if s == "dispose" => reconnector.dispose(),
-            other => reconnector.attachment_changed(other["attach"].as_str()),
+            other => reconnector.attachment_changed(other.at("attach").as_str()),
         }
         reconnector.wait_idle();
     }
@@ -301,13 +302,13 @@ fn client_radius_reconnect_replays_recorded_typescript_scenarios() {
     let all = scenarios("reconnect");
     assert_eq!(all.len(), 7);
     for scenario in all {
-        let name = scenario["name"].as_str().unwrap();
+        let name = scenario.at("name").as_str().unwrap();
         let (log, delays) = run_reconnect(scenario);
-        if json!(log) != scenario["log"] || json!(delays) != scenario["delays"] {
+        if json!(log) != scenario.at("log") || json!(delays) != scenario.at("delays") {
             failures.push(format!(
                 "{name}\n  expected {} {}\n  actual   {} {}",
-                scenario["log"],
-                scenario["delays"],
+                scenario.at("log"),
+                scenario.at("delays"),
                 json!(log),
                 json!(delays)
             ));

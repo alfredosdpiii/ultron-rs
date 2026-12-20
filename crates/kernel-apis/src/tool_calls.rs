@@ -18,14 +18,15 @@
 //! Not ported: the records of native tool calls (the model's only tool is `rlm`).
 
 use crate::store::read_versioned;
+use crate::util::JsonExt;
 use crate::util::{Clock, system_clock};
 use crate::{ApiModule, Request};
 use kernel::Signal;
 use kernel::store::DocumentStore;
-use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap, JsonValue};
 
 pub const TOOL_RESULT_BYTES_ENV: &str = "ULTRON_TOOL_RESULT_BYTES";
 
@@ -45,29 +46,34 @@ pub struct ToolInfo {
     pub name: String,
     pub label: Option<String>,
     pub description: String,
-    pub parameters: Value,
+    pub parameters: JsonValue,
     /// `"sequential"`: the tool runs alone among its lane's calls (Pi's `executionMode`).
     pub execution_mode: Option<String>,
 }
 
 /// A running call's partial result (`onUpdate(partial)`: `{content, details?}`).
-pub type ToolUpdate<'a> = &'a (dyn Fn(&Value) + Send + Sync);
+pub type ToolUpdate<'a> = &'a (dyn Fn(&JsonValue) + Send + Sync);
 
 /// The session's tools and how to run one (`ExtensionToolRunner`).
 pub trait ToolRunner: Send + Sync {
     fn tools(&self) -> Vec<ToolInfo>;
     /// Runs tool `name` to its end (blocking); `cancel` aborts it. Ok is the tool result `{content, details}`.
-    fn execute(&self, name: &str, call_id: &str, params: &Map<String, Value>, cancel: &Signal)
-    -> Result<Value, String>;
+    fn execute(
+        &self,
+        name: &str,
+        call_id: &str,
+        params: &JsonMap,
+        cancel: &Signal,
+    ) -> Result<JsonValue, String>;
     /// [`ToolRunner::execute`] with the tool's progress reported to `on_update` (`onUpdate`).
     fn execute_with_updates(
         &self,
         name: &str,
         call_id: &str,
-        params: &Map<String, Value>,
+        params: &JsonMap,
         cancel: &Signal,
         on_update: ToolUpdate<'_>,
-    ) -> Result<Value, String>;
+    ) -> Result<JsonValue, String>;
 }
 
 /// The preview a call shows while it waits for its lane's gate.
@@ -135,7 +141,7 @@ impl LaneGate {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCallEnd {
     /// The journaled record (`ToolCallRecord`).
-    pub call: Value,
+    pub call: JsonValue,
     /// A cell was waiting on this call when it ended (the model already has the result).
     pub awaited: bool,
     /// Cancelled because its root turn was aborted: no event.
@@ -144,13 +150,17 @@ pub struct ToolCallEnd {
 
 /// The event-relevant view of a call's end: `None` when awaited, root-aborted, or not a REPL call (`toolEvent`).
 pub fn tool_event(end: &ToolCallEnd) -> Option<(String, String, String, String)> {
-    if end.awaited || end.root_aborted || end.call["source"] != "repl" {
+    if end.awaited || end.root_aborted || end.call.at("source").as_str() != Some("repl") {
         return None;
     }
-    let id = end.call["id"].as_str().unwrap_or_default().to_string();
+    let id = end.call.at("id").as_str().unwrap_or_default().to_string();
     Some((
         id.clone(),
-        end.call["status"].as_str().unwrap_or_default().to_string(),
+        end.call
+            .at("status")
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
         tool_call_summary(&end.call, 240),
         format!("await tools.result(\"{id}\")"),
     ))
@@ -163,7 +173,7 @@ pub type RootOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 #[derive(Clone, Debug, PartialEq)]
 struct Outcome {
     text: String,
-    details: Value,
+    details: JsonValue,
     truncated: bool,
 }
 
@@ -178,7 +188,7 @@ struct State {
     loaded: bool,
     closed: bool,
     /// Journaled records in start order (`ToolCallRecord` objects).
-    records: Vec<Value>,
+    records: Vec<JsonValue>,
     live: HashMap<String, Live>,
     outcomes: HashMap<String, Outcome>,
     /// Per-lane gates that run "sequential" tools alone.
@@ -206,7 +216,11 @@ pub struct ToolCalls {
 
 /// `toolResultBudget`: ULTRON_TOOL_RESULT_BYTES within 1 KiB..512 KiB, default 256 KiB.
 pub fn tool_result_budget(value: Option<&str>) -> usize {
-    match value.map(str::trim).filter(|v| !v.is_empty()).map(str::parse::<i64>) {
+    match value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::parse::<i64>)
+    {
         Some(Ok(bytes)) if bytes > 0 => (bytes as usize).clamp(1024, MAX_TOOL_RESULT_BYTES),
         _ => DEFAULT_TOOL_RESULT_BYTES,
     }
@@ -219,7 +233,9 @@ impl ToolCalls {
             inner: Arc::new(Inner {
                 runner,
                 store,
-                output_bytes: tool_result_budget(std::env::var(TOOL_RESULT_BYTES_ENV).ok().as_deref()),
+                output_bytes: tool_result_budget(
+                    std::env::var(TOOL_RESULT_BYTES_ENV).ok().as_deref(),
+                ),
                 max_retained: TOOL_CALL_MAX_RETAINED,
                 now: system_clock(),
                 on_end: Mutex::new(None),
@@ -257,31 +273,34 @@ impl ToolCalls {
         if state.loaded {
             return Ok(());
         }
-        let saved = read_versioned("ultron.module/tool-calls", self.inner.store.read()?, "version")?;
+        let saved = read_versioned(
+            "ultron.module/tool-calls",
+            self.inner.store.read()?,
+            "version",
+        )?;
         let calls = saved
             .as_ref()
             .and_then(|saved| saved.get("calls"))
-            .and_then(Value::as_array)
+            .and_then(JsonValue::as_array)
             .cloned()
             .unwrap_or_default();
-        let pending: Vec<String> = state.records.iter().map(|r| id_of(r).to_string()).collect();
+
+        let pending: Vec<String> =
+            state.records.iter().map(|r| id_of(r).to_string()).collect();
         let now = self.now();
         let mut interrupted = false;
-        let mut journaled: Vec<Value> = calls
-            .into_iter()
-            .filter(|call| !pending.iter().any(|id| id == id_of(call)))
-            .map(|mut call| {
-                if call["status"] == "running" {
-                    interrupted = true;
-                    call["status"] = "interrupted".into();
-                    if call["endedAt"].is_null() {
-                        call["endedAt"] = now.into();
-                    }
-                    call["error"] = "worker restarted".into();
-                }
-                call
-            })
-            .collect();
+
+        let mut journaled = Vec::new();
+        for mut call in calls {
+            if pending.iter().any(|id| id == id_of(&call)) {
+                continue;
+            }
+            if mark_interrupted(&mut call, now) {
+                interrupted = true;
+            }
+            journaled.push(call);
+        }
+
         journaled.append(&mut state.records);
         state.records = journaled;
         state.loaded = true;
@@ -296,9 +315,9 @@ impl ToolCalls {
         let _ = self.inner.store.write(&document);
     }
 
-    fn tool(&self, name: Option<&Value>) -> Result<ToolInfo, String> {
+    fn tool(&self, name: Option<&JsonValue>) -> Result<ToolInfo, String> {
         let name = name
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .filter(|n| !n.is_empty())
             .ok_or("tool name must be a non-empty string")?;
         let tools = self.runner()?.tools();
@@ -308,14 +327,7 @@ impl ToolCalls {
             .find(|t| t.name == name)
             .or_else(|| tools.iter().find(|t| normalized(&t.name) == normalized(name)))
             .cloned()
-            .ok_or_else(|| {
-                let names: Vec<&str> = tools.iter().take(20).map(|t| t.name.as_str()).collect();
-                if names.is_empty() {
-                    format!("Unknown extension tool \"{name}\" (no extension tools are registered)")
-                } else {
-                    format!("Unknown extension tool \"{name}\"; available: {}", names.join(", "))
-                }
-            })
+            .ok_or_else(|| unknown_tool_error(name, &tools))
     }
 
     /// Starts a REPL call of tool `name` on `lane` under `root`; returns its id.
@@ -324,7 +336,7 @@ impl ToolCalls {
         lane: &str,
         root: Option<String>,
         name: &str,
-        params: Map<String, Value>,
+        params: JsonMap,
     ) -> Result<String, String> {
         let runner = self.runner()?;
         let id = format!("call-{}", jsrt::random::random_hex(4));
@@ -352,7 +364,7 @@ impl ToolCalls {
                 "source": "repl",
                 "name": name,
                 "label": tool_call_label(name, &params),
-                "input": jsrt::json::preview(&Value::Object(params.clone()), PREVIEW_CHARS),
+                "input": jsrt::json::preview(&JsonValue::Object(params.clone()), PREVIEW_CHARS),
                 "status": "running",
                 "startedAt": self.now(),
                 "endedAt": null,
@@ -365,7 +377,7 @@ impl ToolCalls {
                 .or_default()
                 .enqueue(ticket, exclusive)
             {
-                record["preview"] = QUEUED_PREVIEW.into();
+                record.set("preview", QUEUED_PREVIEW.into());
             }
             state.live.insert(
                 id.clone(),
@@ -379,47 +391,69 @@ impl ToolCalls {
             self.prune(&mut state);
             self.persist(&state);
         }
-        let (calls, call_id, name, lane) = (self.clone(), id.clone(), name.to_string(), lane.to_string());
+        let (calls, call_id, name, lane) =
+            (self.clone(), id.clone(), name.to_string(), lane.to_string());
         std::thread::spawn(move || {
-            let result = match calls.acquire(&lane, &call_id, ticket, &cancel) {
-                Ok(()) => {
-                    let (updates, update_id) = (calls.clone(), call_id.clone());
-                    let on_update = move |partial: &Value| updates.progress(&update_id, partial);
-                    let result =
-                        runner.execute_with_updates(&name, &format!("repl-{call_id}"), &params, &cancel, &on_update);
-                    let mut state = jsrt::sync::lock(&calls.inner.state);
-                    if let Some(gate) = state.gates.get_mut(&lane) {
-                        gate.release(ticket, exclusive);
-                    }
-                    calls.inner.changed.notify_all();
-                    result
-                }
-                Err(error) => Err(error),
-            };
-            calls.finish(&call_id, result);
+            calls.run_call(runner, lane, call_id, name, params, ticket, exclusive, cancel);
         });
         Ok(id)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_call(
+        &self,
+        runner: Arc<dyn ToolRunner>,
+        lane: String,
+        call_id: String,
+        name: String,
+        params: JsonMap,
+        ticket: u64,
+        exclusive: bool,
+        cancel: Signal,
+    ) {
+        if let Err(error) = self.acquire(&lane, &call_id, ticket, &cancel) {
+            self.finish(&call_id, Err(error));
+            return;
+        }
+
+        let (updates, update_id) = (self.clone(), call_id.clone());
+        let on_update = move |partial: &JsonValue| updates.progress(&update_id, partial);
+        let result = runner.execute_with_updates(
+            &name,
+            &format!("repl-{call_id}"),
+            &params,
+            &cancel,
+            &on_update,
+        );
+        self.release_gate(&lane, ticket, exclusive);
+        self.finish(&call_id, result);
+    }
+
+    fn release_gate(&self, lane: &str, ticket: u64, exclusive: bool) {
+        let mut state = jsrt::sync::lock(&self.inner.state);
+        if let Some(gate) = state.gates.get_mut(lane) {
+            gate.release(ticket, exclusive);
+        }
+        self.inner.changed.notify_all();
+    }
+
     /// Waits for the lane's gate; a call cancelled while queued never starts.
-    fn acquire(&self, lane: &str, id: &str, ticket: u64, cancel: &Signal) -> Result<(), String> {
+    fn acquire(
+        &self,
+        lane: &str,
+        id: &str,
+        ticket: u64,
+        cancel: &Signal,
+    ) -> Result<(), String> {
         let mut state = jsrt::sync::lock(&self.inner.state);
         loop {
             let granted = state.gates.get(lane).is_some_and(|g| g.is_granted(ticket));
             if granted {
-                if let Some(record) = state.records.iter_mut().find(|r| id_of(r) == id)
-                    && record["preview"].as_str().is_some_and(|p| p.starts_with("queued:"))
-                {
-                    record.as_object_mut().map(|r| r.shift_remove("preview"));
-                }
+                clear_queued_preview(&mut state.records, id);
                 return Ok(());
             }
             if cancel.is_aborted() {
-                if let Some(gate) = state.gates.get_mut(lane) {
-                    gate.withdraw(ticket);
-                }
-                self.inner.changed.notify_all();
-                return Err(cancel.reason().unwrap_or_else(|| "tool call cancelled".into()));
+                return Err(self.withdraw_cancelled(&mut state, lane, ticket, cancel));
             }
             state = self
                 .inner
@@ -429,8 +463,24 @@ impl ToolCalls {
         }
     }
 
+    fn withdraw_cancelled(
+        &self,
+        state: &mut State,
+        lane: &str,
+        ticket: u64,
+        cancel: &Signal,
+    ) -> String {
+        if let Some(gate) = state.gates.get_mut(lane) {
+            gate.withdraw(ticket);
+        }
+        self.inner.changed.notify_all();
+        cancel
+            .reason()
+            .unwrap_or_else(|| "tool call cancelled".into())
+    }
+
     /// `onUpdate(partial)`: a running call's latest progress text is its preview.
-    fn progress(&self, id: &str, partial: &Value) {
+    fn progress(&self, id: &str, partial: &JsonValue) {
         let text = result_text(partial);
         if text.is_empty() {
             return;
@@ -440,11 +490,14 @@ impl ToolCalls {
             return;
         }
         if let Some(record) = state.records.iter_mut().find(|r| id_of(r) == id) {
-            record["preview"] = jsrt::json::preview(&Value::from(text), PREVIEW_CHARS).into();
+            record.set(
+                "preview",
+                jsrt::json::preview(&JsonValue::from(text), PREVIEW_CHARS).into(),
+            );
         }
     }
 
-    fn finish(&self, id: &str, result: Result<Value, String>) {
+    fn finish(&self, id: &str, result: Result<JsonValue, String>) {
         let end = {
             let mut state = jsrt::sync::lock(&self.inner.state);
             let Some(live) = state.live.remove(id) else {
@@ -455,11 +508,20 @@ impl ToolCalls {
                 (Ok(result), false) => Some(self.outcome(result)),
                 _ => None,
             };
+
             let Some(index) = state.records.iter().position(|r| id_of(r) == id) else {
                 return;
             };
-            let record = state.records[index].as_object_mut().expect("records are objects");
-            apply_finish_record(record, now, live.cancel.is_aborted(), &result, outcome.as_ref());
+            let record = state.records[index]
+                .as_object_mut()
+                .expect("records are objects");
+            apply_finish_record(
+                record,
+                now,
+                live.cancel.is_aborted(),
+                &result,
+                outcome.as_ref(),
+            );
             if let Some(outcome) = outcome {
                 state.outcomes.insert(id.to_string(), outcome);
             }
@@ -475,23 +537,29 @@ impl ToolCalls {
         if let Some(end) = end {
             let observer = jsrt::sync::lock(&self.inner.on_end).clone();
             if let Some(observer) = observer {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(end)));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    observer(end)
+                }));
             }
         }
     }
 
     /// The result text bounded to the output budget (and the kernel frame), and the details bounded to 64 KiB.
-    fn outcome(&self, result: &Value) -> Outcome {
+    fn outcome(&self, result: &JsonValue) -> Outcome {
         let raw = result_text(result);
         let mut budget = self.inner.output_bytes;
         let mut text = host::cell::truncate_tool_output(&raw, budget, None);
-        while jsrt::json::stringify(&Value::from(text.as_str())).len() > REPLY_TEXT_MAX_BYTES && budget > 1024 {
+        while jsrt::json::stringify(&JsonValue::from(text.as_str())).len()
+            > REPLY_TEXT_MAX_BYTES
+            && budget > 1024
+        {
             budget /= 2;
             text = host::cell::truncate_tool_output(&raw, budget, None);
         }
-        let mut details = result.get("details").cloned().unwrap_or(Value::Null);
+        let mut details = result.get("details").cloned().unwrap_or(JsonValue::Null);
         if !details.is_null() && jsrt::json::stringify(&details).len() > DETAILS_MAX_BYTES {
-            details = json!({"truncated": true, "preview": jsrt::json::preview(&details, 2000)});
+            details =
+                json!({"truncated": true, "preview": jsrt::json::preview(&details, 2000)});
         }
         Outcome {
             truncated: text != raw,
@@ -502,7 +570,9 @@ impl ToolCalls {
 
     /// Waits for call `id` at most `seconds` (`None`: until it ends), or until `signal` (the calling cell) aborts.
     fn wait(&self, id: &str, seconds: Option<f64>, signal: &Signal) {
-        let deadline = seconds.map(|s| Instant::now() + Duration::from_secs_f64((s * 1000.0).max(20.0) / 1000.0));
+        let deadline = seconds.map(|s| {
+            Instant::now() + Duration::from_secs_f64((s * 1000.0).max(20.0) / 1000.0)
+        });
         let mut state = jsrt::sync::lock(&self.inner.state);
         match state.live.get_mut(id) {
             Some(live) => live.waiters += 1,
@@ -512,14 +582,9 @@ impl ToolCalls {
             if !state.live.contains_key(id) || signal.is_aborted() {
                 break;
             }
-            let mut slice = Duration::from_millis(50);
-            if let Some(deadline) = deadline {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                slice = slice.min(deadline - now);
-            }
+            let Some(slice) = next_wait_slice(deadline) else {
+                break;
+            };
             state = self
                 .inner
                 .changed
@@ -561,7 +626,10 @@ impl ToolCalls {
             state
                 .records
                 .iter()
-                .filter(|r| state.live.contains_key(id_of(r)) && r["rootId"].as_str() == Some(root))
+                .filter(|r| {
+                    state.live.contains_key(id_of(r))
+                        && r.at("rootId").as_str() == Some(root)
+                })
                 .map(|r| id_of(r).to_string())
                 .collect()
         };
@@ -576,12 +644,16 @@ impl ToolCalls {
         state
             .records
             .iter()
-            .filter(|r| state.live.contains_key(id_of(r)) && r["lane"] == lane && !excluded(r["rootId"].as_str()))
+            .filter(|r| {
+                state.live.contains_key(id_of(r))
+                    && r.at("lane").as_str() == Some(lane)
+                    && !excluded(r.at("rootId").as_str())
+            })
             .count()
     }
 
     /// Running and recent calls (`agents.status`), newest first.
-    pub fn list(&self) -> Vec<Value> {
+    pub fn list(&self) -> Vec<JsonValue> {
         jsrt::sync::lock(&self.inner.state)
             .records
             .iter()
@@ -603,36 +675,40 @@ impl ToolCalls {
     }
 
     /// The wire form of a call for the kernel's ToolCall / ToolResult (`ToolCallSnapshot`).
-    fn snapshot(&self, state: &State, record: &Value) -> Value {
+    fn snapshot(&self, state: &State, record: &JsonValue) -> JsonValue {
         let id = id_of(record);
         let outcome = state.outcomes.get(id);
-        let status = record["status"].as_str().unwrap_or_default();
-        let ended = record["endedAt"].as_i64().unwrap_or_else(|| self.now());
-        let elapsed = (((ended - record["startedAt"].as_i64().unwrap_or(ended)) as f64) / 100.0).round() / 10.0;
+        let status = record.at("status").as_str().unwrap_or_default();
+        let ended = record.at("endedAt").as_i64().unwrap_or_else(|| self.now());
+        let elapsed = (((ended - record.at("startedAt").as_i64().unwrap_or(ended)) as f64)
+            / 100.0)
+            .round()
+            / 10.0;
         let error = match record.get("error") {
             Some(error) => error.clone(),
             None if status == "completed" && outcome.is_none() => {
-                "the result is no longer held (the worker restarted or the call is too old)".into()
+                "the result is no longer held (the worker restarted or the call is too old)"
+                    .into()
             }
-            None => Value::Null,
+            None => JsonValue::Null,
         };
         json!({
             "id": id,
-            "name": record["name"],
-            "label": record["label"],
-            "lane": record["lane"],
+            "name": record.at("name"),
+            "label": record.at("label"),
+            "lane": record.at("lane"),
             "status": status,
             "running": status == "running",
             "ok": status == "completed",
-            "text": outcome.map_or(Value::Null, |o| Value::from(o.text.as_str())),
-            "details": outcome.map_or(Value::Null, |o| o.details.clone()),
+            "text": outcome.map_or(JsonValue::Null, |o| JsonValue::from(o.text.as_str())),
+            "details": outcome.map_or(JsonValue::Null, |o| o.details.clone()),
             "truncated": outcome.is_some_and(|o| o.truncated),
             "elapsed_seconds": elapsed,
             "error": error,
         })
     }
 
-    fn snapshot_of(&self, id: &str) -> Result<Value, String> {
+    fn snapshot_of(&self, id: &str) -> Result<JsonValue, String> {
         let state = jsrt::sync::lock(&self.inner.state);
         let record = state
             .records
@@ -643,14 +719,18 @@ impl ToolCalls {
     }
 
     /// The root lane sees every REPL call; a child lane sees its own.
-    fn visible(&self, id: Option<&Value>, lane: &str) -> Result<String, String> {
+    fn visible(&self, id: Option<&JsonValue>, lane: &str) -> Result<String, String> {
         let id = id
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .filter(|id| !id.is_empty())
             .ok_or("call id must be a nonempty string")?;
         let state = jsrt::sync::lock(&self.inner.state);
         match state.records.iter().find(|r| id_of(r) == id) {
-            Some(record) if kernel::sees(lane, record["lane"].as_str().unwrap_or_default()) => Ok(id.to_string()),
+            Some(record)
+                if kernel::sees(lane, record.at("lane").as_str().unwrap_or_default()) =>
+            {
+                Ok(id.to_string())
+            }
             _ => Err(format!("Unknown tool call {id}")),
         }
     }
@@ -668,50 +748,43 @@ impl ToolCalls {
         let drop: Vec<String> = state
             .records
             .iter()
-            .filter(|r| r["status"] != "running")
+            .filter(|r| r.at("status").as_str() != Some("running"))
             .take(excess)
             .map(|r| id_of(r).to_string())
             .collect();
         for id in &drop {
             state.outcomes.remove(id);
         }
-        state.records.retain(|r| !drop.iter().any(|id| id == id_of(r)));
+        state
+            .records
+            .retain(|r| !drop.iter().any(|id| id == id_of(r)));
     }
 
-    fn handle_list(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn handle_list(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         kernel::ops::fields("tools.list", payload)?;
-        Ok(Value::Array(
-            self.runner()?
-                .tools()
-                .into_iter()
-                .map(|tool| {
-                    let mut item = Map::new();
-                    item.insert("name".into(), tool.name.into());
-                    if let Some(label) = tool.label {
-                        item.insert("label".into(), label.into());
-                    }
-                    item.insert("description".into(), first_paragraph(&tool.description, 400).into());
-                    Value::Object(item)
-                })
-                .collect(),
+        let tools = self.runner()?.tools();
+        Ok(JsonValue::Array(
+            tools.into_iter().map(tool_summary).collect(),
         ))
     }
 
-    fn handle_describe(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn handle_describe(&self, payload: &JsonMap) -> Result<JsonValue, String> {
         kernel::ops::fields("tools.describe", payload)?;
         let tool = self.tool(payload.get("name"))?;
-        let mut item = Map::new();
+        let mut item = JsonMap::new();
         item.insert("name".into(), tool.name.into());
         if let Some(label) = tool.label {
             item.insert("label".into(), label.into());
         }
         item.insert("description".into(), tool.description.into());
         item.insert("parameters".into(), tool.parameters);
-        Ok(Value::Object(item))
+        Ok(JsonValue::Object(item))
     }
 
     fn cancel_if_aborted(&self, id: &str, request: &Request<'_>) {
-        if self.is_live(id) && request.signal.is_aborted() && request.payload.get("detach") != Some(&Value::Bool(true))
+        if self.is_live(id)
+            && request.signal.is_aborted()
+            && request.payload.get("detach") != Some(&JsonValue::Bool(true))
         {
             {
                 let mut state = jsrt::sync::lock(&self.inner.state);
@@ -723,7 +796,7 @@ impl ToolCalls {
         }
     }
 
-    fn handle_call(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle_call(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         let payload = request.payload;
         kernel::ops::fields("tools.call", payload)?;
         let tool = self.tool(payload.get("name"))?;
@@ -738,7 +811,7 @@ impl ToolCalls {
         self.snapshot_of(&id)
     }
 
-    fn handle_result(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle_result(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         kernel::ops::fields("tools.result", request.payload)?;
         let id = self.visible(request.payload.get("id"), request.lane)?;
         if self.is_live(&id) {
@@ -748,7 +821,7 @@ impl ToolCalls {
         self.snapshot_of(&id)
     }
 
-    fn handle_get_or_cancel(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle_get_or_cancel(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         kernel::ops::fields(request.kind, request.payload)?;
         let id = self.visible(request.payload.get("id"), request.lane)?;
         if request.kind == "tools.cancel" {
@@ -757,27 +830,27 @@ impl ToolCalls {
         self.snapshot_of(&id)
     }
 
-    fn handle_calls(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle_calls(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         kernel::ops::fields("tools.calls", request.payload)?;
         let state = jsrt::sync::lock(&self.inner.state);
-        Ok(Value::Array(
-            state
-                .records
-                .iter()
-                .rev()
-                .filter(|r| kernel::sees(request.lane, r["lane"].as_str().unwrap_or_default()))
-                .map(|r| {
-                    let mut snapshot = self.snapshot(&state, r);
-                    snapshot["text"] = Value::Null;
-                    snapshot["details"] = Value::Null;
-                    snapshot["source"] = r["source"].clone();
-                    snapshot
-                })
-                .collect(),
-        ))
+
+        let mut items = Vec::new();
+        for record in state.records.iter().rev() {
+            let lane = record.at("lane").as_str().unwrap_or_default();
+            if !kernel::sees(request.lane, lane) {
+                continue;
+            }
+            let mut snapshot = self.snapshot(&state, record);
+            snapshot.set("text", JsonValue::Null);
+            snapshot.set("details", JsonValue::Null);
+            snapshot.set("source", record.at("source").clone());
+            items.push(snapshot);
+        }
+
+        Ok(JsonValue::Array(items))
     }
 
-    fn handle_request(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle_request(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         self.load()?;
         match request.kind {
             "tools.list" => self.handle_list(request.payload),
@@ -791,34 +864,97 @@ impl ToolCalls {
     }
 }
 
+fn mark_interrupted(call: &mut JsonValue, now: i64) -> bool {
+    if call.at("status").as_str() != Some("running") {
+        return false;
+    }
+    call.set("status", "interrupted".into());
+    if call.at("endedAt").is_null() {
+        call.set("endedAt", now.into());
+    }
+    call.set("error", "worker restarted".into());
+    true
+}
+
+fn unknown_tool_error(name: &str, tools: &[ToolInfo]) -> String {
+    let names: Vec<&str> = tools.iter().take(20).map(|t| t.name.as_str()).collect();
+    if names.is_empty() {
+        format!("Unknown extension tool \"{name}\" (no extension tools are registered)")
+    } else {
+        format!(
+            "Unknown extension tool \"{name}\"; available: {}",
+            names.join(", ")
+        )
+    }
+}
+
+fn clear_queued_preview(records: &mut [JsonValue], id: &str) {
+    let Some(record) = records.iter_mut().find(|r| id_of(r) == id) else {
+        return;
+    };
+    let is_queued = record
+        .at("preview")
+        .as_str()
+        .is_some_and(|p| p.starts_with("queued:"));
+    if is_queued && let Some(map) = record.as_object_mut() {
+        map.remove("preview");
+    }
+}
+
+fn next_wait_slice(deadline: Option<Instant>) -> Option<Duration> {
+    let slice = Duration::from_millis(50);
+    let Some(deadline) = deadline else {
+        return Some(slice);
+    };
+    let now = Instant::now();
+    if now >= deadline {
+        return None;
+    }
+    Some(slice.min(deadline - now))
+}
+
+fn tool_summary(tool: ToolInfo) -> JsonValue {
+    let mut item = JsonMap::new();
+    item.insert("name".into(), tool.name.into());
+    if let Some(label) = tool.label {
+        item.insert("label".into(), label.into());
+    }
+    item.insert(
+        "description".into(),
+        first_paragraph(&tool.description, 400).into(),
+    );
+    JsonValue::Object(item)
+}
+
 fn apply_finish_record(
-    record: &mut Map<String, Value>,
+    record: &mut JsonMap,
     now: i64,
     aborted: bool,
-    result: &Result<Value, String>,
+    result: &Result<JsonValue, String>,
     outcome: Option<&Outcome>,
 ) {
     record.insert("endedAt".into(), now.into());
     if aborted {
         record.insert("status".into(), "cancelled".into());
-        record.shift_remove("preview");
+        record.remove("preview");
     } else if let Err(error) = result {
         record.insert("status".into(), "failed".into());
+
         let shown = if error.chars().count() > 2000 {
             format!("{}…", error.chars().take(1999).collect::<String>())
         } else {
             error.clone()
         };
+
+        let preview = jsrt::json::preview(&JsonValue::from(error.as_str()), PREVIEW_CHARS);
         record.insert("error".into(), shown.into());
-        record.insert(
-            "preview".into(),
-            jsrt::json::preview(&Value::from(error.as_str()), PREVIEW_CHARS).into(),
-        );
+        record.insert("preview".into(), preview.into());
     } else if let Some(outcome) = outcome {
         record.insert("status".into(), "completed".into());
         record.insert(
             "preview".into(),
-            jsrt::json::preview(&Value::from(outcome.text.as_str()), PREVIEW_CHARS).into(),
+            jsrt::json::preview(&JsonValue::from(outcome.text.as_str()), PREVIEW_CHARS)
+                .into(),
         );
     }
 }
@@ -832,27 +968,29 @@ impl ApiModule for ToolCalls {
         self.load()
     }
 
-    fn handle(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         self.handle_request(request)
     }
 }
 
-fn parse_tool_params(value: Option<&Value>) -> Result<Map<String, Value>, String> {
+fn parse_tool_params(value: Option<&JsonValue>) -> Result<JsonMap, String> {
     match value {
-        None | Some(Value::Null) => Ok(Map::new()),
-        Some(Value::Object(params)) => Ok(params.clone()),
+        None | Some(JsonValue::Null) => Ok(JsonMap::new()),
+        Some(JsonValue::Object(params)) => Ok(params.clone()),
         Some(_) => Err("tool params must be a dict (a JSON object)".into()),
     }
 }
 
-fn id_of(record: &Value) -> &str {
-    record["id"].as_str().unwrap_or_default()
+fn id_of(record: &JsonValue) -> &str {
+    record.at("id").as_str().unwrap_or_default()
 }
 
-fn wait_seconds(value: Option<&Value>, name: &str) -> Result<Option<f64>, String> {
+fn wait_seconds(value: Option<&JsonValue>, name: &str) -> Result<Option<f64>, String> {
     match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(n)) if n.as_f64().is_some_and(|s| s.is_finite() && s >= 0.0) => {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Number(n))
+            if n.as_f64().is_some_and(|s| s.is_finite() && s >= 0.0) =>
+        {
             Ok(n.as_f64().map(|s| s.min(TOOL_CALL_MAX_WAIT_SECONDS)))
         }
         Some(_) => Err(format!("{name} must be a non-negative number of seconds")),
@@ -861,29 +999,31 @@ fn wait_seconds(value: Option<&Value>, name: &str) -> Result<Option<f64>, String
 
 fn first_paragraph(text: &str, limit: usize) -> String {
     let trimmed = jsrt::string::trim(text);
-    let paragraph = fancy_regex::Regex::new(r"\n\s*\n")
+    let paragraph = ultron_regex::Regex::new(r"\n\s*\n")
         .ok()
-        .and_then(|re| re.find(trimmed).ok().flatten())
+        .and_then(|re| re.find(trimmed))
         .map_or(trimmed, |found| &trimmed[..found.start()]);
-    jsrt::json::preview(&Value::from(paragraph), limit)
+    jsrt::json::preview(&JsonValue::from(paragraph), limit)
 }
 
 /// The text of a tool result: text parts joined; other parts named (`resultText`).
-pub fn result_text(result: &Value) -> String {
-    let Some(content) = result.get("content").and_then(Value::as_array) else {
+pub fn result_text(result: &JsonValue) -> String {
+    let Some(content) = result.get("content").and_then(JsonValue::as_array) else {
         return String::new();
     };
     content
         .iter()
         .filter_map(|part| {
             let part = part.as_object()?;
-            let kind = part.get("type").and_then(Value::as_str);
-            match (kind, part.get("text").and_then(Value::as_str)) {
+            let kind = part.get("type").and_then(JsonValue::as_str);
+            match (kind, part.get("text").and_then(JsonValue::as_str)) {
                 (Some("text"), Some(text)) => Some(text.to_string()),
-                (Some("image"), _) => Some(match part.get("mimeType").and_then(Value::as_str) {
-                    Some(mime) => format!("[image {mime}]"),
-                    None => "[image]".into(),
-                }),
+                (Some("image"), _) => {
+                    Some(match part.get("mimeType").and_then(JsonValue::as_str) {
+                        Some(mime) => format!("[image {mime}]"),
+                        None => "[image]".into(),
+                    })
+                }
                 (Some(kind), _) => Some(format!("[{kind}]")),
                 (None, _) => None,
             }
@@ -893,11 +1033,14 @@ pub fn result_text(result: &Value) -> String {
         .join("\n")
 }
 
-fn mcp_text<'a>(params: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+fn mcp_text<'a>(params: &'a JsonMap, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
 }
 
-fn mcp_direct_label(params: &Map<String, Value>) -> Option<String> {
+fn mcp_direct_label(params: &JsonMap) -> Option<String> {
     if let Some(tool) = mcp_text(params, "tool") {
         return Some(format!("mcp {tool}"));
     }
@@ -919,17 +1062,16 @@ fn mcp_direct_label(params: &Map<String, Value>) -> Option<String> {
     None
 }
 
-fn mcp_secondary_label(params: &Map<String, Value>) -> Option<String> {
+fn mcp_secondary_label(params: &JsonMap) -> Option<String> {
     if let Some(search) = params.get("search") {
         return Some(format!("mcp search {}", jsrt::json::stringify(search)));
     }
     if let Some(uri) = mcp_text(params, "read") {
         return Some(format!("mcp read {uri}"));
     }
-    if params
-        .get("resources")
-        .is_some_and(|r| !matches!(r, Value::Null | Value::Bool(false)) && r != "")
-    {
+    if params.get("resources").is_some_and(|r| {
+        !matches!(r, JsonValue::Null | JsonValue::Bool(false)) && r.as_str() != Some("")
+    }) {
         return Some(
             match mcp_text(params, "resources").or_else(|| mcp_text(params, "server")) {
                 Some(server) => format!("mcp resources {server}"),
@@ -941,7 +1083,7 @@ fn mcp_secondary_label(params: &Map<String, Value>) -> Option<String> {
 }
 
 /// A short label for the graph; the `mcp` gateway is labelled by its mode (`toolCallLabel`).
-pub fn tool_call_label(name: &str, params: &Map<String, Value>) -> String {
+pub fn tool_call_label(name: &str, params: &JsonMap) -> String {
     if name != "mcp" {
         return name.to_string();
     }
@@ -951,18 +1093,23 @@ pub fn tool_call_label(name: &str, params: &Map<String, Value>) -> String {
 }
 
 /// One-line completion summary for a runtime event (`toolCallSummary`).
-pub fn tool_call_summary(call: &Value, max_chars: usize) -> String {
-    let status = call["status"].as_str().unwrap_or_default();
-    let shown = match call.get("error").and_then(Value::as_str) {
+pub fn tool_call_summary(call: &JsonValue, max_chars: usize) -> String {
+    let status = call.at("status").as_str().unwrap_or_default();
+    let shown = match call.get("error").and_then(JsonValue::as_str) {
         _ if status == "completed" => "ok".to_string(),
         Some(error) if !error.is_empty() => format!("{status}: {error}"),
         _ => status.to_string(),
     };
-    let body = match call.get("preview").and_then(Value::as_str) {
-        Some(preview) if status == "completed" && !preview.is_empty() => format!("; {preview}"),
+    let body = match call.get("preview").and_then(JsonValue::as_str) {
+        Some(preview) if status == "completed" && !preview.is_empty() => {
+            format!("; {preview}")
+        }
         _ => String::new(),
     };
-    let text = format!("{}: {shown}{body}", call["label"].as_str().unwrap_or_default());
+    let text = format!(
+        "{}: {shown}{body}",
+        call.at("label").as_str().unwrap_or_default()
+    );
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() > max_chars {
         format!("{}…", text.chars().take(max_chars - 1).collect::<String>())

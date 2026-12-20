@@ -6,6 +6,7 @@
 //! The UI thread owns the app and the terminal and never waits on the session: the app's [`LaneCommand`]s go through
 //! [`route`] to a link thread, which owns the [`Link`] and answers through UI events.
 
+use crate::json_ext::JsonExt;
 mod link;
 mod link_handlers;
 mod support;
@@ -23,34 +24,34 @@ use interactive::lane::{LaneCommand, LaneEvent, ModelInfo, SessionOpened};
 use interactive::run::{UiEvent, run_stdout, spawn_gated_input};
 use link::{Cancels, Command, link_thread};
 use protocol::watch::WatchEvent;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::io::{BufRead, IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use support::{catalog, catalog_info, model_info, start_call};
-use tui::KeybindingsManager;
-use tui::UserBindings;
+use tui::keybindings::KeybindingsManager;
+use tui::keybindings::UserBindings;
 
 pub const PI_AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
 pub const SPLASH_ENV: &str = "ULTRON_SPLASH";
 
 /// The tree's nodes with `checkpoint: true` on the entries a checkpoint (with a commit) is attached to.
 pub fn mark_checkpoints(mut tree: Value, checkpoints: &Value) -> Value {
-    let marked: std::collections::HashSet<&str> = checkpoints["checkpoints"]
+    let marked: std::collections::HashSet<&str> = checkpoints.at("checkpoints")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|c| c["commit"].is_string())
-        .filter_map(|c| c["entryId"].as_str())
+        .filter(|c| c.at("commit").is_string())
+        .filter_map(|c| c.at("entryId").as_str())
         .collect();
     if marked.is_empty() {
         return tree;
     }
     let mut stack: Vec<&mut Value> = tree.as_array_mut().into_iter().flatten().collect();
     while let Some(node) = stack.pop() {
-        if node["entry"]["id"].as_str().is_some_and(|id| marked.contains(id)) {
-            node["checkpoint"] = json!(true);
+        if node.at("entry").at("id").as_str().is_some_and(|id| marked.contains(id)) {
+            node.set("checkpoint", json!(true));
         }
         if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
             stack.extend(children.iter_mut());
@@ -196,7 +197,7 @@ impl TuiStream {
             return Vec::new();
         };
         match &mut event {
-            WatchEvent::MessageStart { message, .. } if message["role"] == "assistant" => {
+            WatchEvent::MessageStart { message, .. } if message.at("role").as_str() == Some("assistant") => {
                 self.message = Some(message.clone());
             }
             WatchEvent::MessageUpdate {
@@ -208,7 +209,7 @@ impl TuiStream {
                 protocol::watch::stream_fold::fold_update(message, value);
                 *shown = Some(message.clone());
             }
-            WatchEvent::MessageEnd { message, .. } if message["role"] == "assistant" => self.message = None,
+            WatchEvent::MessageEnd { message, .. } if message.at("role").as_str() == Some("assistant") => self.message = None,
             WatchEvent::RunEnd { .. } => self.message = None,
             _ => {}
         }
@@ -221,14 +222,14 @@ pub(super) fn opened(link: &Link) -> Result<(SessionOpened, ModelInfo, Vec<Value
     let described = link.op(&Op::Describe)?.unwrap_or_default();
     Ok((
         SessionOpened {
-            session_id: described["sessionId"].as_str().unwrap_or_default().to_string(),
-            session_file: described["sessionFile"].as_str().map(str::to_string),
-            name: described["name"].as_str().map(str::to_string),
-            messages: described["messages"].as_array().cloned().unwrap_or_default(),
+            session_id: described.at("sessionId").as_str().unwrap_or_default().to_string(),
+            session_file: described.at("sessionFile").as_str().map(str::to_string),
+            name: described.at("name").as_str().map(str::to_string),
+            messages: described.at("messages").as_array().cloned().unwrap_or_default(),
         },
-        model_info(&described["model"]),
-        described["entries"].as_array().cloned().unwrap_or_default(),
-        described["thinkingLevel"].as_str().map(str::to_string),
+        model_info(described.at("model")),
+        described.at("entries").as_array().cloned().unwrap_or_default(),
+        described.at("thinkingLevel").as_str().map(str::to_string),
     ))
 }
 
@@ -246,7 +247,7 @@ pub fn pick_session(
     }
     let _ = writeln!(out, "Available sessions:");
     for (i, s) in sessions.iter().enumerate() {
-        let name = s.name.as_deref().map_or_default(|n| format!("  {n}"));
+        let name = s.name.as_deref().map_or_else(String::new, |n| format!("  {n}"));
         let _ = writeln!(out, "  {}. {}{name}", i + 1, s.metadata.id);
     }
     let _ = write!(out, "Select a session number: ");
@@ -299,13 +300,13 @@ pub fn run_remote_interactive(
 /// Whether a link watch event says the session's worker restarted under it (crate::link `needs_rejoin`): the link
 /// re-attaches by itself; the TUI shows the session again. A Radius route recovers through its own events.
 pub fn is_worker_restart(event: &Value) -> bool {
-    event["type"] == "connection"
-        && event["state"] == "reconnecting"
-        && event["message"] == crate::client::session::WORKER_RESTARTED
+    event.at("type").as_str() == Some("connection")
+        && event.at("state").as_str() == Some("reconnecting")
+        && event.at("message").as_str() == Some(crate::client::session::WORKER_RESTARTED)
 }
 
 fn radius_connection_state(event: &Value) -> crate::client::radius::ConnectionState {
-    match event["state"].as_str() {
+    match event.at("state").as_str() {
         Some("connecting") => crate::client::radius::ConnectionState::Connecting,
         Some("connected") => crate::client::radius::ConnectionState::Connected,
         _ => crate::client::radius::ConnectionState::Disconnected,
@@ -313,8 +314,8 @@ fn radius_connection_state(event: &Value) -> crate::client::radius::ConnectionSt
 }
 
 fn radius_attachment_state(event: &Value) -> (crate::client::radius::AttachmentState, String) {
-    let id = event["sessionId"].as_str().unwrap_or_default().to_string();
-    let state = if event["state"] == "attached" {
+    let id = event.at("sessionId").as_str().unwrap_or_default().to_string();
+    let state = if event.at("state").as_str() == Some("attached") {
         crate::client::radius::AttachmentState::Attached(id.clone())
     } else {
         crate::client::radius::AttachmentState::Attaching(id.clone())
@@ -327,14 +328,14 @@ fn radius_attachment_state(event: &Value) -> (crate::client::radius::AttachmentS
 /// shown again (the lane reopened after a reattachment).
 pub fn recovery_events(event: &Value, lane_open: &mut bool) -> (Vec<LaneEvent>, bool) {
     use crate::client::radius::{attachment_state_view, connection_state_view};
-    let view = match event["type"].as_str() {
+    let view = match event.at("type").as_str() {
         Some("radius_connection") => connection_state_view(radius_connection_state(event), *lane_open),
         Some("radius_attachment") => {
             let (state, id) = radius_attachment_state(event);
             attachment_state_view(&state, &id)
         }
-        Some("connection") if event["state"] == "lost" => {
-            let message = event["message"].as_str().unwrap_or_default();
+        Some("connection") if event.at("state").as_str() == Some("lost") => {
+            let message = event.at("message").as_str().unwrap_or_default();
             return (
                 vec![LaneEvent::Recovery {
                     busy: false,
@@ -348,7 +349,7 @@ pub fn recovery_events(event: &Value, lane_open: &mut bool) -> (Vec<LaneEvent>, 
     let Some(view) = view else {
         return (Vec::new(), false);
     };
-    let reopen = event["type"] == "radius_attachment" && !view.busy && !*lane_open;
+    let reopen = event.at("type").as_str() == Some("radius_attachment") && !view.busy && !*lane_open;
     if view.close_lane {
         *lane_open = false;
     }
@@ -367,20 +368,20 @@ pub fn recovery_events(event: &Value, lane_open: &mut bool) -> (Vec<LaneEvent>, 
 /// `KeybindingsManager.create(agentDir)` (core/keybindings.ts): the user bindings in `<agentDir>/keybindings.json`,
 /// legacy names migrated and ordered by the TypeScript definitions; nothing when the file is missing or malformed.
 pub fn user_keybindings(agent_dir: &std::path::Path, platform: interactive::keybindings::Platform) -> UserBindings {
-    tui::load_user_bindings(
-        &tui::keybindings_path(agent_dir),
+    tui::keybindings_file::load_user_bindings(
+        &tui::keybindings_file::keybindings_path(agent_dir),
         &interactive::keybindings::app_keybindings(platform),
     )
 }
 
 /// The TUI's debug outputs and Termux flag from `env` ([`interactive::run::terminal_debug`]): the redraw log goes to
 /// the agent directory (`logDirectory: agentDir`), dumps to `dump_dir`; the write-log file is named by local time.
-pub fn terminal_debug(env: &Env, dump_dir: &std::path::Path) -> (Option<std::sync::Arc<tui::RenderDebug>>, bool) {
+pub fn terminal_debug(env: &Env, dump_dir: &std::path::Path) -> (Option<std::sync::Arc<tui::render_debug::RenderDebug>>, bool) {
     let now = jsrt::date::now_ms();
     let zone = jsrt::localtime::Zone::from_env((env.var)("TZ").as_deref());
     let fields = zone.fields(now as f64);
     let second = (now.div_euclid(1000) + zone.offset(now as f64)).rem_euclid(60) as u32;
-    let local = tui::LocalStamp {
+    let local = tui::render_debug::LocalStamp {
         year: fields.year,
         month: fields.month,
         day: fields.day,
@@ -400,7 +401,7 @@ pub fn terminal_debug(env: &Env, dump_dir: &std::path::Path) -> (Option<std::syn
 
 /// The settings the TUI presents itself by, with this run's flags over them: `--verbose` shows the startup splash
 /// whatever `quietStartup` says, `--tui-mode regular|fullscreen` is this run's `tuiMode`.
-pub fn presentation_settings(parsed: &Args, settings: &serde_json::Map<String, Value>) -> Value {
+pub fn presentation_settings(parsed: &Args, settings: &ultron_json::JsonMap) -> Value {
     let mut settings = settings.clone();
     if parsed.verbose {
         settings.insert("quietStartup".into(), Value::Bool(false));
@@ -421,7 +422,7 @@ fn make_watch_sink(
         if let Some(herdr) = &herdr {
             herdr.lane_event(&event);
         }
-        if event["type"] == "run_end" {
+        if event.at("type").as_str() == Some("run_end") {
             let _ = commands.send(Command::RefreshName);
         }
         if is_worker_restart(&event) {
@@ -469,7 +470,7 @@ fn configure_app(
     env: &Env,
     settings: &config::settings::SettingsManager,
     presentation: &Value,
-    caps: &tui::Capabilities,
+    caps: &tui::image::Capabilities,
     ui_tx: &mpsc::Sender<UiEvent>,
 ) {
     let theme_setting = parsed.use_theme.clone().or_else(|| settings.theme());
@@ -482,10 +483,10 @@ fn configure_app(
     app.set_enabled_models(enabled_models);
     let wezterm = (env.var)("WEZTERM_PANE").is_some_and(|v| !v.is_empty())
         || (env.var)("TERM_PROGRAM").is_some_and(|v| v.eq_ignore_ascii_case("wezterm"));
-    app.set_image_protocol(caps.images.filter(|p| *p == tui::ImageProtocol::Kitty), wezterm);
+    app.set_image_protocol(caps.images.filter(|p| *p == tui::image::ImageProtocol::Kitty), wezterm);
     let mut registry = theme::registry::ThemeRegistry::new(
         config::paths::AgentPaths::new(env.agent_dir()).custom_themes_dir(),
-        tui::color_mode(caps),
+        tui::image::color_mode(caps),
     );
     let _ = registry.set_registered_themes(crate::themes::load(env, registry.mode).themes);
     app.set_theme_controller(interactive::theme_setup::ThemeController::new(
@@ -500,9 +501,9 @@ fn configure_app(
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_string();
-    let skip_summary = settings.branch_summary_settings()["skipPrompt"] == true;
+    let skip_summary = settings.branch_summary_settings().at("skipPrompt").as_bool() == Some(true);
     app.set_tree_settings(&tree_filter, skip_summary);
-    app.set_auto_compact(settings.compaction_enabled() != false);
+    app.set_auto_compact(settings.compaction_enabled().as_bool() != Some(false));
     app.set_external_editor(resolve_external_editor(settings, env));
     spawn_version_check(env.clone(), ui_tx.clone());
     let wake = ui_tx.clone();
@@ -522,12 +523,12 @@ fn build_app_options(
 ) -> AppOptions {
     let model = crate::print_mode::resolve_model(parsed, env)
         .ok()
-        .map_or_default(|m| catalog_info(&m));
+        .map_or_else(Default::default, |m| catalog_info(&m));
     let splash =
         !(env.var)(SPLASH_ENV).is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "off" | "0" | "false"));
     let platform = crate::terminal_settings::platform(env);
     let user_keys = user_keybindings(&env.agent_dir(), platform);
-    let key_context = tui::KeyContext::from_env(&|k| (env.var)(k));
+    let key_context = tui::keys::KeyContext::from_env(&|k| (env.var)(k));
     let keys = KeybindingsManager::new(native_app_keybindings(platform), user_keys, key_context);
     let highlight = interactive::rlm_highlight::rlm_highlighter(&theme);
     AppOptions {
@@ -569,7 +570,7 @@ fn run_tui(
         theme_setting.as_deref(),
         (env.var)("COLORFGBG").as_deref(),
         &config::paths::AgentPaths::new(env.agent_dir()).custom_themes_dir(),
-        tui::color_mode(&caps),
+        tui::image::color_mode(&caps),
     ));
     let qol = interactive::qol::QolSettings::from_settings(&presentation, &|k| (env.var)(k));
     interactive::render_settings::set(interactive::render_settings::RenderSettings {
@@ -624,7 +625,7 @@ fn run_tui(
     });
     configure_app(&mut app, parsed, env, &settings, &presentation, &caps, &ui_tx);
     spawn_gated_input(ui_tx, app.input_gate());
-    let result = run_stdout(&mut app, &ui_rx, &tui::size);
+    let result = run_stdout(&mut app, &ui_rx, &tui::terminal::size);
     drop(app);
     let _ = router.join();
     let _ = command_tx.send(Command::Shutdown);
@@ -670,7 +671,7 @@ mod tests {
     /// finds the socket there, where the server put it.
     #[test]
     fn cli_debug_finds_the_socket_of_a_deep_server_directory() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let deep = tmp.path().join("d".repeat(120));
         let server_dir = deep.display().to_string();
         let env = Env {
@@ -844,8 +845,8 @@ mod tests {
         let [LaneEvent::Streaming(message)] = shown.as_slice() else {
             panic!("{shown:?}");
         };
-        assert_eq!(message["content"], json!([{"type": "text", "text": "Hi"}]));
-        assert_eq!(message["usage"], json!({"output": 1}));
+        assert_eq!(message.at("content"), &json!([{"type": "text", "text": "Hi"}]));
+        assert_eq!(message.at("usage"), &json!({"output": 1}));
         stream.events(&json!({"type": "message_end", "message": {
             "role": "custom", "customType": "ultron.observer", "content": "You should know", "display": true
         }}));
@@ -855,14 +856,14 @@ mod tests {
         let [LaneEvent::Streaming(message)] = shown.as_slice() else {
             panic!("{shown:?}");
         };
-        assert_eq!(message["content"], json!([{"type": "text", "text": "Hi there"}]));
+        assert_eq!(message.at("content"), &json!([{"type": "text", "text": "Hi there"}]));
         stream.events(&json!({"type": "message_end", "message": {"role": "assistant", "content": []}}));
         assert_eq!(
             stream.events(&update(json!({"type": "text_delta", "contentIndex": 0, "delta": "!"}))),
             []
         );
         let whole = json!({"type": "message_update", "message": {"role": "assistant", "content": []}, "frame": {}});
-        assert_eq!(stream.events(&whole), [LaneEvent::Streaming(whole["message"].clone())]);
+        assert_eq!(stream.events(&whole), [LaneEvent::Streaming(whole.at("message").clone())]);
     }
 
     #[test]

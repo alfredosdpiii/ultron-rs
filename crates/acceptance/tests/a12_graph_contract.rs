@@ -9,7 +9,8 @@ use agents_support::{Fixture, Memory, Options, adapter, definition, fixture, loc
 use delegation::definitions::definition_hash;
 use delegation::usage::{UsageLedger, UsageLimits};
 use kernel::Signal;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,14 +27,14 @@ fn graph(usage: Option<UsageLedger>, hold: Option<Signal>) -> Graph {
         deterministic: Some(adapter(move |id, input, _, _| {
             lock(&calls).push((id.to_string(), input.clone()));
             if id == "doubler" {
-                return Ok(json!({ "doubled": input["n"].as_i64().unwrap() * 2 }));
+                return Ok(json!({ "doubled": input.at("n").as_i64().unwrap() * 2 }));
             }
-            if input["hold"] == true
+            if input.at("hold") == true
                 && let Some(hold) = &hold
             {
                 while !hold.wait(Duration::from_millis(5)) {}
             }
-            if input["fail"] == true {
+            if input.at("fail") == true {
                 return Err("step crashed".into());
             }
             Ok(input.clone())
@@ -133,7 +134,7 @@ fn acceptance_a12_a_node_whose_definition_cannot_execute_is_rejected_before_effe
     // A stored predict definition is loadable, but this owner has no predict adapter.
     let descriptor = definition("classifier", "predict", json!({}));
     let mut stored = descriptor.clone();
-    stored["hash"] = json!(definition_hash(&descriptor));
+    stored.set("hash", json!(definition_hash(&descriptor)));
     let definitions = Memory::default();
     *lock(&definitions.value) = Some(json!({ "version": 1, "definitions": [stored] }));
     let fixture = agents_support::fixture(Options {
@@ -167,12 +168,12 @@ fn acceptance_a12_fan_in_receives_every_dependencys_result_keyed_by_dependency_i
     )
     .unwrap();
     assert_eq!(
-        output["join"],
+        output.at("join"),
         json!({ "status": "succeeded", "value": { "left": { "side": "left" }, "right": { "doubled": 8 } },
                 "verification": "unverified" })
     );
     assert_eq!(
-        (output["single"]["status"].clone(), output["single"]["value"].clone()),
+        (output.at("single").at("status").clone(), output.at("single").at("value").clone()),
         (json!("succeeded"), json!({ "doubled": 8 }))
     );
     assert!(
@@ -208,7 +209,7 @@ fn acceptance_a12_a_failed_dependency_yields_explicit_transitive_skip_records_wh
         .fixture
         .journal()
         .iter()
-        .map(|t| t["state"].as_str().unwrap().into())
+        .map(|t| t.at("state").as_str().unwrap().into())
         .collect();
     states.sort();
     assert_eq!(states, ["completed", "failed"]);
@@ -233,19 +234,19 @@ fn acceptance_a12_conditional_routes_are_explicit_the_matching_branch_runs_the_o
     )
     .unwrap();
     assert_eq!(
-        (output["fix"]["status"].clone(), output["fix"]["value"].clone()),
+        (output.at("fix").at("status").clone(), output.at("fix").at("value").clone()),
         (json!("succeeded"), json!({ "route": "fix", "detail": 7 }))
     );
     assert_eq!(
-        output["ship"],
+        output.at("ship"),
         json!({ "status": "skipped", "reason": "Route condition on classify.route not met" })
     );
     assert_eq!(
-        output["announce"],
+        output.at("announce"),
         json!({ "status": "skipped", "reason": "Dependency ship did not succeed (skipped)" })
     );
     // Whole-value routes compare canonical JSON, independent of key order.
-    assert_eq!(output["whole"]["status"], "succeeded");
+    assert_eq!(output.at("whole").at("status"), "succeeded");
     assert_eq!(g.fixture.journal().len(), 3);
     g.fixture.agents.close();
 }
@@ -264,24 +265,24 @@ fn acceptance_a12_a_bound_input_that_fails_the_nodes_schema_is_an_explicit_faile
     )
     .unwrap();
     assert_eq!(
-        output["consumer"],
+        output.at("consumer"),
         json!({ "status": "failed", "error": "Bound input rejected: doubler@1 input does not match its schema",
                 "verification": "unverified" })
     );
     assert_eq!(
-        output["downstream"],
+        output.at("downstream"),
         json!({ "status": "skipped", "reason": "Dependency consumer did not succeed (failed)" })
     );
     assert_eq!(
-        (output["sibling"]["status"].clone(), output["sibling"]["value"].clone()),
+        (output.at("sibling").at("status").clone(), output.at("sibling").at("value").clone()),
         (json!("succeeded"), json!({ "doubled": 4 }))
     );
-    assert_eq!(output["source"]["status"], "succeeded");
+    assert_eq!(output.at("source").at("status"), "succeeded");
     let mut definitions: Vec<String> = g
         .fixture
         .journal()
         .iter()
-        .map(|t| t["definition"].as_str().unwrap().into())
+        .map(|t| t.at("definition").as_str().unwrap().into())
         .collect();
     definitions.sort();
     assert_eq!(definitions, ["doubler@1", "step@1"]);
@@ -326,11 +327,11 @@ fn acceptance_a12_refused_admission_is_an_explicit_failed_node_and_does_not_abor
     hold.abort("resolve");
     let output = pending.join().unwrap().unwrap();
     assert_eq!(
-        (output["slow"]["status"].clone(), output["slow"]["value"].clone()),
+        (output.at("slow").at("status").clone(), output.at("slow").at("value").clone()),
         (json!("succeeded"), json!({ "hold": true }))
     );
     assert_eq!(
-        output["crowded"],
+        output.at("crowded"),
         json!({ "status": "failed", "error": "Admission refused: Usage admitted-task limit exceeded for root ultron-root",
                 "verification": "unverified" })
     );

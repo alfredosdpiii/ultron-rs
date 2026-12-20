@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "herdr",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/config",
+        "//crates/jsrt",
+        "//crates/kernel",
+        "//libs/ultron_json",
+    ],
+)

@@ -3,13 +3,13 @@
 //! `availableModelIds` limits the provider's models to those; without the list every catalog model is available.
 //! Private temp profile, injected environment, nothing reaches the network.
 
-use serde_json::json;
+
 use session_core::RunEnv;
 use session_core::lane;
 use std::path::Path;
 use std::sync::Arc;
 
-fn env(dir: &Path, credential: serde_json::Value) -> RunEnv {
+fn env(dir: &Path, credential: ultron_json::JsonValue) -> RunEnv {
     let agent = dir.join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::write(
@@ -36,13 +36,12 @@ fn copilot_ids(env: &RunEnv) -> Vec<String> {
 
 #[test]
 fn session_core_copilot_available_model_ids_limit_the_available_models() {
-    let tmp = tempfile::tempdir().unwrap();
-    let oauth = |extra: serde_json::Value| {
+    let tmp = crate::common::tempdir().unwrap();
+    let oauth = |extra: ultron_json::JsonValue| {
         let mut credential = json!({"type": "oauth", "refresh": "r", "access": "a", "expires": 4_102_444_800_000u64});
-        credential
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
+        for (k, v) in extra.as_object().unwrap().clone() {
+            credential.as_object_mut().unwrap().insert(k, v);
+        }
         credential
     };
     let all = copilot_ids(&env(&tmp.path().join("all"), oauth(json!({}))));
@@ -50,7 +49,7 @@ fn session_core_copilot_available_model_ids_limit_the_available_models() {
     let listed = [all[2].clone(), all[0].clone(), "not-in-the-catalog".to_string()];
     let limited = copilot_ids(&env(
         &tmp.path().join("limited"),
-        oauth(json!({ "availableModelIds": listed })),
+        oauth(json!({ "availableModelIds": listed.to_vec() })),
     ));
     // Catalog order, only the listed ones that exist.
     assert_eq!(limited, vec![all[0].clone(), all[2].clone()]);

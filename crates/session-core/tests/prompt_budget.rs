@@ -4,10 +4,11 @@
 //! any request with an error naming the sizes; turning auto-compaction off (only the window limits then) lets the
 //! next prompt reach the provider, as the check reads the live settings before each request.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text};
-use serde_json::json;
+
 use session_core::core::Op;
 
 #[test]
@@ -30,7 +31,7 @@ fn session_core_prompt_budget_fails_the_run_before_any_request() {
         },
     );
     let ended = a.prompt("hello");
-    let error = ended["error"].to_string();
+    let error = ended.at("error").to_string();
     assert!(
         error.contains("Prompt budget exceeded for anthropic/claude-sonnet-4-5: the system prompt ("),
         "{ended}"
@@ -47,9 +48,9 @@ fn session_core_prompt_budget_fails_the_run_before_any_request() {
     // Auto-compaction off: the window alone limits, and the instructions fit it.
     a.call(Op::SetAutoCompaction(false)).unwrap();
     let ended = a.prompt("hello again");
-    assert!(ended["error"].is_null(), "{ended}");
+    assert!(ended.at("error").is_null(), "{ended}");
     assert_eq!(a.requests().len(), 1);
-    assert_eq!(a.last_text(), "ANSWERED");
+    assert_eq!(a.last_text().as_str(), Some("ANSWERED"));
 }
 
 #[test]
@@ -62,6 +63,6 @@ fn session_core_prompt_budget_lets_an_ordinary_prompt_through() {
         },
     );
     let ended = a.prompt("hello");
-    assert!(ended["error"].is_null(), "{ended}");
+    assert!(ended.at("error").is_null(), "{ended}");
     assert_eq!(a.requests().len(), 1);
 }

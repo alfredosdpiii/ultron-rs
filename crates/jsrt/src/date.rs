@@ -234,7 +234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jsrt_date_parse_accepts_the_iso_forms_v8_does() {
+    fn parses_iso_forms() {
         let cases: [(&str, Option<i64>); 18] = [
             ("2019-02-30", Some(1_551_484_800_000)),
             ("2019-02-31T00:00:00Z", Some(1_551_571_200_000)),
@@ -243,6 +243,7 @@ mod tests {
             ("2025-01-01T00:00Z", Some(1_735_689_600_000)),
             ("2025-1-01", Some(1_735_689_600_000)),
             ("+002025-01-01T00:00:00Z", Some(1_735_689_600_000)),
+
             ("2025", Some(1_735_689_600_000)),
             ("2025-06", Some(1_748_736_000_000)),
             ("2025-01-01T00:00:00", Some(1_735_689_600_000)),
@@ -261,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_date_parse_reads_github_and_ledger_times() {
+    fn parses_ledger_times() {
         assert_eq!(parse_date("2026-10-10T00:00:00.000Z"), Some(1_791_590_400_000));
         assert_eq!(parse_date("2026-09-20"), Some(1_789_862_400_000));
         assert_eq!(parse_date("2026-09-10T00:00:00+02:00"), Some(1_788_991_200_000));
@@ -272,17 +273,19 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_date_parse_matches_v8_where_the_copies_disagreed() {
+    fn rejects_invalid_dates() {
         assert_eq!(parse_date("2026-10-07T24:30Z"), None);
         assert_eq!(parse_date("2026-10-07T24:00:30Z"), None);
         assert_eq!(parse_date("2026-10-07T19:43:49+25:00"), None);
         assert_eq!(parse_date("2026-10-07T19:43:49.517+02:00"), Some(1_791_395_029_517));
         assert_eq!(parse_date("2026-10-07T19:43:49-05:30"), Some(1_791_422_029_000));
         assert_eq!(parse_date("2026-10-07T19:43:49+00:00"), Some(1_791_402_229_000));
+
         assert_eq!(parse_date("2026-10-07T23:59:60Z"), None);
         assert_eq!(parse_date("2026-10-07T19:43:49ZZ"), None);
         assert_eq!(parse_date("2026-10-07T19:43:49.Z"), None);
         assert_eq!(parse_date("2026-10-07T+1:00:00"), None);
+
         assert_eq!(parse_date("2026-10-07"), Some(1_791_331_200_000));
         assert_eq!(parse_date("2026-10-07T19:43Z"), Some(1_791_402_180_000));
         assert_eq!(parse_date("2026-10-07T19:43:49+0200"), Some(1_791_395_029_000));
@@ -294,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_date_iso_string_matches_to_iso_string() {
+    fn formats_iso_strings() {
         let cases = [
             (0, "1970-01-01T00:00:00.000Z"),
             (-1, "1969-12-31T23:59:59.999Z"),
@@ -317,7 +320,7 @@ mod tests {
 
     /// Every stored date was written by `iso_string`, so every value it prints must parse back.
     #[test]
-    fn jsrt_date_parse_reads_back_every_iso_string() {
+    fn round_trips_iso() {
         let start = parse_date("2024-01-01T00:00:00.000Z").unwrap();
         for hour in 0..(366 * 24) {
             let ms = start + hour * 3_600_000 + (hour * 61_017) % 3_600_000;
@@ -326,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_date_time_clip_is_the_range_a_date_holds() {
+    fn clips_date_range() {
         assert_eq!(time_clip(1.9), Some(1));
         assert_eq!(time_clip(-0.5), Some(0));
         assert_eq!(time_clip(8.64e15), Some(8_640_000_000_000_000));
@@ -360,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_date_now_is_whole_milliseconds_after_2020() {
+    fn now_after_2020() {
         let now = now_ms();
         assert!(now > 1_577_836_800_000, "{now}");
     }

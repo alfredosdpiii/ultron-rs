@@ -10,10 +10,11 @@
 //!   `-c` / `-r` / `--fork`;
 //! - `--no-session --name x` keeps the name; `--skill` loads the skill; `-na` ignores the project's resources.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use common::{HANG_GUARD, Home, assert_none_mentioning, provider, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -58,11 +59,11 @@ fn environ(pid: u32) -> Vec<String> {
 }
 
 fn system_text(request: &Value) -> String {
-    match &request["system"] {
+    match request.at("system").as_value() {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
-            .filter_map(|b| b["text"].as_str())
+            .filter_map(|b| b.at("text").as_str())
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -70,13 +71,13 @@ fn system_text(request: &Value) -> String {
 }
 
 fn user_text(request: &Value) -> String {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter_map(|c| c["text"].as_str().map(str::to_string))
+        .filter(|m| m.at("role") == "user")
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter_map(|c| c.at("text").as_str().map(str::to_string))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -153,9 +154,9 @@ fn cli_entry_print_and_json_modes_run_session_commands_never_a_turn() {
     );
     let (code, out, err) = output(&mut home.command(&["--model", MODEL, "--mode", "json", "/keepgoing"]));
     assert_eq!(code, 0, "{err}");
-    let result: Value = serde_json::from_str(out.trim()).unwrap();
+    let result: Value = ultron_json::from_json_str(out.trim()).unwrap();
     assert_eq!(
-        result["text"],
+        result.at("text"),
         "Persona for this session follows the settings (off); keep-going off"
     );
     // The same session's toggle is kept: `/keepgoing on` then a report in that session.
@@ -191,14 +192,14 @@ fn cli_entry_thinking_flag_applies_to_a_resumed_session() {
     assert_eq!(code, 0, "{err}");
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0]["model"], "claude-sonnet-4-5");
-    assert_eq!(requests[1]["model"], "claude-sonnet-4-5");
+    assert_eq!(requests[0].at("model"), "claude-sonnet-4-5");
+    assert_eq!(requests[1].at("model"), "claude-sonnet-4-5");
     assert!(
-        requests[0].get("thinking").is_none_or(|t| t["type"] == "disabled"),
+        requests[0].get("thinking").is_none_or(|t| t.at("type") == "disabled"),
         "{}",
         requests[0]
     );
-    assert_eq!(requests[1]["thinking"]["type"], "enabled", "{}", requests[1]);
+    assert_eq!(requests[1].at("thinking").at("type"), "enabled", "{}", requests[1]);
 }
 
 /// `ultron-s` (the binary under that name) with `home`'s environment, in `cwd`.
@@ -318,10 +319,10 @@ fn cli_entry_no_session_keeps_its_name_over_rpc() {
     let out = child.wait_with_output().unwrap();
     let state = String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|l| l["id"] == "s")
+        .filter_map(|l| ultron_json::parse(l).ok())
+        .find(|l| l.at("id") == "s")
         .unwrap_or_else(|| panic!("no state: {}", String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(state["data"]["sessionName"], "scratch work", "{state}");
+    assert_eq!(state.at("data").at("sessionName"), "scratch work", "{state}");
 }
 
 #[test]

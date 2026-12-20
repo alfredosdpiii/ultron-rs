@@ -4,13 +4,16 @@
 //! process.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+mod common;
+
 use config::settings::{SettingsManager, set_process_defaults};
 use daemon::worker_settings;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 #[test]
 fn daemon_worker_settings_persona_off_stays_off_under_the_durable_default() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
@@ -21,7 +24,7 @@ fn daemon_worker_settings_persona_off_stays_off_under_the_durable_default() {
     let mut settings = SettingsManager::create(&cwd, &agent, false);
     assert!(resources::persona::enabled(settings.settings()));
     worker_settings::apply(&mut settings, "persona", &json!("off"), None).unwrap();
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap();
+    let file: Value = ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap();
     assert_eq!(file, json!({"persona": "off"}));
     let reread = SettingsManager::create(&cwd, &agent, false);
     assert!(!resources::persona::enabled(reread.settings()));

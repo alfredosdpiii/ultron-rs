@@ -1,19 +1,21 @@
-//! `auth.json` (`auth-storage.ts`): a JSON object of provider id to credential, `api_key` or `oauth`, locked with
-//! `proper-lockfile`'s `auth.json.lock` directory and written with mode 0600. No network refresh happens here.
+//! `auth.json` (`auth-storage.ts`): a JSON object of provider id to credential,
+//! `api_key` or `oauth`, locked with `proper-lockfile`'s `auth.json.lock`
+//! directory and written with mode 0600. No network refresh happens here.
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap, JsonValue};
 
 use crate::json::parse;
 use crate::lock::{LockGuard, Options, Retry, SYNC, Until, acquire, lock_path_for};
 
-pub type AuthData = Map<String, Value>;
+pub type AuthData = JsonMap;
 
-/// The async TypeScript lock (`withLockAsync`): stale after 30 s, retried for up to 30 s.
+/// The async TypeScript lock (`withLockAsync`): stale after 30 s, retried for
+/// up to 30 s.
 const AUTH_LOCK: Options = Options {
     stale: Duration::from_secs(30),
     retry: Retry {
@@ -23,8 +25,9 @@ const AUTH_LOCK: Options = Options {
     update: None,
 };
 
-/// `auth.json` held under its lock (`FileAuthStorageBackend.withLockAsync`): the parent (0700) and an empty `{}`
-/// file (0600) are created when missing; dropping it releases the lock.
+/// `auth.json` held under its lock (`FileAuthStorageBackend.withLockAsync`):
+/// the parent (0700) and an empty `{}` file (0600) are created when missing;
+/// dropping it releases the lock.
 pub struct LockedAuthFile {
     path: PathBuf,
     _lock: LockGuard,
@@ -32,15 +35,15 @@ pub struct LockedAuthFile {
 
 impl LockedAuthFile {
     pub fn open(path: &Path) -> Result<Self, String> {
-        if let Some(dir) = path.parent().filter(|d| !d.exists()) {
+        if let Some(dir) = path.parent().filter(|parent| !parent.exists()) {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)
-                .map_err(|e| e.to_string())?;
+                .map_err(|err| err.to_string())?;
         }
-        crate::paths::create_private_if_missing(path, "{}").map_err(|e| e.to_string())?;
-        let lock = acquire(&lock_path_for(path), AUTH_LOCK).map_err(|e| e.to_string())?;
+        crate::paths::create_private_if_missing(path, "{}").map_err(|err| err.to_string())?;
+        let lock = acquire(&lock_path_for(path), AUTH_LOCK).map_err(|err| err.to_string())?;
         Ok(LockedAuthFile {
             path: path.to_path_buf(),
             _lock: lock,
@@ -48,22 +51,23 @@ impl LockedAuthFile {
     }
 
     pub fn read(&self) -> Result<String, String> {
-        fs::read_to_string(&self.path).map_err(|e| e.to_string())
+        fs::read_to_string(&self.path).map_err(|err| err.to_string())
     }
 
     /// Replace the file's text (mode 0600, atomically).
     pub fn write(&self, text: &str) -> Result<(), String> {
-        crate::paths::write_private(&self.path, text).map_err(|e| e.to_string())
+        crate::paths::write_private(&self.path, text).map_err(|err| err.to_string())
     }
 }
 
-/// Run `f` on the file's text under the lock; `Some(next)` is written before the lock is released.
+/// Run `func` on the file's text under the lock; `Some(next)` is written
+/// before the lock is released.
 pub(crate) fn with_locked_file<T>(
     path: &Path,
-    f: impl FnOnce(&str) -> Result<(T, Option<String>), String>,
+    func: impl FnOnce(&str) -> Result<(T, Option<String>), String>,
 ) -> Result<T, String> {
     let file = LockedAuthFile::open(path)?;
-    let (result, next) = f(&file.read()?)?;
+    let (result, next) = func(&file.read()?)?;
     if let Some(next) = next {
         file.write(&next)?;
     }
@@ -74,8 +78,8 @@ pub(crate) fn parse_data(content: &str) -> Result<AuthData, String> {
     if content.is_empty() {
         return Ok(AuthData::new());
     }
-    match parse(content).map_err(|e| e.to_string())? {
-        Value::Object(map) => Ok(map),
+    match parse(content).map_err(|err| err.to_string())? {
+        JsonValue::Object(map) => Ok(map),
         other => Err(format!("Invalid auth.json: expected an object, found {other}")),
     }
 }
@@ -106,9 +110,9 @@ impl AuthStorage {
         Ok(())
     }
 
-    /// The stored credential, with an `api_key` template (`$VAR`, `${VAR}`) resolved against its `env` and the
-    /// process environment.
-    pub fn read(&mut self, provider: &str) -> Result<Option<Value>, String> {
+    /// The stored credential, with an `api_key` template (`$VAR`, `${VAR}`)
+    /// resolved against its `env` and the process environment.
+    pub fn read(&mut self, provider: &str) -> Result<Option<JsonValue>, String> {
         self.reload()?;
         let Some(credential) = self.data.get(provider).cloned() else {
             return Ok(None);
@@ -117,35 +121,31 @@ impl AuthStorage {
     }
 
     /// Provider ids and credential types, in file order.
-    pub fn list(&mut self) -> Result<Vec<(String, Value)>, String> {
+    pub fn list(&mut self) -> Result<Vec<(String, JsonValue)>, String> {
         self.reload()?;
         Ok(self
             .data
             .iter()
-            .map(|(id, c)| (id.clone(), c.get("type").cloned().unwrap_or(Value::Null)))
+            .map(|(id, cred)| (id.clone(), cred.get("type").cloned().unwrap_or(JsonValue::Null)))
             .collect())
     }
 
-    /// Replace one provider's credential with `f(current)` under the lock, keeping every other entry as the file
-    /// has it now; `None` leaves the file untouched and returns the current credential.
+    /// Replace one provider's credential with `updater(current)` under the
+    /// lock; `None` leaves the file untouched and returns the current entry.
     pub fn modify(
         &mut self,
         provider: &str,
-        f: impl FnOnce(Option<&Value>) -> Option<Value>,
-    ) -> Result<Option<Value>, String> {
+        updater: impl FnOnce(Option<&JsonValue>) -> Option<JsonValue>,
+    ) -> Result<Option<JsonValue>, String> {
         let (result, data) = with_locked_file(&self.path, |content| {
             let mut data = parse_data(content)?;
-            match f(data.get(provider)) {
-                None => {
-                    let current = data.get(provider).cloned();
-                    Ok(((current, data), None))
-                }
-                Some(next) => {
-                    data.insert(provider.to_string(), next.clone());
-                    let text = jsrt::json::stringify_pretty(&Value::Object(data.clone()));
-                    Ok(((Some(next), data), Some(text)))
-                }
-            }
+            let Some(next) = updater(data.get(provider)) else {
+                let current = data.get(provider).cloned();
+                return Ok(((current, data), None));
+            };
+            data.insert(provider.to_string(), next.clone());
+            let text = jsrt::json::stringify_pretty(&JsonValue::Object(data.clone()));
+            Ok(((Some(next), data), Some(text)))
         })?;
         self.data = data;
         Ok(result)
@@ -154,8 +154,8 @@ impl AuthStorage {
     pub fn delete(&mut self, provider: &str) -> Result<(), String> {
         let data = with_locked_file(&self.path, |content| {
             let mut data = parse_data(content)?;
-            data.shift_remove(provider);
-            let text = jsrt::json::stringify_pretty(&Value::Object(data.clone()));
+            data.remove(provider);
+            let text = jsrt::json::stringify_pretty(&JsonValue::Object(data.clone()));
             Ok((data, Some(text)))
         })?;
         self.data = data;
@@ -163,36 +163,41 @@ impl AuthStorage {
     }
 }
 
-/// `AuthStorage.read`'s key resolution: an `api_key` credential's `key` template (`$VAR`, `${VAR}`) resolved
-/// against its own `env`, then `process_env`, or its `!command` run (auth-storage.ts:446); a key naming an unset
-/// variable, or whose command fails, is removed. Other credentials as given.
+/// `AuthStorage.read`'s key resolution: an `api_key` credential's `key`
+/// template (`$VAR`, `${VAR}`) resolved against its own `env`, then
+/// `process_env`, or its `!command` run; a key naming an unset variable, or
+/// whose command fails, is removed. Other credentials are returned as given.
 pub fn resolve_stored_api_key(
-    mut credential: Value,
+    mut credential: JsonValue,
     process_env: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<Value>, String> {
-    if credential.get("type").and_then(Value::as_str) != Some("api_key") {
+) -> Result<Option<JsonValue>, String> {
+    if credential.get("type").and_then(JsonValue::as_str) != Some("api_key") {
         return Ok(Some(credential));
     }
-    let Some(key) = credential.get("key").and_then(Value::as_str).map(str::to_string) else {
+    let Some(key) = credential.get("key").and_then(JsonValue::as_str).map(str::to_string) else {
         return Ok(Some(credential));
     };
     let env = credential
         .get("env")
-        .and_then(Value::as_object)
+        .and_then(JsonValue::as_object)
         .cloned()
         .unwrap_or_default();
+
     let lookup = |name: &str| {
         env.get(name)
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
+            .and_then(JsonValue::as_str)
+            .filter(|val| !val.is_empty())
             .map(str::to_string)
             .or_else(|| process_env(name))
     };
+
     let resolved = resolve_config_value(&key, &lookup)?;
-    let object = credential.as_object_mut().expect("api_key credential is an object");
+    let object = credential
+        .as_object_mut()
+        .expect("api_key credential is an object");
     match resolved {
         Some(value) => object.insert("key".into(), value.into()),
-        None => object.shift_remove("key"),
+        None => object.remove("key"),
     };
     Ok(Some(credential))
 }
@@ -203,15 +208,15 @@ enum TemplatePart {
     Env(String),
 }
 
-fn env_name_len(s: &str) -> usize {
-    let mut chars = s.char_indices();
+fn env_name_len(text: &str) -> usize {
+    let mut chars = text.char_indices();
     match chars.next() {
-        Some((_, c)) if c.is_ascii_alphabetic() || c == '_' => {}
+        Some((_, ch)) if ch.is_ascii_alphabetic() || ch == '_' => {}
         _ => return 0,
     }
     chars
-        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
-        .map_or(s.len(), |(i, _)| i)
+        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+        .map_or(text.len(), |(idx, _)| idx)
 }
 
 fn push_literal(parts: &mut Vec<TemplatePart>, value: &str) {
@@ -225,7 +230,28 @@ fn push_literal(parts: &mut Vec<TemplatePart>, value: &str) {
     }
 }
 
-/// `parseConfigValueTemplate`: `$NAME`, `${NAME}`, `$$` and `$!` escapes; anything else stays literal.
+fn parse_braced<'a>(
+    rest: &'a str,
+    dollar: usize,
+    after: &'a str,
+    braced: &'a str,
+    parts: &mut Vec<TemplatePart>,
+) -> &'a str {
+    let Some(end) = braced.find('}') else {
+        push_literal(parts, "$");
+        return after;
+    };
+    let name = &braced[..end];
+    if !name.is_empty() && env_name_len(name) == name.len() {
+        parts.push(TemplatePart::Env(name.to_string()));
+    } else {
+        push_literal(parts, &rest[dollar..dollar + end + 3]);
+    }
+    &braced[end + 1..]
+}
+
+/// `parseConfigValueTemplate`: `$NAME`, `${NAME}`, `$$` and `$!` escapes;
+/// anything else stays literal.
 fn parse_template(config: &str) -> Vec<TemplatePart> {
     let mut parts = Vec::new();
     let mut rest = config;
@@ -236,21 +262,7 @@ fn parse_template(config: &str) -> Vec<TemplatePart> {
             push_literal(&mut parts, &after[..1]);
             rest = &after[1..];
         } else if let Some(braced) = after.strip_prefix('{') {
-            match braced.find('}') {
-                None => {
-                    push_literal(&mut parts, "$");
-                    rest = after;
-                }
-                Some(end) => {
-                    let name = &braced[..end];
-                    if !name.is_empty() && env_name_len(name) == name.len() {
-                        parts.push(TemplatePart::Env(name.to_string()));
-                    } else {
-                        push_literal(&mut parts, &rest[dollar..dollar + end + 3]);
-                    }
-                    rest = &braced[end + 1..];
-                }
-            }
+            rest = parse_braced(rest, dollar, after, braced, &mut parts);
         } else {
             let len = env_name_len(after);
             if len > 0 {
@@ -276,15 +288,13 @@ struct CachedCommand {
     expires: std::time::Instant,
 }
 
-/// `commandResultCache`: caches `!command` results with a bounded TTL so rotating credentials refresh in long-lived daemons.
 static COMMAND_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, CachedCommand>>> =
     std::sync::Mutex::new(None);
 
-/// `executeWithDefaultShell`: `/bin/sh -c <command>` with `envs` added to the environment, stdin and stderr ignored,
-/// for at most ten seconds; its trimmed stdout, or `None` when it fails, times out, or prints nothing. Uncached
-/// (models.json and MCP values, `resolveConfigValueUncached`); [`command_value`] caches it.
+/// `executeWithDefaultShell`: `/bin/sh -c <command>` with `envs` added to the
+/// environment, stdin and stderr ignored, for at most ten seconds.
 fn command_output(command: &str, envs: &[(String, String)]) -> Option<String> {
-    use std::process::{Command, Stdio};
+    use proc_shim::command::{Command, Stdio};
     let bound = signals::child::Bound {
         timeout: Some(COMMAND_TIMEOUT),
         ..Default::default()
@@ -293,7 +303,7 @@ fn command_output(command: &str, envs: &[(String, String)]) -> Option<String> {
         Command::new("/bin/sh")
             .arg("-c")
             .arg(command)
-            .envs(envs.iter().map(|(k, v)| (k, v)))
+            .envs(envs.iter().map(|(key, val)| (key, val)))
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
         None,
@@ -307,7 +317,7 @@ fn command_output(command: &str, envs: &[(String, String)]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// `executeCommand`: a `!command` value (the command without its `!`), cached until its TTL expires.
+/// `executeCommand`: a `!command` value (without its `!`), cached until TTL.
 pub fn command_value(command: &str) -> Option<String> {
     let key = format!("!{command}");
     let now = std::time::Instant::now();
@@ -345,23 +355,24 @@ pub fn clear_command_cache() {
     *jsrt::sync::lock(&COMMAND_CACHE) = None;
 }
 
-/// `resolveConfigValue`: a `!command`'s trimmed output (run once per process, failures included), or the template
-/// with its variables filled; `None` when the command fails or prints nothing, or a referenced variable is unset or
-/// empty.
-pub fn resolve_config_value(config: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
+/// `resolveConfigValue`: a `!command`'s trimmed output (cached), or the
+/// template with its variables filled.
+pub fn resolve_config_value(
+    config: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
     match config.strip_prefix('!') {
         Some(command) => Ok(command_value(command)),
         None => Ok(fill_template(config, env)),
     }
 }
 
-/// A template with its variables filled; `None` when a referenced variable is unset or empty.
 fn fill_template(config: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     for part in parse_template(config) {
         match part {
-            TemplatePart::Literal(s) => out.push_str(&s),
-            TemplatePart::Env(name) => out.push_str(&env(&name).filter(|v| !v.is_empty())?),
+            TemplatePart::Literal(lit) => out.push_str(&lit),
+            TemplatePart::Env(name) => out.push_str(&env(&name).filter(|val| !val.is_empty())?),
         }
     }
     Some(out)
@@ -372,7 +383,8 @@ pub fn is_command(config: &str) -> bool {
     config.starts_with('!')
 }
 
-/// `getConfigValueEnvVarNames`: the variables a template names, first occurrence first.
+/// `getConfigValueEnvVarNames`: the variables a template names, first
+/// occurrence first.
 pub fn env_names(config: &str) -> Vec<String> {
     if is_command(config) {
         return Vec::new();
@@ -388,8 +400,8 @@ pub fn env_names(config: &str) -> Vec<String> {
     names
 }
 
-/// `resolveConfigValueUncached`: `!command` output (run with `envs` added to its environment), or the template with
-/// its variables filled from `lookup` (None when one is unset or empty).
+/// `resolveConfigValueUncached`: `!command` output (run with `envs`), or the
+/// template with its variables filled from `lookup`.
 pub fn resolve_uncached(
     config: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -416,7 +428,7 @@ pub fn resolve_or_err(
     }
     let missing: Vec<String> = env_names(config)
         .into_iter()
-        .filter(|name| lookup(name).is_none_or(|v| v.is_empty()))
+        .filter(|name| lookup(name).is_none_or(|val| val.is_empty()))
         .collect();
     Err(match missing.as_slice() {
         [] => format!("Failed to resolve {description}"),
@@ -428,7 +440,7 @@ pub fn resolve_or_err(
     })
 }
 
-/// `resolveHeadersOrThrow`: every header resolved, in order; None when there are none.
+/// `resolveHeadersOrThrow`: every header resolved, in order; `None` when empty.
 pub fn resolve_headers_or_err(
     headers: &[(String, String)],
     description: &str,
@@ -437,69 +449,80 @@ pub fn resolve_headers_or_err(
 ) -> Result<Option<Vec<(String, String)>>, String> {
     let mut out = Vec::new();
     for (key, value) in headers {
-        let resolved = resolve_or_err(value, &format!("{description} header \"{key}\""), lookup, envs)?;
+        let resolved =
+            resolve_or_err(value, &format!("{description} header \"{key}\""), lookup, envs)?;
         out.push((key.clone(), resolved));
     }
     Ok((!out.is_empty()).then_some(out))
 }
 
-/// `ReadOnlyAuthStorage`'s validation: every entry an `api_key` (string key, string env map) or a complete `oauth`
-/// credential (string access/refresh, finite numeric expires).
+fn is_valid_credential(credential: &JsonValue) -> bool {
+    let Some(cred) = credential.as_object() else {
+        return false;
+    };
+    match cred.get("type").and_then(JsonValue::as_str) {
+        Some("api_key") => {
+            cred.get("key").is_none_or(JsonValue::is_string)
+                && cred.get("env").is_none_or(|env| {
+                    env.as_object()
+                        .is_some_and(|map| map.values().all(JsonValue::is_string))
+                })
+        }
+        Some("oauth") => {
+            cred.get("access").is_some_and(JsonValue::is_string)
+                && cred.get("refresh").is_some_and(JsonValue::is_string)
+                && cred
+                    .get("expires")
+                    .and_then(JsonValue::as_f64)
+                    .is_some_and(f64::is_finite)
+        }
+        _ => false,
+    }
+}
+
+/// `ReadOnlyAuthStorage`'s validation: every entry an `api_key` or a complete
+/// `oauth` credential.
 pub fn validate_auth_file(content: &str) -> Result<AuthData, String> {
-    let parsed = parse(content).map_err(|e| format!("Failed to read auth.json: {e}"))?;
-    let Value::Object(data) = parsed else {
+    let parsed = parse(content).map_err(|err| format!("Failed to read auth.json: {err}"))?;
+    let JsonValue::Object(data) = parsed else {
         return Err("Invalid auth.json: expected an object".into());
     };
     for (provider, credential) in &data {
-        let valid = match credential {
-            Value::Object(c) => match c.get("type").and_then(Value::as_str) {
-                Some("api_key") => {
-                    c.get("key").is_none_or(Value::is_string)
-                        && c.get("env")
-                            .is_none_or(|e| e.as_object().is_some_and(|m| m.values().all(Value::is_string)))
-                }
-                Some("oauth") => {
-                    c.get("access").is_some_and(Value::is_string)
-                        && c.get("refresh").is_some_and(Value::is_string)
-                        && c.get("expires").and_then(Value::as_f64).is_some_and(f64::is_finite)
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if !valid {
+        if !is_valid_credential(credential) {
             return Err(format!("Invalid auth.json credential for provider \"{provider}\""));
         }
     }
     Ok(data)
 }
 
-/// Read and parse all stored credentials from `auth.json` once; `None` when missing or malformed.
+/// Read and parse all stored credentials from `auth.json` once; `None` when
+/// missing or malformed.
 pub fn read_stored_credentials(path: &Path) -> Option<AuthData> {
     let content = fs::read_to_string(path).ok()?;
     match parse(&content).ok()? {
-        Value::Object(map) => Some(map),
+        JsonValue::Object(map) => Some(map),
         _ => None,
     }
 }
 
-/// `readStoredCredential`: the raw entry, or `None` when the file is missing or malformed.
-pub fn read_stored_credential(path: &Path, provider: &str) -> Option<Value> {
+/// `readStoredCredential`: the raw entry, or `None` when missing or malformed.
+pub fn read_stored_credential(path: &Path, provider: &str) -> Option<JsonValue> {
     read_stored_credentials(path)?.get(provider).cloned()
 }
 
-/// The authority of `url` (`host[:port]`, lowercased, without `user:pass@`) and its scheme; `None` when `url` is
-/// not `scheme://authority...`.
 fn authority(url: &str) -> Option<(String, String)> {
     let (scheme, rest) = jsrt::string::trim(url).split_once("://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = rest[..end].rsplit_once('@').map_or(&rest[..end], |(_, host)| host);
-    (!scheme.is_empty() && !authority.is_empty()).then(|| (scheme.to_ascii_lowercase(), authority.to_ascii_lowercase()))
+    let host_port = rest[..end]
+        .rsplit_once('@')
+        .map_or(&rest[..end], |(_, host)| host);
+    (!scheme.is_empty() && !host_port.is_empty())
+        .then(|| (scheme.to_ascii_lowercase(), host_port.to_ascii_lowercase()))
 }
 
 /// `scheme://host[:port]` of `url`, the part a stored key is bound to.
 pub fn url_origin(url: &str) -> Option<String> {
-    authority(url).map(|(scheme, authority)| format!("{scheme}://{authority}"))
+    authority(url).map(|(scheme, host_port)| format!("{scheme}://{host_port}"))
 }
 
 /// `url` without its `user:pass@`, for messages.
@@ -516,19 +539,23 @@ pub fn display_url(url: &str) -> String {
     }
 }
 
-/// A service a credential may be sent to: https, or plain http to this machine only (`localhost`, `127.0.0.0/8`,
-/// `[::1]`).
+/// A service a credential may be sent to: https, or plain http to this machine
+/// only (`localhost`, `127.0.0.0/8`, `[::1]`).
 pub fn secure_url(url: &str) -> Result<(), String> {
-    let (scheme, authority) = authority(url).ok_or_else(|| format!("{} is not a URL", display_url(url)))?;
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default().to_string(),
-        None => authority
+    let (scheme, host_port) =
+        authority(url).ok_or_else(|| format!("{} is not a URL", display_url(url)))?;
+    let host = match host_port.strip_prefix('[') {
+        Some(ipv6) => ipv6.split(']').next().unwrap_or_default().to_string(),
+        None => host_port
             .rsplit_once(':')
-            .map_or(authority.as_str(), |(host, _)| host)
+            .map_or(host_port.as_str(), |(host, _)| host)
             .to_string(),
     };
-    let loopback =
-        host == "localhost" || host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+    let loopback = host == "localhost"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
     match scheme.as_str() {
         "https" => Ok(()),
         "http" if loopback => Ok(()),
@@ -539,9 +566,8 @@ pub fn secure_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// A service's credential (a judge backend's key, the Neo4j mirror's password): its environment variable (and any
-/// alias variables checked after it) and its auth.json entry, named so that no model provider can use it (a
-/// provider's keys are looked up by provider id).
+/// A service's credential: its environment variable (and any alias variables
+/// checked after it) and its `auth.json` entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServiceKey {
     pub entry: &'static str,
@@ -549,63 +575,70 @@ pub struct ServiceKey {
     pub env_aliases: &'static [&'static str],
 }
 
+impl ServiceKey {
+    const fn define(
+        entry: &'static str,
+        env: &'static str,
+        env_aliases: &'static [&'static str],
+    ) -> Self {
+        Self {
+            entry,
+            env,
+            env_aliases,
+        }
+    }
+}
+
 /// SubQ's Decisions API (Snap).
-pub const SUBQ_KEY: ServiceKey = ServiceKey {
-    entry: "judge:subq",
-    env: "SUBQUADRATIC_API_KEY",
-    env_aliases: &["SUBQ_API_KEY"],
-};
+pub const SUBQ_KEY: ServiceKey =
+    ServiceKey::define("judge:subq", "SUBQUADRATIC_API_KEY", &["SUBQ_API_KEY"]);
 /// TypeSafe's Jev.
-pub const TYPESAFE_KEY: ServiceKey = ServiceKey {
-    entry: "judge:typesafe",
-    env: "TYPESAFE_API_KEY",
-    env_aliases: &[],
-};
+pub const TYPESAFE_KEY: ServiceKey =
+    ServiceKey::define("judge:typesafe", "TYPESAFE_API_KEY", &[]);
 /// A d1 server.
-pub const D1_KEY: ServiceKey = ServiceKey {
-    entry: "judge:d1",
-    env: "ULTRON_D1_KEY",
-    env_aliases: &[],
-};
+pub const D1_KEY: ServiceKey =
+    ServiceKey::define("judge:d1", "ULTRON_D1_KEY", &[]);
 /// The password of `graph.neo4j.user`.
-pub const NEO4J_PASSWORD: ServiceKey = ServiceKey {
-    entry: "graph:neo4j",
-    env: "NEO4J_PASSWORD",
-    env_aliases: &[],
-};
+pub const NEO4J_PASSWORD: ServiceKey =
+    ServiceKey::define("graph:neo4j", "NEO4J_PASSWORD", &[]);
 
 /// Where a service's credential comes from now (never the credential itself).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyOrigin {
     Env,
-    /// In auth.json, bound to this origin.
+    /// In `auth.json`, bound to this origin.
     Stored(String),
     Unset,
 }
 
-/// A credential that is not empty.
 fn given(value: Option<String>) -> Option<String> {
-    value.filter(|v| !jsrt::string::trim(v).is_empty())
+    value.filter(|val| !jsrt::string::trim(val).is_empty())
 }
 
-/// The stored entry of `key`: its value (an `api_key`, `$VAR` or `!command` resolved) and the origin it was saved
-/// for.
 fn stored(key: &ServiceKey, auth_path: &Path) -> Option<(String, Option<String>)> {
-    let stored = AuthStorage::create(auth_path).read(key.entry).ok()??;
-    let value = given(stored.get("key").and_then(Value::as_str).map(str::to_string))
-        .filter(|_| stored.get("type").and_then(Value::as_str) == Some("api_key"))?;
-    Some((value, stored.get("origin").and_then(Value::as_str).map(str::to_string)))
+    let entry = AuthStorage::create(auth_path).read(key.entry).ok()??;
+    let value = given(entry.get("key").and_then(JsonValue::as_str).map(str::to_string))
+        .filter(|_| entry.get("type").and_then(JsonValue::as_str) == Some("api_key"))?;
+    let origin = entry
+        .get("origin")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string);
+    Some((value, origin))
 }
 
-/// The first non-empty value among `key.env` and `key.env_aliases`.
 fn env_value(key: &ServiceKey, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     std::iter::once(key.env)
         .chain(key.env_aliases.iter().copied())
         .find_map(|name| given(var(name)))
 }
 
-/// Where `key` comes from now: its environment variable (or alias), else its auth.json entry.
-pub fn key_origin(key: &ServiceKey, var: &dyn Fn(&str) -> Option<String>, auth_path: &Path) -> KeyOrigin {
+/// Where `key` comes from now: its environment variable (or alias), else its
+/// `auth.json` entry.
+pub fn key_origin(
+    key: &ServiceKey,
+    var: &dyn Fn(&str) -> Option<String>,
+    auth_path: &Path,
+) -> KeyOrigin {
     if env_value(key, var).is_some() {
         return KeyOrigin::Env;
     }
@@ -615,9 +648,8 @@ pub fn key_origin(key: &ServiceKey, var: &dyn Fn(&str) -> Option<String>, auth_p
     }
 }
 
-/// `key` for a request to `url`, read now: its environment variable (or alias), else its auth.json entry when that
-/// was saved for `url`'s origin. `Err` when the credential must not go to `url`: it is not https (and not this
-/// machine), or the stored one was saved for another server. `Ok(None)`: there is none.
+/// `key` for a request to `url`, read now: its environment variable (or alias),
+/// else its `auth.json` entry when saved for `url`'s origin.
 pub fn service_key(
     key: &ServiceKey,
     var: &dyn Fn(&str) -> Option<String>,
@@ -625,22 +657,23 @@ pub fn service_key(
     url: &str,
 ) -> Result<Option<String>, String> {
     let from_env = env_value(key, var);
-    let stored = match from_env {
+    let from_store = match from_env {
         Some(_) => None,
         None => stored(key, auth_path),
     };
-    if from_env.is_none() && stored.is_none() {
+    if from_env.is_none() && from_store.is_none() {
         return Ok(None);
     }
     secure_url(url)?;
     if let Some(value) = from_env {
         return Ok(Some(value));
     }
-    let (value, origin) = stored.expect("checked above");
+    let (value, origin) = from_store.expect("checked above");
     let target = url_origin(url);
     if origin.is_none() || origin != target {
         return Err(format!(
-            "the {} credential in auth.json was saved for {}, not {} (save it again for this server with `ultron setup`, or set {})",
+            "the {} credential in auth.json was saved for {}, not {} \
+             (save it again for this server with `ultron setup`, or set {})",
             key.entry,
             origin.as_deref().unwrap_or("no server"),
             target.as_deref().unwrap_or(url),
@@ -653,20 +686,32 @@ pub fn service_key(
 /// An environment's lookup, shared across threads.
 pub type Vars = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// A service's credential for the URL a request goes to ([`service_key`]), read at each request.
-pub type ServiceKeySource = std::sync::Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
+/// A service's credential for the URL a request goes to ([`service_key`]).
+pub type ServiceKeySource =
+    std::sync::Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 
-/// [`service_key`] of `key` with the environment `var` and the auth.json at `auth_path`.
-pub fn service_key_source(key: ServiceKey, var: Vars, auth_path: PathBuf) -> ServiceKeySource {
+/// [`service_key`] of `key` with the environment `var` and `auth_path`.
+pub fn service_key_source(
+    key: ServiceKey,
+    var: Vars,
+    auth_path: PathBuf,
+) -> ServiceKeySource {
     std::sync::Arc::new(move |url: &str| service_key(&key, &*var, &auth_path, url))
 }
 
-/// Save `value` as `key`'s auth.json credential, bound to `url`'s origin (the setup wizard).
-pub fn save_service_key(auth_path: &Path, key: &ServiceKey, value: &str, url: &str) -> Result<(), String> {
+/// Save `value` as `key`'s `auth.json` credential, bound to `url`'s origin.
+pub fn save_service_key(
+    auth_path: &Path,
+    key: &ServiceKey,
+    value: &str,
+    url: &str,
+) -> Result<(), String> {
     let origin = url_origin(url).ok_or_else(|| format!("{} is not a URL", display_url(url)))?;
+    let mut entry = JsonMap::new();
+    entry.insert("type".into(), JsonValue::from("api_key"));
+    entry.insert("key".into(), JsonValue::from(jsrt::string::trim(value)));
+    entry.insert("origin".into(), JsonValue::from(origin));
     AuthStorage::create(auth_path)
-        .modify(key.entry, |_| {
-            Some(serde_json::json!({"type": "api_key", "key": jsrt::string::trim(value), "origin": origin}))
-        })
+        .modify(key.entry, |_| Some(JsonValue::Object(entry)))
         .map(|_| ())
 }

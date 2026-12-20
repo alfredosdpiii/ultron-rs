@@ -20,13 +20,13 @@
 
 use crate::memory::{MemoryBackend, MemoryError, MemoryService, worker_gate};
 use crate::memory_records::{MAX_SITUATION_BYTES, RecordIndex, Typed, content_cap};
+use crate::util::JsonExt;
 use kernel::Signal;
 use kernel::store::FileDocumentStore;
-use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use yaml_rust2::{Yaml, YamlLoader};
+use ultron_json::{JsonMap, JsonValue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
@@ -73,8 +73,16 @@ pub struct Source {
 }
 
 /// Where a harness keeps its notes, given the injected environment.
-pub fn notes_root(harness: Harness, home: &Path, var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    let configured = |name: &str| var(name).filter(|value| !value.trim().is_empty()).map(PathBuf::from);
+pub fn notes_root(
+    harness: Harness,
+    home: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> PathBuf {
+    let configured = |name: &str| {
+        var(name)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from)
+    };
     match harness {
         Harness::ClaudeCode => configured("CLAUDE_CONFIG_DIR")
             .unwrap_or_else(|| home.join(".claude"))
@@ -107,7 +115,8 @@ pub fn discover(harness: Harness, root: &Path) -> Vec<Source> {
                 .collect()
         }
         Harness::Codex => {
-            if root.join("memory_summary.md").is_file() || root.join("MEMORY.md").is_file() {
+            if root.join("memory_summary.md").is_file() || root.join("MEMORY.md").is_file()
+            {
                 vec![Source {
                     harness,
                     directory: root.to_path_buf(),
@@ -155,7 +164,10 @@ impl Source {
     }
 }
 
-fn visit_markdown_entry(entry: std::io::Result<std::fs::DirEntry>, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn visit_markdown_entry(
+    entry: std::io::Result<std::fs::DirEntry>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let entry = entry.map_err(|e| e.to_string())?;
     let name = entry.file_name().to_string_lossy().into_owned();
     let file_type = entry.file_type().map_err(|e| e.to_string())?;
@@ -172,7 +184,8 @@ fn visit_markdown_entry(entry: std::io::Result<std::fs::DirEntry>, out: &mut Vec
 }
 
 fn collect_markdown(directory: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = std::fs::read_dir(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    let entries = std::fs::read_dir(directory)
+        .map_err(|e| format!("{}: {e}", directory.display()))?;
     for entry in entries {
         visit_markdown_entry(entry, out)?;
     }
@@ -181,7 +194,10 @@ fn collect_markdown(directory: &Path, out: &mut Vec<PathBuf>) -> Result<(), Stri
 
 /// Leading `---` fenced YAML and the body after it.
 fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
         return (None, text);
     };
     let mut cursor = 0;
@@ -194,8 +210,11 @@ fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
-fn yaml_text<'a>(yaml: &'a Yaml, key: &str) -> Option<&'a str> {
-    yaml[key].as_str().map(str::trim).filter(|text| !text.is_empty())
+fn yaml_text<'a>(yaml: &'a JsonValue, key: &str) -> Option<&'a str> {
+    yaml.get(key)
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 /// Every note under a Claude Code memory directory, in path order.
@@ -205,29 +224,41 @@ pub fn claude_code_notes(directory: &Path) -> Result<Vec<Note>, String> {
     files.sort();
     let mut notes = Vec::new();
     for path in files {
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let (front, body) = split_frontmatter(&text);
         let front = front
-            .and_then(|yaml| YamlLoader::load_from_str(yaml).ok())
-            .and_then(|mut docs| (!docs.is_empty()).then(|| docs.remove(0)))
-            .unwrap_or(Yaml::Null);
+            .and_then(|yaml| {
+                resources::frontmatter::parse(&format!("---\n{yaml}\n---\n")).ok()
+            })
+            .map(|parsed| parsed.frontmatter)
+            .unwrap_or(JsonValue::Null);
         let body = body.trim();
         if body.is_empty() {
             continue;
         }
+
         let stem = path
             .file_stem()
-            .map_or_default(|stem| stem.to_string_lossy().into_owned());
+            .map_or_else(Default::default, |stem| stem.to_string_lossy().into_owned());
         let name = yaml_text(&front, "name").map_or(stem, str::to_string);
-        let kind = match yaml_text(&front["metadata"], "type").or_else(|| yaml_text(&front, "type")) {
+
+        let raw_kind = front
+            .get("metadata")
+            .and_then(|meta| yaml_text(meta, "type"))
+            .or_else(|| yaml_text(&front, "type"));
+        let kind = match raw_kind {
             Some("feedback") => "preference",
             Some("user" | "project") => "fact",
             _ => "reference",
         };
+
         notes.push(Note {
             key: slug_key(&name),
             kind,
-            situation: yaml_text(&front, "description").unwrap_or_default().to_string(),
+            situation: yaml_text(&front, "description")
+                .unwrap_or_default()
+                .to_string(),
             content: body.to_string(),
             file: path,
         });
@@ -290,7 +321,13 @@ fn sections(text: &str) -> Vec<Section> {
     sections
 }
 
-fn note(key: &str, kind: &'static str, situation: &str, content: &str, file: &Path) -> Note {
+fn note(
+    key: &str,
+    kind: &'static str,
+    situation: &str,
+    content: &str,
+    file: &Path,
+) -> Note {
     Note {
         key: slug_key(key),
         kind,
@@ -300,46 +337,45 @@ fn note(key: &str, kind: &'static str, situation: &str, content: &str, file: &Pa
     }
 }
 
+fn append_summary_section(section: &Section, file: &Path, notes: &mut Vec<Note>) {
+    if section.heading == "User Profile" {
+        let profile = section.paragraphs().join(" ");
+        if !profile.is_empty() {
+            notes.push(note(
+                "codex-user-profile",
+                "fact",
+                "who the user is, as Codex summarized it",
+                &profile,
+                file,
+            ));
+        }
+        return;
+    }
+
+    let (prefix, kind, situation) = match section.heading.as_str() {
+        "User preferences" => (
+            "codex-pref",
+            "preference",
+            "how the user wants work done, as Codex summarized it",
+        ),
+        "General Tips" => (
+            "codex-tip",
+            "procedure",
+            "working practice Codex learned across tasks",
+        ),
+        _ => return,
+    };
+
+    for bullet in section.bullets() {
+        let key = format!("{prefix}-{}", slug_key(&bullet));
+        notes.push(note(&key, kind, situation, &bullet, file));
+    }
+}
+
 fn summary_notes(text: &str, file: &Path) -> Vec<Note> {
     let mut notes = Vec::new();
     for section in sections(text) {
-        match section.heading.as_str() {
-            "User Profile" => {
-                let profile = section.paragraphs().join(" ");
-                if !profile.is_empty() {
-                    notes.push(note(
-                        "codex-user-profile",
-                        "fact",
-                        "who the user is, as Codex summarized it",
-                        &profile,
-                        file,
-                    ));
-                }
-            }
-            "User preferences" => {
-                for bullet in section.bullets() {
-                    notes.push(note(
-                        &format!("codex-pref-{}", slug_key(&bullet)),
-                        "preference",
-                        "how the user wants work done, as Codex summarized it",
-                        &bullet,
-                        file,
-                    ));
-                }
-            }
-            "General Tips" => {
-                for bullet in section.bullets() {
-                    notes.push(note(
-                        &format!("codex-tip-{}", slug_key(&bullet)),
-                        "procedure",
-                        "working practice Codex learned across tasks",
-                        &bullet,
-                        file,
-                    ));
-                }
-            }
-            _ => {}
-        }
+        append_summary_section(&section, file, &mut notes);
     }
     notes
 }
@@ -348,8 +384,10 @@ fn summary_notes(text: &str, file: &Path) -> Vec<Note> {
 fn task_heading(heading: &str) -> Option<(String, String)> {
     let rest = heading.strip_prefix("Task ")?;
     let (number, title) = rest.split_once(": ")?;
-    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && !title.trim().is_empty())
-        .then(|| (number.to_string(), title.trim().to_string()))
+    (!number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && !title.trim().is_empty())
+    .then(|| (number.to_string(), title.trim().to_string()))
 }
 
 /// A trailing `[Task <n>]` tag: its number and where it starts (with the whitespace before it).
@@ -373,12 +411,14 @@ fn memory_notes(text: &str, file: &Path) -> Vec<Note> {
             tasks.insert(number, title);
             continue;
         }
+
         let (kind, prefix) = match section.heading.as_str() {
             "User preferences" => ("preference", "codex-pref"),
             "Reusable knowledge" => ("fact", "codex-fact"),
             "Failures and how to do differently" => ("pitfall", "codex-pitfall"),
             _ => continue,
         };
+
         for bullet in section.bullets() {
             let mut situation = String::from("from the user's Codex task memory");
             let mut content = bullet;
@@ -408,7 +448,10 @@ pub fn codex_notes(directory: &Path) -> Result<Vec<Note>, String> {
     let mut notes = Vec::new();
     let mut read_any = false;
     for (name, parse) in [
-        ("memory_summary.md", summary_notes as fn(&str, &Path) -> Vec<Note>),
+        (
+            "memory_summary.md",
+            summary_notes as fn(&str, &Path) -> Vec<Note>,
+        ),
         ("MEMORY.md", memory_notes),
     ] {
         let path = directory.join(name);
@@ -422,7 +465,10 @@ pub fn codex_notes(directory: &Path) -> Result<Vec<Note>, String> {
         }
     }
     if !read_any {
-        return Err(format!("no Codex memory files found in {}", directory.display()));
+        return Err(format!(
+            "no Codex memory files found in {}",
+            directory.display()
+        ));
     }
     Ok(notes)
 }
@@ -444,7 +490,11 @@ pub fn slug_key(text: &str) -> String {
         }
     }
     let key = key.trim_matches('-').to_string();
-    if key.is_empty() { "note".to_string() } else { key }
+    if key.is_empty() {
+        "note".to_string()
+    } else {
+        key
+    }
 }
 
 /// Keep newlines and tabs, drop other control characters and carriage returns, trim.
@@ -522,12 +572,12 @@ pub struct Planned {
 
 /// The identity tags a record of `scope` gets (as a session in `project` would tag it; hindsight
 /// `worker_scope_tags`): computed by the caller, which knows the server's tagging.
-pub type ScopeTags<'a> = &'a dyn Fn(Option<&Path>) -> Map<String, Value>;
+pub type ScopeTags<'a> = &'a dyn Fn(Option<&Path>) -> JsonMap;
 
 fn decide_plan_action(
     key: &str,
     scope: &str,
-    filters: &Map<String, Value>,
+    filters: &JsonMap,
     content: &str,
     note_kind: &str,
     typed: &Typed,
@@ -540,12 +590,18 @@ fn decide_plan_action(
             note_kind
         )));
     }
-    if host::secrets::contains_sensitive_memory(content) || host::secrets::contains_sensitive_memory(&typed.screened())
+    if host::secrets::contains_sensitive_memory(content)
+        || host::secrets::contains_sensitive_memory(&typed.screened())
     {
-        return Ok(Action::Refuse("holds a secret or personal identifier".into()));
+        return Ok(Action::Refuse(
+            "holds a secret or personal identifier".into(),
+        ));
     }
     Ok(match index.by_key(key, scope, filters)? {
-        Some(entry) if entry.text_hash == jsrt::hash::sha256_hex(content.as_bytes()) && entry.typed == *typed => {
+        Some(entry)
+            if entry.text_hash == jsrt::hash::sha256_hex(content.as_bytes())
+                && entry.typed == *typed =>
+        {
             Action::Unchanged(entry.id)
         }
         Some(entry) => Action::Replace(entry.id),
@@ -559,7 +615,7 @@ fn plan_note(
     count: usize,
     home: &Path,
     scope: &'static str,
-    filters: &Map<String, Value>,
+    filters: &JsonMap,
     index: &RecordIndex,
 ) -> Result<Planned, String> {
     let key = note_key(source.harness, note, count);
@@ -583,7 +639,8 @@ fn plan_note(
     let file_sha = std::fs::read(&note.file)
         .map(|bytes| jsrt::hash::sha256_hex(&bytes))
         .map_err(|e| format!("{}: {e}", note.file.display()))?;
-    let action = decide_plan_action(&key, scope, filters, &content, note.kind, &typed, index)?;
+    let action =
+        decide_plan_action(&key, scope, filters, &content, note.kind, &typed, index)?;
     Ok(Planned {
         typed,
         content,
@@ -595,24 +652,35 @@ fn plan_note(
 }
 
 /// The plan for `sources`: every note with its key, scope and action against `index`.
-pub fn plan(sources: &[Source], home: &Path, index: &RecordIndex, tags: ScopeTags<'_>) -> Result<Vec<Planned>, String> {
+pub fn plan(
+    sources: &[Source],
+    home: &Path,
+    index: &RecordIndex,
+    tags: ScopeTags<'_>,
+) -> Result<Vec<Planned>, String> {
     let mut planned = Vec::new();
     for source in sources {
         let notes = source.read()?;
-        let scope = if source.project.is_some() { "project" } else { "global" };
+        let scope = if source.project.is_some() {
+            "project"
+        } else {
+            "global"
+        };
         let filters = tags(source.project.as_deref());
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         for note in notes {
             let count = seen.entry(note_key(source.harness, &note, 1)).or_default();
             *count += 1;
-            planned.push(plan_note(source, &note, *count, home, scope, &filters, index)?);
+            planned.push(plan_note(
+                source, &note, *count, home, scope, &filters, index,
+            )?);
         }
     }
     Ok(planned)
 }
 
 /// The `memory.propose` payload of a planned record: the user's own notes, with the source file as evidence.
-pub fn propose_payload(planned: &Planned) -> Map<String, Value> {
+pub fn propose_payload(planned: &Planned) -> JsonMap {
     let typed = &planned.typed;
     let source = typed.source.clone().unwrap_or_default();
     let mut payload = json!({
@@ -625,18 +693,22 @@ pub fn propose_payload(planned: &Planned) -> Map<String, Value> {
         "source": source,
     });
     if let Some(key) = &typed.key {
-        payload["key"] = key.clone().into();
+        payload.set("key", key.clone().into());
     }
     payload.as_object().cloned().unwrap_or_default()
 }
 
 /// Store one planned record (an `Add` or `Replace`) through `service`: the written operation, or why not.
-pub fn import_one(service: &MemoryService, planned: &Planned) -> Result<Value, MemoryError> {
+pub fn import_one(
+    service: &MemoryService,
+    planned: &Planned,
+) -> Result<JsonValue, MemoryError> {
     service.propose(&propose_payload(planned), &Signal::new())
 }
 
 /// The memory backend of one scope group (`None`: global notes; `Some`: a project's).
-pub type BackendFor<'a> = &'a dyn Fn(Option<&Path>) -> Result<Arc<dyn MemoryBackend>, String>;
+pub type BackendFor<'a> =
+    &'a dyn Fn(Option<&Path>) -> Result<Arc<dyn MemoryBackend>, String>;
 
 /// What became of one planned note.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -660,7 +732,10 @@ fn ensure_import_service<'a>(
     index: &Arc<RecordIndex>,
     backend_for: BackendFor<'_>,
 ) -> Result<Option<&'a MemoryService>, String> {
-    if service.as_ref().is_none_or(|(current, _)| current != project) {
+    if service
+        .as_ref()
+        .is_none_or(|(current, _)| current != project)
+    {
         let memory = MemoryService::new(
             Arc::new(FileDocumentStore::new(journal)),
             backend_for(project.as_deref())?,
@@ -673,19 +748,25 @@ fn ensure_import_service<'a>(
     Ok(service.as_ref().map(|(_, memory)| memory))
 }
 
-fn classify_import_outcome(action: &Action, result: Result<Value, MemoryError>) -> Imported {
+fn classify_import_outcome(
+    action: &Action,
+    result: Result<JsonValue, MemoryError>,
+) -> Imported {
     match result {
-        Ok(op) if op["state"] == "sensitive" || op["state"] == "skipped" => {
+        Ok(op)
+            if op.at("state").as_str() == Some("sensitive")
+                || op.at("state").as_str() == Some("skipped") =>
+        {
             Imported::Refused("holds a secret or personal identifier".into())
         }
-        Ok(op) if op["phase"] == "backend" => {
-            let id = op["memoryId"].as_str().unwrap_or_default().to_string();
+        Ok(op) if op.at("phase").as_str() == Some("backend") => {
+            let id = op.at("memoryId").as_str().unwrap_or_default().to_string();
             match action {
                 Action::Replace(_) => Imported::Replaced(id),
                 _ => Imported::Stored(id),
             }
         }
-        Ok(op) => Imported::NotStored(op["state"].as_str().unwrap_or("?").to_string()),
+        Ok(op) => Imported::NotStored(op.at("state").as_str().unwrap_or("?").to_string()),
         Err(error) => Imported::Failed(error.to_string()),
     }
 }
@@ -705,10 +786,14 @@ pub fn import_all(
             Action::Unchanged(_) => Imported::Unchanged,
             Action::Refuse(reason) => Imported::Refused(reason.clone()),
             Action::Add | Action::Replace(_) => {
-                let Some(memory) = ensure_import_service(&mut service, &item.project, journal, &index, backend_for)?
-                else {
-                    continue;
-                };
+                let memory = ensure_import_service(
+                    &mut service,
+                    &item.project,
+                    journal,
+                    &index,
+                    backend_for,
+                )?;
+                let Some(memory) = memory else { continue };
                 classify_import_outcome(&item.action, import_one(memory, item))
             }
         };

@@ -8,10 +8,11 @@
 //! Requests (`release_gate_api.py`): `gates.define` `{id, checks, fixture_hash}`, `gates.compare`
 //! `{gate_id, baseline, candidate}`, `gates.history` `{gate_id}`, `gates.list` `{}`.
 
+use crate::json_ext::JsonExt;
 use kernel::store::DocumentStore;
 use kernel_apis::store::read_versioned;
 use kernel_apis::util::Clock;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::sync::{Arc, Mutex};
 
 const MAX_CHECKS: usize = 256;
@@ -51,7 +52,7 @@ fn valid_variant(value: &str) -> bool {
         && jsrt::utf16::len(value) <= 256
 }
 
-fn plain_object<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Map<String, Value>, String> {
+fn plain_object<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Map, String> {
     value
         .and_then(Value::as_object)
         .ok_or_else(|| format!("{name} must be a JSON object"))
@@ -115,24 +116,24 @@ fn gate_digest(id: &str, checks: &[(String, bool)], fixture_hash: &str) -> Strin
 }
 
 fn gate_checks(gate: &Value) -> Vec<(String, bool)> {
-    gate["checks"]
+    gate.at("checks")
         .as_array()
         .into_iter()
         .flatten()
         .map(|check| {
             (
-                check["name"].as_str().unwrap_or_default().to_string(),
-                check["required"].as_bool().unwrap_or(false),
+                check.at("name").as_str().unwrap_or_default().to_string(),
+                check.at("required").as_bool().unwrap_or(false),
             )
         })
         .collect()
 }
 
 fn validate_run_results(
-    supplied: &Map<String, Value>,
+    supplied: &Map,
     checks: &[(String, bool)],
     name: &str,
-) -> Result<Map<String, Value>, String> {
+) -> Result<Map, String> {
     for (check, outcome) in supplied {
         if !checks.iter().any(|(known, _)| known == check) {
             return Err(format!(
@@ -143,7 +144,7 @@ fn validate_run_results(
             return Err(format!("{name}.results.{check} must be passed, failed, or missing"));
         }
     }
-    let results: Map<String, Value> = checks
+    let results: Map = checks
         .iter()
         .map(|(check, _)| {
             (
@@ -179,15 +180,15 @@ fn run_field(value: Option<&Value>, name: &str, gate: &Value) -> Result<Value, S
 
 fn check_fixture_mismatches(gate: &Value, baseline: &Value, candidate: &Value, reasons: &mut Vec<String>) -> bool {
     let mut blocked = false;
-    let gate_hash = gate["fixture_hash"].as_str().unwrap_or_default();
+    let gate_hash = gate.at("fixture_hash").as_str().unwrap_or_default();
     for (label, run) in [("baseline", baseline), ("candidate", candidate)] {
-        let hash = run["fixture_hash"].as_str().unwrap_or_default();
+        let hash = run.at("fixture_hash").as_str().unwrap_or_default();
         if hash != gate_hash {
             blocked = true;
             reasons.push(format!(
                 "Fixture mismatch: {label} {} ran against {hash}, gate {} requires {gate_hash}",
-                run["variant"].as_str().unwrap_or_default(),
-                gate["id"].as_str().unwrap_or_default(),
+                run.at("variant").as_str().unwrap_or_default(),
+                gate.at("id").as_str().unwrap_or_default(),
             ));
         }
     }
@@ -236,8 +237,8 @@ fn judge(gate: &Value, baseline: &Value, candidate: &Value) -> (bool, Vec<String
     let mut blocked = check_fixture_mismatches(gate, baseline, candidate, &mut reasons);
     let (mut regressions, mut improvements) = (Vec::new(), Vec::new());
     for (check, required) in gate_checks(gate) {
-        let before = baseline["results"][&check].as_str().unwrap_or("missing");
-        let after = candidate["results"][&check].as_str().unwrap_or("missing");
+        let before = baseline.at("results").at(&check).as_str().unwrap_or("missing");
+        let after = candidate.at("results").at(&check).as_str().unwrap_or("missing");
         blocked |= judge_check(
             &check,
             required,
@@ -253,7 +254,7 @@ fn judge(gate: &Value, baseline: &Value, candidate: &Value) -> (bool, Vec<String
             0,
             format!(
                 "Every required check passed in candidate {}",
-                candidate["variant"].as_str().unwrap_or_default()
+                candidate.at("variant").as_str().unwrap_or_default()
             ),
         );
     }
@@ -268,7 +269,7 @@ fn string_or_null(value: Option<&Value>) -> bool {
     value.is_some_and(|v| v.is_null() || nonempty_string(Some(v)))
 }
 
-fn only(map: &Map<String, Value>, keys: &[&str]) -> bool {
+fn only(map: &Map, keys: &[&str]) -> bool {
     map.keys().all(|key| keys.contains(&key.as_str()))
 }
 
@@ -282,7 +283,7 @@ fn valid_gate(gate: &Value) -> bool {
         &["id", "checks", "fixture_hash", "digest", "defined_at", "defined_by"],
     ) && ["id", "fixture_hash", "digest"]
         .iter()
-        .all(|key| nonempty_string(map.get(*key)))
+        .all(|key| nonempty_string(map.get(key)))
         && map.get("defined_at").is_some_and(Value::is_number)
         && string_or_null(map.get("defined_by"))
         && map.get("checks").and_then(Value::as_array).is_some_and(|checks| {
@@ -324,7 +325,7 @@ fn valid_change(change: &Value) -> bool {
     })
 }
 
-fn valid_attempt_metadata(map: &Map<String, Value>) -> bool {
+fn valid_attempt_metadata(map: &Map) -> bool {
     only(
         map,
         &[
@@ -342,18 +343,18 @@ fn valid_attempt_metadata(map: &Map<String, Value>) -> bool {
         ],
     ) && ["id", "gate_id", "gate_digest"]
         .iter()
-        .all(|key| nonempty_string(map.get(*key)))
+        .all(|key| nonempty_string(map.get(key)))
         && map.get("at").is_some_and(Value::is_number)
         && string_or_null(map.get("requester_task_id"))
 }
 
-fn valid_change_list(map: &Map<String, Value>, key: &str) -> bool {
+fn valid_change_list(map: &Map, key: &str) -> bool {
     map.get(key)
         .and_then(Value::as_array)
         .is_some_and(|list| list.iter().all(valid_change))
 }
 
-fn valid_attempt_outcome(map: &Map<String, Value>) -> bool {
+fn valid_attempt_outcome(map: &Map) -> bool {
     map.get("decision")
         .and_then(Value::as_str)
         .is_some_and(|d| d == "passed" || d == "blocked")
@@ -435,14 +436,14 @@ impl ReleaseGateModule {
         if !valid_document(&saved) {
             return Err("Invalid release gate document".into());
         }
-        for gate in saved["gates"].as_array().into_iter().flatten() {
-            let id = gate["id"].as_str().unwrap_or_default();
-            if gate["digest"]
-                != gate_digest(
+        for gate in saved.at("gates").as_array().into_iter().flatten() {
+            let id = gate.at("id").as_str().unwrap_or_default();
+            if gate.at("digest").as_str()
+                != Some(gate_digest(
                     id,
                     &gate_checks(gate),
-                    gate["fixture_hash"].as_str().unwrap_or_default(),
-                )
+                    gate.at("fixture_hash").as_str().unwrap_or_default(),
+                ).as_str())
             {
                 return Err(format!("Release gate {id} definition does not match its digest"));
             }
@@ -472,15 +473,15 @@ impl ReleaseGateModule {
     }
 
     fn find_gate(document: &Value, id: &str) -> Result<Value, String> {
-        document["gates"]
+        document.at("gates")
             .as_array()
-            .and_then(|gates| gates.iter().find(|gate| gate["id"] == id))
+            .and_then(|gates| gates.iter().find(|gate| gate.at("id").as_str() == Some(id)))
             .cloned()
             .ok_or_else(|| format!("Unknown release gate: {id}"))
     }
 
     fn push_document_entry(document: &mut Value, key: &str, entry: Value) {
-        if let Some(entries) = document[key].as_array_mut() {
+        if let Some(entries) = document.get_mut(key).and_then(Value::as_array_mut) {
             entries.push(entry);
         }
     }
@@ -489,7 +490,7 @@ impl ReleaseGateModule {
         let Ok(existing) = Self::find_gate(document, id) else {
             return Ok(None);
         };
-        if existing["digest"] != digest {
+        if existing.at("digest").as_str() != Some(digest) {
             return Err(format!(
                 "Release gate {id} is already defined with different content and cannot be changed"
             ));
@@ -497,7 +498,7 @@ impl ReleaseGateModule {
         Ok(Some(existing))
     }
 
-    fn define_gate(&self, payload: &Map<String, Value>, caller: Option<&str>, now: i64) -> Result<Value, String> {
+    fn define_gate(&self, payload: &Map, caller: Option<&str>, now: i64) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["id", "checks", "fixture_hash"])?;
         let id = gate_id_field(payload.get("id"), "id")?;
         let checks = checks_field(payload.get("checks"))?;
@@ -522,7 +523,7 @@ impl ReleaseGateModule {
         Ok(gate)
     }
 
-    fn parse_compare_runs(payload: &Map<String, Value>, gate: &Value) -> Result<(Value, Value), String> {
+    fn parse_compare_runs(payload: &Map, gate: &Value) -> Result<(Value, Value), String> {
         let baseline = run_field(payload.get("baseline"), "baseline", gate)?;
         let candidate = run_field(payload.get("candidate"), "candidate", gate)?;
         Ok((baseline, candidate))
@@ -532,19 +533,19 @@ impl ReleaseGateModule {
         let (blocked, reasons, regressions, improvements) = judge(gate, &baseline, &candidate);
         json!({
             "id": format!("gate-attempt-{}", (self.ids)()),
-            "gate_id": gate["id"], "gate_digest": gate["digest"], "at": now, "requester_task_id": caller,
+            "gate_id": gate.at("id"), "gate_digest": gate.at("digest"), "at": now, "requester_task_id": caller,
             "baseline": baseline, "candidate": candidate,
             "decision": if blocked { "blocked" } else { "passed" },
             "reasons": reasons, "regressions": regressions, "improvements": improvements,
         })
     }
 
-    fn compare_gate(&self, payload: &Map<String, Value>, caller: Option<&str>, now: i64) -> Result<Value, String> {
+    fn compare_gate(&self, payload: &Map, caller: Option<&str>, now: i64) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["gate_id", "baseline", "candidate"])?;
         let gate_id = gate_id_field(payload.get("gate_id"), "gate_id")?;
         let mut guard = jsrt::sync::lock(&self.state);
         let state = self.ready(&mut guard)?;
-        if state.document["attempts"].as_array().map_or(0, Vec::len) >= MAX_ATTEMPTS {
+        if state.document.at("attempts").as_array().map_or(0, Vec::len) >= MAX_ATTEMPTS {
             return Err(format!("Release gate history is full ({MAX_ATTEMPTS} attempts)"));
         }
         let gate = Self::find_gate(&state.document, &gate_id)?;
@@ -556,34 +557,34 @@ impl ReleaseGateModule {
         Ok(attempt)
     }
 
-    fn gate_history(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn gate_history(&self, payload: &Map) -> Result<Value, String> {
         jsrt::payload::fields(payload, &["gate_id"])?;
         let gate_id = gate_id_field(payload.get("gate_id"), "gate_id")?;
         let mut guard = jsrt::sync::lock(&self.state);
         let state = self.ready(&mut guard)?;
         let gate = Self::find_gate(&state.document, &gate_id)?;
-        let attempts: Vec<Value> = state.document["attempts"]
+        let attempts: Vec<Value> = state.document.at("attempts")
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|attempt| attempt["gate_id"] == gate_id.as_str())
+            .filter(|attempt| attempt.at("gate_id").as_str() == Some(gate_id.as_str()))
             .cloned()
             .collect();
         Ok(json!({"gate": gate, "attempts": attempts}))
     }
 
-    fn list_gates(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    fn list_gates(&self, payload: &Map) -> Result<Value, String> {
         jsrt::payload::fields(payload, &[])?;
         let mut guard = jsrt::sync::lock(&self.state);
         let state = self.ready(&mut guard)?;
-        Ok(json!({"gates": state.document["gates"]}))
+        Ok(json!({"gates": state.document.at("gates")}))
     }
 
     /// Serves one `gates.*` request from `caller` (a task id, `None` for the root) at time `now`.
     pub fn handle_at(
         &self,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         caller: Option<&str>,
         now: i64,
     ) -> Result<Value, String> {

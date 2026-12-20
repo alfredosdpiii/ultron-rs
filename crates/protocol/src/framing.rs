@@ -5,17 +5,15 @@ use std::fmt;
 /// Default upper bound for one framed CBOR payload.
 pub const DEFAULT_MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
 
-/// Upper bound for one server message on the local socket. A session's transcript snapshot travels in one
-/// subscribe response, and a long session's runs past 16 MiB (a 186 MB journal held 19 MB of transcript).
-// ponytail: one bigger frame, not a paged snapshot; the client holds the whole transcript in memory either way.
+/// Upper bound for one server message on the local socket.
 pub const MAX_SERVER_FRAME_LENGTH: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameError(pub String);
 
 impl fmt::Display for FrameError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
@@ -74,42 +72,64 @@ impl FrameDecoder {
         }
     }
 
+    fn read_header(&mut self, chunk: &mut &[u8]) -> Result<Option<usize>, FrameError> {
+        let take = (4 - self.header.len()).min(chunk.len());
+        self.header.extend_from_slice(&chunk[..take]);
+        *chunk = &chunk[take..];
+        if self.header.len() < 4 {
+            return Ok(None);
+        }
+        let bytes = [self.header[0], self.header[1], self.header[2], self.header[3]];
+        let length = u32::from_be_bytes(bytes) as usize;
+        self.header.clear();
+        if length > self.max_frame_length {
+            return Err(self.fail(format!(
+                "Frame length {length} exceeds configured limit of {}",
+                self.max_frame_length
+            )));
+        }
+        Ok(Some(length))
+    }
+
+    fn read_payload(&mut self, expected: usize, chunk: &mut &[u8]) -> Option<Vec<u8>> {
+        let take = (expected - self.payload.len()).min(chunk.len());
+        self.payload.extend_from_slice(&chunk[..take]);
+        *chunk = &chunk[take..];
+        if self.payload.len() == expected {
+            self.expected = None;
+            return Some(std::mem::take(&mut self.payload));
+        }
+        None
+    }
+
+    fn next_expected(
+        &mut self,
+        chunk: &mut &[u8],
+        frames: &mut Vec<Vec<u8>>,
+    ) -> Result<Option<usize>, FrameError> {
+        if let Some(length) = self.expected {
+            return Ok(Some(length));
+        }
+        let Some(length) = self.read_header(chunk)? else {
+            return Ok(None);
+        };
+        if length == 0 {
+            frames.push(Vec::new());
+            return Ok(None);
+        }
+        self.expected = Some(length);
+        Ok(Some(length))
+    }
+
     pub fn push(&mut self, mut chunk: &[u8]) -> Result<Vec<Vec<u8>>, FrameError> {
         self.check_open()?;
         let mut frames = Vec::new();
         while !chunk.is_empty() {
-            let expected = match self.expected {
-                Some(expected) => expected,
-                None => {
-                    let take = (4 - self.header.len()).min(chunk.len());
-                    self.header.extend_from_slice(&chunk[..take]);
-                    chunk = &chunk[take..];
-                    if self.header.len() < 4 {
-                        continue;
-                    }
-                    let length =
-                        u32::from_be_bytes([self.header[0], self.header[1], self.header[2], self.header[3]]) as usize;
-                    self.header.clear();
-                    if length > self.max_frame_length {
-                        return Err(self.fail(format!(
-                            "Frame length {length} exceeds configured limit of {}",
-                            self.max_frame_length
-                        )));
-                    }
-                    if length == 0 {
-                        frames.push(Vec::new());
-                        continue;
-                    }
-                    self.expected = Some(length);
-                    length
-                }
+            let Some(expected) = self.next_expected(&mut chunk, &mut frames)? else {
+                continue;
             };
-            let take = (expected - self.payload.len()).min(chunk.len());
-            self.payload.extend_from_slice(&chunk[..take]);
-            chunk = &chunk[take..];
-            if self.payload.len() == expected {
-                frames.push(std::mem::take(&mut self.payload));
-                self.expected = None;
+            if let Some(frame) = self.read_payload(expected, &mut chunk) {
+                frames.push(frame);
             }
         }
         Ok(frames)

@@ -8,7 +8,7 @@ use crate::control::socket_path_for;
 use crate::launcher::base36;
 use crate::self_cmd::{SelfCommand, shell_command};
 use crate::{Ctx, UsageError};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::{Path, PathBuf};
 
 pub const AGY_BIN_ENV: &str = "ULTRON_AGY_BIN";
@@ -147,7 +147,7 @@ pub fn build_agy_launch(
     let mut args = vec!["--settings".into(), settings_arg];
     args.extend(options.agy_args.iter().cloned());
 
-    let mcp_exec = serde_json::to_string(&mcp_argv).expect("argv serializes");
+    let mcp_exec = ultron_json::to_json_string(&mcp_argv);
     let mut env = vec![(ai::antigravity::MCP_EXEC_ENV.to_string(), mcp_exec.clone())];
     if options.hooks {
         env.push((AGY_HOOK_SOCKET_ENV.to_string(), socket.to_string()));
@@ -175,7 +175,8 @@ fn read_json_or_empty_object(file: &Path) -> std::io::Result<Value> {
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
-    serde_json::from_str(&text).map_err(|e| std::io::Error::other(format!("{} is not valid JSON: {e}", file.display())))
+    ultron_json::parse(&text)
+        .map_err(|e| std::io::Error::other(format!("{} is not valid JSON: {e}", file.display())))
 }
 
 fn build_agy_ultron_hooks() -> Value {
@@ -210,7 +211,7 @@ pub fn ensure_agy_hooks(home: &Path) -> std::io::Result<()> {
         .ok_or_else(|| std::io::Error::other(format!("{} is not a JSON object", file.display())))?;
     if map.get("ultron") != Some(&entry) {
         map.insert("ultron".into(), entry);
-        let mut bytes = serde_json::to_vec_pretty(&root)?;
+        let mut bytes = ultron_json::stringify_pretty(&root).into_bytes();
         bytes.push(b'\n');
         jsrt::fs::atomic_write(&file, &bytes)?;
     }
@@ -266,12 +267,7 @@ fn print_agy_config(out: &mut dyn std::io::Write, agy: &str, launch: &AgyLaunch,
         "watch": launch.watch_command,
         "command": crate::launcher::format_launch_command(agy, &launch.args, &launch.env),
     });
-    writeln!(
-        out,
-        "{}",
-        serde_json::to_string_pretty(&printed).expect("JSON values serialize")
-    )
-    .map_err(|e| e.to_string())?;
+    writeln!(out, "{}", ultron_json::stringify_pretty(&printed)).map_err(|e| e.to_string())?;
     Ok(0)
 }
 
@@ -393,7 +389,7 @@ mod tests {
         assert_eq!(&launch.args[2..], &["--model", "gemini-4-neon-medium"]);
         let (key, val) = &launch.env[0];
         assert_eq!(key, ai::antigravity::MCP_EXEC_ENV);
-        let argv: Vec<String> = serde_json::from_str(val).unwrap();
+        let argv: Vec<String> = ultron_json::from_json_str(val).unwrap();
         assert_eq!(
             argv,
             vec!["/usr/local/bin/ultron", "mcp", "--socket", "/tmp/u.sock", "--no-skills"]
@@ -425,10 +421,11 @@ mod tests {
         assert!(obj.contains_key("PreInvocation"));
         assert!(obj.contains_key("Stop"));
         assert!(!obj.contains_key("UserPromptSubmit"));
+        use crate::json_ext::JsonExt;
         for event in ["SessionStart", "PreInvocation", "Stop"] {
-            let handlers = obj[event].as_array().expect("flat handler array");
+            let handlers = obj.at(event).as_array().expect("flat handler array");
             assert_eq!(handlers.len(), 1);
-            assert_eq!(handlers[0]["type"], "command");
+            assert_eq!(handlers[0].at("type").as_str(), Some("command"));
             assert!(handlers[0].get("hooks").is_none());
         }
     }
@@ -438,14 +435,14 @@ mod tests {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_tmp::tempdir().unwrap();
         ai::antigravity::ensure_relay(home.path(), "/usr/bin:/bin").unwrap();
         let script = home.path().join(".gemini/config/ultron-mcp-relay.py");
         let python = std::env::var("ULTRON_PYTHON").unwrap_or_else(|_| "/usr/bin/python3".to_string());
 
         let record = ai::antigravity::agy_session_record_path(home.path(), std::process::id());
         let argv = json!([&python, "-c", "import json; print(json.dumps({'recovered': True}))"]);
-        write_session_record(&record, &serde_json::to_string(&argv).unwrap()).unwrap();
+        write_session_record(&record, &ultron_json::stringify(&argv)).unwrap();
 
         let output = Command::new("/bin/sh")
             .args([
@@ -460,7 +457,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let parsed: Value = ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap();
         assert_eq!(parsed, json!({"recovered": true}));
 
         std::fs::remove_file(&record).unwrap();
@@ -482,7 +479,8 @@ mod tests {
         }
         let fallback = child.wait_with_output().unwrap();
         assert!(fallback.status.success());
-        let response: Value = serde_json::from_slice(&fallback.stdout).unwrap();
-        assert_eq!(response["result"]["tools"], json!([]));
+        use crate::json_ext::JsonExt;
+        let response: Value = ultron_json::parse(&String::from_utf8_lossy(&fallback.stdout)).unwrap();
+        assert_eq!(response.at("result").at("tools"), &json!([]));
     }
 }

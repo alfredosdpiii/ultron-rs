@@ -13,7 +13,7 @@ use std::time::Duration;
 use ai::Tool;
 use durable::ConversationId;
 use kernel::{ExecutionResult, HostHandler, Kernel, Signal, Status};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 use harness::chat::{CellCall, CellExecutor, CellProgress, CellResult};
 use harness::scheduler::Cancel;
@@ -90,7 +90,7 @@ struct CellHandler {
 }
 
 impl HostHandler for CellHandler {
-    fn handle(&self, kind: &str, payload: Map<String, Value>, signal: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, payload: Map, signal: &Signal) -> Result<Value, String> {
         if kind == "cell.output" {
             let text = payload
                 .get("text")

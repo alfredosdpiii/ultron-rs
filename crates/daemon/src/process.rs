@@ -5,9 +5,21 @@
 //! role is the first two arguments instead (`ultron __internal <role> ...`), which no descendant inherits.
 
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use proc_shim::command::{Child, Command, ExitStatus, Stdio};
 
-pub use rustix::process::Signal;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Signal {
+    Int = 2,
+    Kill = 9,
+    Term = 15,
+}
+
+impl Signal {
+    pub const INT: Self = Self::Int;
+    pub const KILL: Self = Self::Kill;
+    pub const TERM: Self = Self::Term;
+}
 
 pub const INTERNAL_EXE_ENV: &str = "ULTRON_INTERNAL_EXE";
 
@@ -65,7 +77,6 @@ pub const AGENT_MARKERS: [(&str, &str); 2] = [("PI_CODING_AGENT", "true"), ("AI_
 /// Spawn a detached internal process in its own process group; output is discarded unless
 /// `ULTRON_DEBUG_INTERNAL=1`. It runs with [`AGENT_MARKERS`] (under `env`, which wins as `options.env` does).
 pub fn spawn(role: Role, args: &[String], env: &[(String, String)]) -> std::io::Result<Child> {
-    use std::os::unix::process::CommandExt;
     let debug = std::env::var(config::env::DEBUG_INTERNAL_ENV).as_deref() == Ok("1");
     let mut command = Command::new(executable());
     command
@@ -82,7 +93,7 @@ pub fn spawn(role: Role, args: &[String], env: &[(String, String)]) -> std::io::
     Ok(child)
 }
 
-pub fn watch(mut child: Child) -> std::sync::mpsc::Receiver<Option<std::process::ExitStatus>> {
+pub fn watch(mut child: Child) -> std::sync::mpsc::Receiver<Option<ExitStatus>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait().ok());
@@ -90,8 +101,11 @@ pub fn watch(mut child: Child) -> std::sync::mpsc::Receiver<Option<std::process:
     rx
 }
 
-pub fn kill(pid: u32, signal: rustix::process::Signal) -> bool {
-    rustix::process::Pid::from_raw(pid as i32).is_some_and(|pid| rustix::process::kill_process(pid, signal).is_ok())
+pub fn kill(pid: u32, signal: Signal) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .filter(|&raw| raw > 0)
+        .is_some_and(|raw| proc_shim::kill(raw, signal as i32).is_ok())
 }
 
 /// `traceStartup(label)` from this process (`ULTRON_STARTUP_TRACE`; nothing when unset).

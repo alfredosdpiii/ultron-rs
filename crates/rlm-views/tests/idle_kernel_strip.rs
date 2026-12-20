@@ -5,18 +5,19 @@
 
 use rlm_views::graph::render_kernel_strip;
 use rlm_views::visualizer::{RlmSnapshot, RlmStyle, parse_pool};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 #[test]
-fn interactive_idle_session_kernel_strip_shows_no_live_kernel_like_ts() {
-    let fixture: Value = serde_json::from_str(include_str!("../../lanes/fixtures/idle-pool.json")).unwrap();
-    let idle = &fixture["idle"];
+fn idle_kernel_strip_matches_ts() {
+    let fixture: Value =
+        ultron_json::parse(include_str!("../../lanes/fixtures/idle-pool.json")).unwrap();
+    let idle = fixture.get("idle").unwrap();
     let snapshot = RlmSnapshot {
-        pool: parse_pool(&idle["stats"]),
+        pool: parse_pool(idle.get("stats").unwrap()),
         ..RlmSnapshot::default()
     };
     assert_eq!(
         render_kernel_strip(&snapshot, 80, &RlmStyle::plain()).as_deref(),
-        idle["strip"].as_str()
+        idle.get("strip").and_then(Value::as_str)
     );
 }

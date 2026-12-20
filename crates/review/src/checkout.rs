@@ -10,7 +10,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use regex::Regex;
+use ultron_regex::Regex;
 
 use crate::github::{Error, PullRef};
 use crate::promotion::{CommitMessage, parse_commits};
@@ -37,10 +37,7 @@ pub struct PullHeads {
 }
 
 pub fn random_hex(n: usize) -> String {
-    use ring::rand::SecureRandom;
-    let mut bytes = vec![0u8; n];
-    let _ = ring::rand::SystemRandom::new().fill(&mut bytes);
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    ultron_hash::random_hex(n)
 }
 
 pub fn make_private_dir(dir: &str) -> std::io::Result<()> {

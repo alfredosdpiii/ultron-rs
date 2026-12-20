@@ -14,12 +14,13 @@
 //! host that lists them beside the typed agents', and steers their lanes (and typed agents' lanes) through
 //! [`LaneSteer`].
 
+use crate::json_ext::JsonExt;
 use delegation::host::Delegation;
 use durable::{ConversationId, Cursor, TaskId, TaskOutcome, TaskQuery, TaskState};
 use harness::chat::ChatHarness;
 use harness::chat::children::{CHILD_KIND, ChildInput};
 use kernel_apis::{ApiModule, FamilyModule, Request, TaskHost};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, OnceLock};
 
 /// Queue a steering message into a lane's running conversation; false when the lane has no live run.
@@ -34,7 +35,7 @@ fn subagent_of_lane(lane: &str, delegation: &Delegation) -> Option<String> {
         .tasks()
         .ok()?
         .iter()
-        .any(|task| task["id"].as_str() == Some(id));
+        .any(|task| task.at("id").as_str() == Some(id));
     known.then(|| id.to_string())
 }
 
@@ -100,7 +101,7 @@ impl SessionTasks<'_> {
             .tasks()
             .ok()?
             .into_iter()
-            .find(|task| task["id"].as_str() == Some(task_id))
+            .find(|task| task.at("id").as_str() == Some(task_id))
     }
 }
 
@@ -124,7 +125,7 @@ impl TaskHost for SessionTasks<'_> {
     fn tasks(&self) -> Result<Vec<Value>, String> {
         let mut tasks = self.host.tasks()?;
         for task in self.delegation.tasks()? {
-            if !tasks.iter().any(|known| known["id"] == task["id"]) {
+            if !tasks.iter().any(|known| known.at("id") == task.at("id")) {
                 tasks.push(task);
             }
         }
@@ -181,12 +182,12 @@ pub fn conversation_transcript(chat: &ChatHarness, conversation_id: Conversation
         .ok()?
         .iter()
         .filter_map(|entry| entry.model.as_ref()?.first().cloned())
-        .filter(|message| matches!(message["role"].as_str(), Some("user" | "assistant" | "toolResult")))
+        .filter(|message| matches!(message.at("role").as_str(), Some("user" | "assistant" | "toolResult")))
         .collect();
     let busy = chat
         .live(conversation.id)
         .ok()
-        .is_some_and(|live| !live["run"].is_null());
+        .is_some_and(|live| !live.at("run").is_null());
     Some((messages, busy))
 }
 
@@ -208,8 +209,8 @@ pub fn child_task(chat: &ChatHarness, lane: &str) -> Option<(TaskId, ChildInput,
         loop {
             let page = tx.scan_tasks(&query, 256, cursor.as_ref())?;
             for task in page.items {
-                if task.input["name"].as_str() == Some(lane)
-                    && let Ok(input) = serde_json::from_value::<ChildInput>(task.input.clone())
+                if task.input.at("name").as_str() == Some(lane)
+                    && let Ok(input) = <ChildInput as ultron_json::JsonDecode>::from_json(&task.input.clone())
                 {
                     return Ok(Some((task.id, input, task.state)));
                 }
@@ -227,7 +228,7 @@ pub fn child_task(chat: &ChatHarness, lane: &str) -> Option<(TaskId, ChildInput,
 /// The conversation a child task owns: the checkpoint's while it runs, the receipt's once it answered, else the
 /// conversation created for it.
 pub fn child_conversation(chat: &ChatHarness, task: TaskId, state: &TaskState) -> Option<ConversationId> {
-    let from = |value: &Value| value["conversation"].as_u64().map(ConversationId);
+    let from = |value: &Value| value.at("conversation").as_u64().map(ConversationId);
     let known = match state {
         TaskState::Running { checkpoint }
         | TaskState::Pending { checkpoint }

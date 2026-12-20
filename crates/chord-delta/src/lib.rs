@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Chord delta operations over JSON: validation, application, and the wire codec.
 //!
 //! Port of `packages/chord/src/delta/index.ts` from earendil-works/pi (MIT); the pinned revision is recorded in
@@ -13,12 +15,13 @@
 //!   the upstream contract.
 
 mod diff;
+mod ordered;
 mod tracker;
 
 pub use diff::diff_revisions;
 pub use tracker::{Draft, Prepared, Tracker, overlap};
 
-use serde_json::Value;
+use ultron_json::{JsonMap, JsonValue as Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -310,7 +313,10 @@ impl Op {
             Op::Splice(_, index, remove, items) => {
                 vec![Value::from(*index), Value::from(*remove), Value::Array(items.clone())]
             }
-            Op::Move(_, permutation) => vec![Value::from(permutation.clone())],
+            Op::Move(_, permutation) => {
+                let items = permutation.iter().map(|&idx| Value::from(idx)).collect();
+                vec![Value::Array(items)]
+            }
         }
     }
 }
@@ -329,18 +335,24 @@ pub fn apply_immutable(root: &Value, ops: &[Op]) -> Result<Value> {
 }
 
 /// Apply ordered batches without changing `root`, returning only the final value.
-pub fn apply_immutable_batches<'a>(root: &Value, batches: impl IntoIterator<Item = &'a [Op]>) -> Result<Value> {
-    // ponytail: clones the whole root once per call; move to a structurally shared tree if replay cost shows up.
+fn check_op_copy_walk(root: &Value, op: &Op) -> Result<()> {
+    match op {
+        Op::Replace(_) => Ok(()),
+        Op::Splice(path, ..) | Op::Move(path, _) => check_copy_walk(root, path),
+        Op::Set(path, _) | Op::Delete(path) | Op::Append(path, _) | Op::Trim(path, _) => {
+            check_copy_walk(root, &path[..path.len().saturating_sub(1)])
+        }
+    }
+}
+
+pub fn apply_immutable_batches<'a>(
+    root: &Value,
+    batches: impl IntoIterator<Item = &'a [Op]>,
+) -> Result<Value> {
     let mut result = root.clone();
     for ops in batches {
         for op in ops {
-            match op {
-                Op::Replace(_) => {}
-                Op::Splice(path, ..) | Op::Move(path, _) => check_copy_walk(&result, path)?,
-                Op::Set(path, _) | Op::Delete(path) | Op::Append(path, _) | Op::Trim(path, _) => {
-                    check_copy_walk(&result, &path[..path.len().saturating_sub(1)])?;
-                }
-            }
+            check_op_copy_walk(&result, op)?;
             apply_op(&mut result, op.clone())?;
         }
     }
@@ -387,7 +399,9 @@ fn resolve_mut<'a>(root: &'a mut Value, path: &[Seg]) -> Result<&'a mut Value> {
     let mut node = root;
     for seg in path {
         node = match (node, seg) {
-            (Value::Array(items), Seg::Index(index)) => items.get_mut(*index).ok_or_else(|| path_error(path))?,
+            (Value::Array(items), Seg::Index(index)) => {
+                items.get_mut(*index).ok_or_else(|| path_error(path))?
+            }
             (Value::Array(_), Seg::Key(key)) => return Err(DeltaError::UnsafePath(key.clone())),
             (Value::Object(map), seg) => map.get_mut(seg.key().as_ref()).ok_or_else(|| path_error(path))?,
             _ => return Err(path_error(path)),
@@ -407,7 +421,13 @@ enum Leaf {
     Trim(usize),
 }
 
-fn apply_splice(root: &mut Value, path: &[Seg], index: usize, remove: usize, items: Vec<Value>) -> Result<()> {
+fn apply_splice(
+    root: &mut Value,
+    path: &[Seg],
+    index: usize,
+    remove: usize,
+    items: Vec<Value>,
+) -> Result<()> {
     let Value::Array(target) = resolve_mut(root, path)? else {
         return Err(path_error(path));
     };
@@ -459,7 +479,7 @@ fn apply_array_leaf(items: &mut Vec<Value>, key: &Seg, path: &[Seg], leaf: Leaf)
     }
 }
 
-fn apply_object_leaf(map: &mut serde_json::Map<String, Value>, key: &Seg, path: &[Seg], leaf: Leaf) -> Result<()> {
+fn apply_object_leaf(map: &mut JsonMap, key: &Seg, path: &[Seg], leaf: Leaf) -> Result<()> {
     let key = key.key();
     match leaf {
         Leaf::Set(value) => {
@@ -467,7 +487,7 @@ fn apply_object_leaf(map: &mut serde_json::Map<String, Value>, key: &Seg, path: 
             Ok(())
         }
         Leaf::Delete => {
-            map.shift_remove(key.as_ref());
+            map.remove(key.as_ref());
             Ok(())
         }
         leaf => apply_leaf_slot(map.get_mut(key.as_ref()), path, leaf),
@@ -529,32 +549,42 @@ pub struct Encoder {
 }
 
 impl Encoder {
+    fn reset(&mut self) {
+        self.seen.clear();
+        self.ids.clear();
+        self.next_id = 0;
+    }
+
+    fn encode_path(&mut self, path: &Path, out: &mut Vec<Value>) -> Value {
+        if let Some(&id) = self.ids.get(path) {
+            return Value::from(id);
+        }
+        if self.seen.contains(path) {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.ids.insert(path.clone(), id);
+            let intern = vec![Value::from("#"), Value::from(id), path_json(path)];
+            out.push(Value::Array(intern));
+            return Value::from(id);
+        }
+        self.seen.insert(path.clone());
+        path_json(path)
+    }
+
     pub fn encode(&mut self, ops: &[Op]) -> Vec<Value> {
         let mut previous: Option<&Path> = None;
         let mut out = Vec::new();
         for op in ops {
             let Some(path) = op.path() else {
                 out.push(op.to_json());
-                self.seen.clear();
-                self.ids.clear();
-                self.next_id = 0;
+                self.reset();
                 previous = None;
                 continue;
             };
+
             let mut tuple = vec![Value::from(op.verb())];
             if previous != Some(path) {
-                if let Some(id) = self.ids.get(path) {
-                    tuple.push(Value::from(*id));
-                } else if self.seen.contains(path) {
-                    let id = self.next_id;
-                    self.next_id += 1;
-                    self.ids.insert(path.clone(), id);
-                    out.push(Value::Array(vec![Value::from("#"), Value::from(id), path_json(path)]));
-                    tuple.push(Value::from(id));
-                } else {
-                    self.seen.insert(path.clone());
-                    tuple.push(path_json(path));
-                }
+                tuple.push(self.encode_path(path, &mut out));
                 previous = Some(path);
             }
             tuple.extend(op.tail());
@@ -697,7 +727,7 @@ impl Decoder {
 
     fn decode_op(&mut self, value: &Value, previous: &mut Option<Path>) -> Result<Option<Op>> {
         validate_wire_op(value)?;
-        let op = value.as_array().map_or_default(Vec::as_slice);
+        let op = value.as_array().map_or(&[][..], Vec::as_slice);
         let verb = op[0].as_str().unwrap_or_default();
         if verb == "#" {
             let id = non_negative_int(&op[1]).unwrap_or(usize::MAX);

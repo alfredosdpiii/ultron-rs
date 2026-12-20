@@ -5,6 +5,7 @@
 //! branch fork starts without them (session-journal's fork projection), and refinements follow the main lane's
 //! branch (`mainBranch`).
 
+use crate::json_ext::JsonExt;
 use crate::durable_store::SharedSession;
 use crate::services::{Branch, BranchSource, SessionDocument, SessionValues};
 use std::collections::HashSet;
@@ -15,11 +16,11 @@ use std::sync::Arc;
 pub struct ModuleDocument(pub SessionDocument);
 
 impl kernel::store::DocumentStore for ModuleDocument {
-    fn read(&self) -> Result<Option<serde_json::Value>, String> {
+    fn read(&self) -> Result<Option<ultron_json::JsonValue>, String> {
         kernel::store::DocumentStore::read(&self.0)
     }
 
-    fn write(&self, document: &serde_json::Value) -> Result<(), String> {
+    fn write(&self, document: &ultron_json::JsonValue) -> Result<(), String> {
         if kernel::store::DocumentStore::read(&self.0)?.as_ref() == Some(document) {
             return Ok(());
         }
@@ -31,12 +32,12 @@ impl kernel::store::DocumentStore for ModuleDocument {
 pub struct ModuleJobJournal(pub ModuleDocument);
 
 impl kernel::store::DocumentStore for ModuleJobJournal {
-    fn read(&self) -> Result<Option<serde_json::Value>, String> {
+    fn read(&self) -> Result<Option<ultron_json::JsonValue>, String> {
         kernel::store::DocumentStore::read(&self.0)
     }
 
-    fn write(&self, document: &serde_json::Value) -> Result<(), String> {
-        let empty = document["jobs"].as_array().is_some_and(Vec::is_empty);
+    fn write(&self, document: &ultron_json::JsonValue) -> Result<(), String> {
+        let empty = document.at("jobs").as_array().is_some_and(Vec::is_empty);
         if empty && kernel::store::DocumentStore::read(&self.0)?.is_none() {
             return Ok(());
         }
@@ -60,7 +61,7 @@ pub fn main_branch(values: &SessionValues) -> BranchSource {
             .branch_entries(session_journal::run::MAIN_LANE)
             .unwrap_or_default()
             .iter()
-            .filter_map(|entry| entry["id"].as_str().map(str::to_string))
+            .filter_map(|entry| entry.at("id").as_str().map(str::to_string))
             .collect();
         Branch {
             anchor,

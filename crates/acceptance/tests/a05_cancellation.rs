@@ -7,7 +7,7 @@ use crate::common;
 
 use common::{alive, kernel_in, null_handler, read_pids, run, wait_until};
 use kernel::{HostHandler, KernelError, Signal, Status};
-use serde_json::{Map, Value, json};
+use ultron_json::JsonMap as Map;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use std::time::Duration;
 /// Python cell: a child with a same-group grandchild and a setsid grandchild, the pids written to `pid_file`, then
 /// `wait`.
 fn process_tree_cell(pid_file: &Path, wait: &str) -> String {
-    let path = serde_json::to_string(pid_file).unwrap();
+    let path = ultron_json::to_json_string(&pid_file.display().to_string());
     [
         "import json, os, subprocess, sys",
         "child_code = '''",
@@ -54,7 +54,7 @@ impl Gate {
 }
 
 fn cancelling_a_cell_kills_its_tree_and_a_late_reply_does_not_revive_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let pid_file = dir.path().join("pids.json");
     let gate = Arc::new(Gate::default());
     let (signals, host_signal) = mpsc::channel::<Signal>();
@@ -62,7 +62,7 @@ fn cancelling_a_cell_kills_its_tree_and_a_late_reply_does_not_revive_it() {
     let late = gate.clone();
     let (signals, answered) = (Mutex::new(signals), Mutex::new(answered));
     // Delayed provider: answers only after the test opens the gate, ignoring the abort signal.
-    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map<String, Value>, signal: &Signal| {
+    let handler: Arc<dyn HostHandler> = Arc::new(move |_: &str, _: Map, signal: &Signal| {
         let _ = signals.lock().unwrap().send(signal.clone());
         late.wait();
         let _ = answered.lock().unwrap().send(());
@@ -93,7 +93,7 @@ fn cancelling_a_cell_kills_its_tree_and_a_late_reply_does_not_revive_it() {
 }
 
 fn shutdown_kills_the_tree_of_a_cell_blocked_in_synchronous_code() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let pid_file = dir.path().join("pids.json");
     let kernel = Arc::new(kernel_in(dir.path(), null_handler()));
     let cell_kernel = kernel.clone();

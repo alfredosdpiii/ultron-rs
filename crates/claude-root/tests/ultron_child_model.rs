@@ -126,7 +126,7 @@ fn claude_root_keep_children_default_to_the_subscription_model() {
 #[test]
 fn claude_root_server_learns_the_roots_model_from_root_model_or_a_subagents_child_model() {
     let strings = |args: &[&str]| args.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let resolve_args = |args: &[&str]| {
         let parsed = parse_mcp_args(&strings(args)).unwrap();
         resolve(&parsed, &|_| None, dir.path(), dir.path())
@@ -181,8 +181,9 @@ fn mcp_args(claude_args: &[&str], var: &dyn Fn(&str) -> Option<String>) -> Vec<S
         skip_permissions: Vec::new(),
         apis: None,
     });
-    let mcp: serde_json::Value = serde_json::from_str(&launch.files[0].1).unwrap();
-    serde_json::from_value(mcp["mcpServers"]["ultron"]["args"].clone()).unwrap()
+    use crate::common::JsonExt;
+    let mcp: ultron_json::JsonValue = ultron_json::parse(&launch.files[0].1).unwrap();
+    ultron_json::JsonDecode::from_json(mcp.at("mcpServers").at("ultron").at("args")).unwrap()
 }
 
 #[test]

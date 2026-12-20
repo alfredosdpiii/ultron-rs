@@ -30,7 +30,7 @@ use crate::hooks::HookEvent;
 use crate::mcp_protocol::{McpHandlers, McpPrompt, McpResource, serve};
 use crate::settings::ChildrenMode;
 use ai::AbortSignal;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::RunEnv;
 use session_journal::run::MAIN_LANE;
 use std::path::{Path, PathBuf};
@@ -138,14 +138,14 @@ pub struct Server {
     world: Arc<crate::shared_world::SharedWorld>,
 }
 
-fn object_field(request: &Map<String, Value>, key: &str) -> Map<String, Value> {
+fn object_field(request: &Map, key: &str) -> Map {
     match request.get(key) {
         Some(Value::Object(map)) => map.clone(),
         _ => Map::new(),
     }
 }
 
-fn string_field(request: &Map<String, Value>, key: &str) -> String {
+fn string_field(request: &Map, key: &str) -> String {
     match request.get(key) {
         None | Some(Value::Null) => String::new(),
         other => jsrt::value::string(other),
@@ -203,7 +203,7 @@ impl Server {
         Value::Object(status)
     }
 
-    fn control_inspect(&self, request: &Map<String, Value>) -> Result<Value, String> {
+    fn control_inspect(&self, request: &Map) -> Result<Value, String> {
         let inspect = string_field(request, "request");
         if !session_core::inspect::VIEWER_INSPECTIONS.contains(&inspect.as_str()) {
             return Err(format!("not a read-only inspection: {inspect}"));
@@ -227,7 +227,7 @@ impl Server {
         }
     }
 
-    fn control_child_lane(&self, request: &Map<String, Value>, error: &str) -> Result<String, String> {
+    fn control_child_lane(&self, request: &Map, error: &str) -> Result<String, String> {
         request
             .get("token")
             .and_then(Value::as_str)
@@ -235,7 +235,7 @@ impl Server {
             .ok_or_else(|| error.to_string())
     }
 
-    fn control_child_finish(&self, request: &Map<String, Value>) -> Result<Value, String> {
+    fn control_child_finish(&self, request: &Map) -> Result<Value, String> {
         let lane = self.control_child_lane(request, "rlm.finish: unknown subagent")?;
         let payload = object_field(request, "payload");
         let opened = self.runtime()?;
@@ -246,7 +246,7 @@ impl Server {
             .handle("rlm.finish", payload, &kernel::Signal::new())
     }
 
-    fn control_shared(&self, request: &Map<String, Value>) -> Result<Value, String> {
+    fn control_shared(&self, request: &Map) -> Result<Value, String> {
         let lane = self.control_child_lane(request, "the session's shared world: unknown subagent")?;
         let kind = request.get("kind").and_then(Value::as_str).unwrap_or_default();
         let payload = object_field(request, "payload");
@@ -258,7 +258,7 @@ impl Server {
         self.world.serve(Some(&name), kind, &payload)
     }
 
-    fn control_persona(&self, requested: &str, request: &Map<String, Value>) -> Result<Value, String> {
+    fn control_persona(&self, requested: &str, request: &Map) -> Result<Value, String> {
         let args = request.get("args").and_then(Value::as_str).unwrap_or("").to_string();
         let opened = self.runtime()?;
         let global = self.persona_on();
@@ -274,13 +274,13 @@ impl Server {
         json!({"cells": cells.1[start..].iter().map(CellRecord::to_json).collect::<Vec<_>>()})
     }
 
-    fn control_hook(&self, request: &Map<String, Value>) -> Result<Value, String> {
+    fn control_hook(&self, request: &Map) -> Result<Value, String> {
         let event = string_field(request, "event");
         let event = HookEvent::parse(&event).ok_or_else(|| format!("unknown hook event: {event}"))?;
         self.hook(event, &object_field(request, "input"))
     }
 
-    pub fn control(&self, request: Map<String, Value>) -> Result<Value, String> {
+    pub fn control(&self, request: Map) -> Result<Value, String> {
         let requested = request.get("op").and_then(Value::as_str).unwrap_or("");
         match requested {
             op::STATUS => Ok(self.status()),
@@ -315,7 +315,11 @@ impl Server {
             {
                 return json!({"events": text});
             }
-            let pending = crate::external_lane::async_pending(&opened.lane.stack, &opened.sink)["pending"] == true
+            use crate::json_ext::JsonExt;
+            let pending = crate::external_lane::async_pending(&opened.lane.stack, &opened.sink)
+                .at("pending")
+                .as_bool()
+                == Some(true)
                 || opened.schedules_pending();
             if !events && !pending {
                 let since = *idle_since.get_or_insert_with(Instant::now);
@@ -329,7 +333,7 @@ impl Server {
         }
     }
 
-    fn hook_user_prompt(&self, opened: &Opened, input: &Map<String, Value>) -> Value {
+    fn hook_user_prompt(&self, opened: &Opened, input: &Map) -> Value {
         let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
         if !self.args.child {
             let global = self.persona_on();
@@ -356,12 +360,13 @@ impl Server {
             (!contexts.is_empty()).then(|| contexts.join("\n\n")),
         );
         if let Some(notice) = notice {
-            answer["systemMessage"] = Value::String(notice);
+            use crate::json_ext::JsonExt;
+            answer.set("systemMessage", Value::String(notice));
         }
         answer
     }
 
-    fn hook_stop(&self, opened: &Opened, input: &Map<String, Value>) -> Value {
+    fn hook_stop(&self, opened: &Opened, input: &Map) -> Value {
         opened.root.end_turn();
         if self.args.child {
             return json!({});
@@ -377,7 +382,7 @@ impl Server {
     }
 
     /// Claude Code hook events: the hook command forwards its input here and prints what this returns.
-    fn hook(&self, event: HookEvent, input: &Map<String, Value>) -> Result<Value, String> {
+    fn hook(&self, event: HookEvent, input: &Map) -> Result<Value, String> {
         if let Some(answer) = self.herdr.before(event, input) {
             return Ok(answer);
         }
@@ -417,10 +422,11 @@ impl Server {
         let mut shown = jsrt::sync::lock(&self.shown_playbooks);
         let message =
             session_core::playbook_route::playbook_message(prompt, &rigor, &shown, jsrt::date::now_ms() as u64)?;
-        if let Some(name) = message["details"]["playbook"].as_str() {
+        use crate::json_ext::JsonExt;
+        if let Some(name) = message.at("details").at("playbook").as_str() {
             shown.push(name.to_string());
         }
-        message["content"].as_str().map(str::to_string)
+        message.at("content").as_str().map(str::to_string)
     }
 
     /// For external roots that do not receive `--system-prompt` (e.g. `ultron agy`, where `args.instructions` is
@@ -607,10 +613,11 @@ impl Server {
         if let Some(cell) = jsrt::sync::lock(&self.cells).1.iter_mut().find(|c| c.n == n) {
             cell.ended_at = Some(jsrt::date::now_ms());
             cell.status = if result.is_error { "error" } else { "ok" };
+            use crate::json_ext::JsonExt;
             cell.output = result
                 .content
                 .first()
-                .and_then(|p| p["text"].as_str())
+                .and_then(|p| p.at("text").as_str())
                 .map(|t| js_tail(t, 400));
         }
         let mut reply = Map::new();
@@ -636,8 +643,9 @@ impl McpHandlers for Handlers {
         self.0.args.instructions.then(|| self.0.mcp_instructions())
     }
     fn tools(&self) -> Vec<Value> {
+        use crate::json_ext::JsonExt;
         let mut input_schema = session_core::lane::rlm_tool().parameters;
-        input_schema["additionalProperties"] = json!(false);
+        input_schema.set("additionalProperties", json!(false));
         vec![json!({
             "name": "rlm",
             "title": "Ultron REPL",
@@ -648,9 +656,9 @@ impl McpHandlers for Handlers {
     fn call_tool(
         &self,
         _name: &str,
-        args: Map<String, Value>,
+        args: Map,
         signal: &AbortSignal,
-        _meta: Map<String, Value>,
+        _meta: Map,
     ) -> Result<Value, String> {
         Ok(match args.get("code") {
             Some(Value::String(code)) => self.0.run_cell(code, signal),
@@ -890,7 +898,7 @@ pub fn start(argv: &[String], ctx: &Ctx) -> Result<(Arc<Running>, Arc<Handlers>)
 
 /// `rootFinish`: the verdict goes to the parent server as `child.finish` with this server's token.
 fn root_finish(parent: Arc<Mutex<Option<ControlClient>>>, token: Option<String>) -> delegation::host::RootFinish {
-    Arc::new(move |payload: Map<String, Value>| {
+    Arc::new(move |payload: Map| {
         let mut parent = jsrt::sync::lock(&parent);
         let client = parent
             .as_mut()
@@ -906,7 +914,7 @@ fn root_finish(parent: Arc<Mutex<Option<ControlClient>>>, token: Option<String>)
 
 /// A subagent server's shared-world requests go to its parent server with its token (crate::shared_world).
 fn upstream(parent: Arc<Mutex<Option<ControlClient>>>, token: Option<String>) -> crate::shared_world::Upstream {
-    Arc::new(move |name: Option<&str>, kind: &str, payload: &Map<String, Value>| {
+    Arc::new(move |name: Option<&str>, kind: &str, payload: &Map| {
         let mut parent = jsrt::sync::lock(&parent);
         let client = parent
             .as_mut()
@@ -946,7 +954,7 @@ mod tests {
 
     #[test]
     fn claude_root_frame_model_names_the_claude_code_providers_own_models() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_tmp::tempdir().unwrap();
         let env = env(tmp.path());
         for id in ["claude-opus-5-5", "claude-haiku-5-5", "opus", "sonnet", "haiku"] {
             let model = runtime::frame_model(&format!("claude-code/{id}"), &env).unwrap();

@@ -3,9 +3,10 @@
 //! to `<agentDir>/ultron-debug.log` (never credentials), and the notice that says where it went. The app captures
 //! what it shows ([`DebugCapture`]); the client adds the rest and writes the file off the UI thread.
 
+use crate::json_ext::JsonExt;
 use std::rc::Rc;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
 use tui::visible_width;
 use tui::{Component, Text};
@@ -58,7 +59,7 @@ pub fn debug_log(
     let server_dir = client.socket_path.as_deref().map(directory);
     let worker_value = match worker {
         Ok(info) => info.clone(),
-        Err(error) => serde_json::json!({"error": error}),
+        Err(error) => json!({"error": error}),
     };
     let session = or(capture.session_id.as_deref(), "(none)");
     let summary = vec![
@@ -67,15 +68,15 @@ pub fn debug_log(
             "Server: {} ({}){}",
             or(client.server_id.as_deref(), "(none)"),
             or(client.transport.as_deref(), "unknown"),
-            server_dir.as_deref().map_or_default(|d| format!(" in {d}"))
+            server_dir.as_deref().map_or_else(Default::default, |d| format!(" in {d}"))
         ),
         match worker {
             Err(error) => format!("Worker: {error}"),
             Ok(info) => format!(
                 "Worker: pid {} · {} · kernels {}",
-                info["pid"],
-                info["model"].as_str().unwrap_or("no model"),
-                info["kernelPool"]
+                info.at("pid"),
+                info.at("model").as_str().unwrap_or("no model"),
+                info.at("kernelPool")
             ),
         },
     ];
@@ -94,7 +95,7 @@ pub fn debug_log(
         format!("Server directory: {}", or(server_dir.as_deref(), "(n/a)")),
         String::new(),
         "=== Session worker ===".into(),
-        serde_json::to_string_pretty(&worker_value).unwrap_or_default(),
+        ultron_json::stringify_pretty(&worker_value),
         String::new(),
         "=== All rendered lines with visible widths ===".into(),
     ];
@@ -102,7 +103,7 @@ pub fn debug_log(
         format!(
             "[{i}] (w={}) {}",
             visible_width(line),
-            serde_json::to_string(line).unwrap_or_default()
+            ultron_json::stringify(&Value::from(line.as_str()))
         )
     }));
     data.push(String::new());

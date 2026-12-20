@@ -1,18 +1,19 @@
 //! What the TUI shows of its session's lane-watch events ([`protocol::watch::WatchEvent`]): each event as the
 //! [`LaneEvent`]s the app handles.
 
+use crate::json_ext::JsonExt;
 use protocol::watch::{Ended, WatchEvent};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use crate::lane::{LaneEvent, Queued, SessionListing};
 
 fn is_assistant(message: &Value) -> bool {
-    message["role"] == "assistant"
+    message.at("role").as_str() == Some("assistant")
 }
 
 fn map_queued_item(item: &protocol::watch::QueueItem) -> Queued {
     let message = item.item == "message";
-    let user = message && item.message.as_ref().is_some_and(|m| m["role"] == "user");
+    let user = message && item.message.as_ref().is_some_and(|m| m.at("role").as_str() == Some("user"));
     Queued {
         entry_id: item.entry_id.clone(),
         kind: item.kind,
@@ -67,7 +68,7 @@ fn session_or_queue_event(event: &WatchEvent) -> Option<LaneEvent> {
     match event {
         WatchEvent::QueueUpdate { queues, .. } => Some(LaneEvent::Queues(queues.iter().map(map_queued_item).collect())),
         WatchEvent::SessionName { name, .. } => Some(LaneEvent::Name(name.clone())),
-        WatchEvent::EntryAdded { entry, .. } if entry["type"] == "compaction" => {
+        WatchEvent::EntryAdded { entry, .. } if entry.at("type").as_str() == Some("compaction") => {
             Some(LaneEvent::Compacted(Ok(entry.clone())))
         }
         WatchEvent::ConfigUpdate { property, value, .. } if property == "thinkingLevel" => {
@@ -161,14 +162,14 @@ impl SessionListing {
             .into_iter()
             .flatten()
             .map(|s| SessionListing {
-                path: s["path"].as_str().unwrap_or_default().to_string(),
-                id: s["id"].as_str().unwrap_or_default().to_string(),
-                name: s["name"].as_str().map(str::to_string),
-                modified: s["modified"].as_i64().unwrap_or(0),
-                message_count: s["messageCount"].as_u64().unwrap_or(0) as usize,
-                first_message: s["firstMessage"].as_str().unwrap_or_default().to_string(),
-                all_messages_text: s["allMessagesText"].as_str().unwrap_or_default().to_string(),
-                cwd: s["cwd"].as_str().unwrap_or_default().to_string(),
+                path: s.at("path").as_str().unwrap_or_default().to_string(),
+                id: s.at("id").as_str().unwrap_or_default().to_string(),
+                name: s.at("name").as_str().map(str::to_string),
+                modified: s.at("modified").as_i64().unwrap_or(0),
+                message_count: s.at("messageCount").as_u64().unwrap_or(0) as usize,
+                first_message: s.at("firstMessage").as_str().unwrap_or_default().to_string(),
+                all_messages_text: s.at("allMessagesText").as_str().unwrap_or_default().to_string(),
+                cwd: s.at("cwd").as_str().unwrap_or_default().to_string(),
             })
             .collect()
     }

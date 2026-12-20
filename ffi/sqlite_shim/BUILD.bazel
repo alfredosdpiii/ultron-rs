@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "sqlite_shim",
+    cc_deps = [],
+    const_eval = True,
+    crate_features = ["rattle"],
+    unproved = ["api", "sys"],
+    deps = ["@rattle//library/std"],
+)

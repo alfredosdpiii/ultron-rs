@@ -2,7 +2,8 @@
 //! entries as Pi entries, in storage (parent-first) order, with the `main` tip mapped to a Pi leaf. Imported entries
 //! keep their Pi originals (`ultron.pi.original`); branch-local copies (`ultron.pi.copyOf`) are not exported.
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_file::{SessionManager, SystemEnv, js};
 use session_journal::Session;
 use session_journal::context::entry_context_messages;
@@ -17,7 +18,7 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-fn with_base(base: &Map<String, Value>, rest: Vec<(&str, Value)>) -> Value {
+fn with_base(base: &Map, rest: Vec<(&str, Value)>) -> Value {
     let mut out = base.clone();
     for (key, value) in rest {
         out.insert(key.into(), value);
@@ -26,22 +27,22 @@ fn with_base(base: &Map<String, Value>, rest: Vec<(&str, Value)>) -> Value {
 }
 
 /// `nativeToPiEntry` for every entry type but compaction.
-pub(crate) fn native_to_pi_entry(entry: &Value, base: &Map<String, Value>) -> Value {
+pub(crate) fn native_to_pi_entry(entry: &Value, base: &Map) -> Value {
     let optional = |key: &'static str| entry.get(key).filter(|v| !v.is_null()).map(|v| (key, v.clone()));
     match str_of(entry, "type") {
         Some("message") => {
-            let message = &entry["message"];
+            let message = &entry.at("message");
             if str_of(message, "role") == Some("custom") {
                 let mut rest = vec![
                     ("type", json!("custom_message")),
-                    ("customType", message["customType"].clone()),
-                    ("content", message["content"].clone()),
-                    ("display", message["display"].clone()),
+                    ("customType", message.at("customType").clone()),
+                    ("content", message.at("content").clone()),
+                    ("display", message.at("display").clone()),
                 ];
                 rest.extend(message.get("details").map(|d| ("details", d.clone())));
                 return with_base(base, rest);
             }
-            with_base(base, vec![("type", json!("message")), ("message", message.clone())])
+            with_base(base, vec![("type", json!("message")), ("message", (*message).clone())])
         }
         Some("branch_summary") => {
             let mut rest = vec![
@@ -54,34 +55,34 @@ pub(crate) fn native_to_pi_entry(entry: &Value, base: &Map<String, Value>) -> Va
                         .cloned()
                         .unwrap_or(json!("root")),
                 ),
-                ("summary", entry["summary"].clone()),
+                ("summary", entry.at("summary").clone()),
             ];
             rest.extend(optional("details"));
             rest.extend(optional("usage"));
-            rest.push(("fromHook", entry["fromHook"].clone()));
+            rest.push(("fromHook", entry.at("fromHook").clone()));
             with_base(base, rest)
         }
         Some("custom") => {
             let custom_type = str_of(entry, "customType").unwrap_or_default();
             if let Some(kind) = custom_type.strip_prefix(PI_ENTRY_CUSTOM_TYPE_PREFIX) {
-                let mut out = entry["data"].as_object().cloned().unwrap_or_default();
-                out.extend(base.clone());
+                let mut out = entry.at("data").as_object().cloned().unwrap_or_default();
+                for (k, v) in base.clone() { out.insert(k, v); }
                 out.insert("type".into(), kind.into());
                 return Value::Object(out);
             }
             if custom_type == PI_OMITTED_MESSAGE_CUSTOM_TYPE
-                && let Some(message) = entry["data"].get("message")
+                && let Some(message) = entry.at("data").get("message")
             {
                 let mut as_message = entry.clone();
-                as_message["type"] = json!("message");
-                as_message["message"] = message.clone();
+                as_message.set("type", json!("message"));
+                as_message.set("message", message.clone());
                 return native_to_pi_entry(&as_message, base);
             }
             let mut rest = vec![("type", json!("custom")), ("customType", json!(custom_type))];
             rest.extend(optional("data"));
             with_base(base, rest)
         }
-        _ => with_base(base, vec![("type", entry["type"].clone())]),
+        _ => with_base(base, vec![("type", entry.at("type").clone())]),
     }
 }
 
@@ -95,7 +96,7 @@ fn first_kept_entry_id(previous: &[&Value], tail: &[Value]) -> Option<String> {
         if str_of(entry, "type") == Some("compaction") {
             continue;
         }
-        if str_of(entry, "type") == Some("message") && str_of(&entry["message"], "role") == Some("system") {
+        if str_of(entry, "type") == Some("message") && str_of(entry.at("message"), "role") == Some("system") {
             continue;
         }
         let mut messages = pi_entry_context_messages(entry);
@@ -115,28 +116,28 @@ fn first_kept_entry_id(previous: &[&Value], tail: &[Value]) -> Option<String> {
 pub(crate) fn pi_entry_context_messages(entry: &Value) -> Vec<Value> {
     match str_of(entry, "type") {
         Some("custom_message") => vec![json!({
-            "role": "custom", "customType": entry["customType"], "content": entry["content"],
-            "display": entry["display"], "details": entry.get("details").cloned().unwrap_or(Value::Null),
+            "role": "custom", "customType": entry.at("customType"), "content": entry.at("content"),
+            "display": entry.at("display"), "details": entry.get("details").cloned().unwrap_or(Value::Null),
             "timestamp": js::date_value(entry.get("timestamp")).map_or(Value::Null, Value::from),
         })],
-        Some("message") => vec![entry["message"].clone()],
+        Some("message") => vec![entry.at("message").clone()],
         _ => entry_context_messages(entry),
     }
 }
 
 /// `compactionToPi`: the compaction, plus its retained tail replayed when Pi cannot reference it.
-fn compaction_to_pi(entry: &Value, base: &Map<String, Value>, branch: &[&Value]) -> Vec<Value> {
-    let tail = entry["retainedTail"].as_array().cloned().unwrap_or_default();
+fn compaction_to_pi(entry: &Value, base: &Map, branch: &[&Value]) -> Vec<Value> {
+    let tail = entry.at("retainedTail").as_array().cloned().unwrap_or_default();
     let first_kept = first_kept_entry_id(branch, &tail);
     let id = str_of(entry, "id").unwrap_or_default().to_string();
     let mut rest = vec![
         ("type", json!("compaction")),
-        ("summary", entry["summary"].clone()),
+        ("summary", entry.at("summary").clone()),
         (
             "firstKeptEntryId",
             json!(first_kept.clone().unwrap_or_else(|| id.clone())),
         ),
-        ("tokensBefore", entry["tokensBefore"].clone()),
+        ("tokensBefore", entry.at("tokensBefore").clone()),
     ];
     rest.extend(
         entry
@@ -150,13 +151,13 @@ fn compaction_to_pi(entry: &Value, base: &Map<String, Value>, branch: &[&Value])
             .filter(|v| !v.is_null())
             .map(|v| ("usage", v.clone())),
     );
-    rest.push(("fromHook", entry["fromHook"].clone()));
+    rest.push(("fromHook", entry.at("fromHook").clone()));
     let mut out = vec![with_base(base, rest)];
     if first_kept.is_none() {
         let mut parent = id.clone();
         for (index, message) in tail.iter().enumerate() {
             let tail_id = format!("{id}-tail-{index}");
-            out.push(json!({"id": tail_id, "parentId": parent, "timestamp": base["timestamp"], "type": "message", "message": message}));
+            out.push(json!({"id": tail_id, "parentId": parent, "timestamp": base.at("timestamp"), "type": "message", "message": message}));
             parent = tail_id;
         }
     }
@@ -218,7 +219,7 @@ pub(crate) fn native_session_as_pi(session: &Session, tip_items: bool) -> Native
             "parentId".into(),
             pi_id_of(&produced, str_of(entry, "parentId")).map_or(Value::Null, Value::from),
         );
-        let timestamp = entry["timestamp"].as_i64().unwrap_or(0);
+        let timestamp = entry.at("timestamp").as_i64().unwrap_or(0);
         base.insert("timestamp".into(), jsrt::date::iso_string(timestamp).into());
         let items = if let Some(original) = original.get(id) {
             vec![original.clone()]

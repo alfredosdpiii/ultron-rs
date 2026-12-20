@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn atomic_write_creates_parents_and_replaces_content() {
+    fn atomic_write_replaces() {
         let dir = TempDir::new();
         let target = dir.0.join("nested/state.json");
         atomic_write(&target, b"first").unwrap();
@@ -239,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn temp_file_persist_replaces_target_and_drop_leaves_nothing() {
+    fn temp_file_lifecycle() {
         let dir = TempDir::new();
         let target = dir.0.join("index.v2");
         std::fs::write(&target, b"old").unwrap();
@@ -269,9 +269,12 @@ mod tests {
     }
 
     #[test]
-    fn resolve_temp_dir_prefers_ultron_tmpdir_then_non_system_tmpdir_then_agent_tmp() {
+    fn temp_dir_precedence() {
         let map = |pairs: &[(&str, &str)]| {
-            let owned: Vec<(String, String)> = pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+            let owned: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect();
             move |key: &str| owned.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
         };
         assert_eq!(
@@ -304,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_temp_dir_ignores_any_tmpdir_under_tmp() {
+    fn ignores_tmp_prefix() {
         let with = |tmpdir: &'static str| {
             resolve_temp_dir(&move |key| match key {
                 "TMPDIR" => Some(tmpdir.to_string()),
@@ -342,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_temp_dir_never_falls_back_to_tmp() {
+    fn no_tmp_fallback() {
         assert_eq!(
             resolve_temp_dir(&|key| (key == "TMPDIR").then(|| "/tmp".to_string())),
             None

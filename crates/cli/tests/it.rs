@@ -3,6 +3,11 @@
 //! `process::exit`) stays a test binary of its own in Cargo.toml. `crates/workspace-checks` keeps both lists whole.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+mod json_macro;
+mod json_ext;
+mod test_temp;
+
 // Support modules are declared here, once; the files reach them through `crate::`.
 
 mod client_server_peer;

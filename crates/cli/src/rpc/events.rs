@@ -2,8 +2,9 @@
 //! forwarded, so turns are reconstructed from message boundaries, and stream events are reshaped into Pi's
 //! partial-free `assistantMessageEvent` form.
 
+use crate::json_ext::JsonExt;
 use protocol::watch::{Ended, QueueKind, WatchEvent};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Translates lane events into Pi RPC wire events.
 #[derive(Default)]
@@ -37,7 +38,7 @@ impl RpcEventTranslator {
         let answered_with_error = self
             .run_messages
             .last()
-            .is_some_and(|m| role(m) == Some("assistant") && m["stopReason"] == "error");
+            .is_some_and(|m| role(m) == Some("assistant") && m.at("stopReason").as_str() == Some("error"));
         if let Some(error) = error.filter(|_| status == Ended::Failed)
             && !answered_with_error
         {
@@ -54,10 +55,10 @@ impl RpcEventTranslator {
 
     fn translate_message_update(frame: &Value, usage: Value, message: Option<Value>) -> Vec<Value> {
         let message = message.filter(Value::is_object);
-        if message.as_ref().is_some_and(|m| m["role"] != "assistant") {
+        if message.as_ref().is_some_and(|m| m.at("role").as_str() != Some("assistant")) {
             return Vec::new();
         }
-        let usage = message.map_or(usage, |m| m["usage"].clone());
+        let usage = message.map_or(usage, |m| m.at("usage").clone());
         match frame_to_assistant_message_event(frame) {
             Some(update) => {
                 vec![json!({"type": "message_update", "usage": usage, "assistantMessageEvent": update})]
@@ -127,9 +128,9 @@ impl RpcEventTranslator {
             } => {
                 let mut event = json!({"type": "tool_execution_update", "toolCallId": id, "toolName": name});
                 if let Some((_, args)) = self.tool_args.iter().find(|(known, _)| *known == id) {
-                    event["args"] = args.clone();
+                    event.set("args", args.clone());
                 }
-                event["partialResult"] = partial_result;
+                event.set("partialResult", partial_result);
                 Ok(vec![event])
             }
             WatchEvent::ToolEnd {
@@ -154,7 +155,7 @@ impl RpcEventTranslator {
                 let queues: Vec<(QueueKind, String)> = queues
                     .iter()
                     .filter(|item| item.item == "message")
-                    .map(|item| (item.kind, item.message.as_ref().map_or_default(message_text)))
+                    .map(|item| (item.kind, item.message.as_ref().map_or_else(String::new, message_text)))
                     .collect();
                 Ok(vec![queue_update(&queues)])
             }
@@ -167,7 +168,7 @@ impl RpcEventTranslator {
                 let mut event = json!({"type": "compaction_end", "reason": reason, "aborted": status == Ended::Aborted,
                     "willRetry": false});
                 if status == Ended::Failed {
-                    event["errorMessage"] = error.map_or_default(|e| e.message).into();
+                    event.set("errorMessage", error.map_or_else(String::new, |e| e.message).into());
                 }
                 Ok(vec![event])
             }
@@ -178,7 +179,7 @@ impl RpcEventTranslator {
             WatchEvent::SessionInfoChanged { name, .. } => {
                 let mut event = json!({"type": "session_info_changed"});
                 if let Some(name) = name {
-                    event["name"] = json!(name);
+                    event.set("name", json!(name));
                 }
                 Ok(vec![event])
             }
@@ -215,16 +216,16 @@ impl RpcEventTranslator {
             } => {
                 let mut event = json!({"type": "auto_retry_end", "success": success, "attempt": attempt});
                 if let Some(error) = final_error {
-                    event["finalError"] = error.into();
+                    event.set("finalError", error.into());
                 }
                 vec![event]
             }
             WatchEvent::BashExecutionUpdate { id, delta, .. } => {
                 let mut event = json!({"type": "bash_execution_update"});
                 if let Some(id) = id {
-                    event["id"] = json!(id);
+                    event.set("id", json!(id));
                 }
-                event["delta"] = delta.into();
+                event.set("delta", delta.into());
                 vec![event]
             }
             _ => Vec::new(),
@@ -239,9 +240,9 @@ impl RpcEventTranslator {
         let last_assistant = self.run_messages.iter().rev().find(|m| role(m) == Some("assistant"));
         let mut event = json!({"type": "turn_end"});
         if let Some(message) = last_assistant {
-            event["message"] = message.clone();
+            event.set("message", message.clone());
         }
-        event["toolResults"] = Value::Array(std::mem::take(&mut self.turn_tool_results));
+        event.set("toolResults", Value::Array(std::mem::take(&mut self.turn_tool_results)));
         vec![event]
     }
 }
@@ -258,7 +259,7 @@ pub fn queue_update(queues: &[(QueueKind, String)]) -> Value {
     json!({"type": "queue_update", "steering": pick(true), "followUp": pick(false)})
 }
 
-fn insert_delta_event(out: &mut Map<String, Value>, kind: &str, event: &Value, index: Value) -> Option<()> {
+fn insert_delta_event(out: &mut Map, kind: &str, event: &Value, index: Value) -> Option<()> {
     let delta = event.get("delta")?.clone();
     if kind == "toolcall_delta" && delta.as_str() == Some("") {
         return None;
@@ -272,7 +273,7 @@ fn toolcall_start_fields(event: &Value, index: &Value) -> Option<(Value, Value)>
     match (event.get("id"), event.get("toolName")) {
         (Some(id), Some(name)) => Some((id.clone(), name.clone())),
         _ => {
-            let call = &event["partial"]["content"][index.as_u64()? as usize];
+            let call = event.at("partial").at("content").idx(index.as_u64()? as usize);
             Some((call.get("id")?.clone(), call.get("name")?.clone()))
         }
     }
@@ -290,7 +291,7 @@ fn toolcall_end_value(event: &Value) -> Option<Value> {
     Some(Value::Object(tool_call))
 }
 
-fn insert_toolcall_event(out: &mut Map<String, Value>, kind: &str, event: &Value, index: Value) -> Option<()> {
+fn insert_toolcall_event(out: &mut Map, kind: &str, event: &Value, index: Value) -> Option<()> {
     match kind {
         "toolcall_start" => {
             let (id, name) = toolcall_start_fields(event, &index)?;

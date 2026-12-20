@@ -7,7 +7,8 @@
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel::{HostHandler, Signal};
 use kernel_apis::KernelApis;
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::services::ReleaseGateModule;
 use std::sync::Arc;
 
@@ -27,7 +28,7 @@ impl Host {
 
 fn setup(store: Arc<MemoryDocumentStore>) -> Host {
     let unwired: Arc<dyn HostHandler> =
-        Arc::new(|kind: &str, _: Map<String, Value>, _: &Signal| Err::<Value, String>(kernel::ops::not_wired(kind)));
+        Arc::new(|kind: &str, _: Map, _: &Signal| Err::<Value, String>(kernel::ops::not_wired(kind)));
     let module = ReleaseGateModule::new(store, Some(Arc::new(|| 5_000)));
     Host(KernelApis::new(unwired).with(Arc::new(module)))
 }
@@ -53,7 +54,7 @@ fn all_pass() -> Value {
 }
 
 fn with(mut base: Value, key: &str, value: Value) -> Value {
-    base[key] = value;
+    base.set(key, value);
     base
 }
 
@@ -78,7 +79,7 @@ fn rejects(outcome: Result<Value, String>, text: &str) {
 }
 
 fn reasons(attempt: &Value) -> String {
-    attempt["reasons"]
+    attempt.at("reasons")
         .as_array()
         .unwrap()
         .iter()
@@ -99,10 +100,10 @@ fn acceptance_a15_passes_when_every_required_check_passes_in_the_candidate() {
         run("branch@def", all_pass()),
     )
     .unwrap();
-    assert_eq!(attempt["decision"], "passed");
-    assert_eq!(attempt["regressions"], json!([]));
+    assert_eq!(attempt.at("decision"), "passed");
+    assert_eq!(attempt.at("regressions"), json!([]));
     assert_eq!(
-        attempt["improvements"],
+        attempt.at("improvements"),
         json!([{ "check": "typecheck", "required": true, "baseline": "failed", "candidate": "passed" }])
     );
 }
@@ -116,9 +117,9 @@ fn acceptance_a15_a_required_regression_blocks() {
         run("branch", with(all_pass(), "unit", json!("failed"))),
     )
     .unwrap();
-    assert_eq!(attempt["decision"], "blocked");
+    assert_eq!(attempt.at("decision"), "blocked");
     assert_eq!(
-        attempt["regressions"],
+        attempt.at("regressions"),
         json!([{ "check": "unit", "required": true, "baseline": "passed", "candidate": "failed" }])
     );
     assert!(reasons(&attempt).contains("Required check unit regressed"));
@@ -133,9 +134,9 @@ fn acceptance_a15_an_optional_regression_is_reported_but_does_not_block() {
         run("branch", with(all_pass(), "perf", json!("failed"))),
     )
     .unwrap();
-    assert_eq!(attempt["decision"], "passed");
+    assert_eq!(attempt.at("decision"), "passed");
     assert_eq!(
-        attempt["regressions"],
+        attempt.at("regressions"),
         json!([{ "check": "perf", "required": false, "baseline": "passed", "candidate": "failed" }])
     );
     assert!(reasons(&attempt).contains("not blocking"));
@@ -150,13 +151,13 @@ fn acceptance_a15_a_required_check_missing_or_failed_in_the_candidate_blocks_eve
         run("branch", json!({ "unit": "passed" })),
     )
     .unwrap();
-    assert_eq!(omitted["decision"], "blocked");
+    assert_eq!(omitted.at("decision"), "blocked");
     assert_eq!(
-        omitted["candidate"]["results"],
+        omitted.at("candidate").at("results"),
         json!({ "unit": "passed", "typecheck": "missing", "perf": "missing" })
     );
     assert_eq!(
-        omitted["reasons"],
+        omitted.at("reasons"),
         json!(["Required check typecheck is missing in candidate"])
     );
     let explicit = compare(
@@ -165,7 +166,7 @@ fn acceptance_a15_a_required_check_missing_or_failed_in_the_candidate_blocks_eve
         run("branch", with(all_pass(), "typecheck", json!("missing"))),
     )
     .unwrap();
-    assert_eq!(explicit["decision"], "blocked");
+    assert_eq!(explicit.at("decision"), "blocked");
 }
 
 #[test]
@@ -173,14 +174,14 @@ fn acceptance_a15_a_gate_definition_is_frozen_once_defined() {
     let host = defined(Arc::default());
     // Identical content, in any check order, is idempotent.
     let mut reversed = gate();
-    reversed["checks"].as_array_mut().unwrap().reverse();
+    reversed.get_mut("checks").unwrap().as_array_mut().unwrap().reverse();
     let again = host.call("gates.define", reversed).unwrap();
     let original = host
         .call("gates.history", json!({ "gate_id": "release-core" }))
         .unwrap();
-    assert_eq!(again["digest"], original["gate"]["digest"]);
+    assert_eq!(again.at("digest"), original.at("gate").at("digest"));
     let mut loosened = gate();
-    loosened["checks"][0]["required"] = json!(false);
+    loosened.pointer_mut("/checks/0").unwrap().set("required", json!(false));
     rejects(host.call("gates.define", loosened), "cannot be changed");
     rejects(
         host.call("gates.define", with(gate(), "fixture_hash", json!(OTHER_FIXTURE))),
@@ -217,8 +218,8 @@ fn acceptance_a15_a_fixture_mismatch_blocks_with_a_reason() {
         with(run("branch", all_pass()), "fixture_hash", json!(OTHER_FIXTURE)),
     )
     .unwrap();
-    assert_eq!(attempt["decision"], "blocked");
-    let reasons = attempt["reasons"].as_array().unwrap();
+    assert_eq!(attempt.at("decision"), "blocked");
+    let reasons = attempt.at("reasons").as_array().unwrap();
     assert_eq!(reasons.len(), 1);
     assert!(
         reasons[0]
@@ -241,22 +242,22 @@ fn acceptance_a15_every_attempt_blocked_or_passed_is_recorded_in_history() {
     let history = host
         .call("gates.history", json!({ "gate_id": "release-core" }))
         .unwrap();
-    let attempts: Vec<Value> = history["attempts"]
+    let attempts: Vec<Value> = history.at("attempts")
         .as_array()
         .unwrap()
         .iter()
-        .map(|a| json!([a["id"], a["decision"]]))
+        .map(|a| json!([a.at("id"), a.at("decision")]))
         .collect();
     assert_eq!(
         attempts,
-        vec![json!([blocked["id"], "blocked"]), json!([passed["id"], "passed"])]
+        vec![json!([blocked.at("id"), "blocked"]), json!([passed.at("id"), "passed"])]
     );
     assert!(
-        history["attempts"]
+        history.at("attempts")
             .as_array()
             .unwrap()
             .iter()
-            .all(|a| a["gate_digest"] == history["gate"]["digest"])
+            .all(|a| a.at("gate_digest") == history.at("gate").at("digest"))
     );
 }
 
@@ -320,21 +321,21 @@ fn acceptance_a15_gates_and_attempts_survive_a_new_module_instance_and_tampered_
     let history = second
         .call("gates.history", json!({ "gate_id": "release-core" }))
         .unwrap();
-    let ids: Vec<&Value> = history["attempts"]
+    let ids: Vec<&Value> = history.at("attempts")
         .as_array()
         .unwrap()
         .iter()
-        .map(|a| &a["id"])
+        .map(|a| a.at("id").as_value())
         .collect();
-    assert_eq!(ids, vec![&attempt["id"]]);
+    assert_eq!(ids, vec![attempt.at("id").as_value()]);
     rejects(
         second.call("gates.define", with(gate(), "fixture_hash", json!(OTHER_FIXTURE))),
         "cannot be changed",
     );
 
     let mut saved = store.read().unwrap().unwrap();
-    for check in saved["gates"][0]["checks"].as_array_mut().unwrap() {
-        check["required"] = json!(false);
+    for check in saved.pointer_mut("/gates/0/checks").unwrap().as_array_mut().unwrap() {
+        check.set("required", json!(false));
     }
     store.write(&saved).unwrap();
     let third = setup(store);

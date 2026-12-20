@@ -1,3 +1,4 @@
+use crate::json_ext::JsonExt;
 use crate::tui_harness::{Mock, QUIET, TempDir, Tui};
 
 #[test]
@@ -54,10 +55,10 @@ fn cli_interactive_observer_model_picker_saves_without_model_requests() {
     tui.wait("Models of the session, inference frames");
     tui.send_keys(&["Escape"]);
     tui.wait("the next observer check");
-    let settings: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(tmp.0.join("agent/settings.json")).unwrap()).unwrap();
+    let settings: ultron_json::JsonValue =
+        ultron_json::from_json_str(&std::fs::read_to_string(tmp.0.join("agent/settings.json")).unwrap()).unwrap();
     assert!(
-        settings["observer"]["model"]
+        settings.at("observer").at("model")
             .as_str()
             .unwrap()
             .contains("claude-haiku-4-5")

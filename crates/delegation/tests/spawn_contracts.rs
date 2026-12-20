@@ -2,16 +2,19 @@
 //! the host's checks on a child that ended, with scripted child runs in a temporary workspace (the session-level
 //! behaviour is in session-core/tests/spawn_contracts.rs). New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use delegation::host::{ChildRunner, Delegation, DelegationOptions};
-use delegation::spawn_contract::{CheckPlace, CommandCheck, Expect, Hop, HostCheck, SpawnContract, plain_check_runner};
+use delegation::spawn_contract::{
+    CheckPlace, CommandCheck, Expect, Hop, HostCheck, SpawnContract, plain_check_runner,
+};
 use delegation::workspace::WorkspaceDiff;
 use kernel::Signal;
-use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
-fn kwargs(value: Value) -> Map<String, Value> {
+fn kwargs(value: Value) -> Map {
     value.as_object().cloned().unwrap()
 }
 
@@ -83,7 +86,12 @@ fn delegation_spawn_contract_parses_checks_returns_and_hops() {
         Hop::Review("look".into())
     );
     // A role alone is a contract with nothing to check.
-    assert!(!parse(json!({"role": "r"})).unwrap().unwrap().checks_anything());
+    assert!(
+        !parse(json!({"role": "r"}))
+            .unwrap()
+            .unwrap()
+            .checks_anything()
+    );
 }
 
 #[test]
@@ -178,7 +186,7 @@ fn delegation_spawn_contract_refuses_malformed_options() {
 
 #[test]
 fn delegation_spawn_contract_dependency_files_are_manifests_and_lockfiles_at_any_depth() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let flagged = |path: &str| {
         let diff = WorkspaceDiff {
             changed: vec![path.into()],
@@ -191,7 +199,7 @@ fn delegation_spawn_contract_dependency_files_are_manifests_and_lockfiles_at_any
             dir.path(),
             Some(&diff),
         );
-        report["checks"][0]["ok"] == false
+        report.at("checks").idx(0).at("ok").as_bool() == Some(false)
     };
     for path in [
         "Cargo.toml",
@@ -216,7 +224,12 @@ fn delegation_spawn_contract_dependency_files_are_manifests_and_lockfiles_at_any
     }
 }
 
-fn evaluate(contract: Value, verdict: Option<Value>, cwd: &Path, diff: Option<&WorkspaceDiff>) -> Value {
+fn evaluate(
+    contract: Value,
+    verdict: Option<Value>,
+    cwd: &Path,
+    diff: Option<&WorkspaceDiff>,
+) -> Value {
     let contract = parse(contract).unwrap().unwrap();
     let signal = Signal::new();
     let place = CheckPlace {
@@ -230,7 +243,7 @@ fn evaluate(contract: Value, verdict: Option<Value>, cwd: &Path, diff: Option<&W
 
 #[test]
 fn delegation_spawn_contract_run_checks_judge_exit_codes_and_stdout_in_the_working_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     std::fs::write(dir.path().join("here.txt"), "present\n").unwrap();
     let report = evaluate(
         json!({"contract": {"checks": [
@@ -244,23 +257,29 @@ fn delegation_spawn_contract_run_checks_judge_exit_codes_and_stdout_in_the_worki
         dir.path(),
         None,
     );
-    assert_eq!(report["verdict"], "contract_failed");
-    let checks = report["checks"].as_array().unwrap();
-    assert_eq!(checks[0]["ok"], true);
-    assert_eq!(checks[0]["stdout"], "present\nfrom-env\n");
-    assert_eq!(checks[0]["evidence"], "exit 0");
+    assert_eq!(report.at("verdict").as_str(), Some("contract_failed"));
+    let checks = report.at("checks").as_array().unwrap();
+    assert_eq!(checks[0].at("ok").as_bool(), Some(true));
+    assert_eq!(checks[0].at("stdout").as_str(), Some("present\nfrom-env\n"));
+    assert_eq!(checks[0].at("evidence").as_str(), Some("exit 0"));
     assert_eq!(
-        (&checks[1]["ok"], &checks[1]["stderr"]),
+        (checks[1].at("ok"), checks[1].at("stderr")),
         (&json!(true), &json!("err\n"))
     );
-    assert_eq!(checks[1]["exit_code"], 4);
-    assert_eq!(checks[2]["evidence"], "exit 0; stdout does not contain \"yes\": nope");
-    assert_eq!(checks[3]["evidence"], "exit 2: boom");
-    assert_eq!(checks[4]["evidence"], "timed out after 200 ms");
-    assert_eq!(checks[4]["exit_code"], Value::Null);
+    assert_eq!(checks[1].at("exit_code").as_u64(), Some(4));
     assert_eq!(
-        report["failed"],
-        json!([
+        checks[2].at("evidence").as_str(),
+        Some("exit 0; stdout does not contain \"yes\": nope")
+    );
+    assert_eq!(checks[3].at("evidence").as_str(), Some("exit 2: boom"));
+    assert_eq!(
+        checks[4].at("evidence").as_str(),
+        Some("timed out after 200 ms")
+    );
+    assert_eq!(checks[4].at("exit_code"), &Value::Null);
+    assert_eq!(
+        report.at("failed"),
+        &json!([
             "run \"echo nope\": exit 0; stdout does not contain \"yes\": nope",
             "run \"echo boom >&2; exit 2\": exit 2: boom",
             "run \"exec sleep 30\": timed out after 200 ms",
@@ -270,14 +289,14 @@ fn delegation_spawn_contract_run_checks_judge_exit_codes_and_stdout_in_the_worki
 
 #[test]
 fn delegation_spawn_contract_long_output_keeps_its_end() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let report = evaluate(
         json!({"contract": {"checks": [{"run": "seq 1 3000; echo LAST"}]}}),
         None,
         dir.path(),
         None,
     );
-    let stdout = report["checks"][0]["stdout"].as_str().unwrap();
+    let stdout = report.at("checks").idx(0).at("stdout").as_str().unwrap();
     assert!(stdout.starts_with("[... "), "{stdout}");
     assert!(stdout.ends_with("2999\n3000\nLAST\n"), "{stdout}");
     let kept = stdout.split_once(" characters cut]").unwrap().1;
@@ -286,7 +305,7 @@ fn delegation_spawn_contract_long_output_keeps_its_end() {
 
 #[test]
 fn delegation_spawn_contract_file_checks_read_the_diff_and_the_tree() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
     let diff = WorkspaceDiff {
@@ -306,17 +325,18 @@ fn delegation_spawn_contract_file_checks_read_the_diff_and_the_tree() {
         Some(&diff),
     );
     assert_eq!(
-        report["checks"]
+        report
+            .at("checks")
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| c["ok"].clone())
+            .map(|c| c.at("ok").clone())
             .collect::<Vec<_>>(),
         vec![json!(true), json!(false), json!(false), json!(false)]
     );
     assert_eq!(
-        report["failed"],
-        json!([
+        report.at("failed"),
+        &json!([
             "changed_files_within [\"src/**\"]: changed outside [\"src/**\"]: Cargo.lock, docs/x.md",
             "no_new_dependencies: dependency files changed: Cargo.lock",
             "files_exist [\"src/a.rs\",\"src/b.rs\"]: missing: src/b.rs",
@@ -330,8 +350,8 @@ fn delegation_spawn_contract_file_checks_read_the_diff_and_the_tree() {
         None,
     );
     assert_eq!(
-        report["failed"],
-        json!([
+        report.at("failed"),
+        &json!([
             "no_new_dependencies: no working directory was snapshotted when the child started, so its changes are unknown"
         ])
     );
@@ -342,31 +362,46 @@ fn delegation_spawn_contract_file_checks_read_the_diff_and_the_tree() {
         dir.path(),
         Some(&empty),
     );
-    assert_eq!(report["verdict"], "verified");
+    assert_eq!(report.at("verdict").as_str(), Some("verified"));
 }
 
 #[test]
 fn delegation_spawn_contract_returns_is_checked_on_the_verdict_outputs() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let contract = json!({"contract": {"returns": {"type": "object", "required": ["n"]}}});
-    let verified = evaluate(contract.clone(), Some(json!({"outputs": {"n": 1}})), dir.path(), None);
-    assert_eq!(verified["verdict"], "verified");
-    let missing = evaluate(contract.clone(), Some(json!({"outputs": {}})), dir.path(), None);
-    assert_eq!(missing["verdict"], "contract_failed");
+    let verified = evaluate(
+        contract.clone(),
+        Some(json!({"outputs": {"n": 1}})),
+        dir.path(),
+        None,
+    );
+    assert_eq!(verified.at("verdict").as_str(), Some("verified"));
+    let missing = evaluate(
+        contract.clone(),
+        Some(json!({"outputs": {}})),
+        dir.path(),
+        None,
+    );
+    assert_eq!(missing.at("verdict").as_str(), Some("contract_failed"));
     assert!(
-        missing["failed"][0].as_str().unwrap().starts_with("returns: outputs"),
+        missing
+            .at("failed")
+            .idx(0)
+            .as_str()
+            .unwrap()
+            .starts_with("returns: outputs"),
         "{missing}"
     );
     let none = evaluate(contract, None, dir.path(), None);
     assert_eq!(
-        none["failed"],
-        json!(["returns: the child ended without rlm.finish, so its outputs were never given"])
+        none.at("failed"),
+        &json!(["returns: the child ended without rlm.finish, so its outputs were never given"])
     );
 }
 
 #[test]
 fn delegation_spawn_contract_a_cancelled_check_stops_its_command() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let signal = Signal::new();
     let stopper = signal.clone();
     let check = CommandCheck {
@@ -418,16 +453,22 @@ fn finish(host: &Delegation, lane: &str, outputs: Value) -> Result<Value, String
 
 fn spawn_and_collect(host: &Delegation, kwargs: Value) -> Value {
     let spawned = host
-        .handle("rlm.spawn", json!({"prompt": "TASK", "kwargs": kwargs}), "main")
+        .handle(
+            "rlm.spawn",
+            json!({"prompt": "TASK", "kwargs": kwargs}),
+            "main",
+        )
         .unwrap();
-    let id = spawned["rlm_child_id"].as_str().unwrap().to_string();
-    let collected = host.handle("rlm.collect", json!({"selectors": [id]}), "main").unwrap();
-    collected["results"][0]["result"].clone()
+    let id = spawned.at("rlm_child_id").as_str().unwrap().to_string();
+    let collected = host
+        .handle("rlm.collect", json!({"selectors": [id]}), "main")
+        .unwrap();
+    collected.at("results").idx(0).at("result").clone()
 }
 
 #[test]
 fn delegation_spawn_contract_host_verifies_a_child_and_its_prompt_names_the_checks() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let root = dir.path().to_path_buf();
     let (host, prompts) = host(dir.path(), move |_, lane, host| {
         std::fs::write(root.join("a.txt"), "ok\n").unwrap();
@@ -437,11 +478,20 @@ fn delegation_spawn_contract_host_verifies_a_child_and_its_prompt_names_the_chec
         &host,
         json!({"name": "c", "role": "writer", "contract": {"checks": [{"run": "grep -q ok a.txt"}, {"changed_files_within": ["*.txt"]}]}}),
     );
-    assert_eq!(result["status"], "succeeded", "{result}");
-    assert_eq!(result["check"]["contract"]["verdict"], "verified", "{result}");
+    assert_eq!(result.at("status").as_str(), Some("succeeded"), "{result}");
     assert_eq!(
-        result["check"]["contract"]["checks"][1]["changed"],
-        json!(["a.txt"]),
+        result.at("check").at("contract").at("verdict").as_str(),
+        Some("verified"),
+        "{result}"
+    );
+    assert_eq!(
+        result
+            .at("check")
+            .at("contract")
+            .at("checks")
+            .idx(1)
+            .at("changed"),
+        &json!(["a.txt"]),
         "{result}"
     );
     assert_eq!(

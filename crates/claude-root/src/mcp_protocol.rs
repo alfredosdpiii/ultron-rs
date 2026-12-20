@@ -5,7 +5,7 @@
 use ai::AbortSignal;
 use mcp::SUPPORTED_PROTOCOL_VERSIONS;
 use mcp::jsonrpc::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -44,9 +44,9 @@ pub trait McpHandlers: Send + Sync {
     fn call_tool(
         &self,
         name: &str,
-        args: Map<String, Value>,
+        args: Map,
         signal: &AbortSignal,
-        meta: Map<String, Value>,
+        meta: Map,
     ) -> Result<Value, String>;
     fn prompts(&self) -> Option<Vec<McpPrompt>> {
         None
@@ -55,15 +55,17 @@ pub trait McpHandlers: Send + Sync {
         None
     }
     /// The client said hello (after `initialize`).
-    fn on_initialized(&self, _client: &Map<String, Value>) {}
+    fn on_initialized(&self, _client: &Map) {}
 }
 
 type Out = Arc<Mutex<Box<dyn Write + Send>>>;
 
-fn send(out: &Out, mut message: Map<String, Value>) {
+fn send(out: &Out, message: Map) {
     let mut line = Map::new();
     line.insert("jsonrpc".into(), "2.0".into());
-    line.append(&mut message);
+    for (k, v) in message {
+        line.insert(k, v);
+    }
     let mut out = out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _ = out.write_all(format!("{}\n", jsrt::json::stringify(&Value::Object(line))).as_bytes());
     let _ = out.flush();
@@ -83,14 +85,14 @@ fn fail(out: &Out, id: Value, code: i64, text: &str) {
     send(out, message);
 }
 
-fn record(value: Option<&Value>) -> Map<String, Value> {
+fn record(value: Option<&Value>) -> Map {
     match value {
         Some(Value::Object(map)) => map.clone(),
         _ => Map::new(),
     }
 }
 
-fn insert_named_meta(item: &mut Map<String, Value>, name: &str, title: Option<&str>, description: &str) {
+fn insert_named_meta(item: &mut Map, name: &str, title: Option<&str>, description: &str) {
     item.insert("name".into(), name.into());
     if let Some(title) = title {
         item.insert("title".into(), title.into());
@@ -98,7 +100,7 @@ fn insert_named_meta(item: &mut Map<String, Value>, name: &str, title: Option<&s
     item.insert("description".into(), description.into());
 }
 
-fn encode_list<T>(key: &str, items: Option<Vec<T>>, encode: impl Fn(&T) -> Map<String, Value>) -> Value {
+fn encode_list<T>(key: &str, items: Option<Vec<T>>, encode: impl Fn(&T) -> Map) -> Value {
     let entries: Vec<Value> = items
         .unwrap_or_default()
         .iter()
@@ -111,7 +113,7 @@ fn encode_list<T>(key: &str, items: Option<Vec<T>>, encode: impl Fn(&T) -> Map<S
 
 fn find_by_param<'a, T>(
     items: &'a [T],
-    params: &Map<String, Value>,
+    params: &Map,
     param_key: &str,
     kind: &str,
     item_key: impl Fn(&T) -> &str,
@@ -132,11 +134,11 @@ struct Server<H: McpHandlers + 'static> {
     handlers: Arc<H>,
     out: Out,
     running: Arc<Mutex<HashMap<String, AbortSignal>>>,
-    client: Mutex<Map<String, Value>>,
+    client: Mutex<Map>,
 }
 
 impl<H: McpHandlers + 'static> Server<H> {
-    fn handle_initialize(&self, params: &Map<String, Value>) -> Value {
+    fn handle_initialize(&self, params: &Map) -> Value {
         let handlers = &self.handlers;
         let requested = params.get("protocolVersion").and_then(Value::as_str);
         let protocol = requested
@@ -180,7 +182,7 @@ impl<H: McpHandlers + 'static> Server<H> {
         })
     }
 
-    fn handle_prompts_get(&self, params: &Map<String, Value>) -> Result<Value, (i64, String)> {
+    fn handle_prompts_get(&self, params: &Map) -> Result<Value, (i64, String)> {
         let prompts = self.handlers.prompts().unwrap_or_default();
         let prompt = find_by_param(&prompts, params, "name", "prompt", |p| &p.name)?;
         Ok(json!({
@@ -199,7 +201,7 @@ impl<H: McpHandlers + 'static> Server<H> {
         })
     }
 
-    fn handle_resources_read(&self, params: &Map<String, Value>) -> Result<Value, (i64, String)> {
+    fn handle_resources_read(&self, params: &Map) -> Result<Value, (i64, String)> {
         let resources = self.handlers.resources().unwrap_or_default();
         let resource = find_by_param(&resources, params, "uri", "resource", |r| &r.uri)?;
         let content = json!({
@@ -211,7 +213,7 @@ impl<H: McpHandlers + 'static> Server<H> {
     }
 
     /// A synchronous request's result, or its JSON-RPC error.
-    fn request(&self, method: &str, params: &Map<String, Value>) -> Result<Value, (i64, String)> {
+    fn request(&self, method: &str, params: &Map) -> Result<Value, (i64, String)> {
         match method {
             "initialize" => Ok(self.handle_initialize(params)),
             "ping" => Ok(json!({})),
@@ -225,7 +227,7 @@ impl<H: McpHandlers + 'static> Server<H> {
         }
     }
 
-    fn handle_notification(&self, method: &str, params: &Map<String, Value>) {
+    fn handle_notification(&self, method: &str, params: &Map) {
         if method == "notifications/cancelled" {
             if let Some(request_id) = params.get("requestId").filter(|v| v.is_string() || v.is_number())
                 && let Some(signal) = self
@@ -246,13 +248,14 @@ impl<H: McpHandlers + 'static> Server<H> {
         }
     }
 
-    fn handle_tool_call(self: &Arc<Self>, id: Value, params: Map<String, Value>) {
+    fn handle_tool_call(self: &Arc<Self>, id: Value, params: Map) {
         let Some(Value::String(name)) = params.get("name") else {
             fail(&self.out, id, INVALID_PARAMS, "tools/call needs a tool name");
             return;
         };
         let name = name.clone();
-        if !self.handlers.tools().iter().any(|t| t["name"] == name.as_str()) {
+        use crate::json_ext::JsonExt;
+        if !self.handlers.tools().iter().any(|t| t.at("name").as_str() == Some(name.as_str())) {
             fail(&self.out, id, INVALID_PARAMS, &format!("Unknown tool: {name}"));
             return;
         }
@@ -283,7 +286,7 @@ impl<H: McpHandlers + 'static> Server<H> {
         });
     }
 
-    fn on_message(self: &Arc<Self>, message: Map<String, Value>) {
+    fn on_message(self: &Arc<Self>, message: Map) {
         let id = message.get("id").cloned().filter(|id| !id.is_null());
         let Some(Value::String(method)) = message.get("method") else {
             if let Some(id) = id
@@ -340,7 +343,7 @@ pub fn serve<H: McpHandlers + 'static>(handlers: Arc<H>, input: &mut dyn BufRead
         if text.is_empty() {
             continue;
         }
-        let message: Value = match serde_json::from_str(text) {
+        let message: Value = match ultron_json::parse(text) {
             Ok(message) => message,
             Err(_) => {
                 fail(&server.out, Value::Null, PARSE_ERROR, "Parse error");

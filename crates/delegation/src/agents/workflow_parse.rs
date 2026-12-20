@@ -14,7 +14,7 @@ struct ParsedDeps {
     join_any: bool,
 }
 
-fn parse_condition(value: &Map<String, Value>, name: &str) -> Result<(Option<String>, Value), String> {
+fn parse_condition(value: &Map, name: &str) -> Result<(Option<String>, Value), String> {
     let equals = value
         .get("equals")
         .ok_or_else(|| format!("{name}.equals must be a JSON value"))?;
@@ -56,7 +56,12 @@ fn parse_input_from(value: Option<&Value>) -> Result<InputFrom, String> {
                 .iter()
                 .map(|s| nonempty_string(Some(s), "inputFrom entry"))
                 .collect::<Result<Vec<_>, _>>()?;
-            if sources.is_empty() || sources.iter().enumerate().any(|(i, s)| sources[..i].contains(s)) {
+            if sources.is_empty()
+                || sources
+                    .iter()
+                    .enumerate()
+                    .any(|(i, s)| sources[..i].contains(s))
+            {
                 return Err("inputFrom must be a nonempty array of unique dependencies".into());
             }
             Ok(Some(Err(sources)))
@@ -74,7 +79,7 @@ fn parse_join_any(value: Option<&Value>) -> Result<bool, String> {
     }
 }
 
-fn parse_dependencies(node: &Map<String, Value>) -> Result<ParsedDeps, String> {
+fn parse_dependencies(node: &Map) -> Result<ParsedDeps, String> {
     let depends_on = parse_depends_on(node.get("dependsOn"))?;
     let input_from = parse_input_from(node.get("inputFrom"))?;
     let join_any = parse_join_any(node.get("join"))?;
@@ -83,7 +88,10 @@ fn parse_dependencies(node: &Map<String, Value>) -> Result<ParsedDeps, String> {
             return Err("join \"any\" requires at least two dependencies".into());
         }
         if matches!(input_from, Some(Ok(_))) {
-            return Err("join \"any\" requires inputFrom to be an array (fan-in of succeeded dependencies)".into());
+            return Err(
+                "join \"any\" requires inputFrom to be an array (fan-in of succeeded dependencies)"
+                    .into(),
+            );
         }
     }
     Ok(ParsedDeps {
@@ -93,7 +101,7 @@ fn parse_dependencies(node: &Map<String, Value>) -> Result<ParsedDeps, String> {
     })
 }
 
-fn parse_when(node: &Map<String, Value>, depends_on: &[String]) -> Result<Option<WhenSpec>, String> {
+fn parse_when(node: &Map, depends_on: &[String]) -> Result<Option<WhenSpec>, String> {
     let Some(value) = node.get("when") else {
         return Ok(None);
     };
@@ -107,7 +115,7 @@ fn parse_when(node: &Map<String, Value>, depends_on: &[String]) -> Result<Option
     Ok(Some((target, field, equals)))
 }
 
-fn parse_until_condition(map: &Map<String, Value>, label: &str) -> Result<(Option<String>, Value), String> {
+fn parse_until_condition(map: &Map, label: &str) -> Result<(Option<String>, Value), String> {
     let Some(until) = map.get("until") else {
         return Err(format!("{label} is required"));
     };
@@ -116,7 +124,7 @@ fn parse_until_condition(map: &Map<String, Value>, label: &str) -> Result<(Optio
     parse_condition(until, label)
 }
 
-fn parse_revise(node: &Map<String, Value>) -> Result<Option<ReviseSpec>, String> {
+fn parse_revise(node: &Map) -> Result<Option<ReviseSpec>, String> {
     let Some(value) = node.get("revise") else {
         return Ok(None);
     };
@@ -128,7 +136,7 @@ fn parse_revise(node: &Map<String, Value>) -> Result<Option<ReviseSpec>, String>
     Ok(Some((from, field, equals, rounds)))
 }
 
-fn parse_optional_nonempty(map: &Map<String, Value>, key: &str, label: &str) -> Result<Option<String>, String> {
+fn parse_optional_nonempty(map: &Map, key: &str, label: &str) -> Result<Option<String>, String> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         value => Ok(Some(nonempty_string(value, label)?)),
@@ -142,11 +150,15 @@ fn parse_foreach_max_items(value: Option<&Value>) -> Result<usize, String> {
             .as_u64()
             .filter(|n| (1..=WORKFLOW_FOREACH_HARD_MAX as u64).contains(n))
             .map(|n| n as usize)
-            .ok_or_else(|| format!("foreach.maxItems must be an integer between 1 and {WORKFLOW_FOREACH_HARD_MAX}")),
+            .ok_or_else(|| {
+                format!(
+                    "foreach.maxItems must be an integer between 1 and {WORKFLOW_FOREACH_HARD_MAX}"
+                )
+            }),
     }
 }
 
-fn parse_foreach(node: &Map<String, Value>, depends_on: &[String]) -> Result<Option<ForEach>, String> {
+fn parse_foreach(node: &Map, depends_on: &[String]) -> Result<Option<ForEach>, String> {
     let Some(value) = node.get("foreach") else {
         return Ok(None);
     };
@@ -164,7 +176,7 @@ fn parse_foreach(node: &Map<String, Value>, depends_on: &[String]) -> Result<Opt
     }))
 }
 
-fn parse_bounded_loop(node: &Map<String, Value>) -> Result<Option<BoundedLoop>, String> {
+fn parse_bounded_loop(node: &Map) -> Result<Option<BoundedLoop>, String> {
     let Some(value) = node.get("loop") else {
         return Ok(None);
     };
@@ -185,7 +197,10 @@ fn check_nodes_acyclic(nodes: &[Node]) -> Result<(), String> {
     while !pending.is_empty() {
         let ready: Vec<&str> = nodes
             .iter()
-            .filter(|n| pending.contains(&n.id.as_str()) && n.depends_on.iter().all(|d| !pending.contains(&d.as_str())))
+            .filter(|n| {
+                pending.contains(&n.id.as_str())
+                    && n.depends_on.iter().all(|d| !pending.contains(&d.as_str()))
+            })
             .map(|n| n.id.as_str())
             .collect();
         if ready.is_empty() {
@@ -217,7 +232,9 @@ fn node_ancestors(nodes: &[Node], id: &str) -> Vec<String> {
 fn validate_revision_loops(nodes: &[Node]) -> Result<(), String> {
     let mut reviewers: Vec<String> = Vec::new();
     for node in nodes {
-        let Some((from, ..)) = &node.revise else { continue };
+        let Some((from, ..)) = &node.revise else {
+            continue;
+        };
         let reviewer = nodes
             .iter()
             .find(|n| &n.id == from)
@@ -236,8 +253,14 @@ fn validate_revision_loops(nodes: &[Node]) -> Result<(), String> {
         }
         reviewers.push(reviewer.id.clone());
         let before = node_ancestors(nodes, &node.id);
-        if reviewer.depends_on.iter().any(|d| d != &node.id && !before.contains(d)) {
-            return Err("A revision reviewer may depend only on the revised node and its ancestors".into());
+        if reviewer
+            .depends_on
+            .iter()
+            .any(|d| d != &node.id && !before.contains(d))
+        {
+            return Err(
+                "A revision reviewer may depend only on the revised node and its ancestors".into(),
+            );
         }
     }
     Ok(())
@@ -250,7 +273,11 @@ fn validate_workflow_graph(nodes: &[Node]) -> Result<(), String> {
         }
     }
     for node in nodes {
-        if node.depends_on.iter().any(|d| !nodes.iter().any(|n| &n.id == d)) {
+        if node
+            .depends_on
+            .iter()
+            .any(|d| !nodes.iter().any(|n| &n.id == d))
+        {
             return Err("Unknown workflow dependency".into());
         }
     }
@@ -293,7 +320,9 @@ fn validate_node_controls(
         ));
     }
     if foreach && input_from {
-        return Err(format!("Workflow node {id}: foreach cannot be combined with inputFrom"));
+        return Err(format!(
+            "Workflow node {id}: foreach cannot be combined with inputFrom"
+        ));
     }
     Ok(())
 }
@@ -306,7 +335,7 @@ struct NodeControls {
     bounded_loop: Option<BoundedLoop>,
 }
 
-fn parse_node_controls(id: &str, node: &Map<String, Value>) -> Result<NodeControls, String> {
+fn parse_node_controls(id: &str, node: &Map) -> Result<NodeControls, String> {
     let deps = parse_dependencies(node)?;
     let when = parse_when(node, &deps.depends_on)?;
     let revise = parse_revise(node)?;
@@ -332,7 +361,7 @@ struct NodeHeader {
     id: String,
     definition: String,
     item: Definition,
-    spawn_contract: Option<Map<String, Value>>,
+    spawn_contract: Option<Map>,
     worktree: Option<Value>,
 }
 
@@ -341,12 +370,12 @@ impl Agents {
         &self,
         id: &str,
         definition: &str,
-        node: &Map<String, Value>,
-    ) -> Result<Option<Map<String, Value>>, String> {
-        let spawn_contract: Map<String, Value> = crate::spawn_contract::SPAWN_KEYS
+        node: &Map,
+    ) -> Result<Option<Map>, String> {
+        let spawn_contract: Map = crate::spawn_contract::SPAWN_KEYS
             .iter()
             .filter_map(|key| {
-                node.get(*key)
+                node.get(key)
                     .filter(|v| !v.is_null())
                     .map(|v| (key.to_string(), v.clone()))
             })
@@ -360,7 +389,9 @@ impl Agents {
             ));
         }
         if node.contains_key("revise") {
-            return Err(format!("Workflow node {id}: a revised node cannot have a contract hop"));
+            return Err(format!(
+                "Workflow node {id}: a revised node cannot have a contract hop"
+            ));
         }
         if self.inner.worktree_children.get().is_none() {
             return Err(format!(
@@ -372,7 +403,12 @@ impl Agents {
         Ok(Some(spawn_contract))
     }
 
-    fn parse_worktree(&self, id: &str, definition: &str, node: &Map<String, Value>) -> Result<Option<Value>, String> {
+    fn parse_worktree(
+        &self,
+        id: &str,
+        definition: &str,
+        node: &Map,
+    ) -> Result<Option<Value>, String> {
         let Some(worktree) = parse_worktree_mode(id, node.get("worktree"))? else {
             return Ok(None);
         };
@@ -397,7 +433,7 @@ impl Agents {
     fn validate_node_input(
         &self,
         id: &str,
-        node: &Map<String, Value>,
+        node: &Map,
         item: &Definition,
         depends_on: &[String],
         input_from: &Option<Result<String, Vec<String>>>,
@@ -438,7 +474,7 @@ impl Agents {
         Ok(())
     }
 
-    fn parse_node_header(&self, node: &Map<String, Value>) -> Result<NodeHeader, String> {
+    fn parse_node_header(&self, node: &Map) -> Result<NodeHeader, String> {
         let id = nonempty_string(node.get("id"), "Workflow node ID")?;
         let definition = definition_key(node.get("definition"))?;
         let spawn_contract = self.parse_spawn_contract(&id, &definition, node)?;
@@ -454,7 +490,11 @@ impl Agents {
         })
     }
 
-    fn parse_workflow_node(&self, value: &Value, workflow_key: Option<&str>) -> Result<Node, String> {
+    fn parse_workflow_node(
+        &self,
+        value: &Value,
+        workflow_key: Option<&str>,
+    ) -> Result<Node, String> {
         let node = object_input(Some(value))?;
         jsrt::payload::fields(
             node,
@@ -513,7 +553,7 @@ impl Agents {
     }
 
     /// `workflow(payload)`: the whole graph is validated before any effect.
-    pub(super) fn workflow(&self, payload: &Map<String, Value>) -> Result<Vec<Node>, String> {
+    pub(super) fn workflow(&self, payload: &Map) -> Result<Vec<Node>, String> {
         jsrt::payload::fields(payload, &["nodes", "key"])?;
         let items = payload
             .get("nodes")

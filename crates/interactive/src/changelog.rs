@@ -1,8 +1,8 @@
 //! `/changelog` (`utils/changelog.ts`): the package's CHANGELOG.md split into `## [x.y.z]` entries, links pinned to
 //! the release tag, oldest entry first.
 
-use tui::Token;
-use tui::markdown_tokens;
+use tui::markdown::Token;
+use tui::marked::markdown_tokens;
 
 const GITHUB_REPO: &str = "earendil-works/pi";
 const LINK_BASE: &str = "packages/coding-agent";
@@ -197,15 +197,15 @@ fn link_target(target: &str, tag: &str) -> String {
 /// `normalizeChangelogLinks`: every inline link `[text](target)` (and image) pinned to `v<version>`.
 pub fn normalize_links(markdown: &str, version: (u64, u64, u64)) -> String {
     let tag = format!("v{}.{}.{}", version.0, version.1, version.2);
-    let re = fancy_regex::Regex::new(r"(!?\[[^\]\n]+\]\()([^\s)]+)((?:\s+[^)]*)?\))").expect("link pattern");
+    let re = ultron_regex::Regex::new(r"(!?\[[^\]\n]+\]\()([^\s)]+)((?:\s+[^)]*)?\))").expect("link pattern");
     let mut out = String::new();
     let mut last = 0;
-    for caps in re.captures_iter(markdown).flatten() {
+    for caps in re.captures_iter(markdown) {
         let whole = caps.get(0).expect("match");
         out.push_str(&markdown[last..whole.start()]);
-        out.push_str(&caps[1]);
-        out.push_str(&link_target(&caps[2], &tag));
-        out.push_str(&caps[3]);
+        out.push_str(caps.get(1).map_or("", |m| m.as_str()));
+        out.push_str(&link_target(caps.get(2).map_or("", |m| m.as_str()), &tag));
+        out.push_str(caps.get(3).map_or("", |m| m.as_str()));
         last = whole.end();
     }
     out.push_str(&markdown[last..]);
@@ -220,7 +220,7 @@ pub fn normalize_links(markdown: &str, version: (u64, u64, u64)) -> String {
 /// defines reference links, so lexing each entry (with the blank line that joins it to the next) gives the same tokens
 /// as lexing the joined document.
 pub fn changelog_tokens(content: Option<&str>) -> Vec<Token> {
-    let mut entries = content.map_or_default(parse);
+    let mut entries = content.map_or_else(Default::default, parse);
     if entries.is_empty() {
         return markdown_tokens("No changelog entries found.");
     }

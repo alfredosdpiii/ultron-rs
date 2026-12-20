@@ -1,9 +1,5 @@
 //! The classic deflated ZIP writer of `packages/coding-agent/src/utils/zip.ts`, used for bug-report archives.
 
-use flate2::Compression;
-use flate2::write::DeflateEncoder;
-use std::io::Write;
-
 /// Local wall-clock time stamped on every entry (the TypeScript uses `new Date()` in the local time zone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalDateTime {
@@ -22,10 +18,26 @@ fn dos_date_time(at: LocalDateTime) -> (u16, u16) {
     (time, day)
 }
 
+/// Emits a valid RFC 1951 raw deflate stream using stored blocks (BTYPE=00).
 fn deflate_raw(data: &[u8]) -> Vec<u8> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-    let _ = encoder.write_all(data);
-    encoder.finish().unwrap_or_default()
+    const MAX_BLOCK: usize = 65_535;
+    if data.is_empty() {
+        return vec![0x01, 0x00, 0x00, 0xff, 0xff];
+    }
+    let mut out = Vec::with_capacity(data.len() + (data.len() / MAX_BLOCK + 1) * 5);
+    let mut offset = 0;
+    while offset < data.len() {
+        let remaining = data.len() - offset;
+        let len = remaining.min(MAX_BLOCK);
+        let is_final = offset + len == data.len();
+        let len_u16 = len as u16;
+        out.push(u8::from(is_final));
+        out.extend_from_slice(&len_u16.to_le_bytes());
+        out.extend_from_slice(&(!len_u16).to_le_bytes());
+        out.extend_from_slice(&data[offset..offset + len]);
+        offset += len;
+    }
+    out
 }
 
 fn u32_len(len: usize) -> u32 {
@@ -43,7 +55,7 @@ pub fn create_zip_archive(entries: &[(&str, &[u8])], at: LocalDateTime) -> Vec<u
     let mut directory = Vec::new();
     for (name, data) in entries {
         let compressed = deflate_raw(data);
-        let checksum = crc32fast::hash(data);
+        let checksum = ultron_hash::crc32(data);
         let name = name.as_bytes();
         let name_len = u16_len(name.len());
         let offset = u32_len(files.len());

@@ -1,5 +1,6 @@
 //! Operation dispatch and synchronous session queries/mutations for [`super::Core`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 type SyncOpHandler = fn(&mut Core, Op) -> Result<OpResult, Op>;
@@ -286,7 +287,7 @@ impl Core {
         Ok(Some(Value::Array(
             self.models
                 .iter()
-                .filter_map(|m| serde_json::to_value(m).ok())
+                .map(|m| ultron_json::JsonEncode::to_json(&m))
                 .collect(),
         )))
     }
@@ -309,7 +310,7 @@ impl Core {
         self.model_unavailable = false;
         self.lane.stack.set_root_model(&self.model);
         self.store_lane_config()?;
-        serde_json::to_value(&self.model).map(Some).map_err(|e| e.to_string())
+        Ok(Some(ultron_json::JsonEncode::to_json(&self.model)))
     }
 
     fn cycle_model_op(&mut self) -> OpResult {
@@ -325,7 +326,7 @@ impl Core {
         self.lane.stack.set_root_model(&self.model);
         self.store_lane_config()?;
         Ok(Some(json!({
-            "model": serde_json::to_value(&self.model).map_err(|e| e.to_string())?,
+            "model": ultron_json::JsonEncode::to_json(&self.model),
             "thinkingLevel": self.thinking,
             "isScoped": false,
         })))
@@ -390,7 +391,7 @@ impl Core {
         if let Some(since) = since {
             let index = entries
                 .iter()
-                .position(|e| e["id"] == since.as_str())
+                .position(|e| e.at("id").as_str() == Some(since.as_str()))
                 .ok_or_else(|| format!("Entry not found: {since}"))?;
             entries.drain(..=index);
         }
@@ -411,9 +412,9 @@ impl Core {
         let pi = self.pi();
         let entry = pi
             .entry(entry_id)
-            .filter(|e| e["type"] == "message" && e["message"]["role"] == "user")
+            .filter(|e| e.at("type").as_str() == Some("message") && e.at("message").at("role").as_str() == Some("user"))
             .ok_or_else(|| format!("Entry is not a user message: {entry_id}"))?;
-        Ok(Some(json!(message_text(&entry["message"]))))
+        Ok(Some(json!(message_text(entry.at("message")))))
     }
 
     fn clone_source_op(&self) -> OpResult {
@@ -442,7 +443,7 @@ impl Core {
             "name": lock_session(&self.session).name(),
             "messages": view::messages(&self.pi()),
             "entries": lock_session(&self.session).branch_entries(MAIN_LANE).unwrap_or_default(),
-            "model": serde_json::to_value(&self.model).unwrap_or(Value::Null),
+            "model": ultron_json::JsonEncode::to_json(&self.model),
             "thinkingLevel": self.thinking,
         })
     }
@@ -506,7 +507,7 @@ impl Core {
     pub(super) fn state(&self) -> Value {
         let queues = sync::lock(&self.queues);
         let mut state = Map::new();
-        state.insert("model".into(), serde_json::to_value(&self.model).unwrap_or(Value::Null));
+        state.insert("model".into(), ultron_json::JsonEncode::to_json(&self.model));
         state.insert("thinkingLevel".into(), self.thinking.clone().into());
         state.insert("isStreaming".into(), self.run.is_some().into());
         state.insert("isCompacting".into(), self.compacting.is_some().into());

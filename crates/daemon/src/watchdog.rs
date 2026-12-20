@@ -4,7 +4,8 @@
 //! reported (the worker's `health` state and its status to the server) and can be aborted through the session
 //! operations service (`abortStuck`).
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,8 +62,8 @@ impl Progress {
 
     fn fold(&self, event: &Value, now: i64) -> Change {
         let mut state = self.lock();
-        let run = event["runId"].as_str().map(str::to_string);
-        match event["type"].as_str() {
+        let run = event.at("runId").as_str().map(str::to_string);
+        match event.at("type").as_str() {
             Some("run_start") => {
                 let id = run.unwrap_or_default();
                 *state = State {

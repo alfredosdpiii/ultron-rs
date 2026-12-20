@@ -9,8 +9,8 @@ use std::rc::Rc;
 use jsrt::string;
 use theme::{Fg, Theme};
 use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
 use tui::{truncate_to_width, visible_width};
 
 use crate::components::bold;

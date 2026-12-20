@@ -24,7 +24,7 @@ mod tests {
     use super::*;
 
     fn model(id: &str, input: f64) -> Model {
-        serde_json::from_value(serde_json::json!({
+        ultron_json::JsonDecode::from_json(&json!({
             "id": id, "name": id, "api": "openai-completions", "provider": "p", "baseUrl": "http://x",
             "reasoning": false, "input": ["text"], "contextWindow": 1000, "maxTokens": 100,
             "cost": {"input": input, "output": 0, "cacheRead": 0, "cacheWrite": 0},

@@ -6,9 +6,10 @@
 //! arithmetic and the classification, ported from pi-ai `isContextOverflow` / `isRecoverableLength` and the settings
 //! manager's `getCompactionSettings`.
 
+use crate::json_ext::JsonExt;
 use ai::{AssistantMessage, StopReason};
 use compaction::CompactionSettings;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 /// Why an automatic compaction runs (`compaction_start.reason`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,8 +158,8 @@ pub fn threshold_due<V: std::borrow::Borrow<Value>>(
     if !may_be_due(settings, context_window) {
         return false;
     }
-    let newest_compaction = path.iter().rposition(|e| e.borrow()["type"] == "compaction");
-    let trigger_index = trigger.and_then(|t| path.iter().position(|e| e.borrow()["id"] == t));
+    let newest_compaction = path.iter().rposition(|e| e.borrow().at("type").as_str() == Some("compaction"));
+    let trigger_index = trigger.and_then(|t| path.iter().position(|e| e.borrow().at("id").as_str() == Some(t)));
     if let Some(compaction) = newest_compaction
         && trigger_index.is_none_or(|trigger| compaction >= trigger)
     {

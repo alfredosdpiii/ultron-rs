@@ -1,19 +1,18 @@
-//! Checks on the JSON payloads the kernel host APIs receive.
+//! Validation helpers for JSON payloads received by host APIs.
 
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap, JsonValue};
 
-/// Refuses a payload key outside `allowed`, naming the first one in payload order:
-/// "Unknown payload field: <key>".
-pub fn fields(payload: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+/// Rejects any payload key outside `allowed`, naming the first unknown key in insertion order.
+pub fn fields(payload: &JsonMap, allowed: &[&str]) -> Result<(), String> {
     match payload.keys().find(|key| !allowed.contains(&key.as_str())) {
         Some(key) => Err(format!("Unknown payload field: {key}")),
         None => Ok(()),
     }
 }
 
-/// A string field that is not empty after `trim()`, returned untrimmed; else "<name> must be a nonempty string".
-pub fn nonempty_string(value: Option<&Value>, name: &str) -> Result<String, String> {
-    match value.and_then(Value::as_str) {
+/// Validates that `value` is a string non-empty after JavaScript `trim()`, returning it untrimmed.
+pub fn nonempty_string(value: Option<&JsonValue>, name: &str) -> Result<String, String> {
+    match value.and_then(JsonValue::as_str) {
         Some(text) if !crate::string::trim(text).is_empty() => Ok(text.to_string()),
         _ => Err(format!("{name} must be a nonempty string")),
     }
@@ -22,32 +21,42 @@ pub fn nonempty_string(value: Option<&Value>, name: &str) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    fn map(value: Value) -> Map<String, Value> {
-        value.as_object().cloned().unwrap()
+    #[test]
+    fn rejects_unknown_fields() {
+        let parsed = ultron_json::parse(r#"{"name":1,"zeta":2,"alpha":3}"#).unwrap();
+        let payload = parsed.as_object().unwrap();
+        assert_eq!(
+            fields(payload, &["name"]),
+            Err("Unknown payload field: zeta".to_string())
+        );
+        assert_eq!(fields(payload, &["name", "zeta", "alpha"]), Ok(()));
+        assert_eq!(fields(&JsonMap::new(), &[]), Ok(()));
     }
 
     #[test]
-    fn jsrt_fields_names_the_first_unknown_key_in_payload_order() {
-        let payload: Map<String, Value> = serde_json::from_str(r#"{"name":1,"zeta":2,"alpha":3}"#).unwrap();
-        assert_eq!(fields(&payload, &["name"]), Err("Unknown payload field: zeta".into()));
-        assert_eq!(fields(&payload, &["name", "zeta", "alpha"]), Ok(()));
-        assert_eq!(fields(&map(json!({})), &[]), Ok(()));
-    }
+    fn validates_nonempty_string() {
+        assert_eq!(
+            nonempty_string(Some(&JsonValue::from(" a ")), "name"),
+            Ok(" a ".to_string())
+        );
 
-    #[test]
-    fn jsrt_nonempty_string_trims_as_javascript_does() {
-        assert_eq!(nonempty_string(Some(&json!(" a ")), "name"), Ok(" a ".into()));
-        for blank in [json!(""), json!(" \u{feff}\n"), json!(1), Value::Null] {
+        let blanks = [
+            JsonValue::from(""),
+            JsonValue::from(" \u{feff}\n"),
+            JsonValue::from(1),
+            JsonValue::Null,
+        ];
+        for blank in blanks {
             assert_eq!(
                 nonempty_string(Some(&blank), "name"),
-                Err("name must be a nonempty string".into())
+                Err("name must be a nonempty string".to_string())
             );
         }
+
         assert_eq!(
             nonempty_string(None, "key"),
-            Err("key must be a nonempty string".into())
+            Err("key must be a nonempty string".to_string())
         );
     }
 }

@@ -4,10 +4,11 @@
 //! token), offline (PI_OFFLINE=1). Every stable screen, the saved `auth.json` and the gateway's distinct requests
 //! must equal the TypeScript ones after the same normalization.
 
+use crate::json_ext::JsonExt;
 use crate::recorded_version;
 use crate::tui_harness;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +17,7 @@ use tui_harness::{TempDir, Tui, normalize};
 
 fn fixture() -> &'static Value {
     static FIXTURE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    FIXTURE.get_or_init(|| serde_json::from_str(include_str!("../fixtures/radius_login.json")).unwrap())
+    FIXTURE.get_or_init(|| ultron_json::from_json_str(include_str!("../fixtures/radius_login.json")).unwrap())
 }
 
 /// The loopback Radius gateway of the recording.
@@ -59,7 +60,7 @@ impl Gateway {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let form: serde_json::Map<String, Value> = url_decode_form(&String::from_utf8(body).unwrap());
+                let form: ultron_json::JsonMap = url_decode_form(&String::from_utf8(body).unwrap());
                 seen.lock()
                     .unwrap()
                     .push(json!({"method": method, "path": path, "body": form}));
@@ -94,7 +95,7 @@ impl Gateway {
     }
 }
 
-fn url_decode_form(body: &str) -> serde_json::Map<String, Value> {
+fn url_decode_form(body: &str) -> ultron_json::JsonMap {
     body.split('&')
         .filter(|p| !p.is_empty())
         .filter_map(|pair| pair.split_once('='))
@@ -121,11 +122,11 @@ fn url_decode_form(body: &str) -> serde_json::Map<String, Value> {
 
 fn replay(name: &str) {
     let fixture = fixture();
-    let scenario = fixture["scenarios"]
+    let scenario = fixture.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == name)
+        .find(|s| s.at("name") == name)
         .unwrap();
     let gateway = Gateway::start();
     let tmp = TempDir::new();
@@ -146,8 +147,8 @@ fn replay(name: &str) {
     let tui = Tui::start_at(
         &tmp.0,
         9,
-        fixture["cols"].as_u64().unwrap(),
-        fixture["rows"].as_u64().unwrap(),
+        fixture.at("cols").as_u64().unwrap(),
+        fixture.at("rows").as_u64().unwrap(),
         &["--model", "anthropic/claude-sonnet-4-5"],
         &[
             (config::paths::ENV_AGENT_DIR, &agent_dir),
@@ -167,21 +168,21 @@ fn replay(name: &str) {
             .replace("<TMP>/gwdir", "<TMP>/agent")
     };
     let mut screens = Vec::new();
-    for step in scenario["steps"].as_array().unwrap() {
-        if step["release"] == true {
+    for step in scenario.at("steps").as_array().unwrap() {
+        if step.at("release") == true {
             gateway.released.store(true, Ordering::SeqCst);
         }
-        if let Some(text) = step["type"].as_str() {
+        if let Some(text) = step.at("type").as_str() {
             tui.send_text(text);
         }
-        if let Some(keys) = step["keys"].as_array() {
+        if let Some(keys) = step.at("keys").as_array() {
             let keys: Vec<&str> = keys.iter().map(|k| k.as_str().unwrap()).collect();
             tui.send_keys(&keys);
         }
-        let settled = tui.wait(step["wait"].as_str().unwrap());
+        let settled = tui.wait(step.at("wait").as_str().unwrap());
         screens.push(screen(&settled));
     }
-    let expected: Vec<String> = scenario["captures"]
+    let expected: Vec<String> = scenario.at("captures")
         .as_array()
         .unwrap()
         .iter()
@@ -191,15 +192,15 @@ fn replay(name: &str) {
         assert_eq!(got, want, "{name} step {}", index + 1);
     }
     let auth = std::fs::read_to_string(agent.join("auth.json")).ok().map(|text| {
-        let mut value: Value = serde_json::from_str(&text).unwrap();
+        let mut value: Value = ultron_json::from_json_str(&text).unwrap();
         if let Some(gw) = value.get_mut("gw") {
-            gw["expires"] = json!(0);
+            gw.set("expires", json!(0));
         }
         value
     });
-    let want_auth: Option<Value> = scenario["artifacts"]["agent/auth.json"]
+    let want_auth: Option<Value> = scenario.at("artifacts").at("agent/auth.json")
         .as_str()
-        .map(|t| serde_json::from_str(t).unwrap());
+        .map(|t| ultron_json::from_json_str(t).unwrap());
     // TypeScript's store writes `{}` once the login starts; an untouched Rust profile has no file yet.
     let empty = Some(json!({}));
     assert!(
@@ -208,12 +209,12 @@ fn replay(name: &str) {
     );
     let mut distinct: Vec<Value> = Vec::new();
     for request in gateway.requests.lock().unwrap().iter() {
-        let request = serde_json::from_str::<Value>(&request.to_string().replace(&port, "<port>")).unwrap();
+        let request = ultron_json::parse(&request.to_string().replace(&port, "<port>")).unwrap();
         if !distinct.contains(&request) {
             distinct.push(request);
         }
     }
-    assert_eq!(Value::Array(distinct), scenario["requests"], "{name}: gateway requests");
+    assert_eq!(Value::Array(distinct), scenario.at("requests"), "{name}: gateway requests");
 }
 
 #[test]

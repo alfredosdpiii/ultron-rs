@@ -46,7 +46,7 @@ fn ok(kernel: &Kernel, code: &str) -> String {
 
 #[test]
 fn acceptance_a56_yield_after_handle_outlives_the_cell_and_result_waits_ported_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let k = kernel(&host, dir.path(), &[]);
     // The job runs until the test creates `go`, so it is still running when the cell reads it, however slow.
@@ -71,7 +71,7 @@ fn acceptance_a56_yield_after_handle_outlives_the_cell_and_result_waits_ported_p
 
 #[test]
 fn acceptance_a56_quick_job_finishes_inline_ported_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let k = kernel(&host, dir.path(), &[]);
     assert_eq!(
@@ -86,7 +86,7 @@ fn acceptance_a56_quick_job_finishes_inline_ported_part() {
 
 #[test]
 fn acceptance_a56_job_survives_a_kernel_restart_and_is_recovered_by_id() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let first = kernel(&host, dir.path(), &[]);
     let id = ok(
@@ -114,7 +114,7 @@ fn acceptance_a56_job_survives_a_kernel_restart_and_is_recovered_by_id() {
 
 #[test]
 fn acceptance_a56_cancel_stops_the_tree_timeout_and_wait_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let k = kernel(&host, dir.path(), &[]);
     let pid_file = dir.path().join("child.pid");
@@ -151,7 +151,7 @@ fn acceptance_a56_cancel_stops_the_tree_timeout_and_wait_snapshot() {
 
 #[test]
 fn acceptance_a56_job_output_is_bounded_head_and_tail_and_readable_ported_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let k = kernel(&host, dir.path(), &[]);
     let result = ok(
@@ -177,7 +177,7 @@ fn acceptance_a56_job_output_is_bounded_head_and_tail_and_readable_ported_part()
 
 #[test]
 fn acceptance_a56_plain_bash_still_blocks_and_returns_a_string_ported_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let main = kernel(&host, dir.path(), &[]);
     ok(&main, "m = await bash('''echo main''', yield_after=120)");
@@ -196,7 +196,7 @@ fn acceptance_a56_plain_bash_still_blocks_and_returns_a_string_ported_part() {
 
 #[test]
 fn acceptance_a56_plain_bash_auto_detaches_a_slow_command_ported_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     // The window must outlast `echo early` however loaded the machine is; the rest waits for the test's `go`.
     let k = kernel(&host, dir.path(), &[(kernel::env::BASH_YIELD_AFTER_ENV, "5")]);
@@ -229,7 +229,7 @@ fn acceptance_a56_plain_bash_auto_detaches_a_slow_command_ported_part() {
 
 #[test]
 fn acceptance_a56_plain_bash_within_the_window_returns_the_whole_output() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let k = kernel(&host, dir.path(), &[(kernel::env::BASH_YIELD_AFTER_ENV, "120")]);
     assert_eq!(
@@ -258,7 +258,7 @@ fn acceptance_a56_plain_bash_within_the_window_returns_the_whole_output() {
 
 #[test]
 fn acceptance_a56_yield_after_none_and_off_block_without_a_job() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let host = host(dir.path());
     let k = kernel(&host, dir.path(), &[(kernel::env::BASH_YIELD_AFTER_ENV, "0.2")]);
     let before = ok(&k, "len(await rlm.jobs())");
@@ -285,7 +285,7 @@ fn acceptance_a56_yield_after_none_and_off_block_without_a_job() {
 /// running ones read as interrupted" (Rust: running ones whose process runs read as running; see the module docs).
 #[test]
 fn acceptance_a56_the_journal_stays_small_and_survives_a_worker_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap();
     let journal = cwd.join("jobs.json");
     let open = || {
@@ -325,7 +325,7 @@ fn acceptance_a56_the_journal_stays_small_and_survives_a_worker_restart() {
         "('running', None, 'completed', True, 'kept-output\\n')"
     );
     let restored = host::journal::restore_durable(
-        Some(&serde_json::from_str(&std::fs::read_to_string(&journal).unwrap()).unwrap()),
+        Some(&ultron_json::parse(&std::fs::read_to_string(&journal).unwrap()).unwrap()),
         0,
     )
     .unwrap();

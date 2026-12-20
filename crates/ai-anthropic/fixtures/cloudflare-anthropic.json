@@ -1,0 +1,244 @@
+{
+  "generator": "crates/ai/fixtures/generate-rest.mjs",
+  "now": 1767225600000,
+  "scenarios": [
+    {
+      "name": "cloudflare/gateway-anthropic",
+      "fn": "stream",
+      "model": {
+        "id": "x/model",
+        "name": "Test Model",
+        "api": "anthropic-messages",
+        "provider": "cloudflare-ai-gateway",
+        "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 32000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys",
+            "timestamp": 1,
+            "toolsAdded": [
+              {
+                "name": "read",
+                "description": "Read a file",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "limit": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                }
+              },
+              {
+                "name": "bash",
+                "description": "Run a command",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ]
+                },
+                "constrainedSampling": {
+                  "type": "json_schema",
+                  "strict": "prefer"
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 2
+          }
+        ]
+      },
+      "options": {
+        "headers": {
+          "cf-aig-authorization": "Bearer cf-key",
+          "Authorization": null,
+          "x-api-key": null
+        },
+        "env": {
+          "CLOUDFLARE_ACCOUNT_ID": "acct",
+          "CLOUDFLARE_GATEWAY_ID": "gw"
+        }
+      },
+      "responses": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"nope\"}}"
+          ]
+        }
+      ],
+      "abortOn": null,
+      "result": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "cloudflare-ai-gateway",
+        "model": "x/model",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1767225600000,
+        "errorMessage": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"nope\"}}"
+      },
+      "thrown": null,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "anthropic-messages",
+            "provider": "cloudflare-ai-gateway",
+            "model": "x/model",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"nope\"}}"
+          }
+        }
+      ],
+      "requests": [
+        {
+          "url": "https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic/v1/messages?beta=true",
+          "method": "POST",
+          "headers": {
+            "accept": "application/json",
+            "anthropic-dangerous-direct-browser-access": "true",
+            "anthropic-version": "2023-06-01",
+            "cf-aig-authorization": "Bearer cf-key",
+            "content-type": "application/json",
+            "user-agent": "<pi-user-agent>"
+          },
+          "body": {
+            "model": "x/model",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "hi",
+                    "cache_control": {
+                      "type": "ephemeral"
+                    }
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 32000,
+            "stream": true,
+            "system": [
+              {
+                "type": "text",
+                "text": "sys",
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ],
+            "tools": [
+              {
+                "name": "read",
+                "description": "Read a file",
+                "eager_input_streaming": true,
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "limit": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                }
+              },
+              {
+                "name": "bash",
+                "description": "Run a command",
+                "eager_input_streaming": true,
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ]
+                },
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "wrapper": "cloudflare"
+    }
+  ]
+}

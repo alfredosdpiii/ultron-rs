@@ -4,8 +4,12 @@
 //! process is this test binary re-run with `ULTRON_INTERNAL_EXE` naming the stand-in.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+mod common;
+
+use common::JsonExt;
 use daemon::process::{AGENT_MARKERS, INTERNAL_EXE_ENV, Role, spawn};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::process::{Command, Stdio};
 
 const OUT_ENV: &str = "DAEMON_AGENT_MARKERS_OUT";
@@ -21,19 +25,30 @@ fn env_of(text: &str, key: &str) -> Option<String> {
 #[test]
 fn daemon_agent_markers_spawner_process() {
     let Ok(out) = std::env::var(OUT_ENV) else { return };
-    let env: Vec<(String, String)> = serde_json::from_str(&std::env::var(OPTIONS_ENV).unwrap()).unwrap();
+    let parsed = ultron_json::parse(&std::env::var(OPTIONS_ENV).unwrap()).unwrap();
+    let env: Vec<(String, String)> = parsed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| {
+            (
+                pair.idx(0).as_str().unwrap().to_string(),
+                pair.idx(1).as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
     let mut child = spawn(Role::Server, &[out], &env).unwrap();
     assert!(child.wait().unwrap().success());
 }
 
 #[test]
 fn daemon_internal_processes_carry_the_agent_markers_like_ts() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/agent-markers.json")).unwrap();
+    let fixture: Value = ultron_json::parse(include_str!("../fixtures/agent-markers.json")).unwrap();
     let markers: Vec<(String, String)> = AGENT_MARKERS
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let want: Vec<(String, String)> = fixture["markers"]
+    let want: Vec<(String, String)> = fixture.at("markers")
         .as_object()
         .unwrap()
         .iter()
@@ -41,7 +56,7 @@ fn daemon_internal_processes_carry_the_agent_markers_like_ts() {
         .collect();
     assert_eq!(markers, want);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     // The stand-in "ultron": `__internal <role> <out>` writes its environment to <out>.
     let exe = dir.path().join("fake-ultron");
     std::fs::write(
@@ -56,7 +71,14 @@ fn daemon_internal_processes_carry_the_agent_markers_like_ts() {
             .args(["--exact", "daemon_agent_markers_spawner_process", "--test-threads=1"])
             .env(INTERNAL_EXE_ENV, &exe)
             .env(OUT_ENV, &out)
-            .env(OPTIONS_ENV, serde_json::to_string(env).unwrap())
+            .env(
+                OPTIONS_ENV,
+                ultron_json::stringify(&Value::Array(
+                    env.iter()
+                        .map(|(k, v)| json!([k, v]))
+                        .collect(),
+                )),
+            )
             .stdout(Stdio::null())
             .status()
             .unwrap();
@@ -69,7 +91,7 @@ fn daemon_internal_processes_carry_the_agent_markers_like_ts() {
     }
     // `options.env` still wins over the markers.
     let overridden = run("override.env", &[("AI_AGENT".into(), "from-options".into())]);
-    for (key, value) in fixture["withOptionsEnv"].as_object().unwrap() {
+    for (key, value) in fixture.at("withOptionsEnv").as_object().unwrap() {
         assert_eq!(env_of(&overridden, key).as_deref(), value.as_str(), "{key}");
     }
 }

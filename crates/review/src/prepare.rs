@@ -7,9 +7,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use regex::Regex;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use ultron_json::impl_json_struct;
+use ultron_regex::Regex;
 
 use crate::settings::Mise;
 
@@ -70,12 +69,18 @@ fn read(path: &Path) -> Option<String> {
 }
 
 /// The files that define each ecosystem, relative to the repository root.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ecosystems {
     pub python: Vec<String>,
     pub node: Vec<String>,
     pub tools: Vec<String>,
 }
+
+impl_json_struct!(Ecosystems {
+    required python: "python",
+    required node: "node",
+    required tools: "tools",
+});
 
 /// Which ecosystems a repository has, and the files that define them. Services kept below the root (`backend/`,
 /// `services/api/`) with their own requirements files or pyprojects are found by a bounded walk that leaves out
@@ -191,16 +196,19 @@ fn walk_dir(repo: &Path, dir: &str, depth: usize, stack: &mut Vec<(String, usize
 }
 
 /// What the repository asks for: a Python and a Node version constraint, if any.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolchainRequests {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub python: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
 }
 
+impl_json_struct!(ToolchainRequests {
+    optional python: "python",
+    optional node: "node",
+});
+
 /// JavaScript's `\s` as a regex class.
-const S: &str = r"[\t\n\x0B\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]";
+const S: &str = "[\t\n\x0B\x0C\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]";
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(&pattern.replace(r"\s", S)).unwrap_or_else(|error| panic!("pattern {pattern}: {error}"))
@@ -213,8 +221,14 @@ fn apply_mise_toml(repo: &Path, out: &mut ToolchainRequests) {
     };
     let tools = regex(r"(?s)\[tools\](.*?)(?:\n\[|\z)")
         .captures(&toml)
-        .map_or_default(|found| found[1].to_string());
-    let value = |pattern: &str| regex(pattern).captures(&tools).map(|found| found[1].to_string());
+        .and_then(|found| found.get(1))
+        .map_or_else(Default::default, |matched| matched.as_str().to_string());
+    let value = |pattern: &str| {
+        regex(pattern)
+            .captures(&tools)
+            .and_then(|found| found.get(1))
+            .map(|matched| matched.as_str().to_string())
+    };
     out.python = value(r#"(?m)^\s*python\s*=\s*["']([^"']+)["']"#);
     out.node = value(r#"(?m)^\s*node(?:js)?\s*=\s*["']([^"']+)["']"#);
 }
@@ -242,17 +256,23 @@ fn apply_tool_versions(repo: &Path, out: &mut ToolchainRequests) {
 fn pyproject_python_minor(text: &str) -> Option<(u32, u32)> {
     let poetry = regex(r"(?ms)^\[tool\.poetry\.dependencies\]\s*\n([^\[]*)")
         .captures(text)
-        .map(|section| section[1].to_string());
+        .and_then(|section| section.get(1))
+        .map(|matched| matched.as_str().to_string());
     let requires = regex(r#"(?m)^\s*requires-python\s*=\s*["']([^"']+)["']"#)
         .captures(text)
-        .map(|found| found[1].to_string())
+        .and_then(|found| found.get(1))
+        .map(|matched| matched.as_str().to_string())
         .or_else(|| {
             regex(r#"(?m)^\s*python\s*=\s*["']([^"']+)["']"#)
                 .captures(poetry.as_deref().unwrap_or_default())
-                .map(|found| found[1].to_string())
+                .and_then(|found| found.get(1))
+                .map(|matched| matched.as_str().to_string())
         })?;
     let version = regex(r"([0-9]+)\.([0-9]+)").captures(&requires)?;
-    Some((version[1].parse::<u32>().ok()?, version[2].parse::<u32>().ok()?))
+    Some((
+        version.get(1)?.as_str().parse::<u32>().ok()?,
+        version.get(2)?.as_str().parse::<u32>().ok()?,
+    ))
 }
 
 fn fallback_python_from_pyproject(repo: &Path) -> Option<String> {
@@ -269,14 +289,14 @@ fn fallback_python_from_pyproject(repo: &Path) -> Option<String> {
 
 fn fallback_node_from_package_json(repo: &Path) -> Option<String> {
     let package = read(&repo.join("package.json")).filter(|text| !text.is_empty())?;
-    let parsed = serde_json::from_str::<Value>(&package).ok()?;
+    let parsed = ultron_json::parse(&package).ok()?;
     let engines = parsed
         .get("engines")
         .and_then(|engines| engines.get("node"))
         .filter(|node| jsrt::value::truthy(Some(node)))?;
     let text = jsrt::value::string(Some(engines));
     let major = regex("([0-9]+)").captures(&text)?;
-    Some(major[1].to_string())
+    Some(major.get(1)?.as_str().to_string())
 }
 
 /// The version requests, first source wins: `mise.toml` (or `.mise.toml`) `[tools]`, `.tool-versions`,
@@ -318,15 +338,15 @@ pub fn environment_hash(repo: &Path, python: Option<&str>) -> String {
     let found = detect_ecosystems(repo);
     let mut names: Vec<&String> = found.python.iter().chain(&found.node).chain(&found.tools).collect();
     names.sort_by(|a, b| jsrt::utf16::cmp(a, b));
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut hasher = ultron_hash::Sha256::new();
     for name in names {
-        context.update(format!("{name}\n").as_bytes());
-        context.update(read(&repo.join(name)).unwrap_or_default().as_bytes());
-        context.update(b"\n");
+        hasher.update(format!("{name}\n").as_bytes());
+        hasher.update(read(&repo.join(name)).unwrap_or_default().as_bytes());
+        hasher.update(b"\n");
     }
-    context.update(format!("python={}\n", python.unwrap_or("")).as_bytes());
-    let digest = context.finish();
-    digest.as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher.update(format!("python={}\n", python.unwrap_or("")).as_bytes());
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The mise binary to use: the setting as a path, else the first `mise` on PATH, under `~/.local/bin`, or in
@@ -349,7 +369,7 @@ pub fn find_mise(env: &HashMap<String, String>, home: &str, setting: Option<&Mis
 }
 
 /// One toolchain the sandbox binds: the version and the exact install prefix.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolchainEntry {
     pub tool: String,
     pub version: String,
@@ -357,9 +377,16 @@ pub struct ToolchainEntry {
     /// `mise`, `system` or `uv`.
     pub source: String,
     /// True when `mise install` ran for it during this prepare.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed: Option<bool>,
 }
+
+impl_json_struct!(ToolchainEntry {
+    required tool: "tool",
+    required version: "version",
+    required path: "path",
+    required source: "source",
+    optional installed: "installed",
+});
 
 /// One line per toolchain entry: the version and where it came from.
 pub fn describe_toolchain(entries: &[ToolchainEntry]) -> Vec<String> {

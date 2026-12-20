@@ -2,9 +2,10 @@
 //! makes its provider's models available, and selectable even before the list is asked for again. Private temp
 //! profile; no request reaches a provider.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::core::{Input, Op};
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ fn env(sandbox: &common::Sandbox) -> cli::Env {
         cwd: sandbox.cwd.clone(),
         home: sandbox.root.clone(),
         var: Arc::new(move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     }
 }
 
@@ -87,7 +88,7 @@ fn refs(models: &Value) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| format!("{}/{}", m["provider"].as_str().unwrap(), m["id"].as_str().unwrap()))
+        .map(|m| format!("{}/{}", m.at("provider").as_str().unwrap(), m.at("id").as_str().unwrap()))
         .collect()
 }
 
@@ -118,7 +119,7 @@ fn cli_session_available_models_follow_credentials_saved_later() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (&selected["provider"], &selected["id"]),
+        (selected.at("provider").as_value(), selected.at("id").as_value()),
         (&json!("openai"), &json!("gpt-5"))
     );
     actor.close();

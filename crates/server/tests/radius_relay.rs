@@ -11,28 +11,85 @@
 use crate::support;
 
 use config::radius::normalize_radius_gateway_url;
-use serde_json::{Value, json};
 use server::radius_relay::{
-    AuthInput, HostControl, RadiusRelayAuthResolver, RadiusRelayHost, RelayAccept, RelayAuth, RelayAuthResolver,
-    RelayConnection, RelayConnectionHandler, RelayHostOptions, RelayHostStatus, RetryDelays, Sleep,
-    encode_relay_data_frame, parse_host_control_message, parse_relay_data_frame, relay_status_line,
+    AuthInput,
+    HostControl,
+    RadiusRelayAuthResolver,
+    RadiusRelayHost,
+    RelayAccept,
+    RelayAuth,
+    RelayAuthResolver,
+    RelayConnection,
+    RelayConnectionHandler,
+    RelayHostOptions,
+    RelayHostStatus,
+    RetryDelays,
+    Sleep,
+    encode_relay_data_frame,
+    parse_host_control_message,
+    parse_relay_data_frame,
+    relay_status_line,
     relay_web_socket_url,
 };
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use support::gateway::{Gateway, GatewaySocket, HANG_GUARD, hex, unhex};
+use ultron_json::{JsonMap, JsonValue, parse as parse_json};
 use websocket::Message;
 
-static FIXTURE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../fixtures/radius-relay.json")).expect("fixture parses"));
+static FIXTURE: LazyLock<JsonValue> =
+    LazyLock::new(|| parse_json(include_str!("../fixtures/radius-relay.json")).expect("fixture parses"));
 
 const SERVER_ID: &str = "00000000-0000-4000-8000-000000000001";
 const CONNECTION_ID: &str = "00000000-0000-4000-8000-000000000002";
 
+fn json_object(entries: &[(&str, JsonValue)]) -> JsonValue {
+    let mut map = JsonMap::with_capacity(entries.len());
+    for (key, value) in entries {
+        map.insert((*key).to_string(), value.clone());
+    }
+    JsonValue::Object(map)
+}
+
+fn field<'a>(value: &'a JsonValue, key: &str) -> &'a JsonValue {
+    value
+        .get(key)
+        .unwrap_or_else(|| panic!("missing JSON field `{key}`"))
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let suffix = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ultron-server-test-{}-{suffix}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 /// The scripted credentials; once they run out the lookup blocks until the test ends (as the TypeScript stub's
 /// promise stays pending).
 struct ScriptedAuth {
-    results: Mutex<Vec<Value>>,
+    results: Mutex<Vec<JsonValue>>,
     gateway: String,
     exhausted: Mutex<Receiver<()>>,
 }
@@ -47,17 +104,16 @@ impl RelayAuthResolver for ScriptedAuth {
             let _ = self.exhausted.lock().unwrap().recv();
             return Err("aborted".into());
         };
-        if let Some(error) = next.get("error").and_then(Value::as_str) {
+        if let Some(error) = next.get("error").and_then(JsonValue::as_str) {
             return Err(error.into());
         }
         if next.get("none").is_some() {
             return Ok(None);
         }
-        let gateway = match next.get("gateway").and_then(Value::as_str) {
-            // The recorded gateway's path, on the fake gateway.
-            Some(g) if g.starts_with("http://") || g.starts_with("https://") => {
-                let rest = g.split_once("://").unwrap().1;
-                let path = rest.find('/').map_or("", |i| &rest[i..]);
+        let gateway = match next.get("gateway").and_then(JsonValue::as_str) {
+            Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                let rest = url.split_once("://").unwrap().1;
+                let path = rest.find('/').map_or("", |index| &rest[index..]);
                 format!("{}{path}", self.gateway)
             }
             Some(other) => other.to_string(),
@@ -65,7 +121,7 @@ impl RelayAuthResolver for ScriptedAuth {
         };
         Ok(Some(RelayAuth {
             gateway,
-            token: next["token"].as_str().unwrap().to_string(),
+            token: field(&next, "token").as_str().unwrap().to_string(),
         }))
     }
 }
@@ -74,7 +130,7 @@ impl RelayAuthResolver for ScriptedAuth {
 struct Server {
     connections: Mutex<Vec<RelayConnection>>,
     accepted: Mutex<Vec<usize>>,
-    events: Mutex<Vec<Value>>,
+    events: Mutex<Vec<JsonValue>>,
     changed: Condvar,
 }
 
@@ -84,7 +140,7 @@ struct Handler {
 }
 
 impl Handler {
-    fn push(&self, event: Value) {
+    fn push(&self, event: JsonValue) {
         self.server.events.lock().unwrap().push(event);
         self.server.changed.notify_all();
     }
@@ -92,13 +148,24 @@ impl Handler {
 
 impl RelayConnectionHandler for Handler {
     fn on_data(&mut self, chunk: &[u8]) {
-        self.push(json!({"connection": self.index, "data": hex(chunk)}));
+        self.push(json_object(&[
+            ("connection", JsonValue::from(self.index)),
+            ("data", JsonValue::from(hex(chunk))),
+        ]));
     }
+
     fn on_close(&mut self) {
-        self.push(json!({"connection": self.index, "close": true}));
+        self.push(json_object(&[
+            ("connection", JsonValue::from(self.index)),
+            ("close", JsonValue::from(true)),
+        ]));
     }
+
     fn on_error(&mut self, error: &str) {
-        self.push(json!({"connection": self.index, "error": error}));
+        self.push(json_object(&[
+            ("connection", JsonValue::from(self.index)),
+            ("error", JsonValue::from(error)),
+        ]));
     }
 }
 
@@ -125,47 +192,101 @@ fn connection(server: &Server, index: usize) -> RelayConnection {
     let guard = server.connections.lock().unwrap();
     let (guard, _) = server
         .changed
-        .wait_timeout_while(guard, HANG_GUARD, |c| c.len() <= index)
+        .wait_timeout_while(guard, HANG_GUARD, |connections| connections.len() <= index)
         .unwrap();
     guard[index].clone()
 }
 
-fn status_value(status: &RelayHostStatus) -> Value {
+fn status_value(status: &RelayHostStatus) -> JsonValue {
     match status {
-        RelayHostStatus::Retrying(error) => json!({"status": "retrying", "error": error}),
-        other => json!({"status": other.name()}),
+        RelayHostStatus::Retrying(error) => json_object(&[
+            ("status", JsonValue::from("retrying")),
+            ("error", JsonValue::from(error.as_str())),
+        ]),
+        other => json_object(&[("status", JsonValue::from(other.name()))]),
     }
 }
 
 struct Outcome {
-    sockets: Vec<Value>,
-    statuses: Vec<Value>,
+    sockets: Vec<JsonValue>,
+    statuses: Vec<JsonValue>,
     lines: Vec<String>,
     delays: Vec<u64>,
     accepted: Vec<usize>,
-    events: Vec<Value>,
+    events: Vec<JsonValue>,
 }
 
-fn run_host(scenario: &Value) -> Outcome {
+fn run_server_send(send: &JsonValue, current: &mut GatewaySocket, server: &Server) {
+    current.sync(false);
+    let index = send.get_index(0).and_then(JsonValue::as_u64).unwrap() as usize;
+    let payload = send.get_index(1).and_then(JsonValue::as_str).unwrap();
+    if let Err(error) = connection(server, index).send(&unhex(payload)) {
+        server
+            .events
+            .lock()
+            .unwrap()
+            .push(json_object(&[("sendError", JsonValue::from(error))]));
+    }
+}
+
+fn run_server_close(close: &JsonValue, current: &mut GatewaySocket, server: &Server) {
+    current.sync(false);
+    let index = close.get_index(0).and_then(JsonValue::as_u64).unwrap() as usize;
+    let last = close.get_index(1).and_then(JsonValue::as_str).map(unhex);
+    connection(server, index).close(last.as_deref()).unwrap();
+}
+
+fn run_step(step: &JsonValue, gateway: &Gateway, server: &Server, sockets: &mut Vec<GatewaySocket>) {
+    if let Some(connect) = step.get("connect") {
+        sockets.push(gateway.accept(connect.get("fail").is_some()));
+        return;
+    }
+
+    let current = sockets.last_mut().expect("a connected socket");
+
+    if let Some(text) = step.get("text").and_then(JsonValue::as_str) {
+        current.send(Message::Text(text.into()));
+    } else if let Some(binary) = step.get("binary").and_then(JsonValue::as_str) {
+        current.send(Message::Binary(unhex(binary)));
+    } else if let Some(close) = step.get("close") {
+        let code = close.get_index(0).and_then(JsonValue::as_u64).unwrap() as u16;
+        let reason = close.get_index(1).and_then(JsonValue::as_str).unwrap();
+        current.close(code, reason);
+    } else if step.get("drop").is_some() {
+        current.drop_connection();
+    } else if let Some(send) = step.get("serverSend") {
+        run_server_send(send, current, server);
+    } else if let Some(close) = step.get("serverClose") {
+        run_server_close(close, current, server);
+    } else if step.get("sync").is_some() {
+        current.sync(true);
+    }
+}
+
+fn run_host(scenario: &JsonValue) -> Outcome {
     let gateway = Gateway::start();
     let (release, exhausted): (Sender<()>, Receiver<()>) = channel();
     let auth = Arc::new(ScriptedAuth {
-        results: Mutex::new(scenario["auth"].as_array().unwrap().clone()),
+        results: Mutex::new(field(scenario, "auth").as_array().unwrap().clone()),
         gateway: gateway.origin(),
         exhausted: Mutex::new(exhausted),
     });
+
     let server = Arc::new(Server::default());
     let statuses = Arc::new(Mutex::new(Vec::new()));
     let delays = Arc::new(Mutex::new(Vec::new()));
+
     let recorded_delays = delays.clone();
     let sleep: Sleep = Arc::new(move |ms| {
         recorded_delays.lock().unwrap().push(ms);
         Box::pin(async {})
     });
+
     let recorded_statuses = statuses.clone();
+    let refuse = field(scenario, "refuse").as_bool() == Some(true);
     let host = RadiusRelayHost::start(RelayHostOptions {
         server_id: SERVER_ID.into(),
-        accept: accept(server.clone(), scenario["refuse"] == true),
+        accept: accept(server.clone(), refuse),
         auth,
         on_status: Some(Arc::new(move |status: &RelayHostStatus| {
             recorded_statuses.lock().unwrap().push(status.clone());
@@ -173,47 +294,25 @@ fn run_host(scenario: &Value) -> Outcome {
         delays: RetryDelays::default(),
         sleep: Some(sleep),
     });
+
     let mut sockets: Vec<GatewaySocket> = Vec::new();
-    for step in scenario["steps"].as_array().unwrap() {
-        if let Some(connect) = step.get("connect") {
-            sockets.push(gateway.accept(connect.get("fail").is_some()));
-            continue;
-        }
-        let current = sockets.last_mut().expect("a connected socket");
-        if let Some(text) = step.get("text").and_then(Value::as_str) {
-            current.send(Message::Text(text.into()));
-        } else if let Some(binary) = step.get("binary").and_then(Value::as_str) {
-            current.send(Message::Binary(unhex(binary)));
-        } else if let Some(close) = step.get("close") {
-            current.close(close[0].as_u64().unwrap() as u16, close[1].as_str().unwrap());
-        } else if step.get("drop").is_some() {
-            current.drop_connection();
-        } else if let Some(send) = step.get("serverSend") {
-            current.sync(false);
-            let index = send[0].as_u64().unwrap() as usize;
-            if let Err(error) = connection(&server, index).send(&unhex(send[1].as_str().unwrap())) {
-                server.events.lock().unwrap().push(json!({"sendError": error}));
-            }
-        } else if let Some(close) = step.get("serverClose") {
-            current.sync(false);
-            let index = close[0].as_u64().unwrap() as usize;
-            let last = close[1].as_str().map(unhex);
-            connection(&server, index).close(last.as_deref()).unwrap();
-        } else if step.get("sync").is_some() {
-            current.sync(true);
-        }
+    for step in field(scenario, "steps").as_array().unwrap() {
+        run_step(step, &gateway, &server, &mut sockets);
     }
+
     host.close();
     for socket in &sockets {
         socket.wait_done();
     }
     drop(release);
+
     let statuses = statuses.lock().unwrap().clone();
     let mut previous = String::new();
     let lines = statuses
         .iter()
         .filter_map(|status| relay_status_line(&mut previous, status))
         .collect();
+
     Outcome {
         sockets: sockets.iter().map(GatewaySocket::snapshot).collect(),
         statuses: statuses.iter().map(status_value).collect(),
@@ -224,40 +323,53 @@ fn run_host(scenario: &Value) -> Outcome {
     }
 }
 
-fn host_differences(scenario: &Value) -> Vec<String> {
-    let name = scenario["name"].as_str().unwrap();
+fn host_differences(scenario: &JsonValue) -> Vec<String> {
+    let name = field(scenario, "name").as_str().unwrap();
     let rust = run_host(scenario);
     let mut diffs = Vec::new();
-    let mut check = |what: &str, expected: &Value, actual: &Value| {
+
+    let mut check = |what: &str, expected: &JsonValue, actual: &JsonValue| {
         if expected != actual {
             diffs.push(format!("{name}: {what}\n  expected {expected}\n  actual   {actual}"));
         }
     };
-    let expected_sockets: Vec<Value> = scenario["sockets"]
+
+    let expected_sockets: Vec<JsonValue> = field(scenario, "sockets")
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| {
-            json!({"path": s["path"], "protocol": s["protocol"], "authorization": s["authorization"], "sent": s["sent"], "closed": s["closed"]})
+        .map(|socket| {
+            json_object(&[
+                ("path", field(socket, "path").clone()),
+                ("protocol", field(socket, "protocol").clone()),
+                ("authorization", field(socket, "authorization").clone()),
+                ("sent", field(socket, "sent").clone()),
+                ("closed", field(socket, "closed").clone()),
+            ])
         })
         .collect();
-    check("sockets", &json!(expected_sockets), &json!(rust.sockets));
-    check("statuses", &scenario["statuses"], &json!(rust.statuses));
-    check("status lines", &scenario["statusLines"], &json!(rust.lines));
-    check("delays", &scenario["delays"], &json!(rust.delays));
-    check("accepted", &scenario["accepted"], &json!(rust.accepted));
-    check("events", &scenario["events"], &json!(rust.events));
+
+    let lines_json: Vec<JsonValue> = rust.lines.into_iter().map(JsonValue::from).collect();
+    let delays_json: Vec<JsonValue> = rust.delays.into_iter().map(JsonValue::from).collect();
+    let accepted_json: Vec<JsonValue> = rust.accepted.into_iter().map(JsonValue::from).collect();
+
+    check("sockets", &JsonValue::Array(expected_sockets), &JsonValue::Array(rust.sockets));
+    check("statuses", field(scenario, "statuses"), &JsonValue::Array(rust.statuses));
+    check("status lines", field(scenario, "statusLines"), &JsonValue::Array(lines_json));
+    check("delays", field(scenario, "delays"), &JsonValue::Array(delays_json));
+    check("accepted", field(scenario, "accepted"), &JsonValue::Array(accepted_json));
+    check("events", field(scenario, "events"), &JsonValue::Array(rust.events));
     diffs
 }
 
 #[test]
-fn server_radius_relay_host_replays_recorded_typescript_scenarios() {
+fn replays_recorded_typescript_scenarios() {
     let mut failures = Vec::new();
-    let scenarios: Vec<&Value> = FIXTURE["scenarios"]
+    let scenarios: Vec<&JsonValue> = field(&FIXTURE, "scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .filter(|s| s["kind"] == "host")
+        .filter(|scenario| scenario.get("kind").and_then(JsonValue::as_str) == Some("host"))
         .collect();
     assert_eq!(scenarios.len(), 25);
     for scenario in scenarios {
@@ -273,7 +385,7 @@ fn server_radius_relay_host_replays_recorded_typescript_scenarios() {
 
 /// "matches the Radius multiplexing envelope".
 #[test]
-fn server_radius_relay_data_frame_round_trips() {
+fn data_frame_round_trips() {
     let payload = [0u8, 1, 2, 255];
     let frame = encode_relay_data_frame(CONNECTION_ID, &payload).unwrap();
     assert_eq!(hex(&frame), "010100000000000040008000000000000002000102ff");
@@ -295,7 +407,7 @@ fn server_radius_relay_data_frame_round_trips() {
 }
 
 #[test]
-fn server_radius_relay_control_messages_parse_like_typescript() {
+fn control_messages_parse() {
     assert_eq!(
         parse_host_control_message(r#"{"version":1,"type":"ping"}"#),
         Ok(HostControl::Ping)
@@ -322,7 +434,7 @@ fn server_radius_relay_control_messages_parse_like_typescript() {
 
 /// `relayWebSocketUrl`: https maps to wss, http to ws, the server path replaces any gateway path.
 #[test]
-fn server_radius_relay_web_socket_url_matches_typescript() {
+fn web_socket_url_matches_typescript() {
     assert_eq!(
         relay_web_socket_url("https://radius.example.test/base/", SERVER_ID).unwrap(),
         format!("wss://radius.example.test/v1/session-relays/{SERVER_ID}/connect")
@@ -355,7 +467,7 @@ fn resolver(input: Option<AuthInput>, offline: bool, stored: Option<&str>) -> Ra
 /// `radius-auth.ts`: offline mode, an explicit token (trimmed, never empty) before the stored credential, and the
 /// required-credential message.
 #[test]
-fn server_radius_relay_auth_resolution_matches_typescript() {
+fn auth_resolution_matches_typescript() {
     let auth = |token: &str| RelayAuth {
         gateway: "https://radius.example.test".into(),
         token: token.into(),
@@ -381,7 +493,7 @@ fn server_radius_relay_auth_resolution_matches_typescript() {
         resolver(None, false, None).resolve(true).unwrap_err(),
         "Radius authentication is required; start Pi and run /login radius, then retry"
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TempDir::new();
     let file = dir.path().join("token");
     std::fs::write(&file, "from-file\n").unwrap();
     assert_eq!(
@@ -399,7 +511,7 @@ fn server_radius_relay_auth_resolution_matches_typescript() {
 
 /// The server command's `Radius: …` lines: `connecting` is never printed, a repeated description once.
 #[test]
-fn server_radius_relay_status_lines_print_once_per_change() {
+fn status_lines_print_once_per_change() {
     let mut previous = String::new();
     let lines: Vec<Option<String>> = [
         RelayHostStatus::Connecting,
@@ -411,7 +523,7 @@ fn server_radius_relay_status_lines_print_once_per_change() {
         RelayHostStatus::Retrying("y".into()),
     ]
     .iter()
-    .map(|s| relay_status_line(&mut previous, s))
+    .map(|status| relay_status_line(&mut previous, status))
     .collect();
     assert_eq!(
         lines,
@@ -429,7 +541,7 @@ fn server_radius_relay_status_lines_print_once_per_change() {
 
 /// undici checks the subprotocol during the handshake: a gateway that selects another one is a failed connection.
 #[test]
-fn server_radius_relay_rejects_a_different_subprotocol() {
+fn rejects_different_subprotocol() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -444,20 +556,23 @@ fn server_radius_relay_rejects_a_different_subprotocol() {
         let head = String::from_utf8(head).unwrap();
         let key = head
             .split("\r\n")
-            .find_map(|l| l.strip_prefix("sec-websocket-key: "))
+            .find_map(|line| line.strip_prefix("sec-websocket-key: "))
             .unwrap()
             .to_string();
+        let accept = websocket::accept_key(&key);
         let response = format!(
-            "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {}\r\nsec-websocket-protocol: other\r\n\r\n",
-            websocket::accept_key(&key)
+            concat!(
+                "HTTP/1.1 101 Switching Protocols\r\n",
+                "upgrade: websocket\r\n",
+                "connection: Upgrade\r\n",
+                "sec-websocket-accept: {}\r\n",
+                "sec-websocket-protocol: other\r\n\r\n",
+            ),
+            accept,
         );
         stream.write_all(response.as_bytes()).unwrap();
     });
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let result = runtime.block_on(server::radius_ws::connect(
+    let result = ultron_async::block_on(server::radius_ws::connect(
         &format!("ws://127.0.0.1:{port}/v1/x"),
         "pi-session-relay.host.v1",
         "Bearer t",

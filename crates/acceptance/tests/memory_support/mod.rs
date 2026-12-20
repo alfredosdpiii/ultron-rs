@@ -10,7 +10,8 @@ use kernel::Signal;
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::MemoryService;
 use kernel_apis::memory::{MemoryBackend, MemoryGate};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,7 @@ pub fn scopes() -> Value {
 }
 
 pub fn tags(scope: &str) -> Value {
-    scopes()[scope].clone()
+    scopes().at(scope).clone()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,7 +36,7 @@ pub struct Document {
     pub content: String,
     pub tags: Vec<String>,
     pub observation_scopes: Vec<Vec<String>>,
-    pub metadata: Map<String, Value>,
+    pub metadata: Map,
 }
 
 #[derive(Default)]
@@ -195,19 +196,19 @@ impl FakeHindsight {
             return (503, json!({"detail": "unavailable"}));
         }
         if method == "POST" && path == "/memories/recall" {
-            let wanted = &body.unwrap()["tags"];
+            let wanted = body.unwrap().at("tags").as_value();
             let leak = state.leak_observations;
             let results: Vec<Value> = Self::units(&state)
                 .into_iter()
-                .filter(|u| same_set(&u["tags"], wanted) || (leak && u["type"] == "observation"))
+                .filter(|u| same_set(u.at("tags").as_value(), wanted) || (leak && u.at("type") == "observation"))
                 .collect();
             return (200, json!({"results": results}));
         }
         if method == "POST" && path == "/memories" {
             let body = body.unwrap();
-            let item = &body["items"][0];
-            let id = item["document_id"].as_str().unwrap().to_string();
-            assert_eq!(item["update_mode"], "replace", "fake supports replace only");
+            let item = &body.at("items").idx(0);
+            let id = item.at("document_id").as_str().unwrap().to_string();
+            assert_eq!(item.at("update_mode"), "replace", "fake supports replace only");
             let strings = |v: &Value| -> Vec<String> {
                 v.as_array()
                     .unwrap()
@@ -217,21 +218,21 @@ impl FakeHindsight {
             };
             let document = Document {
                 id: id.clone(),
-                content: item["content"].as_str().unwrap().into(),
-                tags: strings(&item["tags"]),
-                observation_scopes: item["observation_scopes"]
+                content: item.at("content").as_str().unwrap().into(),
+                tags: strings(item.at("tags").as_value()),
+                observation_scopes: item.at("observation_scopes")
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(strings)
                     .collect(),
-                metadata: item["metadata"].as_object().cloned().unwrap_or_default(),
+                metadata: item.at("metadata").as_object().cloned().unwrap_or_default(),
             };
             match state.documents.iter_mut().find(|d| d.id == id) {
                 Some(existing) => *existing = document,
                 None => state.documents.push(document),
             }
-            let operation_id = body["operation_id"].as_str().unwrap().to_string();
+            let operation_id = body.at("operation_id").as_str().unwrap().to_string();
             let receipt = state.receipt_state.clone();
             state.operations.insert(operation_id.clone(), receipt);
             return (
@@ -325,7 +326,10 @@ impl Transport for FakeHindsight {
             }
             _ => path.to_string(),
         };
-        let body: Option<Value> = request.body.as_ref().map(|b| serde_json::from_slice(b).unwrap());
+        let body: Option<Value> = request
+            .body
+            .as_ref()
+            .map(|b| ultron_json::parse(std::str::from_utf8(b).unwrap()).unwrap());
         let (status, value) = self.fetch(&request.method, &path, body.as_ref());
         Ok(HttpResponse {
             status,
@@ -345,7 +349,7 @@ pub type GateLog = Arc<Mutex<Vec<Value>>>;
 pub fn gate(recall: bool, log: GateLog) -> MemoryGate {
     Arc::new(move |request: &Value, _: &Signal| {
         log.lock().unwrap().push(request.clone());
-        Ok(if request["action"] == "recall" {
+        Ok(if request.at("action") == "recall" {
             json!({"retrieve": recall, "probability": if recall { 0.9 } else { 0.1 }})
         } else {
             json!({"action": "keep"})
@@ -371,7 +375,7 @@ pub fn open(hindsight: &FakeHindsight, store: &Arc<MemoryDocumentStore>, memory_
 }
 
 /// A payload map from a JSON object literal.
-pub fn p(value: Value) -> Map<String, Value> {
+pub fn p(value: Value) -> Map {
     value.as_object().unwrap().clone()
 }
 

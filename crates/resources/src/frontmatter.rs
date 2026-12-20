@@ -1,11 +1,10 @@
-//! YAML frontmatter, as utils/frontmatter.ts parses it.
+//! YAML frontmatter, as `utils/frontmatter.ts` parses it.
 
-use serde_json::Value;
-use yaml_rust2::{Yaml, YamlLoader};
+use ultron_json::JsonValue;
 
-/// Frontmatter and body of a markdown file. `frontmatter` is `Yaml::Null` when there is none.
+/// Frontmatter and body of a markdown file. `frontmatter` is `JsonValue::Null` when absent.
 pub struct Parsed {
-    pub frontmatter: Yaml,
+    pub frontmatter: JsonValue,
     pub body: String,
 }
 
@@ -18,14 +17,14 @@ pub fn parse(content: &str) -> Result<Parsed, String> {
     let normalized = normalize_newlines(crate::paths::strip_bom(content));
     let none = |body: String| {
         Ok(Parsed {
-            frontmatter: Yaml::Null,
+            frontmatter: JsonValue::Null,
             body,
         })
     };
     if !normalized.starts_with("---") {
         return none(normalized);
     }
-    let Some(end) = normalized[3..].find("\n---").map(|i| i + 3) else {
+    let Some(end) = normalized[3..].find("\n---").map(|idx| idx + 3) else {
         return none(normalized);
     };
     let yaml = normalized.get(4..end).unwrap_or("");
@@ -33,11 +32,8 @@ pub fn parse(content: &str) -> Result<Parsed, String> {
     if yaml.is_empty() {
         return none(body);
     }
-    let docs = YamlLoader::load_from_str(yaml).map_err(|e| e.to_string())?;
-    Ok(Parsed {
-        frontmatter: docs.into_iter().next().unwrap_or(Yaml::Null),
-        body,
-    })
+    let frontmatter = crate::yaml_parser::parse_yaml(yaml)?;
+    Ok(Parsed { frontmatter, body })
 }
 
 /// The body with frontmatter removed (`stripFrontmatter`).
@@ -45,33 +41,13 @@ pub fn strip(content: &str) -> Result<String, String> {
     parse(content).map(|parsed| parsed.body)
 }
 
-pub fn string_field<'a>(frontmatter: &'a Yaml, key: &str) -> Option<&'a str> {
-    frontmatter[key].as_str()
+pub fn string_field<'a>(frontmatter: &'a JsonValue, key: &str) -> Option<&'a str> {
+    frontmatter.get(key)?.as_str()
 }
 
-/// A YAML value as JSON (keys as text; aliases and bad values become null).
-pub fn to_json(value: &Yaml) -> Value {
-    match value {
-        Yaml::Real(text) => text.parse::<f64>().map_or(Value::Null, Value::from),
-        Yaml::Integer(number) => Value::from(*number),
-        Yaml::String(text) => Value::String(text.clone()),
-        Yaml::Boolean(flag) => Value::Bool(*flag),
-        Yaml::Array(items) => Value::Array(items.iter().map(to_json).collect()),
-        Yaml::Hash(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| {
-                    let key = match key {
-                        Yaml::String(text) | Yaml::Real(text) => text.clone(),
-                        Yaml::Integer(number) => number.to_string(),
-                        Yaml::Boolean(flag) => flag.to_string(),
-                        _ => "null".into(),
-                    };
-                    (key, to_json(value))
-                })
-                .collect(),
-        ),
-        _ => Value::Null,
-    }
+/// Return the parsed frontmatter as [`JsonValue`].
+pub fn to_json(value: &JsonValue) -> JsonValue {
+    value.clone()
 }
 
 #[cfg(test)]
@@ -79,11 +55,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resources_frontmatter_splits_yaml_and_body() {
-        let parsed =
-            parse("\u{feff}---\r\nname: x\r\ndescription: |\r\n  two\r\n  lines\r\n---\r\n\r\nBody\r\n").unwrap();
+    fn frontmatter_splits_yaml_and_body() {
+        let input = "\u{feff}---\r\nname: x\r\ndescription: |\r\n  two\r\n  lines\r\n---\r\n\r\nBody\r\n";
+        let parsed = parse(input).unwrap();
         assert_eq!(string_field(&parsed.frontmatter, "name"), Some("x"));
-        assert_eq!(string_field(&parsed.frontmatter, "description"), Some("two\nlines\n"));
+        assert_eq!(
+            string_field(&parsed.frontmatter, "description"),
+            Some("two\nlines\n")
+        );
         assert_eq!(parsed.body, "Body");
         let plain = parse("no frontmatter\n").unwrap();
         assert_eq!(plain.body, "no frontmatter\n");

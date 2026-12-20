@@ -3,6 +3,7 @@
 //! Ported from packages/chord/test/services.test.ts ("clears replicated state after a %s operation sequence") and
 //! state.test.ts ("clears a replica when an adopted update is invalid"), plus the `unavailable`/`replaced` updates.
 
+use crate::json_ext::JsonExt;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -13,7 +14,7 @@ use protocol::{
     ClientMessage, ClientMessageDecoder, MAX_SERVER_FRAME_LENGTH, PROTOCOL_VERSION, ServerMessage,
     encode_server_message,
 };
-use serde_json::{Value as Json, json};
+use ultron_json::JsonValue as Json;
 
 const SERVER: &str = "00000000-0000-4000-8000-00000000000a";
 
@@ -99,8 +100,8 @@ fn subscribe(connection: &Connection, fake: &mut Fake, service: &str, snapshot: 
         .start_subscribe(connection.server_target(), service)
         .expect("start");
     let (id, call) = fake.request();
-    assert_eq!(call["serviceId"], protocol::names::CHORD_SERVICE);
-    assert_eq!(call["args"], json!([subscription, service, "singleton"]));
+    assert_eq!(call.at("serviceId"), protocol::names::CHORD_SERVICE);
+    assert_eq!(call.at("args"), json!([subscription, service, "singleton"]));
     fake.respond(&id, snapshot);
     connection
         .finish_subscribe(&subscription, &request)
@@ -137,7 +138,7 @@ fn deliver(connection: &Connection, fake: &mut Fake, subscription: &str, updates
 }
 
 fn revision(connection: &Connection, subscription: &str) -> Option<Json> {
-    connection.state(subscription, "state").map(|s| s["revision"].clone())
+    connection.state(subscription, "state").map(|s| s.at("revision").clone())
 }
 
 /// A long session's transcript snapshot is one subscribe response past the 16 MiB default frame: it still hydrates.
@@ -151,7 +152,7 @@ fn client_replica_hydrates_a_snapshot_past_the_default_frame_length() {
     );
     let subscription = subscribe(&connection, &mut fake, protocol::names::MODELS, snapshot).expect("subscribe");
     let state = connection.state(&subscription, "state").expect("hydrated");
-    assert_eq!(state["selected"].as_str().map(str::len), Some(20 * 1024 * 1024));
+    assert_eq!(state.at("selected").as_str().map(str::len), Some(20 * 1024 * 1024));
 }
 
 #[test]
@@ -191,7 +192,7 @@ fn client_replica_applies_consecutive_updates_and_tells_the_listener() {
         Box::new(move |member, value| {
             sink.lock()
                 .unwrap()
-                .push((member.to_string(), value["revision"].clone()));
+                .push((member.to_string(), value.at("revision").clone()));
         }),
     );
     let updates =
@@ -236,7 +237,7 @@ fn client_replica_unavailable_clears_and_replaced_rehydrates() {
     let sink = seen.clone();
     connection.listen(
         &models,
-        Box::new(move |_, value| sink.lock().unwrap().push(value["revision"].clone())),
+        Box::new(move |_, value| sink.lock().unwrap().push(value.at("revision").clone())),
     );
     deliver(&connection, &mut fake, &models, &[json!({"type": "unavailable"})]).expect("unavailable");
     assert_eq!(connection.state(&models, "state"), None);
@@ -250,7 +251,7 @@ fn client_replica_unavailable_clears_and_replaced_rehydrates() {
     let next = json!({"type": "state", "member": "state", "sequence": 6, "ops": [["s", ["revision"], 6]]});
     deliver(&connection, &mut fake, &models, &[replaced, next]).expect("replaced");
     assert_eq!(revision(&connection, &models), Some(json!(6)));
-    assert_eq!(connection.state(&models, "state").unwrap()["selected"], "m");
+    assert_eq!(connection.state(&models, "state").unwrap().at("selected"), "m");
     assert_eq!(*seen.lock().unwrap(), [json!(5), json!(6)]);
     assert!(connection.take_replica_errors(&models).is_empty());
 }

@@ -2,8 +2,9 @@
 //! `ultron auth check` for the `claude-code` provider, with a fake `claude` on the run's injected PATH (or named by
 //! `ULTRON_CLAUDE_CODE_BIN`), or none. The fake is never run: it would leave a marker file, which must not exist.
 
+use crate::json_ext::JsonExt;
 use ai::http::{BoxFuture, HttpRequest, HttpResponse, Transport};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::stored_auth::OAuthOptions;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -29,11 +30,11 @@ fn fake_claude(dir: &Path, marker: &Path) -> String {
 
 #[test]
 fn cli_auth_check_claude_code_matches_typescript() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/claude_code_auth.json")).unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/claude_code_auth.json")).unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 11);
     for case in cases {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path();
         let agent = root.join("agent");
         std::fs::create_dir_all(&agent).unwrap();
@@ -41,7 +42,7 @@ fn cli_auth_check_claude_code_matches_typescript() {
         std::fs::create_dir_all(&bin).unwrap();
         let marker = root.join("ran");
         let mut vars: HashMap<String, String> = HashMap::new();
-        match case["cli"].as_str().unwrap() {
+        match case.at("cli").as_str().unwrap() {
             "path" => {
                 fake_claude(&bin, &marker);
             }
@@ -78,7 +79,7 @@ fn cli_auth_check_claude_code_matches_typescript() {
             transport: Arc::new(Refuse),
             callback_port: None,
         };
-        let args: Vec<String> = case["args"]
+        let args: Vec<String> = case.at("args")
             .as_array()
             .unwrap()
             .iter()
@@ -86,18 +87,18 @@ fn cli_auth_check_claude_code_matches_typescript() {
             .collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = cli::auth::run_with(&args, &env, &mut out, &mut err, &options).unwrap();
-        let name = format!("{} ({})", args.join(" "), case["cli"]);
+        let name = format!("{} ({})", args.join(" "), case.at("cli"));
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            case["stdout"].as_str().unwrap(),
+            case.at("stdout").as_str().unwrap(),
             "{name}: stdout"
         );
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            case["stderr"].as_str().unwrap(),
+            case.at("stderr").as_str().unwrap(),
             "{name}: stderr"
         );
-        assert_eq!(i64::from(code), case["code"].as_i64().unwrap(), "{name}: exit code");
+        assert_eq!(i64::from(code), case.at("code").as_i64().unwrap(), "{name}: exit code");
         assert!(!marker.exists(), "{name}: the fake claude ran");
     }
 }

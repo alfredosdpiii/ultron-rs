@@ -5,37 +5,38 @@
 //! AI Gateway's `cf-aig-authorization`; a stored credential's `env` reaching the request options. Requests go to an
 //! in-memory transport; private temp profiles and an injected environment.
 
+use crate::common::JsonExt;
 use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::types::{Message, TranscriptContext, UserMessage, UserMessageContent};
 use ai::{Body, HttpRequest, HttpResponse, SimpleStreamOptions, Transport};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::lane::{self, Provider};
 use session_core::{ModelFlags, RunEnv};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 fn fixture() -> Vec<Value> {
-    let fixture: Value = serde_json::from_str(include_str!("../../ai/fixtures/request-auth-env.json")).unwrap();
-    fixture["cases"].as_array().unwrap().clone()
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/ai/request-auth-env.json")).unwrap();
+    fixture.at("cases").as_array().unwrap().clone()
 }
 
 struct Case {
     spec: Value,
     env: RunEnv,
     dir: String,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 fn case(spec: &Value) -> Case {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let dir = tmp.path().display().to_string();
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
-    std::fs::write(agent.join("models.json"), spec["models"].to_string()).unwrap();
-    std::fs::write(agent.join("auth.json"), spec["auth"].to_string().replace("<dir>", &dir)).unwrap();
+    std::fs::write(agent.join("models.json"), spec.at("models").to_string()).unwrap();
+    std::fs::write(agent.join("auth.json"), spec.at("auth").to_string().replace("<dir>", &dir)).unwrap();
     std::fs::write(tmp.path().join("adc.json"), "{}").unwrap();
-    let mut map: HashMap<String, String> = spec["env"]
+    let mut map: HashMap<String, String> = spec.at("env")
         .as_object()
         .unwrap()
         .iter()
@@ -61,11 +62,11 @@ fn case(spec: &Value) -> Case {
 
 impl Case {
     fn name(&self) -> &str {
-        self.spec["name"].as_str().unwrap()
+        self.spec.at("name").as_str().unwrap()
     }
 
     fn model(&self) -> ai::Model {
-        let (provider, id) = self.spec["model"].as_str().unwrap().split_once('/').unwrap();
+        let (provider, id) = self.spec.at("model").as_str().unwrap().split_once('/').unwrap();
         lane::catalog_model(provider, id, &self.env).unwrap()
     }
 }
@@ -89,7 +90,7 @@ fn session_auth(case: &Case) -> Value {
     }
     let env: Option<BTreeMap<String, String>> = env.map(|e| e.into_iter().collect());
     let value = json!({"apiKey": key, "headers": headers, "env": env});
-    serde_json::from_str(&value.to_string().replace(&case.dir, "<dir>")).unwrap()
+    ultron_json::from_json_str(&value.to_string().replace(&case.dir, "<dir>")).unwrap()
 }
 
 #[test]
@@ -98,7 +99,7 @@ fn session_core_request_auth_env_matches_typescript_get_auth() {
     assert_eq!(cases.len(), 16);
     for spec in &cases {
         let case = case(spec);
-        assert_eq!(session_auth(&case), spec["getAuth"], "{}", case.name());
+        assert_eq!(&session_auth(&case), spec.at("getAuth"), "{}", case.name());
     }
 }
 
@@ -145,12 +146,8 @@ fn send(case: &Case) -> Option<HttpRequest> {
     };
     let mut options = SimpleStreamOptions::default();
     options.base.api_key = lane::api_key(&ModelFlags::default(), &case.env, &model.provider);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    runtime.block_on(provider.stream(&model, &context, &options, &mut sink));
+    ultron_async::block_on(provider.stream(&model, &context, &options, &mut sink));
     transport.requests.lock().unwrap().last().cloned()
 }
 
@@ -160,21 +157,21 @@ fn send(case: &Case) -> Option<HttpRequest> {
 fn session_core_request_auth_env_requests_match_typescript() {
     let mut wired = 0;
     for spec in &fixture() {
-        if spec["request"].is_null() {
+        if spec.at("request").is_null() {
             continue;
         }
         wired += 1;
         let case = case(spec);
         let request = send(&case).unwrap_or_else(|| panic!("{}: no request", case.name()));
-        assert_eq!(json!(request.url), spec["request"]["url"], "{}", case.name());
-        let auth: Map<String, Value> = ["authorization", "x-api-key", "cf-aig-authorization"]
+        assert_eq!(&json!(request.url), spec.at("request").at("url"), "{}", case.name());
+        let auth: Map = ["authorization", "x-api-key", "cf-aig-authorization"]
             .into_iter()
             .filter_map(|name| {
                 let value = request.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))?.1;
                 Some((name.to_string(), json!(value)))
             })
             .collect();
-        assert_eq!(Value::Object(auth), spec["request"]["headers"], "{}", case.name());
+        assert_eq!(&Value::Object(auth), spec.at("request").at("headers"), "{}", case.name());
     }
     assert_eq!(wired, 11);
 }
@@ -185,9 +182,9 @@ fn session_core_request_auth_env_requests_match_typescript() {
 fn session_core_request_auth_env_gateway_without_ids_is_not_configured() {
     let spec = fixture()
         .into_iter()
-        .find(|c| c["name"] == "ai gateway without a gateway id is not configured")
+        .find(|c| c.at("name").as_str() == Some("ai gateway without a gateway id is not configured"))
         .unwrap();
-    assert_eq!(spec["getAuth"], Value::Null);
+    assert_eq!(spec.at("getAuth"), &Value::Null);
     let case = case(&spec);
     assert_eq!(
         lane::api_key(&ModelFlags::default(), &case.env, "cloudflare-ai-gateway"),
@@ -201,7 +198,7 @@ fn session_core_request_auth_env_gateway_without_ids_is_not_configured() {
 fn session_core_request_auth_env_auth_token_passes_the_preflight() {
     let spec = fixture()
         .into_iter()
-        .find(|c| c["name"] == "anthropic auth token wins over the api key")
+        .find(|c| c.at("name").as_str() == Some("anthropic auth token wins over the api key"))
         .unwrap();
     let case = case(&spec);
     assert_eq!(lane::api_key(&ModelFlags::default(), &case.env, "anthropic"), None);

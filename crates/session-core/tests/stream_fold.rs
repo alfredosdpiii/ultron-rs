@@ -3,9 +3,10 @@
 //! of text, thinking and a code cell streamed as partial JSON: after every event the fold equals the provider's own
 //! partial message, the streamed argument text aside.
 
+use crate::common::JsonExt;
 use ai::{AssistantMessage, AssistantMessageEvent, Message};
 use protocol::watch::stream_fold::{PARTIAL_JSON, fold_update};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::journal::update_fields;
 
 fn usage(output: u64) -> Value {
@@ -15,7 +16,7 @@ fn usage(output: u64) -> Value {
 
 /// The provider's partial message after `content`, with `output` tokens so far.
 fn partial(content: Value, output: u64) -> AssistantMessage {
-    serde_json::from_value(json!({
+    ultron_json::JsonDecode::from_json(&json!({
         "role": "assistant", "content": content, "api": "anthropic-messages", "provider": "anthropic",
         "model": "claude", "usage": usage(output), "stopReason": "stop", "timestamp": 1,
     }))
@@ -24,14 +25,14 @@ fn partial(content: Value, output: u64) -> AssistantMessage {
 
 fn event(fields: Value, partial: &AssistantMessage) -> AssistantMessageEvent {
     let mut fields = fields;
-    fields["partial"] = serde_json::to_value(partial).unwrap();
-    serde_json::from_value(fields).unwrap()
+    fields.set("partial", ultron_json::JsonEncode::to_json(&partial));
+    ultron_json::JsonDecode::from_json(&fields).unwrap()
 }
 
 /// `message` without the fold's streamed argument text.
 fn shown(message: &Value) -> Value {
     let mut message = message.clone();
-    for block in message["content"].as_array_mut().into_iter().flatten() {
+    for block in message.get_mut("content").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(block) = block.as_object_mut() {
             block.remove(PARTIAL_JSON);
         }
@@ -93,7 +94,7 @@ fn session_core_stream_fold_rebuilds_the_partial_message_from_frames() {
     ));
 
     let start = partial(json!([]), 0);
-    let mut folded = serde_json::to_value(&start).unwrap();
+    let mut folded = ultron_json::JsonEncode::to_json(&start);
     for (number, (fields, content)) in steps.into_iter().enumerate() {
         let now = partial(content, number as u64 + 1);
         let provider_event = event(fields, &now);
@@ -106,13 +107,13 @@ fn session_core_stream_fold_rebuilds_the_partial_message_from_frames() {
         fold_update(&mut folded, &update);
         assert_eq!(
             shown(&folded),
-            serde_json::to_value(&now).unwrap(),
+            ultron_json::JsonEncode::to_json(&now),
             "after {}",
-            update["frame"]
+            update.at("frame")
         );
     }
     assert!(
-        folded["content"][2].get(PARTIAL_JSON).is_none(),
+        folded.at("content").idx(2).get(PARTIAL_JSON).is_none(),
         "a finished call drops its streamed text"
     );
 }

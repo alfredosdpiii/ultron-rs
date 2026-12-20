@@ -3,6 +3,7 @@
 //! the user chats on while it runs, and its end arrives as a `cell_done` `<runtime_event>` that re-invokes the idle
 //! root with the cell's output. The cell waits for a file the test writes, never on a timer.
 
+use crate::common::JsonExt;
 use crate::common;
 
 use common::{HANG, Install, Provider, Reply, Request};
@@ -23,10 +24,10 @@ fn last_user(request: &Request) -> String {
 }
 
 fn last_is_tool(request: &Request) -> bool {
-    request.body["messages"]
+    request.body.at("messages")
         .as_array()
         .and_then(|m| m.last())
-        .is_some_and(|m| m["role"] == "tool")
+        .is_some_and(|m| m.at("role") == "tool")
 }
 
 #[test]

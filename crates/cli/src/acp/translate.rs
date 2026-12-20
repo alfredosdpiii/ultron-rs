@@ -6,7 +6,8 @@
 //! content block and `rawInput.code`, its output as the last content block when it ends. Files a cell changed come as
 //! `locations` (and `diff` content where the text before it is known), so editors reload and follow them.
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +27,7 @@ pub struct UserMessage {
 }
 
 fn append_image_block(block: &Value, message: &mut UserMessage) -> Result<(), String> {
-    match (block["data"].as_str(), block["mimeType"].as_str()) {
+    match (block.at("data").as_str(), block.at("mimeType").as_str()) {
         (Some(data), Some(mime)) => {
             message
                 .images
@@ -38,11 +39,11 @@ fn append_image_block(block: &Value, message: &mut UserMessage) -> Result<(), St
 }
 
 fn append_resource_block(resource: &Value, message: &mut UserMessage, contexts: &mut Vec<String>) {
-    let uri = resource["uri"].as_str().unwrap_or_default();
-    let mime = resource["mimeType"].as_str().unwrap_or_default();
-    if let Some(text) = resource["text"].as_str() {
+    let uri = resource.at("uri").as_str().unwrap_or_default();
+    let mime = resource.at("mimeType").as_str().unwrap_or_default();
+    if let Some(text) = resource.at("text").as_str() {
         contexts.push(format!("<context ref=\"{uri}\">\n{text}\n</context>"));
-    } else if let (Some(blob), true) = (resource["blob"].as_str(), mime.starts_with("image/")) {
+    } else if let (Some(blob), true) = (resource.at("blob").as_str(), mime.starts_with("image/")) {
         message
             .images
             .push(json!({"type": "image", "data": blob, "mimeType": mime}));
@@ -57,9 +58,9 @@ fn append_content_block(
     contexts: &mut Vec<String>,
     last_was_text: &mut bool,
 ) -> Result<(), String> {
-    match block["type"].as_str().unwrap_or_default() {
+    match block.at("type").as_str().unwrap_or_default() {
         "text" => {
-            let text = block["text"].as_str().unwrap_or_default();
+            let text = block.at("text").as_str().unwrap_or_default();
             if *last_was_text && !message.text.is_empty() {
                 message.text.push_str("\n\n");
             }
@@ -68,12 +69,12 @@ fn append_content_block(
             return Ok(());
         }
         "resource_link" => {
-            let uri = block["uri"].as_str().unwrap_or_default();
-            let name = block["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(uri);
+            let uri = block.at("uri").as_str().unwrap_or_default();
+            let name = block.at("name").as_str().filter(|n| !n.is_empty()).unwrap_or(uri);
             message.text.push_str(&format!("[@{name}]({uri})"));
         }
         "image" => append_image_block(block, message)?,
-        "resource" => append_resource_block(&block["resource"], message, contexts),
+        "resource" => append_resource_block(block.at("resource"), message, contexts),
         "audio" => contexts.push("[audio omitted: not supported]".into()),
         other => return Err(format!("Unsupported content block type: {other}")),
     }
@@ -118,7 +119,7 @@ fn code_content(code: &str) -> Value {
 
 /// A tool call's title: the cell's first non-blank code line in backticks (CodeCompanion shows `Execute: <line>`).
 pub fn tool_title(name: &str, args: &Value) -> String {
-    let Some(code) = args["code"].as_str() else {
+    let Some(code) = args.at("code").as_str() else {
         return name.to_string();
     };
     let line = code.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
@@ -134,18 +135,18 @@ pub fn tool_title(name: &str, args: &Value) -> String {
 
 /// The text of a tool result (`{content: [...]}`): its text blocks joined.
 pub fn result_text(result: &Value) -> String {
-    result["content"]
+    result.at("content")
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|b| b["text"].as_str())
+        .filter_map(|b| b.at("text").as_str())
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 pub fn tool_call(id: &str, name: &str, args: &Value) -> Value {
     let mut content = Vec::new();
-    if let Some(code) = args["code"].as_str() {
+    if let Some(code) = args.at("code").as_str() {
         content.push(code_content(code));
     }
     json!({
@@ -173,7 +174,7 @@ impl FileChanges {
 /// The `tool_call_update` of a cell's progress (`partial`: Pi's partial result) or its end.
 pub fn tool_update(id: &str, args: &Value, output: &Value, end: Option<(bool, &FileChanges)>) -> Value {
     let mut content = Vec::new();
-    if let Some(code) = args["code"].as_str() {
+    if let Some(code) = args.at("code").as_str() {
         content.push(code_content(code));
     }
     let text = result_text(output);
@@ -194,7 +195,7 @@ pub fn tool_update(id: &str, args: &Value, output: &Value, end: Option<(bool, &F
         let locations: Vec<Value> = changes
             .changed
             .iter()
-            .map(|path| json!({"path": path.to_string_lossy()}))
+            .map(|path| json!({"path": path.to_string_lossy().into_owned()}))
             .collect();
         update.insert("locations".into(), Value::Array(locations));
         content.extend(changes.diffs.iter().cloned());
@@ -227,15 +228,15 @@ pub fn turn_end(messages: &[Value], cancelled: bool) -> TurnEnd {
     if cancelled {
         return TurnEnd::Stop("cancelled");
     }
-    let last = messages.iter().rev().find(|m| m["role"] == "assistant");
+    let last = messages.iter().rev().find(|m| m.at("role").as_str() == Some("assistant"));
     let Some(last) = last else {
         return TurnEnd::Stop("end_turn");
     };
-    match last["stopReason"].as_str().unwrap_or_default() {
+    match last.at("stopReason").as_str().unwrap_or_default() {
         "aborted" => TurnEnd::Stop("cancelled"),
         "length" => TurnEnd::Stop("max_tokens"),
         "error" => {
-            let message = last["errorMessage"].as_str().unwrap_or("The model request failed");
+            let message = last.at("errorMessage").as_str().unwrap_or("The model request failed");
             if message == REFUSAL_TEXT || message == "Provider stopped with: sensitive" {
                 TurnEnd::Stop("refusal")
             } else {
@@ -249,16 +250,16 @@ pub fn turn_end(messages: &[Value], cancelled: bool) -> TurnEnd {
 /// `usage_update` after a turn: the last answer's context use against the model's window.
 pub fn usage_update(messages: &[Value], context_window: Option<u64>) -> Option<Value> {
     let size = context_window.filter(|w| *w > 0)?;
-    let usage = &messages.iter().rev().find(|m| m["role"] == "assistant")?["usage"];
-    let used = usage["totalTokens"].as_u64().filter(|t| *t > 0).unwrap_or_else(|| {
+    let usage = &messages.iter().rev().find(|m| m.at("role").as_str() == Some("assistant"))?.at("usage");
+    let used = usage.at("totalTokens").as_u64().filter(|t| *t > 0).unwrap_or_else(|| {
         ["input", "output", "cacheRead", "cacheWrite"]
             .iter()
-            .filter_map(|k| usage[*k].as_u64())
+            .filter_map(|k| usage.at(k).as_u64())
             .sum()
     });
     let mut update = json!({"sessionUpdate": "usage_update", "used": used, "size": size});
-    if let Some(total) = usage["cost"]["total"].as_f64().filter(|c| *c > 0.0) {
-        update["cost"] = json!({"amount": total, "currency": "USD"});
+    if let Some(total) = usage.at("cost").at("total").as_f64().filter(|c| *c > 0.0) {
+        update.set("cost", json!({"amount": total, "currency": "USD"}));
     }
     Some(update)
 }
@@ -291,13 +292,13 @@ pub struct Translator {
 }
 
 fn translate_message_update(line: &Value) -> Vec<Action> {
-    let event = &line["assistantMessageEvent"];
-    let kind = match event["type"].as_str() {
+    let event = &line.at("assistantMessageEvent");
+    let kind = match event.at("type").as_str() {
         Some("text_delta") => "agent_message_chunk",
         Some("thinking_delta") => "agent_thought_chunk",
         _ => return Vec::new(),
     };
-    match event["delta"].as_str().filter(|d| !d.is_empty()) {
+    match event.at("delta").as_str().filter(|d| !d.is_empty()) {
         Some(delta) => vec![Action::Update(chunk(kind, delta))],
         None => Vec::new(),
     }
@@ -305,35 +306,35 @@ fn translate_message_update(line: &Value) -> Vec<Action> {
 
 impl Translator {
     pub fn translate(&mut self, line: &Value) -> Vec<Action> {
-        match line["type"].as_str().unwrap_or_default() {
+        match line.at("type").as_str().unwrap_or_default() {
             "message_update" => translate_message_update(line),
             "tool_execution_start" => {
-                let id = line["toolCallId"].as_str().unwrap_or_default().to_string();
-                let name = line["toolName"].as_str().unwrap_or_default();
-                let args = line["args"].clone();
+                let id = line.at("toolCallId").as_str().unwrap_or_default().to_string();
+                let name = line.at("toolName").as_str().unwrap_or_default();
+                let args = line.at("args").clone();
                 let update = tool_call(&id, name, &args);
                 self.args.insert(id, args);
                 vec![Action::CellStarted, Action::Update(update)]
             }
             "tool_execution_update" => {
-                let id = line["toolCallId"].as_str().unwrap_or_default();
-                let args = self.args.get(id).cloned().unwrap_or_else(|| line["args"].clone());
-                vec![Action::Update(tool_update(id, &args, &line["partialResult"], None))]
+                let id = line.at("toolCallId").as_str().unwrap_or_default();
+                let args = self.args.get(id).cloned().unwrap_or_else(|| line.at("args").clone());
+                vec![Action::Update(tool_update(id, &args, line.at("partialResult"), None))]
             }
             "tool_execution_end" => {
-                let id = line["toolCallId"].as_str().unwrap_or_default().to_string();
+                let id = line.at("toolCallId").as_str().unwrap_or_default().to_string();
                 let args = self.args.remove(&id).unwrap_or(Value::Null);
                 vec![Action::CellEnded {
                     id,
                     args,
-                    result: line["result"].clone(),
-                    is_error: line["isError"] == true,
+                    result: line.at("result").clone(),
+                    is_error: line.at("isError").as_bool() == Some(true),
                 }]
             }
             "agent_end" => {
                 self.args.clear();
                 vec![Action::RunEnded(
-                    line["messages"].as_array().cloned().unwrap_or_default(),
+                    line.at("messages").as_array().cloned().unwrap_or_default(),
                 )]
             }
             "session_info_changed" => vec![Action::Update(
@@ -350,12 +351,12 @@ fn replay_user_message(content: &Value, updates: &mut Vec<Value>) {
         Value::String(text) => updates.push(chunk("user_message_chunk", text)),
         Value::Array(blocks) => {
             for block in blocks {
-                match block["type"].as_str() {
+                match block.at("type").as_str() {
                     Some("text") => {
-                        updates.push(chunk("user_message_chunk", block["text"].as_str().unwrap_or_default()));
+                        updates.push(chunk("user_message_chunk", block.at("text").as_str().unwrap_or_default()));
                     }
                     Some("image") => updates.push(json!({"sessionUpdate": "user_message_chunk",
-                        "content": {"type": "image", "data": block["data"], "mimeType": block["mimeType"]}})),
+                        "content": {"type": "image", "data": block.at("data"), "mimeType": block.at("mimeType")}})),
                     _ => {}
                 }
             }
@@ -366,24 +367,24 @@ fn replay_user_message(content: &Value, updates: &mut Vec<Value>) {
 
 fn replay_assistant_message(content: &Value, updates: &mut Vec<Value>, open: &mut Vec<(String, String, Value)>) {
     for block in content.as_array().into_iter().flatten() {
-        match block["type"].as_str() {
+        match block.at("type").as_str() {
             Some("text") => {
-                let text = block["text"].as_str().unwrap_or_default();
+                let text = block.at("text").as_str().unwrap_or_default();
                 if !text.is_empty() {
                     updates.push(chunk("agent_message_chunk", text));
                 }
             }
             Some("thinking") => {
-                let text = block["thinking"].as_str().unwrap_or_default();
+                let text = block.at("thinking").as_str().unwrap_or_default();
                 if !text.is_empty() {
                     updates.push(chunk("agent_thought_chunk", text));
                 }
             }
             Some("toolCall") => {
-                let id = block["id"].as_str().unwrap_or_default().to_string();
-                let name = block["name"].as_str().unwrap_or_default().to_string();
-                updates.push(tool_call(&id, &name, &block["arguments"]));
-                open.push((id, name, block["arguments"].clone()));
+                let id = block.at("id").as_str().unwrap_or_default().to_string();
+                let name = block.at("name").as_str().unwrap_or_default().to_string();
+                updates.push(tool_call(&id, &name, block.at("arguments")));
+                open.push((id, name, block.at("arguments").clone()));
             }
             _ => {}
         }
@@ -391,12 +392,12 @@ fn replay_assistant_message(content: &Value, updates: &mut Vec<Value>, open: &mu
 }
 
 fn replay_tool_result(message: &Value, updates: &mut Vec<Value>, open: &mut Vec<(String, String, Value)>) {
-    let id = message["toolCallId"].as_str().unwrap_or_default();
+    let id = message.at("toolCallId").as_str().unwrap_or_default();
     let Some(index) = open.iter().position(|(known, _, _)| known == id) else {
         return;
     };
     let args = open.remove(index).2;
-    let is_error = message["isError"] == true;
+    let is_error = message.at("isError").as_bool() == Some(true);
     updates.push(tool_update(
         id,
         &args,
@@ -411,9 +412,9 @@ pub fn replay(messages: &[Value]) -> Vec<Value> {
     let mut updates = Vec::new();
     let mut open: Vec<(String, String, Value)> = Vec::new();
     for message in messages {
-        match message["role"].as_str().unwrap_or_default() {
-            "user" => replay_user_message(&message["content"], &mut updates),
-            "assistant" => replay_assistant_message(&message["content"], &mut updates, &mut open),
+        match message.at("role").as_str().unwrap_or_default() {
+            "user" => replay_user_message(message.at("content"), &mut updates),
+            "assistant" => replay_assistant_message(message.at("content"), &mut updates, &mut open),
             "toolResult" => replay_tool_result(message, &mut updates, &mut open),
             _ => {}
         }
@@ -431,5 +432,5 @@ pub fn replay(messages: &[Value]) -> Vec<Value> {
 
 /// A diff block for `path` (absolute).
 pub fn diff(path: &Path, old: Option<&str>, new: &str) -> Value {
-    json!({"type": "diff", "path": path.to_string_lossy(), "oldText": old, "newText": new})
+    json!({"type": "diff", "path": path.to_string_lossy().into_owned(), "oldText": old, "newText": new})
 }

@@ -4,9 +4,10 @@
 //! brief and where its parent's session is stored, which it searches and reads with `sessions` for what the brief left
 //! out instead of carrying the whole conversation.
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
 use std::collections::HashSet;
 use std::sync::Arc;
+use ultron_json::JsonValue as Value;
 
 /// Leads a forked child's brief: the conversation above is its parent's, and its kernel does not have its state.
 /// How a subagent's context starts.
@@ -26,7 +27,9 @@ impl SpawnContext {
             (None, true) | (Some(SpawnContext::Fork), _) => Ok(SpawnContext::Fork),
             (None, false) => Ok(SpawnContext::Fresh),
             (Some(context), false) => Ok(context),
-            (Some(_), true) => Err("rlm.spawn fork=True is context=\"fork\": pass one of them".into()),
+            (Some(_), true) => {
+                Err("rlm.spawn fork=True is context=\"fork\": pass one of them".into())
+            }
         }
     }
 }
@@ -81,18 +84,18 @@ where
     let mut at = None;
     for (id, messages) in entries {
         for message in messages {
-            match message["role"].as_str() {
+            match message.at("role").as_str() {
                 Some("assistant") => {
-                    for part in message["content"].as_array().into_iter().flatten() {
-                        if part["type"] == "toolCall"
-                            && let Some(call) = part["id"].as_str()
+                    for part in message.at("content").as_array().into_iter().flatten() {
+                        if part.at("type").as_str() == Some("toolCall")
+                            && let Some(call) = part.at("id").as_str()
                         {
                             pending.insert(call.to_string());
                         }
                     }
                 }
                 Some("toolResult") => {
-                    if let Some(call) = message["toolCallId"].as_str() {
+                    if let Some(call) = message.at("toolCallId").as_str() {
                         pending.remove(call);
                     }
                 }

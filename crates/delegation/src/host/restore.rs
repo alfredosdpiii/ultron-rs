@@ -9,6 +9,7 @@
 //! (specs/spawn-collect: OneResult and KeepsRunning across two restarts).
 
 use super::*;
+use crate::json_ext::JsonExt;
 
 /// Waits for a reattached child's reply. It is given the task's signal, aborted when the task is cancelled.
 pub type ChildWaiter = Box<dyn FnOnce(Signal) -> Result<String, String> + Send>;
@@ -39,21 +40,21 @@ fn build_restored_task(
     saved: &[WorktreeRecord],
     state: &mut State,
 ) -> Option<PendingWaiter> {
-    let child = record["definition"] == CHILD;
+    let child = record.at("definition").as_str() == Some(CHILD);
     let (waiter, contract, run) = match reattached {
         Some(r) => (Some(r.waiter), r.contract, r.run),
         None => (None, None, None),
     };
     let git_baseline = contract
         .as_ref()
-        .and_then(|kept| GitBaseline::from_value(&kept["baseline"]));
+        .and_then(|kept| GitBaseline::from_value(kept.at("baseline")));
     let contract = contract.map(|kept| SpawnContract::from_described(&kept).map(Arc::new));
     let signal = Signal::new();
     let outcome = match &waiter {
         Some(_) => None,
         None => {
             signal.abort("ended");
-            Some(Ok(record["result"].clone()))
+            Some(Ok(record.at("result").clone()))
         }
     };
     let lane_name = child.then(|| lanes::lane_names::child_lane(&id));
@@ -73,7 +74,7 @@ fn build_restored_task(
     }
     state.tasks.push(Task {
         id: id.clone(),
-        parent_id: record["parentId"].as_str().map(String::from),
+        parent_id: record.at("parentId").as_str().map(String::from),
         record,
         outcome,
         spawn_depth: 0,
@@ -119,8 +120,11 @@ fn reopen_kept_records(
     let known: Vec<String> = state.tasks.iter().map(|task| task.id.clone()).collect();
     let mut kept: HashMap<String, Reattached> = HashMap::new();
     let records = state.journal.reopen(|record| {
-        let id = record["id"].as_str().unwrap_or_default();
-        if record["definition"] != CHILD || !unfinished.iter().any(|u| u == id) || known.iter().any(|k| k == id) {
+        let id = record.at("id").as_str().unwrap_or_default();
+        if record.at("definition").as_str() != Some(CHILD)
+            || !unfinished.iter().any(|u| u == id)
+            || known.iter().any(|k| k == id)
+        {
             return false;
         }
         match reattach(id) {
@@ -150,14 +154,20 @@ impl Delegation {
         {
             let mut state = sync::lock(&self.inner.state);
             let (records, mut kept) = reopen_kept_records(&mut state, unfinished, reattach)?;
-            let saved = self.inner.workspace.as_deref().map_or_default(wt::list_records);
+            let saved = self
+                .inner
+                .workspace
+                .as_deref()
+                .map_or_else(Default::default, wt::list_records);
             for record in records {
-                let id = record["id"].as_str().unwrap_or_default().to_string();
+                let id = record.at("id").as_str().unwrap_or_default().to_string();
                 if id.is_empty() || state.task(&id).is_some() {
                     continue;
                 }
                 let reattached = kept.remove(&id);
-                if let Some(pending) = build_restored_task(id, record, reattached, &saved, &mut state) {
+                if let Some(pending) =
+                    build_restored_task(id, record, reattached, &saved, &mut state)
+                {
                     waiters.push(pending);
                 }
             }
@@ -191,7 +201,9 @@ impl Delegation {
             return;
         }
         let mut result = self.reply_result(id, reply);
-        let contract = sync::lock(&self.inner.state).task(id).and_then(|t| t.contract.clone());
+        let contract = sync::lock(&self.inner.state)
+            .task(id)
+            .and_then(|t| t.contract.clone());
         if let Some(contract) = contract {
             let run = run.map(|run| ChildRun {
                 signal: signal.clone(),
@@ -202,10 +214,13 @@ impl Delegation {
                 None => return,
             };
         } else if let Some(error) = unreadable {
-            result["status"] = json!("failed");
-            result["error"] = json!(format!(
-                "Contract failed: the session's kept contract is unreadable: {error}"
-            ));
+            result.set("status", json!("failed"));
+            result.set(
+                "error",
+                json!(format!(
+                    "Contract failed: the session's kept contract is unreadable: {error}"
+                )),
+            );
         }
         let _ = self.end(id, result);
     }

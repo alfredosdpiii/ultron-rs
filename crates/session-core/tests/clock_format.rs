@@ -1,7 +1,8 @@
 //! Clock lines and their formats (`ultron/clock-context.ts`, `ultron-clock-context.test.ts`).
 
+use crate::common::JsonExt;
 use jsrt::localtime::Zone;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::lane::{clock_lines_in, format_clock, format_gap, with_clock_lines_in};
 
 fn utc(ms: i64) -> String {
@@ -36,10 +37,10 @@ fn session_core_clock_lines_match_with_clock_lines() {
     ] {
         assert_eq!(format_gap(ms), want, "{ms}");
     }
-    let user = |t: i64| serde_json::json!({"role": "user", "content": "x", "timestamp": t});
-    let assistant = |t: i64| serde_json::json!({"role": "assistant", "content": [], "timestamp": t});
+    let user = |t: i64| json!({"role": "user", "content": "x", "timestamp": t});
+    let assistant = |t: i64| json!({"role": "assistant", "content": [], "timestamp": t});
     // Only user messages get a line; a tool result's time still counts as the previous message (no lines here).
-    let tool = serde_json::json!({"role": "toolResult", "content": [], "timestamp": 20_000_000});
+    let tool = json!({"role": "toolResult", "content": [], "timestamp": 20_000_000});
     assert!(clock_lines(&[user(0), tool, user(20_000_001)]).is_empty());
     let messages = [
         user(0),
@@ -99,7 +100,7 @@ fn session_core_clock_lines_open_conversations_and_follow_gaps() {
         user("c", T0 + 3 * 3_600_000),
     ];
     let out = with_clock_lines(&messages).unwrap();
-    let text = |m: &Value| m["content"][0]["text"].as_str().map(str::to_string);
+    let text = |m: &Value| m.at("content").idx(0).at("text").as_str().map(str::to_string);
     let lines: Vec<String> = out
         .iter()
         .filter_map(text)
@@ -114,7 +115,7 @@ fn session_core_clock_lines_open_conversations_and_follow_gaps() {
     );
     assert_eq!(out.len(), 7);
     assert_eq!(out[6], messages[4]);
-    assert_eq!(out[0]["timestamp"], T0);
+    assert_eq!(out[0].at("timestamp").as_i64(), Some(T0));
     assert_eq!(with_clock_lines(&messages), Some(out));
     assert_eq!(with_clock_lines(&[user("x", 0)]), None);
     // Exactly the gap counts; one millisecond short does not.
@@ -161,7 +162,7 @@ fn session_core_result_footers_follow_the_stored_messages_and_never_change() {
         ];
         all[..n]
             .iter()
-            .map(|m| serde_json::from_value(m.clone()).unwrap())
+            .map(|m| ultron_json::JsonDecode::from_json(m).unwrap())
             .collect()
     };
     let footers = |n: usize| -> Vec<String> {

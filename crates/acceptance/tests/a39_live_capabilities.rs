@@ -16,7 +16,8 @@
 use crate::live_support;
 
 use live_support::{LiveInstall, braced, has_word, number_in};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::time::{Duration, Instant};
 
 const TRIALS: usize = 2;
@@ -84,8 +85,8 @@ fn typed_return(answer: &str) -> bool {
     let Some(json) = braced(answer) else {
         return false;
     };
-    match serde_json::from_str::<Value>(&json.replace('\'', "\"")) {
-        Ok(value) => value["answer"].as_f64() == Some(17.0) && value["label"] == "typed",
+    match ultron_json::parse(&json.replace('\'', "\"")) {
+        Ok(value) => value.at("answer").as_f64() == Some(17.0) && value.at("label") == "typed",
         Err(_) => false,
     }
 }
@@ -158,10 +159,10 @@ fn run_trial(model: &str, case: &Case, trial: usize) -> Value {
             "durationMs": started.elapsed().as_millis() as u64,
         });
         if let Some(error) = error {
-            out["error"] = install.scrub(&error).into();
+            out.set("error", install.scrub(&error).into());
         }
         if infrastructure {
-            out["infrastructure"] = true.into();
+            out.set("infrastructure", true.into());
         }
         out
     };
@@ -187,14 +188,14 @@ fn run_trial(model: &str, case: &Case, trial: usize) -> Value {
     };
     let used_rlm = events
         .iter()
-        .any(|event| event["type"] == "tool_execution_start" && event["toolName"] == "rlm");
+        .any(|event| event.at("type") == "tool_execution_start" && event.at("toolName") == "rlm");
     let provider_error = events
         .iter()
-        .filter(|event| event["type"] == "message_end")
-        .map(|event| &event["message"])
-        .find(|message| message["role"] == "assistant" && message["stopReason"] == "error");
+        .filter(|event| event.at("type") == "message_end")
+        .map(|event| event.at("message").as_value())
+        .find(|message| message.at("role") == "assistant" && message.at("stopReason") == "error");
     if let Some(message) = provider_error {
-        let error = message["errorMessage"].as_str().unwrap_or("provider error").to_string();
+        let error = message.at("errorMessage").as_str().unwrap_or("provider error").to_string();
         return record(false, used_rlm, &answer, Some(error), true);
     }
     let records = if case.needs_records {
@@ -202,7 +203,7 @@ fn run_trial(model: &str, case: &Case, trial: usize) -> Value {
             Ok(tasks) => Records {
                 completed_identity_tasks: tasks
                     .iter()
-                    .filter(|task| task["definition"] == "identity@1" && task["state"] == "completed")
+                    .filter(|task| task.at("definition") == "identity@1" && task.at("state") == "completed")
                     .count(),
             },
             // The recorded state is unreadable: the runner failed, which says nothing about the model.
@@ -224,7 +225,7 @@ fn run_trial(model: &str, case: &Case, trial: usize) -> Value {
     let passed = used_rlm && (case.check)(&answer, &records);
     let mut out = record(passed, used_rlm, &answer, None, false);
     if case.needs_records {
-        out["recordedCompletedIdentityTasks"] = records.completed_identity_tasks.into();
+        out.set("recordedCompletedIdentityTasks", records.completed_identity_tasks.into());
     }
     out
 }
@@ -250,9 +251,9 @@ fn acceptance_a39_live_models_use_the_typed_rlm_interface() {
         let summary: Vec<Value> = cases
             .iter()
             .map(|case| {
-                let own: Vec<&Value> = trials.iter().filter(|t| t["case"] == case.id).collect();
-                let passes = own.iter().filter(|t| t["passed"] == true).count();
-                let infrastructure = own.iter().filter(|t| t["infrastructure"] == true).count();
+                let own: Vec<&Value> = trials.iter().filter(|t| t.at("case") == case.id).collect();
+                let passes = own.iter().filter(|t| t.at("passed") == true).count();
+                let infrastructure = own.iter().filter(|t| t.at("infrastructure") == true).count();
                 // Infrastructure failures are neither passes nor capability failures: the case stays unverified.
                 let outcome = if passes >= PASS_THRESHOLD {
                     "qualified"
@@ -272,13 +273,13 @@ fn acceptance_a39_live_models_use_the_typed_rlm_interface() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(format!("{}.json", live_support::file_stem(&model))),
-            live_support::scrub(&format!("{}\n", serde_json::to_string_pretty(&document).unwrap())),
+            live_support::scrub(&format!("{}\n", ultron_json::to_json_string_pretty(&document))),
         )
         .unwrap();
         failures.extend(
             summary
                 .into_iter()
-                .filter(|entry| entry["outcome"] != "qualified")
+                .filter(|entry| entry.at("outcome") != "qualified")
                 .map(|entry| json!({"model": model, "summary": entry})),
         );
     }

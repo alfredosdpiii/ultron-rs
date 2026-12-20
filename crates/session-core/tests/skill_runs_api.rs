@@ -4,10 +4,11 @@
 //! check passes once the work is there, a judgment with no judge backend stops the run for a person, and
 //! `skills.coverage` reads the run's record back. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 const SKILL: &str = "---
 name: demo
@@ -54,7 +55,7 @@ fn printed(output: &str, prefix: &str) -> Value {
         .find_map(|l| l.strip_prefix(&format!("{prefix} ")))
         .map_or_else(
             || panic!("no {prefix} line in {output}"),
-            |l| serde_json::from_str(l).unwrap(),
+            |l| ultron_json::from_json_str(l).unwrap(),
         )
 }
 
@@ -77,58 +78,54 @@ fn session_core_skills_run_walks_a_procedure_with_host_checks() {
         },
     );
     let ended = a.prompt("run the demo skill");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let output = outputs(&a);
     let start = printed(&output, "start");
     assert_eq!(
         (
-            start["outcome"].clone(),
-            start["segment"]["name"].clone(),
-            start["segment"]["check"]["run"].clone()
+            start.at("outcome").clone(),
+            start.at("segment").at("name").clone(),
+            start.at("segment").at("check").at("run").clone()
         ),
         (json!("running"), json!("make"), json!("test -f out/done")),
         "{output}"
     );
-    assert_eq!(printed(&output, "setup"), true);
-    assert_eq!(printed(&output, "repr"), "<SkillRun demo running segment=make>");
+    assert_eq!(printed(&output, "setup").as_bool(), Some(true));
+    assert_eq!(printed(&output, "repr").as_str(), Some("<SkillRun demo running segment=make>"));
     let step1 = printed(&output, "step1");
     assert_eq!(
-        (step1["step"]["passed"].clone(), step1["tries_left"].clone()),
+        (step1.at("step").at("passed").clone(), step1.at("tries_left").clone()),
         (json!(false), json!(2))
     );
-    assert_eq!(
-        step1["step"]["evidence"]["failed"],
-        json!([
+    assert_eq!(*(step1.at("step").at("evidence").at("failed")), json!([
             "changed_files_within [\"out/**\"]: changed outside [\"out/**\"]: stray.txt",
             "run \"test -f out/done\": exit 1"
         ])
     );
     let step2 = printed(&output, "step2");
     assert_eq!(
-        (step2["step"]["passed"].clone(), step2["segment"]["name"].clone()),
+        (step2.at("step").at("passed").clone(), step2.at("segment").at("name").clone()),
         (json!(true), json!("confirm")),
         "{output}"
     );
     // No judge backend is configured: the judge abstains and a person must settle it.
     let step3 = printed(&output, "step3");
     assert_eq!(
-        (step3["outcome"].clone(), step3["step"]["evidence"]["rung"].clone()),
+        (step3.at("outcome").clone(), step3.at("step").at("evidence").at("rung").clone()),
         (json!("needs_review"), json!("abstained")),
         "{output}"
     );
     let coverage = printed(&output, "coverage");
     assert_eq!(
-        (coverage["runs"].clone(), coverage["outcomes"].clone()),
+        (coverage.at("runs").clone(), coverage.at("outcomes").clone()),
         (json!(1), json!({"needs_review": 1}))
     );
-    assert_eq!(
-        coverage["segments"][0],
-        json!({"name": "make", "kind": "check", "reached": 1, "passed": 1, "failed": 0, "mean_tries": 2.0})
+    assert_eq!(*(coverage.at("segments").idx(0)), json!({"name": "make", "kind": "check", "reached": 1, "passed": 1, "failed": 0, "mean_tries": 2})
     );
-    assert_eq!(coverage["never_passed"], json!(["confirm"]));
-    let id = start["run"].as_str().unwrap();
+    assert_eq!(*(coverage.at("never_passed")), json!(["confirm"]));
+    let id = start.at("run").as_str().unwrap();
     assert_eq!(
-        printed(&output, "ended"),
-        format!("skill run {id} has ended: needs_review")
+        printed(&output, "ended").as_str(),
+        Some(format!("skill run {id} has ended: needs_review").as_str())
     );
 }

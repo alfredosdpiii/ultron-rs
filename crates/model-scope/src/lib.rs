@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Model patterns as the TypeScript resolver reads them (`coding-agent/src/core/model-resolver.ts`):
 //! `findExactModelReferenceMatch`, `parseModelPattern` (exact, then partial id/name matching preferring aliases,
 //! `:<thinking>` suffixes peeled off the end) and `resolveModelScopeFromModels` (`--models` / `enabledModels`: globs
@@ -32,7 +34,7 @@ pub fn is_valid_thinking_level(level: &str) -> bool {
 }
 
 /// A request payload's `thinking` value: one of [`THINKING_LEVELS`], else "thinking must be one of ...".
-pub fn thinking_level(value: &serde_json::Value) -> Result<String, String> {
+pub fn thinking_level(value: &ultron_json::JsonValue) -> Result<String, String> {
     match value.as_str().filter(|level| is_valid_thinking_level(level)) {
         Some(level) => Ok(level.to_string()),
         None => Err(format!("thinking must be one of {}", THINKING_LEVELS.join(", "))),
@@ -40,7 +42,7 @@ pub fn thinking_level(value: &serde_json::Value) -> Result<String, String> {
 }
 
 /// A request payload's `model` value: a [`is_model_ref`] string, else "model must be provider/model".
-pub fn model_ref(value: &serde_json::Value) -> Result<String, String> {
+pub fn model_ref(value: &ultron_json::JsonValue) -> Result<String, String> {
     match value.as_str().filter(|model| is_model_ref(model)) {
         Some(model) => Ok(model.to_string()),
         None => Err("model must be provider/model".into()),
@@ -100,7 +102,10 @@ fn find_split_reference<'a, M: ScopeModel>(trimmed: &str, models: &'a [M]) -> Ex
 }
 
 /// `findExactModelReferenceMatch`: `provider/id` (case-insensitive) or a bare id that only one model has.
-pub fn find_exact_model_reference_match<'a, M: ScopeModel>(reference_: &str, models: &'a [M]) -> Option<&'a M> {
+pub fn find_exact_model_reference_match<'a, M: ScopeModel>(
+    reference_: &str,
+    models: &'a [M],
+) -> Option<&'a M> {
     let trimmed = jsrt::string::trim(reference_);
     if trimmed.is_empty() {
         return None;
@@ -130,8 +135,9 @@ fn is_alias(id: &str) -> bool {
         return true;
     }
     let bytes = id.as_bytes();
-    let dated =
-        bytes.len() >= 9 && bytes[bytes.len() - 9] == b'-' && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit);
+    let dated = bytes.len() >= 9
+        && bytes[bytes.len() - 9] == b'-'
+        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit);
     !dated
 }
 
@@ -270,7 +276,8 @@ fn resolve_glob_pattern<'a, M: ScopeModel>(
     let matching: Vec<&M> = models
         .iter()
         .filter(|m| {
-            minimatch(&reference(*m), glob, true) || (!m.full_reference_only() && minimatch(m.id(), glob, true))
+            minimatch(&reference(*m), glob, true)
+                || (!m.full_reference_only() && minimatch(m.id(), glob, true))
         })
         .collect();
     if matching.is_empty() {

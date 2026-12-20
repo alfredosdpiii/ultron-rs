@@ -17,14 +17,16 @@
 pub mod extract;
 mod index;
 mod polyglot_extract;
+mod py_extract;
 pub mod query;
 pub mod relations;
 mod rust_extract;
 mod store;
+mod ts_extract;
 
 pub use index::{IndexStats, MAX_RELATION_FILES, Relations, index_tree, relations};
 pub use query::TreeFile;
-pub use store::{Note, RuleCredit, SCHEMA_VERSION, Settled, Settlement, Store};
+pub use store::{Error, Note, RuleCredit, SCHEMA_VERSION, Settled, Settlement, Store};
 
 /// The store under the agent directory, shared by reviews and the REPL's `knowledge` API.
 pub fn default_path(agent_dir: &std::path::Path) -> std::path::PathBuf {

@@ -1,6 +1,6 @@
 //! Reads and writes `<agent_dir>/search-config.json` for `/search` and `web.search` / `web.fetch`.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
 use std::path::{Path, PathBuf};
 
 const SEARCH_CONFIG_FILE: &str = "search-config.json";
@@ -42,11 +42,11 @@ pub fn load(path: &Path) -> SearchSettings {
     let Ok(text) = std::fs::read_to_string(path) else {
         return SearchSettings::default();
     };
-    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+    let Ok(val) = ultron_json::parse(&text) else {
         return SearchSettings::default();
     };
-    let enabled = val["enabled"].as_bool().unwrap_or(true);
-    let mode = val["mode"]
+    let enabled = val.at("enabled").as_bool().unwrap_or(true);
+    let mode = val.at("mode")
         .as_str()
         .filter(|m| matches!(*m, "auto" | "native" | "ddg"))
         .unwrap_or("auto")
@@ -63,7 +63,7 @@ pub fn save(path: &Path, settings: &SearchSettings) -> Result<(), String> {
         "enabled": settings.enabled,
         "mode": settings.mode,
     });
-    let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())? + "\n";
+    let text = ultron_json::stringify_pretty(&payload) + "\n";
     std::fs::write(path, text).map_err(|e| format!("Failed to save search config: {e}"))
 }
 

@@ -4,6 +4,7 @@
 //! (crates/client) creates or attaches the session, prompts it and follows its transcript. There is no in-process
 //! mode, as TypeScript has none.
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use crate::args::Args;
 use crate::client::runtime::{ClientCommand, ClientResult, RunOptions, run_client_with};
@@ -11,7 +12,7 @@ use crate::client::session::{Start, Started};
 use daemon::server::{ServerOptions, start_foreground_server};
 use daemon::workers::WorkerModel;
 use protocol::Route;
-use serde_json::json;
+
 use session_core::ModelFlags;
 use session_journal::repo::Metadata;
 use std::sync::Arc;
@@ -49,8 +50,8 @@ pub struct Prompted {
 pub fn route_notices(path: &std::path::Path, offset: u64) -> Vec<String> {
     let mut notices = Vec::new();
     for write in session_journal::io::writes_after(path, offset) {
-        if write["type"] == "message"
-            && let Some(notice) = interactive::lane::route_notice(&write["message"])
+        if write.at("type").as_str() == Some("message")
+            && let Some(notice) = interactive::lane::route_notice(write.at("message"))
             && !notices.contains(&notice)
         {
             notices.push(notice);
@@ -159,7 +160,7 @@ pub fn caller_path(path: &str, env: &Env) -> std::path::PathBuf {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prompt {
     pub text: String,
-    pub images: Vec<serde_json::Value>,
+    pub images: Vec<ultron_json::JsonValue>,
 }
 
 /// The client command a target selects: an existing session by id, a fork of one, a new one (with its id), or
@@ -218,7 +219,7 @@ pub fn open_route(env: &Env, start: &Start) -> Result<Started, String> {
 
 /// The session options every attach of a client of the durable instance carries (crate::durable_client): its own
 /// model flags, which a foreground server's workers already start on.
-pub fn session_options(env: &Env, options: &ServerOptions) -> Option<serde_json::Value> {
+pub fn session_options(env: &Env, options: &ServerOptions) -> Option<ultron_json::JsonValue> {
     crate::durable_client::is_client(env)
         .then(|| options.model.session_options())
         .flatten()
@@ -247,7 +248,7 @@ fn prompt_notices(result: &Result<ClientResult, String>, session_dir: &std::path
         .ok()
         .flatten()
         .map(|m| m.path)
-        .map_or_default(|path| route_notices(&path, offset))
+        .map_or_else(Default::default, |path| route_notices(&path, offset))
 }
 
 fn remove_ephemeral_session(ephemeral: bool, result: &Result<ClientResult, String>, route: &Route) {

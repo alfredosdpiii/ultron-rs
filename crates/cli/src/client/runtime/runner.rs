@@ -1,6 +1,7 @@
+use crate::json_ext::JsonExt;
 use super::{CallError, Connection};
 use protocol::{Route, RpcTarget};
-use serde_json::{Value as Json, json};
+use ultron_json::JsonValue as Json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -150,7 +151,7 @@ fn subscribe_boundaries(
     connection.listen(
         &transcript,
         Box::new(move |_, value| {
-            if matches!(value["event"]["type"].as_str(), Some("run_end" | "run_suspend")) {
+            if matches!(value.at("event").at("type").as_str(), Some("run_end" | "run_suspend")) {
                 let _ = boundaries.send(());
             }
         }),
@@ -196,9 +197,9 @@ fn wait_idle(
 }
 
 fn session_is_idle(state: &Json, abort_sent: bool) -> (bool, bool) {
-    let checking = state["isChecking"] == true;
-    let streaming = state["isStreaming"] == true;
-    let pending = state["pendingMessageCount"].as_u64().unwrap_or(0) > 0;
+    let checking = state.at("isChecking").as_bool() == Some(true);
+    let streaming = state.at("isStreaming").as_bool() == Some(true);
+    let pending = state.at("pendingMessageCount").as_u64().unwrap_or(0) > 0;
     let busy = checking || streaming || pending;
     (!busy || (abort_sent && !streaming), checking)
 }
@@ -482,7 +483,7 @@ fn subscribe_server_services(
     let directory = &started[0].0;
     Ok(connection
         .state(directory, "state")
-        .map_or_default(|s| s["sessions"].as_array().cloned().unwrap_or_default()))
+        .map_or_else(Vec::new, |s| s.at("sessions").as_array().cloned().unwrap_or_default()))
 }
 
 fn list_sessions(server_id: &str, sessions: &[Json]) -> ClientResult {
@@ -491,7 +492,7 @@ fn list_sessions(server_id: &str, sessions: &[Json]) -> ClientResult {
         .map(|s| {
             (
                 server_id.to_string(),
-                s["sessionId"].as_str().unwrap_or_default().to_string(),
+                s.at("sessionId").as_str().unwrap_or_default().to_string(),
             )
         })
         .collect();
@@ -514,7 +515,7 @@ fn resolve_session_id(
     match session_id {
         None => {
             let summary = management_call(connection, server, "create", json!([create_options]))?.unwrap_or_default();
-            let id = summary["sessionId"].as_str().unwrap_or_default().to_string();
+            let id = summary.at("sessionId").as_str().unwrap_or_default().to_string();
             *created = Ok(Some(id.clone()));
             Ok(id)
         }
@@ -540,25 +541,25 @@ fn management_call(
 fn newest_session_id(sessions: &[Json]) -> Option<String> {
     let mut candidates = sessions.to_vec();
     candidates.sort_by(|a, b| {
-        let modified = |s: &Json| s["modifiedAt"].as_f64().unwrap_or(0.0);
+        let modified = |s: &Json| s.at("modifiedAt").as_f64().unwrap_or(0.0);
         modified(b)
             .partial_cmp(&modified(a))
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a["sessionId"].as_str().cmp(&b["sessionId"].as_str()))
+            .then_with(|| a.at("sessionId").as_str().cmp(&b.at("sessionId").as_str()))
     });
     candidates
         .first()
-        .and_then(|s| s["sessionId"].as_str())
+        .and_then(|s| s.at("sessionId").as_str())
         .map(str::to_string)
 }
 
 fn build_create_options(command: &ClientCommand) -> Json {
     let mut create_options = json!({});
     if let Some(fork) = &command.fork_from_session_id {
-        create_options["forkFromSessionId"] = json!(fork);
+        create_options.set("forkFromSessionId", json!(fork));
     }
     if let Some(name) = &command.name {
-        create_options["name"] = json!(name);
+        create_options.set("name", json!(name));
     }
     create_options
 }
@@ -572,7 +573,7 @@ fn ensure_named_session(
     create_options: &Json,
     created: &mut Result<Option<String>, String>,
 ) -> Result<(), Failure> {
-    if sessions.iter().any(|s| s["sessionId"] == json!(id)) {
+    if sessions.iter().any(|s| s.at("sessionId").as_str() == Some(id)) {
         if command.fork_from_session_id.is_some() {
             return Err(format!("Cannot fork into existing Session {id}").into());
         }
@@ -586,7 +587,7 @@ fn ensure_named_session(
     }
     let mut ordered = json!({"id": id});
     for (key, value) in create_options.as_object().into_iter().flatten() {
-        ordered[key] = value.clone();
+        ordered.set(key, value.clone());
     }
     management_call(connection, server, "create", json!([ordered]))?;
     *created = Ok(Some(id.to_string()));
@@ -660,7 +661,7 @@ fn execute_prompt(
 ) -> Result<ClientResult, Failure> {
     if connection
         .state(transcript, "state")
-        .is_none_or(|s| s["snapshot"].is_null())
+        .is_none_or(|s| s.at("snapshot").is_null())
     {
         return Err(Failure::Other("Transcript has no initialized snapshot".into()));
     }
@@ -679,22 +680,22 @@ fn execute_prompt(
             return Err(failure);
         }
     };
-    if response["command"].is_string() {
+    if response.at("command").is_string() {
         connection.unlisten(transcript);
         return Ok(ClientResult::Prompted {
             server_id: server_id.to_string(),
             session_id: session_id.to_string(),
-            text: response["text"].as_str().unwrap_or_default().to_string(),
+            text: response.at("text").as_str().unwrap_or_default().to_string(),
         });
     }
-    if response["accepted"] == true {
+    if response.at("accepted").as_bool() == Some(true) {
         return await_accepted_prompt(
             connection, session, server_id, session_id, transcript, &response, &received,
         );
     }
     connection.unlisten(transcript);
     Err(Failure::Other(
-        response["error"]["message"]
+        response.at("error").at("message")
             .as_str()
             .unwrap_or("Prompt was not accepted")
             .to_string(),
@@ -710,11 +711,11 @@ fn listen_transcript_events(
     connection.listen(
         transcript,
         Box::new(move |_, value| {
-            if !value["event"].is_null() {
+            if !value.at("event").is_null() {
                 if let Some(on_event) = &on_event {
-                    on_event(&value["event"]);
+                    on_event(value.at("event"));
                 }
-                let _ = events.send(value["event"].clone());
+                let _ = events.send(value.at("event").clone());
             }
         }),
     );
@@ -750,14 +751,14 @@ fn send_prompt(
 }
 
 fn absorb_transcript_event(event: &Json, completed: &mut HashMap<String, String>, ended: &mut Vec<String>) {
-    let run = event["runId"].as_str().map(str::to_string);
-    if event["type"] == "message_end"
-        && event["message"]["role"] == "assistant"
+    let run = event.at("runId").as_str().map(str::to_string);
+    if event.at("type").as_str() == Some("message_end")
+        && event.at("message").at("role").as_str() == Some("assistant")
         && let Some(run) = &run
     {
-        completed.insert(run.clone(), protocol::pi_message::text(&event["message"]));
+        completed.insert(run.clone(), protocol::pi_message::text(event.at("message")));
     }
-    if matches!(event["type"].as_str(), Some("run_end" | "run_suspend"))
+    if matches!(event.at("type").as_str(), Some("run_end" | "run_suspend"))
         && let Some(run) = run
     {
         ended.push(run);
@@ -776,7 +777,7 @@ fn await_accepted_prompt(
 ) -> Result<ClientResult, Failure> {
     let mut completed: HashMap<String, String> = HashMap::new();
     let mut ended = Vec::new();
-    let operation = response["operationId"].as_str().unwrap_or_default().to_string();
+    let operation = response.at("operationId").as_str().unwrap_or_default().to_string();
     if let Err(failure) =
         wait_for_operation_end(connection, session_id, &operation, received, &mut completed, &mut ended)
     {
@@ -794,7 +795,7 @@ fn await_accepted_prompt(
     );
     connection.unlisten(transcript);
     drain_transcript_events(received, &mut completed, &mut ended);
-    if let Some(message) = response["error"]["message"].as_str() {
+    if let Some(message) = response.at("error").at("message").as_str() {
         return Err(Failure::Other(message.to_string()));
     }
     Ok(ClientResult::Prompted {
@@ -838,7 +839,7 @@ fn finish_accepted_runs(
     completed: &mut HashMap<String, String>,
     ended: &mut Vec<String>,
 ) -> String {
-    if !response["error"].is_null() {
+    if !response.at("error").is_null() {
         return operation.to_string();
     }
     follow_event_runs(connection, session, received, &mut |e| {
@@ -874,8 +875,8 @@ fn follow_event_runs(
     };
     let mut running: Option<String> = None;
     let mut take = |event: Json, running: &mut Option<String>| {
-        match event["type"].as_str() {
-            Some("run_start") => *running = event["runId"].as_str().map(str::to_string),
+        match event.at("type").as_str() {
+            Some("run_start") => *running = event.at("runId").as_str().map(str::to_string),
             Some("run_end" | "run_suspend") => *running = None,
             _ => {}
         }
@@ -892,7 +893,7 @@ fn follow_event_runs(
                 "inspect",
                 json!(["async.pending", {}]),
             );
-            if !matches!(status, Ok(Some(status)) if status["pending"] == true) {
+            if !matches!(status, Ok(Some(status)) if status.at("pending").as_bool() == Some(true)) {
                 break;
             }
         }

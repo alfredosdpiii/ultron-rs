@@ -18,11 +18,11 @@
 //! against the local repository.
 
 use crate::workspace::WorkspaceDiff;
-use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// Most paths dirty at the start that a baseline of the earlier format ([`DirtyState::Paths`]) records; a busier
 /// tree kept none (the checks then failed closed). The tree format has no such limit.
@@ -95,7 +95,12 @@ fn git_on(
     output.success().then_some(output.stdout)
 }
 
-fn git(cwd: &Path, env: &[(String, String)], args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
+fn git(
+    cwd: &Path,
+    env: &[(String, String)],
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Option<Vec<u8>> {
     git_on(cwd, env, None, args, input)
 }
 
@@ -154,7 +159,11 @@ fn work_tree(cwd: &Path, env: &[(String, String)]) -> Option<String> {
 }
 
 /// The blob ids of `paths` (relative to `cwd`) as they are now; [`ABSENT`] for one that is not a file.
-fn contents(cwd: &Path, env: &[(String, String)], paths: &[&String]) -> Option<BTreeMap<String, String>> {
+fn contents(
+    cwd: &Path,
+    env: &[(String, String)],
+    paths: &[&String],
+) -> Option<BTreeMap<String, String>> {
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     let files: Vec<&String> = paths
         .iter()
@@ -172,14 +181,18 @@ fn contents(cwd: &Path, env: &[(String, String)], paths: &[&String]) -> Option<B
             &["hash-object", "--no-filters", "--stdin-paths"],
             Some(list.as_bytes()),
         )?;
-        let hashes: Vec<String> = String::from_utf8_lossy(&out).lines().map(String::from).collect();
+        let hashes: Vec<String> = String::from_utf8_lossy(&out)
+            .lines()
+            .map(String::from)
+            .collect();
         if hashes.len() != files.len() {
             return None;
         }
         ids.extend(files.into_iter().cloned().zip(hashes));
     }
     for path in paths {
-        ids.entry((*path).clone()).or_insert_with(|| ABSENT.to_string());
+        ids.entry((*path).clone())
+            .or_insert_with(|| ABSENT.to_string());
     }
     Some(ids)
 }
@@ -190,7 +203,15 @@ fn status(cwd: &Path, env: &[(String, String)]) -> Option<(Vec<u8>, Vec<String>)
     let raw = git(
         cwd,
         env,
-        &["status", "--porcelain", "-z", "-uall", "--no-renames", "--", "."],
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "-uall",
+            "--no-renames",
+            "--",
+            ".",
+        ],
         None,
     )?;
     let paths = nul_list(&raw)
@@ -203,7 +224,12 @@ fn status(cwd: &Path, env: &[(String, String)]) -> Option<(Vec<u8>, Vec<String>)
 }
 
 fn head(cwd: &Path, env: &[(String, String)]) -> Option<String> {
-    let commit = text(git(cwd, env, &["rev-parse", "--verify", "-q", "HEAD^{commit}"], None)?);
+    let commit = text(git(
+        cwd,
+        env,
+        &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+        None,
+    )?);
     (!commit.is_empty()).then_some(commit)
 }
 
@@ -231,7 +257,10 @@ impl GitBaseline {
         let dirty = contents(cwd, env, &paths.iter().collect::<Vec<_>>())?;
         Some(GitBaseline {
             commit,
-            state: DirtyState::Paths { status: digest, dirty },
+            state: DirtyState::Paths {
+                status: digest,
+                dirty,
+            },
         })
     }
 
@@ -239,11 +268,15 @@ impl GitBaseline {
     /// no longer answer (the commit or tree is gone, git is missing).
     pub fn changes(&self, cwd: &Path, env: &[(String, String)]) -> Result<WorkspaceDiff, String> {
         let object = format!("{}^{{commit}}", self.commit);
-        git(cwd, env, &["cat-file", "-e", &object], None)
-            .ok_or_else(|| unknown_changes(&format!("commit {} is not in the repository", self.commit)))?;
+        git(cwd, env, &["cat-file", "-e", &object], None).ok_or_else(|| {
+            unknown_changes(&format!("commit {} is not in the repository", self.commit))
+        })?;
         let changed = match &self.state {
             DirtyState::Tree(tree) => diff_tree_changes(cwd, env, tree)?,
-            DirtyState::Paths { status: digest, dirty } => self.changed_paths(cwd, env, digest, dirty)?,
+            DirtyState::Paths {
+                status: digest,
+                dirty,
+            } => self.changed_paths(cwd, env, digest, dirty)?,
         };
         Ok(WorkspaceDiff {
             modified: changed.clone(),
@@ -268,7 +301,11 @@ impl GitBaseline {
         Ok(now.as_deref() == Some(digest))
     }
 
-    fn list_workspace_paths(&self, cwd: &Path, env: &[(String, String)]) -> Result<BTreeSet<String>, String> {
+    fn list_workspace_paths(
+        &self,
+        cwd: &Path,
+        env: &[(String, String)],
+    ) -> Result<BTreeSet<String>, String> {
         let tracked = git(
             cwd,
             env,
@@ -284,9 +321,17 @@ impl GitBaseline {
             None,
         )
         .ok_or_else(|| unknown_changes("git diff failed"))?;
-        let untracked = git(cwd, env, &["ls-files", "-z", "--others", "--exclude-standard"], None)
-            .ok_or_else(|| unknown_changes("git ls-files failed"))?;
-        Ok(nul_list(&tracked).into_iter().chain(nul_list(&untracked)).collect())
+        let untracked = git(
+            cwd,
+            env,
+            &["ls-files", "-z", "--others", "--exclude-standard"],
+            None,
+        )
+        .ok_or_else(|| unknown_changes("git ls-files failed"))?;
+        Ok(nul_list(&tracked)
+            .into_iter()
+            .chain(nul_list(&untracked))
+            .collect())
     }
 
     /// [`GitBaseline::changes`] of a baseline in the earlier format.
@@ -302,10 +347,15 @@ impl GitBaseline {
         }
         let listed = self.list_workspace_paths(cwd, env)?;
         let paths: Vec<&String> = dirty.keys().collect();
-        let now = contents(cwd, env, &paths).ok_or_else(|| unknown_changes("git hash-object failed"))?;
+        let now =
+            contents(cwd, env, &paths).ok_or_else(|| unknown_changes("git hash-object failed"))?;
         let mut changed: BTreeSet<String> = listed
             .iter()
-            .filter(|path| dirty.get(*path).is_none_or(|before| now.get(*path) != Some(before)))
+            .filter(|path| {
+                dirty
+                    .get(*path)
+                    .is_none_or(|before| now.get(*path) != Some(before))
+            })
             .cloned()
             .collect();
         changed.extend(dirty.keys().filter(|path| !listed.contains(*path)).cloned());
@@ -324,8 +374,12 @@ impl GitBaseline {
 
     /// A kept baseline, of either format; `None` when `value` is not one.
     pub fn from_value(value: &Value) -> Option<GitBaseline> {
-        let map: &Map<String, Value> = value.as_object()?;
-        let commit = map.get("commit")?.as_str().filter(|c| !c.is_empty())?.to_string();
+        let map: &Map = value.as_object()?;
+        let commit = map
+            .get("commit")?
+            .as_str()
+            .filter(|c| !c.is_empty())?
+            .to_string();
         let state = parse_dirty_state(map)?;
         Some(GitBaseline { commit, state })
     }
@@ -335,11 +389,16 @@ fn unknown_changes(what: &str) -> String {
     format!("git could not list the changes since the child started: {what}")
 }
 
-fn diff_tree_changes(cwd: &Path, env: &[(String, String)], tree: &str) -> Result<Vec<String>, String> {
+fn diff_tree_changes(
+    cwd: &Path,
+    env: &[(String, String)],
+    tree: &str,
+) -> Result<Vec<String>, String> {
     let object = format!("{tree}^{{tree}}");
     git(cwd, env, &["cat-file", "-e", &object], None)
         .ok_or_else(|| unknown_changes(&format!("tree {tree} is not in the repository")))?;
-    let now = work_tree(cwd, env).ok_or_else(|| unknown_changes("git could not record the work tree"))?;
+    let now =
+        work_tree(cwd, env).ok_or_else(|| unknown_changes("git could not record the work tree"))?;
     if now == tree {
         return Ok(Vec::new());
     }
@@ -366,9 +425,11 @@ fn diff_tree_changes(cwd: &Path, env: &[(String, String)], tree: &str) -> Result
         .collect())
 }
 
-fn parse_dirty_state(map: &Map<String, Value>) -> Option<DirtyState> {
+fn parse_dirty_state(map: &Map) -> Option<DirtyState> {
     if let Some(tree) = map.get("tree") {
-        return Some(DirtyState::Tree(tree.as_str().filter(|t| !t.is_empty())?.to_string()));
+        return Some(DirtyState::Tree(
+            tree.as_str().filter(|t| !t.is_empty())?.to_string(),
+        ));
     }
     let status = map.get("status")?.as_str()?.to_string();
     let dirty = map

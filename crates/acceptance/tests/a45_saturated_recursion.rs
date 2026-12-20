@@ -10,7 +10,8 @@ use agents_support::{Fixture, Options, aborted, fixture, lock, wait_for};
 use delegation::agents::Agents;
 use delegation::usage::{UsageLedger, UsageLimits};
 use kernel::Signal;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -65,9 +66,9 @@ fn saturated(max_admitted_tasks: u64) -> Saturated {
                 // The parent now waits on children while the tree is full.
                 let mut results = Vec::new();
                 for handle in &children {
-                    results.push(call("agents.result", json!({ "id": handle["id"] }))?["status"].clone());
+                    results.push(call("agents.result", json!({ "id": handle.at("id") }))?.at("status").clone());
                 }
-                return Ok(json!({ "refused": refused, "graph": graph["extra"], "children": results }).to_string());
+                return Ok(json!({ "refused": refused, "graph": graph.at("extra"), "children": results }).to_string());
             }
             if prompt == "hanging-child" {
                 return aborted(signal);
@@ -119,20 +120,20 @@ fn acceptance_a45_a_parent_awaiting_children_at_saturation_gets_bounded_capacity
             )
             .unwrap()
     });
-    assert_eq!(result["status"], "succeeded", "{result}");
-    let summary: Value = serde_json::from_str(result["value"].as_str().unwrap()).unwrap();
+    assert_eq!(result.at("status"), "succeeded", "{result}");
+    let summary: Value = ultron_json::parse(result.at("value").as_str().unwrap()).unwrap();
     // Excess admission is refused immediately with a typed capacity error, not queued.
-    assert!(summary["refused"].as_str().unwrap().contains(LIMIT_ERROR));
+    assert!(summary.at("refused").as_str().unwrap().contains(LIMIT_ERROR));
     assert_eq!(
         (
-            summary["graph"]["status"].clone(),
-            summary["graph"]["verification"].clone()
+            summary.at("graph").at("status").clone(),
+            summary.at("graph").at("verification").clone()
         ),
         (json!("failed"), json!("unverified"))
     );
-    assert!(summary["graph"]["error"].as_str().unwrap().contains(LIMIT_ERROR));
+    assert!(summary.at("graph").at("error").as_str().unwrap().contains(LIMIT_ERROR));
     // The children the parent was waiting for made progress and finished.
-    assert_eq!(summary["children"], json!(["succeeded", "succeeded"]));
+    assert_eq!(summary.at("children"), json!(["succeeded", "succeeded"]));
     // Grandchildren were refused while the tree was full; the children finished anyway.
     let refusals = lock(&run.refusals).clone();
     assert_eq!(refusals.len(), 2);
@@ -141,10 +142,10 @@ fn acceptance_a45_a_parent_awaiting_children_at_saturation_gets_bounded_capacity
     }
     let tasks = run.fixture.journal();
     assert_eq!(tasks.len(), 3);
-    assert!(tasks.iter().all(|t| t["state"] == "completed"));
+    assert!(tasks.iter().all(|t| t.at("state") == "completed"));
     let status = run.usage.status(None).unwrap();
     assert_eq!(
-        (status["admittedTasks"].clone(), status["activeReservations"].clone()),
+        (status.at("admittedTasks").clone(), status.at("activeReservations").clone()),
         (json!(0), json!(0))
     );
     run.fixture.agents.close();
@@ -165,7 +166,7 @@ fn acceptance_a45_cancelling_a_saturated_parent_cancels_its_waiting_children_and
     // admit one of them as a fourth task (cancelled with the rest).
     assert!(run.full.wait(BOUND), "the parent never reached its children's results");
     // Saturated: parent plus two hanging children hold every slot.
-    assert_eq!(run.usage.status(None).unwrap()["admittedTasks"], 3);
+    assert_eq!(run.usage.status(None).unwrap().at("admittedTasks"), 3);
     let refused = run
         .fixture
         .call(
@@ -176,7 +177,7 @@ fn acceptance_a45_cancelling_a_saturated_parent_cancels_its_waiting_children_and
     assert!(refused.contains(LIMIT_ERROR), "{refused}");
 
     let agents = run.fixture.agents.clone();
-    let id = parent["id"].clone();
+    let id = parent.at("id").clone();
     let cancelled = within(move || {
         agents
             .handle("agents.cancel", json!({ "id": id }), "main", None)
@@ -188,16 +189,16 @@ fn acceptance_a45_cancelling_a_saturated_parent_cancels_its_waiting_children_and
     });
     let tasks = run.fixture.journal();
     assert_eq!(
-        tasks.iter().map(|t| t["state"].clone()).collect::<Vec<_>>(),
+        tasks.iter().map(|t| t.at("state").clone()).collect::<Vec<_>>(),
         vec![json!("cancelled"); 3]
     );
-    let parent_id = parent["id"].as_str().unwrap();
-    for task in tasks.iter().filter(|t| t["id"] != parent["id"]) {
-        assert_eq!(task["parentId"], parent["id"]);
+    let parent_id = parent.at("id").as_str().unwrap();
+    for task in tasks.iter().filter(|t| t.at("id") != parent.at("id")) {
+        assert_eq!(task.at("parentId"), parent.at("id"));
         // Spawned children outlive the parent cell; the parent-task cascade stops them.
-        assert_eq!(task["result"]["status"], "cancelled");
+        assert_eq!(task.at("result").at("status"), "cancelled");
         assert!(
-            task["result"]["error"]
+            task.at("result").at("error")
                 .as_str()
                 .unwrap()
                 .contains(&format!("Ancestor {parent_id} cancelled"))
@@ -206,7 +207,7 @@ fn acceptance_a45_cancelling_a_saturated_parent_cancels_its_waiting_children_and
     wait_for("three lane aborts", BOUND, || lock(&run.fixture.aborts).len() == 3);
     wait_for("slots released", BOUND, || {
         let status = run.usage.status(None).unwrap();
-        status["admittedTasks"] == 0 && status["activeReservations"] == 0
+        status.at("admittedTasks") == 0 && status.at("activeReservations") == 0
     });
     // Capacity is available again.
     let next = run
@@ -217,7 +218,7 @@ fn acceptance_a45_cancelling_a_saturated_parent_cancels_its_waiting_children_and
         )
         .unwrap();
     assert_eq!(
-        run.fixture.call("agents.result", json!({ "id": next["id"] })).unwrap()["status"],
+        run.fixture.call("agents.result", json!({ "id": next.at("id") })).unwrap().at("status"),
         "succeeded"
     );
     run.fixture.agents.close();

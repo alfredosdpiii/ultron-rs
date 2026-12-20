@@ -1,0 +1,9 @@
+[package]
+name = "linux_shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Audited FFI leaf: unsafe is confined to raw syscall externs in `sys`.
+[lints.rust]
+unsafe_code = "allow"

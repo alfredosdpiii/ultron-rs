@@ -3,24 +3,25 @@
 //! the same scripted task API, and checks literal cases ported from test/ultron-schedules.test.ts.
 
 use crate::common;
+use crate::common::JsonExt;
 
 use common::{FIXED_NOW, Made, assert_area, fixture, inner, run_scenario};
 use kernel::store::{DocumentStore, MemoryDocumentStore};
 use kernel_apis::{KernelApis, SchedulesModule, TaskHost};
-use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue;
 
 /// generate-schedules.mjs `fakeTasks`.
 struct FakeTasks {
     clock: Arc<AtomicI64>,
-    tasks: Mutex<Vec<Value>>,
-    log: Mutex<Vec<Value>>,
+    tasks: Mutex<Vec<JsonValue>>,
+    log: Mutex<Vec<JsonValue>>,
 }
 
 impl FakeTasks {
-    fn new(clock: Arc<AtomicI64>, preloaded: Vec<Value>) -> Self {
+    fn new(clock: Arc<AtomicI64>, preloaded: Vec<JsonValue>) -> Self {
         Self {
             clock,
             tasks: Mutex::new(preloaded),
@@ -39,32 +40,41 @@ impl TaskHost for FakeTasks {
     fn strategy(&self, definition: &str) -> Result<String, String> {
         Err(format!("Unknown Ultron definition: {definition}"))
     }
-    fn tasks(&self) -> Result<Vec<Value>, String> {
+    fn tasks(&self) -> Result<Vec<JsonValue>, String> {
         jsrt::sync::lock(&self.log).push(json!(["tasks"]));
         Ok(jsrt::sync::lock(&self.tasks).clone())
     }
-    fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String> {
+    fn spawn(
+        &self,
+        request: &JsonValue,
+        parent: Option<&str>,
+    ) -> Result<JsonValue, String> {
         jsrt::sync::lock(&self.log).push(json!(["spawn", request, parent]));
-        if request["definition"] == "refused-check@1" {
+        if request.at("definition").as_str() == Some("refused-check@1") {
             return Err("Usage budget exhausted".into());
         }
         let mut tasks = jsrt::sync::lock(&self.tasks);
-        if let Some(existing) = tasks.iter().find(|task| task["key"] == request["key"]) {
+        if let Some(existing) = tasks
+            .iter()
+            .find(|task| task.at("key") == request.at("key"))
+        {
             return Ok(existing.clone());
         }
-        let task = json!({"id": format!("task-{}", tasks.len() + 1), "key": request["key"],
-            "definition": request["definition"], "state": "succeeded"});
+        let task = json!({"id": format!("task-{}", tasks.len() + 1), "key": request.at("key"),
+            "definition": request.at("definition"), "state": "succeeded"});
         tasks.push(task.clone());
         Ok(task)
     }
-    fn result(&self, task_id: &str) -> Result<Value, String> {
+    fn result(&self, task_id: &str) -> Result<JsonValue, String> {
         jsrt::sync::lock(&self.log).push(json!(["result", task_id]));
         let tasks = jsrt::sync::lock(&self.tasks);
+
         let task = tasks
             .iter()
-            .find(|task| task["id"] == task_id)
+            .find(|task| task.at("id").as_str() == Some(task_id))
             .ok_or("Unknown Ultron task")?;
-        Ok(match task["definition"].as_str().unwrap_or("") {
+
+        Ok(match task.at("definition").as_str().unwrap_or("") {
             "lost-check@1" => return Err("result unavailable".into()),
             "pass-check@1" => json!({"status": "succeeded", "value": {"passed": true}}),
             "false-check@1" => json!({"status": "succeeded", "value": {"passed": false}}),
@@ -73,7 +83,7 @@ impl TaskHost for FakeTasks {
             _ => json!({"status": "succeeded", "value": null}),
         })
     }
-    fn cancel(&self, _task_id: &str, _reason: &str) -> Result<Value, String> {
+    fn cancel(&self, _task_id: &str, _reason: &str) -> Result<JsonValue, String> {
         Err("unused".into())
     }
     fn steer(&self, _task_id: &str, _message: &str) -> Result<bool, String> {
@@ -84,11 +94,13 @@ impl TaskHost for FakeTasks {
     }
 }
 
-fn host(preloaded: Option<&Value>) -> Made {
-    let store = Arc::new(MemoryDocumentStore::new(preloaded.map(|p| p["document"].clone())));
+fn host(preloaded: Option<&JsonValue>) -> Made {
+    let store = Arc::new(MemoryDocumentStore::new(
+        preloaded.map(|p| p.at("document").clone()),
+    ));
     let clock = Arc::new(AtomicI64::new(FIXED_NOW));
     let tasks = preloaded
-        .and_then(|p| p["tasks"].as_array().cloned())
+        .and_then(|p| p.at("tasks").as_array().cloned())
         .unwrap_or_default();
     let fake = Arc::new(FakeTasks::new(clock.clone(), tasks));
     let module = SchedulesModule::new(store.clone(), None);
@@ -98,41 +110,53 @@ fn host(preloaded: Option<&Value>) -> Made {
             .with_host(fake, "main")
             .with(Arc::new(module)),
         env: Vec::new(),
-        state: Box::new(move || json!({"document": store.read().unwrap(), "log": *jsrt::sync::lock(&log.log)})),
+        state: Box::new(
+            move || json!({"document": store.read().unwrap(), "log": *jsrt::sync::lock(&log.log)}),
+        ),
     }
 }
 
 #[test]
-fn kernel_apis_schedules_cells_match_typescript_host() {
+fn schedules_cells_match_ts_host() {
     assert_area("schedules", &|_: &Path| host(None));
 }
 
 #[test]
-fn kernel_apis_schedules_restart_resumes_pending_slot_like_typescript() {
+fn restart_resumes_pending_slot() {
     let fixture = fixture("schedules");
-    let preloaded = fixture["restart"]["preloaded"].clone();
-    for scenario in fixture["restart"]["scenarios"].as_array().unwrap() {
+    let preloaded = fixture.at("restart").at("preloaded").clone();
+    for scenario in fixture.at("restart").at("scenarios").as_array().unwrap() {
         let actual = run_scenario(scenario, &|_: &Path| host(Some(&preloaded)));
-        assert_eq!(actual, *scenario, "{}", scenario["name"]);
+        assert_eq!(actual, *scenario, "{}", scenario.at("name"));
     }
 }
 
-fn direct(clock: &Arc<AtomicI64>) -> (SchedulesModule, Arc<FakeTasks>, Arc<MemoryDocumentStore>) {
+fn direct(
+    clock: &Arc<AtomicI64>,
+) -> (SchedulesModule, Arc<FakeTasks>, Arc<MemoryDocumentStore>) {
     let store = Arc::new(MemoryDocumentStore::default());
     let fake = Arc::new(FakeTasks::new(clock.clone(), Vec::new()));
     let now = clock.clone();
-    let module = SchedulesModule::new(store.clone(), Some(Arc::new(move || now.load(Ordering::SeqCst))));
+    let module = SchedulesModule::new(
+        store.clone(),
+        Some(Arc::new(move || now.load(Ordering::SeqCst))),
+    );
     (module, fake, store)
 }
 
-fn call(module: &SchedulesModule, host: &FakeTasks, kind: &str, payload: Value) -> Result<Value, String> {
+fn call(
+    module: &SchedulesModule,
+    host: &FakeTasks,
+    kind: &str,
+    payload: JsonValue,
+) -> Result<JsonValue, String> {
     module.handle(kind, payload.as_object().unwrap(), None, host)
 }
 
 /// "duplicate and concurrent ticks in the same slot run the slot once"; a restart on the same stores does not
 /// re-run a completed or claimed slot.
 #[test]
-fn kernel_apis_schedules_slot_runs_once_across_ticks_and_restart() {
+fn slot_runs_once_across_restart() {
     let clock = Arc::new(AtomicI64::new(1_000_000));
     let (module, fake, store) = direct(&clock);
     call(
@@ -143,7 +167,7 @@ fn kernel_apis_schedules_slot_runs_once_across_ticks_and_restart() {
     )
     .unwrap();
     let first = call(&module, &fake, "schedules.tick", json!({})).unwrap();
-    assert_eq!(first["fired"].as_array().unwrap().len(), 1);
+    assert_eq!(first.at("fired").as_array().unwrap().len(), 1);
     assert_eq!(
         call(&module, &fake, "schedules.tick", json!({})).unwrap(),
         json!({"fired": [], "failed": []})
@@ -159,7 +183,7 @@ fn kernel_apis_schedules_slot_runs_once_across_ticks_and_restart() {
 
 /// "missed ticks coalesce into one run for the latest slot and record the skipped count"; "max_runs completes".
 #[test]
-fn kernel_apis_schedules_missed_slots_coalesce_and_max_runs_completes() {
+fn missed_slots_coalesce_max_runs() {
     let clock = Arc::new(AtomicI64::new(1_000_000));
     let (module, fake, _) = direct(&clock);
     let s = call(
@@ -172,25 +196,27 @@ fn kernel_apis_schedules_missed_slots_coalesce_and_max_runs_completes() {
     call(&module, &fake, "schedules.tick", json!({})).unwrap();
     clock.store(1_000_550, Ordering::SeqCst);
     let report = call(&module, &fake, "schedules.tick", json!({})).unwrap();
-    assert_eq!(report["fired"][0]["slot"], 5);
-    assert_eq!(report["fired"][0]["skipped"], 4);
+    assert_eq!(report.at("fired").idx(0).at("slot").as_i64(), Some(5));
+    assert_eq!(report.at("fired").idx(0).at("skipped").as_i64(), Some(4));
     let list = call(&module, &fake, "schedules.list", json!({})).unwrap();
-    assert_eq!(list[0]["state"], "completed");
-    assert_eq!(list[0]["skipped_total"], 4);
+    assert_eq!(list.idx(0).at("state").as_str(), Some("completed"));
+    assert_eq!(list.idx(0).at("skipped_total").as_i64(), Some(4));
     clock.store(1_009_000, Ordering::SeqCst);
     assert_eq!(
-        call(&module, &fake, "schedules.tick", json!({})).unwrap()["fired"],
-        json!([])
+        call(&module, &fake, "schedules.tick", json!({}))
+            .unwrap()
+            .at("fired"),
+        &json!([])
     );
     assert_eq!(
-        call(&module, &fake, "schedules.pause", json!({"id": s["id"]})).unwrap_err(),
+        call(&module, &fake, "schedules.pause", json!({"id": s.at("id")})).unwrap_err(),
         "Schedule is completed"
     );
 }
 
 /// "admission failure from the usage budget is recorded once per slot without a retry storm".
 #[test]
-fn kernel_apis_schedules_admission_failure_recorded_once_per_slot() {
+fn admission_failure_recorded_once() {
     let clock = Arc::new(AtomicI64::new(1_000_000));
     let (module, fake, _) = direct(&clock);
     call(
@@ -201,7 +227,10 @@ fn kernel_apis_schedules_admission_failure_recorded_once_per_slot() {
     )
     .unwrap();
     let report = call(&module, &fake, "schedules.tick", json!({})).unwrap();
-    assert_eq!(report["failed"][0]["error"], "Usage budget exhausted");
+    assert_eq!(
+        report.at("failed").idx(0).at("error").as_str(),
+        Some("Usage budget exhausted")
+    );
     for _ in 0..3 {
         assert_eq!(
             call(&module, &fake, "schedules.tick", json!({})).unwrap(),
@@ -209,16 +238,16 @@ fn kernel_apis_schedules_admission_failure_recorded_once_per_slot() {
         );
     }
     let list = call(&module, &fake, "schedules.list", json!({})).unwrap();
-    assert_eq!(list[0]["failures"], 1);
+    assert_eq!(list.idx(0).at("failures").as_i64(), Some(1));
     assert_eq!(
-        list[0]["last_failure"],
-        json!({"slot": 0, "error": "Usage budget exhausted", "at": 1_000_000})
+        list.idx(0).at("last_failure"),
+        &json!({"slot": 0, "error": "Usage budget exhausted", "at": 1_000_000})
     );
-    assert_eq!(list[0]["pending_slot"], Value::Null);
+    assert_eq!(list.idx(0).at("pending_slot"), &JsonValue::Null);
 }
 
 #[test]
-fn kernel_apis_schedules_rejects_invalid_documents() {
+fn rejects_invalid_documents() {
     let clock = Arc::new(AtomicI64::new(0));
     let fake = FakeTasks::new(clock, Vec::new());
     for document in [
@@ -227,60 +256,72 @@ fn kernel_apis_schedules_rejects_invalid_documents() {
         json!({"version": 1, "schedules": [{"id": "x"}], "goals": [{"id": "x"}]}),
         json!({"version": 1, "schedules": [{"id": 3}], "goals": []}),
     ] {
-        let module = SchedulesModule::new(Arc::new(MemoryDocumentStore::new(Some(document.clone()))), None);
+        let module = SchedulesModule::new(
+            Arc::new(MemoryDocumentStore::new(Some(document.clone()))),
+            None,
+        );
         assert!(module.start(&fake).is_err(), "{document}");
     }
     let module = SchedulesModule::new(
-        Arc::new(MemoryDocumentStore::new(Some(json!({"schedules": [], "goals": []})))),
+        Arc::new(MemoryDocumentStore::new(Some(
+            json!({"schedules": [], "goals": []}),
+        ))),
         None,
     );
     assert!(module.start(&fake).is_ok());
 }
 
+struct Pausing {
+    inner: FakeTasks,
+    module: std::sync::OnceLock<Arc<SchedulesModule>>,
+    goal: Mutex<Option<JsonValue>>,
+}
+
+impl TaskHost for Pausing {
+    fn caller_task_id(&self, lane: &str) -> Option<String> {
+        self.inner.caller_task_id(lane)
+    }
+    fn task_lane(&self, task_id: &str) -> Option<String> {
+        self.inner.task_lane(task_id)
+    }
+    fn strategy(&self, definition: &str) -> Result<String, String> {
+        self.inner.strategy(definition)
+    }
+    fn tasks(&self) -> Result<Vec<JsonValue>, String> {
+        self.inner.tasks()
+    }
+    fn spawn(
+        &self,
+        request: &JsonValue,
+        parent: Option<&str>,
+    ) -> Result<JsonValue, String> {
+        self.inner.spawn(request, parent)
+    }
+    fn result(&self, task_id: &str) -> Result<JsonValue, String> {
+        if let Some(id) = jsrt::sync::lock(&self.goal).take() {
+            let module = self.module.get().unwrap();
+            let payload = json!({"id": id});
+            module
+                .handle("goals.pause", payload.as_object().unwrap(), None, &self.inner)
+                .unwrap();
+        }
+        self.inner.result(task_id)
+    }
+    fn cancel(&self, task_id: &str, reason: &str) -> Result<JsonValue, String> {
+        self.inner.cancel(task_id, reason)
+    }
+    fn steer(&self, task_id: &str, message: &str) -> Result<bool, String> {
+        self.inner.steer(task_id, message)
+    }
+    fn now(&self) -> i64 {
+        self.inner.now()
+    }
+}
+
 /// B-report #11: `goals.verify` waits for its checks with the lock released. A goal paused meanwhile is not moved
 /// to achieved by the late result (paused -> achieved without a resume); the round is still recorded.
 #[test]
-fn kernel_apis_goals_verify_does_not_achieve_a_goal_paused_while_its_checks_ran() {
-    struct Pausing {
-        inner: FakeTasks,
-        module: std::sync::OnceLock<Arc<SchedulesModule>>,
-        goal: Mutex<Option<Value>>,
-    }
-    impl TaskHost for Pausing {
-        fn caller_task_id(&self, lane: &str) -> Option<String> {
-            self.inner.caller_task_id(lane)
-        }
-        fn task_lane(&self, task_id: &str) -> Option<String> {
-            self.inner.task_lane(task_id)
-        }
-        fn strategy(&self, definition: &str) -> Result<String, String> {
-            self.inner.strategy(definition)
-        }
-        fn tasks(&self) -> Result<Vec<Value>, String> {
-            self.inner.tasks()
-        }
-        fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String> {
-            self.inner.spawn(request, parent)
-        }
-        fn result(&self, task_id: &str) -> Result<Value, String> {
-            if let Some(id) = jsrt::sync::lock(&self.goal).take() {
-                let module = self.module.get().unwrap();
-                module
-                    .handle("goals.pause", json!({"id": id}).as_object().unwrap(), None, &self.inner)
-                    .unwrap();
-            }
-            self.inner.result(task_id)
-        }
-        fn cancel(&self, task_id: &str, reason: &str) -> Result<Value, String> {
-            self.inner.cancel(task_id, reason)
-        }
-        fn steer(&self, task_id: &str, message: &str) -> Result<bool, String> {
-            self.inner.steer(task_id, message)
-        }
-        fn now(&self) -> i64 {
-            self.inner.now()
-        }
-    }
+fn verify_skips_paused_goal() {
     let clock = Arc::new(AtomicI64::new(FIXED_NOW));
     let (module, _, _) = direct(&clock);
     let module = Arc::new(module);
@@ -290,74 +331,87 @@ fn kernel_apis_goals_verify_does_not_achieve_a_goal_paused_while_its_checks_ran(
         goal: Mutex::new(None),
     };
     let _ = host.module.set(module.clone());
-    let call = |kind: &str, payload: Value| module.handle(kind, payload.as_object().unwrap(), None, &host);
+    let call = |kind: &str, payload: JsonValue| {
+        module.handle(kind, payload.as_object().unwrap(), None, &host)
+    };
     let goal = call(
         "goals.create",
         json!({"title": "ship", "required_checks": ["pass-check@1"]}),
     )
     .unwrap();
-    *jsrt::sync::lock(&host.goal) = Some(goal["id"].clone());
-    let verified = call("goals.verify", json!({"id": goal["id"]})).unwrap();
-    assert_eq!(verified["verification"]["status"], "achieved");
-    assert_eq!(verified["state"], "paused");
+    *jsrt::sync::lock(&host.goal) = Some(goal.at("id").clone());
+    let verified = call("goals.verify", json!({"id": goal.at("id")})).unwrap();
+    assert_eq!(
+        verified.at("verification").at("status").as_str(),
+        Some("achieved")
+    );
+    assert_eq!(verified.at("state").as_str(), Some("paused"));
+}
+
+/// Round 1's check passes once round 2 is admitted; round 2's fails, once round 1 has been recorded.
+struct Rounds {
+    inner: FakeTasks,
+    module: std::sync::OnceLock<Arc<SchedulesModule>>,
+    goal: JsonValue,
+    newer: Mutex<Option<std::thread::JoinHandle<JsonValue>>>,
+    first_done: (Mutex<bool>, std::sync::Condvar),
+}
+
+impl TaskHost for Rounds {
+    fn caller_task_id(&self, lane: &str) -> Option<String> {
+        self.inner.caller_task_id(lane)
+    }
+    fn task_lane(&self, task_id: &str) -> Option<String> {
+        self.inner.task_lane(task_id)
+    }
+    fn strategy(&self, definition: &str) -> Result<String, String> {
+        self.inner.strategy(definition)
+    }
+    fn tasks(&self) -> Result<Vec<JsonValue>, String> {
+        self.inner.tasks()
+    }
+    fn spawn(
+        &self,
+        request: &JsonValue,
+        parent: Option<&str>,
+    ) -> Result<JsonValue, String> {
+        self.inner.spawn(request, parent)
+    }
+    fn result(&self, task_id: &str) -> Result<JsonValue, String> {
+        let key = jsrt::sync::lock(&self.inner.tasks)
+            .iter()
+            .find(|task| task.at("id").as_str() == Some(task_id))
+            .map_or_default(|task| {
+                task.at("key").as_str().unwrap_or_default().to_string()
+            });
+        if key.contains(":verify:1:") {
+            // Round 2 is admitted before round 1 is recorded.
+            while jsrt::sync::lock(&self.inner.tasks).len() < 2 {
+                std::thread::yield_now();
+            }
+            return Ok(json!({"status": "succeeded", "value": {"passed": true}}));
+        }
+        let mut done = jsrt::sync::lock(&self.first_done.0);
+        while !*done {
+            done = self.first_done.1.wait(done).unwrap();
+        }
+        Ok(json!({"status": "succeeded", "value": {"passed": false}}))
+    }
+    fn cancel(&self, task_id: &str, reason: &str) -> Result<JsonValue, String> {
+        self.inner.cancel(task_id, reason)
+    }
+    fn steer(&self, task_id: &str, message: &str) -> Result<bool, String> {
+        self.inner.steer(task_id, message)
+    }
+    fn now(&self) -> i64 {
+        self.inner.now()
+    }
 }
 
 /// B-report #11: an older round that passes first, then a newer round that does not: the goal's state follows the
 /// latest round (active again), never `achieved` beside a verification that says `unachieved`.
 #[test]
-fn kernel_apis_goals_verify_state_follows_the_latest_round() {
-    /// Round 1's check passes once round 2 is admitted; round 2's fails, once round 1 has been recorded.
-    struct Rounds {
-        inner: FakeTasks,
-        module: std::sync::OnceLock<Arc<SchedulesModule>>,
-        goal: Value,
-        newer: Mutex<Option<std::thread::JoinHandle<Value>>>,
-        first_done: (Mutex<bool>, std::sync::Condvar),
-    }
-    impl TaskHost for Rounds {
-        fn caller_task_id(&self, lane: &str) -> Option<String> {
-            self.inner.caller_task_id(lane)
-        }
-        fn task_lane(&self, task_id: &str) -> Option<String> {
-            self.inner.task_lane(task_id)
-        }
-        fn strategy(&self, definition: &str) -> Result<String, String> {
-            self.inner.strategy(definition)
-        }
-        fn tasks(&self) -> Result<Vec<Value>, String> {
-            self.inner.tasks()
-        }
-        fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String> {
-            self.inner.spawn(request, parent)
-        }
-        fn result(&self, task_id: &str) -> Result<Value, String> {
-            let key = jsrt::sync::lock(&self.inner.tasks)
-                .iter()
-                .find(|task| task["id"] == task_id)
-                .map_or_default(|task| task["key"].as_str().unwrap_or_default().to_string());
-            if key.contains(":verify:1:") {
-                // Round 2 is admitted before round 1 is recorded.
-                while jsrt::sync::lock(&self.inner.tasks).len() < 2 {
-                    std::thread::yield_now();
-                }
-                return Ok(json!({"status": "succeeded", "value": {"passed": true}}));
-            }
-            let mut done = jsrt::sync::lock(&self.first_done.0);
-            while !*done {
-                done = self.first_done.1.wait(done).unwrap();
-            }
-            Ok(json!({"status": "succeeded", "value": {"passed": false}}))
-        }
-        fn cancel(&self, task_id: &str, reason: &str) -> Result<Value, String> {
-            self.inner.cancel(task_id, reason)
-        }
-        fn steer(&self, task_id: &str, message: &str) -> Result<bool, String> {
-            self.inner.steer(task_id, message)
-        }
-        fn now(&self) -> i64 {
-            self.inner.now()
-        }
-    }
+fn verify_follows_latest_round() {
     let clock = Arc::new(AtomicI64::new(FIXED_NOW));
     let (module, _, store) = direct(&clock);
     let module = Arc::new(module);
@@ -374,7 +428,7 @@ fn kernel_apis_goals_verify_state_follows_the_latest_round() {
     let host = Arc::new(Rounds {
         inner: FakeTasks::new(clock, Vec::new()),
         module: std::sync::OnceLock::new(),
-        goal: goal["id"].clone(),
+        goal: goal.at("id").clone(),
         newer: Mutex::new(None),
         first_done: (Mutex::new(false), std::sync::Condvar::new()),
     });
@@ -399,13 +453,23 @@ fn kernel_apis_goals_verify_state_follows_the_latest_round() {
         *jsrt::sync::lock(&host.newer) = Some(watcher);
         verify(&host).unwrap()
     };
-    assert_eq!(first["verification"]["round"], 1);
+    assert_eq!(first.at("verification").at("round").as_i64(), Some(1));
     *jsrt::sync::lock(&host.first_done.0) = true;
     host.first_done.1.notify_all();
-    let second = jsrt::sync::lock(&host.newer).take().unwrap().join().unwrap();
-    assert_eq!(second["verification"]["round"], 2);
-    assert_eq!(second["verification"]["status"], "unachieved");
-    assert_eq!(second["state"], "active");
+    let second = jsrt::sync::lock(&host.newer)
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(second.at("verification").at("round").as_i64(), Some(2));
+    assert_eq!(
+        second.at("verification").at("status").as_str(),
+        Some("unachieved")
+    );
+    assert_eq!(second.at("state").as_str(), Some("active"));
     let saved = store.read().unwrap().unwrap();
-    assert_eq!(saved["goals"][0]["state"], "active");
+    assert_eq!(
+        saved.at("goals").idx(0).at("state").as_str(),
+        Some("active")
+    );
 }

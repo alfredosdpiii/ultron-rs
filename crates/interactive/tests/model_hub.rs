@@ -2,6 +2,7 @@
 //! by fixtures/generate-omp-model-hub.mjs), then drives the hub: scopes sidebar, search, inline thinking strip and
 //! the session-only pick, with keys and mouse.
 
+use crate::support::JsonExt;
 use crate::support;
 
 use interactive::lane::ModelInfo;
@@ -9,11 +10,11 @@ use interactive::model_hub::{
     Focus, ModelHub, ModelHubEvent, ModelItem, ScopeKind, compact_search_text, compare_model_items,
     extract_version_number, model_search_tier,
 };
-use serde_json::Value;
-use tui::strip_terminal_sequences;
+use ultron_json::JsonValue as Value;
+use tui::utils::strip_terminal_sequences;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/omp-model-hub-parity.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/omp-model-hub-parity.json")).unwrap()
 }
 
 fn info(provider: &str, id: &str, reasoning: bool) -> ModelInfo {
@@ -31,21 +32,21 @@ fn info(provider: &str, id: &str, reasoning: bool) -> ModelInfo {
 #[test]
 fn interactive_model_hub_ordering_matches_omp() {
     let f = fixture();
-    for c in f["versions"].as_array().unwrap() {
+    for c in f.at("versions").as_array().unwrap() {
         assert_eq!(
-            extract_version_number(c[0].as_str().unwrap()),
-            c[1].as_f64().unwrap(),
+            extract_version_number(c.idx(0).as_str().unwrap()),
+            c.idx(1).as_f64().unwrap(),
             "{c}"
         );
     }
-    for case in f["sorts"].as_array().unwrap() {
-        let mru: Vec<String> = case["mru"]
+    for case in f.at("sorts").as_array().unwrap() {
+        let mru: Vec<String> = case.at("mru")
             .as_array()
             .unwrap()
             .iter()
             .map(|v| v.as_str().unwrap().into())
             .collect();
-        let mut items: Vec<ModelItem> = case["input"]
+        let mut items: Vec<ModelItem> = case.at("input")
             .as_array()
             .unwrap()
             .iter()
@@ -56,7 +57,7 @@ fn interactive_model_hub_ordering_matches_omp() {
             .collect();
         items.sort_by(|a, b| compare_model_items(a, b, &mru));
         let got: Vec<&str> = items.iter().map(|i| i.selector.as_str()).collect();
-        let want: Vec<&str> = case["sorted"]
+        let want: Vec<&str> = case.at("sorted")
             .as_array()
             .unwrap()
             .iter()
@@ -64,12 +65,12 @@ fn interactive_model_hub_ordering_matches_omp() {
             .collect();
         assert_eq!(got, want, "{case}");
     }
-    for c in f["compact"].as_array().unwrap() {
-        assert_eq!(compact_search_text(c[0].as_str().unwrap()), c[1].as_str().unwrap());
+    for c in f.at("compact").as_array().unwrap() {
+        assert_eq!(compact_search_text(c.idx(0).as_str().unwrap()), c.idx(1).as_str().unwrap());
     }
-    for c in f["tiers"].as_array().unwrap() {
-        let got = model_search_tier(c[0].as_str().unwrap(), c[1].as_str().unwrap(), c[2].as_str().unwrap());
-        assert_eq!(u64::from(got), c[3].as_u64().unwrap(), "{c}");
+    for c in f.at("tiers").as_array().unwrap() {
+        let got = model_search_tier(c.idx(0).as_str().unwrap(), c.idx(1).as_str().unwrap(), c.idx(2).as_str().unwrap());
+        assert_eq!(u64::from(got), c.idx(3).as_u64().unwrap(), "{c}");
     }
 }
 

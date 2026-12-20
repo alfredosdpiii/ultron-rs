@@ -1,22 +1,38 @@
-//! The harness operation journal of one run on lane `main` in the format-4 session, written as the TypeScript drive
-//! commits it, plus [`Run::reopen`]: the durable runtime resumes an operation a dead worker left open, so its journal
-//! continues from the stored state instead of being settled as interrupted.
+//! The harness operation journal of one run on lane `main` in the format-4 session, written as
+//! the TypeScript drive commits it, plus [`Run::reopen`] for resuming an open operation.
 
 use super::summary::{Scope, SummaryAttempt};
 use super::{FrameEncoder, MAIN_LANE, OpAt, retry_policy, stream_options};
 use crate::ns::{
-    BRANCH_TIP, LANE_CONFIG, LANE_STATE, OP_META, OP_PREPARATION, OP_RESULT, OP_STATE, OP_TOOL_ARGS, PENDING_ENTRY,
-    PENDING_FRAMES, PENDING_TOOL_OUTPUT,
+    BRANCH_TIP, LANE_CONFIG, LANE_STATE, OP_META, OP_PREPARATION, OP_RESULT, OP_STATE,
+    OP_TOOL_ARGS, PENDING_ENTRY, PENDING_FRAMES, PENDING_TOOL_OUTPUT,
 };
-use serde_json::{Map, Value, json};
-
 use crate::{Session, Write, lock_clock};
 use jsrt::json::number as num;
 use std::time::{Duration, Instant};
+use ultron_json::{JsonMap as Map, JsonValue as Value, json_object};
 
-/// How long a streamed delta waits for the ones after it before it commits: a frame per token cost a journal line of
-/// ~250 bytes to carry a few characters. A worker killed mid-stream loses at most this much of the partial answer.
 const FRAME_WINDOW: Duration = Duration::from_millis(100);
+
+static NULL_VALUE: Value = Value::Null;
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&NULL_VALUE)
+}
+
+fn empty_array() -> Value {
+    Value::Array(Vec::new())
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+fn set_field(value: &mut Value, key: &str, item: Value) {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(key.into(), item);
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ToolCallState {
@@ -27,9 +43,7 @@ struct ToolCallState {
     result: Option<Value>,
 }
 
-/// One open operation's journal writer. Some transitions change their fields before their commit: after a method
-/// returns an error the stored state is behind the fields, so the run is not written again (the session's
-/// `RunJournal` stops at its first write error and leaves the operation open for recovery).
+/// One open operation's journal writer.
 pub struct Run {
     operation_id: String,
     config: Value,
@@ -45,46 +59,28 @@ pub struct Run {
     calls: Vec<ToolCallState>,
     assistant_entry_id: String,
     encoder: FrameEncoder,
-    /// A text, thinking or tool-call delta frame not committed yet, and when it began: the deltas of one block that
-    /// arrive within [`FRAME_WINDOW`] commit as one frame (see [`Run::stream_event`]).
     held: Option<(Value, Instant)>,
-    /// The operation's control state: running, or cancel requested (`{status, requestedAt}`).
     control: Value,
-    /// The lane's queued messages (`ultron.lane.state` `inbox`) while the run is current.
     inbox: Value,
-    /// The entry the current generation answers when it took queued messages (else the run's trigger).
     generation_trigger: Option<String>,
-    /// The generation follows an overflow compaction: another overflow fails the run (`overflowRecoveryUsed`).
     overflow_recovery_used: bool,
-    /// The compaction running at this checkpoint (the operation's `summary.*` states).
     compaction: Option<Compaction>,
-    /// An overflowed answer commits with the compaction it starts: `(task, preparation)`.
     compaction_with_answer: Option<(Value, Value)>,
-    /// `ultron.op.preparation` keys this operation wrote; its terminal transaction deletes them.
     preparations: Vec<String>,
-    /// The next generation's `assistant.ready` was committed with the compaction before it (its step id is set).
     ready_written: bool,
-    /// The generation's retry policy (`generationContext.retryPolicy`, `normalizedRetryPolicy` of settings.json's
-    /// `retry`).
     retry_policy: Value,
-    /// The generations' `streamOptions` (`providerRequestOptions`; see [`Run::set_stream_options`]).
     stream_options: Value,
-    /// The generation's attempt in progress (1-based).
     attempt: u64,
-    /// The next error answer is retried: it commits with `assistant.retry_wait` until `(notBefore, error)`.
     retry_next: Option<(i64, String)>,
-    /// The operation waits to retry: the attempt that comes next.
     retry_waiting: Option<u64>,
 }
 
-/// A compaction inside a run (packages/agent/src/harness/runtime/drive/structural.ts): its task (id, reason and the
-/// checkpoint it resumes) and, once requested, its summary attempt.
 struct Compaction {
     task: Value,
     summary: Option<SummaryAttempt>,
 }
 
-/// The compaction a checkpoint left in progress when its worker died: the task as its state stored it.
+/// The compaction a checkpoint left in progress when its worker died.
 pub struct OpenCompaction {
     pub task_id: String,
     pub reason: String,
@@ -101,14 +97,17 @@ fn mint(session: &Session) -> String {
 }
 
 impl Run {
-    /// Admit a run: the prompt entry, the operation and the lane's current operation, then the first checkpoint.
-    pub fn admit(session: &mut Session, config: Value, settings: Value, prompt: Value) -> Result<Run, String> {
-        Run::admit_with(session, config, settings, prompt, &[], json!([]))
+    /// Admit a run: prompt entry, operation, lane state, then the first checkpoint.
+    pub fn admit(
+        session: &mut Session,
+        config: Value,
+        settings: Value,
+        prompt: Value,
+    ) -> Result<Run, String> {
+        Run::admit_with(session, config, settings, prompt, &[], empty_array())
     }
 
-    /// [`Run::admit`] that also places `captured` (`(entryId, message)` of the inbox items the admission takes) on
-    /// the branch before the prompt, in the admission transaction, deletes their pending entries and leaves `inbox`
-    /// (the items it did not take) in the lane's state (`selectAcceptedInbox` then the acceptance commit of lane.ts).
+    /// [`Run::admit`] that also places `captured` inbox items on the branch before the prompt.
     pub fn admit_with(
         session: &mut Session,
         config: Value,
@@ -144,7 +143,7 @@ impl Run {
             assistant_entry_id: String::new(),
             encoder: FrameEncoder::default(),
             held: None,
-            control: json!({"status": "running"}),
+            control: json_object!("status" => "running"),
             inbox,
             generation_trigger: None,
             overflow_recovery_used: false,
@@ -158,13 +157,25 @@ impl Run {
             retry_next: None,
             retry_waiting: None,
         };
-        let meta = json!({
-            "operationId": operation_id, "lane": MAIN_LANE, "sourceTipId": source_tip, "startedAt": started_at,
-            "intent": {"kind": "run", "promptEntryIds": [prompt_id]},
-        });
-        let starting = json!({
-            "at": OpAt::Starting.as_str(), "control": {"status": "running"}, "settings": run.settings, "latestAssistantEntryId": null,
-        });
+        let intent = json_object!(
+            "kind" => "run",
+            "promptEntryIds" => Value::Array(vec![Value::from(prompt_id.as_str())]),
+        );
+        let meta = json_object!(
+            "operationId" => operation_id.as_str(),
+            "lane" => MAIN_LANE,
+            "sourceTipId" => source_tip.clone().map_or(Value::Null, Value::from),
+            "startedAt" => started_at,
+            "intent" => intent,
+        );
+
+        let starting = json_object!(
+            "at" => OpAt::Starting.as_str(),
+            "control" => json_object!("status" => "running"),
+            "settings" => run.settings.clone(),
+            "latestAssistantEntryId" => Value::Null,
+        );
+
         let mut writes = Vec::new();
         let mut parent = source_tip;
         for (id, message) in captured {
@@ -173,6 +184,7 @@ impl Run {
         }
         writes.push(Write::message_entry(&prompt_id, parent.as_deref(), prompt));
         writes.extend(captured.iter().map(|(id, _)| Write::delete(PENDING_ENTRY, id)));
+
         writes.extend([
             Write::set(BRANCH_TIP, MAIN_LANE, prompt_id.into()),
             Write::set(OP_META, &operation_id, meta),
@@ -180,7 +192,9 @@ impl Run {
             Write::set(LANE_STATE, MAIN_LANE, run.lane_state(true)),
         ]);
         session.commit(&writes)?;
-        let checkpoint = run.checkpoint(json!({"kind": "need_assistant", "overflowRecoveryUsed": false}));
+
+        let cont = json_object!("kind" => "need_assistant", "overflowRecoveryUsed" => false);
+        let checkpoint = run.checkpoint(cont);
         session.commit(&[Write::set(OP_STATE, &run.operation_id, checkpoint)])?;
         Ok(run)
     }
@@ -189,34 +203,55 @@ impl Run {
         &self.operation_id
     }
 
-    fn reopen_tool_calls(session: &Session, batch: &Value, assistant_entry_id: &str) -> Vec<ToolCallState> {
+    fn reopen_one_call(session: &Session, content: &Value, call: &Value) -> ToolCallState {
+        let source_index = field(call, "sourceIndex").as_u64().unwrap_or(0) as usize;
+        let result_entry_id = field(call, "resultEntryId")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let result = session
+            .value(PENDING_ENTRY, &result_entry_id)
+            .map(|pending| field(pending, "payload").clone());
+
+        let status = match (field(call, "status").as_str(), &result) {
+            (_, Some(_)) => "outcome_ready",
+            (Some("effect_pending"), None) => "effect_pending",
+            _ => "planned",
+        };
+
+        let call_id = content
+            .get_index(source_index)
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        ToolCallState {
+            source_index,
+            call_id,
+            result_entry_id,
+            status,
+            result,
+        }
+    }
+
+    fn reopen_tool_calls(
+        session: &Session,
+        batch: &Value,
+        assistant_entry_id: &str,
+    ) -> Vec<ToolCallState> {
         let content = session
             .state()
             .entry(assistant_entry_id)
-            .map_or(Value::Null, |entry| entry["message"]["content"].clone());
-        batch["calls"]
-            .as_array()
+            .and_then(|entry| entry.get("message"))
+            .and_then(|msg| msg.get("content"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        batch
+            .get("calls")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(|call| {
-                let source_index = call["sourceIndex"].as_u64().unwrap_or(0) as usize;
-                let result_entry_id = call["resultEntryId"].as_str().unwrap_or_default().to_string();
-                let result = session
-                    .value(PENDING_ENTRY, &result_entry_id)
-                    .map(|pending| pending["payload"].clone());
-                let status = match (call["status"].as_str(), &result) {
-                    (_, Some(_)) => "outcome_ready",
-                    (Some("effect_pending"), None) => "effect_pending",
-                    _ => "planned",
-                };
-                ToolCallState {
-                    source_index,
-                    call_id: content[source_index]["id"].as_str().unwrap_or_default().to_string(),
-                    result_entry_id,
-                    status,
-                    result,
-                }
-            })
+            .map(|call| Self::reopen_one_call(session, &content, call))
             .collect()
     }
 
@@ -232,106 +267,122 @@ impl Run {
     }
 
     fn reopen_config(session: &Session, context: &Value) -> Value {
-        match &context["configuration"] {
-            Value::Null => session.value(LANE_CONFIG, MAIN_LANE).cloned().unwrap_or(Value::Null),
+        match field(context, "configuration") {
+            Value::Null => session
+                .value(LANE_CONFIG, MAIN_LANE)
+                .cloned()
+                .unwrap_or(Value::Null),
             config => config.clone(),
         }
     }
 
-    /// The open operation `operation_id` as its stored state left it: meta, state and lane state give the source
-    /// tip, the control, the step and response ids, and the tool batch (each call's id from the assistant entry,
-    /// each reported result from its pending entry).
+    /// The open operation `operation_id` as its stored state left it.
     pub fn reopen(session: &Session, operation_id: &str) -> Result<Run, String> {
         let meta = session
             .value(OP_META, operation_id)
             .cloned()
             .ok_or_else(|| format!("Operation {operation_id} is not open"))?;
-        let state = session.value(OP_STATE, operation_id).cloned().unwrap_or(Value::Null);
+        let state = session
+            .value(OP_STATE, operation_id)
+            .cloned()
+            .unwrap_or(Value::Null);
         let lane = session
             .value(LANE_STATE, MAIN_LANE)
             .cloned()
-            .unwrap_or_else(|| json!({"inbox": []}));
-        let context = &state["generationContext"];
-        let prompt = meta["intent"]["promptEntryIds"][0]
-            .as_str()
+            .unwrap_or_else(|| json_object!("inbox" => empty_array()));
+
+        let context = field(&state, "generationContext");
+        let prompt = field(field(&meta, "intent"), "promptEntryIds")
+            .get_index(0)
+            .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let batch = &state["batch"];
-        let assistant_entry_id = Self::value_str(&batch["assistantEntryId"]).unwrap_or_default();
+        let batch = field(&state, "batch");
+        let assistant_entry_id =
+            Self::value_str(field(batch, "assistantEntryId")).unwrap_or_default();
         let calls = Self::reopen_tool_calls(session, batch, &assistant_entry_id);
-        let resume_after = &state["task"]["boundary"]["resumeAfter"];
-        let trigger = Self::value_str(&state["triggerEntryId"])
-            .or_else(|| Self::value_str(&context["triggerEntryId"]))
-            .or_else(|| Self::value_str(&resume_after["triggerEntryId"]))
+
+        let task = field(&state, "task");
+        let resume_after = field(field(task, "boundary"), "resumeAfter");
+        let trigger = Self::value_str(field(&state, "triggerEntryId"))
+            .or_else(|| Self::value_str(field(context, "triggerEntryId")))
+            .or_else(|| Self::value_str(field(resume_after, "triggerEntryId")))
             .unwrap_or(prompt);
-        let preparations =
-            Self::value_str(&state["task"]["taskId"]).map_or_default(|task| vec![format!("{operation_id}:{task}")]);
+
+        let preparations = Self::value_str(field(task, "taskId"))
+            .map_or_else(Vec::new, |task_id| vec![format!("{operation_id}:{task_id}")]);
+        let overflow_used = field(context, "overflowRecoveryUsed").as_bool() == Some(true)
+            || field(field(&state, "continuation"), "overflowRecoveryUsed").as_bool() == Some(true);
+
         Ok(Run {
             operation_id: operation_id.to_string(),
             config: Self::reopen_config(session, context),
-            settings: state.get("settings").cloned().unwrap_or_else(super::default_settings),
-            source_tip: Self::value_str(&meta["sourceTipId"]),
-            started_at: meta["startedAt"].as_i64().unwrap_or(0),
-            last_operation_id: lane.get("lastOperationId").cloned().unwrap_or(Value::Null),
-            latest_assistant: Self::value_str(&state["latestAssistantEntryId"]),
-            generation_trigger: Self::value_str(&context["triggerEntryId"]).filter(|t| *t != trigger),
+            settings: state
+                .get("settings")
+                .cloned()
+                .unwrap_or_else(super::default_settings),
+            source_tip: Self::value_str(field(&meta, "sourceTipId")),
+            started_at: field(&meta, "startedAt").as_i64().unwrap_or(0),
+            last_operation_id: lane
+                .get("lastOperationId")
+                .cloned()
+                .unwrap_or(Value::Null),
+            latest_assistant: Self::value_str(field(&state, "latestAssistantEntryId")),
+            generation_trigger: Self::value_str(field(context, "triggerEntryId"))
+                .filter(|t| *t != trigger),
             trigger,
-            step_id: Self::value_str(&context["stepId"])
-                .or_else(|| Self::value_str(&batch["turnId"]))
+            step_id: Self::value_str(field(context, "stepId"))
+                .or_else(|| Self::value_str(field(batch, "turnId")))
                 .unwrap_or_default(),
-            response_entry_id: Self::value_str(&state["responseEntryId"]).unwrap_or_default(),
-            usage_id: Self::value_str(&state["usageId"]).unwrap_or_default(),
+            response_entry_id: Self::value_str(field(&state, "responseEntryId")).unwrap_or_default(),
+            usage_id: Self::value_str(field(&state, "usageId")).unwrap_or_default(),
             calls,
             assistant_entry_id,
             encoder: FrameEncoder::default(),
             held: None,
-            control: state.get("control").cloned().unwrap_or(json!({"status": "running"})),
-            inbox: lane.get("inbox").cloned().unwrap_or(json!([])),
-            overflow_recovery_used: context["overflowRecoveryUsed"] == true
-                || state["continuation"]["overflowRecoveryUsed"] == true,
+            control: state
+                .get("control")
+                .cloned()
+                .unwrap_or_else(|| json_object!("status" => "running")),
+            inbox: lane.get("inbox").cloned().unwrap_or_else(empty_array),
+            overflow_recovery_used: overflow_used,
             compaction: None,
             compaction_with_answer: None,
             preparations,
             ready_written: false,
-            retry_policy: Self::non_null_or(&context["retryPolicy"], retry_policy),
-            stream_options: Self::non_null_or(&context["streamOptions"], stream_options),
-            attempt: state["attempt"]
+            retry_policy: Self::non_null_or(field(context, "retryPolicy"), retry_policy),
+            stream_options: Self::non_null_or(field(context, "streamOptions"), stream_options),
+            attempt: field(&state, "attempt")
                 .as_u64()
-                .or_else(|| state["nextAttempt"].as_u64())
+                .or_else(|| field(&state, "nextAttempt").as_u64())
                 .unwrap_or(1),
             retry_next: None,
             retry_waiting: (OpAt::of(&state) == Some(OpAt::AssistantRetryWait))
-                .then(|| state["nextAttempt"].as_u64())
+                .then(|| field(&state, "nextAttempt").as_u64())
                 .flatten(),
         })
     }
 
-    /// The stream options the generations run with (the settings' `providerRequestOptions`, and `transport`).
     pub fn set_stream_options(&mut self, options: Value) {
         self.stream_options = options;
     }
 
-    /// The generation's retry policy from now on (`{maxAttempts, baseDelayMs, maxAgentDelayMs}`).
     pub fn set_retry_policy(&mut self, policy: Value) {
         self.retry_policy = policy;
     }
 
-    /// The generation's attempt in progress (1-based).
     pub fn attempt(&self) -> u64 {
         self.attempt
     }
 
-    /// The generation step (`generationContext.stepId`).
     pub fn step_id(&self) -> &str {
         &self.step_id
     }
 
-    /// The operation waits to retry its generation: the attempt that comes next.
     pub fn retry_waiting(&self) -> Option<u64> {
         self.retry_waiting
     }
 
-    /// The next error answer is retried (`assistant.retry_wait` until `not_before`, with `error`).
     pub fn schedule_retry(&mut self, not_before: i64, error: String) {
         self.retry_next = Some((not_before, error));
     }
@@ -339,14 +390,14 @@ impl Run {
     /// The compaction the stored state is in (`summary.*`), if the worker died during one.
     pub fn open_compaction(session: &Session, operation_id: &str) -> Option<OpenCompaction> {
         let state = session.value(OP_STATE, operation_id)?;
-        let task = &state["task"];
+        let task = field(state, "task");
         if !OpAt::of(state).is_some_and(OpAt::is_summary) {
             return None;
         }
         Some(OpenCompaction {
-            task_id: task["taskId"].as_str()?.to_string(),
-            reason: task["reason"].as_str()?.to_string(),
-            resume_after: task["boundary"]["resumeAfter"].clone(),
+            task_id: field(task, "taskId").as_str()?.to_string(),
+            reason: field(task, "reason").as_str()?.to_string(),
+            resume_after: field(field(task, "boundary"), "resumeAfter").clone(),
         })
     }
 
@@ -366,22 +417,29 @@ impl Run {
 
     fn lane_state(&self, running: bool) -> Value {
         if running {
-            json!({"currentOperationId": self.operation_id, "lastOperationId": self.last_operation_id, "inbox": self.inbox})
+            json_object!(
+                "currentOperationId" => self.operation_id.as_str(),
+                "lastOperationId" => self.last_operation_id.clone(),
+                "inbox" => self.inbox.clone(),
+            )
         } else {
             let next_run: Vec<Value> = self
                 .inbox
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|item| item["kind"] == "nextRun")
+                .filter(|item| field(item, "kind").as_str() == Some("nextRun"))
                 .cloned()
                 .collect();
-            json!({"currentOperationId": null, "lastOperationId": self.operation_id, "inbox": next_run})
+            json_object!(
+                "currentOperationId" => Value::Null,
+                "lastOperationId" => self.operation_id.as_str(),
+                "inbox" => Value::Array(next_run),
+            )
         }
     }
 
-    /// The fields every state of the operation starts with.
-    fn base(&self) -> Map<String, Value> {
+    fn base(&self) -> Map {
         let mut state = Map::new();
         state.insert("control".into(), self.control.clone());
         state.insert("settings".into(), self.settings.clone());
@@ -392,7 +450,7 @@ impl Run {
         state
     }
 
-    fn scope(&self, at: OpAt) -> Map<String, Value> {
+    fn scope(&self, at: OpAt) -> Map {
         let mut state = self.base();
         state.insert("at".into(), at.into());
         state
@@ -406,13 +464,15 @@ impl Run {
     }
 
     fn generation_context(&self) -> Value {
-        json!({
-            "stepId": self.step_id,
-            "triggerEntryId": self.generation_trigger.as_ref().unwrap_or(&self.trigger),
-            "configuration": self.config,
-            "streamOptions": self.stream_options, "retryPolicy": self.retry_policy,
-            "overflowRecoveryUsed": self.overflow_recovery_used,
-        })
+        let trigger = self.generation_trigger.as_ref().unwrap_or(&self.trigger);
+        json_object!(
+            "stepId" => self.step_id.as_str(),
+            "triggerEntryId" => trigger.as_str(),
+            "configuration" => self.config.clone(),
+            "streamOptions" => self.stream_options.clone(),
+            "retryPolicy" => self.retry_policy.clone(),
+            "overflowRecoveryUsed" => self.overflow_recovery_used,
+        )
     }
 
     /// `assistant.ready` then `assistant.effect_pending` before the model request.
@@ -430,9 +490,7 @@ impl Run {
         self.inbox = inbox;
     }
 
-    /// [`Run::begin_assistant`] with `before` committed in the `assistant.ready` transaction ahead of it: the
-    /// queued (steering or follow-up) messages the generation takes, as the harness delivers its inbox; `trigger`
-    /// is the last of them, the entry the generation answers.
+    /// [`Run::begin_assistant`] with `before` committed in the `assistant.ready` transaction.
     pub fn begin_assistant_with(
         &mut self,
         session: &mut Session,
@@ -480,7 +538,9 @@ impl Run {
         let continuation = session
             .value(OP_STATE, &self.operation_id)
             .and_then(|state| state.get("continuation").cloned())
-            .unwrap_or_else(|| json!({"kind": "need_assistant", "overflowRecoveryUsed": false}));
+            .unwrap_or_else(|| {
+                json_object!("kind" => "need_assistant", "overflowRecoveryUsed" => false)
+            });
         ready.insert("continuation".into(), continuation);
         ready.insert("triggerEntryId".into(), self.trigger.clone().into());
         ready.insert("generationContext".into(), self.generation_context());
@@ -496,18 +556,28 @@ impl Run {
         format!("{}:{}", self.operation_id, self.response_entry_id)
     }
 
-    fn merge_held_frame(&mut self, frame: &mut Option<Value>, delta: bool, key: &str, writes: &mut Vec<Write>) -> bool {
+    fn merge_held_frame(
+        &mut self,
+        frame: &mut Option<Value>,
+        delta: bool,
+        key: &str,
+        writes: &mut Vec<Write>,
+    ) -> bool {
         let Some((mut held, since)) = self.held.take() else {
             return false;
         };
-        let same = |f: &mut Value| delta && f["type"] == held["type"] && f["contentIndex"] == held["contentIndex"];
+        let same = |f: &mut Value| {
+            delta
+                && field(f, "type") == field(&held, "type")
+                && field(f, "contentIndex") == field(&held, "contentIndex")
+        };
         if let Some(next) = frame.take_if(same) {
             let joined = format!(
                 "{}{}",
-                held["delta"].as_str().unwrap_or(""),
-                next["delta"].as_str().unwrap_or("")
+                field(&held, "delta").as_str().unwrap_or(""),
+                field(&next, "delta").as_str().unwrap_or("")
             );
-            held["delta"] = joined.into();
+            set_field(&mut held, "delta", joined.into());
             if since.elapsed() < FRAME_WINDOW {
                 self.held = Some((held, since));
                 return true;
@@ -517,15 +587,13 @@ impl Run {
         false
     }
 
-    /// One stream event (`AssistantMessageEvent` JSON) as a progress frame, when it carries progress. Consecutive
-    /// deltas of one block join into one frame until [`FRAME_WINDOW`] passes or another frame comes: recovery
-    /// concatenates deltas, so the joined frame replays to the same text.
+    /// One stream event (`AssistantMessageEvent` JSON) as a progress frame.
     pub fn stream_event(&mut self, session: &mut Session, event: &Value) -> Result<(), String> {
         let Some(frame) = self.encoder.encode(event) else {
             return Ok(());
         };
         let delta = matches!(
-            frame["type"].as_str(),
+            field(&frame, "type").as_str(),
             Some("text_delta" | "thinking_delta" | "toolcall_delta")
         );
         let key = self.frames_key();
@@ -545,8 +613,7 @@ impl Run {
         Ok(())
     }
 
-    /// When the held delta frame is due, if one is held: the run's owner flushes it then ([`Run::flush_held`]), so a
-    /// stream that stalls mid-answer still has its text journaled within [`FRAME_WINDOW`].
+    /// When the held delta frame is due, if one is held.
     pub fn held_until(&self) -> Option<Instant> {
         self.held.as_ref().map(|(_, since)| *since + FRAME_WINDOW)
     }
@@ -563,25 +630,35 @@ impl Run {
     /// Count the response in the Ultron usage ledger (`crate::ledger`, root `turn:<operation>`).
     pub fn record_turn(&mut self, session: &mut Session, message: &Value) -> Result<(), String> {
         let root_id = format!("turn:{}", self.operation_id);
-        let mut root = crate::ledger::root(session, &root_id).unwrap_or_else(
-            || json!({"rootId": root_id, "startedAt": null, "deadlineAt": null, "reservations": [], "calls": []}),
-        );
+        let mut root = crate::ledger::root(session, &root_id).unwrap_or_else(|| {
+            json_object!(
+                "rootId" => root_id.as_str(),
+                "startedAt" => Value::Null,
+                "deadlineAt" => Value::Null,
+                "reservations" => empty_array(),
+                "calls" => empty_array(),
+            )
+        });
         let turns = root
             .get("turns")
             .cloned()
-            .unwrap_or(json!({"count": 0, "tokens": 0, "lastAt": 0}));
-        let usage = &message["usage"];
+            .unwrap_or_else(|| json_object!("count" => 0, "tokens" => 0, "lastAt" => 0));
+        let usage = field(message, "usage");
         let known = |v: &Value| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0);
-        let tokens = known(&usage["totalTokens"]);
-        let cost = known(&usage["cost"]["total"]);
+        let tokens = known(field(usage, "totalTokens"));
+        let cost = known(field(field(usage, "cost"), "total"));
         let f = |key: &str| turns.get(key).and_then(Value::as_f64).unwrap_or(0.0);
-        root["turns"] = json!({
-            "count": num(f("count") + 1.0),
-            "tokens": num(f("tokens") + tokens.unwrap_or(0.0)),
-            "lastAt": now(session),
-            "cost": num(f("cost") + cost.unwrap_or(0.0)),
-            "unpriced": num(f("unpriced") + if cost.is_some() { 0.0 } else { 1.0 }),
-        });
+        set_field(
+            &mut root,
+            "turns",
+            json_object!(
+                "count" => num(f("count") + 1.0),
+                "tokens" => num(f("tokens") + tokens.unwrap_or(0.0)),
+                "lastAt" => now(session),
+                "cost" => num(f("cost") + cost.unwrap_or(0.0)),
+                "unpriced" => num(f("unpriced") + if cost.is_some() { 0.0 } else { 1.0 }),
+            ),
+        );
         let writes = crate::ledger::root_writes(session, &root_id, root);
         session.commit(&writes)?;
         Ok(())
@@ -594,24 +671,27 @@ impl Run {
         message: &Value,
         writes: &mut Vec<Write>,
     ) -> Value {
-        let calls: Vec<(usize, String)> = message["content"].as_array().map_or_default(|content| {
-            content
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c["type"] == "toolCall")
-                .map(|(i, c)| (i, c["id"].as_str().unwrap_or("").to_string()))
-                .collect()
-        });
+        let calls: Vec<(usize, String)> = field(message, "content")
+            .as_array()
+            .map_or_else(Vec::new, |content| {
+                content
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| field(c, "type").as_str() == Some("toolCall"))
+                    .map(|(i, c)| (i, field(c, "id").as_str().unwrap_or("").to_string()))
+                    .collect()
+            });
         if let Some((task, prepared)) = self.compaction_with_answer.take() {
             self.calls.clear();
             writes.push(self.prepare_compaction(&task, prepared));
             self.compaction = Some(Compaction { task, summary: None });
             return self.summary_scope().state(OpAt::SummaryDeciding, vec![]);
         }
-        if calls.is_empty() || message["stopReason"] != "toolUse" {
+        if calls.is_empty() || field(message, "stopReason").as_str() != Some("toolUse") {
             self.trigger = id.to_string();
             self.calls.clear();
-            return self.checkpoint(json!({"kind": "may_finish", "includeFinalAssistant": true}));
+            let cont = json_object!("kind" => "may_finish", "includeFinalAssistant" => true);
+            return self.checkpoint(cont);
         }
         self.calls = calls
             .into_iter()
@@ -635,12 +715,15 @@ impl Run {
         Value::Object(wait)
     }
 
-    /// Commit the settled response with its usage row; the next state is the tool batch when it calls tools,
-    /// else a checkpoint that may finish. Returns whether tools follow.
-    pub fn commit_assistant(&mut self, session: &mut Session, message: Value) -> Result<bool, String> {
+    /// Commit the settled response with its usage row. Returns whether tools follow.
+    pub fn commit_assistant(
+        &mut self,
+        session: &mut Session,
+        message: Value,
+    ) -> Result<bool, String> {
         let tip = session.branch_tip(MAIN_LANE).flatten();
         let id = self.response_entry_id.clone();
-        let usage_row = Write::usage(&self.usage_id, message["usage"].clone(), Some(&id));
+        let usage_row = Write::usage(&self.usage_id, field(&message, "usage").clone(), Some(&id));
         self.latest_assistant = Some(id.clone());
         self.assistant_entry_id = id.clone();
         let mut writes = Vec::new();
@@ -648,8 +731,8 @@ impl Run {
         if self.compaction.is_none() {
             self.overflow_recovery_used = false;
         }
-        let error = message["stopReason"] == "error" && writes.is_empty();
-        let error_message = message["errorMessage"].clone();
+        let error = field(&message, "stopReason").as_str() == Some("error") && writes.is_empty();
+        let error_message = field(&message, "errorMessage").clone();
         let retry = error.then(|| self.retry_next.take()).flatten();
         let mut all = vec![
             Write::message_entry(&id, tip.as_deref(), message),
@@ -657,6 +740,7 @@ impl Run {
             Write::set(BRANCH_TIP, MAIN_LANE, id.clone().into()),
             Write::delete_list(PENDING_FRAMES, &self.frames_key()),
         ];
+
         if let Some((not_before, error_message)) = retry {
             let next_attempt = self.attempt + 1;
             let wait = self.assistant_retry_state(next_attempt, not_before, error_message);
@@ -679,45 +763,50 @@ impl Run {
         Ok(!self.calls.is_empty())
     }
 
-    /// The checkpoint the operation is at: its continuation and trigger entry (`resumeAfter` of a compaction).
+    /// The checkpoint the operation is at (`resumeAfter` of a compaction).
     pub fn checkpoint_resume(&self, session: &Session) -> Value {
         let state = session.value(OP_STATE, &self.operation_id);
         if let Some(resume_after) = state
-            .map(|state| &state["task"]["boundary"]["resumeAfter"])
+            .map(|state| field(field(field(state, "task"), "boundary"), "resumeAfter"))
             .filter(|resume_after| resume_after.is_object())
         {
             return resume_after.clone();
         }
         let continuation = state
             .and_then(|state| state.get("continuation").cloned())
-            .unwrap_or_else(|| json!({"kind": "need_assistant", "overflowRecoveryUsed": false}));
-        json!({"continuation": continuation, "triggerEntryId": self.trigger})
+            .unwrap_or_else(|| {
+                json_object!("kind" => "need_assistant", "overflowRecoveryUsed" => false)
+            });
+        json_object!("continuation" => continuation, "triggerEntryId" => self.trigger.as_str())
     }
 
-    /// The entry the current checkpoint follows.
     pub fn trigger(&self) -> &str {
         &self.trigger
     }
 
-    /// The generation follows an overflow compaction (another overflow fails the run).
     pub fn overflow_recovery_used(&self) -> bool {
         self.overflow_recovery_used
     }
 
     fn task(&self, session: &Session, reason: &str, resume_after: Value) -> Value {
-        json!({
-            "taskId": mint(session), "reason": reason,
-            "boundary": {"kind": "resume_checkpoint", "resumeAfter": resume_after},
-        })
+        let boundary = json_object!(
+            "kind" => "resume_checkpoint",
+            "resumeAfter" => resume_after,
+        );
+        json_object!(
+            "taskId" => mint(session),
+            "reason" => reason,
+            "boundary" => boundary,
+        )
     }
 
     fn prepare_compaction(&mut self, task: &Value, prepared: Value) -> Write {
-        let key = format!("{}:{}", self.operation_id, task["taskId"].as_str().unwrap_or_default());
+        let task_id = field(task, "taskId").as_str().unwrap_or_default();
+        let key = format!("{}:{task_id}", self.operation_id);
         self.preparations.push(key.clone());
         Write::set(OP_PREPARATION, &key, prepared)
     }
 
-    /// Where the compaction's `summary.*` states go.
     fn summary_scope(&self) -> Scope {
         Scope {
             operation_id: self.operation_id.clone(),
@@ -726,19 +815,21 @@ impl Run {
         }
     }
 
-    /// The overflowed answer the next [`Run::commit_assistant`] commits starts a compaction (`reason` overflow)
-    /// with `prepared` (`ultron.op.preparation`): the request is retried once it completes.
+    /// The overflowed answer the next [`Run::commit_assistant`] commits starts a compaction.
     pub fn compact_with_answer(&mut self, session: &Session, prepared: Value) {
-        let resume_after = json!({
-            "continuation": {"kind": "need_assistant", "overflowRecoveryUsed": true},
-            "triggerEntryId": self.generation_trigger.as_ref().unwrap_or(&self.trigger),
-        });
+        let trigger = self.generation_trigger.as_ref().unwrap_or(&self.trigger);
+        let resume_after = json_object!(
+            "continuation" => json_object!(
+                "kind" => "need_assistant",
+                "overflowRecoveryUsed" => true,
+            ),
+            "triggerEntryId" => trigger.as_str(),
+        );
         let task = self.task(session, "overflow", resume_after);
         self.compaction_with_answer = Some((task, prepared));
     }
 
-    /// A compaction at the current checkpoint (`reason` threshold, or an overflow compaction a dead worker left,
-    /// resuming its `resume_after`): its preparation and `summary.deciding`.
+    /// A compaction at the current checkpoint: its preparation and `summary.deciding`.
     pub fn begin_compaction(
         &mut self,
         session: &mut Session,
@@ -760,9 +851,12 @@ impl Run {
             .map(drop)
     }
 
-    /// The summary request is prepared: `summary.ready`, `summary.effect_pending`, then the request with its usage
-    /// id. Returns the compaction entry's id.
-    pub fn compaction_request(&mut self, session: &mut Session, retry_policy: Value) -> Result<String, String> {
+    /// The summary request is prepared; returns the compaction entry's id.
+    pub fn compaction_request(
+        &mut self,
+        session: &mut Session,
+        retry_policy: Value,
+    ) -> Result<String, String> {
         let result_entry_id = mint(session);
         let mut attempt = SummaryAttempt::new(&result_entry_id, self.config.clone(), retry_policy);
         attempt.start(session, &self.summary_scope())?;
@@ -773,15 +867,16 @@ impl Run {
     }
 
     pub fn compaction_task_id(&self) -> Option<String> {
-        self.compaction.as_ref()?.task["taskId"].as_str().map(str::to_string)
+        field(&self.compaction.as_ref()?.task, "taskId")
+            .as_str()
+            .map(str::to_string)
     }
 
     fn summary_attempt(&self) -> Option<&SummaryAttempt> {
         self.compaction.as_ref()?.summary.as_ref()
     }
 
-    /// A retryable failed attempt: its response's usage row (when it reported one) and `summary.retry_wait` until
-    /// `not_before` with the next attempt and the error (`publishAttemptResult`).
+    /// A retryable failed attempt: its response's usage row and `summary.retry_wait`.
     pub fn compaction_retry_wait(
         &mut self,
         session: &mut Session,
@@ -796,7 +891,7 @@ impl Run {
         session.commit(&writes).map(drop)
     }
 
-    /// The wait ended: the next attempt (`runStructuralRetryWait`).
+    /// The wait ended: the next attempt.
     pub fn compaction_retry(&mut self, session: &mut Session) -> Result<(), String> {
         let scope = self.summary_scope();
         match self.compaction.as_mut().and_then(|c| c.summary.as_mut()) {
@@ -805,7 +900,6 @@ impl Run {
         }
     }
 
-    /// The compaction's state before it commits: `summary.effect_pending` once requested, else `summary.deciding`.
     fn summary_current(&self) -> Value {
         let scope = self.summary_scope();
         match self.summary_attempt() {
@@ -826,39 +920,43 @@ impl Run {
         session.commit(&writes).map(drop)
     }
 
-    /// The state a compaction resumes its checkpoint with: the next generation's `assistant.ready` (its state
-    /// carries the summary's fields, as `assistantReadyAtBoundary` spreads the scope it is given) when the
-    /// checkpoint needs an answer, else the checkpoint itself (the run may finish).
     fn resumed_state(&mut self, session: &Session, current: Value) -> Value {
         let task = self.compaction.as_ref().map_or(Value::Null, |c| c.task.clone());
-        let resume_after = &task["boundary"]["resumeAfter"];
-        let continuation = &resume_after["continuation"];
-        if continuation["kind"] == "need_assistant" {
-            self.overflow_recovery_used = continuation["overflowRecoveryUsed"] == true;
-            self.generation_trigger = resume_after["triggerEntryId"]
+        let resume_after = field(field(&task, "boundary"), "resumeAfter");
+        let continuation = field(resume_after, "continuation");
+
+        if field(continuation, "kind").as_str() == Some("need_assistant") {
+            self.overflow_recovery_used =
+                field(continuation, "overflowRecoveryUsed").as_bool() == Some(true);
+            self.generation_trigger = field(resume_after, "triggerEntryId")
                 .as_str()
                 .map(str::to_string)
                 .filter(|t| *t != self.trigger);
             self.step_id = mint(session);
             self.ready_written = true;
+
             let mut ready = current.as_object().cloned().unwrap_or_default();
             ready.insert("at".into(), OpAt::AssistantReady.into());
             ready.insert("generationContext".into(), self.generation_context());
             ready.insert("nextAttempt".into(), 1.into());
             return Value::Object(ready);
         }
+
         let mut state = self.scope(OpAt::Checkpoint);
         state.insert("continuation".into(), continuation.clone());
-        state.insert("triggerEntryId".into(), resume_after["triggerEntryId"].clone());
+        state.insert(
+            "triggerEntryId".into(),
+            field(resume_after, "triggerEntryId").clone(),
+        );
         Value::Object(state)
     }
 
-    /// Commit the compaction entry (`entry` without id and parent) as the new tip and resume the checkpoint.
+    /// Commit the compaction entry as the new tip and resume the checkpoint.
     pub fn complete_compaction(
         &mut self,
         session: &mut Session,
         result_entry_id: &str,
-        entry: Map<String, Value>,
+        entry: Map,
     ) -> Result<(), String> {
         let tip = session.branch_tip(MAIN_LANE).flatten();
         let current = self.summary_current();
@@ -874,13 +972,11 @@ impl Run {
             .map(drop)
     }
 
-    /// Commit the compaction a `session_before_compact` hook supplied at `summary.deciding` (no summary request):
-    /// its usage row when it reported usage, the entry as the new tip, and the resumed checkpoint. Returns the
-    /// entry's id.
+    /// Commit the compaction a hook supplied at `summary.deciding`. Returns the entry's id.
     pub fn complete_compaction_from_hook(
         &mut self,
         session: &mut Session,
-        entry: Map<String, Value>,
+        entry: Map,
         usage: Option<Value>,
     ) -> Result<String, String> {
         let result_entry_id = mint(session);
@@ -902,15 +998,16 @@ impl Run {
         Ok(result_entry_id)
     }
 
-    /// A `before_compaction` hook declined the threshold compaction: the checkpoint resumes without one (a run that
-    /// may finish just finishes).
-    /// Returns whether the checkpoint resumed (its boundary: `placement`, the entries waiting for it, commits with
-    /// the next generation's `assistant.ready`).
-    pub fn decline_compaction(&mut self, session: &mut Session, placement: Vec<Write>) -> Result<bool, String> {
-        let needs_answer = self
-            .compaction
-            .as_ref()
-            .is_some_and(|c| c.task["boundary"]["resumeAfter"]["continuation"]["kind"] == "need_assistant");
+    /// A `before_compaction` hook declined the threshold compaction.
+    pub fn decline_compaction(
+        &mut self,
+        session: &mut Session,
+        placement: Vec<Write>,
+    ) -> Result<bool, String> {
+        let needs_answer = self.compaction.as_ref().is_some_and(|c| {
+            let resume = field(field(&c.task, "boundary"), "resumeAfter");
+            field(field(resume, "continuation"), "kind").as_str() == Some("need_assistant")
+        });
         if !needs_answer {
             self.compaction = None;
             return Ok(false);
@@ -932,34 +1029,34 @@ impl Run {
         self.compaction = None;
     }
 
+    fn tool_call_json(c: &ToolCallState) -> Value {
+        let mut call = Map::new();
+        call.insert("status".into(), c.status.into());
+        call.insert("sourceIndex".into(), c.source_index.into());
+        call.insert("resultEntryId".into(), c.result_entry_id.clone().into());
+        match c.status {
+            "effect_pending" => {
+                call.insert("replay".into(), "never".into());
+            }
+            "outcome_ready" | "completed" => {
+                call.insert("terminate".into(), false.into());
+            }
+            _ => {}
+        }
+        Value::Object(call)
+    }
+
     fn tools_state(&self) -> Value {
-        let calls: Vec<Value> = self
-            .calls
-            .iter()
-            .map(|c| {
-                let mut call = Map::new();
-                call.insert("status".into(), c.status.into());
-                call.insert("sourceIndex".into(), c.source_index.into());
-                call.insert("resultEntryId".into(), c.result_entry_id.clone().into());
-                match c.status {
-                    "effect_pending" => {
-                        call.insert("replay".into(), "never".into());
-                    }
-                    "outcome_ready" | "completed" => {
-                        call.insert("terminate".into(), false.into());
-                    }
-                    _ => {}
-                }
-                Value::Object(call)
-            })
-            .collect();
+        let calls: Vec<Value> = self.calls.iter().map(Self::tool_call_json).collect();
         let mut state = self.scope(OpAt::Tools);
         state.insert(
             "batch".into(),
-            json!({
-                "assistantEntryId": self.assistant_entry_id, "configuration": self.config, "turnId": self.step_id,
-                "calls": calls,
-            }),
+            json_object!(
+                "assistantEntryId" => self.assistant_entry_id.as_str(),
+                "configuration" => self.config.clone(),
+                "turnId" => self.step_id.as_str(),
+                "calls" => Value::Array(calls),
+            ),
         );
         Value::Object(state)
     }
@@ -969,12 +1066,20 @@ impl Run {
     }
 
     /// A tool call starts: its arguments and `effect_pending` (never replayed).
-    pub fn tool_started(&mut self, session: &mut Session, call_id: &str, args: Value) -> Result<(), String> {
+    pub fn tool_started(
+        &mut self,
+        session: &mut Session,
+        call_id: &str,
+        args: Value,
+    ) -> Result<(), String> {
         let Some(i) = self.call_index(call_id) else {
             return Ok(());
         };
         self.calls[i].status = "effect_pending";
-        let key = format!("{}:{}:{}", self.operation_id, self.step_id, self.calls[i].source_index);
+        let key = format!(
+            "{}:{}:{}",
+            self.operation_id, self.step_id, self.calls[i].source_index
+        );
         session.commit(&[
             Write::set(OP_TOOL_ARGS, &key, args),
             Write::set(OP_STATE, &self.operation_id, self.tools_state()),
@@ -982,20 +1087,28 @@ impl Run {
         Ok(())
     }
 
-    /// A tool call's result message: pending until every call of the batch has one, then the results are
-    /// committed as entries in source order and the run checkpoints for the next response.
-    pub fn tool_finished(&mut self, session: &mut Session, call_id: &str, mut result: Value) -> Result<(), String> {
+    /// A tool call's result message: pending until every call of the batch has one.
+    pub fn tool_finished(
+        &mut self,
+        session: &mut Session,
+        call_id: &str,
+        mut result: Value,
+    ) -> Result<(), String> {
         let Some(i) = self.call_index(call_id) else {
             return Ok(());
         };
-        if result["isError"] == true && result.get("details") == Some(&json!({})) {
-            result.as_object_mut().map(|m| m.shift_remove("details"));
+        if field(&result, "isError").as_bool() == Some(true)
+            && result.get("details") == Some(&empty_object())
+            && let Some(m) = result.as_object_mut()
+        {
+            m.remove("details");
         }
         self.calls[i].status = "outcome_ready";
         self.calls[i].result = Some(result.clone());
         let result_id = self.calls[i].result_entry_id.clone();
+        let pending = json_object!("type" => "message", "payload" => result);
         session.commit(&[
-            Write::set(PENDING_ENTRY, &result_id, json!({"type": "message", "payload": result})),
+            Write::set(PENDING_ENTRY, &result_id, pending),
             Write::delete(PENDING_TOOL_OUTPUT, &format!("{}:{}", self.operation_id, result_id)),
             Write::set(OP_STATE, &self.operation_id, self.tools_state()),
         ])?;
@@ -1021,24 +1134,24 @@ impl Run {
         }
         self.trigger = last;
         self.calls.clear();
-        writes.push(Write::set(
-            OP_STATE,
-            &self.operation_id,
-            self.checkpoint(json!({"kind": "need_assistant", "overflowRecoveryUsed": false})),
-        ));
+        let cont = json_object!("kind" => "need_assistant", "overflowRecoveryUsed" => false);
+        writes.push(Write::set(OP_STATE, &self.operation_id, self.checkpoint(cont)));
         session.commit(&writes)?;
         Ok(())
     }
 
-    /// A cancel request (`requestCancel`): the operation's control becomes `cancel_requested` in its current state
-    /// and every later state; the lane's state is rewritten with it.
-    pub fn request_cancel(&mut self, session: &mut Session, requested_at: i64) -> Result<(), String> {
-        self.control = json!({"status": "cancel_requested", "requestedAt": requested_at});
+    /// A cancel request (`requestCancel`).
+    pub fn request_cancel(
+        &mut self,
+        session: &mut Session,
+        requested_at: i64,
+    ) -> Result<(), String> {
+        self.control = json_object!("status" => "cancel_requested", "requestedAt" => requested_at);
         let mut state = session
             .value(OP_STATE, &self.operation_id)
             .cloned()
             .unwrap_or_else(|| Value::Object(self.scope(OpAt::Checkpoint)));
-        state["control"] = self.control.clone();
+        set_field(&mut state, "control", self.control.clone());
         session.commit(&[
             Write::set(OP_STATE, &self.operation_id, state),
             Write::set(LANE_STATE, MAIN_LANE, self.lane_state(true)),
@@ -1051,9 +1164,7 @@ impl Run {
         self.finish_as(session, "aborted", None, None)
     }
 
-    /// `prepareGeneration`'s `configuration_failure` (generation.ts): the generation's `assistant.ready` commits
-    /// (its context names the configuration), then the run fails with `code`, `message` and `details` before any
-    /// request.
+    /// `prepareGeneration`'s `configuration_failure`.
     pub fn fail_configuration(
         mut self,
         session: &mut Session,
@@ -1068,9 +1179,7 @@ impl Run {
         self.finish_as(session, "failed", Some((code, message)), Some(details))
     }
 
-    /// The terminal transaction: the operation is removed, its result recorded and the lane idle again.
-    /// `error` is `(code, message)` for a failed run. It changes nothing in memory: after a failed commit the same
-    /// terminal transaction can be committed again.
+    /// The terminal transaction: removes the operation, records its result, and idles the lane.
     pub fn finish(&self, session: &mut Session, error: Option<(&str, &str)>) -> Result<(), String> {
         let status = if error.is_some() { "failed" } else { "completed" };
         self.finish_as(session, status, error, None)
@@ -1089,11 +1198,11 @@ impl Run {
         result.insert("kind".into(), "run".into());
         result.insert("status".into(), status.into());
         if let Some((code, message)) = error {
-            let mut error = json!({"code": code, "message": message});
+            let mut err = json_object!("code" => code, "message" => message);
             if let Some(details) = details {
-                error["details"] = details;
+                set_field(&mut err, "details", details);
             }
-            result.insert("error".into(), error);
+            result.insert("error".into(), err);
         }
         result.insert(
             "fromTipId".into(),
@@ -1103,11 +1212,16 @@ impl Run {
         result.insert("tipId".into(), tip.map_or(Value::Null, Value::from));
         result.insert("startedAt".into(), self.started_at.into());
         result.insert("endedAt".into(), ended_at.into());
+
         let mut writes = vec![
             Write::delete(OP_META, &self.operation_id),
             Write::delete(OP_STATE, &self.operation_id),
         ];
-        writes.extend(self.preparations.iter().map(|key| Write::delete(OP_PREPARATION, key)));
+        writes.extend(
+            self.preparations
+                .iter()
+                .map(|key| Write::delete(OP_PREPARATION, key)),
+        );
         writes.extend([
             Write::set(OP_RESULT, &self.operation_id, Value::Object(result)),
             Write::set(LANE_STATE, MAIN_LANE, self.lane_state(false)),

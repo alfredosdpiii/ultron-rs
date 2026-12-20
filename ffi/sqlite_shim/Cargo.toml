@@ -1,0 +1,10 @@
+[package]
+name = "sqlite_shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Audited FFI leaf over the system libsqlite3; unsafe is confined to `sys`
+# and to the copy-out calls in `api`.
+[lints.rust]
+unsafe_code = "allow"

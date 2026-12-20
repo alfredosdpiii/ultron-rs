@@ -1,7 +1,7 @@
 //! JSON-RPC 2.0 message checks and the client's errors (`protocol/jsonrpc.ts`).
 
-use serde_json::{Map, Value, json};
 use std::fmt;
+use ultron_json::{JsonMap, JsonValue};
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
@@ -15,9 +15,10 @@ pub enum Error {
     Mcp {
         code: i64,
         message: String,
-        data: Option<Value>,
+        data: Option<JsonValue>,
     },
-    /// An HTTP transport failure: its TypeScript class, the response status (0 for a network failure) and body.
+    /// An HTTP transport failure: its TypeScript class, the response status (0 for a network
+    /// failure) and body.
     Http {
         kind: HttpErrorKind,
         status: u16,
@@ -91,51 +92,62 @@ impl Error {
 }
 
 impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Mcp { message, .. }
             | Error::Http { message, .. }
             | Error::ConnectionClosed(message)
-            | Error::Other(message) => f.write_str(message),
-            Error::Timeout(ms) => write!(f, "MCP request timed out after {ms}ms"),
-            Error::Aborted => f.write_str("MCP request aborted"),
+            | Error::Other(message) => formatter.write_str(message),
+            Error::Timeout(millis) => write!(formatter, "MCP request timed out after {millis}ms"),
+            Error::Aborted => formatter.write_str("MCP request aborted"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-pub fn is_id(value: &Value) -> bool {
+pub fn is_id(value: &JsonValue) -> bool {
     value.is_string() || value.as_f64().is_some_and(f64::is_finite)
 }
 
-fn object(message: &Value) -> Option<&Map<String, Value>> {
-    message.as_object().filter(|m| m.get("jsonrpc") == Some(&json!("2.0")))
+fn jsonrpc_object(message: &JsonValue) -> Option<&JsonMap> {
+    message
+        .as_object()
+        .filter(|map| map.get("jsonrpc").and_then(JsonValue::as_str) == Some("2.0"))
 }
 
-pub fn is_request(message: &Value) -> bool {
-    object(message).is_some_and(|m| m.get("id").is_some_and(is_id) && m.get("method").is_some_and(Value::is_string))
+pub fn is_request(message: &JsonValue) -> bool {
+    jsonrpc_object(message).is_some_and(|map| {
+        map.get("id").is_some_and(is_id) && map.get("method").is_some_and(JsonValue::is_string)
+    })
 }
 
-pub fn is_notification(message: &Value) -> bool {
-    object(message).is_some_and(|m| !m.contains_key("id") && m.get("method").is_some_and(Value::is_string))
+pub fn is_notification(message: &JsonValue) -> bool {
+    jsonrpc_object(message).is_some_and(|map| {
+        !map.contains_key("id") && map.get("method").is_some_and(JsonValue::is_string)
+    })
 }
 
-pub fn is_response(message: &Value) -> bool {
-    let Some(m) = object(message) else { return false };
-    if !m.get("id").is_some_and(is_id) {
+pub fn is_response(message: &JsonValue) -> bool {
+    let Some(map) = jsonrpc_object(message) else {
+        return false;
+    };
+    if !map.get("id").is_some_and(is_id) {
         return false;
     }
-    if m.contains_key("result") {
-        return !m.contains_key("error");
+    if map.contains_key("result") {
+        return !map.contains_key("error");
     }
-    m.get("error")
-        .and_then(Value::as_object)
-        .is_some_and(|e| e.get("code").is_some_and(Value::is_number) && e.get("message").is_some_and(Value::is_string))
+    map.get("error")
+        .and_then(JsonValue::as_object)
+        .is_some_and(|error| {
+            error.get("code").is_some_and(JsonValue::is_number)
+                && error.get("message").is_some_and(JsonValue::is_string)
+        })
 }
 
 /// Accepts a request, notification or response; anything else is an invalid-request `McpError`.
-pub fn parse_message(value: Value) -> Result<Value, Error> {
+pub fn parse_message(value: JsonValue) -> Result<JsonValue, Error> {
     if is_request(&value) || is_notification(&value) || is_response(&value) {
         Ok(value)
     } else {
@@ -144,9 +156,9 @@ pub fn parse_message(value: Value) -> Result<Value, Error> {
 }
 
 /// `String(id)` as JavaScript prints a JSON-RPC id.
-pub fn id_text(id: &Value) -> String {
+pub fn id_text(id: &JsonValue) -> String {
     match id {
-        Value::String(s) => s.clone(),
+        JsonValue::String(text) => text.clone(),
         other => other.to_string(),
     }
 }

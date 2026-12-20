@@ -1,7 +1,8 @@
 //! A session actor (`session_core::core`) in a private home against a scripted Anthropic server on loopback: the
 //! replies are SSE bodies served in order, every request body is kept. Nothing reads the real environment or home.
 
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonValue as Value};
 use session_core::core::{Input, Op};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -77,13 +78,13 @@ impl Log<Value> {
 }
 
 fn of_kind(events: &[Value], kind: &str) -> Vec<Value> {
-    events.iter().filter(|e| e["type"] == kind).cloned().collect()
+    events.iter().filter(|e| e.at("type").as_str() == Some(kind)).cloned().collect()
 }
 
 fn sse(events: &[Value]) -> String {
     events
         .iter()
-        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
         .collect()
 }
 
@@ -180,7 +181,7 @@ pub fn server(mut script: Script) -> (u16, Arc<Log<Value>>) {
             if reader.read_exact(&mut body).is_err() {
                 continue;
             }
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let body: Value = ultron_json::from_json_str(std::str::from_utf8(&body).unwrap_or_default()).unwrap_or(Value::Null);
             let index = seen.push(body.clone());
             let reply = script(&body, index);
             let head = format!(
@@ -210,7 +211,7 @@ pub struct Actor {
     pub requests: Arc<Log<Value>>,
     pub root: PathBuf,
     pub cwd: PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 fn python() -> String {
@@ -220,7 +221,7 @@ fn python() -> String {
 /// A session on `anthropic/claude-sonnet-4-5` against `script`.
 pub fn actor(script: Script, setup: Setup) -> Actor {
     let (port, requests) = server(script);
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let (agent_dir, cwd) = (root.join("agent"), root.join("cwd"));
     std::fs::create_dir_all(&agent_dir).unwrap();
@@ -266,7 +267,7 @@ pub fn actor(script: Script, setup: Setup) -> Actor {
         cwd: cwd.clone(),
         home: root.clone(),
         var: Arc::new(move |key| vars.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())),
-        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent")),
+        package: config::paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent")),
     };
     let sessions = agent_dir.join("experimental").join("sessions");
     let repo = session_journal::SessionRepo::new(&sessions, session_journal::SystemClock::shared());
@@ -350,7 +351,7 @@ impl Actor {
         let text = std::fs::read_to_string(&files[0]).unwrap();
         text.lines()
             .skip(1)
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| ultron_json::from_json_str::<Value>(l).ok())
             .flat_map(|t| t.as_array().cloned().unwrap_or_else(|| vec![t]))
             .collect()
     }
@@ -359,8 +360,8 @@ impl Actor {
     pub fn op_states(&self) -> Vec<Value> {
         self.writes()
             .into_iter()
-            .filter(|w| w["namespace"] == session_journal::ns::OP_STATE && w["op"] == "set")
-            .map(|w| w["value"].clone())
+            .filter(|w| w.at("namespace").as_str() == Some(session_journal::ns::OP_STATE) && w.at("op").as_str() == Some("set"))
+            .map(|w| w.at("value").clone())
             .collect()
     }
 
@@ -384,31 +385,31 @@ impl Drop for Actor {
 
 /// The tool results a request carries, in order (`tool_result.content`).
 pub fn tool_results(request: &Value) -> Vec<Value> {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
-        .filter(|b| b["type"] == "tool_result")
-        .map(|b| b["content"].clone())
+        .flat_map(|m| m.at("content").as_array().cloned().unwrap_or_default())
+        .filter(|b| b.at("type").as_str() == Some("tool_result"))
+        .map(|b| b.at("content").clone())
         .collect()
 }
 
 /// The user texts a request carries (clock lines scrubbed).
 pub fn user_texts(request: &Value) -> Vec<Value> {
-    request["messages"]
+    request.at("messages")
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["role"] == "user")
-        .flat_map(|m| match &m["content"] {
+        .filter(|m| m.at("role").as_str() == Some("user"))
+        .flat_map(|m| match m.at("content") {
             Value::String(text) => vec![json!({"type": "text", "text": text})],
             Value::Array(blocks) => blocks.clone(),
             _ => Vec::new(),
         })
-        .filter(|b| b["type"] == "text")
+        .filter(|b| b.at("type").as_str() == Some("text"))
         .map(|b| {
-            let text = b["text"].as_str().unwrap_or_default();
+            let text = b.at("text").as_str().unwrap_or_default();
             if text.starts_with("[clock] ") {
                 json!("[clock] <CLOCK>")
             } else {

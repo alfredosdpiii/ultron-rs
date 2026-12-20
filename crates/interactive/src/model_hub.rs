@@ -14,11 +14,10 @@ use std::rc::Rc;
 use crate::outline::key_glyph;
 use jsrt::collate::locale_compare;
 use theme::{Fg, Theme};
-use tui::Component;
-use tui::Input;
-use tui::KeybindingsManager;
-use tui::fuzzy_match;
-use tui::parse_sgr_mouse;
+use tui::input::Input;
+use tui::keybindings::KeybindingsManager;
+use tui::fuzzy::fuzzy_match;
+use tui::mouse::parse_sgr_mouse;
 use tui::{truncate_to_width, visible_width};
 
 use crate::components::bold;
@@ -26,7 +25,7 @@ use crate::hub_frame::{bottom_border, boxed_row, divider, top_border};
 use crate::lane::ModelInfo;
 
 /// The thinking levels the strip offers: all but `max`.
-pub const THINKING_LEVELS: &[&str] = model_scope::THINKING_LEVELS.split_at(6).0;
+pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
 /// Recent scope size (`RECENT_LIMIT`).
 pub const RECENT_LIMIT: usize = 15;
 
@@ -647,7 +646,7 @@ impl ModelHub {
         ModelHubEvent::Ignored
     }
 
-    fn mouse(&mut self, mouse: tui::SgrMouse) -> ModelHubEvent {
+    fn mouse(&mut self, mouse: tui::mouse::SgrMouse) -> ModelHubEvent {
         let (sidebar, list_row, list_rows, side_row) = self.layout;
         let in_sidebar = mouse.col >= 0 && (mouse.col as usize) < sidebar + 2;
         if let Some(wheel) = mouse.wheel {
@@ -689,7 +688,7 @@ impl ModelHub {
     }
 
     fn first_key(&self, id: &str) -> String {
-        self.keys.get_keys(id).first().map_or_default(|k| key_glyph(k))
+        self.keys.get_keys(id).first().map_or_else(Default::default, |k| key_glyph(k))
     }
 
     fn render_sidebar(&self, sidebar: usize) -> Vec<String> {
@@ -784,7 +783,7 @@ impl ModelHub {
             right.push(String::new());
         }
         right.push(String::new());
-        let detail = self.selected().map_or_default(|i| {
+        let detail = self.selected().map_or_else(Default::default, |i| {
             let reasoning = if i.model.reasoning { " · reasoning" } else { "" };
             format!("{}{reasoning}", i.model.name)
         });

@@ -2,13 +2,14 @@
 //! `ultron setup` and the wizard flow over a scripted UI, with the TypeScript tests' literal expectations.
 //! Fakes only: a scripted fetch, probe, live test and docker; private temp profiles.
 
+use crate::json_ext::JsonExt;
 use cli::setup_core::{self, CustomEndpoint, FetchResponse, HindsightDockerOptions, SetupOfferInput};
 use cli::setup_wizard::{
     Choice, InputOptions, LoginOutcome, ModelTestResult, SetupDeps, SetupQuit, SetupUi, Tone, run_setup_wizard,
 };
 use interactive::selectors::AuthProvider;
-use regex::Regex;
-use serde_json::{Value, json};
+use ultron_regex::Regex;
+use ultron_json::JsonValue as Value;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -31,7 +32,7 @@ fn cli_setup_core_custom_endpoint_merges_into_models_json_like_typescript() {
     let (text, replaced) = setup_core::merge_custom_endpoint(None, &endpoint()).unwrap();
     assert!(!replaced);
     assert_eq!(
-        serde_json::from_str::<Value>(&text).unwrap(),
+        ultron_json::parse(&text).unwrap(),
         json!({"providers": {"proxy": {"baseUrl": "http://127.0.0.1:8317/v1", "api": "openai-completions",
             "apiKey": "sk-secret", "models": [{"id": "kimi-k3"}, {"id": "grok-4.5"}]}}})
     );
@@ -43,15 +44,15 @@ fn cli_setup_core_custom_endpoint_merges_into_models_json_like_typescript() {
   }
 }"#;
     let (text, replaced) = setup_core::merge_custom_endpoint(Some(existing), &endpoint()).unwrap();
-    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let parsed: Value = ultron_json::from_json_str(&text).unwrap();
     assert!(replaced);
-    assert_eq!(parsed["providers"]["ollama"]["models"], json!([{"id": "qwen"}]));
-    assert_eq!(parsed["providers"]["proxy"]["baseUrl"], "http://127.0.0.1:8317/v1");
+    assert_eq!(parsed.at("providers").at("ollama").at("models"), json!([{"id": "qwen"}]));
+    assert_eq!(parsed.at("providers").at("proxy").at("baseUrl"), "http://127.0.0.1:8317/v1");
     let mut blank = endpoint();
     blank.api_key = Some("  ".into());
     let (text, _) = setup_core::merge_custom_endpoint(None, &blank).unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(&text).unwrap()["providers"]["proxy"]["apiKey"],
+        ultron_json::parse(&text).unwrap().at("providers").at("proxy").at("apiKey"),
         "none"
     );
     assert!(
@@ -281,7 +282,7 @@ fn cli_setup_core_first_run_offer_only_on_a_terminal_start_without_a_model() {
 #[test]
 fn cli_setup_core_writes_private_files() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let path = dir.path().join("sub/models.json");
     setup_core::write_private_file(&path, "{}").unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -399,13 +400,13 @@ impl SetupUi for ScriptedUi {
 }
 
 struct Profile {
-    _dir: tempfile::TempDir,
+    _dir: crate::test_temp::TempDir,
     root: PathBuf,
 }
 
 impl Profile {
     fn new() -> Profile {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         std::fs::create_dir_all(root.join("agent")).unwrap();
         Profile { _dir: dir, root }
@@ -430,7 +431,7 @@ impl Profile {
     }
 
     fn settings(&self) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.agent().join("settings.json")).unwrap()).unwrap()
+        ultron_json::from_json_str(&std::fs::read_to_string(self.agent().join("settings.json")).unwrap()).unwrap()
     }
 }
 
@@ -507,15 +508,15 @@ fn cli_setup_wizard_configures_a_custom_endpoint_and_the_default_model() {
     assert!(result.model_ready);
     let models = profile.agent().join("models.json");
     assert_eq!(std::fs::metadata(&models).unwrap().permissions().mode() & 0o777, 0o600);
-    let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&models).unwrap()).unwrap();
+    let parsed: Value = ultron_json::from_json_str(&std::fs::read_to_string(&models).unwrap()).unwrap();
     assert_eq!(
-        parsed["providers"]["proxy"],
+        parsed.at("providers").at("proxy"),
         json!({"baseUrl": "http://127.0.0.1:8317/v1", "api": "openai-completions", "apiKey": "sk-proxy-secret",
             "models": [{"id": "m1"}, {"id": "m2"}]})
     );
     let saved = profile.settings();
-    assert_eq!(saved["defaultProvider"], "proxy");
-    assert_eq!(saved["defaultModel"], "m2");
+    assert_eq!(saved.at("defaultProvider"), "proxy");
+    assert_eq!(saved.at("defaultModel"), "m2");
     assert_eq!(*tested.lock().unwrap(), ["proxy/m2"]);
     let text = ui.text();
     for expected in [
@@ -611,7 +612,7 @@ fn cli_setup_wizard_reports_a_failed_live_test_and_offers_another_model() {
     let mut ui = ScriptedUi::new(steps);
     let result = run_setup_wizard(&mut ui, &mut deps);
     assert!(ui.text().contains("✗ Live test failed after 0.1s: 401 invalid api key"));
-    assert_eq!(profile.settings()["defaultModel"], "m1");
+    assert_eq!(profile.settings().at("defaultModel"), "m1");
     assert!(!result.completed);
     assert!(
         ui.text()
@@ -702,7 +703,7 @@ fn cli_setup_wizard_detects_a_running_hindsight_and_saves_a_custom_url() {
     ]);
     let result = run_setup_wizard(&mut ui, &mut first);
     assert!(ui.steps.is_empty());
-    assert_eq!(profile.settings()["hindsightUrl"], "http://mem.local:9000");
+    assert_eq!(profile.settings().at("hindsightUrl"), "http://mem.local:9000");
     assert_eq!(
         (result.lines[1].status, result.lines[1].detail.as_str()),
         ("configured", "http://mem.local:9000")
@@ -759,7 +760,7 @@ fn cli_setup_wizard_shows_loki_analyzers_and_saves_its_toggles() {
         assert!(text.contains(expected), "missing {expected}:\n{text}");
     }
     assert_eq!(
-        profile.settings()["loki"],
+        profile.settings().at("loki"),
         json!({"autoCommit": false, "mode": "advise"})
     );
     let last = result.lines.last().unwrap();
@@ -782,8 +783,8 @@ fn cli_setup_wizard_turns_memory_off_and_back_on() {
     ]);
     let result = run_setup_wizard(&mut ui, &mut deps);
     assert!(ui.steps.is_empty());
-    assert_eq!(profile.settings()["hindsightUrl"], "off");
-    assert_eq!(profile.settings()["loki"]["mode"], "off");
+    assert_eq!(profile.settings().at("hindsightUrl"), "off");
+    assert_eq!(profile.settings().at("loki").at("mode"), "off");
     assert_eq!(result.lines[1].detail, "off");
     assert_eq!(result.lines[3].detail, "off");
     let (mut again, _) = deps_again(&profile);
@@ -837,18 +838,18 @@ fn cli_setup_wizard_sets_up_the_judge_seat_and_probes_it() {
     assert!(ui.steps.is_empty());
     assert_eq!(*probed.lock().unwrap(), ["jev", "d1", "jev", "d1"]);
     let auth: Value =
-        serde_json::from_str(&std::fs::read_to_string(profile.agent().join("auth.json")).unwrap()).unwrap();
+        ultron_json::from_json_str(&std::fs::read_to_string(profile.agent().join("auth.json")).unwrap()).unwrap();
     // Under names no model provider uses, each bound to the server it was saved for.
     assert_eq!(
-        auth["judge:typesafe"],
+        auth.at("judge:typesafe"),
         json!({"type": "api_key", "key": jev_key, "origin": "https://api.typesafe.ai"})
     );
     assert_eq!(
-        auth["judge:d1"],
+        auth.at("judge:d1"),
         json!({"type": "api_key", "key": d1_key, "origin": "https://mini.tail.example:18091"})
     );
     assert_eq!(
-        profile.settings()["judge"],
+        profile.settings().at("judge"),
         json!({"d1": {"url": "https://mini.tail.example:18091"}})
     );
     let text = ui.text();
@@ -912,9 +913,9 @@ fn cli_setup_wizard_sets_up_subq_key_and_checks_env_aliases() {
     let result = run_setup_wizard(&mut ui, &mut setup_deps);
     assert!(ui.steps.is_empty());
     let auth: Value =
-        serde_json::from_str(&std::fs::read_to_string(profile.agent().join("auth.json")).unwrap()).unwrap();
+        ultron_json::from_json_str(&std::fs::read_to_string(profile.agent().join("auth.json")).unwrap()).unwrap();
     assert_eq!(
-        auth["judge:subq"],
+        auth.at("judge:subq"),
         json!({"type": "api_key", "key": subq_key, "origin": "https://api.subq.ai"})
     );
     let text = ui.text();
@@ -1045,8 +1046,8 @@ fn cli_setup_wizard_chooses_the_memory_backend() {
     assert!(ui.steps.is_empty());
     assert_eq!(*probed.lock().unwrap(), ["http://127.0.0.1:3789", "http://mini:3789"]);
     let saved = profile.settings();
-    assert_eq!(saved["memory"], json!({"autoRecall": true, "backend": "memorantado"}));
-    assert_eq!(saved["memorantadoUrl"], "http://mini:3789");
+    assert_eq!(saved.at("memory"), json!({"autoRecall": true, "backend": "memorantado"}));
+    assert_eq!(saved.at("memorantadoUrl"), "http://mini:3789");
     assert_eq!(
         (
             result.lines[1].step.as_str(),
@@ -1075,7 +1076,7 @@ fn cli_setup_wizard_chooses_the_memory_backend() {
     ]);
     let result = run_setup_wizard(&mut ui, &mut again);
     assert!(ui.steps.is_empty());
-    assert_eq!(profile.settings()["memory"], json!({"autoRecall": true}));
+    assert_eq!(profile.settings().at("memory"), json!({"autoRecall": true}));
     assert_eq!(result.lines[1].status, "configured");
     assert!(ui.text().contains("memory.backend: memorantado."), "{}", ui.text());
     let (mut third, _) = deps_again(&profile);

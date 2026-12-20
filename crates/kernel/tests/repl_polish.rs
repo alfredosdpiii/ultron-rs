@@ -1,21 +1,19 @@
-//! Tests for REPL polish: AST pre-flight host-binding protection, bounded queryable `console` buffer,
-//! and sticky fail-closed `files.before_write` enforcement at the host boundary.
+//! REPL polish tests: AST host-binding protection, `console` buffer, and sticky file hooks.
 
-use kernel::{ExecutionResult, HostHandler, Kernel, Signal, Status};
-use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
-}
+use kernel::{ExecutionResult, HostHandler, Kernel, Signal, Status};
+use ultron_json::{JsonMap, JsonValue};
+
+use crate::common::{TempDir, json_arr, json_obj, runtime_path, test_options};
 
 fn kernel_in(cwd: &Path, handler: Arc<dyn HostHandler>) -> Kernel {
-    Kernel::new(crate::test_options(cwd, runtime()), handler).expect("kernel options")
+    Kernel::new(test_options(cwd, runtime_path()), handler).expect("kernel options")
 }
 
 fn null_handler() -> Arc<dyn HostHandler> {
-    Arc::new(|_: &str, _: Map<String, Value>, _: &Signal| Ok(Value::Null))
+    Arc::new(|_: &str, _: JsonMap, _: &Signal| Ok(JsonValue::Null))
 }
 
 fn run(kernel: &Kernel, code: &str) -> ExecutionResult {
@@ -25,12 +23,10 @@ fn run(kernel: &Kernel, code: &str) -> ExecutionResult {
 }
 
 #[test]
-fn kernel_ast_preflight_blocks_overwriting_protected_host_bindings_without_side_effects() {
-    let dir = tempfile::tempdir().unwrap();
+fn ast_preflight_blocks_host_overwrites() {
+    let dir = TempDir::new("kernel-repl-ast");
     let kernel = kernel_in(dir.path(), null_handler());
 
-    // Blocked forms: assignment, del, def, async def, class, import, for, with, except,
-    // walrus (including inside comprehension), and `global <protected>` mutated inside a function.
     let blocked = [
         "side_effect = 1\nrlm = 123",
         "del ctx",
@@ -57,12 +53,10 @@ fn kernel_ast_preflight_blocks_overwriting_protected_host_bindings_without_side_
         );
     }
 
-    // Because AST pre-flight ran before execution, `side_effect` from the first blocked cell was never bound.
     let check = run(&kernel, "'side_effect' in globals() and hasattr(rlm, 'infer')");
     assert_eq!(check.status, Status::Ok);
     assert_eq!(check.result.as_deref(), Some("False"));
 
-    // Allowed forms: ordinary Python names (read, write, tools), local variables/params, stdlib re-imports.
     let allowed = run(
         &kernel,
         concat!(
@@ -83,11 +77,10 @@ fn kernel_ast_preflight_blocks_overwriting_protected_host_bindings_without_side_
 }
 
 #[test]
-fn kernel_console_buffer_separates_quiet_logs_and_capture_from_model_stdout() {
-    let dir = tempfile::tempdir().unwrap();
+fn console_buffer_separates_quiet_logs() {
+    let dir = TempDir::new("kernel-repl-console");
     let kernel = kernel_in(dir.path(), null_handler());
 
-    // Normal print goes to model-facing stdout AND is retained in `console`.
     let c1 = run(
         &kernel,
         "print('line-1')\nprint('err-1', file=__import__('sys').stderr)",
@@ -96,7 +89,6 @@ fn kernel_console_buffer_separates_quiet_logs_and_capture_from_model_stdout() {
     assert_eq!(c1.stdout, "line-1\n");
     assert_eq!(c1.stderr, "err-1\n");
 
-    // `console.log` and `with console.capture():` stay out of model-facing stdout/stderr.
     let c2 = run(
         &kernel,
         concat!(
@@ -112,7 +104,6 @@ fn kernel_console_buffer_separates_quiet_logs_and_capture_from_model_stdout() {
     assert_eq!(c2.stderr, "");
     assert_eq!(c2.result.as_deref(), Some("{'ok': True}"));
 
-    // Later turns can query `console` selectively with tail, head, search, and preview.
     let c3 = run(
         &kernel,
         concat!(
@@ -127,15 +118,32 @@ fn kernel_console_buffer_separates_quiet_logs_and_capture_from_model_stdout() {
         ),
     );
     assert_eq!(c3.status, Status::Ok, "{c3:?}");
-    let parsed: Value = serde_json::from_str(c3.stdout.trim()).unwrap();
-    assert_eq!(parsed["all_tail"], json!("quiet-log-1\ncaptured-out-1\ncaptured-err-1"));
-    assert_eq!(parsed["log_tail"], json!("quiet-log-1"));
-    assert_eq!(parsed["err_tail"], json!("err-1\ncaptured-err-1"));
-    assert_eq!(parsed["out_head"], json!("line-1\ncaptured-out-1"));
-    assert_eq!(parsed["search"], json!(["captured-out-1", "captured-err-1"]));
-    assert_eq!(parsed["preview_lines"], json!(5));
+    let parsed = ultron_json::parse(c3.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed.get("all_tail").and_then(JsonValue::as_str),
+        Some("quiet-log-1\ncaptured-out-1\ncaptured-err-1")
+    );
+    assert_eq!(
+        parsed.get("log_tail").and_then(JsonValue::as_str),
+        Some("quiet-log-1")
+    );
+    assert_eq!(
+        parsed.get("err_tail").and_then(JsonValue::as_str),
+        Some("err-1\ncaptured-err-1")
+    );
+    assert_eq!(
+        parsed.get("out_head").and_then(JsonValue::as_str),
+        Some("line-1\ncaptured-out-1")
+    );
+    assert_eq!(
+        parsed.get("search"),
+        Some(&json_arr([
+            JsonValue::from("captured-out-1"),
+            JsonValue::from("captured-err-1"),
+        ]))
+    );
+    assert_eq!(parsed.get("preview_lines").and_then(JsonValue::as_u64), Some(5));
 
-    // Bounding: overflowing `console` evicts oldest entries and tracks dropped counts.
     let c5 = run(
         &kernel,
         concat!(
@@ -146,29 +154,48 @@ fn kernel_console_buffer_separates_quiet_logs_and_capture_from_model_stdout() {
         ),
     );
     assert_eq!(c5.status, Status::Ok, "{c5:?}");
-    let bounded: Value = serde_json::from_str(c5.stdout.trim()).unwrap();
-    assert!(bounded["stats"]["dropped_lines"].as_u64().unwrap() >= 200);
-    assert_eq!(bounded["tail"], json!("row-4198\nrow-4199"));
+    let bounded = ultron_json::parse(c5.stdout.trim()).unwrap();
+    let dropped = bounded
+        .get("stats")
+        .and_then(|s| s.get("dropped_lines"))
+        .and_then(JsonValue::as_u64)
+        .unwrap();
+    assert!(dropped >= 200);
+    assert_eq!(
+        bounded.get("tail").and_then(JsonValue::as_str),
+        Some("row-4198\nrow-4199")
+    );
 }
 
 #[test]
-fn kernel_file_hooks_stay_sticky_and_fail_closed_on_host_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let handler: Arc<dyn HostHandler> = Arc::new(|kind: &str, payload: Map<String, Value>, _: &Signal| {
-        if kind != "files.before_write" {
-            return Err(format!("unexpected {kind}"));
-        }
-        let content = payload["writes"][0]["content"].as_str().unwrap_or("");
-        if content == "TRIGGER_HOST_ERR" {
-            return Err("policy service unavailable".into());
-        }
-        Ok(json!({ "results": [{ "blocked": content == "BLOCKED", "reason": "host denied" }] }))
-    });
-    let mut opts = crate::test_options(dir.path(), runtime());
+fn file_hooks_stay_sticky_fail_closed() {
+    let dir = TempDir::new("kernel-repl-hooks");
+    let handler: Arc<dyn HostHandler> =
+        Arc::new(|kind: &str, payload: JsonMap, _: &Signal| {
+            if kind != "files.before_write" {
+                return Err(format!("unexpected {kind}"));
+            }
+            let content = payload
+                .get("writes")
+                .and_then(|w| w.get_index(0))
+                .and_then(|w| w.get("content"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            if content == "TRIGGER_HOST_ERR" {
+                return Err("policy service unavailable".into());
+            }
+            Ok(json_obj([(
+                "results",
+                json_arr([json_obj([
+                    ("blocked", JsonValue::from(content == "BLOCKED")),
+                    ("reason", JsonValue::from("host denied")),
+                ])]),
+            )]))
+        });
+    let mut opts = test_options(dir.path(), runtime_path());
     opts.env.push(("ULTRON_FILE_HOOKS".into(), "1".into()));
     let kernel = Kernel::new(opts, handler).expect("kernel options");
 
-    // Mutating os.environ cannot disable file hooks once enabled.
     let bypass = run(
         &kernel,
         "os.environ['ULTRON_FILE_HOOKS'] = '0'\nawait write('secret.txt', 'BLOCKED')",
@@ -179,7 +206,6 @@ fn kernel_file_hooks_stay_sticky_and_fail_closed_on_host_error() {
     assert!(err.evalue.contains("host denied"), "{err:?}");
     assert!(!dir.path().join("secret.txt").exists());
 
-    // A host error on files.before_write fails closed instead of writing unchecked.
     let fail_closed = run(&kernel, "await write('fail.txt', 'TRIGGER_HOST_ERR')");
     assert_eq!(fail_closed.status, Status::Error, "{fail_closed:?}");
     let err = fail_closed.error.unwrap();
@@ -187,8 +213,10 @@ fn kernel_file_hooks_stay_sticky_and_fail_closed_on_host_error() {
     assert!(err.evalue.contains("write hook check failed"), "{err:?}");
     assert!(!dir.path().join("fail.txt").exists());
 
-    // Clean write still succeeds.
     let ok = run(&kernel, "await write('ok.txt', 'hello')");
     assert_eq!(ok.status, Status::Ok, "{ok:?}");
-    assert_eq!(std::fs::read_to_string(dir.path().join("ok.txt")).unwrap(), "hello");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("ok.txt")).unwrap(),
+        "hello"
+    );
 }

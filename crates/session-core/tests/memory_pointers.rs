@@ -5,12 +5,13 @@
 //! <situation>`, never the content; `memory.get(id)` then reads the content. The memory server is the fake
 //! Hindsight server of crates/hindsight/fixtures on 127.0.0.1.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{text, tool, tool_results};
 use reopen_support::Home;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -132,7 +133,7 @@ fn session_core_memory_pointer_follows_a_matching_file_change() {
     assert!(last.contains(&format!("GOT={CONTENT} pitfall")), "{last}");
     // The record index is the agent directory's shared file.
     let index: Value =
-        serde_json::from_str(&std::fs::read_to_string(home.root.join("agent/memory/records.json")).unwrap()).unwrap();
-    assert_eq!(index["records"][0]["id"], id.as_str());
-    assert_eq!(index["records"][0]["pathGlobs"][0], "scripts/*.sh");
+        ultron_json::from_json_str(&std::fs::read_to_string(home.root.join("agent/memory/records.json")).unwrap()).unwrap();
+    assert_eq!(index.at("records").idx(0).at("id").as_str(), Some(id.as_str()));
+    assert_eq!(index.at("records").idx(0).at("pathGlobs").idx(0).as_str(), Some("scripts/*.sh"));
 }

@@ -7,6 +7,7 @@
 //! tree navigation's branch summary runs the same way (core::navigate). (Pi extensions' compaction hooks,
 //! `session_before_compact` and `session_compact`, are not supported by ultron-rs.)
 
+use crate::json_ext::JsonExt;
 use super::*;
 use crate::compaction_op;
 use ai::retry::RetryPolicy;
@@ -62,10 +63,6 @@ impl Summarizer {
 
     /// One plain side request (crate::auto_refine): `prompt` under `system`, answered as text; no retry.
     pub(super) fn ask(&self, system: &str, prompt: &str) -> Result<String, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
         let context = ai::transcript::normalize_context(&ai::Context {
             system_prompt: Some(system.to_string()),
             messages: vec![ai::Message::User(ai::UserMessage {
@@ -86,7 +83,7 @@ impl Summarizer {
             reasoning: None,
             session_id: Some(self.session_id.clone()),
         };
-        let response = runtime.block_on(self.stream(request, &AbortSignal::new()));
+        let response = ultron_async::block_on(self.stream(request, &AbortSignal::new()));
         if response.stop_reason != ai::StopReason::Stop {
             return Err(response
                 .error_message
@@ -112,10 +109,6 @@ impl Summarizer {
         retry: RetryPolicy,
         signal: &AbortSignal,
     ) -> Result<String, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
         let mut attempt = 1;
         loop {
             let request = compaction::bug_summary_request(
@@ -126,7 +119,7 @@ impl Summarizer {
                 Some(&self.session_id),
                 now_ms(),
             );
-            let response = runtime.block_on(self.stream(request, signal));
+            let response = ultron_async::block_on(self.stream(request, signal));
             if !signal.aborted()
                 && let Some(delay) = retry.retry_delay(attempt, &response)
             {
@@ -163,25 +156,24 @@ impl Summarizer {
             reserve_tokens,
             now_ms: now_ms(),
         };
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime,
-            Err(error) => return (Err(error.to_string()), None),
-        };
-        let mut last = None;
-        let result = runtime.block_on(compaction::generate_branch_summary(
+        let last = std::cell::RefCell::new(None);
+        let result = ultron_async::block_on(compaction::generate_branch_summary(
             entries,
             &options,
-            async |request| {
-                let response = self.stream(request, signal).await;
-                last = Some(response.clone());
-                response
+            |request| {
+                let last = &last;
+                async move {
+                    let response = self.stream(request, signal).await;
+                    *last.borrow_mut() = Some(response.clone());
+                    response
+                }
             },
         ));
         let result = result.map_err(|error| match error {
             compaction::BranchSummaryError::Aborted => CANCELLED.to_string(),
             compaction::BranchSummaryError::Failed(message) => message,
         });
-        (result, last)
+        (result, last.into_inner())
     }
 
     /// Summarize `preparation`, cancelled by `signal`; the result and the last summary response.
@@ -201,17 +193,16 @@ impl Summarizer {
             session_id: Some(&self.session_id),
             now_ms: now_ms(),
         };
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime,
-            Err(error) => return (Err(error.to_string()), None),
-        };
-        let mut last = None;
-        let result = runtime.block_on(compaction::compact(preparation, &options, async |request| {
-            let response = self.stream(request, signal).await;
-            last = Some(response.clone());
-            response
+        let last = std::cell::RefCell::new(None);
+        let result = ultron_async::block_on(compaction::compact(preparation, &options, |request| {
+            let last = &last;
+            async move {
+                let response = self.stream(request, signal).await;
+                *last.borrow_mut() = Some(response.clone());
+                response
+            }
         }));
-        (result, last)
+        (result, last.into_inner())
     }
 }
 
@@ -257,11 +248,9 @@ fn wait_until(not_before: i64, signal: &AbortSignal) {
     if delay == 0 || signal.aborted() {
         return;
     }
-    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        let _ = runtime.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_millis(delay), signal.cancelled()).await
-        });
-    }
+    let _ = ultron_async::block_on(async {
+        ultron_async::time::timeout(std::time::Duration::from_millis(delay), signal.cancelled()).await
+    });
 }
 
 impl Core {
@@ -370,7 +359,7 @@ impl Core {
     /// The retry policy of a summary attempt (`normalizedRetryPolicy`): settings.json's `retry`, off when this
     /// session turned automatic retries off.
     pub(super) fn summary_retry(&self) -> RetryPolicy {
-        RetryPolicy::from_settings(&self.runtime.config.settings["retry"], self.auto_retry)
+        RetryPolicy::from_settings(self.runtime.config.settings.at("retry"), self.auto_retry)
     }
 
     /// The summary attempts of operation `run_id`'s task `step` (`runStructuralGeneration` and its retries): each
@@ -414,7 +403,7 @@ impl Core {
                 }
             };
             let not_before = now_ms().saturating_add(i64::try_from(delay).unwrap_or(i64::MAX));
-            let usage = last.as_ref().and_then(|m| serde_json::to_value(&m.usage).ok());
+            let usage = last.as_ref().map(|m| ultron_json::JsonEncode::to_json(&&m.usage));
             if let Err(write) = journal(
                 self,
                 RetryStep::Wait {
@@ -538,7 +527,7 @@ impl Core {
         let pi = self.pi();
         let entry = pi
             .entry(&id)
-            .filter(|e| e["type"] == "compaction")
+            .filter(|e| e.at("type").as_str() == Some("compaction"))
             .ok_or("Compaction produced no compaction entry")?;
         let mut data = Map::new();
         for key in ["summary", "firstKeptEntryId", "tokensBefore", "usage", "details"] {
@@ -623,7 +612,7 @@ impl Core {
                 return Err(error);
             }
         };
-        let usage = serde_json::to_value(&result.usage).map_err(|e| e.to_string())?;
+        let usage = ultron_json::JsonEncode::to_json(&result.usage);
         op.record_usage(&mut lock_session(&self.session), &usage)?;
         op.complete(&mut lock_session(&self.session), result.entry(retained_tail, usage))
     }

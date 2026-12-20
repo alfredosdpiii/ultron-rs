@@ -4,7 +4,8 @@
 //! --models` refreshing every provider with a credential against loopback stand-ins for pi.dev and a Radius gateway
 //! that answer as the recording's did. Private temp profiles and an injected environment.
 
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::{RunEnv, lane, model_refresh};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,7 +14,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../ai/fixtures/model-refresh.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/ai/model-refresh.json")).unwrap()
 }
 
 type Requests = Arc<Mutex<Vec<Value>>>;
@@ -70,7 +71,7 @@ fn serve(
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
             let (method, path, headers, body) = read_request(&stream);
-            let form: Option<Map<String, Value>> = (!body.is_empty()).then(|| {
+            let form: Option<Map> = (!body.is_empty()).then(|| {
                 body.split('&')
                     .filter_map(|pair| pair.split_once('='))
                     .map(|(k, v)| (k.to_string(), json!(v)))
@@ -188,11 +189,11 @@ fn http_date(ms: i64) -> String {
 struct Profile {
     env: RunEnv,
     agent: std::path::PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
 }
 
 fn profile(spec: &Value, ports: (u16, u16)) -> Profile {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let agent = tmp.path().join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(tmp.path().join("cwd")).unwrap();
@@ -201,12 +202,12 @@ fn profile(spec: &Value, ports: (u16, u16)) -> Profile {
             .replace("<catalog-port>", &ports.0.to_string())
             .replace("<gateway-port>", &ports.1.to_string())
     };
-    std::fs::write(agent.join("models.json"), fill(&spec["models"])).unwrap();
-    std::fs::write(agent.join("auth.json"), fill(&spec["auth"])).unwrap();
-    if !spec["store"].is_null() {
-        std::fs::write(agent.join("models-store.json"), fill(&spec["store"])).unwrap();
+    std::fs::write(agent.join("models.json"), fill(spec.at("models"))).unwrap();
+    std::fs::write(agent.join("auth.json"), fill(spec.at("auth"))).unwrap();
+    if !spec.at("store").is_null() {
+        std::fs::write(agent.join("models-store.json"), fill(spec.at("store"))).unwrap();
     }
-    let mut map: HashMap<String, String> = spec["env"]
+    let mut map: HashMap<String, String> = spec.at("env")
         .as_object()
         .unwrap()
         .iter()
@@ -254,13 +255,13 @@ fn normalize(value: &Value, ports: (u16, u16), started: i64) -> Value {
             other => other,
         }
     }
-    jsrt::json::normalize_numbers(walk(serde_json::from_str(&text).unwrap(), started))
+    jsrt::json::normalize_numbers(walk(ultron_json::from_json_str(&text).unwrap(), started))
 }
 
 fn read(path: &Path) -> Value {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| ultron_json::from_json_str(&t).ok())
         .unwrap_or(Value::Null)
 }
 
@@ -273,8 +274,8 @@ fn request_set(requests: &Value) -> Vec<String> {
         .iter()
         .map(|r| {
             let mut r = r.clone();
-            if r["server"] == "gateway" {
-                r["userAgent"] = Value::Null;
+            if r.at("server").as_str() == Some("gateway") {
+                r.set("userAgent", Value::Null);
             }
             r.to_string()
         })
@@ -286,29 +287,29 @@ fn request_set(requests: &Value) -> Vec<String> {
 #[test]
 fn session_core_model_refresh_matches_typescript() {
     let fixture = fixture();
-    let generated_at = jsrt::date::parse_date(fixture["generatedAt"].as_str().unwrap()).unwrap();
+    let generated_at = jsrt::date::parse_date(fixture.at("generatedAt").as_str().unwrap()).unwrap();
     assert_eq!(ai::model_refresh::builtin_generated_at(), Some(generated_at));
-    let cases = fixture["cases"].as_array().unwrap();
+    let cases = fixture.at("cases").as_array().unwrap();
     assert_eq!(cases.len(), 3);
     for spec in cases {
-        let name = spec["name"].as_str().unwrap();
+        let name = spec.at("name").as_str().unwrap();
         let requests: Requests = Arc::default();
         let ports = servers(generated_at, requests.clone());
         let profile = profile(spec, ports);
         let started = jsrt::date::now_ms();
-        let errors = if spec["network"] == true {
+        let errors = if spec.at("network").as_bool() == Some(true) {
             let errors =
                 model_refresh::refresh_catalogs_from(&profile.env, &format!("http://127.0.0.1:{}", ports.0), true)
                     .unwrap();
-            let map: Map<String, Value> = errors.into_iter().map(|(p, e)| (p, json!(e))).collect();
+            let map: Map = errors.into_iter().map(|(p, e)| (p, json!(e))).collect();
             Value::Object(map)
         } else {
             Value::Null
         };
-        assert_eq!(normalize(&errors, ports, started), spec["errors"], "{name}: errors");
+        assert_eq!(&normalize(&errors, ports, started), spec.at("errors"), "{name}: errors");
         let registry = lane::registry(&profile.env);
-        for (provider, expected) in spec["catalogs"].as_object().unwrap() {
-            let actual = serde_json::to_value(registry.models(provider)).unwrap();
+        for (provider, expected) in spec.at("catalogs").as_object().unwrap() {
+            let actual = ultron_json::JsonEncode::to_json(&registry.models(provider));
             assert_eq!(
                 normalize(&actual, ports, started),
                 jsrt::json::normalize_numbers(expected.clone()),
@@ -318,17 +319,17 @@ fn session_core_model_refresh_matches_typescript() {
         let recorded = Value::Array(requests.lock().unwrap().clone());
         assert_eq!(
             request_set(&normalize(&recorded, ports, started)),
-            request_set(&spec["requests"]),
+            request_set(spec.at("requests")),
             "{name}: requests"
         );
         assert_eq!(
             normalize(&read(&profile.agent.join("models-store.json")), ports, started),
-            jsrt::json::normalize_numbers(spec["storeAfter"].clone()),
+            jsrt::json::normalize_numbers(spec.at("storeAfter").clone()),
             "{name}: models-store.json"
         );
         assert_eq!(
             normalize(&read(&profile.agent.join("auth.json")), ports, started),
-            jsrt::json::normalize_numbers(spec["authAfter"].clone()),
+            jsrt::json::normalize_numbers(spec.at("authAfter").clone()),
             "{name}: auth.json"
         );
     }

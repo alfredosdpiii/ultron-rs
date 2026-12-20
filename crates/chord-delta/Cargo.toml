@@ -1,19 +1,16 @@
 [package]
 name = "ultron-chord-delta"
 version.workspace = true
-description = "Chord delta operations over JSON: validation, application, and the wire codec"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "chord_delta"
 
 [dependencies]
-indexmap = "=2.14.2"
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+ultron_json = { path = "../../libs/ultron_json" }
 
 [lints]
 workspace = true

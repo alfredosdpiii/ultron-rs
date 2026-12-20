@@ -10,6 +10,9 @@
 //! Every wait is on an event (a tick report on a channel, a file, a process ending) with a 120 s hang guard.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+#[macro_use]
+#[path = "common/json_macro.rs"]
+mod json_macro;
 mod agents_support;
 mod common;
 
@@ -23,7 +26,8 @@ use kernel_apis::goal::TaskGoalJobs;
 use kernel_apis::{
     DurableWork, DurableWorkOptions, GoalDriver, GoalJobs, KernelApis, ManualTickClock, SchedulesModule, TaskHost,
 };
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -190,7 +194,7 @@ impl TaskHost for Phased {
         TaskHost::tasks(&self.inner)
     }
     fn spawn(&self, request: &Value, parent: Option<&str>) -> Result<Value, String> {
-        let schedule = request["key"].as_str().is_some_and(|key| key.starts_with("schedule:"));
+        let schedule = request.at("key").as_str().is_some_and(|key| key.starts_with("schedule:"));
         if schedule && self.phase == Phase::Claimed {
             reached(&self.dir, self.phase);
         }
@@ -296,12 +300,12 @@ fn schedule_of(dir: &Path) -> Value {
     FileDocumentStore::new(dir.join("schedules.json"))
         .read()
         .unwrap()
-        .unwrap()["schedules"][0]
+        .unwrap().at("schedules").idx(0)
         .clone()
 }
 
-fn temp() -> (tempfile::TempDir, PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
+fn temp() -> (crate::common::temp::TempDir, PathBuf) {
+    let temp = crate::common::temp::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();
     (temp, dir)
 }
@@ -312,13 +316,13 @@ fn crash_during_firing(test: &str, phase: Phase) {
     run_child_until_killed(test, &format!("{phase:?}"), &dir, "phase");
     let saved = schedule_of(&dir);
     assert_eq!(
-        (&saved["pending_slot"], &saved["last_slot"], &saved["runs"]),
+        (saved.at("pending_slot").as_value(), saved.at("last_slot").as_value(), saved.at("runs").as_value()),
         (&json!(0), &json!(0), &json!(0)),
         "the slot was claimed before the crash: {saved}"
     );
-    let key = format!("schedule:{}:0", saved["id"].as_str().unwrap());
+    let key = format!("schedule:{}:0", saved.at("id").as_str().unwrap());
     let w = worker(&dir, T0 + 10, Phase::None);
-    let admitted_before = w.journal().iter().filter(|t| t["key"] == key.as_str()).count();
+    let admitted_before = w.journal().iter().filter(|t| t.at("key") == key.as_str()).count();
     assert_eq!(
         admitted_before,
         usize::from(phase == Phase::Admitted),
@@ -331,16 +335,16 @@ fn crash_during_firing(test: &str, phase: Phase) {
         "a claimed slot is due at once"
     );
     let report = ticks.recv_timeout(HANG).unwrap().unwrap();
-    let tasks: Vec<Value> = w.journal().into_iter().filter(|t| t["key"] == key.as_str()).collect();
+    let tasks: Vec<Value> = w.journal().into_iter().filter(|t| t.at("key") == key.as_str()).collect();
     assert_eq!(tasks.len(), 1, "the slot ran exactly once: {tasks:?}");
     assert_eq!(
         report,
-        json!({"fired": [{"schedule_id": saved["id"], "slot": 0, "task_id": tasks[0]["id"], "skipped": 0}], "failed": []})
+        json!({"fired": [{"schedule_id": saved.at("id"), "slot": 0, "task_id": tasks[0].at("id"), "skipped": 0}], "failed": []})
     );
     let recorded = schedule_of(&dir);
     assert_eq!(
-        (&recorded["pending_slot"], &recorded["runs"], &recorded["last_task_id"]),
-        (&Value::Null, &json!(1), &tasks[0]["id"])
+        (recorded.at("pending_slot").as_value(), recorded.at("runs").as_value(), recorded.at("last_task_id").as_value()),
+        (&Value::Null, &json!(1), tasks[0].at("id").as_value())
     );
     work.close();
     w.agents.close();
@@ -382,9 +386,9 @@ fn acceptance_a23_durable_missed_fires_while_down_coalesce_and_fire_on_their_own
         &dir,
         "ready",
     );
-    let first: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ready")).unwrap()).unwrap();
-    let id = first["fired"][0]["schedule_id"].as_str().unwrap().to_string();
-    assert_eq!(first["fired"][0]["slot"], 0);
+    let first: Value = ultron_json::parse(&std::fs::read_to_string(dir.join("ready")).unwrap()).unwrap();
+    let id = first.at("fired").idx(0).at("schedule_id").as_str().unwrap().to_string();
+    assert_eq!(first.at("fired").idx(0).at("slot"), 0);
 
     let w = worker(&dir, T0 + 5500, Phase::None);
     let (work, ticks) = w.open();
@@ -394,15 +398,15 @@ fn acceptance_a23_durable_missed_fires_while_down_coalesce_and_fire_on_their_own
         "recomputed from the durable schedule"
     );
     let report = ticks.recv_timeout(HANG).unwrap().unwrap();
-    assert_eq!(report["fired"][0]["slot"], 5);
-    assert_eq!(report["fired"][0]["skipped"], 4);
-    assert_eq!(report["failed"], json!([]));
+    assert_eq!(report.at("fired").idx(0).at("slot"), 5);
+    assert_eq!(report.at("fired").idx(0).at("skipped"), 4);
+    assert_eq!(report.at("failed"), json!([]));
     let saved = schedule_of(&dir);
     assert_eq!(
-        (&saved["runs"], &saved["last_slot"], &saved["skipped_total"]),
+        (saved.at("runs").as_value(), saved.at("last_slot").as_value(), saved.at("skipped_total").as_value()),
         (&json!(2), &json!(5), &json!(4))
     );
-    let keys: Vec<Value> = w.journal().iter().map(|t| t["key"].clone()).collect();
+    let keys: Vec<Value> = w.journal().iter().map(|t| t.at("key").clone()).collect();
     assert_eq!(
         keys,
         vec![json!(format!("schedule:{id}:0")), json!(format!("schedule:{id}:5"))]
@@ -410,7 +414,7 @@ fn acceptance_a23_durable_missed_fires_while_down_coalesce_and_fire_on_their_own
     // The next slot fires when the clock reaches it.
     w.clock.set(T0 + 6000);
     work.wake();
-    assert_eq!(ticks.recv_timeout(HANG).unwrap().unwrap()["fired"][0]["slot"], 6);
+    assert_eq!(ticks.recv_timeout(HANG).unwrap().unwrap().at("fired").idx(0).at("slot"), 6);
     work.close();
     w.agents.close();
 }
@@ -438,14 +442,14 @@ fn acceptance_a23_durable_the_session_goal_keeps_its_checks_and_runs_on_after_th
         &dir,
         "ready",
     );
-    let before: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ready")).unwrap()).unwrap();
-    let goal_id = before["goal"]["id"].as_str().unwrap().to_string();
-    let first_job = before["goal"]["job"].clone();
+    let before: Value = ultron_json::parse(&std::fs::read_to_string(dir.join("ready")).unwrap()).unwrap();
+    let goal_id = before.at("goal").at("id").as_str().unwrap().to_string();
+    let first_job = before.at("goal").at("job").clone();
     assert_eq!(
         (
-            &before["goal"]["status"],
-            &before["goal"]["runs"],
-            &before["check"]["exit_code"]
+            before.at("goal").at("status").as_value(),
+            before.at("goal").at("runs").as_value(),
+            before.at("check").at("exit_code").as_value()
         ),
         (&json!("active"), &json!(1), &json!(1))
     );
@@ -455,25 +459,25 @@ fn acceptance_a23_durable_the_session_goal_keeps_its_checks_and_runs_on_after_th
     let goal = work.recovered().goal.clone().unwrap();
     // The run the kill interrupted is followed by the next one; the goal stays active with its checks.
     assert_eq!(
-        (&goal["id"], &goal["status"], &goal["revision"], &goal["runs"]),
+        (goal.at("id").as_value(), goal.at("status").as_value(), goal.at("revision").as_value(), goal.at("runs").as_value()),
         (&json!(goal_id), &json!("active"), &json!(2), &json!(2))
     );
     assert_eq!(
-        (&goal["checks"], &goal["stuck"], &goal["last_check"]["exit_code"]),
+        (goal.at("checks").as_value(), goal.at("stuck").as_value(), goal.at("last_check").at("exit_code").as_value()),
         (&json!(1), &json!(1), &json!(1))
     );
     assert_eq!(
-        goal["last_answer"],
+        goal.at("last_answer"),
         "The previous run was interrupted when Ultron restarted; continue from the goal's state and the files."
     );
-    assert_ne!(goal["job"], first_job);
+    assert_ne!(goal.at("job"), first_job);
     let journal = w.journal();
     let state_of = |key: String| {
         journal
             .iter()
-            .filter(|t| t["key"] == key.as_str())
+            .filter(|t| t.at("key") == key.as_str())
             .map(|t| match t.get("result") {
-                Some(result) => result["status"].clone(),
+                Some(result) => result.at("status").clone(),
                 None => json!("live"),
             })
             .collect::<Vec<_>>()
@@ -483,9 +487,9 @@ fn acceptance_a23_durable_the_session_goal_keeps_its_checks_and_runs_on_after_th
     assert_eq!(journal.len(), 2);
     // Progress goes on from the recorded state: the same failure again counts as the second in a row.
     let check = w.goal.handle_request("goal.check", &Map::new(), "main").unwrap();
-    assert_eq!(check["exit_code"], 1);
+    assert_eq!(check.at("exit_code"), 1);
     let goal = w.goal.get().unwrap().unwrap();
-    assert_eq!((&goal["checks"], &goal["stuck"]), (&json!(2), &json!(1 + 1)));
+    assert_eq!((goal.at("checks").as_value(), goal.at("stuck").as_value()), (&json!(2), &json!(1 + 1)));
     work.close();
     w.agents.close();
 }
@@ -502,22 +506,22 @@ fn acceptance_a23_durable_a_goal_run_admitted_before_the_crash_is_adopted_not_st
         &dir,
         "phase",
     );
-    let saved = FileDocumentStore::new(dir.join("goal.json")).read().unwrap().unwrap()["goal"].clone();
+    let saved = FileDocumentStore::new(dir.join("goal.json")).read().unwrap().unwrap().at("goal").clone();
     assert_eq!(
-        (&saved["status"], &saved["runs"], &saved["job"]),
+        (saved.at("status").as_value(), saved.at("runs").as_value(), saved.at("job").as_value()),
         (&json!("active"), &json!(1), &Value::Null),
         "the run was written, its task not yet"
     );
-    let goal_id = saved["id"].as_str().unwrap().to_string();
+    let goal_id = saved.at("id").as_str().unwrap().to_string();
     let w = worker(&dir, T0, Phase::None);
     let (work, _ticks) = w.open();
     let goal = work.recovered().goal.clone().unwrap();
     let journal = w.journal();
-    let keys: Vec<Value> = journal.iter().map(|t| t["key"].clone()).collect();
+    let keys: Vec<Value> = journal.iter().map(|t| t.at("key").clone()).collect();
     // Run 1's task was adopted (and, interrupted by the kill, followed by run 2): one task per run.
     assert_eq!(keys, vec![json!(format!("{goal_id}:1")), json!(format!("{goal_id}:2"))]);
-    assert_eq!((&goal["status"], &goal["runs"]), (&json!("active"), &json!(2)));
-    assert_eq!(goal["job"], journal[1]["id"]);
+    assert_eq!((goal.at("status").as_value(), goal.at("runs").as_value()), (&json!("active"), &json!(2)));
+    assert_eq!(goal.at("job"), journal[1].at("id"));
     work.close();
     w.agents.close();
 }
@@ -545,7 +549,7 @@ fn acceptance_a23_durable_work_wiring_drives_schedules_goal_and_jobs_like_the_co
     let k = kernel(&first);
     ok(&k, "s = await schedules.create('identity@1', {'n': 1}, 1000)");
     let fired = ticks.recv_timeout(HANG).unwrap().unwrap();
-    assert_eq!(fired["fired"][0]["slot"], 0, "fired by the tick, not by a request");
+    assert_eq!(fired.at("fired").idx(0).at("slot"), 0, "fired by the tick, not by a request");
     assert_eq!(
         ok(
             &k,
@@ -563,10 +567,10 @@ fn acceptance_a23_durable_work_wiring_drives_schedules_goal_and_jobs_like_the_co
     let (work, ticks) = second.open();
     let recovered = work.recovered().clone();
     assert_eq!(recovered.next_fire, Some(T0 + 1000));
-    assert_eq!(recovered.goal.as_ref().unwrap()["status"], "active");
-    assert_eq!(recovered.goal.as_ref().unwrap()["runs"], 2);
-    assert_eq!(recovered.jobs[0]["status"], "running");
-    assert_eq!(ticks.recv_timeout(HANG).unwrap().unwrap()["fired"][0]["slot"], 1);
+    assert_eq!(recovered.goal.as_ref().unwrap().at("status"), "active");
+    assert_eq!(recovered.goal.as_ref().unwrap().at("runs"), 2);
+    assert_eq!(recovered.jobs[0].at("status"), "running");
+    assert_eq!(ticks.recv_timeout(HANG).unwrap().unwrap().at("fired").idx(0).at("slot"), 1);
     let k = kernel(&second);
     assert_eq!(
         ok(&k, "[(x['runs'], x['last_slot']) for x in await schedules.list()]"),

@@ -4,16 +4,17 @@
 fn segments(path: &str, allow_above_root: bool) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                if parts.last().is_some_and(|p| *p != "..") {
-                    parts.pop();
-                } else if allow_above_root {
-                    parts.push("..");
-                }
-            }
-            s => parts.push(s),
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment != ".." {
+            parts.push(segment);
+            continue;
+        }
+        if parts.last().is_some_and(|prev| *prev != "..") {
+            parts.pop();
+        } else if allow_above_root {
+            parts.push("..");
         }
     }
     parts.join("/")
@@ -144,6 +145,7 @@ mod tests {
         assert_eq!(normalize("/a/./b/../c/"), "/a/c/");
         assert_eq!(normalize("../a/.."), "..");
         assert_eq!(normalize("/../a"), "/a");
+
         assert_eq!(join(&["/a", "", "b/", "../c"]), "/a/c");
         assert_eq!(join(&["", ""]), ".");
         assert_eq!(join(&["/agent/", "autoreview"]), "/agent/autoreview");
@@ -153,10 +155,12 @@ mod tests {
         assert_eq!(join(&["a", ".."]), ".");
         assert_eq!(join(&["a/", ""]), "a/");
         assert_eq!(join(&["x/./", "./"]), "x/");
+
         assert_eq!(resolve("/a/b", "../c/./d/"), "/a/c/d");
         assert_eq!(resolve("/a", "/x/../y"), "/y");
         assert_eq!(resolve("/", "../.."), "/");
         assert_eq!(resolve(".", "a/../../b/"), "../b");
+
         assert_eq!(dirname("/a/b/c/"), "/a/b");
         assert_eq!(dirname("/a"), "/");
         assert_eq!(dirname("a"), ".");
@@ -169,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn normalize_path_expands_home_and_file_urls() {
+    fn expands_home_urls() {
         assert_eq!(normalize_path("~", "/h"), "/h");
         assert_eq!(normalize_path("~/x/", "/h"), "/h/x/");
         assert_eq!(normalize_path("~x", "/h"), "~x");

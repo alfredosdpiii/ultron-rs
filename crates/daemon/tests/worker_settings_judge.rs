@@ -2,18 +2,19 @@
 //! key is checked, saved in the global settings (never the project's) and applies to the next `judge.decide` (the
 //! memory backend to the next session); null clears it.
 
+use crate::common::JsonExt;
 use config::settings::SettingsManager;
 use daemon::worker_settings::{self, Applied};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn saved(agent: &std::path::Path) -> Value {
-    serde_json::from_str::<Value>(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap()["judge"]
+    ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap().at("judge")
         .clone()
 }
 
 #[test]
 fn daemon_worker_settings_judge_keys_are_saved_globally_and_checked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
@@ -103,7 +104,7 @@ fn daemon_worker_settings_judge_keys_are_saved_globally_and_checked() {
 
 #[test]
 fn daemon_worker_settings_judge_jev_price_is_saved_globally_and_checked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
@@ -132,14 +133,14 @@ fn daemon_worker_settings_judge_jev_price_is_saved_globally_and_checked() {
 
 #[test]
 fn daemon_worker_settings_memory_backend_is_saved_globally_and_checked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
     let mut settings = SettingsManager::create(&cwd, &agent, true);
     let mut apply = |key: &str, value: Value| worker_settings::apply(&mut settings, key, &value, None);
     let memory = |agent: &std::path::Path| {
-        serde_json::from_str::<Value>(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap()["memory"]
+        ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap().at("memory")
             .clone()
     };
     assert_eq!(
@@ -149,7 +150,7 @@ fn daemon_worker_settings_memory_backend_is_saved_globally_and_checked() {
     assert_eq!(memory(&agent), json!({"backend": "memorantado"}));
     assert_eq!(
         apply("memory.backend", json!("redis")).unwrap_err(),
-        "memory.backend must be one of: memorantado, hindsight"
+        "memory.backend must be one of: memory-log, memorantado, hindsight"
     );
     apply("memory.backend", Value::Null).unwrap();
     assert_eq!(memory(&agent), json!({}));
@@ -158,14 +159,14 @@ fn daemon_worker_settings_memory_backend_is_saved_globally_and_checked() {
 
 #[test]
 fn daemon_worker_settings_result_footer_is_saved_globally_and_checked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(cwd.join(".pi")).unwrap();
     let mut settings = SettingsManager::create(&cwd, &agent, true);
     let mut apply = |key: &str, value: Value| worker_settings::apply(&mut settings, key, &value, None);
     let rlm = |agent: &std::path::Path| {
-        serde_json::from_str::<Value>(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap()["rlm"]
+        ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap().at("rlm")
             .clone()
     };
     assert_eq!(apply("rlm.resultFooter", json!(true)).unwrap().0, Applied::Restart);
@@ -175,6 +176,6 @@ fn daemon_worker_settings_result_footer_is_saved_globally_and_checked() {
         "rlm.resultFooter must be true or false"
     );
     apply("rlm.resultFooter", Value::Null).unwrap();
-    assert_eq!(rlm(&agent)["resultFooter"], Value::Null);
+    assert_eq!(rlm(&agent).at("resultFooter"), &Value::Null);
     assert!(!cwd.join(".pi/settings.json").exists());
 }

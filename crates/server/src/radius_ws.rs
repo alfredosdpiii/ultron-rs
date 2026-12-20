@@ -1,24 +1,35 @@
-//! The Radius relay's WebSocket client, as the TypeScript relay uses undici's `WebSocket`: an HTTP/1.1 upgrade
-//! (`ws:`/`wss:` over reqwest, no proxy, no extensions) offering one subprotocol and an `authorization` header, then
-//! RFC 6455 messages ([`websocket`]). Every handshake failure (refused, a status other than 101, a wrong
-//! `Sec-WebSocket-Accept`, a missing or different subprotocol) is undici's detail-less failure, which the relay
-//! reports as `Radius WebSocket connection failed`. A connection lost without a close frame is an error event
-//! (undici's), then a 1006 closure. Pings are answered; sends go through one ordered writer with the relay's
-//! pending-byte limit (`OrderedWebSocketWriter`).
+//! The Radius relay's WebSocket client: an HTTP/1.1 upgrade (`ws:`/`wss:` over `ultron_http`, no proxy, no
+//! extensions) offering one subprotocol and an `authorization` header, then RFC 6455 messages ([`websocket`]). Every
+//! handshake failure (refused, a status other than 101, a wrong `Sec-WebSocket-Accept`, a missing or different
+//! subprotocol) is reported as `Radius WebSocket connection failed`. A connection lost without a close frame produces
+//! an error event followed by a 1006 closure. Pings are answered; sends go through one ordered writer with the
+//! relay's pending-byte limit (`OrderedWebSocketWriter`).
 
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::sync::mpsc;
+
+use tls_crypto_shim::{TlsContext, TlsMode, TlsStream, min_version};
+use ultron_async::channel::{OneshotReceiver, OneshotSender, Receiver, Sender, oneshot_channel, unbounded_channel};
+use ultron_http::{Request, Url, codec};
 use websocket::{ClientHandshake, Message, MessageDecoder, encode_message};
 
-/// `webSocketError` for an undici error event without details.
+/// Error message for a failed or dropped WebSocket connection without details.
 pub const CONNECTION_FAILED: &str = "Radius WebSocket connection failed";
 /// The largest message the relay reads (a protocol frame plus the data envelope, generously).
 const MAX_MESSAGE: usize = protocol::DEFAULT_MAX_FRAME_LENGTH * 4;
 /// How long the writer has to put a close frame on the wire after the socket is closed.
 const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_BUFFER_BYTES: usize = 64 * 1024;
+const TLS_POLL_TIMEOUT: Duration = Duration::from_millis(5);
+const MAX_HANDSHAKE_HEAD_BYTES: usize = 64 * 1024;
+const CLOSE_CODE_NORMAL: u16 = 1000;
+const CLOSE_CODE_PROTOCOL_ERROR: u16 = 1002;
+const CLOSE_CODE_NO_STATUS: u16 = 1005;
+const CLOSE_CODE_ABNORMAL: u16 = 1006;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WsEvent {
@@ -33,9 +44,6 @@ pub enum WsEvent {
     Error(String),
 }
 
-trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
-
 enum Out {
     Message(Message, usize),
     Close(u16, String),
@@ -45,7 +53,7 @@ enum Out {
 /// or `max_pending` bytes are waiting.
 #[derive(Clone)]
 pub struct WsWriter {
-    tx: mpsc::UnboundedSender<Out>,
+    tx: mpsc::Sender<Out>,
     closed: Arc<AtomicBool>,
     pending: Arc<AtomicUsize>,
     max_pending: usize,
@@ -87,92 +95,56 @@ impl WsWriter {
     }
 }
 
-/// An open socket: its writer, its event reader, and the writer task to wait for on shutdown.
+/// An open socket: its writer, its event reader, and a signal that fires once the writer finishes flushing.
 pub struct WsConnection {
     pub writer: WsWriter,
     pub reader: WsReader,
-    writer_task: tokio::task::JoinHandle<()>,
+    writer_done: OneshotReceiver<()>,
 }
 
 impl WsConnection {
     /// Wait (bounded) for the writer to put everything queued, a close frame included, on the wire.
     pub async fn finish(self) {
-        drop(self.reader);
         let WsConnection {
-            writer, writer_task, ..
+            writer,
+            reader,
+            writer_done,
         } = self;
+        drop(reader);
         drop(writer);
-        let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, writer_task).await;
+        let _ = writer_done.await;
     }
 }
 
 pub struct WsReader {
-    read: ReadHalf<Box<dyn Io>>,
-    decoder: MessageDecoder,
-    queued: std::collections::VecDeque<Message>,
-    writer: WsWriter,
-    /// The close event was delivered; nothing follows it.
+    events: Receiver<WsEvent>,
     done: bool,
-    /// The error event was delivered; the close event (1006) follows.
-    failed: bool,
 }
 
 impl WsReader {
     /// The next event; after the close event, it repeats.
     pub async fn next(&mut self) -> WsEvent {
-        if self.failed || self.done {
-            self.done = true;
-            self.failed = false;
-            return WsEvent::Closed {
-                code: 1006,
-                reason: String::new(),
-            };
+        if self.done {
+            return abnormal_close();
         }
-        let mut buffer = vec![0u8; 64 * 1024];
-        loop {
-            if let Some(event) = self.pop_queued_event() {
-                return event;
+        match self.events.recv().await {
+            Some(event @ WsEvent::Closed { .. }) => {
+                self.done = true;
+                event
             }
-            let read = match self.read.read(&mut buffer).await {
-                Ok(0) | Err(_) => return self.fail(),
-                Ok(n) => n,
-            };
-            match self.decoder.push(&buffer[..read]) {
-                Ok(messages) => self.queued.extend(messages),
-                Err(_) => {
-                    self.writer.close_socket(1002, "");
-                    return self.fail();
-                }
+            Some(event) => event,
+            None => {
+                self.done = true;
+                abnormal_close()
             }
         }
     }
+}
 
-    fn pop_queued_event(&mut self) -> Option<WsEvent> {
-        while let Some(message) = self.queued.pop_front() {
-            match message {
-                Message::Text(text) => return Some(WsEvent::Text(text)),
-                Message::Binary(bytes) => return Some(WsEvent::Binary(bytes)),
-                Message::Ping(payload) => self.writer.control(Message::Pong(payload)),
-                Message::Pong(_) => {}
-                Message::Close(code, reason) => {
-                    if !self.writer.closed.load(Ordering::SeqCst) {
-                        self.writer.close_socket(code.unwrap_or(1000), "");
-                    }
-                    self.done = true;
-                    return Some(WsEvent::Closed {
-                        code: code.unwrap_or(1005),
-                        reason,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    fn fail(&mut self) -> WsEvent {
-        self.failed = true;
-        self.writer.close();
-        WsEvent::Error(CONNECTION_FAILED.into())
+fn abnormal_close() -> WsEvent {
+    WsEvent::Closed {
+        code: CLOSE_CODE_ABNORMAL,
+        reason: String::new(),
     }
 }
 
@@ -183,82 +155,374 @@ pub async fn connect(
     authorization: &str,
     max_pending: usize,
 ) -> Result<WsConnection, String> {
-    let fail = |_| CONNECTION_FAILED.to_string();
-    let mut http = reqwest::Url::parse(url).map_err(fail)?;
-    let scheme = match http.scheme() {
+    let http_url = to_http_url(url)?;
+    let parsed = Url::parse(&http_url).map_err(|_| CONNECTION_FAILED.to_string())?;
+    let handshake = ClientHandshake::new(Some(protocol));
+    let wire = build_upgrade_request(&http_url, authorization, &handshake)?;
+
+    let (ready_tx, ready_rx) = oneshot_channel();
+    let spawned = std::thread::Builder::new()
+        .name("radius-ws-connect".into())
+        .spawn(move || run_connect(parsed, wire, handshake, max_pending, ready_tx));
+    if spawned.is_err() {
+        return Err(CONNECTION_FAILED.into());
+    }
+    ready_rx
+        .await
+        .unwrap_or_else(|| Err(CONNECTION_FAILED.into()))
+}
+
+fn to_http_url(url: &str) -> Result<String, String> {
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| CONNECTION_FAILED.to_string())?;
+    let mapped = match scheme.to_ascii_lowercase().as_str() {
         "ws" => "http",
         "wss" => "https",
         _ => return Err(CONNECTION_FAILED.into()),
     };
-    http.set_scheme(scheme).map_err(|_| CONNECTION_FAILED.to_string())?;
-    let handshake = ClientHandshake::new(Some(protocol));
-    let client = reqwest::Client::builder()
-        .http1_only()
-        .no_proxy()
-        .build()
-        .map_err(|_| CONNECTION_FAILED.to_string())?;
-    let mut request = client.get(http).header("authorization", authorization);
+    Ok(format!("{mapped}://{rest}"))
+}
+
+fn build_upgrade_request(
+    http_url: &str,
+    authorization: &str,
+    handshake: &ClientHandshake,
+) -> Result<Vec<u8>, String> {
+    let mut request = Request::get(http_url).map_err(|_| CONNECTION_FAILED.to_string())?;
+    request.headers.insert("authorization", authorization);
     for (name, value) in handshake.request_headers() {
-        request = request.header(name, value);
+        request.headers.insert(name, &value);
     }
-    let response = request.send().await.map_err(|_| CONNECTION_FAILED.to_string())?;
-    let header = |name: &str| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
+    Ok(codec::write_request(&request))
+}
+
+fn run_connect(
+    url: Url,
+    wire: Vec<u8>,
+    handshake: ClientHandshake,
+    max_pending: usize,
+    ready_tx: OneshotSender<Result<WsConnection, String>>,
+) {
+    let Ok(tcp) = TcpStream::connect((url.host.as_str(), url.port)) else {
+        let _ = ready_tx.send(Err(CONNECTION_FAILED.into()));
+        return;
     };
-    if !handshake.accepted(response.status().as_u16(), &header) {
+    if url.is_tls() {
+        connect_tls(tcp, &wire, &handshake, max_pending, ready_tx);
+    } else {
+        let result = connect_plain(tcp, &wire, &handshake, max_pending);
+        let _ = ready_tx.send(result);
+    }
+}
+
+fn perform_handshake<S: Read + Write>(
+    stream: &mut S,
+    wire: &[u8],
+    handshake: &ClientHandshake,
+) -> Result<Vec<u8>, String> {
+    stream.write_all(wire).map_err(|_| CONNECTION_FAILED.to_string())?;
+    stream.flush().map_err(|_| CONNECTION_FAILED.to_string())?;
+
+    let mut head_bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let (head_block, leftover) = loop {
+        if let Some((block, rest)) = codec::take_header_block(&head_bytes) {
+            break (block.to_vec(), rest.to_vec());
+        }
+        if head_bytes.len() > MAX_HANDSHAKE_HEAD_BYTES {
+            return Err(CONNECTION_FAILED.into());
+        }
+        let read = match stream.read(&mut chunk) {
+            Ok(0) => return Err(CONNECTION_FAILED.into()),
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(CONNECTION_FAILED.into()),
+        };
+        head_bytes.extend_from_slice(&chunk[..read]);
+    };
+
+    let (_, status, headers) = codec::parse_head(&head_block).map_err(|_| CONNECTION_FAILED.to_string())?;
+    let header = |name: &str| headers.get(name).map(str::to_string);
+    if !handshake.accepted(status.0, &header) {
         return Err(CONNECTION_FAILED.into());
     }
-    let upgraded = response.upgrade().await.map_err(|_| CONNECTION_FAILED.to_string())?;
-    let io: Box<dyn Io> = Box::new(upgraded);
-    let (read, write) = tokio::io::split(io);
-    let (tx, rx) = mpsc::unbounded_channel();
+    Ok(leftover)
+}
+
+fn connect_plain(
+    mut stream: TcpStream,
+    wire: &[u8],
+    handshake: &ClientHandshake,
+    max_pending: usize,
+) -> Result<WsConnection, String> {
+    let leftover = perform_handshake(&mut stream, wire, handshake)?;
+    let write_stream = stream.try_clone().map_err(|_| CONNECTION_FAILED.to_string())?;
+    let (writer, out_rx) = make_writer(max_pending);
+    let (event_tx, event_rx) = unbounded_channel();
+    let (done_tx, done_rx) = oneshot_channel();
+
+    let writer_pending = writer.pending.clone();
+    std::thread::Builder::new()
+        .name("radius-ws-writer".into())
+        .spawn(move || plain_write_loop(write_stream, out_rx, writer_pending, done_tx))
+        .map_err(|_| CONNECTION_FAILED.to_string())?;
+
+    let reader_writer = writer.clone();
+    std::thread::Builder::new()
+        .name("radius-ws-reader".into())
+        .spawn(move || plain_read_loop(stream, leftover, reader_writer, event_tx))
+        .map_err(|_| CONNECTION_FAILED.to_string())?;
+
+    Ok(WsConnection {
+        writer,
+        reader: WsReader {
+            events: event_rx,
+            done: false,
+        },
+        writer_done: done_rx,
+    })
+}
+
+fn open_tls_stream(
+    tcp: TcpStream,
+    wire: &[u8],
+    handshake: &ClientHandshake,
+) -> Result<(TlsStream<TcpStream>, Vec<u8>), String> {
+    let mut context = TlsContext::new(TlsMode::Client, min_version())
+        .map_err(|_| CONNECTION_FAILED.to_string())?;
+    context
+        .verify_server_certificates()
+        .map_err(|_| CONNECTION_FAILED.to_string())?;
+
+    let tcp_ctrl = tcp.try_clone().map_err(|_| CONNECTION_FAILED.to_string())?;
+    let mut tls = TlsStream::client_connect(&context, tcp)
+        .map_err(|_| CONNECTION_FAILED.to_string())?;
+    let leftover = perform_handshake(&mut tls, wire, handshake)?;
+    let _ = tcp_ctrl.set_read_timeout(Some(TLS_POLL_TIMEOUT));
+
+    Ok((tls, leftover))
+}
+
+fn connect_tls(
+    tcp: TcpStream,
+    wire: &[u8],
+    handshake: &ClientHandshake,
+    max_pending: usize,
+    ready_tx: OneshotSender<Result<WsConnection, String>>,
+) {
+    let (tls, leftover) = match open_tls_stream(tcp, wire, handshake) {
+        Ok(opened) => opened,
+        Err(error) => {
+            let _ = ready_tx.send(Err(error));
+            return;
+        }
+    };
+
+    let (writer, out_rx) = make_writer(max_pending);
+    let (event_tx, event_rx) = unbounded_channel();
+    let (done_tx, done_rx) = oneshot_channel();
+    let connection = WsConnection {
+        writer: writer.clone(),
+        reader: WsReader {
+            events: event_rx,
+            done: false,
+        },
+        writer_done: done_rx,
+    };
+    if ready_tx.send(Ok(connection)).is_err() {
+        return;
+    }
+    tls_io_loop(tls, leftover, writer, out_rx, event_tx, done_tx);
+}
+
+fn make_writer(max_pending: usize) -> (WsWriter, mpsc::Receiver<Out>) {
+    let (tx, rx) = mpsc::channel();
     let writer = WsWriter {
         tx,
         closed: Arc::new(AtomicBool::new(false)),
         pending: Arc::new(AtomicUsize::new(0)),
         max_pending,
     };
-    let writer_task = tokio::spawn(write_loop(write, rx, writer.pending.clone()));
-    Ok(WsConnection {
-        reader: WsReader {
-            read,
-            decoder: MessageDecoder::client(MAX_MESSAGE),
-            queued: Default::default(),
-            writer: writer.clone(),
-            done: false,
-            failed: false,
-        },
-        writer,
-        writer_task,
-    })
+    (writer, rx)
 }
 
-async fn write_loop(
-    mut write: WriteHalf<Box<dyn Io>>,
-    mut rx: mpsc::UnboundedReceiver<Out>,
+fn write_outbound<S: Write>(stream: &mut S, out: Out, pending: &AtomicUsize) -> bool {
+    match out {
+        Out::Message(message, bytes) => {
+            let frame = encode_message(&message, Some(jsrt::random::bytes::<4>()));
+            let written = stream.write_all(&frame);
+            pending.fetch_sub(bytes, Ordering::SeqCst);
+            written.is_ok()
+        }
+        Out::Close(code, reason) => {
+            let close = Message::Close(Some(code), reason);
+            let frame = encode_message(&close, Some(jsrt::random::bytes::<4>()));
+            let _ = stream.write_all(&frame);
+            let _ = stream.flush();
+            false
+        }
+    }
+}
+
+fn plain_write_loop(
+    mut stream: TcpStream,
+    rx: mpsc::Receiver<Out>,
     pending: Arc<AtomicUsize>,
+    done_tx: OneshotSender<()>,
 ) {
-    while let Some(out) = rx.recv().await {
-        match out {
-            Out::Message(message, bytes) => {
-                let frame = encode_message(&message, Some(jsrt::random::bytes::<4>()));
-                let written = write.write_all(&frame).await;
-                pending.fetch_sub(bytes, Ordering::SeqCst);
-                if written.is_err() {
+    let _ = stream.set_write_timeout(Some(CLOSE_FLUSH_TIMEOUT));
+    while let Ok(out) = rx.recv() {
+        if !write_outbound(&mut stream, out, &pending) {
+            break;
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = done_tx.send(());
+}
+
+fn handle_decoded_message(
+    message: Message,
+    writer: &WsWriter,
+    events: &Sender<WsEvent>,
+) -> bool {
+    match message {
+        Message::Text(text) => events.send(WsEvent::Text(text)).is_ok(),
+        Message::Binary(bytes) => events.send(WsEvent::Binary(bytes)).is_ok(),
+        Message::Ping(payload) => {
+            writer.control(Message::Pong(payload));
+            true
+        }
+        Message::Pong(_) => true,
+        Message::Close(code, reason) => {
+            if !writer.closed.load(Ordering::SeqCst) {
+                writer.close_socket(code.unwrap_or(CLOSE_CODE_NORMAL), "");
+            }
+            let _ = events.send(WsEvent::Closed {
+                code: code.unwrap_or(CLOSE_CODE_NO_STATUS),
+                reason,
+            });
+            false
+        }
+    }
+}
+
+fn handle_decoded_messages(
+    messages: Vec<Message>,
+    writer: &WsWriter,
+    events: &Sender<WsEvent>,
+) -> bool {
+    for message in messages {
+        if !handle_decoded_message(message, writer, events) {
+            return false;
+        }
+    }
+    true
+}
+
+fn feed_chunk(
+    decoder: &mut MessageDecoder,
+    chunk: &[u8],
+    writer: &WsWriter,
+    events: &Sender<WsEvent>,
+) -> bool {
+    match decoder.push(chunk) {
+        Ok(messages) => handle_decoded_messages(messages, writer, events),
+        Err(_) => {
+            writer.close_socket(CLOSE_CODE_PROTOCOL_ERROR, "");
+            writer.close();
+            let _ = events.send(WsEvent::Error(CONNECTION_FAILED.into()));
+            false
+        }
+    }
+}
+
+fn plain_read_loop(
+    mut stream: TcpStream,
+    leftover: Vec<u8>,
+    writer: WsWriter,
+    events: Sender<WsEvent>,
+) {
+    let mut decoder = MessageDecoder::client(MAX_MESSAGE);
+    if !leftover.is_empty() && !feed_chunk(&mut decoder, &leftover, &writer, &events) {
+        return;
+    }
+    let mut buffer = vec![0u8; READ_BUFFER_BYTES];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => {
+                writer.close();
+                let _ = events.send(WsEvent::Error(CONNECTION_FAILED.into()));
+                break;
+            }
+            Ok(count) => {
+                if !feed_chunk(&mut decoder, &buffer[..count], &writer, &events) {
                     break;
                 }
             }
-            Out::Close(code, reason) => {
-                let frame = encode_message(&Message::Close(Some(code), reason), Some(jsrt::random::bytes::<4>()));
-                let _ = write.write_all(&frame).await;
-                let _ = write.flush().await;
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => {
+                writer.close();
+                let _ = events.send(WsEvent::Error(CONNECTION_FAILED.into()));
                 break;
             }
         }
     }
-    let _ = write.shutdown().await;
+}
+
+fn drain_tls_writes(
+    tls: &mut TlsStream<TcpStream>,
+    rx: &mpsc::Receiver<Out>,
+    pending: &AtomicUsize,
+) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(out) => {
+                if !write_outbound(tls, out, pending) {
+                    return false;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+fn tls_io_loop(
+    mut tls: TlsStream<TcpStream>,
+    leftover: Vec<u8>,
+    writer: WsWriter,
+    out_rx: mpsc::Receiver<Out>,
+    events: Sender<WsEvent>,
+    done_tx: OneshotSender<()>,
+) {
+    let mut decoder = MessageDecoder::client(MAX_MESSAGE);
+    let mut open = leftover.is_empty() || feed_chunk(&mut decoder, &leftover, &writer, &events);
+    let mut buffer = vec![0u8; READ_BUFFER_BYTES];
+    while open {
+        if !drain_tls_writes(&mut tls, &out_rx, &writer.pending) {
+            break;
+        }
+        match tls.read(&mut buffer) {
+            Ok(0) => {
+                writer.close();
+                let _ = events.send(WsEvent::Error(CONNECTION_FAILED.into()));
+                open = false;
+            }
+            Ok(count) => {
+                open = feed_chunk(&mut decoder, &buffer[..count], &writer, &events);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(_) => {
+                writer.close();
+                let _ = events.send(WsEvent::Error(CONNECTION_FAILED.into()));
+                open = false;
+            }
+        }
+    }
+    let _ = drain_tls_writes(&mut tls, &out_rx, &writer.pending);
+    let _ = tls.shutdown();
+    let _ = done_tx.send(());
 }

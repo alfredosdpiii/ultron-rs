@@ -2,7 +2,8 @@
 //! JSON, queue and operation changes) and the commands it sends ([`LaneCommand`]). The TUI never links the engine;
 //! the composition root receives its commands and sends its events.
 
-use serde_json::Value;
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 
 /// A model the session can switch to (`ModelSummary`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -209,7 +210,7 @@ pub enum LoginStep {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaneEvent {
     /// `<agentDir>/keybindings.json` read again (`/reload`): the user bindings every key manager resolves.
-    Keybindings(tui::UserBindings),
+    Keybindings(tui::keybindings::UserBindings),
     /// A session was opened (startup, `/new`, `/clear`, resume).
     Opened(SessionOpened),
     /// The opened session's lane entries on its branch (format-4 entries: messages, compactions with their retained
@@ -325,7 +326,7 @@ pub enum LaneEvent {
     /// A step of subscription login `id` ([`LaneCommand::OAuthLogin`]; the flow runs in the client process).
     Login(u64, LoginStep),
     /// What `/changelog` shows, lexed off the UI thread ([`crate::changelog::changelog_tokens`]).
-    Changelog(Vec<tui::Token>),
+    Changelog(Vec<tui::markdown::Token>),
     /// The models the session can use now (after a login or logout).
     Catalog(Vec<ModelInfo>),
     /// The model catalogs refreshed ([`LaneCommand::RefreshCatalog`]), or why not.
@@ -646,14 +647,14 @@ pub const ROUTE_DIAGNOSTIC: &str = "claude_subscription_route";
 /// The route notice an assistant message carries (`details.notice` of its `claude_subscription_route` diagnostic):
 /// "Claude subscription limit reached; using API credits until <time>", or the switch back.
 pub fn route_notice(message: &Value) -> Option<String> {
-    if message["role"] != "assistant" {
+    if message.at("role").as_str() != Some("assistant") {
         return None;
     }
-    message["diagnostics"]
+    message.at("diagnostics")
         .as_array()?
         .iter()
-        .find(|d| d["type"] == ROUTE_DIAGNOSTIC || d["kind"] == ROUTE_DIAGNOSTIC)
-        .and_then(|d| d["details"]["notice"].as_str())
+        .find(|d| d.at("type").as_str() == Some(ROUTE_DIAGNOSTIC) || d.at("kind").as_str() == Some(ROUTE_DIAGNOSTIC))
+        .and_then(|d| d.at("details").at("notice").as_str())
         .map(str::to_string)
 }
 

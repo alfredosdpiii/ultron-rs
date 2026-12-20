@@ -1,81 +1,93 @@
-//! Branch summarization for tree navigation (`branch-summarization.ts`): when leaving a branch, summarize it so its
-//! context is not lost.
+//! Branch summarization for tree navigation (`branch-summarization.ts`): when leaving a branch,
+//! summarize it so its context is not lost.
 
-use ai::{AssistantMessage, Model, StopReason, Usage};
-use serde_json::Value;
+use ai_types::{AssistantMessage, Model, StopReason, Usage};
 use session_file::{SessionManager, js};
+use ultron_json::{JsonMap, JsonValue};
 
 use crate::{
-    FileOperations, SummaryRequest, add_recorded_files, compute_file_lists, convert_for_summary, entry_type,
-    estimate_tokens, extract_file_ops_from_message, format_file_operations, has_tool_call, response_text,
-    serialize_conversation, str_of, summarization_failure, summary_context,
+    FileOperations,
+    SummaryRequest,
+    add_recorded_files,
+    compute_file_lists,
+    convert_for_summary,
+    entry_type,
+    estimate_tokens,
+    extract_file_ops_from_message,
+    format_file_operations,
+    has_tool_call,
+    response_text,
+    serialize_conversation,
+    str_of,
+    summarization_failure,
+    summary_context,
 };
 
-/// `collectEntriesForBranchSummary`: the entries from `old_leaf_id` back to (not including) its deepest common
-/// ancestor with `target_id`, oldest first, and that ancestor's id.
+/// `collectEntriesForBranchSummary`: the entries from `old_leaf_id` back to (not including) its
+/// deepest common ancestor with `target_id`, oldest first, and that ancestor's id.
 pub fn collect_entries_for_branch_summary(
     session: &SessionManager,
     old_leaf_id: Option<&str>,
     target_id: &str,
-) -> (Vec<Value>, Option<String>) {
+) -> (Vec<JsonValue>, Option<String>) {
     let Some(old_leaf_id) = old_leaf_id.filter(|id| !id.is_empty()) else {
         return (Vec::new(), None);
     };
-    let old_path: Vec<&Value> = session.branch_entries(Some(old_leaf_id));
+
+    let old_path: Vec<&JsonValue> = session.branch_entries(Some(old_leaf_id));
     let common_ancestor = session
         .branch_entries(Some(target_id))
         .into_iter()
         .rev()
-        .find(|e| old_path.iter().any(|o| o.get("id") == e.get("id")))
-        .and_then(|e| str_of(e, "id"))
+        .find(|entry| old_path.iter().any(|old| old.get("id") == entry.get("id")))
+        .and_then(|entry| str_of(entry, "id"))
         .map(str::to_string);
+
     let mut entries = Vec::new();
     let mut current = Some(old_leaf_id.to_string());
     while let Some(id) = current.filter(|id| !id.is_empty() && Some(id) != common_ancestor.as_ref()) {
-        let Some(entry) = session.entry(&id) else { break };
+        let Some(entry) = session.entry(&id) else {
+            break;
+        };
         entries.push(entry.clone());
         current = str_of(entry, "parentId").map(str::to_string);
     }
+
     entries.reverse();
     (entries, common_ancestor)
 }
 
-/// The message an entry contributes to a branch summary; tool results are skipped (their call carries the context).
-fn message_from_entry(entry: &Value) -> Option<Value> {
-    let timestamp = || js::date_json(entry.get("timestamp"));
-    let object = |pairs: Vec<(&str, Option<Value>)>| {
-        Value::Object(
-            pairs
-                .into_iter()
-                .filter_map(|(k, v)| Some((k.to_string(), v?)))
-                .collect(),
-        )
-    };
+fn copy_fields(entry: &JsonValue, role_name: &str, keys: &[&str]) -> JsonValue {
+    let mut map = JsonMap::new();
+    map.insert("role".into(), role_name.into());
+    for key in keys {
+        if let Some(val) = entry.get(key) {
+            map.insert((*key).to_string(), val.clone());
+        }
+    }
+    map.insert("timestamp".into(), js::date_json(entry.get("timestamp")));
+    JsonValue::Object(map)
+}
+
+/// The message an entry contributes to a branch summary; tool results are skipped (their call
+/// carries the context).
+fn message_from_entry(entry: &JsonValue) -> Option<JsonValue> {
     match entry_type(entry)? {
         "message" => entry
             .get("message")
-            .filter(|m| str_of(m, "role") != Some("toolResult"))
+            .filter(|msg| str_of(msg, "role") != Some("toolResult"))
             .cloned(),
-        "custom_message" => Some(object(vec![
-            ("role", Some("custom".into())),
-            ("customType", entry.get("customType").cloned()),
-            ("content", entry.get("content").cloned()),
-            ("display", entry.get("display").cloned()),
-            ("details", entry.get("details").cloned()),
-            ("timestamp", Some(timestamp())),
-        ])),
-        "branch_summary" => Some(object(vec![
-            ("role", Some("branchSummary".into())),
-            ("summary", entry.get("summary").cloned()),
-            ("fromId", entry.get("fromId").cloned()),
-            ("timestamp", Some(timestamp())),
-        ])),
-        "compaction" => Some(object(vec![
-            ("role", Some("compactionSummary".into())),
-            ("summary", entry.get("summary").cloned()),
-            ("tokensBefore", entry.get("tokensBefore").cloned()),
-            ("timestamp", Some(timestamp())),
-        ])),
+        "custom_message" => Some(copy_fields(
+            entry,
+            "custom",
+            &["customType", "content", "display", "details"],
+        )),
+        "branch_summary" => Some(copy_fields(entry, "branchSummary", &["summary", "fromId"])),
+        "compaction" => Some(copy_fields(
+            entry,
+            "compactionSummary",
+            &["summary", "tokensBefore"],
+        )),
         _ => None,
     }
 }
@@ -83,18 +95,20 @@ fn message_from_entry(entry: &Value) -> Option<Value> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BranchPreparation {
     /// Messages to summarize, oldest first.
-    pub messages: Vec<Value>,
+    pub messages: Vec<JsonValue>,
     pub file_ops: FileOperations,
     pub total_tokens: u64,
 }
 
-/// `prepareBranchEntries`: the newest messages that fit `token_budget` (0 or less: no limit), plus file operations
-/// from every entry, including the lists recorded by earlier pi-generated branch summaries.
-pub fn prepare_branch_entries(entries: &[Value], token_budget: i64) -> BranchPreparation {
+/// `prepareBranchEntries`: the newest messages that fit `token_budget` (0 or less: no limit),
+/// plus file operations from every entry, including the lists recorded by earlier pi-generated
+/// branch summaries.
+pub fn prepare_branch_entries(entries: &[JsonValue], token_budget: i64) -> BranchPreparation {
     let mut file_ops = FileOperations::default();
-    for entry in entries.iter().filter(|e| entry_type(e) == Some("branch_summary")) {
+    for entry in entries.iter().filter(|entry| entry_type(entry) == Some("branch_summary")) {
         add_recorded_files(entry, &mut file_ops);
     }
+
     let mut newest_first = Vec::new();
     let mut total_tokens = 0;
     for entry in entries.iter().rev() {
@@ -104,8 +118,8 @@ pub fn prepare_branch_entries(entries: &[Value], token_budget: i64) -> BranchPre
         extract_file_ops_from_message(&message, &mut file_ops);
         let tokens = estimate_tokens(&message);
         if token_budget > 0 && (total_tokens + tokens) as i64 > token_budget {
-            let summary = matches!(entry_type(entry), Some("compaction" | "branch_summary"));
-            if summary && (total_tokens as f64) < token_budget as f64 * 0.9 {
+            let is_summary = matches!(entry_type(entry), Some("compaction" | "branch_summary"));
+            if is_summary && (total_tokens as f64) < token_budget as f64 * 0.9 {
                 newest_first.push(message);
                 total_tokens += tokens;
             }
@@ -114,6 +128,7 @@ pub fn prepare_branch_entries(entries: &[Value], token_budget: i64) -> BranchPre
         newest_first.push(message);
         total_tokens += tokens;
     }
+
     newest_first.reverse();
     BranchPreparation {
         messages: newest_first,
@@ -122,8 +137,10 @@ pub fn prepare_branch_entries(entries: &[Value], token_budget: i64) -> BranchPre
     }
 }
 
-const BRANCH_SUMMARY_PREAMBLE: &str =
-    "The user explored a different conversation branch before returning here.\nSummary of that exploration:\n\n";
+const BRANCH_SUMMARY_PREAMBLE: &str = concat!(
+    "The user explored a different conversation branch before returning here.\n",
+    "Summary of that exploration:\n\n",
+);
 
 const BRANCH_SUMMARY_PROMPT: &str =
     "Create a structured summary of this conversation branch for context when returning later.
@@ -185,11 +202,14 @@ pub enum BranchSummaryError {
 }
 
 /// `generateBranchSummary`: summarizes abandoned branch `entries` (oldest first) through `call`.
-pub async fn generate_branch_summary(
-    entries: &[Value],
+pub async fn generate_branch_summary<F, Fut>(
+    entries: &[JsonValue],
     options: &BranchSummaryOptions<'_>,
-    mut call: impl AsyncFnMut(SummaryRequest) -> AssistantMessage,
-) -> Result<BranchSummary, BranchSummaryError> {
+    mut call: F,
+) -> Result<BranchSummary, BranchSummaryError>
+where
+    F: FnMut(SummaryRequest) -> Fut,
+    Fut: std::future::Future<Output = AssistantMessage>, {
     let model = options.model;
     let context_window = if model.context_window > 0 {
         model.context_window
@@ -206,24 +226,27 @@ pub async fn generate_branch_summary(
             modified_files: Vec::new(),
         });
     }
+
     let conversation = serialize_conversation(&convert_for_summary(&messages));
-    let custom = options.custom_instructions.filter(|s| !s.is_empty());
+    let custom = options.custom_instructions.filter(|text| !text.is_empty());
     let instructions = match custom {
         Some(custom) if options.replace_instructions => custom.to_string(),
         Some(custom) => format!("{BRANCH_SUMMARY_PROMPT}\n\nAdditional focus: {custom}"),
         None => BRANCH_SUMMARY_PROMPT.to_string(),
     };
     let prompt = format!("<conversation>\n{conversation}\n</conversation>\n\n{instructions}");
+    let max_tokens = if model.max_tokens > 0 {
+        model.max_tokens.min(4096)
+    } else {
+        4096
+    };
     let request = SummaryRequest {
         context: summary_context(prompt, options.now_ms),
-        max_tokens: if model.max_tokens > 0 {
-            model.max_tokens.min(4096)
-        } else {
-            4096
-        },
+        max_tokens,
         reasoning: None,
         session_id: None,
     };
+
     let response = call(request).await;
     if response.stop_reason == StopReason::Aborted {
         return Err(BranchSummaryError::Aborted);
@@ -236,6 +259,7 @@ pub async fn generate_branch_summary(
             "Branch summarization attempted to call a tool".to_string(),
         ));
     }
+
     let (read_files, modified_files) = compute_file_lists(&file_ops);
     let summary = format!(
         "{BRANCH_SUMMARY_PREAMBLE}{}{}",

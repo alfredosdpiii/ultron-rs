@@ -3,33 +3,33 @@
 //! same store are not ported.)
 
 use kernel::store::DocumentStore;
-use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use ultron_json::{JsonMap, JsonValue};
 
 /// Keyed durable documents (`DurableDocumentStorage`): listings keep insertion order.
 pub trait KeyedDocuments: Send + Sync {
-    fn get(&self, key: &str) -> Result<Option<Value>, String>;
-    fn set(&self, key: &str, value: &Value) -> Result<(), String>;
+    fn get(&self, key: &str) -> Result<Option<JsonValue>, String>;
+    fn set(&self, key: &str, value: &JsonValue) -> Result<(), String>;
     /// Every `(key, value)` whose key starts with `prefix`, in insertion order.
-    fn list(&self, prefix: &str) -> Result<Vec<(String, Value)>, String>;
+    fn list(&self, prefix: &str) -> Result<Vec<(String, JsonValue)>, String>;
 }
 
 /// In-memory documents (a JavaScript `Map`).
 #[derive(Default)]
 pub struct MemoryKeyedDocuments {
-    values: Mutex<Map<String, Value>>,
+    values: Mutex<JsonMap>,
 }
 
 impl KeyedDocuments for MemoryKeyedDocuments {
-    fn get(&self, key: &str) -> Result<Option<Value>, String> {
+    fn get(&self, key: &str) -> Result<Option<JsonValue>, String> {
         Ok(jsrt::sync::lock(&self.values).get(key).cloned())
     }
-    fn set(&self, key: &str, value: &Value) -> Result<(), String> {
+    fn set(&self, key: &str, value: &JsonValue) -> Result<(), String> {
         jsrt::sync::lock(&self.values).insert(key.into(), value.clone());
         Ok(())
     }
-    fn list(&self, prefix: &str) -> Result<Vec<(String, Value)>, String> {
+    fn list(&self, prefix: &str) -> Result<Vec<(String, JsonValue)>, String> {
         Ok(jsrt::sync::lock(&self.values)
             .iter()
             .filter(|(key, _)| key.starts_with(prefix))
@@ -52,27 +52,27 @@ impl FileKeyedDocuments {
         }
     }
 
-    fn read(&self) -> Result<Map<String, Value>, String> {
+    fn read(&self) -> Result<JsonMap, String> {
         match self.store.read()? {
-            None => Ok(Map::new()),
-            Some(Value::Object(map)) => Ok(map),
+            None => Ok(JsonMap::new()),
+            Some(JsonValue::Object(map)) => Ok(map),
             Some(_) => Err("Invalid artifact document file".into()),
         }
     }
 }
 
 impl KeyedDocuments for FileKeyedDocuments {
-    fn get(&self, key: &str) -> Result<Option<Value>, String> {
+    fn get(&self, key: &str) -> Result<Option<JsonValue>, String> {
         let _guard = jsrt::sync::lock(&self.guard);
         Ok(self.read()?.get(key).cloned())
     }
-    fn set(&self, key: &str, value: &Value) -> Result<(), String> {
+    fn set(&self, key: &str, value: &JsonValue) -> Result<(), String> {
         let _guard = jsrt::sync::lock(&self.guard);
         let mut map = self.read()?;
         map.insert(key.into(), value.clone());
-        self.store.write(&Value::Object(map))
+        self.store.write(&JsonValue::Object(map))
     }
-    fn list(&self, prefix: &str) -> Result<Vec<(String, Value)>, String> {
+    fn list(&self, prefix: &str) -> Result<Vec<(String, JsonValue)>, String> {
         let _guard = jsrt::sync::lock(&self.guard);
         Ok(self
             .read()?

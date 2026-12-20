@@ -1,6 +1,5 @@
-//! A server directory's socket file names: `<serverId>.sock` (the server's address clients connect to),
-//! `control-<serverId>.sock` (its coordinator's control socket) and `server-<serverId>-<nonce>.sock` (one
-//! generation's endpoint). A directory too long for those names uses [`Naming::Short`].
+//! A server directory's socket file names: `<serverId>.sock`, `control-<serverId>.sock`, and
+//! `server-<serverId>-<nonce>.sock`. A directory too long for those names uses [`Naming::Short`].
 
 use crate::message::is_server_id;
 
@@ -52,8 +51,8 @@ const COMPACT_NONCE_LEN: usize = 8;
 /// The longest [`Naming::Short`] name: a generation endpoint's.
 pub const SHORT_LONGEST_NAME: usize = 1 + COMPACT_ID_LEN + COMPACT_NONCE_LEN;
 
-/// How a socket directory names its sockets. `Short` carries the same server ID and nonce in base64url, for a
-/// directory whose [`LONGEST_NAME`] paths would not fit in a Unix socket address.
+/// How a socket directory names its sockets. `Short` carries the same server ID and nonce in
+/// base64url, for a directory whose [`LONGEST_NAME`] paths would not fit in a Unix socket address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Naming {
     Long,
@@ -85,7 +84,9 @@ impl Naming {
     pub fn generation(self, server_id: &str, nonce: &str) -> String {
         match self {
             Naming::Long => generation_name(server_id, nonce),
-            Naming::Short => format!("{SHORT_GENERATION}{}{}", compact(server_id), compact(nonce)),
+            Naming::Short => {
+                format!("{SHORT_GENERATION}{}{}", compact(server_id), compact(nonce))
+            }
         }
     }
 }
@@ -93,7 +94,7 @@ impl Naming {
 fn compact(hex_with_dashes: &str) -> String {
     let hex = hex_with_dashes.replace('-', "");
     let bytes: Vec<u8> = (0..hex.len() / 2)
-        .filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
+        .filter_map(|idx| u8::from_str_radix(hex.get(2 * idx..2 * idx + 2)?, 16).ok())
         .collect();
     jsrt::base64::encode_url(bytes)
 }
@@ -134,23 +135,20 @@ mod tests {
     }
 
     #[test]
-    fn protocol_short_socket_names_carry_the_server_id_in_at_most_the_short_length() {
+    fn short_socket_names_round_trip() {
         let id = "0b9e4f3c-0d7a-4c55-9a43-2d8f1b6f2a10";
         let short = Naming::Short;
         let generation = short.generation(id, "0123456789ab");
         assert_eq!(generation.len(), SHORT_LONGEST_NAME);
-        assert!(short.endpoint(id).len() <= SHORT_LONGEST_NAME && short.control(id).len() <= SHORT_LONGEST_NAME);
-        assert_eq!(
-            server_id_of(&short.endpoint(id)).as_deref(),
-            Some(id),
-            "discovery reads the ID back"
-        );
+        assert!(short.endpoint(id).len() <= SHORT_LONGEST_NAME);
+        assert!(short.control(id).len() <= SHORT_LONGEST_NAME);
+        assert_eq!(server_id_of(&short.endpoint(id)).as_deref(), Some(id));
         assert_eq!(server_id_of(&short.control(id)), None);
         assert_eq!(server_id_of(&generation), None);
         assert!(is_generation_of(&generation, id));
         assert!(!is_generation_of(&generation, ID));
         assert!(!is_generation_of(&short.endpoint(id), id));
         assert_ne!(short.control(id), short.endpoint(id));
-        assert_eq!(server_id_of("eAAAAAAAAAAAAAAAAAAAAAA"), None, "not a v4 UUID");
+        assert_eq!(server_id_of("eAAAAAAAAAAAAAAAAAAAAAA"), None);
     }
 }

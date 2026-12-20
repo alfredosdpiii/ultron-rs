@@ -1,43 +1,40 @@
 [package]
 name = "ultron-claude-root"
-description = "Claude Code as the root agent of Ultron: `ultron claude`, the Claude Code runner and its session bridge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "claude_root"
 
 [dependencies]
-agent = { package = "ultron-agent-core", path = "../agent", version = "=1.0.2" }
-ai = { package = "ultron-ai", path = "../ai", version = "=1.0.2" }
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-delegation = { package = "ultron-delegation", path = "../delegation", version = "=1.0.2" }
-durable = { package = "ultron-durable", path = "../durable", version = "=1.0.2" }
-harness = { package = "ultron-harness", path = "../harness", version = "=1.0.2" }
-herdr = { package = "ultron-herdr", path = "../herdr", version = "=1.0.2" }
-host = { package = "ultron-host", path = "../host", version = "=1.0.2" }
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
-kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version = "=1.0.2" }
-lanes = { package = "ultron-lanes", path = "../lanes", version = "=1.0.2" }
-loki.workspace = true
-mcp = { package = "ultron-mcp", path = "../mcp", version = "=1.0.2" }
-regex = "=1.13.1"
-resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
-rustix = { version = "=1.1.5", features = ["process", "std"] }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-session-core = { package = "ultron-session-core", path = "../session-core", version = "=1.0.2" }
-session-journal = { package = "ultron-session-journal", path = "../session-journal", version = "=1.0.2" }
-signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
-tokio = { version = "=1.53.2", features = ["rt", "time"] }
-usage = { package = "ultron-usage", path = "../usage", version = "=1.0.2" }
+agent = { package = "ultron-agent-core", path = "../agent" }
+ai = { package = "ultron-ai", path = "../ai" }
+config = { package = "ultron-config", path = "../config" }
+delegation = { package = "ultron-delegation", path = "../delegation" }
+durable = { package = "ultron-durable", path = "../durable" }
+harness = { package = "ultron-harness", path = "../harness" }
+herdr = { package = "ultron-herdr", path = "../herdr" }
+host = { package = "ultron-host", path = "../host" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+kernel = { package = "ultron-kernel", path = "../kernel" }
+kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis" }
+lanes = { package = "ultron-lanes", path = "../lanes" }
+loki = { package = "ultron_loki", path = "../../libs/ultron_loki" }
+mcp = { package = "ultron-mcp", path = "../mcp" }
+proc_shim = { path = "../../ffi/proc_shim" }
+resources = { package = "ultron-resources", path = "../resources" }
+session-core = { package = "ultron-session-core", path = "../session-core" }
+session-journal = { package = "ultron-session-journal", path = "../session-journal" }
+signals = { package = "ultron-signals", path = "../signals" }
+ultron_async = { path = "../../libs/ultron_async" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
+usage = { package = "ultron-usage", path = "../usage" }
 
 [dev-dependencies]
 hindsight = { package = "ultron-hindsight", path = "../hindsight" }
-tempfile = "=3.27.0"
 
 [lints]
 workspace = true

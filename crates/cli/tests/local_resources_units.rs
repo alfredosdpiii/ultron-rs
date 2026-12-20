@@ -4,32 +4,33 @@
 //! `packages` of the recorded trees are ignored, so the local resolution is compared with TypeScript's top-level
 //! resources (a package resource ranks after every top-level one, so leaving them out changes nothing else).
 
+use crate::json_ext::JsonExt;
 use model_scope::glob;
 use resources::ignore::Ignore;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use session_core::local_resources::{LocalResources, RESOURCE_TYPES};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/packages.json")).expect("fixture parses")
+    ultron_json::from_json_str(include_str!("../fixtures/packages.json")).expect("fixture parses")
 }
 
 #[test]
 fn cli_local_resources_semver_matches_node_semver() {
     let f = fixture();
-    let s = &f["units"]["semver"];
+    let s = f.at("units").at("semver").as_value();
     let mut diffs = Vec::new();
-    for c in s["valid"].as_array().unwrap() {
-        let got = cli::semver::valid(c[0].as_str().unwrap());
-        if got.as_deref() != c[1].as_str() {
+    for c in s.at("valid").as_array().unwrap() {
+        let got = cli::semver::valid(c.idx(0).as_str().unwrap());
+        if got.as_deref() != c.idx(1).as_str() {
             diffs.push(format!("valid {c}: {got:?}"));
         }
     }
-    for c in s["gt"].as_array().unwrap() {
-        let got = cli::semver::compare(c[0].as_str().unwrap(), c[1].as_str().unwrap())
+    for c in s.at("gt").as_array().unwrap() {
+        let got = cli::semver::compare(c.idx(0).as_str().unwrap(), c.idx(1).as_str().unwrap())
             .map(|o| o == std::cmp::Ordering::Greater);
-        if got.map(Value::Bool).as_ref() != Some(&c[2]) {
+        if got.map(Value::Bool).as_ref() != Some(c.idx(2).as_value()) {
             diffs.push(format!("gt {c}: {got:?}"));
         }
     }
@@ -39,9 +40,9 @@ fn cli_local_resources_semver_matches_node_semver() {
 #[test]
 fn cli_local_resources_minimatch_matches_typescript() {
     let mut diffs = Vec::new();
-    for c in fixture()["units"]["minimatch"].as_array().unwrap() {
-        let got = glob::minimatch(c[0].as_str().unwrap(), c[1].as_str().unwrap(), false);
-        if json!(got) != c[2] {
+    for c in fixture().at("units").at("minimatch").as_array().unwrap() {
+        let got = glob::minimatch(c.idx(0).as_str().unwrap(), c.idx(1).as_str().unwrap(), false);
+        if json!(got) != c.idx(2) {
             diffs.push(format!("{c}: {got}"));
         }
     }
@@ -51,18 +52,18 @@ fn cli_local_resources_minimatch_matches_typescript() {
 #[test]
 fn cli_local_resources_ignore_rules_match_the_ignore_package() {
     let f = fixture();
-    let paths: Vec<&str> = f["units"]["ignore"]["paths"]
+    let paths: Vec<&str> = f.at("units").at("ignore").at("paths")
         .as_array()
         .unwrap()
         .iter()
         .map(|p| p.as_str().unwrap())
         .collect();
     let mut diffs = Vec::new();
-    for c in f["units"]["ignore"]["cases"].as_array().unwrap() {
-        let rules: Vec<&str> = c[0].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+    for c in f.at("units").at("ignore").at("cases").as_array().unwrap() {
+        let rules: Vec<&str> = c.idx(0).as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
         let mut ig = Ignore::new();
         ig.add(&rules);
-        for (path, want) in paths.iter().zip(c[1].as_array().unwrap()) {
+        for (path, want) in paths.iter().zip(c.idx(1).as_array().unwrap()) {
             if json!(ig.ignores(path)) != *want {
                 diffs.push(format!("{rules:?} {path}: ts {want}"));
             }
@@ -75,27 +76,27 @@ fn cli_local_resources_ignore_rules_match_the_ignore_package() {
 fn cli_local_resources_resolve_matches_typescript_top_level_resources() {
     let mut diffs = Vec::new();
     let mut compared = 0;
-    for case in fixture()["units"]["resolve"].as_array().unwrap() {
-        let tmp = tempfile::tempdir().unwrap();
+    for case in fixture().at("units").at("resolve").as_array().unwrap() {
+        let tmp = crate::test_temp::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let tmp_text = root.display().to_string();
         for d in ["agent", "work", "home"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        for (rel, text) in case["files"].as_object().unwrap() {
+        for (rel, text) in case.at("files").as_object().unwrap() {
             let path = root.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text.as_str().unwrap()).unwrap();
         }
-        let global = if case["global"].is_null() {
+        let global = if case.at("global").is_null() {
             json!({})
         } else {
-            case["global"].clone()
+            case.at("global").clone()
         };
         std::fs::write(root.join("agent/settings.json"), global.to_string()).unwrap();
-        if !case["project"].is_null() {
+        if !case.at("project").is_null() {
             std::fs::create_dir_all(root.join("work/.pi")).unwrap();
-            std::fs::write(root.join("work/.pi/settings.json"), case["project"].to_string()).unwrap();
+            std::fs::write(root.join("work/.pi/settings.json"), case.at("project").to_string()).unwrap();
         }
         let vars: HashMap<String, String> = [
             (config::env::OFFLINE_ENV, "1".to_string()),
@@ -111,7 +112,7 @@ fn cli_local_resources_resolve_matches_typescript_top_level_resources() {
             package: root.to_path_buf(),
         };
         let mut settings = config::settings::SettingsManager::create(&root.join("work"), &root.join("agent"), false);
-        settings.set_project_trusted(case["trust"] == true);
+        settings.set_project_trusted(case.at("trust") == true);
         let resolved = LocalResources::new(&env, settings).resolve();
         let sub = |s: &str| s.replace(&tmp_text, "<TMP>");
         for kind in RESOURCE_TYPES {
@@ -129,21 +130,21 @@ fn cli_local_resources_resolve_matches_typescript_top_level_resources() {
                     })
                 })
                 .collect();
-            let want: Vec<Value> = case["resolved"][kind.key()]
+            let want: Vec<Value> = case.at("resolved").at(kind.key())
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|r| r["origin"] == "top-level")
+                .filter(|r| r.at("origin") == "top-level")
                 .cloned()
                 .collect();
             compared += want.len();
             if got != want {
                 diffs.push(format!(
                     "{} {}:\nrust {}\nts   {}",
-                    case["name"],
+                    case.at("name"),
                     kind.key(),
-                    serde_json::to_string_pretty(&got).unwrap(),
-                    serde_json::to_string_pretty(&want).unwrap()
+                    ultron_json::to_json_string_pretty(&got),
+                    ultron_json::to_json_string_pretty(&want)
                 ));
             }
         }

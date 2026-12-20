@@ -5,29 +5,30 @@
 //! checkpoint rule of `prepareCompactionThreshold` (no second compaction at or after the checkpoint's trigger),
 //! ported with literal expectations.
 
+use crate::common::JsonExt;
 use ai::AssistantMessage;
 use compaction::CompactionSettings;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::auto_compaction::{self, Reason};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/auto_compaction.json")).unwrap()
+    ultron_json::from_json_str(include_str!("../fixtures/auto_compaction.json")).unwrap()
 }
 
 fn message(value: &Value) -> AssistantMessage {
-    serde_json::from_value(value.clone()).unwrap()
+    ultron_json::JsonDecode::from_json(value).unwrap()
 }
 
 #[test]
 fn session_core_auto_compaction_overflow_matches_typescript_per_provider() {
-    let cases = fixture()["overflow"].as_array().unwrap().clone();
+    let cases = fixture().at("overflow").as_array().unwrap().clone();
     assert!(cases.len() > 40);
     for case in cases {
-        let m = message(&case["message"]);
-        let window = case["contextWindow"].as_u64().unwrap();
+        let m = message(case.at("message"));
+        let window = case.at("contextWindow").as_u64().unwrap();
         assert_eq!(
             auto_compaction::is_context_overflow(&m, window),
-            case["overflow"].as_bool().unwrap(),
+            case.at("overflow").as_bool().unwrap(),
             "{} {:?} {:?} {:?}",
             m.provider,
             m.stop_reason,
@@ -39,16 +40,16 @@ fn session_core_auto_compaction_overflow_matches_typescript_per_provider() {
 
 #[test]
 fn session_core_auto_compaction_recoverable_length_matches_typescript() {
-    for case in fixture()["recoverable"].as_array().unwrap() {
-        let m = message(&case["message"]);
-        let desired = case["desiredMaxOutput"].as_u64().unwrap();
+    for case in fixture().at("recoverable").as_array().unwrap() {
+        let m = message(case.at("message"));
+        let desired = case.at("desiredMaxOutput").as_u64().unwrap();
         assert_eq!(
             auto_compaction::is_recoverable_length(&m, desired),
-            case["recoverable"].as_bool().unwrap(),
+            case.at("recoverable").as_bool().unwrap(),
             "{case}"
         );
         // `publishResponse`: a recoverable length stop is an overflow too.
-        if case["recoverable"] == true {
+        if case.at("recoverable").as_bool() == Some(true) {
             assert!(auto_compaction::overflowed(&m, 0, desired), "{case}");
         }
     }
@@ -56,27 +57,27 @@ fn session_core_auto_compaction_recoverable_length_matches_typescript() {
 
 #[test]
 fn session_core_auto_compaction_threshold_matches_typescript() {
-    for case in fixture()["threshold"].as_array().unwrap() {
-        let s = &case["settings"];
+    for case in fixture().at("threshold").as_array().unwrap() {
+        let s = case.at("settings");
         let settings = CompactionSettings {
-            enabled: s["enabled"].as_bool().unwrap(),
-            reserve_tokens: s["reserveTokens"].as_u64().unwrap(),
-            keep_recent_tokens: s["keepRecentTokens"].as_u64().unwrap(),
+            enabled: s.at("enabled").as_bool().unwrap(),
+            reserve_tokens: s.at("reserveTokens").as_u64().unwrap(),
+            keep_recent_tokens: s.at("keepRecentTokens").as_u64().unwrap(),
         };
         let (tokens, window) = (
-            case["tokens"].as_u64().unwrap(),
-            case["contextWindow"].as_u64().unwrap(),
+            case.at("tokens").as_u64().unwrap(),
+            case.at("contextWindow").as_u64().unwrap(),
         );
         assert_eq!(
             compaction::should_compact(tokens, window, &settings),
-            case["compact"].as_bool().unwrap(),
+            case.at("compact").as_bool().unwrap(),
             "{case}"
         );
         // At a checkpoint with no compaction on the branch, the threshold alone decides (a window of 0 is unknown).
         let path = [json!({"id": "a", "type": "message"})];
         assert_eq!(
             auto_compaction::threshold_due(&settings, &path, Some("a"), tokens, window),
-            case["compact"] == true && window > 0,
+            case.at("compact").as_bool() == Some(true) && window > 0,
             "{case}"
         );
     }
@@ -84,18 +85,18 @@ fn session_core_auto_compaction_threshold_matches_typescript() {
 
 #[test]
 fn session_core_auto_compaction_settings_match_typescript() {
-    for case in fixture()["settings"].as_array().unwrap() {
-        let model = &case["model"];
+    for case in fixture().at("settings").as_array().unwrap() {
+        let model = case.at("model");
         let got = auto_compaction::settings(
-            &case["configured"],
-            model["provider"].as_str().unwrap(),
-            model["id"].as_str().unwrap(),
+            case.at("configured"),
+            model.at("provider").as_str().unwrap(),
+            model.at("id").as_str().unwrap(),
             None,
         );
         match (&got, case.get("error")) {
             (Err(error), Some(want)) => assert_eq!(error, want.as_str().unwrap(), "{case}"),
             (Ok(settings), None) => {
-                let want = &case["settings"];
+                let want = case.at("settings");
                 assert_eq!(
                     json!({"enabled": settings.enabled, "reserveTokens": settings.reserve_tokens,
                         "keepRecentTokens": settings.keep_recent_tokens}),
@@ -174,7 +175,7 @@ fn session_core_auto_compaction_checkpoint_compacts_once_per_trigger() {
 /// `normalizeError`: an overflowed response commits as an error, keeping a provider's error text.
 #[test]
 fn session_core_auto_compaction_overflow_commits_as_an_error() {
-    let silent: AssistantMessage = serde_json::from_value(json!({
+    let silent: AssistantMessage = ultron_json::JsonDecode::from_json(&json!({
         "role": "assistant", "content": [{"type": "text", "text": "partial"}], "api": "a", "provider": "p",
         "model": "m", "stopReason": "stop", "timestamp": 1,
         "usage": {"input": 300, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 301,

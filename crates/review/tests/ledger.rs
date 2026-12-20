@@ -1,45 +1,46 @@
 //! Replays crates/review/fixtures/ledger.json, recorded from autoreview/lessons.ts (fixtures/generate.mjs).
 
+use crate::common::JsonIndexExt;
 use review::ledger::{
     AGREED_IN_REPLY, Fate, FateInput, FateKind, MERGED_OPEN, PostedFinding, ThreadState, fates_of, lessons_for,
     merge_fates, without_unposted_merges,
 };
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/ledger.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("fixture json")
+    ultron_json::parse(&std::fs::read_to_string(path).expect("fixture")).expect("fixture json")
 }
 
-fn from<T: serde::de::DeserializeOwned>(value: &Value) -> T {
-    serde_json::from_value(value.clone()).expect("fixture shape")
+fn from<T: ultron_json::JsonDecode>(value: &Value) -> T {
+    T::from_json(value).expect("fixture shape")
 }
 
 #[test]
 fn review_ledger_fates_of_matches_typescript() {
-    for case in fixture()["fates"].as_array().expect("fates") {
-        let input = &case["input"];
-        let pairs = |key: &str| input[key].as_array().cloned().unwrap_or_default();
+    for case in fixture().k("fates").as_array().expect("fates") {
+        let input = &case.k("input");
+        let pairs = |key: &str| input.k(key).as_array().cloned().unwrap_or_default();
         let fate_input = FateInput {
-            pull: from(&input["pull"]),
-            now: from(&input["now"]),
-            findings: from::<Vec<PostedFinding>>(&input["findings"]),
+            pull: from(&input.k("pull")),
+            now: from(&input.k("now")),
+            findings: from::<Vec<PostedFinding>>(&input.k("findings")),
             statuses: pairs("statuses")
                 .iter()
-                .map(|pair| (from(&pair[0]), from(&pair[1])))
+                .map(|pair| (from(&pair.i(0)), from(&pair.i(1))))
                 .collect(),
             threads: pairs("threads")
                 .iter()
-                .map(|pair| (from(&pair[0]), from::<ThreadState>(&pair[1])))
+                .map(|pair| (from(&pair.i(0)), from::<ThreadState>(&pair.i(1))))
                 .collect(),
             resolved_by_us: pairs("resolvedByUs").iter().map(from).collect(),
-            merged: input["merged"].as_bool().unwrap_or(false),
+            merged: input.k("merged").as_bool().unwrap_or(false),
         };
         assert_eq!(
-            serde_json::to_value(fates_of(&fate_input)).expect("json"),
-            case["fates"],
+            crate::common::to_value(fates_of(&fate_input)).expect("json"),
+            case.k("fates"),
             "{}",
-            input["pull"]
+            input.k("pull")
         );
     }
 }
@@ -47,19 +48,19 @@ fn review_ledger_fates_of_matches_typescript() {
 #[test]
 fn review_ledger_lessons_and_merge_match_typescript() {
     let fx = fixture();
-    for case in fx["lessons"].as_array().expect("lessons") {
-        let ledger: Vec<Fate> = from(&case["ledger"]);
-        let lessons = lessons_for(&ledger, case["now"].as_str().expect("now"));
+    for case in fx.k("lessons").as_array().expect("lessons") {
+        let ledger: Vec<Fate> = from(&case.k("ledger"));
+        let lessons = lessons_for(&ledger, case.k("now").as_str().expect("now"));
         assert_eq!(
-            serde_json::to_value(lessons).expect("json"),
-            case["lessons"],
+            ultron_json::JsonEncode::to_json(&(lessons)),
+            case.k("lessons"),
             "{}",
-            case["now"]
+            case.k("now")
         );
     }
-    for case in fx["merges"].as_array().expect("merges") {
-        let merged = merge_fates(&from::<Vec<Fate>>(&case["ledger"]), &from::<Vec<Fate>>(&case["fates"]));
-        assert_eq!(serde_json::to_value(merged).expect("json"), case["merged"]);
+    for case in fx.k("merges").as_array().expect("merges") {
+        let merged = merge_fates(&from::<Vec<Fate>>(&case.k("ledger")), &from::<Vec<Fate>>(&case.k("fates")));
+        assert_eq!(ultron_json::JsonEncode::to_json(&(merged)), case.k("merged"));
     }
 }
 

@@ -2,15 +2,16 @@
 //! in the product's session: the root's cells reach the durable runtime's records (`harness::chat::host_ops`) as the
 //! root conversation (`root`), and a persistent child answers its first prompt, then a follow-up through its inbox.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Script, Setup, actor, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 fn run_prompt_output(prompt: &str, script: Script) -> String {
     let a = actor(script, Setup::default());
     let ended = a.prompt(prompt);
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     a.requests()
         .iter()
         .flat_map(p_session_support::tool_results)
@@ -27,7 +28,7 @@ fn line_json(output: &str, prefix: &str) -> Value {
         .lines()
         .find_map(|l| l.strip_prefix(&format!("{prefix} ")))
         .unwrap_or_else(|| panic!("no {prefix} line in {output}"));
-    serde_json::from_str(found).unwrap()
+    ultron_json::from_json_str(found).unwrap()
 }
 
 fn root_and_child_script(
@@ -37,7 +38,7 @@ fn root_and_child_script(
     child_reply: impl Fn(&str) -> String + Send + 'static,
 ) -> Script {
     Box::new(move |body: &Value, _| {
-        let messages = body["messages"].to_string();
+        let messages = body.at("messages").to_string();
         if messages.contains(root_prompt) {
             if messages.contains("tool_result") {
                 text(root_done)
@@ -82,7 +83,7 @@ fn session_core_swarm_board_notes_and_persistent_children_work_from_the_root_rep
         json!({"text": "[root] first line\n", "version": 1}),
         "{output}"
     );
-    assert_eq!(line("claim")["owner"], "root", "{output}");
+    assert_eq!(line("claim").at("owner").as_str(), Some("root"), "{output}");
     assert_eq!(line("list"), json!([["task one", "claimed", "root"]]), "{output}");
     assert_eq!(line("inbox"), json!([["root", "hello me"]]), "{output}");
     assert_eq!(
@@ -92,13 +93,13 @@ fn session_core_swarm_board_notes_and_persistent_children_work_from_the_root_rep
     );
     let asked = line("ask");
     assert_eq!(
-        (&asked["status"], &asked["value"]),
+        (asked.at("status"), asked.at("value")),
         (&json!("succeeded"), &json!("The number is 42")),
         "{output}"
     );
     assert_eq!(line("agents"), json!([]), "{output}");
     assert!(
-        line("registered").as_array().unwrap().iter().any(|a| a == "keeper"),
+        line("registered").as_array().unwrap().iter().any(|a| a.as_str() == Some("keeper")),
         "{output}"
     );
 }
@@ -139,23 +140,21 @@ fn session_core_persistent_child_appears_in_unfiltered_results_progress_and_list
     let prog_all = line("prog_all");
     assert_eq!(prog_all.as_array().unwrap().len(), 1, "{output}");
     assert_eq!(
-        (&prog_all[0]["id"], &prog_all[0]["name"]),
+        (prog_all.idx(0).at("id"), prog_all.idx(0).at("name")),
         (&json!(bid), &json!("builder"))
     );
-    assert_eq!(line("prog_one")[0]["id"], json!(bid), "{output}");
+    assert_eq!(*(line("prog_one").idx(0).at("id")), json!(bid), "{output}");
     assert!(
         line("listed")
             .as_array()
             .unwrap()
             .iter()
-            .any(|s| s["id"] == json!(bid) && s["name"] == json!("builder") && s["keep"] == json!(true)),
+            .any(|s| *s.at("id") == json!(bid) && *s.at("name") == json!("builder") && *s.at("keep") == json!(true)),
         "{output}"
     );
-    assert_eq!(
-        line("collected")[0]["result"]["value"],
-        json!("shader complete"),
+    assert_eq!(*(line("collected").idx(0).at("result").at("value")), json!("shader complete"),
         "{output}"
     );
-    assert_eq!(line("res_done")["running"], json!([]), "{output}");
-    assert_eq!(line("res_done")["results"][0]["id"], json!(bid), "{output}");
+    assert_eq!(*(line("res_done").at("running")), json!([]), "{output}");
+    assert_eq!(*(line("res_done").at("results").idx(0).at("id")), json!(bid), "{output}");
 }

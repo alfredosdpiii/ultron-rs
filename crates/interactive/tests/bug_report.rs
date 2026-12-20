@@ -4,7 +4,7 @@
 
 use crate::support;
 use interactive::bug_report::{Action, BugFlow, DISCLAIMER, Step, TRANSCRIPT_NOTE};
-use tui::KeybindingsManager;
+use tui::keybindings::KeybindingsManager;
 
 const ENTER: &str = "\r";
 const DOWN: &str = "\x1b[B";

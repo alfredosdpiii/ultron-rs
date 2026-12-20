@@ -1,5 +1,6 @@
 //! The agent hub's operations on the session actor (crate::agent_hub): steer, revive and read a subagent.
 
+use crate::json_ext::JsonExt;
 use super::*;
 use crate::agent_hub::{child_task, child_transcript};
 
@@ -24,9 +25,9 @@ impl Core {
         let record = delegation
             .tasks()?
             .into_iter()
-            .find(|task| task["id"].as_str() == Some(id))
+            .find(|task| task.at("id").as_str() == Some(id))
             .ok_or_else(|| format!("Unknown subagent {id}"))?;
-        let state = record["state"].as_str().unwrap_or_default();
+        let state = record.at("state").as_str().unwrap_or_default();
         if state != "interrupted" {
             return Err(format!(
                 "Subagent {id} is {state}: only a subagent its worker left interrupted can be revived"
@@ -46,7 +47,7 @@ impl Core {
             json!({"prompt": input.prompt, "kwargs": kwargs}),
             MAIN_LANE,
         )?;
-        Ok(json!({"id": spawned["rlm_child_id"], "revived": id, "name": spawned["name"]}))
+        Ok(json!({"id": spawned.at("rlm_child_id"), "revived": id, "name": spawned.at("name")}))
     }
 
     /// [`Op::AgentTranscript`]: the messages of subagent `id`'s child conversation, and whether it runs.
@@ -57,7 +58,7 @@ impl Core {
     }
 }
 
-fn revive_spawn_kwargs(name: String, input: &harness::chat::children::ChildInput) -> Map<String, Value> {
+fn revive_spawn_kwargs(name: String, input: &harness::chat::children::ChildInput) -> Map {
     let mut kwargs = Map::new();
     kwargs.insert("name".into(), name.into());
     if let Some(model) = &input.model {

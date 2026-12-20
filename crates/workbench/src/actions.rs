@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use walkdir::WalkDir;
-
 use crate::discover::{DiscoveredComponent, DiscoveredFile};
-use crate::model::{ArchLayer, CaptureMode, CrossFunctionEdge, FlowStep, OverlayEntry, OverlayKind, Provenance};
+use crate::model::{
+    ArchLayer, CaptureMode, CrossFunctionEdge, FlowStep, OverlayEntry, OverlayKind, Provenance,
+};
+use crate::walk::walk_dir;
 
 struct ScreenshotAsset {
     title: String,
@@ -25,10 +26,17 @@ pub fn link_actions_and_screenshots(
     cross_function_edges: &mut Vec<CrossFunctionEdge>,
 ) {
     let screenshots = find_repo_screenshots(repo_root);
-    let backend_files: Vec<&DiscoveredFile> = files.iter().filter(|f| is_backend_file(f, components)).collect();
-    let frontend_files: Vec<&DiscoveredFile> = files.iter().filter(|f| is_frontend_file(f, components)).collect();
+    let backend_files: Vec<&DiscoveredFile> =
+        files.iter().filter(|f| is_backend_file(f, components)).collect();
+    let frontend_files: Vec<&DiscoveredFile> =
+        files.iter().filter(|f| is_frontend_file(f, components)).collect();
 
-    link_frontend_to_backend_edges(&frontend_files, &backend_files, raw_edges, cross_function_edges);
+    link_stack_edges(
+        &frontend_files,
+        &backend_files,
+        raw_edges,
+        cross_function_edges,
+    );
 
     for shot in &screenshots {
         let matched_front = best_matching_file(&frontend_files, &shot.tokens);
@@ -37,26 +45,10 @@ pub fn link_actions_and_screenshots(
 
         let mut flow_steps = Vec::new();
         if let Some(front) = matched_front {
-            flow_steps.push(FlowStep {
-                kind: "ui".to_string(),
-                label: basename(&front.rel_path).to_string(),
-                file: front.rel_path.clone(),
-                line: 1,
-            });
+            flow_steps.push(ui_flow_step(front));
         }
         if let Some(back) = primary_back {
-            let action_sym = back
-                .symbols
-                .iter()
-                .find(|s| s.kind == "function")
-                .map_or("handler", |s| s.name.as_str());
-            let action_line = back.symbols.iter().find(|s| s.kind == "function").map_or(1, |s| s.line);
-            flow_steps.push(FlowStep {
-                kind: "backend".to_string(),
-                label: format!("{}::{action_sym}", basename(&back.rel_path)),
-                file: back.rel_path.clone(),
-                line: action_line,
-            });
+            flow_steps.push(backend_flow_step(back));
         }
 
         if let Some(front) = matched_front {
@@ -73,7 +65,7 @@ pub fn link_actions_and_screenshots(
                 route_or_command: front.rel_path.clone(),
                 asset_path: Some(shot.abs_path.clone()),
                 bboxes: Vec::new(),
-                flow_steps: flow_steps.clone(),
+                flow_steps,
                 cli_flags: Vec::new(),
                 stale: false,
             });
@@ -82,25 +74,9 @@ pub fn link_actions_and_screenshots(
         for back in matched_backs {
             let mut back_steps = Vec::new();
             if let Some(front) = matched_front {
-                back_steps.push(FlowStep {
-                    kind: "ui".to_string(),
-                    label: basename(&front.rel_path).to_string(),
-                    file: front.rel_path.clone(),
-                    line: 1,
-                });
+                back_steps.push(ui_flow_step(front));
             }
-            let action_sym = back
-                .symbols
-                .iter()
-                .find(|s| s.kind == "function")
-                .map_or("handler", |s| s.name.as_str());
-            let action_line = back.symbols.iter().find(|s| s.kind == "function").map_or(1, |s| s.line);
-            back_steps.push(FlowStep {
-                kind: "backend".to_string(),
-                label: format!("{}::{action_sym}", basename(&back.rel_path)),
-                file: back.rel_path.clone(),
-                line: action_line,
-            });
+            back_steps.push(backend_flow_step(back));
 
             overlays.push(OverlayEntry {
                 id: format!("screen:be:{}:{}", back.component_id, sanitize(&shot.title)),
@@ -125,7 +101,31 @@ pub fn link_actions_and_screenshots(
     generate_fallback_representations(repo_root, components, raw_edges, overlays);
 }
 
-fn matching_files_per_component<'a>(files: &[&'a DiscoveredFile], shot_tokens: &[String]) -> Vec<&'a DiscoveredFile> {
+fn ui_flow_step(front: &DiscoveredFile) -> FlowStep {
+    FlowStep {
+        kind: "ui".to_string(),
+        label: basename(&front.rel_path).to_string(),
+        file: front.rel_path.clone(),
+        line: 1,
+    }
+}
+
+fn backend_flow_step(back: &DiscoveredFile) -> FlowStep {
+    let fn_sym = back.symbols.iter().find(|s| s.kind == "function");
+    let action_sym = fn_sym.map_or("handler", |s| s.name.as_str());
+    let action_line = fn_sym.map_or(1, |s| s.line);
+    FlowStep {
+        kind: "backend".to_string(),
+        label: format!("{}::{action_sym}", basename(&back.rel_path)),
+        file: back.rel_path.clone(),
+        line: action_line,
+    }
+}
+
+fn matching_files_per_component<'a>(
+    files: &[&'a DiscoveredFile],
+    shot_tokens: &[String],
+) -> Vec<&'a DiscoveredFile> {
     let mut best_by_comp: BTreeMap<&str, (&'a DiscoveredFile, usize)> = BTreeMap::new();
     for file in files {
         let file_tokens = semantic_tokens(&file.rel_path);
@@ -168,12 +168,14 @@ fn generate_fallback_representations(
             .filter_map(|(src, _)| components.get(src).map(|c| c.name.as_str()))
             .take(3)
             .collect();
+
         let callees: Vec<&str> = raw_edges
             .keys()
             .filter(|(src, _)| src == &comp.id)
             .filter_map(|(_, dst)| components.get(dst).map(|c| c.name.as_str()))
             .take(3)
             .collect();
+
         let fns: Vec<&str> = comp
             .symbols
             .iter()
@@ -184,41 +186,42 @@ fn generate_fallback_representations(
 
         let svg = render_component_blueprint_svg(comp, &callers, &callees, &fns);
         let svg_path = svg_dir.join(format!("{}.svg", sanitize(&comp.id)));
-        if jsrt::fs::atomic_write(&svg_path, svg.as_bytes()).is_ok() {
-            let flow_steps: Vec<FlowStep> = comp
-                .symbols
-                .iter()
-                .filter(|s| s.kind == "function" || s.kind == "method")
-                .take(4)
-                .map(|sym| FlowStep {
-                    kind: if comp.layer == ArchLayer::Ui {
-                        "ui".to_string()
-                    } else {
-                        "backend".to_string()
-                    },
-                    label: format!("{}()", sym.name),
-                    file: sym.file.clone(),
-                    line: sym.line,
-                })
-                .collect();
-            overlays.push(OverlayEntry {
-                id: format!("blueprint:{}", comp.id),
-                component_id: comp.id.clone(),
-                symbol_id: comp.file_paths.first().cloned(),
-                blob_sha: String::new(),
-                kind: OverlayKind::BlueprintSvg,
-                provenance: Provenance::Resolved,
-                capture_mode: None,
-                stubbed_deps: Vec::new(),
-                title: format!("{} ({})", comp.name, comp.layer.label()),
-                route_or_command: comp.root_path.clone(),
-                asset_path: Some(svg_path.to_string_lossy().into_owned()),
-                bboxes: Vec::new(),
-                flow_steps,
-                cli_flags: Vec::new(),
-                stale: false,
-            });
+        if jsrt::fs::atomic_write(&svg_path, svg.as_bytes()).is_err() {
+            continue;
         }
+        let flow_steps: Vec<FlowStep> = comp
+            .symbols
+            .iter()
+            .filter(|s| s.kind == "function" || s.kind == "method")
+            .take(4)
+            .map(|sym| FlowStep {
+                kind: if comp.layer == ArchLayer::Ui {
+                    "ui".to_string()
+                } else {
+                    "backend".to_string()
+                },
+                label: format!("{}()", sym.name),
+                file: sym.file.clone(),
+                line: sym.line,
+            })
+            .collect();
+        overlays.push(OverlayEntry {
+            id: format!("blueprint:{}", comp.id),
+            component_id: comp.id.clone(),
+            symbol_id: comp.file_paths.first().cloned(),
+            blob_sha: String::new(),
+            kind: OverlayKind::BlueprintSvg,
+            provenance: Provenance::Resolved,
+            capture_mode: None,
+            stubbed_deps: Vec::new(),
+            title: format!("{} ({})", comp.name, comp.layer.label()),
+            route_or_command: comp.root_path.clone(),
+            asset_path: Some(svg_path.to_string_lossy().into_owned()),
+            bboxes: Vec::new(),
+            flow_steps,
+            cli_flags: Vec::new(),
+            stale: false,
+        });
     }
 }
 
@@ -241,37 +244,64 @@ fn render_component_blueprint_svg(
     let mut fn_rows = String::new();
     for (idx, name) in fns.iter().enumerate() {
         let y = 136 + (idx * 20);
+        let escaped = xml_escape(name);
         fn_rows.push_str(&format!(
-            r##"<text x="36" y="{y}" fill="#9ec2ff" font-family="monospace" font-size="11">fn {}()</text>"##,
-            xml_escape(name)
+            concat!(
+                r##"<text x="36" y="{y}" fill="#9ec2ff" "##,
+                r##"font-family="monospace" font-size="11">fn {escaped}()</text>"##,
+            ),
+            y = y,
+            escaped = escaped,
         ));
     }
     if fns.is_empty() {
-        fn_rows.push_str(
-            r##"<text x="36" y="136" fill="#78746c" font-family="monospace" font-size="11">Module exports &amp; config</text>"##,
-        );
+        fn_rows.push_str(concat!(
+            r##"<text x="36" y="136" fill="#78746c" "##,
+            r##"font-family="monospace" font-size="11">Module exports &amp; config</text>"##,
+        ));
     }
 
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="270" viewBox="0 0 520 270">
-<rect width="520" height="270" rx="8" fill="#0f0f0e" stroke="#2c2b28"/>
-<rect x="16" y="14" width="488" height="34" rx="5" fill="#181816" stroke="#2f2e2b"/>
-<text x="28" y="35" fill="#ece8e0" font-family="monospace" font-size="13" font-weight="bold">{}</text>
-<text x="490" y="35" text-anchor="end" fill="#7dc991" font-family="monospace" font-size="10">{}</text>
-<rect x="16" y="60" width="488" height="30" rx="4" fill="#13161c" stroke="#243145"/>
-<text x="28" y="79" fill="#9ec2ff" font-family="monospace" font-size="10">IN:  {}</text>
-<rect x="16" y="100" width="488" height="122" rx="4" fill="#141413" stroke="#272724"/>
-<text x="28" y="116" fill="#8d887f" font-family="monospace" font-size="10">ACTIONS / FUNCTIONS ({} files)</text>
-{fn_rows}
-<rect x="16" y="230" width="488" height="28" rx="4" fill="#131b16" stroke="#233b2c"/>
-<text x="28" y="248" fill="#92d1a3" font-family="monospace" font-size="10">OUT: {}</text>
-</svg>
-"##,
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="270" "##,
+            r##"viewBox="0 0 520 270">"##,
+            "\n",
+            r##"<rect width="520" height="270" rx="8" fill="#0f0f0e" stroke="#2c2b28"/>"##,
+            "\n",
+            r##"<rect x="16" y="14" width="488" height="34" rx="5" "##,
+            r##"fill="#181816" stroke="#2f2e2b"/>"##,
+            "\n",
+            r##"<text x="28" y="35" fill="#ece8e0" font-family="monospace" "##,
+            r##"font-size="13" font-weight="bold">{}</text>"##,
+            "\n",
+            r##"<text x="490" y="35" text-anchor="end" fill="#7dc991" "##,
+            r##"font-family="monospace" font-size="10">{}</text>"##,
+            "\n",
+            r##"<rect x="16" y="60" width="488" height="30" rx="4" "##,
+            r##"fill="#13161c" stroke="#243145"/>"##,
+            "\n",
+            r##"<text x="28" y="79" fill="#9ec2ff" font-family="monospace" "##,
+            r##"font-size="10">IN:  {}</text>"##,
+            "\n",
+            r##"<rect x="16" y="100" width="488" height="122" rx="4" "##,
+            r##"fill="#141413" stroke="#272724"/>"##,
+            "\n",
+            r##"<text x="28" y="116" fill="#8d887f" font-family="monospace" "##,
+            r##"font-size="10">ACTIONS / FUNCTIONS ({} files)</text>"##,
+            "\n{fn_rows}\n",
+            r##"<rect x="16" y="230" width="488" height="28" rx="4" "##,
+            r##"fill="#131b16" stroke="#233b2c"/>"##,
+            "\n",
+            r##"<text x="28" y="248" fill="#92d1a3" font-family="monospace" "##,
+            r##"font-size="10">OUT: {}</text>"##,
+            "\n</svg>\n",
+        ),
         xml_escape(&comp.name),
         xml_escape(comp.layer.label()),
         xml_escape(&caller_line),
         comp.file_paths.len(),
         xml_escape(&callee_line),
+        fn_rows = fn_rows,
     )
 }
 
@@ -283,7 +313,7 @@ fn xml_escape(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn link_frontend_to_backend_edges(
+fn link_stack_edges(
     frontend_files: &[&DiscoveredFile],
     backend_files: &[&DiscoveredFile],
     raw_edges: &mut BTreeMap<(String, String), BTreeSet<String>>,
@@ -301,33 +331,57 @@ fn link_frontend_to_backend_edges(
     for ff in frontend_files {
         let front_sym = primary_function_symbol(ff);
         for tok in semantic_tokens(&ff.rel_path) {
-            if let Some(targets) = backend_by_token.get(&tok) {
-                for bf in targets {
-                    if ff.component_id != bf.component_id {
-                        raw_edges
-                            .entry((ff.component_id.clone(), bf.component_id.clone()))
-                            .or_default()
-                            .insert(ff.rel_path.clone());
-
-                        if let (Some(src_sym), Some(dst_sym)) = (front_sym, primary_function_symbol(bf))
-                            && seen_fn_edges.insert((src_sym.id.clone(), dst_sym.id.clone()))
-                            && cross_function_edges.len() < 120
-                        {
-                            cross_function_edges.push(CrossFunctionEdge {
-                                id: format!("xfn:{}->{}", src_sym.id, dst_sym.id),
-                                source_component: ff.component_id.clone(),
-                                source_symbol_id: src_sym.id.clone(),
-                                target_component: bf.component_id.clone(),
-                                target_symbol_id: dst_sym.id.clone(),
-                                provenance: Provenance::Heuristic,
-                                label: format!("{tok} action"),
-                                kind: "ui_to_api".to_string(),
-                            });
-                        }
-                    }
-                }
-            }
+            let Some(targets) = backend_by_token.get(&tok) else {
+                continue;
+            };
+            record_token_edges(
+                ff,
+                front_sym,
+                &tok,
+                targets,
+                raw_edges,
+                &mut seen_fn_edges,
+                cross_function_edges,
+            );
         }
+    }
+}
+
+fn record_token_edges(
+    ff: &DiscoveredFile,
+    front_sym: Option<&crate::model::SymbolEntry>,
+    tok: &str,
+    targets: &[&DiscoveredFile],
+    raw_edges: &mut BTreeMap<(String, String), BTreeSet<String>>,
+    seen_fn_edges: &mut BTreeSet<(String, String)>,
+    cross_function_edges: &mut Vec<CrossFunctionEdge>,
+) {
+    for bf in targets {
+        if ff.component_id == bf.component_id {
+            continue;
+        }
+        raw_edges
+            .entry((ff.component_id.clone(), bf.component_id.clone()))
+            .or_default()
+            .insert(ff.rel_path.clone());
+
+        let (Some(src_sym), Some(dst_sym)) = (front_sym, primary_function_symbol(bf)) else {
+            continue;
+        };
+        let edge_pair = (src_sym.id.clone(), dst_sym.id.clone());
+        if cross_function_edges.len() >= 120 || !seen_fn_edges.insert(edge_pair) {
+            continue;
+        }
+        cross_function_edges.push(CrossFunctionEdge {
+            id: format!("xfn:{}->{}", src_sym.id, dst_sym.id),
+            source_component: ff.component_id.clone(),
+            source_symbol_id: src_sym.id.clone(),
+            target_component: bf.component_id.clone(),
+            target_symbol_id: dst_sym.id.clone(),
+            provenance: Provenance::Heuristic,
+            label: format!("{tok} action"),
+            kind: "ui_to_api".to_string(),
+        });
     }
 }
 
@@ -351,33 +405,7 @@ fn find_repo_screenshots(repo_root: &Path) -> Vec<ScreenshotAsset> {
         if !dir.is_dir() {
             continue;
         }
-        for entry in WalkDir::new(&dir).max_depth(2).into_iter().flatten() {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !matches!(ext.as_str(), "png" | "webp" | "jpg" | "jpeg") {
-                continue;
-            }
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("screen");
-            if !seen_names.insert(stem.to_string()) {
-                continue;
-            }
-            let tokens = semantic_tokens(stem);
-            if tokens.is_empty() {
-                continue;
-            }
-            shots.push(ScreenshotAsset {
-                title: humanize_screen_name(stem),
-                abs_path: path.to_string_lossy().into_owned(),
-                tokens,
-            });
-        }
+        collect_screenshots_in_dir(&dir, &mut seen_names, &mut shots);
         if !shots.is_empty() {
             break;
         }
@@ -386,7 +414,53 @@ fn find_repo_screenshots(repo_root: &Path) -> Vec<ScreenshotAsset> {
     shots
 }
 
-fn best_matching_file<'a>(files: &[&'a DiscoveredFile], shot_tokens: &[String]) -> Option<&'a DiscoveredFile> {
+fn collect_screenshots_in_dir(
+    dir: &Path,
+    seen_names: &mut BTreeSet<String>,
+    shots: &mut Vec<ScreenshotAsset>,
+) {
+    let entries = walk_dir(dir, |path, is_dir| within_max_depth(dir, path, is_dir, 2));
+    for entry in entries {
+        if !entry.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "png" | "webp" | "jpg" | "jpeg") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("screen");
+        if !seen_names.insert(stem.to_string()) {
+            continue;
+        }
+        let tokens = semantic_tokens(stem);
+        if tokens.is_empty() {
+            continue;
+        }
+        shots.push(ScreenshotAsset {
+            title: humanize_screen_name(stem),
+            abs_path: path.to_string_lossy().into_owned(),
+            tokens,
+        });
+    }
+}
+
+fn within_max_depth(root: &Path, path: &Path, is_dir: bool, max_depth: usize) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    let depth = rel.components().count();
+    if is_dir { depth < max_depth } else { depth <= max_depth }
+}
+
+fn best_matching_file<'a>(
+    files: &[&'a DiscoveredFile],
+    shot_tokens: &[String],
+) -> Option<&'a DiscoveredFile> {
     let mut best: Option<(&'a DiscoveredFile, usize)> = None;
     for file in files {
         let file_tokens = semantic_tokens(&file.rel_path);

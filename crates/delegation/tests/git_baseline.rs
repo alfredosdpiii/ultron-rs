@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Repo {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     root: PathBuf,
     env: Vec<(String, String)>,
 }
@@ -18,18 +18,25 @@ struct Repo {
 impl Repo {
     /// An empty directory; `init` makes it a repository with `files` committed.
     fn new() -> Repo {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::common::TempDir::new("test");
         let root = dir.path().canonicalize().unwrap().join("repo");
         let home = dir.path().canonicalize().unwrap().join("home");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let env = vec![
-            ("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string()),
+            (
+                "PATH".to_string(),
+                "/usr/local/bin:/usr/bin:/bin".to_string(),
+            ),
             ("HOME".to_string(), home.display().to_string()),
             ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
             ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
         ];
-        Repo { _dir: dir, root, env }
+        Repo {
+            _dir: dir,
+            root,
+            env,
+        }
     }
 
     fn git(&self, args: &[&str]) {
@@ -88,7 +95,8 @@ impl Repo {
 
 /// A baseline as the session keeps it, read back as a restarted host does.
 fn restarted(baseline: &GitBaseline) -> GitBaseline {
-    GitBaseline::from_value(&serde_json::from_str(&baseline.describe().to_string()).unwrap()).unwrap()
+    GitBaseline::from_value(&ultron_json::from_json_str(&baseline.describe().to_string()).unwrap())
+        .unwrap()
 }
 
 #[test]
@@ -150,7 +158,10 @@ fn dirty_at_the_start(capture: Capture) -> GitBaseline {
 #[test]
 fn delegation_w18s_git_baseline_paths_dirty_at_the_start_count_only_when_their_content_changes() {
     let baseline = dirty_at_the_start(GitBaseline::capture);
-    assert!(matches!(baseline.state, DirtyState::Tree(_)), "{baseline:?}");
+    assert!(
+        matches!(baseline.state, DirtyState::Tree(_)),
+        "{baseline:?}"
+    );
 }
 
 /// A baseline of the earlier format (wave 41) a session kept before is still compared as it was.
@@ -196,7 +207,10 @@ fn delegation_w18s_git_baseline_in_a_subdirectory_is_relative_to_it_and_ignores_
     repo.write("top.txt", "outside\n");
     repo.write("sub/in.txt", "inside\n");
     repo.write("sub/deep/new.txt", "n\n");
-    assert_eq!(repo.changed(&baseline, &sub), vec!["deep/new.txt", "in.txt"]);
+    assert_eq!(
+        repo.changed(&baseline, &sub),
+        vec!["deep/new.txt", "in.txt"]
+    );
 }
 
 #[test]
@@ -205,7 +219,11 @@ fn delegation_w18s_git_baseline_is_none_outside_git_before_a_commit_or_without_g
     plain.write("a.txt", "a\n");
     assert_eq!(GitBaseline::capture(&plain.root, &plain.env), None);
     plain.git(&["init", "-q"]);
-    assert_eq!(GitBaseline::capture(&plain.root, &plain.env), None, "no commit yet");
+    assert_eq!(
+        GitBaseline::capture(&plain.root, &plain.env),
+        None,
+        "no commit yet"
+    );
     let repo = Repo::init(&[("a.txt", "a\n")]);
     // The session's PATH finds git, never this process's.
     let no_git: Vec<(String, String)> = repo
@@ -219,7 +237,10 @@ fn delegation_w18s_git_baseline_is_none_outside_git_before_a_commit_or_without_g
     assert_eq!(GitBaseline::capture(&repo.root, &no_git), None);
     // GIT_DIR in the session environment never points git elsewhere.
     let mut redirected = repo.env.clone();
-    redirected.push(("GIT_DIR".into(), plain.root.join(".git").display().to_string()));
+    redirected.push((
+        "GIT_DIR".into(),
+        plain.root.join(".git").display().to_string(),
+    ));
     let baseline = GitBaseline::capture(&repo.root, &redirected).unwrap();
     assert_eq!(baseline, repo.capture(&repo.root));
 }
@@ -229,25 +250,28 @@ fn delegation_w18s_git_baseline_round_trips_and_a_lost_commit_is_an_error() {
     let repo = Repo::init(&[("a.txt", "a\n")]);
     repo.write("d.txt", "d\n");
     let baseline = repo.capture(&repo.root);
-    assert_eq!(GitBaseline::from_value(&baseline.describe()), Some(baseline.clone()));
+    assert_eq!(
+        GitBaseline::from_value(&baseline.describe()),
+        Some(baseline.clone())
+    );
     let DirtyState::Tree(tree) = &baseline.state else {
         panic!("{baseline:?}")
     };
     assert_eq!(
         baseline.describe(),
-        serde_json::json!({"commit": baseline.commit, "tree": tree})
+        json!({"commit": baseline.commit, "tree": tree})
     );
     let earlier = GitBaseline::capture_paths(&repo.root, &repo.env).unwrap();
     assert_eq!(GitBaseline::from_value(&earlier.describe()), Some(earlier));
     for bad in [
-        serde_json::json!({"commit": "", "status": "", "dirty": {}}),
-        serde_json::json!({"commit": "0".repeat(40), "tree": ""}),
-        serde_json::json!({"commit": "0".repeat(40), "tree": 1, "status": "", "dirty": {}}),
-        serde_json::json!({"commit": "0".repeat(40)}),
+        json!({"commit": "", "status": "", "dirty": {}}),
+        json!({"commit": "0".repeat(40), "tree": ""}),
+        json!({"commit": "0".repeat(40), "tree": 1, "status": "", "dirty": {}}),
+        json!({"commit": "0".repeat(40)}),
     ] {
         assert_eq!(GitBaseline::from_value(&bad), None, "{bad}");
     }
-    assert_eq!(GitBaseline::from_value(&serde_json::Value::Null), None);
+    assert_eq!(GitBaseline::from_value(&ultron_json::JsonValue::Null), None);
     let lost = GitBaseline {
         commit: "0".repeat(40),
         ..baseline
@@ -342,7 +366,11 @@ fn delegation_w21c_git_baseline_never_touches_the_real_index() {
     assert_eq!(repo.changed(&baseline, &sub), vec!["c.txt"]);
     assert_eq!(repo.changed(&root, &repo.root), vec!["b.txt", "sub/c.txt"]);
     assert_eq!(std::fs::read(&index).unwrap(), before, "the real index");
-    assert_eq!(repo.out(&["diff", "--cached", "--raw"]), staged, "what is staged");
+    assert_eq!(
+        repo.out(&["diff", "--cached", "--raw"]),
+        staged,
+        "what is staged"
+    );
     assert_eq!(
         std::fs::read_to_string(repo.root.join("a.txt")).unwrap(),
         "staged then edited\n"

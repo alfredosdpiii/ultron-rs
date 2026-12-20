@@ -4,12 +4,13 @@
 //! without them (fork-policy.ts `projectForkCurrentStateWrite`: every non-reserved namespace is tree-only).
 //! Through the session actor over a private home and a scripted loopback model.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{text, tool, tool_results};
 use reopen_support::Home;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use session_journal::{ForkOptions, SessionRepo, SystemClock};
 
@@ -29,20 +30,20 @@ fn prompt(w: &reopen_support::Worker, text: &str) -> Value {
 /// gets "forty-two".
 fn script(cell: &'static str) -> p_session_support::Script {
     Box::new(move |request, _| {
-        if request["system"]
+        if request.at("system")
             .to_string()
             .contains("You are an inference frame inside Ultron")
         {
             return text("forty-two");
         }
-        let last = request["messages"]
+        let last = request.at("messages")
             .as_array()
             .and_then(|m| m.last())
             .cloned()
             .unwrap_or_default();
-        let answered = last["content"]
+        let answered = last.at("content")
             .as_array()
-            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
+            .is_some_and(|blocks| blocks.iter().any(|b| b.at("type").as_str() == Some("tool_result")));
         if answered { text("done") } else { tool("toolu_1", cell) }
     })
 }
@@ -67,8 +68,8 @@ fn inferred(home: &Home) -> String {
         .writes()
         .iter()
         .rev()
-        .find(|w| w["namespace"] == "ultron.rlm.frames" && w["key"] == "index" && w["op"] == "set")
-        .and_then(|w| w["value"][0]["id"].as_str().map(str::to_string))
+        .find(|w| w.at("namespace").as_str() == Some("ultron.rlm.frames") && w.at("key").as_str() == Some("index") && w.at("op").as_str() == Some("set"))
+        .and_then(|w| w.at("value").idx(0).at("id").as_str().map(str::to_string))
         .expect("the index is a session value");
     assert!(id.starts_with("frame-"), "{id}");
     id

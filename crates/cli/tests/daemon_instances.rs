@@ -1,10 +1,11 @@
 //! Project-isolated instances beside the global durable one (user requirement; TypeScript shares one server
 //! directory): private HOME, no ULTRON_SERVER_DIR unless a test sets it.
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use common::{Home, assert_none_mentioning, provider, text_reply};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ fn json_line(output: &std::process::Output) -> Value {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    ultron_json::parse(&String::from_utf8_lossy(&output.stdout)).unwrap()
 }
 
 fn prompt(home: &Home, cwd: &Path, extra: &[&str], text: &str) -> Value {
@@ -69,7 +70,7 @@ fn cli_instances_projects_are_isolated_and_subdirectories_share_theirs() {
         dirs.iter()
             .find(|d| {
                 std::fs::read_to_string(d.join("project.json"))
-                    .is_ok_and(|t| serde_json::from_str::<Value>(&t).unwrap()["root"] == root.display().to_string())
+                    .is_ok_and(|t| ultron_json::parse(&t).unwrap().at("root") == root.display().to_string())
             })
             .cloned()
             .unwrap()
@@ -82,19 +83,19 @@ fn cli_instances_projects_are_isolated_and_subdirectories_share_theirs() {
     assert_ne!(id(&dir_a), id(&dir_b));
     assert_eq!(
         session_ids(&dir_a.join("sessions")),
-        [in_a["sessionId"].as_str().unwrap()]
+        [in_a.at("sessionId").as_str().unwrap()]
     );
     assert_eq!(
         session_ids(&dir_b.join("sessions")),
-        [in_b["sessionId"].as_str().unwrap()]
+        [in_b.at("sessionId").as_str().unwrap()]
     );
-    assert_ne!(in_a["serverId"], in_b["serverId"]);
+    assert_ne!(in_a.at("serverId"), in_b.at("serverId"));
     // -c in beta continues beta's session, never alpha's.
     let again_b = prompt(&home, &b, &["-c"], "three");
-    assert_eq!(again_b["sessionId"], in_b["sessionId"]);
+    assert_eq!(again_b.at("sessionId"), in_b.at("sessionId"));
     // A subdirectory of alpha uses alpha's instance.
     let in_sub = prompt(&home, &a.join("sub"), &[], "four");
-    assert_eq!(in_sub["serverId"], in_a["serverId"]);
+    assert_eq!(in_sub.at("serverId"), in_a.at("serverId"));
     assert_eq!(project_dirs(&home).len(), 2);
     assert_eq!(session_ids(&dir_a.join("sessions")).len(), 2);
     // Nothing went to the durable instance's or the explicit default store.
@@ -112,8 +113,8 @@ fn cli_instances_server_dir_override_selects_the_instance() {
     let result = json_line(&output);
     assert!(project_dirs(&home).is_empty());
     let id = std::fs::read_to_string(home.server_dir().join("default-server-id")).unwrap();
-    assert_eq!(result["serverId"], id);
-    assert_eq!(session_ids(&home.sessions()), [result["sessionId"].as_str().unwrap()]);
+    assert_eq!(result.at("serverId"), id);
+    assert_eq!(session_ids(&home.sessions()), [result.at("sessionId").as_str().unwrap()]);
     assert_none_mentioning(&needles(&home), Duration::from_secs(10));
 }
 

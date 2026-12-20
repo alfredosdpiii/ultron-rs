@@ -9,7 +9,8 @@ use crate::agents_support;
 use agents_support::{Fixture, Memory, Options, aborted, adapter, definition, fixture, input_of, lock};
 use delegation::usage::{UsageLedger, UsageOptions};
 use kernel::Signal;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,7 +50,7 @@ fn parity() -> Parity {
         let calls = adapter_calls.clone();
         adapter(move |_, input, _, signal| {
             lock(&calls).push((name.to_string(), signal.clone()));
-            answer(input["n"].as_i64().unwrap(), signal)
+            answer(input.at("n").as_i64().unwrap(), signal)
         })
     };
     let fixture = fixture(Options {
@@ -58,7 +59,7 @@ fn parity() -> Parity {
         deterministic: Some(strategy("deterministic")),
         predict: Some(strategy("predict")),
         script: Some(Arc::new(|_, prompt, signal, _| {
-            answer(input_of(prompt)["n"].as_i64().unwrap(), signal).map(|v| v.to_string())
+            answer(input_of(prompt).at("n").as_i64().unwrap(), signal).map(|v| v.to_string())
         })),
         ..Options::default()
     });
@@ -157,7 +158,7 @@ fn acceptance_a35_idempotency_keys_behave_identically_across_strategies() {
         assert_eq!(both[0], both[1]);
         assert_eq!(invoke(fixture, request.clone()).unwrap(), both[0]);
         let mut other = request;
-        other["input"] = json!({ "n": 4 });
+        other.set("input", json!({ "n": 4 }));
         assert_eq!(
             invoke(fixture, other).unwrap_err(),
             "Idempotency key reused for a different task"
@@ -197,13 +198,13 @@ fn acceptance_a35_timeout_and_cancellation_commit_the_same_cancelled_result_and_
         }
         assert_eq!(
             run.fixture
-                .call("agents.cancel", json!({ "id": spawned["id"] }))
+                .call("agents.cancel", json!({ "id": spawned.at("id") }))
                 .unwrap(),
             json!({ "cancelled": true })
         );
         assert_eq!(
             run.fixture
-                .call("agents.result", json!({ "id": spawned["id"] }))
+                .call("agents.result", json!({ "id": spawned.at("id") }))
                 .unwrap(),
             json!({ "status": "cancelled", "error": "Ultron task cancelled", "verification": "unverified" })
         );
@@ -227,9 +228,9 @@ fn acceptance_a35_usage_reservations_and_durable_journal_transitions_match_acros
                 .call("agents.spawn", json!({ "definition": key, "input": { "n": n } }))
                 .unwrap();
             run.fixture
-                .call("agents.result", json!({ "id": spawned["id"] }))
+                .call("agents.result", json!({ "id": spawned.at("id") }))
                 .unwrap();
-            own.push(spawned["id"].as_str().unwrap().to_string());
+            own.push(spawned.at("id").as_str().unwrap().to_string());
         }
         ids.push((strategy.to_string(), own));
     }
@@ -241,11 +242,11 @@ fn acceptance_a35_usage_reservations_and_durable_journal_transitions_match_acros
     // One task reservation per task, settled with the task's outcome; model calls are charged for the strategies
     // that infer (predict, rlm) and never for deterministic code.
     let document = run.usage_document.document().unwrap();
-    let calls = document["roots"]["ultron-root"]["calls"].as_array().unwrap().clone();
+    let calls = document.at("roots").at("ultron-root").at("calls").as_array().unwrap().clone();
     let task_statuses: Vec<&str> = calls
         .iter()
-        .filter(|c| c["kind"] == "task")
-        .map(|c| c["status"].as_str().unwrap())
+        .filter(|c| c.at("kind") == "task")
+        .map(|c| c.at("status").as_str().unwrap())
         .collect();
     assert_eq!(
         task_statuses,
@@ -254,9 +255,9 @@ fn acceptance_a35_usage_reservations_and_durable_journal_transitions_match_acros
     let model_calls_for = |tasks: &[String]| {
         calls
             .iter()
-            .filter(|c| c["kind"] == "model")
+            .filter(|c| c.at("kind") == "model")
             .filter(|c| {
-                let key = c["requestKey"].as_str().unwrap_or_default();
+                let key = c.at("requestKey").as_str().unwrap_or_default();
                 tasks.iter().any(|id| key.starts_with(&format!("{id}:model")))
             })
             .count()
@@ -265,11 +266,11 @@ fn acceptance_a35_usage_reservations_and_durable_journal_transitions_match_acros
     assert_eq!(model_calls_for(&ids[1].1), 2);
     assert_eq!(model_calls_for(&ids[2].1), 2);
     let status = run.usage.status(None).unwrap();
-    assert_eq!(status["activeReservations"], 0);
+    assert_eq!(status.at("activeReservations"), 0);
     assert_eq!(
         (
-            status["usage"]["taskCalls"].clone(),
-            status["usage"]["modelCalls"].clone()
+            status.at("usage").at("taskCalls").clone(),
+            status.at("usage").at("modelCalls").clone()
         ),
         (json!(6), json!(4))
     );

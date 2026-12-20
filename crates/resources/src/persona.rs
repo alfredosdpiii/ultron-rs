@@ -1,22 +1,29 @@
-//! The Ultron persona (`"persona": "ultron"` in settings.json): `<agent dir>/personality.md` as a section of the
-//! system prompt, and the auto-nudge that continues a root turn which ended by announcing its next step instead of
-//! taking it. Rust-only (no TypeScript reference); the nudge rule and text are those of the user's Claude Code hook
-//! (ultron-persona.py), recorded in fixtures/persona-nudge.json.
+//! The Ultron persona (`"persona": "ultron"` in settings.json): `<agent dir>/personality.md`
+//! as a section of the system prompt, and the auto-nudge that continues a root turn which
+//! ended by announcing its next step instead of taking it.
 
 use config::keys::{PERSONA_KEY, PERSONA_ULTRON};
-use regex::Regex;
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use ultron_json::{JsonMap, JsonValue};
+use ultron_regex::Regex;
 
 pub const PERSONALITY_FILE: &str = "personality.md";
 /// Nudges allowed since the user last sent input.
 pub const MAX_NUDGES: u32 = 5;
-pub const NUDGE_TEXT: &str = "Continue: take that next step now. End the turn only when the work is done and verified, or when you need the user; then ask one direct question.";
+pub const NUDGE_TEXT: &str = concat!(
+    "Continue: take that next step now. End the turn only when the work is done and verified, ",
+    "or when you need the user; then ask one direct question."
+);
 
-/// The host's rules that close the persona section, whatever personality.md says: outward or irreversible actions
-/// wait for the user (in keep-going mode they are skipped and listed), and schedules start only when asked.
-pub const GUARDRAILS: &str = "Ask the user before an irreversible or outward action (pushing, publishing, deploying, deleting data, sending messages, spending money); in keep-going mode, while the user is away, skip it and list it for the user in the final report instead of asking. Never start a schedule (schedule.every, schedule.at) unless the user asked for one.";
+/// Host rules closing the persona section, regardless of `personality.md`.
+pub const GUARDRAILS: &str = concat!(
+    "Ask the user before an irreversible or outward action ",
+    "(pushing, publishing, deploying, deleting data, sending messages, spending money); ",
+    "in keep-going mode, while the user is away, skip it and list it for the user in the ",
+    "final report instead of asking. Never start a schedule (schedule.every, schedule.at) ",
+    "unless the user asked for one."
+);
 
 /// The persona section's text: the persona's own text, then [`GUARDRAILS`].
 pub fn section_text(personality: &str) -> String {
@@ -24,15 +31,15 @@ pub fn section_text(personality: &str) -> String {
 }
 
 /// Whether the settings' `persona` is `ultron` (any other value, or none, is off).
-pub fn enabled(settings: &serde_json::Map<String, Value>) -> bool {
-    settings.get(PERSONA_KEY).and_then(Value::as_str) == Some(PERSONA_ULTRON)
+pub fn enabled(settings: &JsonMap) -> bool {
+    settings.get(PERSONA_KEY).and_then(JsonValue::as_str) == Some(PERSONA_ULTRON)
 }
 
 pub fn personality_path(agent_dir: &Path) -> PathBuf {
     agent_dir.join(PERSONALITY_FILE)
 }
 
-/// The persona's text for the system prompt: `Ok(None)` for an empty file, `Err(warning)` when it cannot be read.
+/// The persona's text for the system prompt: `Ok(None)` when empty, `Err(warning)` if unreadable.
 pub fn read_personality(agent_dir: &Path) -> Result<Option<String>, String> {
     let path = personality_path(agent_dir);
     match std::fs::read_to_string(&path) {
@@ -50,15 +57,16 @@ pub fn read_personality(agent_dir: &Path) -> Result<Option<String>, String> {
 fn announce() -> &'static Regex {
     static ANNOUNCE: OnceLock<Regex> = OnceLock::new();
     ANNOUNCE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\b(next,? I(?:'ll| will)|I(?:'ll| will) (?:now|next|then|start|run|add|fix|write|check)|then I(?:'ll| will)|let me|next step|going to|about to)\b",
-        )
-        .expect("the announce pattern compiles")
+        let pattern = concat!(
+            r"(?i)\b(next,? I(?:'ll| will)|",
+            r"I(?:'ll| will) (?:now|next|then|start|run|add|fix|write|check)|",
+            r"then I(?:'ll| will)|let me|next step|going to|about to)\b"
+        );
+        Regex::new(pattern).expect("the announce pattern compiles")
     })
 }
 
-/// The hook's `should_nudge`: the turn made a tool call and its final text's last paragraph (split on blank lines)
-/// announces a next step instead of asking a question.
+/// Whether the turn made a tool call and its last paragraph announces a next step without asking.
 pub fn should_nudge(text: &str, tool_calls: usize) -> bool {
     if tool_calls == 0 || text.is_empty() {
         return false;
@@ -115,15 +123,20 @@ impl Chain {
         self.text.clear();
     }
 
-    /// An assistant message ended (a transcript message as stored): its tool calls count, and its text, when it has
-    /// any, is the turn's final text so far.
-    pub fn assistant_message(&mut self, message: &Value) {
-        let blocks = message["content"].as_array().map_or_default(Vec::as_slice);
-        self.tool_calls += blocks.iter().filter(|b| b["type"] == "toolCall").count();
+    /// An assistant message ended: count its tool calls and keep its text when non-empty.
+    pub fn assistant_message(&mut self, message: &JsonValue) {
+        let blocks = message
+            .get("content")
+            .and_then(JsonValue::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        self.tool_calls += blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(JsonValue::as_str) == Some("toolCall"))
+            .count();
         let text = blocks
             .iter()
-            .filter(|b| b["type"] == "text")
-            .map(|b| b["text"].as_str().unwrap_or(""))
+            .filter(|block| block.get("type").and_then(JsonValue::as_str) == Some("text"))
+            .map(|block| block.get("text").and_then(JsonValue::as_str).unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n");
         let text = text.trim();
@@ -132,9 +145,14 @@ impl Chain {
         }
     }
 
-    /// The run ended: the nudge number to send (1-based), if one is due. An abort ends the chain until the user's
-    /// next input.
-    pub fn run_ended(&mut self, persona: bool, aborted: bool, failed: bool, pending_input: bool) -> Option<u32> {
+    /// The run ended: 1-based nudge number if one is due. An abort ends the chain until input.
+    pub fn run_ended(
+        &mut self,
+        persona: bool,
+        aborted: bool,
+        failed: bool,
+        pending_input: bool,
+    ) -> Option<u32> {
         if aborted {
             self.nudges = MAX_NUDGES;
         }
@@ -155,13 +173,20 @@ impl Chain {
 }
 
 /// The nudge as a transcript message: a displayed custom message the model reads as a user message.
-pub fn nudge_message(n: u32, timestamp: i64) -> Value {
-    serde_json::json!({
-        "role": "custom",
-        "customType": protocol::custom_types::NUDGE,
-        "content": NUDGE_TEXT,
-        "display": true,
-        "details": {"nudge": n, "max": MAX_NUDGES},
-        "timestamp": timestamp,
-    })
+pub fn nudge_message(nudge_num: u32, timestamp: i64) -> JsonValue {
+    let mut details = JsonMap::new();
+    details.insert("nudge".into(), JsonValue::from(nudge_num));
+    details.insert("max".into(), JsonValue::from(MAX_NUDGES));
+
+    let mut message = JsonMap::new();
+    message.insert("role".into(), JsonValue::from("custom"));
+    message.insert(
+        "customType".into(),
+        JsonValue::from(protocol::custom_types::NUDGE),
+    );
+    message.insert("content".into(), JsonValue::from(NUDGE_TEXT));
+    message.insert("display".into(), JsonValue::from(true));
+    message.insert("details".into(), JsonValue::Object(details));
+    message.insert("timestamp".into(), JsonValue::from(timestamp));
+    JsonValue::Object(message)
 }

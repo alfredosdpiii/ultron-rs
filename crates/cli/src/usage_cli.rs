@@ -4,7 +4,7 @@
 
 use crate::Env;
 use jsrt::localtime::Zone;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 use usage::log::{LogError, read_session_header, read_session_log};
 use usage::{report, text};
@@ -176,7 +176,7 @@ fn file_session_id(path: &Path) -> String {
 /// The Ultron session of a Claude Code session (`ultron claude` remembers it by Claude Code's session id).
 fn claude_session_path(agent_dir: &Path, id: &str) -> Option<PathBuf> {
     let path = config::paths::AgentPaths::new(agent_dir).claude_session_map(id);
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let saved: Value = ultron_json::from_json_str(&std::fs::read_to_string(path).ok()?).ok()?;
     let target = PathBuf::from(saved.get("path")?.as_str()?);
     target.exists().then_some(target)
 }
@@ -306,7 +306,7 @@ fn render_last_reports(
     if options.json {
         lines.push(jsrt::json::stringify_pretty(&json!({
             "schema": SESSION_REPORT_LIST_SCHEMA,
-            "sessions": reports,
+            "sessions": reports.to_vec(),
         })));
         return;
     }

@@ -1,5 +1,6 @@
 //! Models, theme, and thinking-level submenus for [`super::SettingsSelector`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 type ModelChoice = (String, String, Option<String>, Option<String>);
@@ -616,15 +617,18 @@ impl SettingsSelector {
 }
 
 pub(super) fn set_path(settings: &mut Value, key: &str, value: Value) {
+    if !settings.is_object() {
+        *settings = json!({});
+    }
     let mut v = settings;
     let parts: Vec<&str> = key.split('.').collect();
     for part in &parts[..parts.len() - 1] {
-        if !v[*part].is_object() {
-            v[*part] = json!({});
+        if !v.at(part).is_object() {
+            v.set(part, json!({}));
         }
-        v = &mut v[*part];
+        v = v.get_mut(part).expect("inserted object");
     }
-    v[parts[parts.len() - 1]] = value;
+    v.set(parts[parts.len() - 1], value);
 }
 
 pub(super) fn theme_items(themes: &[String], current: &str) -> Vec<SelectItem> {

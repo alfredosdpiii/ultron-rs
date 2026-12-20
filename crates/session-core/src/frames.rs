@@ -5,16 +5,17 @@
 //! (`ultron.rlm.frames/<id>`, with the index at `ultron.rlm.frames/index`), and a frame with depth runs its `rlm`
 //! cell on the task's lane.
 
-use crate::compose::Stack;
+use crate::json_ext::JsonExt;
+use crate::compose::StackRef;
 use crate::durable_store::{SharedSession, lock};
 use delegation::agents::{Agents, FrameRun, FrameRunner};
 use delegation::usage::{Measurement, Reservation, ReserveRequest, UsageLedger};
 use inference::{FrameExecution, FrameSession, FrameTasks, TraceStore};
 use kernel::Signal;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::Write;
 use session_journal::ns::RLM_FRAMES;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// Frame traces as values of the session (`createSessionFrameStore`).
 pub struct SessionTraceStore(pub SharedSession);
@@ -50,7 +51,7 @@ pub fn frame_runner(frames: Arc<FrameSession>) -> FrameRunner {
 pub struct StackFrameTasks {
     pub agents: Agents,
     pub usage: UsageLedger,
-    pub stack: Weak<Stack>,
+    pub stack: StackRef,
 }
 
 impl StackFrameTasks {
@@ -82,7 +83,7 @@ impl FrameTasks for StackFrameTasks {
     fn spawn(&self, lane: &str, input: Value, model: Option<&str>, timeout_ms: u64) -> Result<String, String> {
         let mut payload = json!({"definition": "rlm-frame@1", "input": input, "timeout_ms": timeout_ms});
         if let Some(model) = model {
-            payload["model"] = json!(model);
+            payload.set("model", json!(model));
         }
         self.agents.spawn_frame(lane, payload)
     }
@@ -102,7 +103,7 @@ impl FrameTasks for StackFrameTasks {
     }
 
     fn reserve(&self, request: &Value) -> Result<Option<Value>, String> {
-        let text = |key: &str| request[key].as_str().map(str::to_string);
+        let text = |key: &str| request.at(key).as_str().map(str::to_string);
         let reservation = self.usage.reserve(&ReserveRequest {
             kind: "model".into(),
             root_id: text("rootId"),
@@ -110,8 +111,8 @@ impl FrameTasks for StackFrameTasks {
             parent_task_id: text("parentTaskId"),
             request_key: text("requestKey"),
             budget_id: text("budgetId"),
-            timeout_ms: request["timeoutMs"].as_f64(),
-            deadline_at: request["deadlineAt"].as_f64(),
+            timeout_ms: request.at("timeoutMs").as_f64(),
+            deadline_at: request.at("deadlineAt").as_f64(),
             ..ReserveRequest::default()
         })?;
         Ok(Some(reservation.0))
@@ -119,10 +120,10 @@ impl FrameTasks for StackFrameTasks {
 
     fn settle(&self, reservation: &Value, status: &str, usage: Option<&Value>) {
         let measured = usage.map(|usage| Measurement {
-            input_tokens: usage["inputTokens"].as_f64(),
-            output_tokens: usage["outputTokens"].as_f64(),
-            total_tokens: usage["totalTokens"].as_f64(),
-            cost: usage["cost"].as_f64(),
+            input_tokens: usage.at("inputTokens").as_f64(),
+            output_tokens: usage.at("outputTokens").as_f64(),
+            total_tokens: usage.at("totalTokens").as_f64(),
+            cost: usage.at("cost").as_f64(),
             ..Measurement::default()
         });
         let _ = self
@@ -144,10 +145,10 @@ impl FrameTasks for StackFrameTasks {
 
     /// Every frame response counts one turn of its root's tree, with the tokens and cost the provider reported.
     fn charge_turn(&self, root: Option<&str>, reply: &ai::AssistantMessage) {
-        let usage = serde_json::to_value(&reply.usage).unwrap_or(Value::Null);
+        let usage = ultron_json::JsonEncode::to_json(&reply.usage);
         let _ = self
             .usage
-            .record_turn(root, usage["totalTokens"].as_f64(), usage["cost"]["total"].as_f64());
+            .record_turn(root, usage.at("totalTokens").as_f64(), usage.at("cost").at("total").as_f64());
     }
 
     fn gate_request(&self, lane: &str, root: Option<&str>) -> inference::FrameGate {

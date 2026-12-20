@@ -1,32 +1,35 @@
 //! Port of upstream `test/session-tables.test.ts` ("Session transaction tables"), run against every backend.
-//! Not ported: non-strict JSON rejection (a `serde_json::Value` is always strict JSON).
 
 use crate::session_support;
 
 use chord_delta::path;
 use durable::{
-    ConversationId, ConversationOwnership, ConversationQuery, ConversationRecord, DocDefinition, DocSemantics,
-    DocumentFork, DocumentHistory, DocumentPoint, DocumentQuery, DocumentScope, EntryDraft, EntryHead, EntryId,
-    EntryQuery, Owner, SessionError, Storage, TaskDefinition, TaskId, TaskOptions, TaskOutcome, TaskOwnership,
-    TaskQuery, TaskRecord, TaskState,
+    ConversationId, ConversationOwnership, ConversationQuery, ConversationRecord, DocDefinition,
+    DocSemantics, DocumentFork, DocumentHistory, DocumentPoint, DocumentQuery, DocumentScope,
+    EntryDraft, EntryHead, EntryId, EntryQuery, Owner, SessionError, Storage, TaskDefinition,
+    TaskId, TaskOptions, TaskOutcome, TaskOwnership, TaskQuery, TaskRecord, TaskState,
 };
-use serde_json::{Value, json};
 use session_support::*;
+use ultron_json::{JsonEncode, JsonValue as Value, json_object};
 
 fn work_task() -> TaskDefinition {
-    TaskDefinition::new("test.work", 1, |_| json!({ "phase": "start" }))
+    TaskDefinition::new("test.work", 1, |_| jv(r#"{"phase":"start"}"#))
 }
 
 fn progress_doc() -> durable::Doc {
-    DocDefinition::new("test.progress", 1, DocSemantics::Task, |_| json!({ "lines": [] }))
-        .define()
-        .unwrap()
+    DocDefinition::new("test.progress", 1, DocSemantics::Task, |_| {
+        jv(r#"{"lines":[]}"#)
+    })
+    .define()
+    .unwrap()
 }
 
 fn step_doc() -> durable::Doc {
-    DocDefinition::new("test.step", 1, DocSemantics::Task, |_| json!({ "lines": [] }))
-        .define()
-        .unwrap()
+    DocDefinition::new("test.step", 1, DocSemantics::Task, |_| {
+        jv(r#"{"lines":[]}"#)
+    })
+    .define()
+    .unwrap()
 }
 
 fn notes_doc() -> durable::Doc {
@@ -37,7 +40,7 @@ fn notes_doc() -> durable::Doc {
             history: DocumentHistory::Rewindable,
             fork: DocumentFork::AsOf,
         },
-        |_| json!({ "text": "" }),
+        |_| jv(r#"{"text":""}"#),
     )
     .define()
     .unwrap()
@@ -66,20 +69,25 @@ fn terminal(task: &TaskRecord) -> TaskRecord {
         ended_at: None,
         state: TaskState::Terminal {
             outcome: TaskOutcome::Completed {
-                result: json!({ "ok": true }),
+                result: jv(r#"{"ok":true}"#),
             },
         },
         memos: None,
     }
 }
 
-fn pending(id: TaskId, conversation_id: ConversationId, path: &str, abort_requested: bool) -> TaskRecord {
+fn pending(
+    id: TaskId,
+    conversation_id: ConversationId,
+    path: &str,
+    abort_requested: bool,
+) -> TaskRecord {
     TaskRecord {
         id,
         conversation_id,
         kind: "test.work".into(),
         version: 1,
-        input: json!({ "path": path }),
+        input: json_object!("path" => path),
         owner: None,
         background: false,
         abort_requested,
@@ -88,7 +96,7 @@ fn pending(id: TaskId, conversation_id: ConversationId, path: &str, abort_reques
         started_at: None,
         ended_at: None,
         state: TaskState::Pending {
-            checkpoint: json!({ "phase": "start" }),
+            checkpoint: jv(r#"{"phase":"start"}"#),
         },
         memos: None,
     }
@@ -97,10 +105,14 @@ fn pending(id: TaskId, conversation_id: ConversationId, path: &str, abort_reques
 fn create_task(t: &TestSession, conversation_id: ConversationId, with_document: bool) -> TaskId {
     t.session
         .commit(|tx| {
-            let task_id = tx.create_task(&work_task(), json!({ "path": "a" }), in_conversation(conversation_id))?;
+            let task_id = tx.create_task(
+                &work_task(),
+                json_object!("path" => "a"),
+                in_conversation(conversation_id),
+            )?;
             if with_document {
                 tx.doc(&progress_doc(), Owner::Task(task_id))?
-                    .push(&path!["lines"], vec![json!("started")])?;
+                    .push(&path!["lines"], vec![Value::from("started")])?;
             }
             Ok(task_id)
         })
@@ -117,7 +129,7 @@ fn entries_query(conversation_id: ConversationId) -> EntryQuery {
 }
 
 #[test]
-fn durable_session_tables_allow_table_reads_only_before_the_first_table_write() {
+fn allow_table_reads_before_first_write() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -132,21 +144,20 @@ fn durable_session_tables_allow_table_reads_only_before_the_first_table_write() 
                     })
                 );
                 let page = tx.scan_conversations(&ConversationQuery::default(), 1, None)?;
-                assert_eq!(
-                    serde_json::to_value(&page).unwrap(),
-                    json!({ "items": [{ "id": c.0 }] })
-                );
+                let expected_page = json_object!("items" => vec![json_object!("id" => c.0)]);
+                assert_eq!(page.to_json(), expected_page);
                 let tasks = TaskQuery {
                     conversation_id: Some(c),
                     ..TaskQuery::default()
                 };
                 assert!(tx.scan_tasks(&tasks, 10, None)?.items.is_empty());
-                assert!(tx.scan_entries(&entries_query(c), 10, None)?.items.is_empty());
+                let entries = tx.scan_entries(&entries_query(c), 10, None)?;
+                assert!(entries.items.is_empty());
+
                 tx.append_entry(c, EntryDraft::new("note"))?;
-                assert_eq!(
-                    tx.conversation(c).unwrap_err(),
-                    SessionError::ReadAfterWrite("conversation")
-                );
+
+                let error = tx.conversation(c).unwrap_err();
+                assert_eq!(error, SessionError::ReadAfterWrite("conversation"));
                 let error = tx.task(TaskId(1)).unwrap_err();
                 assert_eq!(
                     error.to_string(),
@@ -154,19 +165,14 @@ fn durable_session_tables_allow_table_reads_only_before_the_first_table_write() 
                 );
                 assert_eq!(error.name(), "ReadAfterWrite");
                 assert_eq!(tx.entry(EntryId(1)).unwrap_err().name(), "ReadAfterWrite");
-                assert_eq!(
-                    tx.scan_conversations(&ConversationQuery::default(), 10, None)
-                        .unwrap_err()
-                        .name(),
-                    "ReadAfterWrite"
-                );
-                assert_eq!(
-                    tx.scan_entries(&entries_query(c), 10, None).unwrap_err().name(),
-                    "ReadAfterWrite"
-                );
+                let error =
+                    tx.scan_conversations(&ConversationQuery::default(), 10, None).unwrap_err();
+                assert_eq!(error.name(), "ReadAfterWrite");
+                let error = tx.scan_entries(&entries_query(c), 10, None).unwrap_err();
+                assert_eq!(error.name(), "ReadAfterWrite");
                 // Document access remains available after table writes.
                 tx.doc(&notes_doc(), Owner::Conversation(c))?
-                    .set(&path!["text"], json!("after write"))?;
+                    .set(&path!["text"], Value::from("after write"))?;
                 Ok(())
             })
             .unwrap();
@@ -175,13 +181,13 @@ fn durable_session_tables_allow_table_reads_only_before_the_first_table_write() 
                 .snapshot(&notes_doc(), Owner::Conversation(c))
                 .unwrap()
                 .unwrap(),
-            json!({ "text": "after write" })
+            jv(r#"{"text":"after write"}"#)
         );
     });
 }
 
 #[test]
-fn durable_session_tables_pass_caller_selected_limits_and_cursors_through_table_scans() {
+fn pass_scan_limits_and_cursors() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let ids = [
@@ -192,10 +198,18 @@ fn durable_session_tables_pass_caller_selected_limits_and_cursors_through_table_
         t.session
             .commit(|tx| {
                 let first = tx.scan_conversations(&ConversationQuery::default(), 2, None)?;
-                assert_eq!(first.items.iter().map(|c| c.id).collect::<Vec<_>>(), ids[..2]);
+                assert_eq!(
+                    first.items.iter().map(|c| c.id).collect::<Vec<_>>(),
+                    ids[..2]
+                );
                 assert!(first.next.is_some());
-                let second = tx.scan_conversations(&ConversationQuery::default(), 2, first.next.as_ref())?;
-                assert_eq!(second.items.iter().map(|c| c.id).collect::<Vec<_>>(), ids[2..]);
+                let second =
+                    tx.scan_conversations(&ConversationQuery::default(), 2, first.next.as_ref())?;
+                let remaining = &ids[2..];
+                assert_eq!(
+                    second.items.iter().map(|c| c.id).collect::<Vec<_>>(),
+                    remaining
+                );
                 assert!(second.next.is_none());
                 Ok(())
             })
@@ -204,7 +218,7 @@ fn durable_session_tables_pass_caller_selected_limits_and_cursors_through_table_
 }
 
 #[test]
-fn durable_session_tables_treat_set_task_as_the_first_table_write() {
+fn set_task_is_first_table_write() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -213,7 +227,10 @@ fn durable_session_tables_treat_set_task_as_the_first_table_write() {
             .commit(|tx| {
                 let task = tx.task(task_id)?.unwrap();
                 tx.set_task(task)?;
-                assert_eq!(tx.task(task_id).unwrap_err(), SessionError::ReadAfterWrite("task"));
+                assert_eq!(
+                    tx.task(task_id).unwrap_err(),
+                    SessionError::ReadAfterWrite("task")
+                );
                 Ok(())
             })
             .unwrap();
@@ -221,7 +238,7 @@ fn durable_session_tables_treat_set_task_as_the_first_table_write() {
 }
 
 #[test]
-fn durable_session_tables_create_conversations_entries_and_tasks_with_minted_ids() {
+fn create_records_with_minted_ids() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let (conversation, first, headed, task) = t
@@ -231,45 +248,44 @@ fn durable_session_tables_create_conversations_entries_and_tasks_with_minted_ids
                 let first = tx.append_entry(
                     conversation.id,
                     EntryDraft {
-                        data: Some(json!("one")),
+                        data: Some(Value::from("one")),
                         ..EntryDraft::new("note")
                     },
                 )?;
-                let headed = tx.append_entry(
-                    conversation.id,
-                    EntryDraft {
-                        head: Some(EntryHead::SelfId),
-                        ..EntryDraft::new("summary")
-                    },
-                )?;
-                let options = TaskOptions {
-                    background: true,
-                    ..in_conversation(conversation.id)
-                };
-                let task = tx.create_task(&work_task(), json!({ "path": "x" }), options)?;
+                let mut summary = EntryDraft::new("summary");
+                summary.head = Some(EntryHead::SelfId);
+                let headed = tx.append_entry(conversation.id, summary)?;
+                let options = TaskOptions { background: true, ..in_conversation(conversation.id) };
+                let task = tx.create_task(&work_task(), json_object!("path" => "x"), options)?;
                 Ok((conversation, first, headed, task))
             })
             .unwrap();
-        let ids = std::collections::HashSet::from([conversation.id.0, first.id.0, headed.id.0, task.0]);
+        let ids =
+            std::collections::HashSet::from([conversation.id.0, first.id.0, headed.id.0, task.0]);
         assert_eq!(ids.len(), 4);
         assert_eq!(headed.head, Some(headed.id));
         assert_eq!(
-            serde_json::to_value(&first).unwrap(),
-            json!({ "id": first.id.0, "conversationId": conversation.id.0, "kind": "note", "data": "one" })
+            first.to_json(),
+            json_object!(
+                "id" => first.id.0,
+                "conversationId" => conversation.id.0,
+                "kind" => "note",
+                "data" => "one",
+            )
         );
         assert_eq!(t.storage.entry(headed.id).unwrap().unwrap().entry, headed);
         assert_eq!(
-            serde_json::to_value(t.storage.task(task).unwrap().unwrap()).unwrap(),
-            json!({
-                "id": task.0,
-                "conversationId": conversation.id.0,
-                "kind": "test.work",
-                "version": 1,
-                "input": { "path": "x" },
-                "background": true,
-                "abortRequested": false,
-                "state": { "status": "pending", "checkpoint": { "phase": "start" } },
-            })
+            t.storage.task(task).unwrap().unwrap().to_json(),
+            json_object!(
+                "id" => task.0,
+                "conversationId" => conversation.id.0,
+                "kind" => "test.work",
+                "version" => 1u64,
+                "input" => json_object!("path" => "x"),
+                "background" => true,
+                "abortRequested" => false,
+                "state" => jv(r#"{"status":"pending","checkpoint":{"phase":"start"}}"#),
+            )
         );
         let changes = t.last_publication().changes;
         assert_eq!(changes.len(), 4);
@@ -283,33 +299,40 @@ fn durable_session_tables_create_conversations_entries_and_tasks_with_minted_ids
         let mut kinds: Vec<String> = changes
             .iter()
             .map(|change| match change {
-                durable::CommitChange::Table(write) => json(write)["type"].as_str().unwrap().to_owned(),
+                durable::CommitChange::Table(write) => {
+                    field(&json(write), "type").as_str().unwrap().to_owned()
+                }
                 _ => panic!("table change"),
             })
             .collect();
         kinds.sort();
         assert_eq!(kinds, ["conversation", "entry", "entry", "task"]);
-        assert!(
-            changes.contains(&durable::CommitChange::Table(durable::StorageWrite::Conversation {
+        assert!(changes.contains(&durable::CommitChange::Table(
+            durable::StorageWrite::Conversation {
                 value: conversation
-            }))
-        );
-        assert!(
-            changes.contains(&durable::CommitChange::Table(durable::StorageWrite::Entry {
-                value: first
-            }))
-        );
-        assert!(
-            changes.contains(&durable::CommitChange::Table(durable::StorageWrite::Entry {
-                value: headed
-            }))
-        );
+            }
+        )));
+        assert!(changes.contains(&durable::CommitChange::Table(
+            durable::StorageWrite::Entry { value: first }
+        )));
+        assert!(changes.contains(&durable::CommitChange::Table(
+            durable::StorageWrite::Entry { value: headed }
+        )));
 
         let error = t
             .session
-            .commit(|tx| tx.create_task(&work_task(), json!({ "path": "x" }), TaskOptions::default()))
+            .commit(|tx| {
+                tx.create_task(
+                    &work_task(),
+                    json_object!("path" => "x"),
+                    TaskOptions::default(),
+                )
+            })
             .unwrap_err();
-        assert_eq!(error.to_string(), "Tx.createTask() requires options.conversationId");
+        assert_eq!(
+            error.to_string(),
+            "Tx.createTask() requires options.conversationId"
+        );
         let error = t
             .session
             .commit(|tx| tx.append_entry(ConversationId(12345), EntryDraft::new("note")))
@@ -319,7 +342,7 @@ fn durable_session_tables_create_conversations_entries_and_tasks_with_minted_ids
 }
 
 #[test]
-fn durable_session_tables_create_a_conversation_with_an_explicitly_staged_task_owner() {
+fn conversation_with_staged_task_owner() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let parent = t.create_conversation();
@@ -330,16 +353,20 @@ fn durable_session_tables_create_a_conversation_with_an_explicitly_staged_task_o
                     background: true,
                     ..in_conversation(parent)
                 };
-                let supervisor = tx.create_task(&work_task(), json!({ "path": "background" }), options)?;
+                let supervisor =
+                    tx.create_task(&work_task(), json_object!("path" => "background"), options)?;
                 let child = tx.create_conversation(ConversationOwnership::Task(supervisor))?;
                 Ok((supervisor, child))
             })
             .unwrap();
         assert_eq!(
-            serde_json::to_value(child.owner).unwrap(),
-            json!({ "conversationId": parent.0, "taskId": supervisor.0 })
+            child.owner.to_json(),
+            json_object!("conversationId" => parent.0, "taskId" => supervisor.0)
         );
-        assert_eq!(t.storage.conversation(child.id).unwrap(), Some(child.clone()));
+        assert_eq!(
+            t.storage.conversation(child.id).unwrap(),
+            Some(child.clone())
+        );
         let error = t
             .session
             .commit(|tx| {
@@ -354,12 +381,15 @@ fn durable_session_tables_create_a_conversation_with_an_explicitly_staged_task_o
             error.to_string(),
             format!("Task {} cannot change conversations", supervisor.0)
         );
-        assert_eq!(t.storage.task(supervisor).unwrap().unwrap().conversation_id, parent);
+        assert_eq!(
+            t.storage.task(supervisor).unwrap().unwrap().conversation_id,
+            parent
+        );
     });
 }
 
 #[test]
-fn durable_session_tables_reject_missing_terminal_and_abort_marked_conversation_owners_atomically() {
+fn reject_bad_conversation_owners() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let parent = t.create_conversation();
@@ -367,7 +397,11 @@ fn durable_session_tables_reject_missing_terminal_and_abort_marked_conversation_
         let error = t
             .session
             .commit(|tx| {
-                let task_id = tx.create_task(&work_task(), json!({ "path": "move" }), in_conversation(parent))?;
+                let task_id = tx.create_task(
+                    &work_task(),
+                    json_object!("path" => "move"),
+                    in_conversation(parent),
+                )?;
                 moved = Some(task_id);
                 tx.set_task(pending(task_id, ConversationId(998), "move", false))
             })
@@ -379,26 +413,41 @@ fn durable_session_tables_reject_missing_terminal_and_abort_marked_conversation_
             .session
             .commit(|tx| tx.create_conversation(ConversationOwnership::Task(TaskId(999))))
             .unwrap_err();
-        assert_eq!(error.to_string(), "Conversation owner task 999 does not exist");
+        assert_eq!(
+            error.to_string(),
+            "Conversation owner task 999 does not exist"
+        );
 
         let mut rejected_child = None;
         let error = t
             .session
             .commit(|tx| {
-                let supervisor =
-                    tx.create_task(&work_task(), json!({ "path": "aborting" }), in_conversation(parent))?;
-                rejected_child = Some(tx.create_conversation(ConversationOwnership::Task(supervisor))?.id);
+                let supervisor = tx.create_task(
+                    &work_task(),
+                    json_object!("path" => "aborting"),
+                    in_conversation(parent),
+                )?;
+                rejected_child = Some(
+                    tx.create_conversation(ConversationOwnership::Task(supervisor))?
+                        .id,
+                );
                 tx.set_task(pending(supervisor, parent, "aborting", true))
             })
             .unwrap_err();
         assert!(error.to_string().ends_with("is abort-marked"), "{error}");
-        assert_eq!(t.storage.conversation(rejected_child.unwrap()).unwrap(), None);
+        assert_eq!(
+            t.storage.conversation(rejected_child.unwrap()).unwrap(),
+            None
+        );
 
         let error = t
             .session
             .commit(|tx| {
-                let supervisor =
-                    tx.create_task(&work_task(), json!({ "path": "terminal" }), in_conversation(parent))?;
+                let supervisor = tx.create_task(
+                    &work_task(),
+                    json_object!("path" => "terminal"),
+                    in_conversation(parent),
+                )?;
                 tx.create_conversation(ConversationOwnership::Task(supervisor))?;
                 tx.set_task(terminal(&pending(supervisor, parent, "terminal", false)))
             })
@@ -424,7 +473,7 @@ fn durable_session_tables_reject_missing_terminal_and_abort_marked_conversation_
 }
 
 #[test]
-fn durable_session_tables_omit_absent_entry_data() {
+fn omit_absent_entry_data() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -432,9 +481,9 @@ fn durable_session_tables_omit_absent_entry_data() {
             .session
             .commit(|tx| tx.append_entry(c, EntryDraft::new("omitted")))
             .unwrap();
-        assert!(serde_json::to_value(&omitted).unwrap().get("data").is_none());
+        assert!(omitted.to_json().get("data").is_none());
         let stored = t.storage.entry(omitted.id).unwrap().unwrap().entry;
-        assert!(serde_json::to_value(stored).unwrap().get("data").is_none());
+        assert!(stored.to_json().get("data").is_none());
         let null = t
             .session
             .commit(|tx| {
@@ -447,12 +496,15 @@ fn durable_session_tables_omit_absent_entry_data() {
                 )
             })
             .unwrap();
-        assert_eq!(t.storage.entry(null.id).unwrap().unwrap().entry.data, Some(Value::Null));
+        assert_eq!(
+            t.storage.entry(null.id).unwrap().unwrap().entry.data,
+            Some(Value::Null)
+        );
     });
 }
 
 #[test]
-fn durable_session_tables_replace_task_records_completely() {
+fn replace_task_records_completely() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -462,37 +514,38 @@ fn durable_session_tables_replace_task_records_completely() {
                 let task = tx.task(task_id)?.unwrap();
                 tx.set_task(TaskRecord {
                     state: TaskState::Running {
-                        checkpoint: json!({ "phase": "next", "step": 2 }),
+                        checkpoint: jv(r#"{"phase":"next","step":2}"#),
                     },
-                    memos: Some(json!({ "choice": "b" }).as_object().unwrap().clone()),
+                    memos: Some(jv(r#"{"choice":"b"}"#).as_object().unwrap().clone()),
                     ..task
                 })
             })
             .unwrap();
-        assert_matches(
-            &serde_json::to_value(t.storage.task(task_id).unwrap().unwrap()).unwrap(),
-            json!({
-                "state": { "status": "running", "checkpoint": { "phase": "next", "step": 2 } },
-                "memos": { "choice": "b" },
-            }),
-        );
+        let expected = jv(concat!(
+            r#"{"state":{"status":"running","checkpoint":{"phase":"next","step":2}},"#,
+            r#""memos":{"choice":"b"}}"#
+        ));
+        assert_matches(&t.storage.task(task_id).unwrap().unwrap().to_json(), expected);
     });
 }
 
 #[test]
-fn durable_session_tables_create_a_task_and_then_its_document_without_read_after_write() {
+fn create_task_then_document() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
         let task_id = t
             .session
             .commit(|tx| {
-                let task_id = tx.create_task(&work_task(), json!({ "path": "a" }), in_conversation(c))?;
-                // Validation uses the candidate task record, not a caller table read.
+                let task_id = tx.create_task(
+                    &work_task(),
+                    json_object!("path" => "a"),
+                    in_conversation(c),
+                )?;
                 tx.doc(&progress_doc(), Owner::Task(task_id))?
-                    .push(&path!["lines"], vec![json!("created")])?;
-                tx.doc(&step_doc(), Owner::Task(task_id))?
-                    .push(&path!["lines"], vec![json!("step")])?;
+                    .push(&path!["lines"], vec![Value::from("created")])?;
+                let step = tx.doc(&step_doc(), Owner::Task(task_id))?;
+                step.push(&path!["lines"], vec![Value::from("step")])?;
                 Ok(task_id)
             })
             .unwrap();
@@ -501,7 +554,7 @@ fn durable_session_tables_create_a_task_and_then_its_document_without_read_after
                 .snapshot(&progress_doc(), Owner::Task(task_id))
                 .unwrap()
                 .unwrap(),
-            json!({ "lines": ["created"] })
+            jv(r#"{"lines":["created"]}"#)
         );
         let publication = t.last_publication();
         assert!(publication.changes.iter().any(|change| matches!(
@@ -510,23 +563,29 @@ fn durable_session_tables_create_a_task_and_then_its_document_without_read_after
         )));
         let documents = document_changes(&publication);
         assert_eq!(documents.len(), 2);
-        // Task documents derive their conversation from the task record.
-        assert!(documents.iter().all(|document| document.conversation_id == Some(c)));
+        assert!(
+            documents
+                .iter()
+                .all(|document| document.conversation_id == Some(c))
+        );
 
         t.session
             .commit(|tx| {
                 tx.create_conversation(ConversationOwnership::Ownerless)?;
                 tx.doc(&progress_doc(), Owner::Task(task_id))?
-                    .push(&path!["lines"], vec![json!("committed task")])?;
+                    .push(&path!["lines"], vec![Value::from("committed task")])?;
                 Ok(())
             })
             .unwrap();
-        assert_eq!(document_changes(&t.last_publication())[0].conversation_id, Some(c));
+        assert_eq!(
+            document_changes(&t.last_publication())[0].conversation_id,
+            Some(c)
+        );
     });
 }
 
 #[test]
-fn durable_session_tables_reject_task_documents_after_a_terminal_candidate() {
+fn reject_docs_after_terminal_candidate() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -536,22 +595,15 @@ fn durable_session_tables_reject_task_documents_after_a_terminal_candidate() {
                 let task = tx.task(task_id)?.unwrap();
                 let progress = tx.doc(&progress_doc(), Owner::Task(task_id))?;
                 tx.set_task(terminal(&task))?;
+
                 let expected = format!("Task {} is terminal", task_id.0);
-                assert_eq!(
-                    tx.doc(&progress_doc(), Owner::Task(task_id)).unwrap_err().to_string(),
-                    expected
-                );
-                assert_eq!(
-                    tx.doc(&step_doc(), Owner::Task(task_id)).unwrap_err().to_string(),
-                    expected
-                );
-                assert!(
-                    tx.set_task(task)
-                        .unwrap_err()
-                        .to_string()
-                        .contains("terminal candidate")
-                );
-                progress.push(&path!["lines"], vec![json!("final")])?;
+                let error = tx.doc(&progress_doc(), Owner::Task(task_id)).unwrap_err();
+                assert_eq!(error.to_string(), expected);
+                let error = tx.doc(&step_doc(), Owner::Task(task_id)).unwrap_err();
+                assert_eq!(error.to_string(), expected);
+                let error = tx.set_task(task).unwrap_err();
+                assert!(error.to_string().contains("terminal candidate"));
+                progress.push(&path!["lines"], vec![Value::from("final")])?;
                 Ok(())
             })
             .unwrap();
@@ -564,7 +616,7 @@ fn durable_session_tables_reject_task_documents_after_a_terminal_candidate() {
 }
 
 #[test]
-fn durable_session_tables_retire_task_documents_at_terminal_settlement() {
+fn retire_docs_at_terminal_settlement() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -574,30 +626,45 @@ fn durable_session_tables_retire_task_documents_at_terminal_settlement() {
             .commit(|tx| {
                 let task = tx.task(task_id)?.unwrap();
                 tx.doc(&step_doc(), Owner::Task(task_id))?
-                    .push(&path!["lines"], vec![json!("created then retired")])?;
+                    .push(&path!["lines"], vec![Value::from("created then retired")])?;
                 tx.set_task(terminal(&task))
             })
             .unwrap();
         let writes: Vec<Value> = t.storage.last_commit().iter().map(json).collect();
         assert_eq!(writes.len(), 4);
-        let of = |kind: &str| writes.iter().filter(|w| w["type"] == kind).cloned().collect::<Vec<_>>();
+        let of = |kind: &str| {
+            writes
+                .iter()
+                .filter(|w| field(w, "type").as_str() == Some(kind))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         assert_eq!(of("task").len(), 1);
         let creations = of("document.create");
         let retirements = of("document.retire");
         assert_eq!(creations.len(), 1);
         assert_eq!(retirements.len(), 2);
-        assert!(retirements.iter().any(|r| r["id"] == creations[0]["record"]["id"]));
+        let created_id = field(field(&creations[0], "record"), "id");
+        assert!(retirements.iter().any(|r| field(r, "id") == created_id));
         assert_eq!(t.publication_count(), published + 1);
         let publication = t.last_publication();
         let tasks = publication
             .changes
             .iter()
-            .filter(|change| matches!(change, durable::CommitChange::Table(durable::StorageWrite::Task { .. })))
+            .filter(|change| {
+                matches!(
+                    change,
+                    durable::CommitChange::Table(durable::StorageWrite::Task { .. })
+                )
+            })
             .count();
         assert_eq!(tasks, 1);
         let documents = document_changes(&publication);
         assert_eq!(
-            documents.iter().map(|d| d.value.clone()).collect::<Vec<_>>(),
+            documents
+                .iter()
+                .map(|d| d.value.clone())
+                .collect::<Vec<_>>(),
             [None, None]
         );
         assert!(
@@ -605,8 +672,18 @@ fn durable_session_tables_retire_task_documents_at_terminal_settlement() {
                 .iter()
                 .all(|d| d.ops.is_empty() && d.conversation_id == Some(c))
         );
-        assert_eq!(t.session.snapshot(&progress_doc(), Owner::Task(task_id)).unwrap(), None);
-        assert_eq!(t.session.snapshot(&step_doc(), Owner::Task(task_id)).unwrap(), None);
+        assert_eq!(
+            t.session
+                .snapshot(&progress_doc(), Owner::Task(task_id))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            t.session
+                .snapshot(&step_doc(), Owner::Task(task_id))
+                .unwrap(),
+            None
+        );
         let alive = t
             .storage
             .scan_documents(
@@ -627,12 +704,15 @@ fn durable_session_tables_retire_task_documents_at_terminal_settlement() {
                 tx.set_task(terminal(&task))
             })
             .unwrap_err();
-        assert_eq!(error.to_string(), format!("Task {} is already terminal", task_id.0));
+        assert_eq!(
+            error.to_string(),
+            format!("Task {} is already terminal", task_id.0)
+        );
     });
 }
 
 #[test]
-fn durable_session_tables_validate_document_owners() {
+fn validate_document_owners() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let error = t
@@ -652,7 +732,7 @@ fn durable_session_tables_validate_document_owners() {
 }
 
 #[test]
-fn durable_session_tables_attribute_entries_and_default_task_conversations_to_the_commit_scope() {
+fn entries_and_tasks_in_commit_scope() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -705,33 +785,36 @@ fn durable_session_tables_attribute_entries_and_default_task_conversations_to_th
 
 /// Not an upstream test: the Tx dedup lookup used by the harness's submission admission.
 #[test]
-fn durable_session_tables_find_submissions_by_request_id_within_their_conversation() {
+fn find_submissions_by_request_id() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
         let other = t.create_conversation();
+        let submission = durable::SubmissionCreate {
+            conversation_id: c,
+            request_id: Some("r1".into()),
+            kind: durable::SubmissionType::Input,
+            status: durable::SubmissionStatus::Queued,
+            entry: None,
+            answer: None,
+            reason: None,
+            detail: None,
+        };
         let created = t
             .session
-            .commit(|tx| {
-                tx.create_submission(durable::SubmissionCreate {
-                    conversation_id: c,
-                    request_id: Some("r1".into()),
-                    kind: durable::SubmissionType::Input,
-                    status: durable::SubmissionStatus::Queued,
-                    entry: None,
-                    answer: None,
-                    reason: None,
-                    detail: None,
-                })
-            })
+            .commit(|tx| tx.create_submission(submission))
             .unwrap();
+        let expected = json_object!(
+            "id" => created.id.0,
+            "conversationId" => c.0,
+            "requestId" => "r1",
+            "type" => "input",
+            "status" => "queued",
+        );
         t.session
             .commit(|tx| {
                 let found = tx.submission_by_request(c, "r1")?.unwrap();
-                assert_eq!(
-                    serde_json::to_value(&found).unwrap(),
-                    json!({ "id": created.id.0, "conversationId": c.0, "requestId": "r1", "type": "input", "status": "queued" })
-                );
+                assert_eq!(found.to_json(), expected);
                 assert_eq!(tx.submission_by_request(other, "r1")?, None);
                 assert_eq!(tx.submission_by_request(c, "r2")?, None);
                 tx.append_entry(c, EntryDraft::new("note"))?;

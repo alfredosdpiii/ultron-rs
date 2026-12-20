@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use memory_log::{BulkWriter, EventRef, NewEvent};
-use serde_json::{Map, Value, json};
+use ultron_json::{parse, JsonMap, JsonValue as Value};
 
 const MAX_TOOL_CHARS: usize = 4096;
 const MAX_TEXT_CHARS: usize = 32_768;
@@ -151,7 +151,7 @@ fn parse_agy_transcript(path: &Path) -> DynResult<(Vec<NewEvent>, Option<String>
         let Ok(line) = line_res else {
             continue;
         };
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+        let Ok(record) = parse(&line) else {
             continue;
         };
         let Some(event) = convert_agy_record(&record) else {
@@ -208,10 +208,10 @@ fn convert_agy_record(record: &Value) -> Option<NewEvent> {
         _ => return None,
     };
 
-    let mut meta = Map::new();
-    meta.insert("source".to_string(), json!("agy"));
+    let mut meta = JsonMap::new();
+    meta.insert("source".to_string(), Value::from("agy"));
     if let Some(model) = record.get("model").and_then(Value::as_str) {
-        meta.insert("model".to_string(), json!(model));
+        meta.insert("model".to_string(), Value::from(model));
     }
 
     Some(NewEvent {
@@ -306,7 +306,7 @@ fn parse_ultron_session(path: &Path) -> DynResult<ParsedUltronSession> {
         let Ok(line) = line_res else {
             continue;
         };
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+        let Ok(record) = parse(&line) else {
             continue;
         };
         let Some(rec_type) = record.get("type").and_then(Value::as_str) else {
@@ -355,10 +355,10 @@ fn convert_ultron_message(record: &Value) -> Option<NewEvent> {
         return None;
     }
 
-    let mut meta = Map::new();
-    meta.insert("source".to_string(), json!("ultron"));
+    let mut meta = JsonMap::new();
+    meta.insert("source".to_string(), Value::from("ultron"));
     if let Some(tool_name) = message.get("toolName").and_then(Value::as_str) {
-        meta.insert("tool".to_string(), json!(tool_name));
+        meta.insert("tool".to_string(), Value::from(tool_name));
     }
 
     Some(NewEvent {
@@ -455,7 +455,7 @@ fn import_memorantado(
         )?;
 
         for (key, text, seq) in cache_specs {
-            writer.cache_put(key, json!(text), vec![EventRef::new(&session_id, seq)], now_ms, None);
+            writer.cache_put(key, Value::from(text), vec![EventRef::new(&session_id, seq)], now_ms, None);
             stats.cache_entries += 1;
         }
 
@@ -509,9 +509,9 @@ fn convert_semantic_memory(memory: &Value, project: &str) -> Option<NewEvent> {
         .unwrap_or(0);
     let kind = memory.get("kind").and_then(Value::as_str).unwrap_or("semantic_memory");
 
-    let mut meta = Map::new();
-    meta.insert("source".to_string(), json!("memorantado"));
-    meta.insert("project".to_string(), json!(project));
+    let mut meta = JsonMap::new();
+    meta.insert("source".to_string(), Value::from("memorantado"));
+    meta.insert("project".to_string(), Value::from(project));
     for field in ["id", "scope", "subject", "predicate", "object", "status", "key", "tags"] {
         if let Some(val) = memory.get(field)
             && !val.is_null()
@@ -542,14 +542,14 @@ fn convert_episode(episode: &Value, project: &str) -> Option<NewEvent> {
         .unwrap_or(0);
     let role = episode.get("role").and_then(Value::as_str).unwrap_or("episode");
 
-    let mut meta = Map::new();
-    meta.insert("source".to_string(), json!("memorantado"));
-    meta.insert("project".to_string(), json!(project));
+    let mut meta = JsonMap::new();
+    meta.insert("source".to_string(), Value::from("memorantado"));
+    meta.insert("project".to_string(), Value::from(project));
     if let Some(id) = episode.get("id") {
         meta.insert("id".to_string(), id.clone());
     }
     if let Some(session) = episode.get("session").and_then(Value::as_str) {
-        meta.insert("episode_session".to_string(), json!(session));
+        meta.insert("episode_session".to_string(), Value::from(session));
     }
 
     Some(NewEvent {
@@ -594,9 +594,10 @@ fn http_get_json(addr: &str, path: &str) -> Result<Value, Box<dyn std::error::Er
     let split = raw
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or("malformed HTTP response from memorantado")?;
+        .ok_or("malformed HTTP response from memorantando")?;
     let body = &raw[split + 4..];
-    Ok(serde_json::from_slice(body)?)
+    let text = std::str::from_utf8(body)?;
+    Ok(parse(text)?)
 }
 
 fn percent_encode(input: &str) -> String {

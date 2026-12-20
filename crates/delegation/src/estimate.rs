@@ -6,9 +6,10 @@
 //! The same estimate runs before a workflow (`workflows.run` returns it with the outcomes), and a node's share is the
 //! cost its admission is checked against the stop-line of the usage ledger ([`crate::usage::ReserveRequest`]).
 
+use crate::json_ext::JsonExt;
 use jsrt::json;
-use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// A model's catalog rates, USD per million tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,12 +118,22 @@ pub fn parse_plan(plan: &Value) -> Result<Vec<Unit>, String> {
     let items = match plan {
         Value::Array(items) if !items.is_empty() => items.clone(),
         Value::Object(_) => vec![plan.clone()],
-        _ => return Err("plan must be a unit or a nonempty list of units ({kind, calls, model, ...})".into()),
+        _ => {
+            return Err(
+                "plan must be a unit or a nonempty list of units ({kind, calls, model, ...})"
+                    .into(),
+            );
+        }
     };
     items.iter().map(unit).collect()
 }
 
-fn parse_unit_count(item: &Map<String, Value>, key: &str, minimum: f64, maximum: f64) -> Result<Option<f64>, String> {
+fn parse_unit_count(
+    item: &Map,
+    key: &str,
+    minimum: f64,
+    maximum: f64,
+) -> Result<Option<f64>, String> {
     match item.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -133,7 +144,7 @@ fn parse_unit_count(item: &Map<String, Value>, key: &str, minimum: f64, maximum:
     }
 }
 
-fn parse_unit_model(item: &Map<String, Value>) -> Result<Option<String>, String> {
+fn parse_unit_model(item: &Map) -> Result<Option<String>, String> {
     match item.get("model") {
         None | Some(Value::Null) => Ok(None),
         Some(model) => Ok(Some(model_scope::model_ref(model)?)),
@@ -144,7 +155,14 @@ fn unit(value: &Value) -> Result<Unit, String> {
     let item = value.as_object().ok_or("a plan unit must be an object")?;
     jsrt::payload::fields(
         item,
-        &["kind", "calls", "model", "requests", "input_tokens", "output_tokens"],
+        &[
+            "kind",
+            "calls",
+            "model",
+            "requests",
+            "input_tokens",
+            "output_tokens",
+        ],
     )?;
     let kind = item
         .get("kind")
@@ -182,7 +200,9 @@ pub fn estimate(units: &[Unit], pricing: Option<&Pricing>, status: Option<&Value
     let mut rows = Vec::new();
     let (mut total, mut unpriced) = (0.0, Vec::new());
     for unit in units {
-        let Some(shape) = shape(&unit.kind) else { continue };
+        let Some(shape) = shape(&unit.kind) else {
+            continue;
+        };
         let priced = pricing.map_or_else(
             || Priced {
                 model: unit.model.clone(),
@@ -239,7 +259,7 @@ pub fn estimate(units: &[Unit], pricing: Option<&Pricing>, status: Option<&Value
         "unpriced": unpriced,
     });
     if let Some(status) = status {
-        out["budget"] = budget(status, total, complete);
+        out.set("budget", budget(status, total, complete));
     }
     out
 }
@@ -247,8 +267,8 @@ pub fn estimate(units: &[Unit], pricing: Option<&Pricing>, status: Option<&Value
 /// The caller's cost cap and call ceilings beside the estimate; `fits` is null without a cap or when a unit has no
 /// price (the total is then a lower bound).
 fn budget(status: &Value, total: f64, complete: bool) -> Value {
-    let cap = status["limits"]["maxCostUsd"].as_f64();
-    let spent = status["cost"]["spentUsd"].as_f64().unwrap_or(0.0);
+    let cap = status.at("limits").at("maxCostUsd").as_f64();
+    let spent = status.at("cost").at("spentUsd").as_f64().unwrap_or(0.0);
     let fits = match cap {
         Some(cap) if complete => json!(spent + total <= cap),
         _ => Value::Null,
@@ -257,12 +277,12 @@ fn budget(status: &Value, total: f64, complete: bool) -> Value {
         "max_cost_usd": cap.map_or(Value::Null, usd),
         "spent_usd": usd(spent),
         "remaining_usd": cap.map_or(Value::Null, |cap| usd((cap - spent).max(0.0))),
-        "unknown_priced_calls": status["cost"]["unknownPricedCalls"],
+        "unknown_priced_calls": status.at("cost").at("unknownPricedCalls"),
         "fits": fits,
     });
-    if let Some(ceilings) = status["limits"].get("maxCalls") {
-        out["max_calls"] = ceilings.clone();
-        out["calls_used"] = status["calls"].clone();
+    if let Some(ceilings) = status.at("limits").get("maxCalls") {
+        out.set("max_calls", ceilings.clone());
+        out.set("calls_used", status.at("calls").clone());
     }
     out
 }

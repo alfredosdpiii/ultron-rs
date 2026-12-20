@@ -8,7 +8,8 @@ use claude_root::launcher::{LaunchInput, LauncherOptions, build_claude_launch};
 use claude_root::persona_hook::stop_answer;
 use claude_root::self_cmd::SelfCommand;
 use resources::persona::NUDGE_TEXT;
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,8 @@ use std::sync::Arc;
 const PERSONALITY: &str = "# Ultron\n\nYou were built to finish things.";
 
 fn bundled() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/skills")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo/packages/coding-agent/skills"))
+        .unwrap()
 }
 
 fn env(root: &Path, settings: Value) -> RunEnv {
@@ -90,7 +92,7 @@ fn launch_prompt(env: &RunEnv) -> String {
 
 #[test]
 fn claude_root_persona_is_in_the_root_launch_prompt_with_the_pstack_dir() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let env = env(tmp.path(), json!({"persona": "ultron"}));
     let prompt = launch_prompt(&env);
     let pstack = format!(
@@ -135,7 +137,7 @@ fn claude_root_persona_is_in_the_root_launch_prompt_with_the_pstack_dir() {
 
 #[test]
 fn claude_root_persona_off_leaves_the_launch_prompt_unchanged() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let off = launch_prompt(&env(tmp.path(), json!({})));
     assert!(
         !off.contains("<persona>") && !off.contains("You were built to finish things"),
@@ -148,14 +150,14 @@ fn claude_root_persona_off_leaves_the_launch_prompt_unchanged() {
 fn claude_root_engineering_mode_asks_claude_to_use_bundled_skills_on_its_own() {
     let proactive = "Use them on your own: when a task fits one, read it and follow it without being asked, and say which in one line.";
     let reactive = "Read one only when the user asks for it or the task plainly calls for that workflow";
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let on = launch_prompt(&env(tmp.path(), json!({"engineering": true})));
     assert!(on.contains(proactive) && !on.contains(reactive), "{on}");
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::common::tempdir().unwrap();
     let off = launch_prompt(&env(other.path(), json!({"engineering": false})));
     assert!(off.contains(reactive) && !off.contains(proactive), "{off}");
     // The TypeScript guide (`ULTRON_GUIDE=ts`) keeps TypeScript's wording.
-    let third = tempfile::tempdir().unwrap();
+    let third = crate::common::tempdir().unwrap();
     let base = env(third.path(), json!({"engineering": true}));
     let inner = base.var.clone();
     let ts = RunEnv {
@@ -334,8 +336,8 @@ fn claude_root_keep_going_prompt_toggles_block_the_prompt_with_the_status() {
         "not a toggle: the prompt goes on"
     );
     assert_eq!(
-        prompt_toggle(&mut state, "keepgoing on", 1, false, limits).unwrap()["reason"],
-        "Persona is on for this session; keep-going on (0/100 continues, \"/keepgoing on\")"
+        prompt_toggle(&mut state, "keepgoing on", 1, false, limits).unwrap().at("reason").as_str(),
+        Some("Persona is on for this session; keep-going on (0/100 continues, \"/keepgoing on\")")
     );
     prompt_toggle(&mut state, "/keepgoing off", 1, false, limits).unwrap();
     assert_eq!(state.keep_going, None);
@@ -349,7 +351,7 @@ fn claude_root_keep_going_prompt_toggles_block_the_prompt_with_the_status() {
 fn claude_root_engineering_mode_puts_the_always_on_skills_in_the_launch_prompt() {
     const BODY: &str = "ENG-RULE-BODY: prove it works before you say done.";
     let with_skill = |settings: Value| {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::common::tempdir().unwrap();
         let env = env(tmp.path(), settings);
         let skill = tmp.path().join("a/skills/eng-rule");
         std::fs::create_dir_all(&skill).unwrap();

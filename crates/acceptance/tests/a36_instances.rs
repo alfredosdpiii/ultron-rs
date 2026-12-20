@@ -17,7 +17,8 @@ use common::{kernel_in, null_handler, value};
 use kernel::store::MemoryDocumentStore;
 use kernel::{HostHandler, Signal, Status};
 use kernel_apis::{ApiModule, InstancesModule, KernelApis};
-use serde_json::{Map, Value, json};
+use crate::common::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -59,7 +60,7 @@ struct Built {
 struct Unused;
 
 impl HostHandler for Unused {
-    fn handle(&self, kind: &str, _: Map<String, Value>, _: &Signal) -> Result<Value, String> {
+    fn handle(&self, kind: &str, _: Map, _: &Signal) -> Result<Value, String> {
         Err(format!("unexpected host request: {kind}"))
     }
 }
@@ -118,7 +119,7 @@ impl Built {
 /// `toMatchObject` for one level of fields.
 fn matches(actual: &Value, expected: Value) {
     for (key, value) in expected.as_object().unwrap() {
-        assert_eq!(&actual[key], value, "{key} of {actual}");
+        assert_eq!(actual.at(key), value, "{key} of {actual}");
     }
 }
 
@@ -132,26 +133,26 @@ fn acceptance_a36_continue_on_the_same_lane_with_fresh_scratch_and_never_rewrite
             json!({"definition": "rlm-child@1", "input": {"prompt": "one"}}),
         )
         .unwrap();
-    let first = first["id"].as_str().unwrap().to_string();
+    let first = first.at("id").as_str().unwrap().to_string();
     let first_result = b.call("agents.result", json!({"id": first})).unwrap();
     matches(&first_result, json!({"status": "succeeded", "value": "reply 1"}));
 
     let instance = b.call("instances.retain", json!({"task_id": first})).unwrap();
-    let lane = instance["lane"].as_str().unwrap().to_string();
+    let lane = instance.at("lane").as_str().unwrap().to_string();
     assert_eq!(lane, format!("ultron.rlm-child.{first}"));
     matches(
         &b.call("instances.retain", json!({"task_id": first})).unwrap(),
-        json!({"id": instance["id"]}),
+        json!({"id": instance.at("id")}),
     );
 
     let second = b
         .call(
             "instances.invoke",
-            json!({"id": instance["id"], "input": {"prompt": "two"}}),
+            json!({"id": instance.at("id"), "input": {"prompt": "two"}}),
         )
         .unwrap();
     matches(
-        &b.call("agents.result", json!({"id": second["task_id"]})).unwrap(),
+        &b.call("agents.result", json!({"id": second.at("task_id")})).unwrap(),
         json!({"status": "succeeded", "value": "reply 2"}),
     );
     // Same lane, continued conversation; scratch reset only for the reuse.
@@ -172,20 +173,20 @@ fn acceptance_a36_reject_concurrent_use_closed_instances_non_parents_and_laneles
             json!({"definition": "rlm-child@1", "input": {"prompt": "one"}}),
         )
         .unwrap();
-    let first = first["id"].as_str().unwrap().to_string();
+    let first = first.at("id").as_str().unwrap().to_string();
     b.call("agents.result", json!({"id": first})).unwrap();
     let instance = b.call("instances.retain", json!({"task_id": first})).unwrap();
 
     fake.hold_prompts();
     b.call(
         "instances.invoke",
-        json!({"id": instance["id"], "input": {"prompt": "slow"}}),
+        json!({"id": instance.at("id"), "input": {"prompt": "slow"}}),
     )
     .unwrap();
     let busy = b
         .call(
             "instances.invoke",
-            json!({"id": instance["id"], "input": {"prompt": "again"}}),
+            json!({"id": instance.at("id"), "input": {"prompt": "again"}}),
         )
         .unwrap_err();
     assert!(busy.contains("busy"), "{busy}");
@@ -194,9 +195,9 @@ fn acceptance_a36_reject_concurrent_use_closed_instances_non_parents_and_laneles
     let deterministic = b
         .call("agents.spawn", json!({"definition": "identity@1", "input": {"a": 1}}))
         .unwrap();
-    b.call("agents.result", json!({"id": deterministic["id"]})).unwrap();
+    b.call("agents.result", json!({"id": deterministic.at("id")})).unwrap();
     let laneless = b
-        .call("instances.retain", json!({"task_id": deterministic["id"]}))
+        .call("instances.retain", json!({"task_id": deterministic.at("id")}))
         .unwrap_err();
     assert!(laneless.contains("Only RLM tasks"), "{laneless}");
     // A task that is not the origin's parent cannot retain it.
@@ -209,11 +210,11 @@ fn acceptance_a36_reject_concurrent_use_closed_instances_non_parents_and_laneles
         .is_err()
     );
 
-    b.call("instances.close", json!({"id": instance["id"]})).unwrap();
+    b.call("instances.close", json!({"id": instance.at("id")})).unwrap();
     let closed = b
         .call(
             "instances.invoke",
-            json!({"id": instance["id"], "input": {"prompt": "x"}}),
+            json!({"id": instance.at("id"), "input": {"prompt": "x"}}),
         )
         .unwrap_err();
     assert!(closed.contains("closed"), "{closed}");
@@ -234,35 +235,35 @@ fn acceptance_a36_an_instance_survives_an_owner_restart_and_keeps_its_lane() {
             json!({"definition": "rlm-child@1", "input": {"prompt": "one"}}),
         )
         .unwrap();
-    first.call("agents.result", json!({"id": origin["id"]})).unwrap();
+    first.call("agents.result", json!({"id": origin.at("id")})).unwrap();
     let instance = first
-        .call("instances.retain", json!({"task_id": origin["id"]}))
+        .call("instances.retain", json!({"task_id": origin.at("id")}))
         .unwrap();
-    let lane = instance["lane"].as_str().unwrap().to_string();
+    let lane = instance.at("lane").as_str().unwrap().to_string();
     first.fixture.agents.close();
 
     let restarted = build(&fake, Some(first.stores));
     let next = restarted
         .call(
             "instances.invoke",
-            json!({"id": instance["id"], "input": {"prompt": "after restart"}}),
+            json!({"id": instance.at("id"), "input": {"prompt": "after restart"}}),
         )
         .unwrap();
     matches(
-        &restarted.call("agents.result", json!({"id": next["task_id"]})).unwrap(),
+        &restarted.call("agents.result", json!({"id": next.at("task_id")})).unwrap(),
         json!({"status": "succeeded"}),
     );
     assert_eq!(fake.prompts(&lane), ["one", "after restart"]);
-    let got = restarted.call("instances.get", json!({"id": instance["id"]})).unwrap();
-    let invocations = got["invocations"].as_array().unwrap();
+    let got = restarted.call("instances.get", json!({"id": instance.at("id")})).unwrap();
+    let invocations = got.at("invocations").as_array().unwrap();
     assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0]["task_id"], next["task_id"]);
+    assert_eq!(invocations[0].at("task_id"), next.at("task_id"));
     restarted.fixture.agents.close();
 }
 
 #[test]
 fn acceptance_a36_reset_clears_scratch_and_restores_bindings_while_declared_state_persists() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     let kernel = kernel_in(dir.path(), null_handler());
     value(
         &kernel,
@@ -327,17 +328,17 @@ fn acceptance_a36_end_to_end_a_retained_instance_continues_its_lane_conversation
         .flat_map(|text| text.lines().map(str::to_string).collect::<Vec<_>>())
         .filter_map(|line| {
             line.strip_prefix("RESULT ")
-                .map(|json| serde_json::from_str(json).unwrap())
+                .map(|json| ultron_json::parse(json).unwrap())
         })
         .collect();
     assert_eq!(results.len(), 1, "{results:?}");
     let r = &results[0];
-    let id = r["id"].as_str().unwrap();
-    assert_eq!(r["lane"], format!("ultron.rlm-child.{id}"));
-    assert_eq!((&r["r1"], &r["r2"]), (&json!("KIWI noted"), &json!("KIWI, still")));
-    assert_eq!(r["same"], true);
-    assert_eq!(r["pinned"], true);
-    assert_eq!(r["invocations"], json!([r["next"]]));
+    let id = r.at("id").as_str().unwrap();
+    assert_eq!(r.at("lane"), format!("ultron.rlm-child.{id}"));
+    assert_eq!((r.at("r1").as_value(), r.at("r2").as_value()), (&json!("KIWI noted"), &json!("KIWI, still")));
+    assert_eq!(r.at("same"), true);
+    assert_eq!(r.at("pinned"), true);
+    assert_eq!(r.at("invocations"), json!([r.at("next")]));
     // The second invocation is the same conversation's next turn: its request carries the first exchange.
     let children: Vec<Request> = provider
         .requests()

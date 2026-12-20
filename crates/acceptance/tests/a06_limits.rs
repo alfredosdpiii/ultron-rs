@@ -68,7 +68,7 @@ fn an_interrupted_runaway_cell_stops(dir: &Path) {
     let spinning = dir.join("spinning");
     let code = format!(
         "open({}, 'w').close()\nwhile True:\n    pass",
-        serde_json::to_string(&spinning).unwrap()
+        ultron_json::to_json_string(&spinning.display().to_string())
     );
     let (done, outcome) = std::sync::mpsc::channel();
     let (cell_kernel, cell_signal) = (kernel.clone(), signal.clone());
@@ -90,7 +90,7 @@ fn an_interrupted_runaway_cell_stops(dir: &Path) {
 
 /// Kernel pid, a direct `sleep` child, a `sh` child, and the `sleep` grandchild it started.
 fn spawn_tree_cell(pid_file: &Path) -> String {
-    let path = serde_json::to_string(pid_file).unwrap();
+    let path = ultron_json::to_json_string(&pid_file.display().to_string());
     format!(
         "import os, subprocess, time\nchild = subprocess.Popen(['sleep', '60'])\nshell = subprocess.Popen(['sh', '-c', 'sleep 60 & echo $!; wait'], stdout=subprocess.PIPE, text=True)\ngrandchild = int(shell.stdout.readline())\nwith open({path}, 'w') as f: f.write(f'{{os.getpid()}} {{child.pid}} {{shell.pid}} {{grandchild}}')\ntime.sleep(60)"
     )
@@ -127,7 +127,7 @@ fn shutdown_kills_the_whole_tree(dir: &Path) {
 
 #[test]
 fn acceptance_a06_output_and_process_limits_hold_ported_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::temp::tempdir().unwrap();
     output_flood_stays_bounded(dir.path());
     raw_writes_are_bounded_output_not_protocol(dir.path());
     an_interrupted_runaway_cell_stops(dir.path());

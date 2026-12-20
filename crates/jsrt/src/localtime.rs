@@ -314,26 +314,24 @@ impl Zone {
 
     /// The zone the process runs in: `TZ` (a zoneinfo name or a POSIX rule), else `/etc/localtime`.
     pub fn from_env(tz: Option<&str>) -> Zone {
-        let read = |path: &Path| std::fs::read(path).ok().and_then(|b| Zone::from_tzif(&b));
-        match tz {
-            None => read(Path::new("/etc/localtime")).unwrap_or_default(),
-            Some(tz) => {
-                let name = tz.strip_prefix(':').unwrap_or(tz);
-                if name.is_empty() {
-                    return Zone::utc();
-                }
-                let path = if name.starts_with('/') {
-                    PathBuf::from(name)
-                } else {
-                    Path::new("/usr/share/zoneinfo").join(name)
-                };
-                (!name.contains(".."))
-                    .then(|| read(&path))
-                    .flatten()
-                    .or_else(|| Zone::from_posix(name))
-                    .unwrap_or_default()
-            }
+        let read = |path: &Path| std::fs::read(path).ok().and_then(|bytes| Zone::from_tzif(&bytes));
+        let Some(raw) = tz else {
+            return read(Path::new("/etc/localtime")).unwrap_or_default();
+        };
+        let name = raw.strip_prefix(':').unwrap_or(raw);
+        if name.is_empty() {
+            return Zone::utc();
         }
+        let path = if name.starts_with('/') {
+            PathBuf::from(name)
+        } else {
+            Path::new("/usr/share/zoneinfo").join(name)
+        };
+        (!name.contains(".."))
+            .then(|| read(&path))
+            .flatten()
+            .or_else(|| Zone::from_posix(name))
+            .unwrap_or_default()
     }
 
     /// The offset from UTC, in seconds, at `ms` since the epoch.
@@ -369,23 +367,26 @@ impl Zone {
             let approx = local_secs - self.offset((local_secs as f64) * 1000.0);
             let off = self.offset((approx as f64) * 1000.0);
             let utc = local_secs - off;
-            let verify = self.offset((utc as f64) * 1000.0);
-            let resolved = if verify == off {
-                utc
-            } else {
-                let alt = local_secs - verify;
-                if self.offset((alt as f64) * 1000.0) == verify {
-                    alt
-                } else {
-                    utc.max(alt)
-                }
-            };
+            let resolved = self.resolve_dst_second(local_secs, utc, off);
             let ms = resolved * 1000;
             if ms > after_ms {
                 return ms;
             }
         }
         after_ms + 86_400_000
+    }
+
+    fn resolve_dst_second(&self, local_secs: i64, utc: i64, offset: i64) -> i64 {
+        let verify = self.offset((utc as f64) * 1000.0);
+        if verify == offset {
+            return utc;
+        }
+        let alt = local_secs - verify;
+        if self.offset((alt as f64) * 1000.0) == verify {
+            alt
+        } else {
+            utc.max(alt)
+        }
     }
 }
 
@@ -436,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_localtime_utc_fields_match_format_clock() {
+    fn utc_fields_clock() {
         assert_eq!(fields(1_791_208_239_000.0, 0), at(2026, 10, 5, 13, 50));
         assert_eq!(fields(1_791_201_600_000.0, 0), at(2026, 10, 5, 12, 0));
         assert_eq!(fields(0.0, 0), at(1970, 1, 1, 0, 0));
@@ -444,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn jsrt_localtime_next_local_time_tracks_dst_transitions() {
+    fn next_local_dst() {
         let ny = Zone::from_posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
         let mar7_0330_est = 1_772_872_200_000;
         assert_eq!(ny.fields(mar7_0330_est as f64), at(2026, 3, 7, 3, 30));

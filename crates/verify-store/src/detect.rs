@@ -1,10 +1,12 @@
 //! Automatic language and archetype detection for any target repository.
 
-use serde::{Deserialize, Serialize};
 use std::path::Path;
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, require_field,
+    to_json_string_pretty,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Language {
     Python,
     TypeScript,
@@ -13,8 +15,41 @@ pub enum Language {
     Elixir,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl Language {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::TypeScript => "typescript",
+            Self::Rust => "rust",
+            Self::Go => "go",
+            Self::Elixir => "elixir",
+        }
+    }
+}
+
+impl JsonEncode for Language {
+    fn to_json(&self) -> JsonValue {
+        JsonValue::String(self.as_str().to_string())
+    }
+}
+
+impl JsonDecode for Language {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let raw = value
+            .as_str()
+            .ok_or_else(|| JsonDecodeError::new(format!("expected string, got {}", value.kind_name())))?;
+        match raw {
+            "python" => Ok(Self::Python),
+            "typescript" => Ok(Self::TypeScript),
+            "rust" => Ok(Self::Rust),
+            "go" => Ok(Self::Go),
+            "elixir" => Ok(Self::Elixir),
+            other => Err(JsonDecodeError::new(format!("unknown language '{other}'"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Archetype {
     Cli,
     Backend,
@@ -22,12 +57,67 @@ pub enum Archetype {
     Library,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Archetype {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Backend => "backend",
+            Self::Frontend => "frontend",
+            Self::Library => "library",
+        }
+    }
+}
+
+impl JsonEncode for Archetype {
+    fn to_json(&self) -> JsonValue {
+        JsonValue::String(self.as_str().to_string())
+    }
+}
+
+impl JsonDecode for Archetype {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let raw = value
+            .as_str()
+            .ok_or_else(|| JsonDecodeError::new(format!("expected string, got {}", value.kind_name())))?;
+        match raw {
+            "cli" => Ok(Self::Cli),
+            "backend" => Ok(Self::Backend),
+            "frontend" => Ok(Self::Frontend),
+            "library" => Ok(Self::Library),
+            other => Err(JsonDecodeError::new(format!("unknown archetype '{other}'"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct RepoProfile {
     pub repo_id: String,
     pub repo_root: String,
     pub languages: Vec<Language>,
     pub archetypes: Vec<Archetype>,
+}
+
+impl JsonEncode for RepoProfile {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::with_capacity(4);
+        map.insert("repo_id".to_string(), self.repo_id.to_json());
+        map.insert("repo_root".to_string(), self.repo_root.to_json());
+        map.insert("languages".to_string(), self.languages.to_json());
+        map.insert("archetypes".to_string(), self.archetypes.to_json());
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for RepoProfile {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let obj = expect_object(value)?;
+        Ok(Self {
+            repo_id: require_field(obj, "repo_id")?,
+            repo_root: require_field(obj, "repo_root")?,
+            languages: require_field(obj, "languages")?,
+            archetypes: require_field(obj, "archetypes")?,
+        })
+    }
 }
 
 fn read_text(path: &Path) -> String {
@@ -120,6 +210,6 @@ pub fn detect_repo_profile(repo_root: &Path, repo_id: &str) -> RepoProfile {
 
 /// Persist `profile` to `repo.json`.
 pub fn write_profile(path: &Path, profile: &RepoProfile) -> Result<(), String> {
-    let body = serde_json::to_string_pretty(profile).map_err(|err| format!("serialize repo profile: {err}"))?;
+    let body = to_json_string_pretty(profile);
     std::fs::write(path, format!("{body}\n")).map_err(|err| format!("write {}: {err}", path.display()))
 }

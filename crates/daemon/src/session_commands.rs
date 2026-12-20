@@ -4,7 +4,8 @@
 //! `--mode json`, RPC and ACP clients get the command, never a model turn that reads it as text. A command's answer
 //! is `{"command": <name>, "text": <its reply>, "data": <the operation's answer>}` in place of a run's.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 
 /// The command a prompt `message` is, as `(name, operation)`; `None` for any other text (a turn).
@@ -45,7 +46,7 @@ pub fn answer(name: &str, data: Option<Value>) -> Value {
     let data = data.unwrap_or(Value::Null);
     let text = match &data {
         Value::String(text) => text.clone(),
-        other => other["text"].as_str().unwrap_or_default().to_string(),
+        other => other.at("text").as_str().unwrap_or_default().to_string(),
     };
     json!({"command": name, "text": text, "data": data})
 }

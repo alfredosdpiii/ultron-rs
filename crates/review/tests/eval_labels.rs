@@ -1,8 +1,8 @@
 //! Head-pinned, blinded scoring against adjudicated labels (review::eval_labels).
 
+use crate::common::JsonIndexExt;
 use review::eval_labels::{Labels, blind_ids, packet, parse_record, score, summary_lines};
 use review::runner::ProcessRunner;
-use serde_json::json;
 use std::path::Path;
 use std::process::Command;
 
@@ -27,7 +27,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 
 /// One head with three findings: a real defect told right, the same defect told half right (posted), and a
 /// novel one; only the second was posted.
-fn record(head: &str) -> serde_json::Value {
+fn record(head: &str) -> ultron_json::JsonValue {
     json!({"sha": head, "posted": [{"claimHash": review::state::claim_hash("total() can skip a row.")}],
         "result": {"complete": true, "files": 1, "added": 3, "removed": 1, "timing": {"totalMs": 1}, "usage": {"costUsd": 0.0, "frames": 1, "tokens": 1},
         "findings": [
@@ -39,7 +39,7 @@ fn record(head: &str) -> serde_json::Value {
 }
 
 fn labels(head: &str, fix: &str, ids: &[String]) -> Labels {
-    serde_json::from_value(json!({"cases": [{"head": head, "record": "r.json",
+    crate::common::from_value(json!({"cases": [{"head": head, "record": "r.json",
         "defects": [{"id": "last-row", "trigger": "any non-empty rows", "consequence": "the last row is not summed",
             "fixedBy": fix}],
         "findings": {
@@ -57,15 +57,15 @@ fn eval_labels_scores_discovery_and_posting_apart_and_judges_fixes_alone() {
     let case = labels(&head, "f", &ids).cases.remove(0);
     let scored = score(&[(case, recorded)], None).expect("scored");
     // Discovery found the defect (the unposted finding told it right); posting only half-told it.
-    assert_eq!(scored["discovery"]["defectsCaught"], 1);
-    assert_eq!(scored["discovery"]["matched"], 1);
-    assert_eq!(scored["discovery"]["partial"], 1);
-    assert_eq!(scored["discovery"]["unsupported"], 1);
-    assert_eq!(scored["posting"]["findings"], 1);
-    assert_eq!(scored["posting"]["defectsCaught"], 0);
-    assert_eq!(scored["posting"]["partial"], 1);
+    assert_eq!(scored.k("discovery").k("defectsCaught"), 1);
+    assert_eq!(scored.k("discovery").k("matched"), 1);
+    assert_eq!(scored.k("discovery").k("partial"), 1);
+    assert_eq!(scored.k("discovery").k("unsupported"), 1);
+    assert_eq!(scored.k("posting").k("findings"), 1);
+    assert_eq!(scored.k("posting").k("defectsCaught"), 0);
+    assert_eq!(scored.k("posting").k("partial"), 1);
     // A wrong fix on a finding does not change its verdict; fixes are counted on their own.
-    assert_eq!(scored["fixes"], json!({"correct": 1, "partial": 0, "wrong": 1}));
+    assert_eq!(scored.k("fixes"), json!({"correct": 1, "partial": 0, "wrong": 1}));
     let lines = summary_lines(&scored).join("\n");
     assert!(
         lines.contains("Discovery (every finding): 1 of 1 defects caught"),
@@ -105,7 +105,7 @@ fn eval_labels_packet_hides_everything_but_place_claim_and_fix() {
 
 #[test]
 fn eval_labels_refuses_a_wrong_head_a_fix_not_after_it_and_bad_labels() {
-    let dir = tempfile::tempdir().expect("dir");
+    let dir = crate::common::tempdir().expect("dir");
     let repo = dir.path();
     git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("app.py"), "x = 1\n").expect("write");

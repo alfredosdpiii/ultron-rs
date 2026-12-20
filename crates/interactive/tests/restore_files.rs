@@ -3,6 +3,7 @@
 //! the conversation once the files were restored (and not when the restore failed). The tree shows the restore key
 //! in its help only when some entry has a checkpoint.
 
+use crate::support::JsonExt;
 use std::rc::Rc;
 
 use crate::support;
@@ -10,7 +11,7 @@ use support::Sent;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{ForkMessage, LaneCommand, LaneEvent, ModelInfo, SessionOpened};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn record(command: &LaneCommand) -> Option<String> {
     Some(match command {
@@ -58,7 +59,7 @@ fn app() -> (App, Rc<Sent>) {
 fn screen(app: &mut App) -> String {
     app.render(100, 40)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -82,7 +83,7 @@ fn tree(checkpoint: bool) -> Value {
             {"entry": entry("u2", Some("a1"), "user", "second ask"), "children": [
                 {"entry": entry("a2", Some("u2"), "assistant", "Two."), "children": []}]}]}]});
     if checkpoint {
-        first["checkpoint"] = json!(true);
+        first.set("checkpoint", json!(true));
     }
     json!([first])
 }

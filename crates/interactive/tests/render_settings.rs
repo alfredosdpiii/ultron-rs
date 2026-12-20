@@ -3,27 +3,28 @@
 //! `getCapabilities().hyperlinks`, recorded by fixtures/generate-render-settings.mjs) through
 //! `interactive::render_settings` and the Rust components.
 
+use crate::support::JsonExt;
 use crate::support;
 use std::rc::Rc;
 
 use interactive::render_settings::{self, RenderSettings};
 use interactive::{AssistantBlock, AssistantMessage, AssistantView, UserMessage};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use tui::Component;
 
 #[test]
 fn interactive_render_settings_reach_the_transcript_markdown_like_ts() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/render-settings.json")).unwrap();
-    let text = fixture["text"].as_str().unwrap().to_string();
+    let fixture: Value = ultron_json::parse(include_str!("../fixtures/render-settings.json")).unwrap();
+    let text = fixture.at("text").as_str().unwrap().to_string();
     let theme = support::dark_theme();
-    for case in fixture["cases"].as_array().unwrap() {
+    for case in fixture.at("cases").as_array().unwrap() {
         render_settings::set(RenderSettings {
-            hyperlinks: case["hyperlinks"] == true,
-            code_block_indent: case["codeBlockIndent"].as_str().map(str::to_string),
+            hyperlinks: case.at("hyperlinks").as_bool() == Some(true),
+            code_block_indent: case.at("codeBlockIndent").as_str().map(str::to_string),
             ..RenderSettings::default()
         });
-        let width = case["width"].as_u64().unwrap() as usize;
-        let lines = match case["kind"].as_str().unwrap() {
+        let width = case.at("width").as_u64().unwrap() as usize;
+        let lines = match case.at("kind").as_str().unwrap() {
             "assistant" => AssistantMessage {
                 theme: Rc::clone(&theme),
                 message: AssistantView {
@@ -45,7 +46,7 @@ fn interactive_render_settings_reach_the_transcript_markdown_like_ts() {
             }
             .render(width),
         };
-        let want: Vec<String> = case["lines"]
+        let want: Vec<String> = case.at("lines")
             .as_array()
             .unwrap()
             .iter()
@@ -54,7 +55,7 @@ fn interactive_render_settings_reach_the_transcript_markdown_like_ts() {
         assert_eq!(
             lines, want,
             "{} indent {:?} hyperlinks {} at {width}",
-            case["kind"], case["codeBlockIndent"], case["hyperlinks"]
+            case.at("kind"), case.at("codeBlockIndent"), case.at("hyperlinks")
         );
     }
     render_settings::set(RenderSettings::default());

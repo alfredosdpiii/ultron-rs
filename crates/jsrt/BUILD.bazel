@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "jsrt",
+    srcs = glob(["src/**/*.rs", "src/*.json"]),
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//libs/ultron_encoding",
+        "//libs/ultron_hash",
+        "//libs/ultron_json",
+        "//libs/ultron_unicode",
+    ],
+)

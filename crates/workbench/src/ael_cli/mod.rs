@@ -3,14 +3,14 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use proc_shim::command::{Command, Output, Stdio};
 
-use serde::Deserialize;
-use serde_json::Value;
+use ultron_json::{JsonValue, from_json_str, impl_json_struct};
 
 use crate::ael::{
-    AelAuditSummary, AelCodeBinding, AelDiagnostic, AelDiagnosticKind, AelEntity, AelEntityKind, AelFileContract,
-    AelForbidRule, AelGlobBind, AelRef, AelSymbolBind, AelUseRule,
+    AelAuditSummary, AelCodeBinding, AelDiagnostic, AelDiagnosticKind, AelEntity,
+    AelEntityKind, AelFileContract, AelForbidRule, AelGlobBind, AelRef, AelSymbolBind,
+    AelUseRule,
 };
 use crate::discover::{DiscoveredComponent, DiscoveredGraph};
 use crate::model::{Error, InvariantItem};
@@ -63,130 +63,185 @@ pub struct AelReconcileParsed {
     pub unowned_prefixes: Vec<String>,
 }
 
-#[derive(Deserialize)]
 struct RawInspectResponse {
     matches: Vec<RawInspectMatch>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawInspectResponse {
+    required matches: "matches",
+});
+
 struct RawInspectMatch {
     entity: Option<RawInspectEntity>,
     impl_binding: Option<RawImplBinding>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawInspectMatch {
+    default entity: "entity" = None,
+    default impl_binding: "impl_binding" = None,
+});
+
 struct RawInspectEntity {
     key: RawEntityKey,
-    #[serde(default)]
     title: String,
-    #[serde(default)]
     statement: String,
-    #[serde(default)]
     description: String,
-    #[serde(default)]
     rationale: String,
-    #[serde(default)]
-    body: BTreeMap<String, Value>,
+    body: BTreeMap<String, JsonValue>,
     impl_binding: Option<RawImplBinding>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawInspectEntity {
+    required key: "key",
+    default title: "title" = String::new(),
+    default statement: "statement" = String::new(),
+    default description: "description" = String::new(),
+    default rationale: "rationale" = String::new(),
+    default body: "body" = BTreeMap::new(),
+    default impl_binding: "impl_binding" = None,
+});
+
 struct RawEntityKey {
     kind: String,
     id: String,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawEntityKey {
+    required kind: "kind",
+    required id: "id",
+});
+
 struct RawImplBinding {
-    #[serde(default)]
-    owns: Vec<Value>,
-    #[serde(default)]
-    code: Vec<Value>,
-    #[serde(default)]
-    verifiers: Vec<Value>,
-    #[serde(default)]
-    verified_by: Vec<Value>,
+    owns: Vec<JsonValue>,
+    code: Vec<JsonValue>,
+    verifiers: Vec<JsonValue>,
+    verified_by: Vec<JsonValue>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawImplBinding {
+    default owns: "owns" = Vec::new(),
+    default code: "code" = Vec::new(),
+    default verifiers: "verifiers" = Vec::new(),
+    default verified_by: "verified_by" = Vec::new(),
+});
+
 struct RawCheckResponse {
     status: String,
-    #[serde(default)]
     diagnostics: Vec<RawCheckDiagnostic>,
     coverage: Option<RawCoverage>,
     coverage_label: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawCheckResponse {
+    required status: "status",
+    default diagnostics: "diagnostics" = Vec::new(),
+    default coverage: "coverage" = None,
+    default coverage_label: "coverage_label" = None,
+});
+
 struct RawCoverage {
-    #[serde(default)]
     modeled_public_symbols: usize,
-    #[serde(default)]
     total_public_symbols: usize,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawCoverage {
+    default modeled_public_symbols: "modeled_public_symbols" = 0,
+    default total_public_symbols: "total_public_symbols" = 0,
+});
+
 struct RawCheckDiagnostic {
     severity: Option<String>,
     rule: Option<String>,
     message: String,
-    entity: Option<Value>,
+    entity: Option<JsonValue>,
     loc: Option<RawLoc>,
     fix_in_code: Option<String>,
     escalate_hint: Option<String>,
     doc: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawCheckDiagnostic {
+    default severity: "severity" = None,
+    default rule: "rule" = None,
+    required message: "message",
+    default entity: "entity" = None,
+    default loc: "loc" = None,
+    default fix_in_code: "fix_in_code" = None,
+    default escalate_hint: "escalate_hint" = None,
+    default doc: "doc" = None,
+});
+
 struct RawLoc {
     file: Option<String>,
     line: Option<usize>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawLoc {
+    default file: "file" = None,
+    default line: "line" = None,
+});
+
 struct RawReconcileResponse {
     owned_files: Option<usize>,
     unowned_files: Option<usize>,
     unowned_prefixes: Option<RawPagedItems>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawReconcileResponse {
+    default owned_files: "owned_files" = None,
+    default unowned_files: "unowned_files" = None,
+    default unowned_prefixes: "unowned_prefixes" = None,
+});
+
 struct RawPagedItems {
-    #[serde(default)]
-    items: Vec<Value>,
+    items: Vec<JsonValue>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawPagedItems {
+    default items: "items" = Vec::new(),
+});
+
 struct RawMapResponse {
     lock_status: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawMapResponse {
+    default lock_status: "lock_status" = None,
+});
+
 struct RawScanResponse {
     groups: Option<RawScanGroups>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawScanResponse {
+    default groups: "groups" = None,
+});
+
 struct RawScanGroups {
-    #[serde(default)]
     items: Vec<RawScanGroupItem>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawScanGroups {
+    default items: "items" = Vec::new(),
+});
+
 struct RawScanGroupItem {
-    #[serde(default)]
     group: String,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawScanGroupItem {
+    default group: "group" = String::new(),
+});
+
 struct RawContractResponse {
-    #[serde(default)]
     items: Vec<RawContractItem>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawContractResponse {
+    default items: "items" = Vec::new(),
+});
+
 struct RawContractItem {
-    #[serde(default)]
     status: String,
     file: Option<String>,
     error: Option<String>,
@@ -194,17 +249,27 @@ struct RawContractItem {
     contract: Option<RawContractBody>,
 }
 
-#[derive(Deserialize)]
+impl_json_struct!(RawContractItem {
+    default status: "status" = String::new(),
+    default file: "file" = None,
+    default error: "error" = None,
+    default message: "message" = None,
+    default contract: "contract" = None,
+});
+
 struct RawContractBody {
-    #[serde(default)]
-    owners: Vec<Value>,
-    #[serde(default)]
-    forbids: Vec<Value>,
-    #[serde(default)]
-    invariants: Vec<Value>,
-    #[serde(default)]
-    verifiers: Vec<Value>,
+    owners: Vec<JsonValue>,
+    forbids: Vec<JsonValue>,
+    invariants: Vec<JsonValue>,
+    verifiers: Vec<JsonValue>,
 }
+
+impl_json_struct!(RawContractBody {
+    default owners: "owners" = Vec::new(),
+    default forbids: "forbids" = Vec::new(),
+    default invariants: "invariants" = Vec::new(),
+    default verifiers: "verifiers" = Vec::new(),
+});
 
 /// Locates the `ael` binary on `PATH`.
 #[must_use]
@@ -255,7 +320,7 @@ pub fn probe_ael_cli() -> (bool, Option<String>) {
 /// Parses `ael inspect --all --json` output into workbench entities and code bindings.
 pub fn parse_inspect_all_json(json: &str) -> Result<(Vec<AelEntity>, Vec<AelCodeBinding>), Error> {
     let parsed: RawInspectResponse =
-        serde_json::from_str(json).map_err(|err| Error(format!("parse ael inspect JSON: {err}")))?;
+        from_json_str(json).map_err(|err| Error(format!("parse ael inspect JSON: {err}")))?;
 
     let mut entities = Vec::new();
     let mut bindings = Vec::new();
@@ -279,7 +344,7 @@ pub fn parse_inspect_all_json(json: &str) -> Result<(Vec<AelEntity>, Vec<AelCode
 /// Parses `ael check --json` output into diagnostics and symbol coverage.
 pub fn parse_check_json(json: &str) -> Result<AelCheckParsed, Error> {
     let parsed: RawCheckResponse =
-        serde_json::from_str(json).map_err(|err| Error(format!("parse ael check JSON: {err}")))?;
+        from_json_str(json).map_err(|err| Error(format!("parse ael check JSON: {err}")))?;
     let diagnostics = parsed.diagnostics.into_iter().map(convert_check_diagnostic).collect();
     let cov = parsed.coverage.unwrap_or(RawCoverage {
         modeled_public_symbols: 0,
@@ -297,13 +362,13 @@ pub fn parse_check_json(json: &str) -> Result<AelCheckParsed, Error> {
 /// Parses `ael reconcile --json` output into file ownership counts and unowned prefixes.
 pub fn parse_reconcile_json(json: &str) -> Result<AelReconcileParsed, Error> {
     let parsed: RawReconcileResponse =
-        serde_json::from_str(json).map_err(|err| Error(format!("parse ael reconcile JSON: {err}")))?;
+        from_json_str(json).map_err(|err| Error(format!("parse ael reconcile JSON: {err}")))?;
     if parsed.owned_files.is_none() && parsed.unowned_files.is_none() {
         return Err(Error("ael reconcile JSON missing ownership counts".to_string()));
     }
     let unowned_prefixes = parsed
         .unowned_prefixes
-        .map_or_default(|p| p.items.iter().filter_map(extract_prefix_item).collect());
+        .map_or_else(Vec::new, |p| p.items.iter().filter_map(extract_prefix_item).collect());
     Ok(AelReconcileParsed {
         owned_files: parsed.owned_files.unwrap_or(0),
         unowned_files: parsed.unowned_files.unwrap_or(0),
@@ -315,7 +380,7 @@ pub fn parse_reconcile_json(json: &str) -> Result<AelReconcileParsed, Error> {
 /// Normalizes `ael 0.1.0`'s `"present"` lock status to the wire contract's `"ok"`.
 #[must_use]
 pub fn parse_map_json(json: &str) -> Option<String> {
-    let raw = serde_json::from_str::<RawMapResponse>(json).ok()?.lock_status?;
+    let raw = from_json_str::<RawMapResponse>(json).ok()?.lock_status?;
     Some(if raw == "present" { "ok".to_string() } else { raw })
 }
 
@@ -323,7 +388,7 @@ pub fn parse_map_json(json: &str) -> Option<String> {
 /// into the set of repository-relative file paths indexed by `ael`.
 pub fn parse_scan_indexed_files_json(json: &str) -> Result<BTreeSet<String>, Error> {
     let parsed: RawScanResponse =
-        serde_json::from_str(json).map_err(|err| Error(format!("parse ael scan JSON: {err}")))?;
+        from_json_str(json).map_err(|err| Error(format!("parse ael scan JSON: {err}")))?;
     let groups = parsed
         .groups
         .ok_or_else(|| Error("ael scan JSON missing groups".to_string()))?;
@@ -339,7 +404,7 @@ pub fn parse_scan_indexed_files_json(json: &str) -> Result<BTreeSet<String>, Err
 /// Parses `ael contract --json <file>` into [`AelFileContract`], never panicking on malformed input.
 #[must_use]
 pub fn parse_contract_json(path: &str, json: &str, raw_markdown: String) -> AelFileContract {
-    let parsed: RawContractResponse = match serde_json::from_str(json) {
+    let parsed: RawContractResponse = match from_json_str(json) {
         Ok(val) => val,
         Err(err) => return contract_error(path, raw_markdown, format!("parse ael contract JSON: {err}")),
     };
@@ -410,23 +475,30 @@ pub fn render_official_kcl_for_indexed_files(
 }
 
 /// Runs the official `ael` CLI against `repo_root/.ael/` when both `.ael/kcl.mod` and `ael` exist.
-pub fn audit_with_ael_cli(repo_root: &Path, accept_spec_changes: bool) -> Result<Option<AelAuditSummary>, Error> {
+pub fn audit_with_ael_cli(
+    repo_root: &Path,
+    accept_spec_changes: bool,
+) -> Result<Option<AelAuditSummary>, Error> {
     if !repo_root.join(".ael/kcl.mod").is_file() {
         return Ok(None);
     }
     let Some(bin) = resolve_ael_bin() else {
         return Ok(None);
     };
+
     let mut extra_diags = Vec::new();
     let inspect_out = run_ael(&bin, repo_root, &["inspect", "--all", "--json"])?;
-    let (entities, bindings) = match parse_inspect_all_json(&String::from_utf8_lossy(&inspect_out.stdout)) {
+    let inspect_json = String::from_utf8_lossy(&inspect_out.stdout);
+    let (entities, bindings) = match parse_inspect_all_json(&inspect_json) {
         Ok(parsed) => parsed,
         Err(err) => {
             extra_diags.push(cli_error_diag("ael/inspect-failed", err.to_string()));
             (Vec::new(), Vec::new())
         }
     };
-    let check_parsed = run_and_parse_check(&bin, repo_root, accept_spec_changes, &mut extra_diags)?;
+
+    let check_parsed =
+        run_and_parse_check(&bin, repo_root, accept_spec_changes, &mut extra_diags)?;
     let reconcile_parsed = run_ael(&bin, repo_root, &["reconcile", "--json"])
         .ok()
         .and_then(|o| parse_reconcile_json(&String::from_utf8_lossy(&o.stdout)).ok())
@@ -485,7 +557,12 @@ pub fn init_and_draft_official_ael(
     }
 
     let indexed_files = query_ael_indexed_files(&bin, repo_root);
-    let kcl_body = render_official_kcl_for_indexed_files(discovered, spec, invariants, indexed_files.as_ref());
+    let kcl_body = render_official_kcl_for_indexed_files(
+        discovered,
+        spec,
+        invariants,
+        indexed_files.as_ref(),
+    );
     let system_k = repo_root.join(".ael/system.k");
     if let Some(parent) = system_k.parent() {
         fs::create_dir_all(parent)?;
@@ -541,7 +618,7 @@ pub fn query_ael_file_contract(repo_root: &Path, rel_path: &str) -> AelFileContr
     };
     let md = run_ael(&bin, repo_root, &["contract", rel_path])
         .ok()
-        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        .map_or_else(String::new, |o| String::from_utf8_lossy(&o.stdout).into_owned());
     match run_ael(&bin, repo_root, &["contract", "--json", rel_path]) {
         Ok(out) => parse_contract_json(rel_path, &String::from_utf8_lossy(&out.stdout), md),
         Err(err) => contract_error(rel_path, md, err.to_string()),
@@ -566,7 +643,7 @@ fn run_ael(bin: &Path, repo_root: &Path, args: &[&str]) -> Result<Output, Error>
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| Error(format!("spawn ael {:?}: {err}", args)))
+        .map_err(|err| Error(format!("spawn ael {args:?}: {err}")))
 }
 
 fn query_ael_indexed_files(bin: &Path, repo_root: &Path) -> Option<BTreeSet<String>> {
@@ -652,7 +729,7 @@ fn convert_inspect_entity(raw: RawInspectEntity) -> Option<AelEntity> {
     entity.rationale = raw.rationale;
 
     if let Some(body) = raw.body.get(kind.keyword()).or_else(|| raw.body.values().next()) {
-        entity.category = body.get("category").and_then(Value::as_str).map(str::to_string);
+        entity.category = body.get("category").and_then(JsonValue::as_str).map(str::to_string);
         entity.scope = parse_ref_array(body.get("scope"));
         entity.governs = parse_ref_array(body.get("governs"));
         entity.assumes = parse_ref_array(body.get("assumes"));
@@ -664,19 +741,19 @@ fn convert_inspect_entity(raw: RawInspectEntity) -> Option<AelEntity> {
     Some(entity)
 }
 
-fn parse_ref_value(val: &Value) -> Option<AelRef> {
-    let kind = val.get("kind").and_then(Value::as_str)?;
-    let id = val.get("id").and_then(Value::as_str)?;
+fn parse_ref_value(val: &JsonValue) -> Option<AelRef> {
+    let kind = val.get("kind").and_then(JsonValue::as_str)?;
+    let id = val.get("id").and_then(JsonValue::as_str)?;
     Some(AelRef::new(kind, id))
 }
 
-fn parse_ref_array(val: Option<&Value>) -> Vec<AelRef> {
-    val.and_then(Value::as_array)
-        .map_or_default(|arr| arr.iter().filter_map(parse_ref_value).collect())
+fn parse_ref_array(val: Option<&JsonValue>) -> Vec<AelRef> {
+    val.and_then(JsonValue::as_array)
+        .map_or_else(Vec::new, |arr| arr.iter().filter_map(parse_ref_value).collect())
 }
 
-fn parse_uses_array(val: Option<&Value>) -> Vec<AelUseRule> {
-    let Some(arr) = val.and_then(Value::as_array) else {
+fn parse_uses_array(val: Option<&JsonValue>) -> Vec<AelUseRule> {
+    let Some(arr) = val.and_then(JsonValue::as_array) else {
         return Vec::new();
     };
     arr.iter()
@@ -694,8 +771,8 @@ fn parse_uses_array(val: Option<&Value>) -> Vec<AelUseRule> {
         .collect()
 }
 
-fn parse_forbids_array(val: Option<&Value>) -> Vec<AelForbidRule> {
-    let Some(arr) = val.and_then(Value::as_array) else {
+fn parse_forbids_array(val: Option<&JsonValue>) -> Vec<AelForbidRule> {
+    let Some(arr) = val.and_then(JsonValue::as_array) else {
         return Vec::new();
     };
     arr.iter()
@@ -712,22 +789,27 @@ fn parse_forbids_array(val: Option<&Value>) -> Vec<AelForbidRule> {
         .collect()
 }
 
-fn parse_when_array(val: Option<&Value>) -> Vec<String> {
-    let Some(arr) = val.and_then(Value::as_array) else {
+fn parse_when_array(val: Option<&JsonValue>) -> Vec<String> {
+    let Some(arr) = val.and_then(JsonValue::as_array) else {
         return Vec::new();
     };
     arr.iter().filter_map(format_when_item).collect()
 }
 
-fn format_when_item(item: &Value) -> Option<String> {
+fn format_when_item(item: &JsonValue) -> Option<String> {
     if let Some(s) = item.as_str() {
         return Some(s.to_string());
     }
-    let cfg_id = item.get("config").and_then(|c| c.get("id")).and_then(Value::as_str)?;
+    let cfg_id = item
+        .get("config")
+        .and_then(|c| c.get("id"))
+        .and_then(JsonValue::as_str)?;
     let values = item
         .get("any_of")
-        .and_then(Value::as_array)
-        .map_or_default(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+        .and_then(JsonValue::as_array)
+        .map_or_else(String::new, |a| {
+            a.iter().filter_map(JsonValue::as_str).collect::<Vec<_>>().join(", ")
+        });
     Some(if values.is_empty() {
         cfg_id.to_string()
     } else {
@@ -755,31 +837,31 @@ fn convert_impl_binding(target: AelRef, raw: RawImplBinding) -> Option<AelCodeBi
     })
 }
 
-fn parse_glob_bind(item: &Value) -> Option<AelGlobBind> {
+fn parse_glob_bind(item: &JsonValue) -> Option<AelGlobBind> {
     if let Some(pat) = item.as_str() {
         return Some(AelGlobBind {
             pattern: pat.to_string(),
             purpose: String::new(),
         });
     }
-    let pat = item.get("pattern").and_then(Value::as_str)?;
+    let pat = item.get("pattern").and_then(JsonValue::as_str)?;
     Some(AelGlobBind {
         pattern: pat.to_string(),
         purpose: str_field(item, "purpose"),
     })
 }
 
-fn parse_symbol_bind(item: &Value) -> Option<AelSymbolBind> {
+fn parse_symbol_bind(item: &JsonValue) -> Option<AelSymbolBind> {
     let symbol = item
         .get("name")
         .or_else(|| item.get("symbol"))
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
         .unwrap_or("")
         .to_string();
     let file = item
         .get("file")
         .or_else(|| item.get("path"))
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
         .unwrap_or("")
         .to_string();
     if symbol.is_empty() && file.is_empty() {
@@ -788,12 +870,18 @@ fn parse_symbol_bind(item: &Value) -> Option<AelSymbolBind> {
     Some(AelSymbolBind { symbol, file })
 }
 
-fn extract_verifier_entry(item: &Value) -> Option<String> {
+fn extract_verifier_entry(item: &JsonValue) -> Option<String> {
     if let Some(s) = item.as_str() {
         return Some(s.to_string());
     }
-    let name = item.get("name").or_else(|| item.get("symbol")).and_then(Value::as_str);
-    let file = item.get("file").or_else(|| item.get("path")).and_then(Value::as_str);
+    let name = item
+        .get("name")
+        .or_else(|| item.get("symbol"))
+        .and_then(JsonValue::as_str);
+    let file = item
+        .get("file")
+        .or_else(|| item.get("path"))
+        .and_then(JsonValue::as_str);
     match (name, file) {
         (Some(n), Some(f)) if !n.is_empty() && !f.is_empty() => Some(format!("{f}::{n}")),
         (Some(n), _) if !n.is_empty() => Some(n.to_string()),
@@ -807,7 +895,7 @@ fn convert_check_diagnostic(raw: RawCheckDiagnostic) -> AelDiagnostic {
     let entity_id = raw
         .entity
         .as_ref()
-        .and_then(|e| e.get("id").and_then(Value::as_str).or_else(|| e.as_str()))
+        .and_then(|e| e.get("id").and_then(JsonValue::as_str).or_else(|| e.as_str()))
         .map(str::to_string);
     let (path, line) = match raw.loc {
         Some(loc) => (loc.file, loc.line),
@@ -846,45 +934,45 @@ fn classify_cli_rule(rule: Option<&str>) -> AelDiagnosticKind {
     }
 }
 
-fn extract_prefix_item(item: &Value) -> Option<String> {
+fn extract_prefix_item(item: &JsonValue) -> Option<String> {
     if let Some(s) = item.as_str() {
         return Some(s.to_string());
     }
     item.get("prefix")
         .or_else(|| item.get("path"))
         .or_else(|| item.get("dir"))
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
         .map(str::to_string)
 }
 
-fn format_contract_owner(item: &Value) -> Option<String> {
+fn format_contract_owner(item: &JsonValue) -> Option<String> {
     if let Some(s) = item.as_str() {
         return Some(s.to_string());
     }
-    let entity = item.get("entity").and_then(Value::as_str)?;
-    match item.get("glob").and_then(Value::as_str) {
+    let entity = item.get("entity").and_then(JsonValue::as_str)?;
+    match item.get("glob").and_then(JsonValue::as_str) {
         Some(glob) if !glob.is_empty() => Some(format!("{entity} ({glob})")),
         _ => Some(entity.to_string()),
     }
 }
 
-fn format_contract_forbid(item: &Value) -> Option<String> {
+fn format_contract_forbid(item: &JsonValue) -> Option<String> {
     if let Some(s) = item.as_str() {
         return Some(s.to_string());
     }
-    let target = item.get("target").and_then(Value::as_str)?;
-    match item.get("reason").and_then(Value::as_str) {
+    let target = item.get("target").and_then(JsonValue::as_str)?;
+    match item.get("reason").and_then(JsonValue::as_str) {
         Some(reason) if !reason.is_empty() => Some(format!("{target}: {reason}")),
         _ => Some(target.to_string()),
     }
 }
 
-fn format_contract_invariant(item: &Value) -> Option<String> {
+fn format_contract_invariant(item: &JsonValue) -> Option<String> {
     if let Some(s) = item.as_str() {
         return Some(s.to_string());
     }
-    let entity = item.get("entity").and_then(Value::as_str)?;
-    match item.get("title").and_then(Value::as_str) {
+    let entity = item.get("entity").and_then(JsonValue::as_str)?;
+    match item.get("title").and_then(JsonValue::as_str) {
         Some(title) if !title.is_empty() => Some(format!("{entity}: {title}")),
         _ => Some(entity.to_string()),
     }

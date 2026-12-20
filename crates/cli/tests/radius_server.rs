@@ -5,11 +5,12 @@
 //! exit code) and show the gateway the same upgrades and close frames. The `Socket:` line differs only in its
 //! directory (the Rust server's instance directory, decision wave29), so both sides compare it by file name.
 
+use crate::json_ext::JsonExt;
 use crate::radius_bridge;
 use crate::tui_harness;
 
 use radius_bridge::{Bridge, HANG_GUARD, HostMode, Upgrade};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -20,7 +21,7 @@ const HOST: &str = "pi-session-relay.host.v1";
 
 fn fixture() -> Vec<Value> {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/radius_server.json")).unwrap();
-    serde_json::from_str(&text).unwrap()
+    ultron_json::from_json_str(&text).unwrap()
 }
 
 /// `Socket: <dir>/<name>` → `Socket: <DIR>/<name>`.
@@ -54,7 +55,7 @@ fn has_lines(lines: &[String], until: &[&str]) -> bool {
 }
 
 fn upgrade_json(upgrade: &Upgrade) -> Value {
-    serde_json::json!({
+    json!({
         "path": upgrade.path,
         "protocol": upgrade.protocol,
         "authorization": upgrade.authorization,
@@ -82,8 +83,8 @@ fn cli_radius_server_command_prints_what_typescript_prints() {
     let cases = fixture();
     assert_eq!(cases.len(), 6);
     for case in &cases {
-        let name = case["name"].as_str().unwrap();
-        let mode = match case["gateway"].as_str().unwrap() {
+        let name = case.at("name").as_str().unwrap();
+        let mode = match case.at("gateway").as_str().unwrap() {
             "accept" => HostMode::Accept,
             "close-first" => HostMode::CloseFirst(4000, "gateway restarting"),
             "refuse" => HostMode::Refuse,
@@ -110,7 +111,7 @@ fn cli_radius_server_command_prints_what_typescript_prints() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ultron"));
         command
             .args(["server", "--server-id", "00000000-0000-4000-8000-0000000000aa"])
-            .args(case["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()))
+            .args(case.at("args").as_array().unwrap().iter().map(|a| a.as_str().unwrap()))
             .current_dir(tmp.0.join("cwd"))
             .env_clear()
             .env("ULTRON_HINDSIGHT_URL", "off")
@@ -125,7 +126,7 @@ fn cli_radius_server_command_prints_what_typescript_prints() {
             .env("NO_COLOR", "1")
             .env("TZ", "UTC")
             .env("ANTHROPIC_API_KEY", "test-key");
-        for (key, value) in case["env"].as_object().unwrap() {
+        for (key, value) in case.at("env").as_object().unwrap() {
             command.env(key, value.as_str().unwrap());
         }
         let mut child = command
@@ -159,8 +160,7 @@ fn cli_radius_server_command_prints_what_typescript_prints() {
             seen.push(line);
         }
         // SIGTERM to this test's own child only.
-        let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
-        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        proc_shim::kill(child.id() as i32, 15).unwrap();
         let status = child.wait().unwrap();
         while let Ok(line) = lines.recv_timeout(HANG_GUARD) {
             seen.push(line);
@@ -182,19 +182,19 @@ fn cli_radius_server_command_prints_what_typescript_prints() {
         assert!(bridge.upgrades().iter().all(|u| u.protocol == HOST));
         assert_eq!(
             normalize_socket(&stdout),
-            normalize_socket(case["stdout"].as_str().unwrap()),
+            normalize_socket(case.at("stdout").as_str().unwrap()),
             "{name}: stdout"
         );
         assert_eq!(
             errors.join().unwrap(),
-            case["stderr"].as_str().unwrap(),
+            case.at("stderr").as_str().unwrap(),
             "{name}: stderr"
         );
         assert_eq!(
             status.code(),
-            case["code"].as_i64().map(|c| c as i32),
+            case.at("code").as_i64().map(|c| c as i32),
             "{name}: exit code"
         );
-        assert_eq!(Value::Array(upgrades), case["upgrades"], "{name}: what the gateway saw");
+        assert_eq!(Value::Array(upgrades), case.at("upgrades"), "{name}: what the gateway saw");
     }
 }

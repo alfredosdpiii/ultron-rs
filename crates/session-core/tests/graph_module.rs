@@ -2,11 +2,12 @@
 //! settled and mirrored, the whole mirror rewritten, and a mirror that fails reported without failing the
 //! request.
 
+use crate::common::JsonExt;
 use crate::graph_fakes::{FakeHttp, git, password, write};
 use config::keys::neo4j_settings;
 use kernel::Signal;
 use kernel_apis::{ApiModule, Request, RootOnly};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::graph::{KnowledgeModule, Mirrors};
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +21,7 @@ pub fn level(settings: &Settings) -> String {
 "#;
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: crate::common::TempDir,
     root: std::path::PathBuf,
     http: Arc<FakeHttp>,
     mirrors: Arc<Mutex<Mirrors>>,
@@ -28,7 +29,7 @@ struct World {
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let root = dir.path().join("repo");
     std::fs::create_dir_all(root.join("src")).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
@@ -98,7 +99,7 @@ fn knowledge_relations_checks_its_payload() {
         let got = call(&w.module, "knowledge.relations", payload.clone()).unwrap_err();
         assert!(got.contains(error), "{payload}: {got}");
     }
-    let outside = tempfile::tempdir().unwrap();
+    let outside = crate::common::tempdir().unwrap();
     let module = KnowledgeModule::new(
         outside.path().join("graph.db"),
         outside.path().to_path_buf(),
@@ -117,32 +118,32 @@ fn knowledge_relations_answers_settled_and_pending_and_settles_verdicts() {
     let found = call(&w.module, "knowledge.relations", json!({"paths": null, "kinds": null})).unwrap();
     let rev = git(&w.root, &["rev-parse", "HEAD"]);
     let top = w.root.canonicalize().unwrap();
-    assert_eq!(found["repo"], format!("local:{}", top.display()));
+    assert_eq!(found.at("repo").as_str(), Some(format!("local:{}", top.display()).as_str()));
     assert_eq!(
-        (found["rev"].as_str(), found["files"].clone(), found["read"].clone()),
+        (found.at("rev").as_str(), found.at("files").clone(), found.at("read").clone()),
         (Some(rev.as_str()), json!(1), json!(1))
     );
-    assert_eq!(found["mirror"], Value::Null);
-    let relations = found["relations"].as_array().unwrap();
+    assert_eq!(found.at("mirror"), &Value::Null);
+    let relations = found.at("relations").as_array().unwrap();
     assert_eq!(relations.len(), 2);
     assert_eq!(
         relations[0],
-        json!({"id": relations[0]["id"], "kind": "reads_config", "subject": "src/lib.rs::home", "object": "STORE_HOME",
+        json!({"id": relations[0].at("id"), "kind": "reads_config", "subject": "src/lib.rs::home", "object": "STORE_HOME",
             "path": "src/lib.rs", "line": 2, "evidence": "repo://src/lib.rs#L2",
             "quote": "std::env::var(\"STORE_HOME\").unwrap_or_default()", "status": "accepted", "checked_by": "code",
             "rung": null, "model": null, "confidence": null})
     );
-    let pending = found["pending"].as_array().unwrap();
+    let pending = found.at("pending").as_array().unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0]["object"], "log.level");
+    assert_eq!(pending[0].at("object").as_str(), Some("log.level"));
     assert!(
-        pending[0]["context"]
+        pending[0].at("context")
             .as_str()
             .unwrap()
             .contains("settings.get(\"log.level\")")
     );
     assert!(
-        pending[0]["question"]
+        pending[0].at("question")
             .as_str()
             .unwrap()
             .starts_with("Does `src/lib.rs::level` read `log.level`")
@@ -151,11 +152,11 @@ fn knowledge_relations_answers_settled_and_pending_and_settles_verdicts() {
     assert!(w.http.seen().is_empty());
 
     with_neo4j(&w);
-    let id = pending[0]["id"].clone();
+    let id = pending[0].at("id").clone();
     // A verdict the model only says a judge gave (no receipt, or one this session's judge never issued for that
     // backend) is kept as the model's.
     for receipt in [json!(null), json!("judge:99"), json!("judge:7")] {
-        let backend = if receipt == "judge:7" { "jev" } else { "d1" };
+        let backend = if receipt.as_str() == Some("judge:7") { "jev" } else { "d1" };
         let claimed = call(
             &w.module,
             "knowledge.settle",
@@ -163,14 +164,14 @@ fn knowledge_relations_answers_settled_and_pending_and_settles_verdicts() {
                 "model": "m", "confidence": 0.91, "receipt": receipt}]}),
         )
         .unwrap();
-        assert_eq!(claimed["settled"], 1);
-        let level =
-            &call(&w.module, "knowledge.relations", json!({"kinds": ["reads_config"]})).unwrap()["relations"][1];
+        assert_eq!(claimed.at("settled").as_u64(), Some(1));
+        let rels = call(&w.module, "knowledge.relations", json!({"kinds": ["reads_config"]})).unwrap();
+        let level = rels.at("relations").idx(1);
         assert_eq!(
             (
-                level["checked_by"].clone(),
-                level["rung"].clone(),
-                level["model"].clone()
+                level.at("checked_by").clone(),
+                level.at("rung").clone(),
+                level.at("model").clone()
             ),
             (json!("model"), json!(null), json!(null)),
             "{receipt}"
@@ -188,17 +189,17 @@ fn knowledge_relations_answers_settled_and_pending_and_settles_verdicts() {
     assert!(
         statements
             .iter()
-            .any(|(s, p)| s.contains("READS_CONFIG") && p["rows"][0]["object"] == "log.level")
+            .any(|(s, p)| s.contains("READS_CONFIG") && p.at("rows").idx(0).at("object").as_str() == Some("log.level"))
     );
     let again = call(&w.module, "knowledge.relations", json!({"kinds": ["reads_config"]})).unwrap();
-    assert_eq!(again["read"], 0);
-    assert!(again["pending"].as_array().unwrap().is_empty());
-    let level = &again["relations"][1];
+    assert_eq!(again.at("read").as_u64(), Some(0));
+    assert!(again.at("pending").as_array().unwrap().is_empty());
+    let level = again.at("relations").idx(1);
     assert_eq!(
-        (level["status"].clone(), level["checked_by"].clone()),
+        (level.at("status").clone(), level.at("checked_by").clone()),
         (json!("accepted"), json!("d1"))
     );
-    assert_eq!(again["mirror"], json!({"mirrored": 2}));
+    assert_eq!(*(again.at("mirror")), json!({"mirrored": 2}));
     for (payload, error) in [
         (json!({"verdicts": []}), "rev must be the commit"),
         (
@@ -221,11 +222,9 @@ fn knowledge_a_mirror_that_fails_is_reported_and_the_request_succeeds() {
     with_neo4j(&w);
     *w.http.down.lock().unwrap() = true;
     let found = call(&w.module, "knowledge.relations", json!({})).unwrap();
-    assert_eq!(
-        found["mirror"],
-        json!({"error": "Neo4j at https://neo4j.test could not be reached"})
+    assert_eq!(*(found.at("mirror")), json!({"error": "Neo4j at https://neo4j.test could not be reached"})
     );
-    assert_eq!(found["relations"].as_array().unwrap().len(), 2);
+    assert_eq!(found.at("relations").as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -256,7 +255,7 @@ fn knowledge_mirror_rewrites_relations_and_memories() {
     *w.http.memories.lock().unwrap() = vec![json!({"id": "not a number"})];
     let partial = call(&w.module, "knowledge.mirror", json!({})).unwrap();
     assert_eq!(
-        (partial["relations"].clone(), partial["memories"].clone()),
+        (partial.at("relations").clone(), partial.at("memories").clone()),
         (json!(1), json!(0))
     );
 }
@@ -414,19 +413,17 @@ fn knowledge_contract_and_check_handle_cli_missing_batching_exit_4_and_exit_3() 
         json!({"paths": ["src/lib.rs", "src/proto.rs"]}),
     )
     .unwrap();
-    assert_eq!(contract["available"], json!(true));
-    assert_eq!(contract["contracts"][0]["owned"], json!(true));
-    assert_eq!(contract["contracts"][0]["verifiers"].as_array().unwrap().len(), 2);
-    assert_eq!(contract["contracts"][0]["locked_anchors"].as_array().unwrap().len(), 1);
-    assert!(contract["contracts"][0].get("invariants").is_none());
-    assert_eq!(
-        contract["contracts"][0]["rejected_alternatives"],
-        json!([
+    assert_eq!(*(contract.at("available")), json!(true));
+    assert_eq!(*(contract.at("contracts").idx(0).at("owned")), json!(true));
+    assert_eq!(contract.at("contracts").idx(0).at("verifiers").as_array().unwrap().len(), 2);
+    assert_eq!(contract.at("contracts").idx(0).at("locked_anchors").as_array().unwrap().len(), 1);
+    assert!(contract.at("contracts").idx(0).get("invariants").is_none());
+    assert_eq!(*(contract.at("contracts").idx(0).at("rejected_alternatives")), json!([
             {"decision": "decision.d1", "alternative": "alt_a", "reason": "reason a"},
             {"decision": "decision.d1", "alternative": "alt_b", "reason": "reason b"}
         ])
     );
-    assert_eq!(contract["contracts"][1]["owned"], json!(false));
+    assert_eq!(*(contract.at("contracts").idx(1).at("owned")), json!(false));
 
     let calls = std::fs::read_to_string(&log_path).unwrap();
     assert_eq!(calls.lines().filter(|l| l.contains(" inspect ")).count(), 1, "{calls}");
@@ -437,24 +434,24 @@ fn knowledge_contract_and_check_handle_cli_missing_batching_exit_4_and_exit_3() 
         json!({"paths": ["src/lib.rs", "src/bad.ts"]}),
     )
     .unwrap();
-    assert!(partial["contracts"][0].get("error").is_none());
-    assert_eq!(partial["contracts"][1]["error"], json!("not_found: missing"));
+    assert!(partial.at("contracts").idx(0).get("error").is_none());
+    assert_eq!(*(partial.at("contracts").idx(1).at("error")), json!("not_found: missing"));
 
     let check_all = call(&ready, "knowledge.check", json!({})).unwrap();
-    assert_eq!(check_all["ok"], json!(false));
-    assert_eq!(check_all["status"], json!("violations"));
-    assert_eq!(check_all["ignored_unowned"], json!(1));
-    assert_eq!(check_all["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(*(check_all.at("ok")), json!(false));
+    assert_eq!(*(check_all.at("status")), json!("violations"));
+    assert_eq!(*(check_all.at("ignored_unowned")), json!(1));
+    assert_eq!(check_all.at("diagnostics").as_array().unwrap().len(), 1);
 
     let check_proto = call(&ready, "knowledge.check", json!({"paths": ["src/proto.rs"]})).unwrap();
-    assert_eq!(check_proto["ok"], json!(true));
-    assert_eq!(check_proto["status"], json!("ok"));
+    assert_eq!(*(check_proto.at("ok")), json!(true));
+    assert_eq!(*(check_proto.at("status")), json!("ok"));
 
     std::fs::write(w._dir.path().join("force_exit3"), "1").unwrap();
     let exit3 = call(&ready, "knowledge.check", json!({})).unwrap();
-    assert_eq!(exit3["ok"], json!(false));
-    assert_eq!(exit3["status"], json!("spec_modified"));
-    assert_eq!(exit3["diagnostics"][0]["rule"], json!("model/readonly-spec"));
+    assert_eq!(*(exit3.at("ok")), json!(false));
+    assert_eq!(*(exit3.at("status")), json!("spec_modified"));
+    assert_eq!(*(exit3.at("diagnostics").idx(0).at("rule")), json!("model/readonly-spec"));
 }
 
 #[cfg(unix)]
@@ -560,17 +557,17 @@ fn knowledge_module_auto_init_initializes_ael_on_first_contract_or_check() {
 
     assert!(!w.root.join(".ael/kcl.mod").is_file());
     let contract = call(&module, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap();
-    assert_eq!(contract["available"], json!(true));
-    assert_eq!(contract["contracts"][0]["file"], json!("src/lib.rs"));
-    assert_eq!(contract["contracts"][0]["owned"], json!(false));
+    assert_eq!(*(contract.at("available")), json!(true));
+    assert_eq!(*(contract.at("contracts").idx(0).at("file")), json!("src/lib.rs"));
+    assert_eq!(*(contract.at("contracts").idx(0).at("owned")), json!(false));
     assert!(w.root.join(".ael/kcl.mod").is_file());
 
     let check = call(&module, "knowledge.check", json!({})).unwrap();
-    assert_eq!(check["available"], json!(true));
-    assert_eq!(check["ok"], json!(true));
-    assert_eq!(check["status"], json!("ok"));
-    assert_eq!(check["ignored_unowned"], json!(1));
-    assert_eq!(check["diagnostics"], json!([]));
+    assert_eq!(*(check.at("available")), json!(true));
+    assert_eq!(*(check.at("ok")), json!(true));
+    assert_eq!(*(check.at("status")), json!("ok"));
+    assert_eq!(*(check.at("ignored_unowned")), json!(1));
+    assert_eq!(*(check.at("diagnostics")), json!([]));
 
     let calls = std::fs::read_to_string(&log_path).unwrap();
     let init_calls: Vec<&str> = calls.lines().filter(|l| l.ends_with(" --no-daemon init")).collect();
@@ -588,9 +585,9 @@ fn knowledge_module_auto_init_initializes_ael_on_first_contract_or_check() {
     let module2 = auto_init_module(&w2, fake_bin2);
 
     let check2 = call(&module2, "knowledge.check", json!({})).unwrap();
-    assert_eq!(check2["available"], json!(true));
-    assert_eq!(check2["ok"], json!(true));
-    assert_eq!(check2["ignored_unowned"], json!(1));
+    assert_eq!(*(check2.at("available")), json!(true));
+    assert_eq!(*(check2.at("ok")), json!(true));
+    assert_eq!(*(check2.at("ignored_unowned")), json!(1));
     assert!(w2.root.join(".ael/kcl.mod").is_file());
 }
 
@@ -641,13 +638,13 @@ fn knowledge_module_auto_init_without_authored_spec_reports_no_spec_until_spec_a
     write(&w.root, ".ael/system.k", "schema System:\n    name: str\n");
 
     let contract_ready = call(&module, "knowledge.contract", json!({"paths": ["src/lib.rs"]})).unwrap();
-    assert_eq!(contract_ready["available"], json!(true));
-    assert_eq!(contract_ready["contracts"][0]["file"], json!("src/lib.rs"));
+    assert_eq!(*(contract_ready.at("available")), json!(true));
+    assert_eq!(*(contract_ready.at("contracts").idx(0).at("file")), json!("src/lib.rs"));
 
     let check_ready = call(&module, "knowledge.check", json!({})).unwrap();
-    assert_eq!(check_ready["available"], json!(true));
-    assert_eq!(check_ready["ok"], json!(true));
-    assert_eq!(check_ready["status"], json!("ok"));
+    assert_eq!(*(check_ready.at("available")), json!(true));
+    assert_eq!(*(check_ready.at("ok")), json!(true));
+    assert_eq!(*(check_ready.at("status")), json!("ok"));
 
     let calls_after = std::fs::read_to_string(&log_path).unwrap();
     assert_eq!(

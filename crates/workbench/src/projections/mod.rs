@@ -4,23 +4,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonValue, expect_object, impl_json_string_enum,
+    impl_json_struct, json_object, require_field,
+};
 
 use crate::ael::{AelAuditSummary, is_public_symbol};
 use crate::discover::{DiscoveredFile, DiscoveredGraph};
 use crate::model::{
-    ArchitectureEdge, ComponentNode, EdgeStatus, InvariantItem, RouteAuthBoundary, SideEffect, StateMachine,
-    SymbolEntry, WorkbenchSnapshot,
+    ArchitectureEdge, ComponentNode, EdgeStatus, InvariantItem, RouteAuthBoundary, SideEffect,
+    StateMachine, SymbolEntry, WorkbenchSnapshot,
 };
 use crate::reflexion::ReflexionResult;
+use crate::walk::walk_dir;
 
 const PROP_PROTECTED: &str = "protected";
 const PROP_TRUE: &str = "true";
 const PROP_FALSE: &str = "false";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProjectionKind {
     Architecture,
     PublicApi,
@@ -28,6 +30,14 @@ pub enum ProjectionKind {
     StateAndFlows,
     CiAndVerify,
 }
+
+impl_json_string_enum!(ProjectionKind {
+    Architecture => "architecture",
+    PublicApi => "public_api",
+    AelSpec => "ael_spec",
+    StateAndFlows => "state_and_flows",
+    CiAndVerify => "ci_and_verify",
+});
 
 impl ProjectionKind {
     #[must_use]
@@ -78,16 +88,24 @@ impl ProjectionKind {
     #[must_use]
     pub fn description(self) -> &'static str {
         match self {
-            Self::Architecture => "Components, architectural layers, and Reflexion dependency boundaries.",
+            Self::Architecture => {
+                "Components, architectural layers, and Reflexion dependency boundaries."
+            }
             Self::PublicApi => "Exported symbols, HTTP/RPC routes, and handler bindings.",
-            Self::AelSpec => "Typed Intent, Architecture, and Reasoning entities plus ownership coverage.",
-            Self::StateAndFlows => "Finite state machines, auth boundaries, and observed side effects.",
-            Self::CiAndVerify => "CI workflow jobs, formal models, and automated verification targets.",
+            Self::AelSpec => {
+                "Typed Intent, Architecture, and Reasoning entities plus ownership coverage."
+            }
+            Self::StateAndFlows => {
+                "Finite state machines, auth boundaries, and observed side effects."
+            }
+            Self::CiAndVerify => {
+                "CI workflow jobs, formal models, and automated verification targets."
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionEntity {
     pub id: String,
     pub kind: String,
@@ -95,22 +113,39 @@ pub struct ProjectionEntity {
     pub group: String,
     pub file: Option<String>,
     pub line: Option<i64>,
-    #[serde(default)]
     pub properties: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(ProjectionEntity {
+    required id: "id",
+    required kind: "kind",
+    required label: "label",
+    required group: "group",
+    default file: "file" = None,
+    default line: "line" = None,
+    default properties: "properties" = BTreeMap::new(),
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionRelation {
     pub id: String,
     pub source: String,
     pub target: String,
     pub kind: String,
     pub label: String,
-    #[serde(default)]
     pub properties: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(ProjectionRelation {
+    required id: "id",
+    required source: "source",
+    required target: "target",
+    required kind: "kind",
+    required label: "label",
+    default properties: "properties" = BTreeMap::new(),
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionExtraction {
     pub kind: ProjectionKind,
     pub title: String,
@@ -120,8 +155,16 @@ pub struct ProjectionExtraction {
     pub relations: Vec<ProjectionRelation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+impl_json_struct!(ProjectionExtraction {
+    required kind: "kind",
+    required title: "title",
+    required description: "description",
+    required revision: "revision",
+    required entities: "entities",
+    required relations: "relations",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeltaStatus {
     Unchanged,
     Added,
@@ -130,14 +173,55 @@ pub enum DeltaStatus {
     Renamed { previous_id: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl JsonEncode for DeltaStatus {
+    fn to_json(&self) -> JsonValue {
+        match self {
+            Self::Unchanged => json_object!("type" => "unchanged"),
+            Self::Added => json_object!("type" => "added"),
+            Self::Removed => json_object!("type" => "removed"),
+            Self::Modified => json_object!("type" => "modified"),
+            Self::Renamed { previous_id } => json_object!(
+                "type" => "renamed",
+                "previous_id" => previous_id.as_str(),
+            ),
+        }
+    }
+}
+
+impl JsonDecode for DeltaStatus {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let tag: String = require_field(object, "type")?;
+        match tag.as_str() {
+            "unchanged" => Ok(Self::Unchanged),
+            "added" => Ok(Self::Added),
+            "removed" => Ok(Self::Removed),
+            "modified" => Ok(Self::Modified),
+            "renamed" => Ok(Self::Renamed {
+                previous_id: require_field(object, "previous_id")?,
+            }),
+            other => Err(
+                JsonDecodeError::new(format!("unknown DeltaStatus variant '{other}'"))
+                    .at_field("type"),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldDiff {
     pub field: String,
     pub before: Option<String>,
     pub after: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(FieldDiff {
+    required field: "field",
+    default before: "before" = None,
+    default after: "after" = None,
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionEntityDelta {
     pub id: String,
     pub kind: String,
@@ -149,15 +233,31 @@ pub struct ProjectionEntityDelta {
     pub what_changed: Vec<FieldDiff>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+impl_json_struct!(ProjectionEntityDelta {
+    required id: "id",
+    required kind: "kind",
+    required label: "label",
+    required group: "group",
+    required status: "status",
+    default before: "before" = None,
+    default after: "after" = None,
+    required what_changed: "what_changed",
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelationDeltaStatus {
     Added,
     Removed,
     Unchanged,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_string_enum!(RelationDeltaStatus {
+    Added => "added",
+    Removed => "removed",
+    Unchanged => "unchanged",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionRelationDelta {
     pub id: String,
     pub source: String,
@@ -170,7 +270,19 @@ pub struct ProjectionRelationDelta {
     pub what_changed: Vec<FieldDiff>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(ProjectionRelationDelta {
+    required id: "id",
+    required source: "source",
+    required target: "target",
+    required kind: "kind",
+    required label: "label",
+    required status: "status",
+    default before: "before" = None,
+    default after: "after" = None,
+    required what_changed: "what_changed",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionRuleVerdict {
     pub rule_id: String,
     pub title: String,
@@ -180,7 +292,16 @@ pub struct ProjectionRuleVerdict {
     pub affected_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(ProjectionRuleVerdict {
+    required rule_id: "rule_id",
+    required title: "title",
+    required passed: "passed",
+    required severity: "severity",
+    required message: "message",
+    required affected_ids: "affected_ids",
+});
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectionDeltaSummary {
     pub added: usize,
     pub removed: usize,
@@ -191,7 +312,17 @@ pub struct ProjectionDeltaSummary {
     pub removed_relations: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl_json_struct!(ProjectionDeltaSummary {
+    required added: "added",
+    required removed: "removed",
+    required modified: "modified",
+    required renamed: "renamed",
+    required unchanged: "unchanged",
+    required added_relations: "added_relations",
+    required removed_relations: "removed_relations",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionComparison {
     pub kind: ProjectionKind,
     pub title: String,
@@ -203,6 +334,18 @@ pub struct ProjectionComparison {
     pub rules: Vec<ProjectionRuleVerdict>,
     pub summary: ProjectionDeltaSummary,
 }
+
+impl_json_struct!(ProjectionComparison {
+    required kind: "kind",
+    required title: "title",
+    required description: "description",
+    required base_rev: "base_rev",
+    required head_rev: "head_rev",
+    required entities: "entities",
+    required relations: "relations",
+    required rules: "rules",
+    required summary: "summary",
+});
 
 /// Inputs for checkout-free multi-lens projection extraction over an in-memory graph revision.
 pub struct GraphProjectionInput<'a> {
@@ -219,20 +362,17 @@ pub struct GraphProjectionInput<'a> {
 /// Collects CI workflow and formal verification files from the working tree.
 #[must_use]
 pub fn collect_ci_files(repo_root: &Path) -> Vec<(String, String)> {
+    let entries = walk_dir(repo_root, |path, _is_dir| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        !matches!(
+            name,
+            ".git" | "target" | "node_modules" | "dist" | "build" | ".venv" | "__pycache__"
+        )
+    });
+
     let mut out = Vec::new();
-    for entry in WalkDir::new(repo_root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|ent| {
-            let name = ent.file_name().to_str().unwrap_or("");
-            !matches!(
-                name,
-                ".git" | "target" | "node_modules" | "dist" | "build" | ".venv" | "__pycache__"
-            )
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
+    for entry in entries {
+        if !entry.is_file() {
             continue;
         }
         let Ok(rel) = entry.path().strip_prefix(repo_root) else {
@@ -251,8 +391,8 @@ pub fn collect_ci_files(repo_root: &Path) -> Vec<(String, String)> {
 
 #[must_use]
 pub(crate) fn is_ci_or_verify_path(rel_path: &str) -> bool {
-    let is_workflow =
-        rel_path.starts_with(".github/workflows/") && (rel_path.ends_with(".yml") || rel_path.ends_with(".yaml"));
+    let is_workflow = rel_path.starts_with(".github/workflows/")
+        && (rel_path.ends_with(".yml") || rel_path.ends_with(".yaml"));
     let is_formal = rel_path.ends_with(".tla") || rel_path.ends_with(".qnt");
     let is_tear = rel_path.ends_with(".tear.ts") || rel_path.ends_with(".system.ts");
     is_workflow || is_formal || is_tear
@@ -260,7 +400,10 @@ pub(crate) fn is_ci_or_verify_path(rel_path: &str) -> bool {
 
 /// Extracts all 5 built-in projections from a live [`WorkbenchSnapshot`].
 #[must_use]
-pub fn extract_all_projections(repo_root: &Path, snapshot: &WorkbenchSnapshot) -> Vec<ProjectionExtraction> {
+pub fn extract_all_projections(
+    repo_root: &Path,
+    snapshot: &WorkbenchSnapshot,
+) -> Vec<ProjectionExtraction> {
     let ci_files = collect_ci_files(repo_root);
     let default_ael = AelAuditSummary::default();
     let ael = snapshot.ael.as_ref().unwrap_or(&default_ael);
@@ -281,17 +424,11 @@ pub fn extract_all_projections(repo_root: &Path, snapshot: &WorkbenchSnapshot) -
 
 /// Extracts all 5 built-in projections checkout-free from an in-memory [`GraphProjectionInput`].
 #[must_use]
-pub fn extract_projections_for_graph(input: &GraphProjectionInput<'_>) -> Vec<ProjectionExtraction> {
+pub fn extract_projections_for_graph(
+    input: &GraphProjectionInput<'_>,
+) -> Vec<ProjectionExtraction> {
     let mut public_api = ProjectionBuilder::new(ProjectionKind::PublicApi, input.revision);
-    for file in &input.graph.files {
-        for sym in &file.symbols {
-            if is_public_symbol(file, sym) {
-                public_api
-                    .entities
-                    .push(symbol_entity(&file.component_id, sym, &file.content));
-            }
-        }
-    }
+    public_api.append_public_symbols(&input.graph.files);
     public_api.append_routes(input.auth);
 
     vec![
@@ -320,7 +457,14 @@ impl ProjectionBuilder {
         }
     }
 
-    fn push_relation(&mut self, id: String, source: String, target: String, kind: String, label: String) {
+    fn push_relation(
+        &mut self,
+        id: String,
+        source: String,
+        target: String,
+        kind: String,
+        label: String,
+    ) {
         self.relations.push(ProjectionRelation {
             id,
             source,
@@ -331,34 +475,57 @@ impl ProjectionBuilder {
         });
     }
 
-    fn append_routes(&mut self, auth: &[RouteAuthBoundary]) {
-        let sym_ids: BTreeMap<String, String> = self.entities.iter().map(|e| (e.label.clone(), e.id.clone())).collect();
-        for route in auth {
-            let route_id = format!("route:{}:{}", route.method, route.route);
-            let properties = prop_map(&[
-                ("handler", route.handler.clone()),
-                (PROP_PROTECTED, route.protected.to_string()),
-                ("guards", route.guards.join(", ")),
-            ]);
-            self.entities.push(ProjectionEntity {
-                id: route_id.clone(),
-                kind: "route".to_string(),
-                label: format!("{} {}", route.method, route.route),
-                group: route.component_id.clone(),
-                file: Some(route.file.clone()),
-                line: Some(route.line),
-                properties,
-            });
-            if let Some(target_sym) = sym_ids.get(&route.handler) {
-                self.push_relation(
-                    format!("{route_id}->{target_sym}"),
-                    route_id,
-                    target_sym.clone(),
-                    "handles".to_string(),
-                    "handles".to_string(),
-                );
-            }
+    fn append_public_symbols(&mut self, files: &[DiscoveredFile]) {
+        for file in files {
+            let entities = file
+                .symbols
+                .iter()
+                .filter(|sym| is_public_symbol(file, sym))
+                .map(|sym| symbol_entity(&file.component_id, sym, &file.content));
+            self.entities.extend(entities);
         }
+    }
+
+    fn append_routes(&mut self, auth: &[RouteAuthBoundary]) {
+        let sym_ids: BTreeMap<String, String> = self
+            .entities
+            .iter()
+            .map(|e| (e.label.clone(), e.id.clone()))
+            .collect();
+
+        for route in auth {
+            self.push_route(route, &sym_ids);
+        }
+    }
+
+    fn push_route(&mut self, route: &RouteAuthBoundary, sym_ids: &BTreeMap<String, String>) {
+        let route_id = format!("route:{}:{}", route.method, route.route);
+        let properties = prop_map(&[
+            ("handler", route.handler.clone()),
+            (PROP_PROTECTED, route.protected.to_string()),
+            ("guards", route.guards.join(", ")),
+        ]);
+
+        self.entities.push(ProjectionEntity {
+            id: route_id.clone(),
+            kind: "route".to_string(),
+            label: format!("{} {}", route.method, route.route),
+            group: route.component_id.clone(),
+            file: Some(route.file.clone()),
+            line: Some(route.line),
+            properties,
+        });
+
+        let Some(target_sym) = sym_ids.get(&route.handler) else {
+            return;
+        };
+        self.push_relation(
+            format!("{route_id}->{target_sym}"),
+            route_id,
+            target_sym.clone(),
+            "handles".to_string(),
+            "handles".to_string(),
+        );
     }
 
     fn push_ael_entity(&mut self, spec_path: &str, ent: &crate::ael::AelEntity) {
@@ -484,7 +651,10 @@ fn extract_architecture(
         let status_str = edge_status_str(edge.status).to_string();
         let properties = prop_map(&[
             ("status", status_str.clone()),
-            ("provenance", format!("{:?}", edge.provenance).to_ascii_lowercase()),
+            (
+                "provenance",
+                format!("{:?}", edge.provenance).to_ascii_lowercase(),
+            ),
             ("evidence_count", edge.evidence_files.len().to_string()),
         ]);
         b.relations.push(ProjectionRelation {
@@ -499,14 +669,17 @@ fn extract_architecture(
     b.finish()
 }
 
-fn extract_public_api_from_snapshot(repo_root: &Path, snapshot: &WorkbenchSnapshot) -> ProjectionExtraction {
+fn extract_public_api_from_snapshot(
+    repo_root: &Path,
+    snapshot: &WorkbenchSnapshot,
+) -> ProjectionExtraction {
     let mut b = ProjectionBuilder::new(ProjectionKind::PublicApi, &snapshot.revision);
     let mut file_cache: BTreeMap<String, String> = BTreeMap::new();
     for comp in &snapshot.components {
         for sym in &comp.symbols {
-            let content = file_cache
-                .entry(sym.file.clone())
-                .or_insert_with(|| fs::read_to_string(repo_root.join(&sym.file)).unwrap_or_default());
+            let content = file_cache.entry(sym.file.clone()).or_insert_with(|| {
+                fs::read_to_string(repo_root.join(&sym.file)).unwrap_or_default()
+            });
             let probe = DiscoveredFile {
                 rel_path: sym.file.clone(),
                 component_id: comp.id.clone(),
@@ -641,7 +814,10 @@ fn extract_state_and_flows(
         let properties = prop_map(&[
             ("effect_kind", eff.kind.clone()),
             ("target", eff.target.clone()),
-            ("provenance", format!("{:?}", eff.provenance).to_ascii_lowercase()),
+            (
+                "provenance",
+                format!("{:?}", eff.provenance).to_ascii_lowercase(),
+            ),
         ]);
         b.entities.push(ProjectionEntity {
             id: eff_id,
@@ -685,7 +861,10 @@ fn extract_ci_and_verify(
     for inv in invariants {
         let properties = prop_map(&[
             ("tier", format!("{:?}", inv.tier).to_ascii_lowercase()),
-            ("check_command", inv.check_command.clone().unwrap_or_default()),
+            (
+                "check_command",
+                inv.check_command.clone().unwrap_or_default(),
+            ),
         ]);
         b.entities.push(ProjectionEntity {
             id: inv.id.clone(),

@@ -3,10 +3,11 @@
 //! the root's turn once, and the `turnEndChecks` setting's commands are run by the host when a turn that made an
 //! `rlm` call ends, continuing it with the ones that failed, five times at most since the user's last input.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Actor, Script, Setup, actor, in_order, text, tool, tool_results, user_texts};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::Op;
 use session_core::core::turn_guard::{EMPTY_TEXT, parse_checks};
 
@@ -18,7 +19,7 @@ fn empty() -> String {
         json!({"type": "message_stop"}),
     ]
     .iter()
-    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+    .map(|e| format!("event: {}\ndata: {e}\n\n", e.at("type").as_str().unwrap()))
     .collect()
 }
 
@@ -30,8 +31,8 @@ fn settle(a: &Actor) {
 fn nudges(a: &Actor, guard: &str) -> Vec<Value> {
     a.events("message_end")
         .into_iter()
-        .map(|e| e["message"].clone())
-        .filter(|m| m["details"]["guard"] == guard)
+        .map(|e| e.at("message").clone())
+        .filter(|m| m.at("details").at("guard").as_str() == Some(guard))
         .collect()
 }
 
@@ -41,12 +42,12 @@ fn idle_after(a: &Actor, runs: usize) {
         let end = events
             .iter()
             .enumerate()
-            .filter(|(_, e)| e["type"] == "run_end")
+            .filter(|(_, e)| e.at("type").as_str() == Some("run_end"))
             .nth(runs - 1)?
             .0;
         events[end..]
             .iter()
-            .any(|e| e["type"] == "activity" && e["active"] == false)
+            .any(|e| e.at("type").as_str() == Some("activity") && e.at("active").as_bool() == Some(false))
             .then_some(())
     });
     settle(a);
@@ -56,12 +57,12 @@ fn idle_after(a: &Actor, runs: usize) {
 fn session_core_turn_guard_continues_an_empty_reply_twice_then_ends_the_turn() {
     let a = actor(Box::new(|_, _| empty()), Setup::default());
     let ended = a.prompt("fix the bug");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     a.events.wait_count("run_end", 3);
     settle(&a);
     assert_eq!(a.events("run_start").len(), 3, "the prompt's run and two continues");
     let sent = nudges(&a, "empty reply");
-    let details: Vec<Value> = sent.iter().map(|m| m["details"].clone()).collect();
+    let details: Vec<Value> = sent.iter().map(|m| m.at("details").clone()).collect();
     assert_eq!(
         details,
         [
@@ -69,7 +70,7 @@ fn session_core_turn_guard_continues_an_empty_reply_twice_then_ends_the_turn() {
             json!({"guard": "empty reply", "nudge": 2, "max": 2})
         ]
     );
-    assert_eq!(sent[0]["content"], EMPTY_TEXT);
+    assert_eq!(sent[0].at("content").as_str(), Some(EMPTY_TEXT));
     // The model reads it as the next user message.
     let requests = a.requests();
     assert_eq!(requests.len(), 3);
@@ -117,16 +118,14 @@ fn session_core_turn_end_checks_continue_the_turn_until_they_pass() {
     ]);
     let a = actor(script, checks_setup("test -f done.txt"));
     let ended = a.prompt("do the work");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     idle_after(&a, 2);
     assert_eq!(a.events("run_start").len(), 2, "the passing checks continue nothing");
     let sent = nudges(&a, "turn-end checks failed");
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(
-        sent[0]["details"],
-        json!({"guard": "turn-end checks failed", "nudge": 1, "max": 5})
+    assert_eq!(*(sent[0].at("details")), json!({"guard": "turn-end checks failed", "nudge": 1, "max": 5})
     );
-    let said = sent[0]["content"].as_str().unwrap();
+    let said = sent[0].at("content").as_str().unwrap();
     assert!(said.contains("\n- run \"test -f done.txt\": exit 1\n"), "{said}");
     let requests = a.requests();
     assert_eq!(requests.len(), 4);
@@ -149,7 +148,7 @@ fn session_core_turn_end_checks_stop_at_five_continues_and_skip_a_turn_without_w
     assert_eq!(a.events("run_start").len(), 6, "the prompt's run and five continues");
     let numbers: Vec<Value> = nudges(&a, "turn-end checks failed")
         .iter()
-        .map(|m| m["details"]["nudge"].clone())
+        .map(|m| m.at("details").at("nudge").clone())
         .collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5].map(Value::from));
     // A turn that only talked changed nothing: no check runs for it.
@@ -208,18 +207,18 @@ fn session_core_turn_guard_gives_the_root_what_its_subagent_left_undone_once() {
     });
     let a = actor(script, Setup::default());
     let ended = a.prompt("ROOT: delegate");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     // The nudge's run, to its end.
     a.events.wait("the left items' run", |events| {
         let at = events
             .iter()
-            .position(|e| e["type"] == "message_end" && e["message"]["details"]["guard"] == "work left by subagents")?;
-        events[at..].iter().any(|e| e["type"] == "run_end").then_some(())
+            .position(|e| e.at("type").as_str() == Some("message_end") && e.at("message").at("details").at("guard").as_str() == Some("work left by subagents"))?;
+        events[at..].iter().any(|e| e.at("type").as_str() == Some("run_end")).then_some(())
     });
     settle(&a);
     let sent = nudges(&a, "work left by subagents");
     assert_eq!(sent.len(), 1, "once per subagent: {sent:?}");
-    let said = sent[0]["content"].as_str().unwrap();
+    let said = sent[0].at("content").as_str().unwrap();
     assert!(said.starts_with("Subagents ended with work left undone"), "{said}");
     assert!(
         said.contains("\n- the retry path is untested\n- docs/api.md is stale\n"),
@@ -242,16 +241,16 @@ fn session_core_turn_end_checks_keep_the_session_busy_and_a_new_prompt_cancels_t
     // Never passes on its own: it waits for a file nobody writes.
     let a = actor(script, checks_setup("while [ ! -e go ]; do sleep 0.05; done; false"));
     let ended = a.prompt("do the work");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     // The run is over and the checks run: a client waiting for idle keeps waiting.
     let state = a.call(Op::State).unwrap().unwrap();
     assert_eq!(
-        (&state["isStreaming"], &state["isChecking"]),
+        (state.at("isStreaming"), state.at("isChecking")),
         (&json!(false), &json!(true)),
         "{state}"
     );
     let pending = a.call(Op::AsyncPending).unwrap().unwrap();
-    assert_eq!(pending["pending"], true, "{pending}");
+    assert_eq!(pending.at("pending").as_bool(), Some(true), "{pending}");
     // The user moved on: the checks are stopped and their result continues nothing.
     a.prompt("never mind");
     idle_after(&a, 2);
@@ -266,11 +265,11 @@ fn session_core_turn_guard_without_checks_or_hooks_does_not_report_checking() {
     let script = in_order(vec![tool("t1", "print(1)"), text("Done.")]);
     let a = actor(script, Setup::default());
     let ended = a.prompt("run a cell");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let state = a.call(Op::State).unwrap().unwrap();
     assert_eq!(state.get("isChecking"), None, "{state}");
     let pending = a.call(Op::AsyncPending).unwrap().unwrap();
-    assert_eq!(pending["pending"], false, "{pending}");
+    assert_eq!(pending.at("pending").as_bool(), Some(false), "{pending}");
 }
 
 #[test]
@@ -294,12 +293,12 @@ fn session_core_turn_guard_persists_left_seen_across_reopen() {
     });
     let a = actor(script, Setup::default());
     let ended = a.prompt("ROOT: delegate");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     a.events.wait("the left items' run", |events| {
         let at = events
             .iter()
-            .position(|e| e["type"] == "message_end" && e["message"]["details"]["guard"] == "work left by subagents")?;
-        events[at..].iter().any(|e| e["type"] == "run_end").then_some(())
+            .position(|e| e.at("type").as_str() == Some("message_end") && e.at("message").at("details").at("guard").as_str() == Some("work left by subagents"))?;
+        events[at..].iter().any(|e| e.at("type").as_str() == Some("run_end")).then_some(())
     });
     settle(&a);
     assert_eq!(nudges(&a, "work left by subagents").len(), 1);
@@ -308,9 +307,9 @@ fn session_core_turn_guard_persists_left_seen_across_reopen() {
         .into_iter()
         .rev()
         .find(|w| {
-            w["namespace"] == session_journal::ns::MODULE && w["key"] == session_core::core::turn_guard::STATE_KEY
+            w.at("namespace").as_str() == Some(session_journal::ns::MODULE) && w.at("key").as_str() == Some(session_core::core::turn_guard::STATE_KEY)
         })
         .expect("turn_guard state persisted in session journal");
-    let seen = saved["value"]["leftSeen"].as_array().expect("leftSeen array");
+    let seen = saved.at("value").at("leftSeen").as_array().expect("leftSeen array");
     assert_eq!(seen.len(), 1, "{saved}");
 }

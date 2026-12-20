@@ -5,7 +5,7 @@
 use crate::Env;
 use crate::args::Args;
 use crate::setup_wizard::{SetupDeps, SetupResult};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::io::IsTerminal;
 
 /// Handle `setup ...`; None when `argv` is not the setup command.

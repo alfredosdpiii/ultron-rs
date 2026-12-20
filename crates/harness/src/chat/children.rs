@@ -12,11 +12,14 @@
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use durable::{
-    ConversationId, ConversationOwnership, EntryDraft, EntryId, SubmissionId, SubmissionStatus, TaskDefinition, TaskId,
-    TaskOptions, TaskOutcome, TaskOutcomeError, TaskOwnership, TaskRecord, TaskState, TaskStatus, Tx,
+    ConversationId, ConversationOwnership, EntryDraft, EntryId, SubmissionId, SubmissionStatus,
+    TaskDefinition, TaskId, TaskOptions, TaskOutcome, TaskOutcomeError, TaskOwnership, TaskRecord,
+    TaskState, TaskStatus, Tx,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue as Value, expect_object,
+    optional_field, optional_field_or, require_field,
+};
 
 use super::submissions::{Submissions, place_initial_input};
 use super::util::{from_value, to_value};
@@ -26,59 +29,150 @@ use crate::scheduler::{Cancel, Ctx, HarnessError, NextState, Result, Task, TaskR
 pub const CHILD_KIND: &str = "ultron.child";
 
 /// What spawns a child.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChildInput {
     pub name: String,
     pub prompt: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// A persistent child: it stays alive after its first answer and takes follow-up questions.
-    #[serde(default)]
     pub keep: bool,
     /// The child's thinking level (`rlm.spawn(thinking=...)`), set on its conversation's agent when it starts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
     /// Where the child's lane works when not in the session's directory (a worktree child), and the extra
     /// environment of its processes: kept with the task so a restarted worker resumes it there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
     /// The run of a typed agent (`agents.*`) rather than an `rlm.spawn` subagent.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
     /// The usage root the child's model turns are charged to (the root turn that started it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_root: Option<String>,
     /// `rlm.spawn(fork=True)`: the child's conversation is its parent's, forked at a visible entry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<ChildFork>,
     /// `rlm.spawn(fork=True)` from a conversation that does not keep its history in the runtime (the root's is the
     /// session transcript): the messages the child's conversation starts with, before its brief.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Value>,
 }
 
+impl JsonEncode for ChildInput {
+    fn to_json(&self) -> Value {
+        let mut map = JsonMap::new();
+        map.insert("name".into(), self.name.to_json());
+        map.insert("prompt".into(), self.prompt.to_json());
+        if let Some(model) = &self.model {
+            map.insert("model".into(), model.to_json());
+        }
+        if let Some(timeout_ms) = self.timeout_ms {
+            map.insert("timeoutMs".into(), timeout_ms.to_json());
+        }
+        map.insert("keep".into(), self.keep.to_json());
+        if let Some(thinking) = &self.thinking {
+            map.insert("thinking".into(), thinking.to_json());
+        }
+        if let Some(cwd) = &self.cwd {
+            map.insert("cwd".into(), cwd.to_json());
+        }
+        if !self.env.is_empty() {
+            let pairs: Vec<Value> = self
+                .env
+                .iter()
+                .map(|(k, v)| Value::Array(vec![Value::from(k.as_str()), Value::from(v.as_str())]))
+                .collect();
+            map.insert("env".into(), Value::Array(pairs));
+        }
+        if self.agent {
+            map.insert("agent".into(), Value::Bool(true));
+        }
+        if let Some(usage_root) = &self.usage_root {
+            map.insert("usageRoot".into(), usage_root.to_json());
+        }
+        if let Some(fork) = &self.fork {
+            map.insert("fork".into(), fork.to_json());
+        }
+        if !self.history.is_empty() {
+            map.insert("history".into(), Value::Array(self.history.clone()));
+        }
+        Value::Object(map)
+    }
+}
+
+fn decode_env_pair(
+    index: usize,
+    item: &Value,
+) -> std::result::Result<(String, String), JsonDecodeError> {
+    let pair = item.as_array().ok_or_else(|| {
+        JsonDecodeError::new(format!("expected [string, string] at env[{index}]"))
+    })?;
+    if pair.len() != 2 {
+        return Err(JsonDecodeError::new(format!(
+            "expected 2-element pair at env[{index}]"
+        )));
+    }
+    Ok((String::from_json(&pair[0])?, String::from_json(&pair[1])?))
+}
+
+fn decode_env(
+    value: Option<&Value>,
+) -> std::result::Result<Vec<(String, String)>, JsonDecodeError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| decode_env_pair(index, item))
+            .collect(),
+        Some(other) => Err(JsonDecodeError::new(format!(
+            "expected array for env, got {}",
+            other.kind_name()
+        ))),
+    }
+}
+
+impl JsonDecode for ChildInput {
+    fn from_json(value: &Value) -> std::result::Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let env = decode_env(object.get("env"))?;
+        Ok(Self {
+            name: require_field(object, "name")?,
+            prompt: require_field(object, "prompt")?,
+            model: optional_field(object, "model")?,
+            timeout_ms: optional_field(object, "timeoutMs")?,
+            keep: optional_field_or(object, "keep", false)?,
+            thinking: optional_field(object, "thinking")?,
+            cwd: optional_field(object, "cwd")?,
+            env,
+            agent: optional_field_or(object, "agent", false)?,
+            usage_root: optional_field(object, "usageRoot")?,
+            fork: optional_field(object, "fork")?,
+            history: optional_field_or(object, "history", Vec::new())?,
+        })
+    }
+}
+
 /// Where a forked child's conversation starts: a visible entry of its parent's conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChildFork {
     pub conversation: ConversationId,
     pub entry: EntryId,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "camelCase", rename_all_fields = "camelCase")]
+mod json_codec {
+    use super::ChildFork;
+    use ultron_json::impl_json_struct;
+
+    impl_json_struct!(ChildFork {
+        required conversation: "conversation",
+        required entry: "entry",
+    });
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ChildCheckpoint {
     Start,
     /// Waiting for the answer to `submission` in the child's conversation; `until` is the durable deadline.
     Wait {
         conversation: ConversationId,
         submission: SubmissionId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<u64>,
     },
     /// A persistent child after its first answer: alive, holding its conversation, until cancelled.
@@ -86,6 +180,60 @@ pub(crate) enum ChildCheckpoint {
         conversation: ConversationId,
         result: Value,
     },
+}
+
+impl JsonEncode for ChildCheckpoint {
+    fn to_json(&self) -> Value {
+        let mut map = JsonMap::new();
+        match self {
+            Self::Start => {
+                map.insert("phase".into(), Value::from("start"));
+            }
+            Self::Wait {
+                conversation,
+                submission,
+                until,
+            } => {
+                map.insert("phase".into(), Value::from("wait"));
+                map.insert("conversation".into(), conversation.to_json());
+                map.insert("submission".into(), submission.to_json());
+                if let Some(until) = until {
+                    map.insert("until".into(), until.to_json());
+                }
+            }
+            Self::Idle {
+                conversation,
+                result,
+            } => {
+                map.insert("phase".into(), Value::from("idle"));
+                map.insert("conversation".into(), conversation.to_json());
+                map.insert("result".into(), result.clone());
+            }
+        }
+        Value::Object(map)
+    }
+}
+
+impl JsonDecode for ChildCheckpoint {
+    fn from_json(value: &Value) -> std::result::Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        let phase: String = require_field(object, "phase")?;
+        match phase.as_str() {
+            "start" => Ok(Self::Start),
+            "wait" => Ok(Self::Wait {
+                conversation: require_field(object, "conversation")?,
+                submission: require_field(object, "submission")?,
+                until: optional_field(object, "until")?,
+            }),
+            "idle" => Ok(Self::Idle {
+                conversation: require_field(object, "conversation")?,
+                result: require_field(object, "result")?,
+            }),
+            other => Err(JsonDecodeError::new(format!(
+                "unknown child checkpoint phase '{other}'"
+            ))),
+        }
+    }
 }
 
 static DEFINITION: LazyLock<TaskDefinition> =
@@ -99,11 +247,13 @@ pub(crate) struct ChildServices {
 
 fn result(status: &str, value: Option<Value>, error: Option<String>) -> Value {
     let mut result = json!({ "status": status, "verification": "unverified" });
-    if let Some(value) = value {
-        result["value"] = value;
-    }
-    if let Some(error) = error {
-        result["error"] = json!(error);
+    if let Some(map) = result.as_object_mut() {
+        if let Some(value) = value {
+            map.insert("value".to_owned(), value);
+        }
+        if let Some(error) = error {
+            map.insert("error".to_owned(), json!(error));
+        }
     }
     result
 }
@@ -112,7 +262,9 @@ fn checkpoint_of(task: &TaskRecord) -> Result<ChildCheckpoint> {
     match &task.state {
         TaskState::Pending { checkpoint }
         | TaskState::Running { checkpoint }
-        | TaskState::Waiting { checkpoint, .. } => from_value(checkpoint.clone(), "child checkpoint"),
+        | TaskState::Waiting { checkpoint, .. } => {
+            from_value(checkpoint.clone(), "child checkpoint")
+        }
         _ => Err(HarnessError::msg("A terminal child has no checkpoint")),
     }
 }
@@ -120,47 +272,63 @@ fn checkpoint_of(task: &TaskRecord) -> Result<ChildCheckpoint> {
 pub(crate) fn child_task(services: Arc<Services>) -> Task {
     let (start, wait) = (services.clone(), services);
     Task::define(CHILD_KIND, 1, |input| (DEFINITION.initial)(input))
-        .phase("start", move |task, runtime| start_phase(&start, task, runtime))
-        .phase("wait", move |task, runtime| wait_phase(&wait, task, runtime))
-        .phase("idle", |_, runtime| Err(runtime.signal().wait()))
-        .abort(|task, runtime| {
-            let conversation = match checkpoint_of(task)? {
-                ChildCheckpoint::Wait { conversation, .. } | ChildCheckpoint::Idle { conversation, .. } => {
-                    Some(conversation.0)
-                }
-                ChildCheckpoint::Start => None,
-            };
-            let reason = if task.abort_reason.is_some() {
-                "Interrupted by a restart"
-            } else {
-                "Cancelled"
-            };
-            runtime.commit(&runtime.ctx(), |_, _| {
-                Ok(Some(NextState::Terminal {
-                    outcome: TaskOutcome::Aborted {
-                        reason: None,
-                        result: Some(json!({
-                            "result": result("cancelled", None, Some(reason.into())),
-                            "conversation": conversation,
-                        })),
-                    },
-                }))
-            })
+        .phase("start", move |task, runtime| {
+            start_phase(&start, task, runtime)
         })
+        .phase("wait", move |task, runtime| {
+            wait_phase(&wait, task, runtime)
+        })
+        .phase("idle", |_, runtime| Err(runtime.signal().wait()))
+        .abort(abort_child_task)
         .build()
 }
 
-fn create_child_conversation(tx: &mut Tx<'_>, task_id: TaskId, fork: Option<ChildFork>) -> Result<ConversationId> {
+fn abort_child_task(task: &TaskRecord, runtime: &TaskRuntime) -> Result<()> {
+    let conversation = match checkpoint_of(task)? {
+        ChildCheckpoint::Wait { conversation, .. }
+        | ChildCheckpoint::Idle { conversation, .. } => Some(conversation.0),
+        ChildCheckpoint::Start => None,
+    };
+    let reason = if task.abort_reason.is_some() {
+        "Interrupted by a restart"
+    } else {
+        "Cancelled"
+    };
+    let payload = json!({
+        "result": result("cancelled", None, Some(reason.into())),
+        "conversation": conversation,
+    });
+    runtime.commit(&runtime.ctx(), |_, _| {
+        Ok(Some(NextState::Terminal {
+            outcome: TaskOutcome::Aborted {
+                reason: None,
+                result: Some(payload.clone()),
+            },
+        }))
+    })
+}
+
+fn create_child_conversation(
+    tx: &mut Tx<'_>,
+    task_id: TaskId,
+    fork: Option<ChildFork>,
+) -> Result<ConversationId> {
     match fork {
         Some(fork) => {
             let id = tx
-                .fork_conversation(fork.conversation, fork.entry, ConversationOwnership::Task(task_id))?
+                .fork_conversation(
+                    fork.conversation,
+                    fork.entry,
+                    ConversationOwnership::Task(task_id),
+                )?
                 .id;
             create_documents(tx, id, true)?;
             Ok(id)
         }
         None => {
-            let id = tx.create_conversation(ConversationOwnership::Task(task_id))?.id;
+            let id = tx
+                .create_conversation(ConversationOwnership::Task(task_id))?
+                .id;
             create_documents(tx, id, false)?;
             Ok(id)
         }
@@ -186,9 +354,13 @@ fn configure_child_agent(
     Ok(())
 }
 
-fn append_child_history(tx: &mut Tx<'_>, conversation: ConversationId, history: &[Value]) -> Result<()> {
+fn append_child_history(
+    tx: &mut Tx<'_>,
+    conversation: ConversationId,
+    history: &[Value],
+) -> Result<()> {
     for message in history {
-        let kind = match message["role"].as_str() {
+        let kind = match message.get("role").and_then(Value::as_str) {
             Some("assistant") => super::entries::ASSISTANT,
             Some("toolResult") => super::entries::TOOL_RESULT,
             _ => super::entries::USER,
@@ -215,7 +387,7 @@ fn register_child_in_swarm(
     if brief.chars().count() > 200 {
         brief = brief.chars().take(200).collect::<String>() + "…";
     }
-    let work = serde_json::Map::from_iter([("work".to_owned(), json!(brief))]);
+    let work = JsonMap::from_iter([("work".to_owned(), json!(brief))]);
     super::swarm::register(
         tx,
         &input.name,
@@ -260,12 +432,13 @@ fn answer_text(tx: &mut Tx<'_>, answer: durable::EntryId) -> Result<Value> {
         .model
         .and_then(|model| model.into_iter().next())
         .unwrap_or(Value::Null);
-    let text: Vec<String> = message["content"]
-        .as_array()
+    let text: Vec<String> = message
+        .get("content")
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str).map(str::to_owned))
         .collect();
     Ok(json!(text.join("\n")))
 }
@@ -283,6 +456,13 @@ fn spawn_deadline_timer(runtime: &TaskRuntime, until: Option<u64>) -> Cancel {
     deadline
 }
 
+fn latest_run_input(live: &Value) -> Option<SubmissionId> {
+    let run = live.get("run")?;
+    let inputs = run.get("inputs")?.as_array()?;
+    let id = inputs.last()?.as_u64()?;
+    Some(SubmissionId(id))
+}
+
 fn next_run_input(
     runtime: &TaskRuntime,
     conversation: ConversationId,
@@ -290,9 +470,8 @@ fn next_run_input(
 ) -> Result<Option<SubmissionId>> {
     let live = runtime.snapshot(&super::docs::LIVE, super::util::owner(conversation))?;
     Ok(live
-        .as_ref()
-        .and_then(|live| live["run"]["inputs"].as_array()?.last()?.as_u64())
-        .map(SubmissionId)
+        .as_deref()
+        .and_then(latest_run_input)
         .filter(|next| *next != waited))
 }
 
@@ -317,7 +496,11 @@ fn wait_for_child_submission(
     settled
 }
 
-fn commit_child_timeout(runtime: &TaskRuntime, input: &ChildInput, conversation: ConversationId) -> Result<()> {
+fn commit_child_timeout(
+    runtime: &TaskRuntime,
+    input: &ChildInput,
+    conversation: ConversationId,
+) -> Result<()> {
     let timeout = input.timeout_ms.unwrap_or_default();
     let error = format!("Subagent {} timed out after {timeout} ms", input.name);
     runtime.commit(&runtime.ctx(), |_, _| {
@@ -342,7 +525,9 @@ fn child_result_from_settled(
     settled: &durable::SubmissionRecord,
 ) -> Result<Value> {
     match (settled.status, settled.answer) {
-        (SubmissionStatus::Done, Some(answer)) => Ok(result("succeeded", Some(answer_text(tx, answer)?), None)),
+        (SubmissionStatus::Done, Some(answer)) => {
+            Ok(result("succeeded", Some(answer_text(tx, answer)?), None))
+        }
         _ => Ok(result(
             "failed",
             None,
@@ -445,10 +630,12 @@ pub fn child_report(record: &TaskRecord) -> Option<Value> {
         TaskState::Terminal { outcome } => match outcome {
             TaskOutcome::Completed { result } => result.clone(),
             TaskOutcome::Failed {
-                result: Some(result), ..
+                result: Some(result),
+                ..
             }
             | TaskOutcome::Aborted {
-                result: Some(result), ..
+                result: Some(result),
+                ..
             } => result.clone(),
             TaskOutcome::Failed { error, .. } => {
                 json!({ "result": result("failed", None, Some(error.message.clone())) })
@@ -457,16 +644,26 @@ pub fn child_report(record: &TaskRecord) -> Option<Value> {
             TaskOutcome::Faulted { error } => {
                 json!({ "result": result("failed", None, Some(error.message.clone())) })
             }
-            TaskOutcome::Orphaned { reason } => json!({ "result": result("interrupted", None, Some(reason.clone())) }),
+            TaskOutcome::Orphaned { reason } => {
+                json!({ "result": result("interrupted", None, Some(reason.clone())) })
+            }
         },
-        TaskState::Running { checkpoint } | TaskState::Pending { checkpoint } if checkpoint["phase"] == "idle" => {
-            json!({ "result": checkpoint["result"], "conversation": checkpoint["conversation"] })
+        TaskState::Running { checkpoint } | TaskState::Pending { checkpoint }
+            if checkpoint.get("phase").and_then(Value::as_str) == Some("idle") =>
+        {
+            json!({
+                "result": checkpoint.get("result").cloned().unwrap_or(Value::Null),
+                "conversation": checkpoint.get("conversation").cloned().unwrap_or(Value::Null),
+            })
         }
         _ => return None,
     };
-    let mut report = json!({ "id": id, "result": receipt["result"] });
-    if !receipt["conversation"].is_null() {
-        report["conversation"] = receipt["conversation"].clone();
+    let mut report =
+        json!({ "id": id, "result": receipt.get("result").cloned().unwrap_or(Value::Null) });
+    if let Some(conversation) = receipt.get("conversation").filter(|val| !val.is_null())
+        && let Some(map) = report.as_object_mut()
+    {
+        map.insert("conversation".to_owned(), conversation.clone());
     }
     Some(report)
 }

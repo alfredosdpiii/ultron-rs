@@ -2,11 +2,11 @@
 //! session and its daily schedule at `learn.dreamAt` local time, a second start changes nothing, a changed time
 //! replaces it, and `learn.dream: false` cancels it.
 
+use crate::common::JsonExt;
 use daemon::dream::{PROMPT, SCHEDULE_NAME, SESSION_FILE, dream_at, ensure, next_slot, session_id};
 use daemon::prompt_schedules::scan_sessions;
 use jsrt::localtime::Zone;
 use kernel_apis::ManualTickClock;
-use serde_json::json;
 
 /// 2027-01-15T12:00:00Z.
 const NOON: i64 = 1_800_014_400_000;
@@ -39,7 +39,7 @@ fn daemon_dream_next_slot_is_the_next_local_time() {
 
 #[test]
 fn daemon_dream_schedule_is_created_once_re_aimed_and_turned_off() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (instance, sessions, home) = (
         tmp.path().join("server"),
         tmp.path().join("sessions"),
@@ -79,7 +79,7 @@ fn daemon_dream_schedule_is_created_once_re_aimed_and_turned_off() {
 
 #[test]
 fn daemon_dream_off_without_a_session_creates_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (instance, sessions) = (tmp.path().join("server"), tmp.path().join("sessions"));
     let off = json!({"learn": {"dream": false}});
     let clock = ManualTickClock::new(NOON);
@@ -98,13 +98,13 @@ struct Recorded(std::sync::Mutex<Vec<String>>);
 impl daemon::prompt_schedules::Deliver for Recorded {
     fn fire(&self, _: &daemon::catalog::Meta, id: &str, _: i64) -> daemon::prompt_schedules::Delivery {
         self.0.lock().unwrap().push(id.to_string());
-        daemon::prompt_schedules::Delivery::Done(serde_json::Value::Array(Vec::new()))
+        daemon::prompt_schedules::Delivery::Done(ultron_json::JsonValue::Array(Vec::new()))
     }
 }
 
 #[test]
 fn daemon_dream_quiet_night_passes_without_a_run_until_a_session_changes() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (instance, sessions, home) = (
         tmp.path().join("server"),
         tmp.path().join("sessions"),
@@ -142,7 +142,7 @@ fn daemon_dream_quiet_night_passes_without_a_run_until_a_session_changes() {
         panic!("a quiet night is done");
     };
     assert_eq!(inner.0.lock().unwrap().len(), 1, "nothing delivered");
-    assert_eq!(active[0]["nextDue"], json!(due + 24 * 3_600_000));
+    assert_eq!(active.idx(0).at("nextDue"), &json!(due + 24 * 3_600_000));
     let after = scan_sessions(&sessions).pop().unwrap().1;
     let kept = after.iter().find(|s| s.id == schedule.id).unwrap();
     assert_eq!((kept.runs, kept.last_fired), (0, last.last_fired));
@@ -183,7 +183,7 @@ fn daemon_dream_session_in_a_project_store_ends_a_quiet_night() {
 }
 
 fn changed_store_ends_a_quiet_night(store: impl Fn(&std::path::Path) -> std::path::PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (instance, sessions, agent) = (
         tmp.path().join("server"),
         tmp.path().join("sessions"),

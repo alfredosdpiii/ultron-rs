@@ -1,7 +1,8 @@
 //! Client operations ([`Op`]) served by the session actor and their JSON wire representation.
 
+use crate::json_ext::JsonExt;
 use protocol::watch::QueueKind;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 /// The operations a client sends (the commands of `rpc-native.ts` the session worker serves, and the agent
 /// controller's members). Session selection (new, switch, fork, clone) is the server's: clients re-attach.
@@ -227,7 +228,7 @@ type OpParser = fn(&str, &Value) -> Option<Result<Op, String>>;
 impl Op {
     /// The operation a JSON request names (`{op, ...}`), as clients send it over the worker's control service.
     pub fn from_json(value: &Value) -> Result<Op, String> {
-        let op = value["op"].as_str().ok_or("op must be a string")?;
+        let op = value.at("op").as_str().ok_or("op must be a string")?;
         const PARSERS: &[OpParser] = &[
             parse_prompt_op,
             parse_queue_op,
@@ -283,7 +284,7 @@ fn json_need(value: &Value, key: &str) -> Result<String, String> {
 }
 
 fn json_images(value: &Value) -> Vec<Value> {
-    value["images"].as_array().cloned().unwrap_or_default()
+    value.at("images").as_array().cloned().unwrap_or_default()
 }
 
 fn json_queue_kind(value: &Value, key: &str) -> Option<QueueKind> {
@@ -359,8 +360,8 @@ fn parse_config_op(op: &str, value: &Value) -> Option<Result<Op, String>> {
         "compact" => Ok(Op::Compact {
             instructions: json_text(value, "instructions"),
         }),
-        "setAutoCompaction" => Ok(Op::SetAutoCompaction(value["enabled"] == true)),
-        "setAutoRetry" => Ok(Op::SetAutoRetry(value["enabled"] == true)),
+        "setAutoCompaction" => Ok(Op::SetAutoCompaction(value.at("enabled").as_bool() == Some(true))),
+        "setAutoRetry" => Ok(Op::SetAutoRetry(value.at("enabled").as_bool() == Some(true))),
         "setTerminalTheme" => json_need(value, "theme").map(|theme| Op::SetTerminalTheme { theme }),
         "abortRetry" => Ok(Op::AbortRetry),
         _ => return None,
@@ -371,8 +372,8 @@ fn parse_execution_op(op: &str, value: &Value) -> Option<Result<Op, String>> {
     Some(match op {
         "bash" => json_need(value, "command").map(|command| Op::Bash {
             command,
-            exclude: value["exclude"] == true,
-            id: value["id"].as_str().map(str::to_string),
+            exclude: value.at("exclude").as_bool() == Some(true),
+            id: value.at("id").as_str().map(str::to_string),
         }),
         "abortBash" => Ok(Op::AbortBash),
         "checkpoints" => Ok(Op::Checkpoints),
@@ -387,13 +388,13 @@ fn parse_execution_op(op: &str, value: &Value) -> Option<Result<Op, String>> {
 fn parse_bug_and_custom_op(op: &str, value: &Value) -> Option<Result<Op, String>> {
     Some(match op {
         "bugSummary" => Ok(Op::BugSummary {
-            hint: value["hint"].as_str().map(str::to_string),
+            hint: value.at("hint").as_str().map(str::to_string),
         }),
         "abortBugSummary" => Ok(Op::AbortBugSummary),
         "shareContext" => Ok(Op::ShareContext),
         "appendCustom" => json_need(value, "customType").map(|custom_type| Op::AppendCustom {
             custom_type,
-            data: value["data"].clone(),
+            data: value.at("data").clone(),
         }),
         _ => return None,
     })
@@ -435,7 +436,7 @@ fn parse_tree_nav_op(op: &str, value: &Value) -> Option<Result<Op, String>> {
         }),
         "navigate" => Ok(Op::Navigate {
             target_id: json_text(value, "targetId"),
-            summarize: value["summarize"] == true,
+            summarize: value.at("summarize").as_bool() == Some(true),
             instructions: json_text(value, "customInstructions"),
             label: json_text(value, "label"),
         }),
@@ -466,7 +467,7 @@ fn parse_conversation_op(op: &str, value: &Value) -> Option<Result<Op, String>> 
         "startConversation" => json_need(value, "message").map(|message| Op::StartConversation { message }),
         "conversationInput" => parse_conversation_input(value),
         "conversations" => Ok(Op::Conversations {
-            id: value["id"].as_u64(),
+            id: value.at("id").as_u64(),
         }),
         _ => return None,
     })
@@ -474,7 +475,7 @@ fn parse_conversation_op(op: &str, value: &Value) -> Option<Result<Op, String>> 
 
 fn parse_conversation_input(value: &Value) -> Result<Op, String> {
     Ok(Op::ConversationInput {
-        id: value["id"].as_u64().ok_or("id must be a conversation id")?,
+        id: value.at("id").as_u64().ok_or("id must be a conversation id")?,
         message: json_need(value, "message")?,
     })
 }
@@ -515,7 +516,7 @@ fn parse_schedule_and_persona_op(op: &str, value: &Value) -> Option<Result<Op, S
 fn parse_schedule_fire(value: &Value) -> Result<Op, String> {
     Ok(Op::ScheduleFire {
         id: json_need(value, "id")?,
-        due: value["due"].as_i64().ok_or("due must be a time in ms")?,
+        due: value.at("due").as_i64().ok_or("due must be a time in ms")?,
     })
 }
 
@@ -572,7 +573,7 @@ fn serialize_config_execution_op(op: &Op) -> Option<Value> {
 fn serialize_bash_op(command: &str, exclude: bool, id: Option<&str>) -> Value {
     let mut op = json!({"op": "bash", "command": command, "exclude": exclude});
     if let Some(id) = id {
-        op["id"] = json!(id);
+        op.set("id", json!(id));
     }
     op
 }

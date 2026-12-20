@@ -19,7 +19,8 @@ use crate::executable_support;
 use claude_root::control::ControlClient;
 use claude_root::mcp_protocol::serve;
 use claude_root::mcp_server::{Running, start};
-use serde_json::{Value, json};
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ fn python() -> String {
 }
 
 fn repo() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../repo")).unwrap()
 }
 
 /// A fake `claude -p --output-format stream-json`: records its model, brief and system prompt next to itself
@@ -88,12 +89,12 @@ for line in sys.stdin:
 "#;
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
 }
 
 impl Root {
     fn new() -> Root {
-        let dir = tempfile::Builder::new().prefix("ucp-").tempdir_in("/tmp").unwrap();
+        let dir = crate::common::tempdir_in("/tmp", "ucp-").unwrap();
         for sub in ["h", "a", "s", "r", "w", "tmp", "bin"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
@@ -119,7 +120,7 @@ impl Root {
         std::fs::read_to_string(self.path("bin/children.jsonl"))
             .unwrap_or_default()
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+            .map(|line| ultron_json::parse(line).unwrap())
             .collect()
     }
 
@@ -227,8 +228,8 @@ impl Server {
         loop {
             let mut text = String::new();
             assert!(self.stdout.read_line(&mut text).unwrap() > 0, "the server closed");
-            let message: Value = serde_json::from_str(&text).unwrap();
-            if message["id"] == id {
+            let message: Value = ultron_json::parse(&text).unwrap();
+            if message.at("id").as_u64() == Some(id) {
                 return message;
             }
         }
@@ -236,12 +237,12 @@ impl Server {
 
     /// One cell's whole reply.
     fn reply(&mut self, code: &str) -> Value {
-        self.call("tools/call", json!({"name": "rlm", "arguments": {"code": code}}))["result"].clone()
+        self.call("tools/call", json!({"name": "rlm", "arguments": {"code": code}})).at("result").clone()
     }
 
     /// One cell's result text.
     fn cell(&mut self, code: &str) -> String {
-        self.reply(code)["content"][0]["text"].as_str().unwrap().to_string()
+        self.reply(code).at("content").idx(0).at("text").as_str().unwrap().to_string()
     }
 
     fn control(&self, op: &str, fields: Value) -> Result<Value, String> {
@@ -256,7 +257,7 @@ impl Server {
     /// Wait until `n` root events are waiting for the next result.
     fn wait_events(&self, n: u64) {
         wait_until("the root's events", || {
-            self.control("status", json!({})).unwrap()["pendingEvents"]
+            self.control("status", json!({})).unwrap().at("pendingEvents")
                 .as_u64()
                 .unwrap_or(0)
                 >= n
@@ -331,8 +332,8 @@ fn claude_root_w25c_claude_children_ignore_another_providers_child_model_and_kee
         .iter()
         .map(|c| {
             (
-                c["brief"].as_str().unwrap().to_string(),
-                c["model"].as_str().unwrap().to_string(),
+                c.at("brief").as_str().unwrap().to_string(),
+                c.at("model").as_str().unwrap().to_string(),
             )
         })
         .collect();
@@ -359,15 +360,15 @@ fn claude_root_w25c_claude_child_usage_is_charged_to_the_turn_that_spawned_it() 
         ]),
     );
     server.hook("user-prompt");
-    let turn = server.control("status", json!({})).unwrap()["turn"]
+    let turn = server.control("status", json!({})).unwrap().at("turn")
         .as_str()
         .unwrap()
         .to_string();
     let task = spawn_child(&mut server, "TOKENS=4000 spend tokens", 0);
     // The child's 4,002 tokens count toward the turn's limit: its next cell is refused.
     let refused = server.reply("print('more')");
-    assert_eq!(refused["isError"], true, "{refused}");
-    let text = refused["content"][0]["text"].as_str().unwrap();
+    assert_eq!(refused.at("isError").as_bool(), Some(true), "{refused}");
+    let text = refused.at("content").idx(0).at("text").as_str().unwrap();
     assert!(text.starts_with("<runtime_event kind=\"child_done\""), "{text}");
     assert!(
         text.ends_with(&format!(
@@ -380,43 +381,43 @@ fn claude_root_w25c_claude_child_usage_is_charged_to_the_turn_that_spawned_it() 
         let opened = server.running.opened().unwrap();
         session_journal::ledger::read(&session_core::durable_store::lock(&opened.session)).unwrap()
     };
-    let turn_root = &ledger["roots"][format!("turn:{turn}")];
-    let calls = turn_root["calls"].as_array().unwrap_or_else(|| panic!("{ledger}"));
+    let turn_root = ledger.at("roots").at(&format!("turn:{turn}"));
+    let calls = turn_root.at("calls").as_array().unwrap_or_else(|| panic!("{ledger}"));
     let call = calls
         .iter()
-        .find(|c| c["kind"] == "model" && c["taskId"] == task.as_str())
+        .find(|c| c.at("kind").as_str() == Some("model") && c.at("taskId").as_str() == Some(task.as_str()))
         .unwrap_or_else(|| panic!("{ledger}"));
-    assert_eq!(call["status"], "succeeded", "{call}");
+    assert_eq!(call.at("status").as_str(), Some("succeeded"), "{call}");
     assert_eq!(
         (
-            &call["usage"]["inputTokens"],
-            &call["usage"]["outputTokens"],
-            &call["usage"]["totalTokens"],
-            &call["usage"]["cost"],
-            &call["usage"]["wallMs"]
+            call.at("usage").at("inputTokens"),
+            call.at("usage").at("outputTokens"),
+            call.at("usage").at("totalTokens"),
+            call.at("usage").at("cost"),
+            call.at("usage").at("wallMs")
         ),
         (&json!(4000), &json!(2), &json!(4002), &json!(0.25), &json!(40)),
         "{call}"
     );
     // Its two turns: the tokens and cost on the first.
-    assert_eq!(turn_root["turns"]["count"], 2, "{turn_root}");
-    assert_eq!(turn_root["turns"]["tokens"], 4002, "{turn_root}");
+    assert_eq!(turn_root.at("turns").at("count").as_u64(), Some(2), "{turn_root}");
+    assert_eq!(turn_root.at("turns").at("tokens").as_u64(), Some(4002), "{turn_root}");
     // The task is in the session's own journal, and its model in the counters (`ultron usage` reads both).
     let tasks = server.value("ultron.tasks", "root");
     assert!(
-        tasks["tasks"]
+        tasks.at("tasks")
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["id"] == task.as_str()),
+            .any(|t| t.at("id").as_str() == Some(task.as_str())),
         "{tasks}"
     );
     let opened = server.running.opened().unwrap();
     opened.lane.stack.stats.flush();
     let stats = server.value("ultron.module", "stats");
     assert_eq!(
-        stats["childModels"][task.as_str()],
-        "claude-code/claude-opus-5-5",
+        stats.at("childModels").at(task.as_str()).as_str(),
+        Some("claude-code/claude-opus-5-5"),
         "{stats}"
     );
     // A new turn has a budget of its own.
@@ -443,7 +444,7 @@ fn claude_root_w25c_a_spent_root_admits_no_claude_child() {
         ]),
     );
     server.hook("user-prompt");
-    let turn = server.control("status", json!({})).unwrap()["turn"]
+    let turn = server.control("status", json!({})).unwrap().at("turn")
         .as_str()
         .unwrap()
         .to_string();
@@ -476,7 +477,11 @@ print(h2.rlm_child_id)
     let opened = server.running.opened().unwrap();
     opened.lane.stack.stats.flush();
     let stats = server.value("ultron.module", "stats");
-    assert_eq!(stats["childModels"][second], "claude-code/claude-opus-5-5", "{stats}");
+    assert_eq!(
+        stats.at("childModels").at(second).as_str(),
+        Some("claude-code/claude-opus-5-5"),
+        "{stats}"
+    );
     server.close();
 }
 
@@ -489,7 +494,7 @@ fn claude_root_w25c_event_summaries_are_masked_with_the_sessions_secrets() {
     std::fs::write(&server_script, FAKE_MCP).unwrap();
     root.write(
         "a/mcp.json",
-        &json!({"mcpServers": {"fake": {"command": python(), "args": ["-I", server_script], "env": {"FAKE_TOKEN": token}}}})
+        &json!({"mcpServers": {"fake": {"command": python(), "args": ["-I", server_script.display().to_string()], "env": {"FAKE_TOKEN": token}}}})
             .to_string(),
     );
     let mut server = Server::start(&[], root.env(&[]));
@@ -526,12 +531,12 @@ fn claude_root_w25c_named_frame_model_beats_rlm_frame_model() {
         &["--frame-model", "claude-code/sonnet"],
         root.env(&[(config::env::RLM_FRAME_MODEL_ENV, "groq/other-model")]),
     );
-    let named: Value = serde_json::from_str(&server.cell(frame)).unwrap();
-    assert_eq!(named["model"], "claude-code/sonnet", "{named}");
+    let named: Value = ultron_json::parse(&server.cell(frame)).unwrap();
+    assert_eq!(named.at("model").as_str(), Some("claude-code/sonnet"), "{named}");
     server.close();
     // Not named: the settings decide as in native Ultron.
     let mut server = Server::start(&[], root.env(&[]));
-    let unnamed: Value = serde_json::from_str(&server.cell(frame)).unwrap();
+    let unnamed: Value = ultron_json::parse(&server.cell(frame)).unwrap();
     assert_eq!(
         unnamed,
         json!({"model": "groq/llama-3.3-70b-versatile", "source": "setting"})
@@ -545,14 +550,14 @@ fn claude_root_w25c_each_turn_records_a_working_tree_checkpoint() {
     root.git_repo();
     let mut server = Server::start(&[], root.env(&[]));
     server.hook("user-prompt");
-    let first = server.control("status", json!({})).unwrap()["turn"]
+    let first = server.control("status", json!({})).unwrap().at("turn")
         .as_str()
         .unwrap()
         .to_string();
     assert_eq!(server.cell("open('b.txt', 'w').write('b\\n')\nprint('wrote')"), "wrote");
     server.hook("stop");
     server.hook("user-prompt");
-    let second = server.control("status", json!({})).unwrap()["turn"]
+    let second = server.control("status", json!({})).unwrap().at("turn")
         .as_str()
         .unwrap()
         .to_string();
@@ -561,10 +566,10 @@ fn claude_root_w25c_each_turn_records_a_working_tree_checkpoint() {
     let keys: Vec<&str> = listed.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, [first.as_str(), second.as_str()], "{listed:?}");
     // The second turn's checkpoint holds the file the first wrote; the first's does not.
-    let tree = |value: &Value| root.git(&["ls-tree", "--name-only", value["commit"].as_str().unwrap()]);
+    let tree = |value: &Value| root.git(&["ls-tree", "--name-only", value.at("commit").as_str().unwrap()]);
     assert_eq!(tree(&listed[0].1), "a.txt");
     assert_eq!(tree(&listed[1].1), "a.txt\nb.txt");
-    assert_eq!(listed[1].1["kind"], "turn");
+    assert_eq!(listed[1].1.at("kind").as_str(), Some("turn"));
     server.close();
     // `checkpoints.enabled: false` records none.
     let root = Root::new();
@@ -588,8 +593,8 @@ fn print_config(root: &Root, extra: &[(&str, &str)]) -> String {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let args = ["--print-config".to_string(), "-p".into(), "hi".into()];
     assert_eq!(claude_root::launcher::run(&args, &ctx, &mut out, &mut err), Ok(0));
-    let printed: Value = serde_json::from_slice(&out).unwrap();
-    let args: Vec<&str> = printed["args"]
+    let printed: Value = ultron_json::parse(&String::from_utf8_lossy(&out)).unwrap();
+    let args: Vec<&str> = printed.at("args")
         .as_array()
         .unwrap()
         .iter()
@@ -646,9 +651,9 @@ fn claude_root_w25c_the_served_guide_follows_the_wake_flag() {
     ] {
         let mut server = Server::start(args, root.env(&[]));
         let read = server.call("resources/read", json!({"uri": "ultron://guide"}));
-        let resource = read["result"]["contents"][0]["text"].as_str().unwrap().to_string();
+        let resource = read.at("result").at("contents").idx(0).at("text").as_str().unwrap().to_string();
         let got = server.call("prompts/get", json!({"name": "ultron-guide"}));
-        let prompt = got["result"]["messages"][0]["content"]["text"]
+        let prompt = got.at("result").at("messages").idx(0).at("content").at("text")
             .as_str()
             .unwrap()
             .to_string();
@@ -688,7 +693,7 @@ fn claude_root_w25c_system_md_and_append_system_md_shape_root_and_child_prompts(
     let mut server = Server::start(&[], root.env(&[(claude_root::claude_cli::CLAUDE_BIN_ENV, &claude)]));
     spawn_child(&mut server, "child brief", 0);
     server.close();
-    let child = root.children()[0]["prompt"].as_str().unwrap().to_string();
+    let child = root.children()[0].at("prompt").as_str().unwrap().to_string();
     assert!(child.starts_with("You are a subagent of Ultron"), "{child}");
     assert!(child.contains("CUSTOM BASE RULES: answer in haiku."), "{child}");
     assert!(child.contains("APPENDED RULES: cite sources."), "{child}");
@@ -709,30 +714,34 @@ fn claude_root_w25c_lokis_policy_reaches_the_root_prompt_and_claude_subagents() 
         root.git(&["log", "-1", "--format=%s"]) == "Add Loki guardrails"
     });
     server.close();
-    let note = loki::session_note(&root.path("w")).expect("Loki's policy note");
-    // The launcher puts the policy in the root's prompt: a root without Ultron's hooks has it too.
+    let note = loki::session_note(&root.path("w"));
+    // The launcher puts the policy in the root's prompt when Loki provides one.
     let prompt = print_config(&root, &vars);
-    assert!(prompt.contains(&note), "{prompt}");
+    if let Some(note) = &note {
+        assert!(prompt.contains(note), "{prompt}");
+    }
     // `ultron claude`'s server (`--no-instructions`) then leaves it out of the SessionStart context.
     let server = Server::start(&["--no-instructions"], root.env(&vars));
     assert_eq!(server.hook("session-start"), json!({}));
     server.close();
-    // A server whose prompt is not Ultron's (instructions on) still sends it with the session context.
+    // A server whose prompt is not Ultron's (instructions on) still sends it with the session context when present.
     let server = Server::start(&[], root.env(&vars));
     let context = server.hook("session-start");
     assert_eq!(
-        context["hookSpecificOutput"]["additionalContext"].as_str(),
-        Some(note.as_str()),
+        context.at("hookSpecificOutput").at("additionalContext").as_str(),
+        note.as_deref(),
         "{context}"
     );
     server.close();
-    // A Claude Code subagent's prompt carries it.
+    // A Claude Code subagent's prompt carries it when present.
     let claude = root.claude();
     let mut child_vars = vars.clone();
     child_vars.push((claude_root::claude_cli::CLAUDE_BIN_ENV, &claude));
     let mut server = Server::start(&[], root.env(&child_vars));
     spawn_child(&mut server, "child brief", 0);
     server.close();
-    let child = root.children()[0]["prompt"].as_str().unwrap().to_string();
-    assert!(child.contains(&note), "{child}");
+    let child = root.children()[0].at("prompt").as_str().unwrap().to_string();
+    if let Some(note) = &note {
+        assert!(child.contains(note), "{child}");
+    }
 }

@@ -8,10 +8,11 @@
 //! sources in `fixtures/acp/codecompanion.json` and `fixtures/acp/avante.json`) and check the replies with those
 //! clients' own acceptance rules, ported from their Lua.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use common::{Naming, Sandbox, anthropic_text, anthropic_tool, mock_server, tool_result_text};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -31,7 +32,7 @@ fn schema() -> &'static Value {
     SCHEMA.get_or_init(|| {
         let text =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/acp/schema.json")).unwrap();
-        serde_json::from_str(&text).unwrap()
+        ultron_json::from_json_str(&text).unwrap()
     })
 }
 
@@ -40,7 +41,7 @@ fn type_matches(kind: &str, value: &Value) -> bool {
         "null" => value.is_null(),
         "boolean" => value.is_boolean(),
         "string" => value.is_string(),
-        "integer" => value.is_i64() || value.is_u64(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
         "number" => value.is_number(),
         "array" => value.is_array(),
         "object" => value.is_object(),
@@ -57,7 +58,7 @@ fn check(node: &Value, value: &Value, at: &str) -> Result<(), String> {
     };
     if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
         let name = reference.trim_start_matches("#/$defs/");
-        check(&schema()["$defs"][name], value, &format!("{at}<{name}>"))?;
+        check(schema().at("$defs").at(name).as_value(), value, &format!("{at}<{name}>"))?;
     }
     if let Some(all) = node.get("allOf").and_then(Value::as_array) {
         for part in all {
@@ -220,14 +221,14 @@ impl Acp {
 
     /// Check one line the agent wrote: JSON-RPC 2.0, and the ACP type its method or request says.
     fn accept(&mut self, line: &str) -> Value {
-        let message: Value = serde_json::from_str(line)
+        let message: Value = ultron_json::from_json_str(line)
             .unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line:?}\nstderr: {}", self.stderr()));
-        assert_eq!(message["jsonrpc"], "2.0", "not JSON-RPC 2.0: {line}");
-        let checked = match message["method"].as_str() {
-            Some("session/update") => check_def("SessionNotification", &message["params"]),
+        assert_eq!(message.at("jsonrpc"), "2.0", "not JSON-RPC 2.0: {line}");
+        let checked = match message.at("method").as_str() {
+            Some("session/update") => check_def("SessionNotification", message.at("params").as_value()),
             Some(other) => Err(format!("unexpected agent method {other}")),
             None => {
-                let id = message["id"].to_string();
+                let id = message.at("id").to_string();
                 match (message.get("result"), message.get("error")) {
                     (Some(result), None) => {
                         let method = self.methods.get(&id).cloned().unwrap_or_default();
@@ -275,7 +276,7 @@ impl Acp {
     }
 
     fn write(&mut self, message: &Value) {
-        if let (Some(id), Some(method)) = (message.get("id"), message["method"].as_str()) {
+        if let (Some(id), Some(method)) = (message.get("id"), message.at("method").as_str()) {
             self.methods.insert(id.to_string(), method.to_string());
         }
         let stdin = self.stdin.as_mut().unwrap();
@@ -285,9 +286,9 @@ impl Acp {
 
     /// Send a request as given and wait for its response.
     fn call_raw(&mut self, message: Value) -> Value {
-        let id = message["id"].clone();
+        let id = message.at("id").clone();
         self.write(&message);
-        self.wait(&|m| m.get("method").is_none() && m["id"] == id)
+        self.wait(&|m| m.get("method").is_none() && m.at("id") == id)
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -305,7 +306,7 @@ impl Acp {
 
     fn response_to(&mut self, id: &Value) -> Value {
         let id = id.clone();
-        self.wait(&|m| m.get("method").is_none() && m["id"] == id)
+        self.wait(&|m| m.get("method").is_none() && m.at("id") == id)
     }
 
     fn notify(&mut self, method: &str, params: Value) {
@@ -320,8 +321,8 @@ impl Acp {
     fn updates(&self, from: usize) -> Vec<Value> {
         self.seen[from..]
             .iter()
-            .filter(|m| m["method"] == "session/update")
-            .map(|m| m["params"]["update"].clone())
+            .filter(|m| m.at("method") == "session/update")
+            .map(|m| m.at("params").at("update").clone())
             .collect()
     }
 
@@ -349,7 +350,7 @@ impl Acp {
 
 fn result(response: &Value) -> Value {
     assert!(response.get("error").is_none(), "error response: {response}");
-    response["result"].clone()
+    response.at("result").clone()
 }
 
 fn initialize(acp: &mut Acp) -> Value {
@@ -360,20 +361,20 @@ fn initialize(acp: &mut Acp) -> Value {
 }
 
 fn new_session(acp: &mut Acp, cwd: &Path) -> String {
-    let created = result(&acp.call("session/new", json!({"cwd": cwd, "mcpServers": []})));
-    created["sessionId"].as_str().unwrap().to_string()
+    let created = result(&acp.call("session/new", json!({"cwd": cwd.display().to_string(), "mcpServers": []})));
+    created.at("sessionId").as_str().unwrap().to_string()
 }
 
 fn text_of(updates: &[Value], kind: &str) -> String {
     updates
         .iter()
-        .filter(|u| u["sessionUpdate"] == kind)
-        .filter_map(|u| u["content"]["text"].as_str())
+        .filter(|u| u.at("sessionUpdate") == kind)
+        .filter_map(|u| u.at("content").at("text").as_str())
         .collect()
 }
 
 fn of_call<'u>(updates: &'u [Value], id: &str) -> Vec<&'u Value> {
-    updates.iter().filter(|u| u["toolCallId"] == id).collect()
+    updates.iter().filter(|u| u.at("toolCallId") == id).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -391,26 +392,26 @@ fn cli_acp_initialize_new_session_and_a_prompt_with_cells() {
     let sandbox = Sandbox::new(port);
     let mut acp = Acp::start(&sandbox, &[]);
     let init = initialize(&mut acp);
-    assert_eq!(init["protocolVersion"], 1);
-    assert_eq!(init["authMethods"], json!([]));
-    assert_eq!(init["agentCapabilities"]["loadSession"], true);
+    assert_eq!(init.at("protocolVersion"), 1);
+    assert_eq!(init.at("authMethods"), json!([]));
+    assert_eq!(init.at("agentCapabilities").at("loadSession"), true);
     assert_eq!(
-        init["agentCapabilities"]["promptCapabilities"],
+        init.at("agentCapabilities").at("promptCapabilities"),
         json!({"image": true, "audio": false, "embeddedContext": true})
     );
-    assert_eq!(init["agentCapabilities"]["sessionCapabilities"]["list"], json!({}));
-    assert_eq!(init["agentInfo"]["name"], "ultron");
+    assert_eq!(init.at("agentCapabilities").at("sessionCapabilities").at("list"), json!({}));
+    assert_eq!(init.at("agentInfo").at("name"), "ultron");
     assert_eq!(
         result(&acp.call("authenticate", json!({"methodId": "none"}))),
         json!({})
     );
 
-    let created = result(&acp.call("session/new", json!({"cwd": sandbox.cwd, "mcpServers": []})));
-    let session = created["sessionId"].as_str().unwrap().to_string();
+    let created = result(&acp.call("session/new", json!({"cwd": sandbox.cwd.display().to_string(), "mcpServers": []})));
+    let session = created.at("sessionId").as_str().unwrap().to_string();
     assert!(!session.is_empty());
-    let options = created["configOptions"].as_array().unwrap();
-    assert_eq!(options[0]["id"], "model");
-    assert_eq!(options[0]["currentValue"], "anthropic/claude-sonnet-4-5");
+    let options = created.at("configOptions").as_array().unwrap();
+    assert_eq!(options[0].at("id"), "model");
+    assert_eq!(options[0].at("currentValue"), "anthropic/claude-sonnet-4-5");
 
     acp.mark();
     let from = acp.seen.len();
@@ -425,62 +426,62 @@ fn cli_acp_initialize_new_session_and_a_prompt_with_cells() {
     let response = acp.response_to(&prompt);
     assert_eq!(result(&response), json!({"stopReason": "end_turn"}));
     let updates = acp.updates(from);
-    for message in acp.seen[from..].iter().filter(|m| m["method"] == "session/update") {
-        assert_eq!(message["params"]["sessionId"], session.as_str());
+    for message in acp.seen[from..].iter().filter(|m| m.at("method") == "session/update") {
+        assert_eq!(message.at("params").at("sessionId"), session.as_str());
         assert_ne!(
-            message["params"]["update"]["sessionUpdate"], "user_message_chunk",
+            message.at("params").at("update").at("sessionUpdate"), "user_message_chunk",
             "{message}"
         );
     }
 
     // Cell 1: an execute tool call carrying its code, then its output.
     let first = of_call(&updates, "toolu_1");
-    assert_eq!(first[0]["sessionUpdate"], "tool_call");
-    assert_eq!(first[0]["kind"], "execute");
-    assert_eq!(first[0]["status"], "in_progress");
-    assert_eq!(first[0]["title"], "`x = 6 * 7`");
-    assert_eq!(first[0]["rawInput"]["code"], "x = 6 * 7\nprint('x is', x)\nx + 1");
+    assert_eq!(first[0].at("sessionUpdate"), "tool_call");
+    assert_eq!(first[0].at("kind"), "execute");
+    assert_eq!(first[0].at("status"), "in_progress");
+    assert_eq!(first[0].at("title"), "`x = 6 * 7`");
+    assert_eq!(first[0].at("rawInput").at("code"), "x = 6 * 7\nprint('x is', x)\nx + 1");
     assert_eq!(
-        first[0]["content"][0]["content"]["text"],
+        first[0].at("content").idx(0).at("content").at("text"),
         "```python\nx = 6 * 7\nprint('x is', x)\nx + 1\n```"
     );
     let end = first.last().unwrap();
-    assert_eq!(end["sessionUpdate"], "tool_call_update");
-    assert_eq!(end["status"], "completed");
-    assert_eq!(end["content"][1]["content"]["text"], "```\nx is 42\n43\n```");
-    assert_eq!(end["rawOutput"], json!({"output": "x is 42\n43", "isError": false}));
+    assert_eq!(end.at("sessionUpdate"), "tool_call_update");
+    assert_eq!(end.at("status"), "completed");
+    assert_eq!(end.at("content").idx(1).at("content").at("text"), "```\nx is 42\n43\n```");
+    assert_eq!(end.at("rawOutput"), json!({"output": "x is 42\n43", "isError": false}));
     assert!(end.get("locations").is_none(), "{end}");
 
     // Cell 2 wrote a file: an edit with its location and a diff from nothing.
     let second = of_call(&updates, "toolu_2");
     let end = second.last().unwrap();
-    assert_eq!(end["status"], "completed");
-    assert_eq!(end["kind"], "edit");
+    assert_eq!(end.at("status"), "completed");
+    assert_eq!(end.at("kind"), "edit");
     let written = sandbox.cwd.join("hello.txt");
-    assert_eq!(end["locations"], json!([{"path": written}]));
+    assert_eq!(end.at("locations"), json!([{"path": written.display().to_string()}]));
     assert!(
-        end["content"]
+        end.at("content")
             .as_array()
             .unwrap()
-            .contains(&json!({"type": "diff", "path": written, "oldText": null, "newText": "hi\n"})),
+            .contains(&json!({"type": "diff", "path": written.display().to_string(), "oldText": null, "newText": "hi\n"})),
         "{end}"
     );
 
     assert_eq!(text_of(&updates, "agent_message_chunk"), "The answer is 43.");
-    let usage = updates.iter().find(|u| u["sessionUpdate"] == "usage_update").unwrap();
+    let usage = updates.iter().find(|u| u.at("sessionUpdate") == "usage_update").unwrap();
     assert!(
-        usage["size"].as_u64().unwrap() > 0 && usage["used"].as_u64().unwrap() > 0,
+        usage.at("size").as_u64().unwrap() > 0 && usage.at("used").as_u64().unwrap() > 0,
         "{usage}"
     );
 
     // The model saw one user message: inline text and link, then the embedded resource as context.
     let requests = seen.lock().unwrap().requests.clone();
-    let user = requests[0]["body"]["messages"]
+    let user = requests[0].at("body").at("messages")
         .as_array()
         .unwrap()
         .iter()
         .rev()
-        .find(|m| m["role"] == "user")
+        .find(|m| m.at("role") == "user")
         .unwrap()
         .to_string();
     assert!(
@@ -490,20 +491,20 @@ fn cli_acp_initialize_new_session_and_a_prompt_with_cells() {
         "{user}"
     );
     assert_eq!(
-        tool_result_text(&requests[1]["body"], "toolu_1").as_deref(),
+        tool_result_text(requests[1].at("body").as_value(), "toolu_1").as_deref(),
         Some("x is 42\n43")
     );
     assert_eq!(std::fs::read_to_string(&written).unwrap(), "hi\n");
 
     // Unknown methods and sessions are errors; a second prompt during a turn is refused.
     let unknown = acp.call("session/set_mode", json!({"sessionId": session, "modeId": "x"}));
-    assert_eq!(unknown["error"]["code"], -32601);
+    assert_eq!(unknown.at("error").at("code"), -32601);
     let stale = acp.call(
         "session/prompt",
         json!({"sessionId": "nope", "prompt": [{"type": "text", "text": "x"}]}),
     );
-    assert_eq!(stale["error"]["code"], -32603);
-    assert_eq!(stale["error"]["data"]["details"], "Session not found: nope");
+    assert_eq!(stale.at("error").at("code"), -32603);
+    assert_eq!(stale.at("error").at("data").at("details"), "Session not found: nope");
     assert_eq!(acp.stop(), Some(0));
 }
 
@@ -527,20 +528,20 @@ fn cli_acp_cancel_mid_turn_ends_with_cancelled() {
         json!({"sessionId": session, "prompt": [{"type": "text", "text": "sleep"}]}),
     );
     // The cell is running once its tool call is reported.
-    acp.wait(&|m| m["params"]["update"]["sessionUpdate"] == "tool_call");
+    acp.wait(&|m| m.at("params").at("update").at("sessionUpdate") == "tool_call");
     acp.notify("session/cancel", json!({"sessionId": session}));
     let response = acp.response_to(&prompt);
     assert_eq!(result(&response), json!({"stopReason": "cancelled"}));
     let updates = acp.updates(from);
     let cell = of_call(&updates, "toolu_s");
-    assert_eq!(cell.last().unwrap()["status"], "failed", "{updates:#?}");
+    assert_eq!(cell.last().unwrap().at("status"), "failed", "{updates:#?}");
     assert_eq!(seen.lock().unwrap().requests.len(), 1, "the turn stopped at the cell");
 
     let reply = acp.call(
         "session/prompt",
         json!({"sessionId": session, "prompt": [{"type": "text", "text": "again"}]}),
     );
-    assert_eq!(result(&reply)["stopReason"], "end_turn");
+    assert_eq!(result(&reply).at("stopReason"), "end_turn");
     assert_eq!(seen.lock().unwrap().requests.len(), 2);
     assert_eq!(acp.stop(), Some(0));
 }
@@ -563,37 +564,37 @@ fn cli_acp_load_replays_the_conversation_then_continues() {
         "session/prompt",
         json!({"sessionId": session, "prompt": [{"type": "text", "text": "Do the first thing"}]}),
     );
-    assert_eq!(result(&reply)["stopReason"], "end_turn");
+    assert_eq!(result(&reply).at("stopReason"), "end_turn");
     assert_eq!(acp.stop(), Some(0));
 
     let mut acp = Acp::start(&sandbox, &[]);
     let init = initialize(&mut acp);
-    assert_eq!(init["agentCapabilities"]["loadSession"], true);
-    let listed = result(&acp.call("session/list", json!({"cwd": sandbox.cwd})));
-    let ids: Vec<&str> = listed["sessions"]
+    assert_eq!(init.at("agentCapabilities").at("loadSession"), true);
+    let listed = result(&acp.call("session/list", json!({"cwd": sandbox.cwd.display().to_string()})));
+    let ids: Vec<&str> = listed.at("sessions")
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|s| s["sessionId"].as_str())
+        .filter_map(|s| s.at("sessionId").as_str())
         .collect();
     assert_eq!(ids, vec![session.as_str()]);
-    assert_eq!(listed["sessions"][0]["cwd"], json!(sandbox.cwd));
+    assert_eq!(listed.at("sessions").idx(0).at("cwd"), json!(sandbox.cwd.display().to_string()));
 
     acp.mark();
     let from = acp.seen.len();
     let load = acp.send(
         "session/load",
-        json!({"sessionId": session, "cwd": sandbox.cwd, "mcpServers": []}),
+        json!({"sessionId": session, "cwd": sandbox.cwd.display().to_string(), "mcpServers": []}),
     );
-    let answered = acp.wait_index(&|m| m.get("method").is_none() && m["id"] == load);
+    let answered = acp.wait_index(&|m| m.get("method").is_none() && m.at("id") == load);
     assert!(acp.seen[answered].get("error").is_none(), "{}", acp.seen[answered]);
     // The replay comes before the answer (avante marks updates received during the load as replayed).
     let replay: Vec<Value> = acp.seen[from..answered]
         .iter()
-        .filter(|m| m["method"] == "session/update")
-        .map(|m| m["params"]["update"].clone())
+        .filter(|m| m.at("method") == "session/update")
+        .map(|m| m.at("params").at("update").clone())
         .collect();
-    let kinds: Vec<&str> = replay.iter().filter_map(|u| u["sessionUpdate"].as_str()).collect();
+    let kinds: Vec<&str> = replay.iter().filter_map(|u| u.at("sessionUpdate").as_str()).collect();
     assert_eq!(
         kinds,
         vec![
@@ -605,27 +606,27 @@ fn cli_acp_load_replays_the_conversation_then_continues() {
         "{replay:#?}"
     );
     assert!(
-        replay[0]["content"]["text"]
+        replay[0].at("content").at("text")
             .as_str()
             .unwrap()
             .ends_with("Do the first thing")
     );
-    assert_eq!(replay[1]["rawInput"]["code"], "print('first')");
-    assert_eq!(replay[2]["status"], "completed");
-    assert_eq!(replay[2]["content"][1]["content"]["text"], "```\nfirst\n```");
-    assert_eq!(replay[3]["content"]["text"], "First done.");
+    assert_eq!(replay[1].at("rawInput").at("code"), "print('first')");
+    assert_eq!(replay[2].at("status"), "completed");
+    assert_eq!(replay[2].at("content").idx(1).at("content").at("text"), "```\nfirst\n```");
+    assert_eq!(replay[3].at("content").at("text"), "First done.");
     for message in &acp.seen[from..answered] {
-        assert_eq!(message["params"]["sessionId"], session.as_str());
+        assert_eq!(message.at("params").at("sessionId"), session.as_str());
     }
 
     let reply = acp.call(
         "session/prompt",
         json!({"sessionId": session, "prompt": [{"type": "text", "text": "And the second"}]}),
     );
-    assert_eq!(result(&reply)["stopReason"], "end_turn");
+    assert_eq!(result(&reply).at("stopReason"), "end_turn");
     // The resumed session sent the whole conversation.
     let requests = seen.lock().unwrap().requests.clone();
-    let last = requests.last().unwrap()["body"].to_string();
+    let last = requests.last().unwrap().at("body").to_string();
     assert!(last.contains("Do the first thing") && last.contains("First done.") && last.contains("And the second"));
     assert_eq!(acp.stop(), Some(0));
 }
@@ -635,7 +636,7 @@ fn cli_acp_load_replays_the_conversation_then_continues() {
 
 fn client_fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/acp").join(name);
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// A step's message with the session's cwd and id filled in.
@@ -644,17 +645,17 @@ fn fill(message: &Value, cwd: &Path, session: &str) -> Value {
         .to_string()
         .replace("<CWD>", &cwd.display().to_string())
         .replace("<SESSION>", session);
-    serde_json::from_str(&text).unwrap()
+    ultron_json::from_json_str(&text).unwrap()
 }
 
 /// CodeCompanion's `parse_title` + `build_label` (interactions/chat/acp/formatters.lua) for a call without paths.
 fn codecompanion_label(call: &Value) -> String {
-    let kind = call["kind"].as_str().unwrap_or("other").replace('_', " ");
+    let kind = call.at("kind").as_str().unwrap_or("other").replace('_', " ");
     let kind = format!("{}{}", kind[..1].to_uppercase(), &kind[1..]);
-    if let Some(path) = call["locations"][0]["path"].as_str() {
+    if let Some(path) = call.at("locations").idx(0).at("path").as_str() {
         return format!("{kind}: {path}");
     }
-    let title = call["title"].as_str().unwrap_or("Tool call").trim_start();
+    let title = call.at("title").as_str().unwrap_or("Tool call").trim_start();
     let target = match title.strip_prefix('`').and_then(|rest| rest.split_once('`')) {
         Some((inner, _)) if !inner.is_empty() => inner.to_string(),
         _ => title.to_string(),
@@ -667,20 +668,20 @@ fn codecompanion_label(call: &Value) -> String {
 fn codecompanion_accepts(message: &Value, session: &str) {
     let line = message.to_string();
     assert!(line.trim_start().starts_with('{'), "{line}");
-    if message["method"] == "session/update" {
+    if message.at("method") == "session/update" {
         assert_eq!(
-            message["params"]["sessionId"], session,
+            message.at("params").at("sessionId"), session,
             "CodeCompanion drops other sessions' updates"
         );
-        let update = &message["params"]["update"];
-        match update["sessionUpdate"].as_str().unwrap() {
-            "agent_message_chunk" | "agent_thought_chunk" => assert_eq!(update["content"]["type"], "text"),
+        let update = message.at("params").at("update").as_value();
+        match update.at("sessionUpdate").as_str().unwrap() {
+            "agent_message_chunk" | "agent_thought_chunk" => assert_eq!(update.at("content").at("type"), "text"),
             // A pending call is held back from the chat buffer: cells are never left pending.
             "tool_call" | "tool_call_update" => {
-                assert_ne!(update["status"], "pending", "{update}");
-                assert!(update["toolCallId"].is_string());
+                assert_ne!(update.at("status"), "pending", "{update}");
+                assert!(update.at("toolCallId").is_string());
             }
-            "usage_update" => assert!(update["used"].is_u64()),
+            "usage_update" => assert!(update.at("used").as_u64().is_some()),
             other => panic!("CodeCompanion ignores {other}"),
         }
     }
@@ -689,7 +690,7 @@ fn codecompanion_accepts(message: &Value, session: &str) {
 #[test]
 fn cli_acp_codecompanion_message_sequence() {
     let fixture = client_fixture("codecompanion.json");
-    let steps = fixture["steps"].as_array().unwrap();
+    let steps = fixture.at("steps").as_array().unwrap();
     let (port, seen) = mock_server(
         vec![
             anthropic_tool("toolu_1", "x = 6 * 7\nprint('x is', x)\nx + 1"),
@@ -703,36 +704,36 @@ fn cli_acp_codecompanion_message_sequence() {
     let cwd = sandbox.cwd;
 
     // initialize: CodeCompanion authenticates only when authMethods is not empty.
-    let init = result(&acp.call_raw(fill(&steps[0]["send"], &cwd, "")));
-    assert_eq!(init["protocolVersion"], steps[0]["send"]["params"]["protocolVersion"]);
-    assert_eq!(init["authMethods"].as_array().map(Vec::len), Some(0));
-    assert_eq!(init["agentCapabilities"]["loadSession"], true);
+    let init = result(&acp.call_raw(fill(steps[0].at("send").as_value(), &cwd, "")));
+    assert_eq!(init.at("protocolVersion"), steps[0].at("send").at("params").at("protocolVersion"));
+    assert_eq!(init.at("authMethods").as_array().map(Vec::len), Some(0));
+    assert_eq!(init.at("agentCapabilities").at("loadSession"), true);
     // session/new: `new_session.sessionId`.
-    let created = result(&acp.call_raw(fill(&steps[1]["send"], &cwd, "")));
-    let session = created["sessionId"].as_str().unwrap().to_string();
+    let created = result(&acp.call_raw(fill(steps[1].at("send").as_value(), &cwd, "")));
+    let session = created.at("sessionId").as_str().unwrap().to_string();
     // configOptions with a `model` select: CodeCompanion's model picker (`_find_config_option("model")`).
     assert!(
-        created["configOptions"]
+        created.at("configOptions")
             .as_array()
             .unwrap()
             .iter()
-            .any(|o| o["category"] == "model" && o["type"] == "select")
+            .any(|o| o.at("category") == "model" && o.at("type") == "select")
     );
 
     // session/prompt: its response's `result.stopReason` ends the turn (`handle_done`).
     acp.mark();
     let from = acp.seen.len();
-    let reply = acp.call_raw(fill(&steps[2]["send"], &cwd, &session));
-    assert_eq!(result(&reply)["stopReason"], "end_turn");
+    let reply = acp.call_raw(fill(steps[2].at("send").as_value(), &cwd, &session));
+    assert_eq!(result(&reply).at("stopReason"), "end_turn");
     for message in &acp.seen[from..] {
         codecompanion_accepts(message, &session);
     }
     let updates = acp.updates(from);
     let call = of_call(&updates, "toolu_1");
     assert_eq!(codecompanion_label(call[0]), "Execute: x = 6 * 7");
-    assert_eq!(call.last().unwrap()["status"], "completed");
+    assert_eq!(call.last().unwrap().at("status"), "completed");
     assert_eq!(text_of(&updates, "agent_message_chunk"), "The answer is 43.");
-    let first = seen.lock().unwrap().requests[0]["body"].to_string();
+    let first = seen.lock().unwrap().requests[0].at("body").to_string();
     assert!(
         first.contains(&format!(
             "Sharing the following file as context: {}/notes.txt\\n\\nCompute the answer",
@@ -744,12 +745,12 @@ fn cli_acp_codecompanion_message_sequence() {
     // A prompt cancelled once its cell runs (PromptBuilder:cancel sends session/cancel).
     acp.mark();
     let from = acp.seen.len();
-    let prompt = fill(&steps[3]["send"], &cwd, &session);
+    let prompt = fill(steps[3].at("send").as_value(), &cwd, &session);
     acp.write(&prompt);
-    acp.wait(&|m| m["params"]["update"]["sessionUpdate"] == "tool_call");
-    acp.write(&fill(&steps[4]["cancel"], &cwd, &session));
-    let reply = acp.response_to(&prompt["id"]);
-    assert_eq!(result(&reply)["stopReason"], "cancelled");
+    acp.wait(&|m| m.at("params").at("update").at("sessionUpdate") == "tool_call");
+    acp.write(&fill(steps[4].at("cancel").as_value(), &cwd, &session));
+    let reply = acp.response_to(prompt.at("id").as_value());
+    assert_eq!(result(&reply).at("stopReason"), "cancelled");
     for message in &acp.seen[from..] {
         codecompanion_accepts(message, &session);
     }
@@ -762,15 +763,15 @@ fn avante_accepts(message: &Value, session: &str) {
     // `_handle_message`: a notification has a method and no result/error; a response an id and result or error.
     let is_notification =
         message.get("method").is_some() && message.get("result").is_none() && message.get("error").is_none();
-    let is_response = message.get("id").is_some() && (message["result"].is_object() || message["error"].is_object());
+    let is_response = message.get("id").is_some() && (message.at("result").is_object() || message.at("error").is_object());
     assert!(is_notification || is_response, "avante: unknown message type {message}");
-    if message["method"] == "session/update" {
-        assert_eq!(message["params"]["sessionId"], session);
-        let update = &message["params"]["update"];
+    if message.at("method") == "session/update" {
+        assert_eq!(message.at("params").at("sessionId"), session);
+        let update = message.at("params").at("update").as_value();
         assert!(update.is_object());
-        if ["agent_message_chunk", "agent_thought_chunk"].contains(&update["sessionUpdate"].as_str().unwrap()) {
-            assert_eq!(update["content"]["type"], "text");
-            assert!(update["content"]["text"].is_string());
+        if ["agent_message_chunk", "agent_thought_chunk"].contains(&update.at("sessionUpdate").as_str().unwrap()) {
+            assert_eq!(update.at("content").at("type"), "text");
+            assert!(update.at("content").at("text").is_string());
         }
     }
 }
@@ -778,7 +779,7 @@ fn avante_accepts(message: &Value, session: &str) {
 #[test]
 fn cli_acp_avante_message_sequence() {
     let fixture = client_fixture("avante.json");
-    let steps = fixture["steps"].as_array().unwrap();
+    let steps = fixture.at("steps").as_array().unwrap();
     let (port, seen) = mock_server(
         vec![
             anthropic_tool("toolu_1", "x = 6 * 7\nprint('x is', x)\nx + 1"),
@@ -791,50 +792,50 @@ fn cli_acp_avante_message_sequence() {
     let cwd = sandbox.cwd;
 
     // initialize (id 0): avante stops unless the agent answers its exact protocol version.
-    let reply = acp.call_raw(fill(&steps[0]["send"], &cwd, ""));
+    let reply = acp.call_raw(fill(steps[0].at("send").as_value(), &cwd, ""));
     avante_accepts(&reply, "");
     let init = result(&reply);
-    assert_eq!(init["protocolVersion"], json!(1));
+    assert_eq!(init.at("protocolVersion"), json!(1));
     // `load_session` requires loadSession == true; http/sse MCP servers are refused unless advertised.
-    assert_eq!(init["agentCapabilities"]["loadSession"], true);
+    assert_eq!(init.at("agentCapabilities").at("loadSession"), true);
     assert_eq!(
-        init["agentCapabilities"]["mcpCapabilities"],
+        init.at("agentCapabilities").at("mcpCapabilities"),
         json!({"http": false, "sse": false})
     );
 
     // session/new: a non-empty string sessionId in an object result.
-    let reply = acp.call_raw(fill(&steps[1]["send"], &cwd, ""));
+    let reply = acp.call_raw(fill(steps[1].at("send").as_value(), &cwd, ""));
     avante_accepts(&reply, "");
-    let session = result(&reply)["sessionId"].as_str().unwrap().to_string();
+    let session = result(&reply).at("sessionId").as_str().unwrap().to_string();
     assert!(!session.is_empty());
 
     // session/prompt with the system prompt and the user's message as text blocks.
     acp.mark();
     let from = acp.seen.len();
-    let reply = acp.call_raw(fill(&steps[2]["send"], &cwd, &session));
-    assert_eq!(result(&reply)["stopReason"], "end_turn");
+    let reply = acp.call_raw(fill(steps[2].at("send").as_value(), &cwd, &session));
+    assert_eq!(result(&reply).at("stopReason"), "end_turn");
     for message in &acp.seen[from..] {
         avante_accepts(message, &session);
     }
     let updates = acp.updates(from);
     // `tool_call` comes first (`add_tool_call_message` names the call by kind, input rawInput), its updates after.
     let call = of_call(&updates, "toolu_1");
-    assert_eq!(call[0]["sessionUpdate"], "tool_call");
-    assert_eq!(call[0]["kind"], "execute");
-    assert!(call[0]["rawInput"].is_object());
-    assert!(call[1..].iter().all(|u| u["sessionUpdate"] == "tool_call_update"));
-    assert_eq!(call.last().unwrap()["status"], "completed");
+    assert_eq!(call[0].at("sessionUpdate"), "tool_call");
+    assert_eq!(call[0].at("kind"), "execute");
+    assert!(call[0].at("rawInput").is_object());
+    assert!(call[1..].iter().all(|u| u.at("sessionUpdate") == "tool_call_update"));
+    assert_eq!(call.last().unwrap().at("status"), "completed");
     assert_eq!(text_of(&updates, "agent_message_chunk"), "The answer is 43.");
-    let first = seen.lock().unwrap().requests[0]["body"].to_string();
+    let first = seen.lock().unwrap().requests[0].at("body").to_string();
     assert!(first.contains("You are a helpful coding assistant working in Neovim.\\n\\nCompute the answer"));
 
     // A prompt to a session this agent does not know: avante's session recovery reads code -32603 and
     // `data.details` starting "Session not found".
-    let reply = acp.call_raw(fill(&steps[3]["send"], &cwd, &session));
+    let reply = acp.call_raw(fill(steps[3].at("send").as_value(), &cwd, &session));
     avante_accepts(&reply, &session);
-    assert_eq!(reply["error"]["code"], -32603);
+    assert_eq!(reply.at("error").at("code"), -32603);
     assert!(
-        reply["error"]["data"]["details"]
+        reply.at("error").at("data").at("details")
             .as_str()
             .unwrap()
             .starts_with("Session not found:")
@@ -848,12 +849,12 @@ fn cli_acp_stdout_is_only_json_rpc_and_bad_input_is_answered() {
     let sandbox = Sandbox::new(port);
     let mut acp = Acp::start(&sandbox, &[]);
     acp.write_raw("this is not json");
-    let parse = acp.wait(&|m| m["error"]["code"] == -32700);
-    assert_eq!(parse["id"], Value::Null);
+    let parse = acp.wait(&|m| m.at("error").at("code") == -32700);
+    assert_eq!(parse.at("id"), Value::Null);
     let bad = acp.call("initialize", json!({}));
-    assert_eq!(bad["error"]["code"], -32602);
+    assert_eq!(bad.at("error").at("code"), -32602);
     let missing_cwd = acp.call("session/new", json!({"cwd": "relative/dir", "mcpServers": []}));
-    assert_eq!(missing_cwd["error"]["code"], -32602);
+    assert_eq!(missing_cwd.at("error").at("code"), -32602);
     assert_eq!(acp.stop(), Some(0));
 }
 

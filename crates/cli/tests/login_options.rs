@@ -3,12 +3,13 @@
 //! `cli::interactive::login_options`. The client's login runtime reads auth.json and models.json only, so a provider
 //! an extension registers in the session is never offered; every offered sign-in has a flow in this build.
 
+use crate::json_ext::JsonExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use cli::Env;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn env_for(root: &std::path::Path, vars: HashMap<String, String>) -> Env {
     let agent = root.join("agent").display().to_string();
@@ -26,11 +27,11 @@ fn env_for(root: &std::path::Path, vars: HashMap<String, String>) -> Env {
 
 #[test]
 fn cli_login_options_match_ts_login_provider_options() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/login-options.json")).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let fixture: Value = ultron_json::from_json_str(include_str!("../fixtures/login-options.json")).unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("agent")).unwrap();
-    std::fs::write(dir.path().join("agent/models.json"), fixture["models"].to_string()).unwrap();
-    let vars: HashMap<String, String> = fixture["env"]
+    std::fs::write(dir.path().join("agent/models.json"), fixture.at("models").to_string()).unwrap();
+    let vars: HashMap<String, String> = fixture.at("env")
         .as_object()
         .unwrap()
         .iter()
@@ -38,13 +39,13 @@ fn cli_login_options_match_ts_login_provider_options() {
         .collect();
     let env = env_for(dir.path(), vars);
     let got = cli::interactive::login_options(&env, &dir.path().join("agent/auth.json"));
-    let custom: Vec<&str> = fixture["models"]["providers"]
+    let custom: Vec<&str> = fixture.at("models").at("providers")
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
-    let want = fixture["options"].as_array().unwrap();
+    let want = fixture.at("options").as_array().unwrap();
     let listed = |id: &str, name: &str, auth: &str| json!({"id": id, "name": name, "authType": auth});
     assert_eq!(
         got.iter()
@@ -52,9 +53,9 @@ fn cli_login_options_match_ts_login_provider_options() {
             .collect::<Vec<_>>(),
         want.iter()
             .map(|o| listed(
-                o["id"].as_str().unwrap(),
-                o["name"].as_str().unwrap(),
-                o["authType"].as_str().unwrap()
+                o.at("id").as_str().unwrap(),
+                o.at("name").as_str().unwrap(),
+                o.at("authType").as_str().unwrap()
             ))
             .collect::<Vec<_>>()
     );
@@ -64,14 +65,14 @@ fn cli_login_options_match_ts_login_provider_options() {
             continue;
         }
         let (method, can_login) = option.api_key_method.clone().unwrap();
-        assert_eq!(json!(method), want["method"], "{want}");
-        assert_eq!(json!(can_login), want["canLogin"], "{want}");
+        assert_eq!(json!(method), want.at("method"), "{want}");
+        assert_eq!(json!(can_login), want.at("canLogin"), "{want}");
         assert!(option.generic_login, "{want}");
         let status = option
             .status
             .as_ref()
             .map(|(kind, source)| json!({"type": kind, "source": source}));
-        assert_eq!(status.unwrap_or(Value::Null), want["status"], "{want}");
+        assert_eq!(status.unwrap_or(Value::Null), want.at("status"), "{want}");
     }
     // Every offered subscription sign-in runs in this client: the "not available in the Rust build" fallback of the
     // login dialog is never reached from this list.
@@ -96,7 +97,7 @@ fn cli_login_options_match_ts_login_provider_options() {
 /// A stored credential for a models.json provider shows as one (`stored credential`).
 #[test]
 fn cli_login_options_show_a_stored_key_for_a_models_json_provider() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("agent")).unwrap();
     std::fs::write(
         dir.path().join("agent/models.json"),

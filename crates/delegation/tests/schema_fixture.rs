@@ -2,16 +2,17 @@
 //! 1.3): the meta-check of every schema, typebox's `Check` and `Errors` (keyword, path, params, message, order) over
 //! the corpus, and the registry's register / list / stored hashes / reload / validation errors.
 
+use crate::common::JsonExt;
 use delegation::definitions::DefinitionRegistry;
 use jsonschema::{check, errors, validate_json_schema};
 use kernel::store::DocumentStore;
-use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue as Value;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/schema.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::from_json_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 #[derive(Clone, Default)]
@@ -57,25 +58,33 @@ fn outcome(result: Result<Value, String>) -> Value {
 #[test]
 fn delegation_schema_meta_check_matches_validate_json_schema() {
     let fixture = fixture();
-    for case in fixture["validate"].as_array().unwrap() {
-        let got = outcome(validate_json_schema(&case["schema"], "$").map(|()| Value::Null));
+    for case in fixture.at("validate").as_array().unwrap() {
+        let got = outcome(validate_json_schema(case.at("schema"), "$").map(|()| Value::Null));
         let mut want = case.clone();
         want.as_object_mut().unwrap().remove("schema");
-        assert_eq!(got, want, "{}", case["schema"]);
+        assert_eq!(got, want, "{}", case.at("schema"));
     }
 }
 
 #[test]
 fn delegation_schema_check_and_errors_match_typebox() {
     let fixture = fixture();
-    for case in fixture["check"].as_array().unwrap() {
-        let (schema, value) = (&case["schema"], &case["value"]);
-        assert_eq!(check(schema, value), case["check"], "check {schema} {value}");
+    for case in fixture.at("check").as_array().unwrap() {
+        let (schema, value) = (&case.at("schema"), &case.at("value"));
+        assert_eq!(
+            Some(check(schema, value)),
+            case.at("check").as_bool(),
+            "check {schema} {value}"
+        );
         let got: Vec<Value> = errors(schema, value)
             .iter()
             .map(jsonschema::SchemaError::to_json)
             .collect();
-        assert_eq!(Value::from(got), case["errors"], "errors {schema} {value}");
+        assert_eq!(
+            &Value::from(got),
+            case.at("errors"),
+            "errors {schema} {value}"
+        );
     }
 }
 
@@ -85,9 +94,9 @@ fn delegation_registry_matches_definition_registry() {
     let shared = Shared::default();
     let mut registry = DefinitionRegistry::new(Some(store(&shared)), true, true);
     let mut stored_at_list = Value::Null;
-    for op in fixture["registry"].as_array().unwrap() {
-        let name = op["op"].as_str().unwrap();
-        let args = &op["args"];
+    for op in fixture.at("registry").as_array().unwrap() {
+        let name = op.at("op").as_str().unwrap();
+        let args = &op.at("args");
         let got = match name {
             "register" => outcome(registry.register(args)),
             "list" => outcome(Ok(Value::from(registry.list()))),
@@ -101,8 +110,8 @@ fn delegation_registry_matches_definition_registry() {
                     .map(|d| json!({ "hash": d.hash, "strategy": d.strategy().as_str() })),
             ),
             "validation" => {
-                let definition = registry.get(args[0].as_str().unwrap()).unwrap();
-                let (value, direction) = (&args[1], args[2].as_str().unwrap());
+                let definition = registry.get(args.idx(0).as_str().unwrap()).unwrap();
+                let (value, direction) = (args.idx(1), args.idx(2).as_str().unwrap());
                 let valid = if direction == "input" {
                     registry.is_valid_input(&definition, value)
                 } else {
@@ -115,12 +124,16 @@ fn delegation_registry_matches_definition_registry() {
             "reload" => {
                 let mut reopened = DefinitionRegistry::new(Some(store(&shared)), true, true);
                 outcome(reopened.ready().map(|()| {
-                    Value::from(
+                    json!(
                         reopened
                             .list()
                             .iter()
-                            .map(|d| format!("{}@{}", d["id"].as_str().unwrap(), d["version"].as_str().unwrap()))
-                            .collect::<Vec<_>>(),
+                            .map(|d| format!(
+                                "{}@{}",
+                                d.at("id").as_str().unwrap(),
+                                d.at("version").as_str().unwrap()
+                            ))
+                            .collect::<Vec<_>>()
                     )
                 }))
             }
@@ -128,16 +141,28 @@ fn delegation_registry_matches_definition_registry() {
                 let mut document = stored_at_list.clone();
                 match name {
                     "tampered" => {
-                        let list = document["definitions"].as_array_mut().unwrap();
-                        list.last_mut().unwrap()["hash"] = json!("0".repeat(64));
+                        let list = document
+                            .get_mut("definitions")
+                            .and_then(Value::as_array_mut)
+                            .unwrap();
+                        list.last_mut().unwrap().set("hash", json!("0".repeat(64)));
                     }
                     "conflict" => {
-                        let list = document["definitions"].as_array_mut().unwrap();
-                        let identity = list.iter_mut().find(|d| d["id"] == "identity").unwrap();
-                        identity["instructions"] = json!("Something else.");
+                        let list = document
+                            .get_mut("definitions")
+                            .and_then(Value::as_array_mut)
+                            .unwrap();
+                        let identity = list
+                            .iter_mut()
+                            .find(|d| d.at("id").as_str() == Some("identity"))
+                            .unwrap();
+                        identity.set("instructions", json!("Something else."));
                         let mut descriptor = identity.clone();
-                        descriptor.as_object_mut().unwrap().shift_remove("hash");
-                        identity["hash"] = json!(delegation::definitions::definition_hash(&descriptor));
+                        descriptor.as_object_mut().unwrap().remove("hash");
+                        identity.set(
+                            "hash",
+                            json!(delegation::definitions::definition_hash(&descriptor)),
+                        );
                     }
                     "version" => document = json!({ "version": 2, "definitions": [] }),
                     _ => {}
@@ -155,27 +180,32 @@ fn delegation_registry_matches_definition_registry() {
                 outcome(registry.ready().map(|()| Value::Null))
             }
             "no predict adapter" | "no deterministic adapter" => {
-                let mut bare = DefinitionRegistry::new(Some(store(&Shared::default())), false, false);
+                let mut bare =
+                    DefinitionRegistry::new(Some(store(&Shared::default())), false, false);
                 let (id, strategy) = if name == "no predict adapter" {
                     ("p", "predict")
                 } else {
                     ("d", "deterministic")
                 };
-                let mut candidate = fixture["registry"][0]["args"].clone();
-                candidate["id"] = json!(id);
-                candidate["strategy"] = json!(strategy);
-                candidate["instructions"] = json!(format!("Run {id}."));
+                let mut candidate = fixture.at("registry").idx(0).at("args").clone();
+                candidate.set("id", json!(id));
+                candidate.set("strategy", json!(strategy));
+                candidate.set("instructions", json!(format!("Run {id}.")));
                 outcome(bare.register(&candidate))
             }
             "no store" | "no store identical builtin" => {
                 let mut bare = DefinitionRegistry::new(None, false, false);
                 let candidate = if name == "no store" {
-                    let mut candidate = fixture["registry"][0]["args"].clone();
-                    candidate["id"] = json!("r");
-                    candidate["instructions"] = json!("Run r.");
+                    let mut candidate = fixture.at("registry").idx(0).at("args").clone();
+                    candidate.set("id", json!("r"));
+                    candidate.set("instructions", json!("Run r."));
                     candidate
                 } else {
-                    registry.list().into_iter().find(|d| d["id"] == "identity").unwrap()
+                    registry
+                        .list()
+                        .into_iter()
+                        .find(|d| d.at("id").as_str() == Some("identity"))
+                        .unwrap()
                 };
                 outcome(bare.register(&candidate))
             }
@@ -185,9 +215,9 @@ fn delegation_registry_matches_definition_registry() {
                     static FAILING: std::cell::RefCell<Option<DefinitionRegistry>> = const { std::cell::RefCell::new(None) };
                 }
                 let id = if name == "failed write" { "r" } else { "s" };
-                let mut candidate = fixture["registry"][0]["args"].clone();
-                candidate["id"] = json!(id);
-                candidate["instructions"] = json!(format!("Run {id}."));
+                let mut candidate = fixture.at("registry").idx(0).at("args").clone();
+                candidate.set("id", json!(id));
+                candidate.set("instructions", json!(format!("Run {id}.")));
                 FAILING.with(|cell| {
                     let mut slot = cell.borrow_mut();
                     let failing = slot.get_or_insert_with(|| {

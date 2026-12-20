@@ -10,6 +10,7 @@
 //! session's journal under the session's own locks. `ultron service install` keeps the durable instance's server
 //! running as a systemd user service (crate::service_cli).
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use daemon::instance::{self, Kind};
 use daemon::prompt_schedules::{ERRORS_FILE, cancel_in_journal, read_errors, scan_sessions};
@@ -17,7 +18,7 @@ use daemon::server::{ServerOptions, activate_server};
 use daemon::workers::WorkerModel;
 use kernel_apis::prompt_schedule::{Schedule, clock_for};
 use protocol::RpcTarget;
-use serde_json::json;
+
 use std::io::Write;
 
 const USAGE: &str = "Usage: ultron schedule list | wake | cancel <id|name> (see --help)";
@@ -165,12 +166,12 @@ fn schedule_error(
 
 fn row(s: &Schedule, session: &str, cwd: &str) -> String {
     let view = s.view();
-    let text = |key: &str| view[key].as_str().unwrap_or("-").to_string();
+    let text = |key: &str| view.at(key).as_str().unwrap_or("-").to_string();
     let runs = match s.max_runs {
         Some(max) => format!("{}/{max}", s.runs),
         None => s.runs.to_string(),
     };
-    let repeat = view["every"]
+    let repeat = view.at("every")
         .as_str()
         .map_or("once".to_string(), |e| format!("every {e}"));
     format!(

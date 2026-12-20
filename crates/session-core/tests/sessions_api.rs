@@ -3,10 +3,11 @@
 //! earlier session, reads it back by its span with a margin, widens the scope to every project only when asked,
 //! and reads its own conversation. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_journal::{SessionRepo, SystemClock, Write};
 use std::path::Path;
 
@@ -14,7 +15,7 @@ fn lines(output: &str, prefix: &str) -> Vec<Value> {
     output
         .lines()
         .filter_map(|l| l.strip_prefix(&format!("{prefix} ")))
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect()
 }
 
@@ -71,10 +72,10 @@ fn session_core_sessions_api_lists_searches_and_reads_spans() {
     );
     earlier(&root, &a.root.join("elsewhere"), "far", "another needle", "elsewhere");
     let ended = a.prompt("find the earlier work");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = p_session_support::tool_results(a.requests().last().unwrap());
     let output = results[0].to_string();
-    let output: String = serde_json::from_str::<Value>(&output)
+    let output: String = ultron_json::from_json_str::<Value>(&output)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or(output);
@@ -110,11 +111,11 @@ fn session_core_sessions_api_lists_searches_and_reads_spans() {
         ]
     );
     assert!(
-        errors[2][1].as_str().unwrap().contains("Invalid session span \"nope\""),
+        errors[2].idx(1).as_str().unwrap().contains("Invalid session span \"nope\""),
         "{errors:?}"
     );
     assert!(
-        errors[3][1].as_str().unwrap().contains("Invalid pattern \"(\""),
+        errors[3].idx(1).as_str().unwrap().contains("Invalid pattern \"(\""),
         "{errors:?}"
     );
     assert_eq!(lines(&output, "doc"), vec![json!(true)]);
@@ -125,7 +126,7 @@ fn session_core_recall_sessions_script_reads_through_the_api() {
     // The recall skill's helpers over `sessions`: a session written before the `pi.*` rename keeps its tip under
     // `pi.branch.tip` (the old script looked for that name only, and missed every renamed one); both read.
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/coding-agent/skills/pstack/recall/scripts/sessions.py");
+        .join("../../../repo/packages/coding-agent/skills/pstack/recall/scripts/sessions.py");
     let code = [
         "import json, runpy".to_string(),
         format!(
@@ -154,10 +155,10 @@ fn session_core_recall_sessions_script_reads_through_the_api() {
     assert!(old.contains("\"pi.branch.tip\""));
     std::fs::write(&renamed, &old).unwrap();
     let ended = a.prompt("recall");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = p_session_support::tool_results(a.requests().last().unwrap());
     let output = results[0].to_string();
-    let output: String = serde_json::from_str::<Value>(&output)
+    let output: String = ultron_json::from_json_str::<Value>(&output)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or(output);
@@ -167,7 +168,7 @@ fn session_core_recall_sessions_script_reads_through_the_api() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r[0].as_str().unwrap().to_string(), r[1].as_bool().unwrap()))
+        .map(|r| (r.idx(0).as_str().unwrap().to_string(), r.idx(1).as_bool().unwrap()))
         .collect();
     ids.sort();
     assert_eq!(ids.iter().filter(|(_, current)| *current).count(), 1);

@@ -20,9 +20,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use ai::OrderedMap;
+use ultron_json::{
+    JsonDecode, JsonDecodeError, JsonEncode, JsonMap, JsonValue, expect_object, optional_field, optional_field_or,
+    require_field,
+};
 
 use crate::checkout::make_private_dir;
 use crate::github::Error;
@@ -35,8 +37,25 @@ pub const STATE_STALE_MS: u64 = 10_000;
 pub const DAEMON_STALE_MS: u64 = 15_000;
 pub const DAEMON_UPDATE_MS: u64 = 5_000;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+fn collect_extra(object: &JsonMap, known: &[&str]) -> OrderedMap<String, JsonValue> {
+    let mut extra = OrderedMap::new();
+    for (key, value) in object {
+        if !known.contains(&key.as_str()) {
+            extra.insert(key.clone(), value.clone());
+        }
+    }
+    extra
+}
+
+fn append_extra(map: &mut JsonMap, extra: &OrderedMap<String, JsonValue>) {
+    for (key, value) in extra {
+        if !map.contains_key(key) {
+            map.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PostedFinding {
     /// Stable within the pull request: `<short sha>-<n>`.
     pub id: String,
@@ -47,22 +66,82 @@ pub struct PostedFinding {
     pub claim: String,
     pub claim_hash: String,
     /// The finding's category and the kind of pass that raised it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// The commit the finding was posted on.
     pub sha: String,
     /// The inline comment, when the finding was posted inline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_id: Option<i64>,
     /// The review thread of that comment (the only thread this finding may resolve).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     /// `open`, `fixed` or `not_applicable`.
     pub status: String,
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+    pub extra: OrderedMap<String, JsonValue>,
+}
+
+impl JsonEncode for PostedFinding {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("id".into(), self.id.to_json());
+        map.insert("file".into(), self.file.to_json());
+        map.insert("line".into(), self.line.to_json());
+        map.insert("severity".into(), self.severity.to_json());
+        map.insert("claim".into(), self.claim.to_json());
+        map.insert("claimHash".into(), self.claim_hash.to_json());
+        if let Some(ref value) = self.category {
+            map.insert("category".into(), value.to_json());
+        }
+        if let Some(ref value) = self.kind {
+            map.insert("kind".into(), value.to_json());
+        }
+        map.insert("sha".into(), self.sha.to_json());
+        if let Some(value) = self.comment_id {
+            map.insert("commentId".into(), value.to_json());
+        }
+        if let Some(ref value) = self.thread_id {
+            map.insert("threadId".into(), value.to_json());
+        }
+        map.insert("status".into(), self.status.to_json());
+        append_extra(&mut map, &self.extra);
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for PostedFinding {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        Ok(Self {
+            id: require_field(object, "id")?,
+            file: require_field(object, "file")?,
+            line: require_field(object, "line")?,
+            severity: require_field(object, "severity")?,
+            claim: require_field(object, "claim")?,
+            claim_hash: require_field(object, "claimHash")?,
+            category: optional_field(object, "category")?,
+            kind: optional_field(object, "kind")?,
+            sha: require_field(object, "sha")?,
+            comment_id: optional_field(object, "commentId")?,
+            thread_id: optional_field(object, "threadId")?,
+            status: require_field(object, "status")?,
+            extra: collect_extra(
+                object,
+                &[
+                    "id",
+                    "file",
+                    "line",
+                    "severity",
+                    "claim",
+                    "claimHash",
+                    "category",
+                    "kind",
+                    "sha",
+                    "commentId",
+                    "threadId",
+                    "status",
+                ],
+            ),
+        })
+    }
 }
 
 impl PostedFinding {
@@ -82,48 +161,119 @@ impl PostedFinding {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PullState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reviewed_sha: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reviewed_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_review_id: Option<i64>,
     /// The last "review" was a dry run: nothing was posted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_review_dry_run: Option<bool>,
     /// `approve`, `request_changes` or `comment`: after `request_changes`, new commits are reviewed unasked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verdict: Option<String>,
     /// The last review covered everything (the engine's `complete`): asked again about the same commit, only its
     /// findings are re-checked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_review_complete: Option<bool>,
     /// The pull request was seen closed or merged after the last review.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ack_sha: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ack_at: Option<String>,
     /// The acknowledgement line used last on this pull request (not repeated next time).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ack_line: Option<String>,
     /// Failed attempts by head commit.
-    #[serde(default)]
-    pub attempts: IndexMap<String, u32>,
+    pub attempts: OrderedMap<String, u32>,
     /// The commit a "could not review" comment was posted for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gave_up_sha: Option<String>,
     /// When that comment was posted: a mention after it asks for another try of the same commit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gave_up_at: Option<String>,
-    #[serde(default)]
     pub findings: Vec<PostedFinding>,
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+    pub extra: OrderedMap<String, JsonValue>,
+}
+
+impl JsonEncode for PullState {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        if let Some(ref v) = self.last_reviewed_sha {
+            map.insert("lastReviewedSha".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_reviewed_at {
+            map.insert("lastReviewedAt".into(), v.to_json());
+        }
+        if let Some(v) = self.last_review_id {
+            map.insert("lastReviewId".into(), v.to_json());
+        }
+        if let Some(v) = self.last_review_dry_run {
+            map.insert("lastReviewDryRun".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_verdict {
+            map.insert("lastVerdict".into(), v.to_json());
+        }
+        if let Some(v) = self.last_review_complete {
+            map.insert("lastReviewComplete".into(), v.to_json());
+        }
+        if let Some(v) = self.closed {
+            map.insert("closed".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_ack_sha {
+            map.insert("lastAckSha".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_ack_at {
+            map.insert("lastAckAt".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_ack_line {
+            map.insert("lastAckLine".into(), v.to_json());
+        }
+        map.insert("attempts".into(), self.attempts.to_json());
+        if let Some(ref v) = self.gave_up_sha {
+            map.insert("gaveUpSha".into(), v.to_json());
+        }
+        if let Some(ref v) = self.gave_up_at {
+            map.insert("gaveUpAt".into(), v.to_json());
+        }
+        map.insert("findings".into(), self.findings.to_json());
+        append_extra(&mut map, &self.extra);
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for PullState {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        Ok(Self {
+            last_reviewed_sha: optional_field(object, "lastReviewedSha")?,
+            last_reviewed_at: optional_field(object, "lastReviewedAt")?,
+            last_review_id: optional_field(object, "lastReviewId")?,
+            last_review_dry_run: optional_field(object, "lastReviewDryRun")?,
+            last_verdict: optional_field(object, "lastVerdict")?,
+            last_review_complete: optional_field(object, "lastReviewComplete")?,
+            closed: optional_field(object, "closed")?,
+            last_ack_sha: optional_field(object, "lastAckSha")?,
+            last_ack_at: optional_field(object, "lastAckAt")?,
+            last_ack_line: optional_field(object, "lastAckLine")?,
+            attempts: optional_field_or(object, "attempts", OrderedMap::new())?,
+            gave_up_sha: optional_field(object, "gaveUpSha")?,
+            gave_up_at: optional_field(object, "gaveUpAt")?,
+            findings: optional_field_or(object, "findings", Vec::new())?,
+            extra: collect_extra(
+                object,
+                &[
+                    "lastReviewedSha",
+                    "lastReviewedAt",
+                    "lastReviewId",
+                    "lastReviewDryRun",
+                    "lastVerdict",
+                    "lastReviewComplete",
+                    "closed",
+                    "lastAckSha",
+                    "lastAckAt",
+                    "lastAckLine",
+                    "attempts",
+                    "gaveUpSha",
+                    "gaveUpAt",
+                    "findings",
+                ],
+            ),
+        })
+    }
 }
 
 /// Where reviewing one head commit stands. A review that fails counts (a rate limit, a moved head or a ban is not a
@@ -142,18 +292,20 @@ impl PullState {
         if self.gave_up_sha.as_deref() == Some(head) {
             return HeadAttempts::GaveUp;
         }
-        match self.attempts.get(head).copied().unwrap_or(0) {
+        match self.attempts.get(&head.to_string()).copied().unwrap_or(0) {
             0 => HeadAttempts::Fresh,
             failed => HeadAttempts::Failed(failed),
         }
     }
 
     pub fn attempt_failed(&mut self, head: &str) {
-        *self.attempts.entry(head.to_string()).or_insert(0) += 1;
+        let head_key = head.to_string();
+        let next = self.attempts.get(&head_key).copied().unwrap_or(0) + 1;
+        self.attempts.insert(head_key, next);
     }
 
     pub fn attempt_succeeded(&mut self, head: &str) {
-        self.attempts.shift_remove(head);
+        self.attempts.shift_remove(&head.to_string());
     }
 
     pub fn gave_up(&mut self, head: &str, at: String) {
@@ -170,90 +322,242 @@ impl PullState {
         if asked {
             self.gave_up_sha = None;
             self.gave_up_at = None;
-            self.attempts.shift_remove(head);
+            self.attempts.shift_remove(&head.to_string());
         }
         asked
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AccountState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_poll_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_modified: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_interval: Option<Num>,
     /// Nothing is sent for this account before this time (a rate limit).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+    pub extra: OrderedMap<String, JsonValue>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl JsonEncode for AccountState {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        if let Some(ref v) = self.last_poll_at {
+            map.insert("lastPollAt".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_modified {
+            map.insert("lastModified".into(), v.to_json());
+        }
+        if let Some(ref v) = self.etag {
+            map.insert("etag".into(), v.to_json());
+        }
+        if let Some(ref v) = self.poll_interval {
+            map.insert("pollInterval".into(), v.to_json());
+        }
+        if let Some(ref v) = self.paused_until {
+            map.insert("pausedUntil".into(), v.to_json());
+        }
+        if let Some(ref v) = self.last_error {
+            map.insert("lastError".into(), v.to_json());
+        }
+        append_extra(&mut map, &self.extra);
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for AccountState {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        Ok(Self {
+            last_poll_at: optional_field(object, "lastPollAt")?,
+            last_modified: optional_field(object, "lastModified")?,
+            etag: optional_field(object, "etag")?,
+            poll_interval: optional_field(object, "pollInterval")?,
+            paused_until: optional_field(object, "pausedUntil")?,
+            last_error: optional_field(object, "lastError")?,
+            extra: collect_extra(
+                object,
+                &[
+                    "lastPollAt",
+                    "lastModified",
+                    "etag",
+                    "pollInterval",
+                    "pausedUntil",
+                    "lastError",
+                ],
+            ),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReviewRecord {
     pub account: String,
     pub pull: String,
     pub sha: String,
     pub at: String,
     pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub findings: Option<Num>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_ms: Option<Num>,
     /// Where the time went, by stage (the pipeline's stages, then `postMs`), in milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stages: Option<IndexMap<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<OrderedMap<String, JsonValue>>,
     pub pickup_to_post_ms: Option<Num>,
     /// From the notification's update time to the acknowledgement comment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_to_ack_ms: Option<Num>,
     /// From the acknowledgement comment to the posted review.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack_to_post_ms: Option<Num>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<Num>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dry_run: Option<bool>,
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+    pub extra: OrderedMap<String, JsonValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl JsonEncode for ReviewRecord {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("account".into(), self.account.to_json());
+        map.insert("pull".into(), self.pull.to_json());
+        map.insert("sha".into(), self.sha.to_json());
+        map.insert("at".into(), self.at.to_json());
+        map.insert("outcome".into(), self.outcome.to_json());
+        if let Some(ref v) = self.verdict {
+            map.insert("verdict".into(), v.to_json());
+        }
+        if let Some(ref v) = self.findings {
+            map.insert("findings".into(), v.to_json());
+        }
+        if let Some(ref v) = self.total_ms {
+            map.insert("totalMs".into(), v.to_json());
+        }
+        if let Some(ref v) = self.stages {
+            map.insert("stages".into(), v.to_json());
+        }
+        if let Some(ref v) = self.pickup_to_post_ms {
+            map.insert("pickupToPostMs".into(), v.to_json());
+        }
+        if let Some(ref v) = self.tag_to_ack_ms {
+            map.insert("tagToAckMs".into(), v.to_json());
+        }
+        if let Some(ref v) = self.ack_to_post_ms {
+            map.insert("ackToPostMs".into(), v.to_json());
+        }
+        if let Some(ref v) = self.cost_usd {
+            map.insert("costUsd".into(), v.to_json());
+        }
+        if let Some(v) = self.dry_run {
+            map.insert("dryRun".into(), v.to_json());
+        }
+        append_extra(&mut map, &self.extra);
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for ReviewRecord {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        Ok(Self {
+            account: require_field(object, "account")?,
+            pull: require_field(object, "pull")?,
+            sha: require_field(object, "sha")?,
+            at: require_field(object, "at")?,
+            outcome: require_field(object, "outcome")?,
+            verdict: optional_field(object, "verdict")?,
+            findings: optional_field(object, "findings")?,
+            total_ms: optional_field(object, "totalMs")?,
+            stages: optional_field(object, "stages")?,
+            pickup_to_post_ms: optional_field(object, "pickupToPostMs")?,
+            tag_to_ack_ms: optional_field(object, "tagToAckMs")?,
+            ack_to_post_ms: optional_field(object, "ackToPostMs")?,
+            cost_usd: optional_field(object, "costUsd")?,
+            dry_run: optional_field(object, "dryRun")?,
+            extra: collect_extra(
+                object,
+                &[
+                    "account",
+                    "pull",
+                    "sha",
+                    "at",
+                    "outcome",
+                    "verdict",
+                    "findings",
+                    "totalMs",
+                    "stages",
+                    "pickupToPostMs",
+                    "tagToAckMs",
+                    "ackToPostMs",
+                    "costUsd",
+                    "dryRun",
+                ],
+            ),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DaemonInfo {
     pub pid: Num,
     pub started_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_start_ms: Option<Num>,
-    #[serde(flatten)]
-    pub extra: IndexMap<String, Value>,
+    pub extra: OrderedMap<String, JsonValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+impl JsonEncode for DaemonInfo {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("pid".into(), self.pid.to_json());
+        map.insert("startedAt".into(), self.started_at.to_json());
+        if let Some(ref v) = self.engine_start_ms {
+            map.insert("engineStartMs".into(), v.to_json());
+        }
+        append_extra(&mut map, &self.extra);
+        JsonValue::Object(map)
+    }
+}
+
+impl JsonDecode for DaemonInfo {
+    fn from_json(value: &JsonValue) -> Result<Self, JsonDecodeError> {
+        let object = expect_object(value)?;
+        Ok(Self {
+            pid: require_field(object, "pid")?,
+            started_at: require_field(object, "startedAt")?,
+            engine_start_ms: optional_field(object, "engineStartMs")?,
+            extra: collect_extra(object, &["pid", "startedAt", "engineStartMs"]),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AutoreviewState {
     pub version: u32,
-    pub accounts: IndexMap<String, AccountState>,
-    pub pulls: IndexMap<String, PullState>,
+    pub accounts: OrderedMap<String, AccountState>,
+    pub pulls: OrderedMap<String, PullState>,
     pub recent: Vec<ReviewRecord>,
     /// The daemon's queue as last written, for `ultron autoreview status`.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<Vec<String>>,
     /// Per `host/owner/repo`: the fates of findings posted there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lessons: Option<IndexMap<String, Vec<Fate>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lessons: Option<OrderedMap<String, Vec<Fate>>>,
     pub daemon: Option<DaemonInfo>,
+}
+
+impl JsonEncode for AutoreviewState {
+    fn to_json(&self) -> JsonValue {
+        let mut map = JsonMap::new();
+        map.insert("version".into(), self.version.to_json());
+        map.insert("accounts".into(), self.accounts.to_json());
+        map.insert("pulls".into(), self.pulls.to_json());
+        map.insert("recent".into(), self.recent.to_json());
+        if let Some(ref v) = self.queue {
+            map.insert("queue".into(), v.to_json());
+        }
+        if let Some(ref v) = self.lessons {
+            map.insert("lessons".into(), v.to_json());
+        }
+        if let Some(ref v) = self.daemon {
+            map.insert("daemon".into(), v.to_json());
+        }
+        JsonValue::Object(map)
+    }
 }
 
 impl Default for AutoreviewState {
@@ -265,8 +569,8 @@ impl Default for AutoreviewState {
 pub fn empty_state() -> AutoreviewState {
     AutoreviewState {
         version: 1,
-        accounts: IndexMap::new(),
-        pulls: IndexMap::new(),
+        accounts: OrderedMap::new(),
+        pulls: OrderedMap::new(),
         recent: Vec::new(),
         queue: None,
         lessons: None,
@@ -277,86 +581,79 @@ pub fn empty_state() -> AutoreviewState {
 /// The first 16 hex digits of the SHA-256 of the claim, lowercased with its whitespace collapsed.
 pub fn claim_hash(claim: &str) -> String {
     let normalized = jsrt::string::flatten(&claim.to_lowercase());
-    let digest = ring::digest::digest(&ring::digest::SHA256, normalized.as_bytes());
-    digest
-        .as_ref()
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    ultron_hash::sha256_hex(normalized.as_bytes())[..16].to_string()
 }
 
-fn typed<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
-    serde_json::from_value(value.clone()).ok()
+fn typed<T: JsonDecode>(value: &JsonValue) -> Option<T> {
+    T::from_json(value).ok()
 }
 
-fn normalize_pulls(pulls: &serde_json::Map<String, Value>) -> IndexMap<String, PullState> {
-    let mut out = IndexMap::new();
+fn normalize_pulls(pulls: &JsonMap) -> OrderedMap<String, PullState> {
+    let mut out = OrderedMap::new();
     for (key, pull) in pulls {
-        let Value::Object(fields) = pull else { continue };
+        let JsonValue::Object(fields) = pull else { continue };
         let mut fields = fields.clone();
-        if !matches!(fields.get("attempts"), Some(Value::Object(_))) {
-            fields.insert("attempts".into(), Value::Object(Default::default()));
+        if !matches!(fields.get("attempts"), Some(JsonValue::Object(_))) {
+            fields.insert("attempts".into(), JsonValue::Object(JsonMap::new()));
         }
-        if !matches!(fields.get("findings"), Some(Value::Array(_))) {
-            fields.insert("findings".into(), Value::Array(Vec::new()));
+        if !matches!(fields.get("findings"), Some(JsonValue::Array(_))) {
+            fields.insert("findings".into(), JsonValue::Array(Vec::new()));
         }
-        if let Some(pull) = typed(&Value::Object(fields)) {
+        if let Some(pull) = typed(&JsonValue::Object(fields)) {
             out.insert(key.clone(), pull);
         }
     }
     out
 }
 
-fn normalize_lessons(lessons: &serde_json::Map<String, Value>) -> IndexMap<String, Vec<Fate>> {
-    let mut out = IndexMap::new();
+fn normalize_lessons(lessons: &JsonMap) -> OrderedMap<String, Vec<Fate>> {
+    let mut out = OrderedMap::new();
     for (repo, fates) in lessons {
-        if let Value::Array(fates) = fates {
+        if let JsonValue::Array(fates) = fates {
             out.insert(repo.clone(), fates.iter().filter_map(typed).collect());
         }
     }
     out
 }
 
-fn normalize(value: &Value) -> AutoreviewState {
+fn normalize(value: &JsonValue) -> AutoreviewState {
     let mut state = empty_state();
-    let Value::Object(raw) = value else { return state };
-    if let Some(Value::Object(accounts)) = raw.get("accounts") {
+    let JsonValue::Object(raw) = value else { return state };
+    if let Some(JsonValue::Object(accounts)) = raw.get("accounts") {
         state.accounts = accounts
             .iter()
             .filter_map(|(key, account)| typed(account).map(|account| (key.clone(), account)))
             .collect();
     }
-    if let Some(Value::Object(pulls)) = raw.get("pulls") {
+    if let Some(JsonValue::Object(pulls)) = raw.get("pulls") {
         state.pulls = normalize_pulls(pulls);
     }
-    if let Some(Value::Array(recent)) = raw.get("recent") {
+    if let Some(JsonValue::Array(recent)) = raw.get("recent") {
         state.recent = recent.iter().filter_map(typed).collect();
     }
-    if let Some(Value::Array(queue)) = raw.get("queue") {
+    if let Some(JsonValue::Array(queue)) = raw.get("queue") {
         state.queue = Some(
             queue
                 .iter()
-                .map(|item| item.as_str().map_or_else(|| item.to_string(), String::from))
+                .map(|item| {
+                    item.as_str()
+                        .map_or_else(|| ultron_json::stringify_exact(item), String::from)
+                })
                 .collect(),
         );
     }
-    if let Some(daemon @ Value::Object(_)) = raw.get("daemon") {
+    if let Some(daemon @ JsonValue::Object(_)) = raw.get("daemon") {
         state.daemon = typed(daemon);
     }
-    if let Some(Value::Object(lessons)) = raw.get("lessons") {
+    if let Some(JsonValue::Object(lessons)) = raw.get("lessons") {
         state.lessons = Some(normalize_lessons(lessons));
     }
     state
 }
 
 /// `JSON.stringify(value, null, 1)`.
-pub fn to_json_1<T: Serialize>(value: &T) -> String {
-    let mut out = Vec::new();
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(b" ");
-    let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
-    let _ = value.serialize(&mut serializer);
-    String::from_utf8(out).unwrap_or_default()
+pub fn to_json_1<T: JsonEncode>(value: &T) -> String {
+    ultron_json::stringify_indented(&value.to_json(), " ")
 }
 
 fn process_lock(path: &str) -> Arc<Mutex<()>> {
@@ -401,7 +698,7 @@ impl StateStore {
     pub fn read(&self) -> AutoreviewState {
         std::fs::read_to_string(&self.path)
             .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|text| ultron_json::parse(&text).ok())
             .map_or_else(empty_state, |value| normalize(&value))
     }
 
@@ -427,15 +724,23 @@ impl StateStore {
         let before = std::fs::read_to_string(&self.path).ok();
         let mut state = before
             .as_deref()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|text| ultron_json::parse(text).ok())
             .map_or_else(empty_state, |value| normalize(&value));
         let result = change(&mut state);
         if state.recent.len() > RECENT_LIMIT {
             state.recent.drain(..state.recent.len() - RECENT_LIMIT);
         }
-        for pull in state.pulls.values_mut() {
-            let excess = pull.attempts.len().saturating_sub(MAX_ATTEMPT_SHAS);
-            pull.attempts.drain(..excess);
+        let pull_keys: Vec<String> = state.pulls.keys().cloned().collect();
+        for pull_key in pull_keys {
+            if let Some(pull) = state.pulls.get_mut(&pull_key) {
+                let excess = pull.attempts.len().saturating_sub(MAX_ATTEMPT_SHAS);
+                if excess > 0 {
+                    let drop_keys: Vec<String> = pull.attempts.keys().take(excess).cloned().collect();
+                    for drop_key in drop_keys {
+                        pull.attempts.shift_remove(&drop_key);
+                    }
+                }
+            }
         }
         let text = format!("{}\n", to_json_1(&state));
         if before.as_deref() == Some(text.as_str()) {
@@ -452,7 +757,11 @@ impl StateStore {
         change: impl FnOnce(&mut PullState, &mut AutoreviewState) -> T,
     ) -> Result<T, Error> {
         self.update(|state| {
-            let mut pull = std::mem::take(state.pulls.entry(key.into()).or_default());
+            let mut pull = state
+                .pulls
+                .get_mut(&key.to_string())
+                .map(std::mem::take)
+                .unwrap_or_default();
             let result = change(&mut pull, state);
             state.pulls.insert(key.into(), pull);
             result

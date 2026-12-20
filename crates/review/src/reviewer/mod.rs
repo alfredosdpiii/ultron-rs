@@ -20,8 +20,8 @@ pub use run::{MAX_REPLY_CHARS, MAX_REVIEW_RECORDS, run_review};
 
 use std::sync::Arc;
 
-use regex::Regex;
-use serde_json::Value;
+use ultron_json::{JsonValue as Value, impl_json_struct};
+use ultron_regex::Regex;
 
 use crate::accounts::Account;
 use crate::accounts::TokenStore;
@@ -147,7 +147,7 @@ pub fn pull_state_key(account: &Account, r: &PullRef) -> String {
 
 /// Whether `body` @mentions `login` (not as part of a longer name or an email address).
 pub fn mentions(body: &str, login: &str) -> bool {
-    let Ok(at) = Regex::new(&format!("(?i)^@{}", regex::escape(login))) else {
+    let Ok(at) = Regex::new(&format!("(?i)^@{}", ultron_regex::escape(login))) else {
         return false;
     };
     let before_ok = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '-'));
@@ -214,11 +214,16 @@ pub struct DecisionInput<'a> {
     pub requested_at: &'a dyn Fn() -> Result<Option<String>, Error>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
     pub review: bool,
     pub reason: String,
 }
+
+impl_json_struct!(Decision {
+    required review: "review",
+    required reason: "reason",
+});
 
 fn decision(review: bool, reason: impl Into<String>) -> Decision {
     Decision {
@@ -682,7 +687,7 @@ fn learn_closed_fates(
             pull: pull_key(r),
             now: jsrt::date::iso_string((deps.now)()),
             findings: saved.findings.iter().map(PostedFinding::ledger).collect(),
-            threads: threads.map_or_default(|map| thread_states(map, &review_comments, &account.login)),
+            threads: threads.map_or_else(Default::default, |map| thread_states(map, &review_comments, &account.login)),
             merged: pull.merged && !reviewed_after_merge(pull, saved),
             ..FateInput::default()
         });

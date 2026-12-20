@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use jsrt::string;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use theme::{Fg, Theme};
 use tui::{Component, Container, Text};
 use tui::{truncate_to_width, visible_width, wrap_text_with_ansi};

@@ -1,8 +1,9 @@
 //! `/changelog`: replays fixtures/changelog.json, recorded from utils/changelog.ts by fixtures/changelog.mjs.
 
+use crate::support::JsonExt;
 use interactive::changelog::{changelog_tokens, normalize_links, parse};
-use serde_json::Value;
-use tui::markdown_tokens;
+use ultron_json::JsonValue as Value;
+use tui::marked::markdown_tokens;
 
 /// What `/changelog` shows, as one document: the entries oldest first, links pinned, or Pi's empty notice. The
 /// oracle `changelog_tokens` must agree with when the document is lexed whole.
@@ -20,22 +21,31 @@ fn changelog_markdown(content: Option<&str>) -> String {
 }
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/changelog.json")).unwrap()
+    ultron_json::parse(include_str!("../fixtures/changelog.json")).unwrap()
 }
 
 #[test]
 fn interactive_changelog_links_pin_to_the_release_like_ts() {
-    for sample in fixture()["samples"].as_array().unwrap() {
+    for sample in fixture().at("samples").as_array().unwrap() {
         assert_eq!(
-            normalize_links(sample["markdown"].as_str().unwrap(), (1, 2, 3)),
-            sample["normalized"].as_str().unwrap()
+            normalize_links(sample.at("markdown").as_str().unwrap(), (1, 2, 3)),
+            sample.at("normalized").as_str().unwrap()
         );
     }
 }
 
+fn real_changelog() -> &'static str {
+    let bytes = ultron_assets::FILES
+        .iter()
+        .find(|asset| asset.path == "CHANGELOG.md")
+        .expect("embedded CHANGELOG.md")
+        .bytes;
+    std::str::from_utf8(bytes).expect("utf8 changelog")
+}
+
 #[test]
 fn interactive_changelog_entries_match_ts() {
-    let content = include_str!("../../../packages/coding-agent/CHANGELOG.md");
+    let content = real_changelog();
     let fixture = fixture();
     // The released versions and the newest entries pin the parse; the recorded `content` length is not compared,
     // since every edit under [Unreleased] changes it and the recording script is gone. Releases made since the
@@ -45,7 +55,7 @@ fn interactive_changelog_entries_match_ts() {
         .iter()
         .map(|e| format!("{}.{}.{}", e.version.0, e.version.1, e.version.2))
         .collect();
-    let want: Vec<String> = fixture["changelog"]["versions"]
+    let want: Vec<String> = fixture.at("changelog").at("versions")
         .as_array()
         .unwrap()
         .iter()
@@ -65,7 +75,7 @@ fn interactive_changelog_entries_match_ts() {
     );
     for (entry, want) in entries[since..]
         .iter()
-        .zip(fixture["changelog"]["newest"].as_array().unwrap())
+        .zip(fixture.at("changelog").at("newest").as_array().unwrap())
     {
         assert_eq!(normalize_links(&entry.content, entry.version), want.as_str().unwrap());
     }
@@ -90,7 +100,7 @@ fn interactive_changelog_lexed_per_entry_matches_the_whole_document() {
     // The newest 20 releases of the real CHANGELOG.md (lists, code, links, nested items), lexed entry by entry on
     // several threads, give the tokens of the joined document that MarkdownNotice lexed. The sample ends where the
     // 21st release heading starts, with or without an [Unreleased] section above the releases.
-    let content = include_str!("../../../packages/coding-agent/CHANGELOG.md");
+    let content = real_changelog();
     let mut releases = content
         .match_indices("\n## [")
         .map(|(i, _)| i + 1)

@@ -5,7 +5,8 @@
 //! Pro/Max, OpenAI Codex, GitHub Copilot, xAI, Kimi, Meta), never an API key or a non-subscription OAuth
 //! (OpenRouter), and always `claude-subscription`.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::RunEnv;
 use session_core::lane::subscription_providers;
 use std::collections::HashMap;
@@ -32,16 +33,16 @@ fn session(dir: &Path) -> std::path::PathBuf {
 
 #[test]
 fn cli_usage_a_provider_on_a_subscription_login_is_priced_as_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let log = read_session_log(&session(dir.path())).unwrap();
     let report = build_session_report(&log, &["priced".to_string()]);
-    let cost = &report["usage"]["total"]["cost"];
-    assert_eq!(cost["reportedUsd"], Value::Null);
-    assert!((cost["subscriptionUsd"].as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
+    let cost = report.at("usage").at("total").at("cost").as_value();
+    assert_eq!(cost.at("reportedUsd"), Value::Null);
+    assert!((cost.at("subscriptionUsd").as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
     // Without it the cost is reported.
     let plain = build_session_report(&log, &[]);
-    assert!((plain["usage"]["total"]["cost"]["reportedUsd"].as_f64().unwrap() - 0.1).abs() < 1e-9);
-    assert_eq!(plain["usage"]["total"]["cost"]["subscriptionUsd"], Value::Null);
+    assert!((plain.at("usage").at("total").at("cost").at("reportedUsd").as_f64().unwrap() - 0.1).abs() < 1e-9);
+    assert_eq!(plain.at("usage").at("total").at("cost").at("subscriptionUsd"), Value::Null);
 }
 
 fn env(dir: &Path, vars: &[(&str, String)]) -> RunEnv {
@@ -78,7 +79,7 @@ fn sorted(mut providers: Vec<String>) -> Vec<String> {
 
 #[test]
 fn cli_usage_subscription_providers_are_the_runtimes_subscription_logins() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let providers = subscription_providers(&env(dir.path(), &[]));
     assert_eq!(sorted(providers), ["anthropic", "claude-subscription", "openai-codex"]);
     // Claude Code counts once its CLI is configured.
@@ -97,7 +98,7 @@ fn cli_usage_subscription_providers_are_the_runtimes_subscription_logins() {
 /// `ultron usage --json <file>`: a response on the Anthropic Pro/Max login (an OAuth credential) is notional.
 #[test]
 fn cli_usage_command_prices_an_oauth_subscription_login_as_notional() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let path = session(dir.path());
     let text = std::fs::read_to_string(&path)
         .unwrap()
@@ -112,12 +113,12 @@ fn cli_usage_command_prices_an_oauth_subscription_login_as_notional() {
             "{}",
             String::from_utf8_lossy(&err)
         );
-        serde_json::from_slice(&out).unwrap()
+        ultron_json::parse(&String::from_utf8_lossy(&out)).unwrap()
     };
     let report = run(&env(dir.path(), &[]));
-    let cost = &report["usage"]["total"]["cost"];
-    assert_eq!(cost["reportedUsd"], Value::Null, "{cost}");
-    assert!((cost["subscriptionUsd"].as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
+    let cost = report.at("usage").at("total").at("cost").as_value();
+    assert_eq!(cost.at("reportedUsd"), Value::Null, "{cost}");
+    assert!((cost.at("subscriptionUsd").as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
     // The same session with an API key for anthropic reports the cost.
     let keyed = dir.path().join("keyed");
     let env = env(&keyed, &[]);
@@ -127,15 +128,15 @@ fn cli_usage_command_prices_an_oauth_subscription_login_as_notional() {
     )
     .unwrap();
     let report = run(&env);
-    assert!((report["usage"]["total"]["cost"]["reportedUsd"].as_f64().unwrap() - 0.1).abs() < 1e-9);
+    assert!((report.at("usage").at("total").at("cost").at("reportedUsd").as_f64().unwrap() - 0.1).abs() < 1e-9);
 }
 
 /// The Claude subscription's models are listed when Claude Code is found by ULTRON_CLAUDE_CODE_BIN (what lists the
 /// claude-code provider), not only by ULTRON_CLAUDE_COMMAND or PATH.
 #[test]
 fn cli_models_claude_subscription_is_listed_by_claude_code_bin() {
-    let dir = tempfile::tempdir().unwrap();
-    let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai/fixtures/claude-subscription/claude");
+    let dir = crate::test_temp::tempdir().unwrap();
+    let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../session-core/fixtures/ai/claude-subscription/claude");
     let listed = |env: &RunEnv| {
         session_core::lane::available_models(env)
             .into_iter()
@@ -154,16 +155,16 @@ fn cli_models_claude_subscription_is_listed_by_claude_code_bin() {
 /// is notional (before, the hook built the plain report and reported the cost), an API key is reported.
 #[test]
 fn cli_usage_mcp_report_prices_the_servers_subscription_logins_as_notional() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_temp::tempdir().unwrap();
     let path = session(dir.path());
     let text = std::fs::read_to_string(&path)
         .unwrap()
         .replace("\"priced\"", "\"anthropic\"");
     std::fs::write(&path, text).unwrap();
     let report = usage::session_report(&path, &subscription_providers(&env(dir.path(), &[]))).unwrap();
-    let cost = &report["usage"]["total"]["cost"];
-    assert_eq!(cost["reportedUsd"], Value::Null, "{cost}");
-    assert!((cost["subscriptionUsd"].as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
+    let cost = report.at("usage").at("total").at("cost").as_value();
+    assert_eq!(cost.at("reportedUsd"), Value::Null, "{cost}");
+    assert!((cost.at("subscriptionUsd").as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
     let keyed = dir.path().join("keyed");
     let env = env(&keyed, &[]);
     std::fs::write(
@@ -172,8 +173,8 @@ fn cli_usage_mcp_report_prices_the_servers_subscription_logins_as_notional() {
     )
     .unwrap();
     let report = usage::session_report(&path, &subscription_providers(&env)).unwrap();
-    let cost = &report["usage"]["total"]["cost"];
-    assert!((cost["reportedUsd"].as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
-    assert_eq!(cost["subscriptionUsd"], Value::Null, "{cost}");
+    let cost = report.at("usage").at("total").at("cost").as_value();
+    assert!((cost.at("reportedUsd").as_f64().unwrap() - 0.1).abs() < 1e-9, "{cost}");
+    assert_eq!(cost.at("subscriptionUsd"), Value::Null, "{cost}");
     assert!(usage::session_report(&dir.path().join("missing.jsonl"), &subscription_providers(&env)).is_err());
 }

@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ai_types::OrderedMap as IndexMap;
 use durable::{
-    AbortReason, ConversationId, TaskId, TaskOutcome, TaskOutcomeError, TaskRecord, TaskState, TaskStatus, Tx,
+    AbortReason, ConversationId, TaskId, TaskOutcome, TaskOutcomeError, TaskRecord, TaskState,
+    TaskStatus, Tx,
 };
-use indexmap::{IndexMap, IndexSet};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use super::cancel::Cancel;
 use super::registry::{RegistrySnapshot, Task};
@@ -30,15 +31,19 @@ impl SchedulerOutcome {
                     detail: None,
                 },
             },
-            SchedulerOutcome::Orphaned { reason } => TaskOutcome::Orphaned { reason: reason.clone() },
+            SchedulerOutcome::Orphaned { reason } => TaskOutcome::Orphaned {
+                reason: reason.clone(),
+            },
         }
     }
 }
 
 /// Harness cleanup staged in the commit that makes a scheduler outcome terminal.
-pub(crate) type SettleOutcome = Arc<dyn Fn(&mut Tx<'_>, &TaskRecord, &SchedulerOutcome) -> Result<()> + Send + Sync>;
+pub(crate) type SettleOutcome =
+    Arc<dyn Fn(&mut Tx<'_>, &TaskRecord, &SchedulerOutcome) -> Result<()> + Send + Sync>;
 /// Withdraw a conversation's queued inputs, for conversation abort and abort cascades.
-pub(crate) type WithdrawInputs = Arc<dyn Fn(&mut Tx<'_>, ConversationId) -> Result<()> + Send + Sync>;
+pub(crate) type WithdrawInputs =
+    Arc<dyn Fn(&mut Tx<'_>, ConversationId) -> Result<()> + Send + Sync>;
 pub type Report = Arc<dyn Fn(&HarnessError) + Send + Sync>;
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -149,7 +154,8 @@ pub(super) fn failed_outcome(record: &TaskRecord) -> bool {
 
 /// A live owner's durable cancellation intent: its abort mark, or a held outcome other than `completed`.
 pub(super) fn cancellation_intent(record: &TaskRecord) -> bool {
-    record.state.status() != TaskStatus::Terminal && (record.abort_requested || failed_outcome(record))
+    record.state.status() != TaskStatus::Terminal
+        && (record.abort_requested || failed_outcome(record))
 }
 
 /// The record with an abort mark: `restart` for an abandonment; without a reason, a request, which replaces `restart`.
@@ -184,18 +190,20 @@ pub(super) fn checkpoint_of(record: &TaskRecord) -> Option<&Value> {
 }
 
 pub(super) fn status_name(status: TaskStatus) -> &'static str {
+    use TaskStatus::{Completing, Pending, Running, Terminal, Waiting};
     match status {
-        TaskStatus::Pending => "pending",
-        TaskStatus::Running => "running",
-        TaskStatus::Waiting => "waiting",
-        TaskStatus::Completing => "completing",
-        TaskStatus::Terminal => "terminal",
+        Pending => "pending",
+        Running => "running",
+        Waiting => "waiting",
+        Completing => "completing",
+        Terminal => "terminal",
     }
 }
 
 /// Whether a definition can take the task at reservation: same version, or newer with a migration.
 pub(super) fn can_reserve(task: &Task, record: &TaskRecord) -> bool {
-    task.version() == record.version || (task.version() > record.version && task.migration().is_some())
+    task.version() == record.version
+        || (task.version() > record.version && task.migration().is_some())
 }
 
 pub(super) fn missing_migration(record: &TaskRecord, task: &Task) -> HarnessError {
@@ -211,7 +219,9 @@ pub(super) fn missing_migration(record: &TaskRecord, task: &Task) -> HarnessErro
 pub(crate) fn json_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(a), Value::Number(b)) => a == b || a.as_f64() == b.as_f64(),
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| json_equal(x, y)),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| json_equal(x, y))
+        }
         (Value::Object(a), Value::Object(b)) => {
             a.len() == b.len()
                 && a.iter()
@@ -292,9 +302,9 @@ pub(super) struct State {
     /// Ownership fields of terminal tasks that walks pass through.
     pub(super) settled: HashMap<TaskId, TaskNode>,
     /// `failFast` waiters the next reconcile checks for a failed task in `on`.
-    pub(super) fail_fast_checks: IndexSet<TaskId>,
+    pub(super) fail_fast_checks: IndexMap<TaskId, ()>,
     /// Live tasks with `abandonOnRestart` found at open; the first reservation pass abort-marks them.
-    pub(super) abandoned: IndexSet<TaskId>,
+    pub(super) abandoned: IndexMap<TaskId, ()>,
     pub(super) reconcile_scheduled: bool,
     pub(super) cascade_pending: bool,
     pub(super) enabled: bool,
@@ -316,7 +326,11 @@ impl State {
         }
     }
 
-    pub(super) fn edge(&self, id: ConversationId, overlay: Option<&Overlay>) -> Option<Option<TaskId>> {
+    pub(super) fn edge(
+        &self,
+        id: ConversationId,
+        overlay: Option<&Overlay>,
+    ) -> Option<Option<TaskId>> {
         if let Some(edge) = overlay.and_then(|overlay| overlay.edges.get(&id)) {
             return Some(*edge);
         }
@@ -331,31 +345,33 @@ impl State {
             .or_else(|| self.settled.get(&id).copied())
     }
 
+    fn advance_up(&self, up: Up, overlay: Option<&Overlay>, steps: &mut Vec<Step>) -> Option<Up> {
+        match up {
+            Up::Task(id) => {
+                let Some(node) = self.node(id, overlay) else {
+                    steps.push(Step::Unknown);
+                    return None;
+                };
+                steps.push(Step::Task(id, node));
+                Some(parent_of(&node))
+            }
+            Up::Conversation(id) => {
+                steps.push(Step::Conversation(id));
+                let Some(edge) = self.edge(id, overlay) else {
+                    steps.push(Step::Unknown);
+                    return None;
+                };
+                edge.map(Up::Task)
+            }
+        }
+    }
+
     /// Walk up from `start`: owner tasks and conversations, ending at an ownerless root or an edge not loaded yet.
     pub(super) fn above(&self, start: Up, overlay: Option<&Overlay>) -> Vec<Step> {
         let mut steps = Vec::new();
-        let mut at = Some(start);
-        while let Some(up) = at {
-            match up {
-                Up::Task(id) => {
-                    let Some(node) = self.node(id, overlay) else {
-                        steps.push(Step::Unknown);
-                        return steps;
-                    };
-                    steps.push(Step::Task(id, node));
-                    at = Some(parent_of(&node));
-                }
-                Up::Conversation(id) => {
-                    steps.push(Step::Conversation(id));
-                    match self.edge(id, overlay) {
-                        None => {
-                            steps.push(Step::Unknown);
-                            return steps;
-                        }
-                        Some(edge) => at = edge.map(Up::Task),
-                    }
-                }
-            }
+        let mut current = Some(start);
+        while let Some(up) = current {
+            current = self.advance_up(up, overlay, &mut steps);
         }
         steps
     }
@@ -369,23 +385,46 @@ impl State {
 
     /// Live records, with the overlay's candidates replacing committed ones; terminal candidates are gone.
     pub(super) fn live_records<'a>(&'a self, overlay: Option<&'a Overlay>) -> Vec<&'a TaskRecord> {
-        let mut records = Vec::new();
-        for record in self.live.values() {
-            let candidate = overlay
-                .and_then(|overlay| overlay.tasks.get(&record.id))
-                .unwrap_or(record);
-            if candidate.state.status() != TaskStatus::Terminal {
-                records.push(candidate);
-            }
-        }
-        if let Some(overlay) = overlay {
-            for record in overlay.tasks.values() {
-                if !self.live.contains_key(&record.id) && record.state.status() != TaskStatus::Terminal {
-                    records.push(record);
-                }
-            }
-        }
+        let mut records: Vec<&'a TaskRecord> = self
+            .live
+            .values()
+            .map(|record| {
+                overlay
+                    .and_then(|ov| ov.tasks.get(&record.id))
+                    .unwrap_or(record)
+            })
+            .filter(|record| record.state.status() != TaskStatus::Terminal)
+            .collect();
+
+        let Some(overlay) = overlay else {
+            return records;
+        };
+
+        let staged = overlay.tasks.values().filter(|record| {
+            !self.live.contains_key(&record.id) && record.state.status() != TaskStatus::Terminal
+        });
+        records.extend(staged);
         records
+    }
+
+    fn record_owned_ancestors(
+        &self,
+        record: &TaskRecord,
+        overlay: Option<&Overlay>,
+        owned: &mut HashMap<TaskId, Vec<TaskId>>,
+    ) {
+        for step in self.above(record_parent(record), overlay) {
+            let Step::Task(id, node) = step else {
+                if matches!(step, Step::Unknown) {
+                    break;
+                }
+                continue;
+            };
+            owned.entry(id).or_default().push(record.id);
+            if node.background {
+                break;
+            }
+        }
     }
 
     /// Every task with live ordinary owned work, mapped to that work: each live non-background task counts for every
@@ -393,20 +432,8 @@ impl State {
     pub(super) fn owned_live(&self, overlay: Option<&Overlay>) -> HashMap<TaskId, Vec<TaskId>> {
         let mut owned: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
         for record in self.live_records(overlay) {
-            if record.background {
-                continue;
-            }
-            for step in self.above(record_parent(record), overlay) {
-                match step {
-                    Step::Unknown => break,
-                    Step::Conversation(_) => continue,
-                    Step::Task(id, node) => {
-                        owned.entry(id).or_default().push(record.id);
-                        if node.background {
-                            break;
-                        }
-                    }
-                }
+            if !record.background {
+                self.record_owned_ancestors(record, overlay, &mut owned);
             }
         }
         owned
@@ -415,18 +442,19 @@ impl State {
     /// Whether ordinary traversal from `scope` reaches `start`; `None` while an edge is not loaded.
     pub(super) fn in_scope(&self, start: Up, scope: Scope, cross_background: bool) -> Option<bool> {
         for step in self.above(start, None) {
-            match step {
-                Step::Unknown => return None,
-                Step::Conversation(id) => {
-                    if matches!(scope, Scope::Conversation(target) if target == id) {
-                        return Some(true);
-                    }
-                }
-                Step::Task(_, node) => {
-                    if node.background && !cross_background {
-                        return Some(false);
-                    }
-                }
+            if matches!(step, Step::Unknown) {
+                return None;
+            }
+            if let Step::Conversation(id) = step
+                && matches!(scope, Scope::Conversation(target) if target == id)
+            {
+                return Some(true);
+            }
+            if let Step::Task(_, node) = step
+                && node.background
+                && !cross_background
+            {
+                return Some(false);
             }
         }
         Some(matches!(scope, Scope::Roots))
@@ -436,19 +464,19 @@ impl State {
     /// background owner without it. Terminal owners never cascade.
     pub(super) fn cancelling_owner(&self, start: Up) -> Option<&TaskRecord> {
         for step in self.above(start, None) {
-            match step {
-                Step::Unknown => return None,
-                Step::Conversation(_) => continue,
-                Step::Task(id, node) => {
-                    if let Some(live) = self.live.get(&id)
-                        && cancellation_intent(live)
-                    {
-                        return Some(live);
-                    }
-                    if node.background {
-                        return None;
-                    }
-                }
+            if matches!(step, Step::Unknown) {
+                return None;
+            }
+            let Step::Task(id, node) = step else {
+                continue;
+            };
+            if let Some(live) = self.live.get(&id)
+                && cancellation_intent(live)
+            {
+                return Some(live);
+            }
+            if node.background {
+                return None;
             }
         }
         None
@@ -464,20 +492,27 @@ impl State {
             Some(id) => Scope::Conversation(id),
             None => Scope::Roots,
         };
-        !self
-            .live
-            .values()
-            .any(|record| !record.background && self.in_scope(record_parent(record), scope, false) != Some(false))
+        !self.live.values().any(|record| {
+            !record.background && self.in_scope(record_parent(record), scope, false) != Some(false)
+        })
     }
 
     /// Live tasks a task waits for before its next invocation: its live ordinary owned work when abort-marked, since
     /// abort runs bottom-up, otherwise the live part of the `on` of a wait.
-    pub(super) fn waiting_on(&self, record: &TaskRecord, owned: &HashMap<TaskId, Vec<TaskId>>) -> Vec<TaskId> {
+    pub(super) fn waiting_on(
+        &self,
+        record: &TaskRecord,
+        owned: &HashMap<TaskId, Vec<TaskId>>,
+    ) -> Vec<TaskId> {
         if record.abort_requested {
             return owned.get(&record.id).cloned().unwrap_or_default();
         }
         match &record.state {
-            TaskState::Waiting { on, .. } => on.iter().copied().filter(|id| self.live.contains_key(id)).collect(),
+            TaskState::Waiting { on, .. } => on
+                .iter()
+                .copied()
+                .filter(|id| self.live.contains_key(id))
+                .collect(),
             _ => Vec::new(),
         }
     }

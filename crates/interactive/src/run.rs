@@ -3,16 +3,17 @@
 //! the alternate screen. Nothing here waits on the network or the disk.
 
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use tui::AltScreen;
-use tui::KeyboardProtocol;
-use tui::Terminal;
-use tui::TtyWriter;
-use tui::{GateDecision, RenderGate, ViewportRenderer};
+use tui::screen::AltScreen;
+use tui::keyboard_protocol::KeyboardProtocol;
+use tui::terminal::Terminal;
+use tui::tty_writer::TtyWriter;
+use tui::viewport::{GateDecision, RenderGate, ViewportRenderer};
 
 use crate::app::App;
 use crate::lane::LaneEvent;
@@ -33,10 +34,40 @@ const ANIMATION: Duration = Duration::from_millis(80);
 /// How often an idle loop looks at the terminal size.
 const IDLE: Duration = Duration::from_millis(100);
 /// The editor's debounce for `@` and trigger-character completion.
-const DEBOUNCE: Duration = Duration::from_millis(tui::AUTOCOMPLETE_DEBOUNCE_MS);
+const DEBOUNCE: Duration = Duration::from_millis(tui::editor::AUTOCOMPLETE_DEBOUNCE_MS);
 
 /// How long exit waits for the writer thread to drain.
 const EXIT_FLUSH: Duration = Duration::from_secs(1);
+
+const POLL_SLICE: Duration = Duration::from_millis(50);
+const SIGTSTP: i32 = 20;
+const ICANON: u32 = 0o0000002;
+const ECHO: u32 = 0o0000010;
+const ISIG: u32 = 0o0000001;
+const ICRNL: u32 = 0o0000400;
+const IXON: u32 = 0o0002000;
+const OPOST: u32 = 0o0000001;
+
+fn poll_stdin_readable(stdin: &std::io::Stdin) -> std::io::Result<bool> {
+    let poller = linux_shim::Epoll::new()?;
+    let interest = linux_shim::Interest {
+        readable: true,
+        writable: false,
+    };
+    if let Err(err) = poller.add(stdin.as_raw_fd(), 1, interest) {
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            return Ok(true);
+        }
+        return Err(err);
+    }
+    let mut events = Vec::with_capacity(4);
+    match poller.wait(&mut events, Some(POLL_SLICE)) {
+        Ok(0) => Ok(false),
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => Ok(false),
+        Err(err) => Err(err),
+    }
+}
 
 /// Stdin that stops reading while `paused` (an external editor owns the terminal): it polls before each read, so
 /// no keystroke meant for the editor is taken.
@@ -46,36 +77,23 @@ struct GatedStdin {
 
 impl std::io::Read for GatedStdin {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let stdin = std::io::stdin();
         loop {
             if self.paused.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-            let timeout = Timespec {
-                tv_sec: 0,
-                tv_nsec: 50_000_000,
-            };
-            match poll(&mut fds, Some(&timeout)) {
-                Ok(0) => continue,
-                Ok(_) => {
-                    if self.paused.load(Ordering::SeqCst) {
-                        continue;
-                    }
-                    return std::io::Read::read(&mut stdin.lock(), buf);
-                }
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+            if !poll_stdin_readable(&stdin)? || self.paused.load(Ordering::SeqCst) {
+                continue;
             }
+            return std::io::Read::read(&mut stdin.lock(), buf);
         }
     }
 }
 
 /// Forward stdin input sequences into `tx`, not reading while `paused`.
 pub fn spawn_gated_input(tx: Sender<UiEvent>, paused: Arc<AtomicBool>) {
-    let input = tui::spawn_input_pump(GatedStdin { paused });
+    let input = tui::terminal::spawn_input_pump(GatedStdin { paused });
     std::thread::spawn(move || {
         for data in input {
             if tx.send(UiEvent::Input(data)).is_err() {
@@ -92,31 +110,25 @@ struct StoppableStdin {
 
 impl std::io::Read for StoppableStdin {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let stdin = std::io::stdin();
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(0);
             }
-            let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-            let timeout = Timespec {
-                tv_sec: 0,
-                tv_nsec: 50_000_000,
-            };
-            match poll(&mut fds, Some(&timeout)) {
-                Ok(0) => continue,
-                Ok(_) if self.stop.load(Ordering::SeqCst) => return Ok(0),
-                Ok(_) => return std::io::Read::read(&mut stdin.lock(), buf),
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(e.into()),
+            if !poll_stdin_readable(&stdin)? {
+                continue;
             }
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            return std::io::Read::read(&mut stdin.lock(), buf);
         }
     }
 }
 
 /// Forward stdin input sequences into `tx` until `stop` becomes true (at most one 50ms poll interval).
 pub fn spawn_stoppable_input(tx: Sender<UiEvent>, stop: Arc<AtomicBool>) {
-    let input = tui::spawn_input_pump(StoppableStdin { stop });
+    let input = tui::terminal::spawn_input_pump(StoppableStdin { stop });
     std::thread::spawn(move || {
         for data in input {
             if tx.send(UiEvent::Input(data)).is_err() {
@@ -147,7 +159,7 @@ pub fn edit_externally(command: &str, content: &str) -> Option<String> {
             "Launching external editor: {command}\nPi will resume when the editor exits.\n"
         );
         let _ = out.flush();
-        let status = std::process::Command::new(editor)
+        let status = proc_shim::command::Command::new(editor)
             .args(parts)
             .arg(&path)
             .status()
@@ -169,7 +181,7 @@ fn suspend_process() -> Result<(), String> {
     if cfg!(windows) {
         return Err("Suspend to background is not supported on Windows".into());
     }
-    rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TSTP).map_err(|e| e.to_string())
+    proc_shim::raise(SIGTSTP).map_err(|e| e.to_string())
 }
 
 /// The terminal environment's debug outputs (`PI_TUI_WRITE_LOG`, `PI_TUI_DEBUG_REDRAW=1` under `log_dir`, the
@@ -179,15 +191,15 @@ pub fn terminal_debug(
     var: &dyn Fn(&str) -> Option<String>,
     log_dir: &std::path::Path,
     dump_dir: &std::path::Path,
-    local: tui::LocalStamp,
+    local: tui::render_debug::LocalStamp,
     pid: u32,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
-) -> (Option<Arc<tui::RenderDebug>>, bool) {
+) -> (Option<Arc<tui::render_debug::RenderDebug>>, bool) {
     let write_log = var(TUI_WRITE_LOG_ENV).and_then(|value| {
         let is_dir = std::fs::metadata(&value).is_ok_and(|m| m.is_dir());
-        tui::write_log_path(&value, is_dir, local, pid)
+        tui::render_debug::write_log_path(&value, is_dir, local, pid)
     });
-    let debug = tui::RenderDebug::from_env(var, write_log, log_dir, dump_dir, clock);
+    let debug = tui::render_debug::RenderDebug::from_env(var, write_log, log_dir, dump_dir, clock);
     let termux = var("TERMUX_VERSION").is_some_and(|v| !v.is_empty());
     (debug.map(Arc::new), termux)
 }
@@ -201,7 +213,7 @@ pub fn run_stdout(app: &mut App, events: &Receiver<UiEvent>, size: &dyn Fn() -> 
     let (mouse, link_hover) = app.qol().link_hover.mouse_tracking(&|name| std::env::var(name).ok());
     app.set_mouse_tracking(Some(mouse));
     app.set_link_hover(link_hover);
-    app.set_right_click_paste(tui::right_click_paste_enabled(jsrt::process::platform(), &|name| {
+    app.set_right_click_paste(tui::fullscreen::right_click_paste_enabled(jsrt::process::platform(), &|name| {
         std::env::var(name).ok()
     }));
     let mut terminal = Terminal::new(std::io::stdout());
@@ -279,7 +291,7 @@ struct PaintState {
     release: String,
     last_size: (u16, u16),
     dirty: bool,
-    debug: Option<Arc<tui::RenderDebug>>,
+    debug: Option<Arc<tui::render_debug::RenderDebug>>,
 }
 
 impl PaintState {
@@ -327,7 +339,7 @@ pub fn paint_loop_with(
 ) -> std::io::Result<()> {
     let debug = app.render_debug();
     let mut logged = |data: &str| {
-        let data = tui::strip_link_targets(data);
+        let data = tui::utils::strip_link_targets(data);
         if let Some(debug) = &debug {
             debug.wrote(&data);
         }
@@ -391,13 +403,17 @@ fn with_terminal_suspended<T>(
     }
     out(leave_bytes(app, state.split))?;
     leave_keyboard(app, keyboard, out)?;
-    let raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
-    if raw {
-        let _ = crossterm::terminal::disable_raw_mode();
+    let stdin_fd = std::io::stdin().as_raw_fd();
+    let saved_raw = proc_shim::tcget(stdin_fd).ok().filter(|t| (t.c_lflag & ICANON) == 0);
+    if let Some(mut cooked) = saved_raw {
+        cooked.c_lflag |= ICANON | ECHO | ISIG;
+        cooked.c_iflag |= ICRNL | IXON;
+        cooked.c_oflag |= OPOST;
+        let _ = proc_shim::tcset(stdin_fd, &cooked);
     }
     let result = action(app);
-    if raw {
-        let _ = crossterm::terminal::enable_raw_mode();
+    if let Some(raw) = saved_raw {
+        let _ = proc_shim::tcset(stdin_fd, &raw);
     }
     out("\x1b[?2004h")?;
     out(keyboard.query())?;
@@ -499,7 +515,7 @@ fn paint_frame(
     Ok(())
 }
 
-fn flush_viewport_traces(viewport: &mut ViewportRenderer, debug: Option<&tui::RenderDebug>) {
+fn flush_viewport_traces(viewport: &mut ViewportRenderer, debug: Option<&tui::render_debug::RenderDebug>) {
     let Some(debug) = debug else {
         return;
     };
@@ -589,7 +605,7 @@ fn finish_paint_loop(
 fn leave_bytes(app: &App, split: bool) -> &'static str {
     match (split, app.image_protocol) {
         (true, _) => "\x1b[?2004l\x1b[?25h\r\n",
-        (false, Some(tui::ImageProtocol::Kitty)) => "\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?2004l\x1b[?25h\x1b[?1049l",
+        (false, Some(tui::image::ImageProtocol::Kitty)) => "\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?2004l\x1b[?25h\x1b[?1049l",
         (false, _) => "\x1b[?2004l\x1b[?25h\x1b[?1049l",
     }
 }

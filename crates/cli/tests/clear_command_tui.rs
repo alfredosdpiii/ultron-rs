@@ -190,7 +190,6 @@ fn cli_clear_tui_ultron_s_home_session_moves_home_to_the_new_session() {
     let new = home_id(&durable);
     assert_ne!(new, old);
     quit(&tui);
-    drop(tui);
     // A bare `ultron-s` continues the cleared session, not the old one.
     let out = run(&link, &tmp.0, &["-p", "second question"], &env);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -220,6 +219,7 @@ fn cli_clear_tui_ultron_s_home_session_moves_home_to_the_new_session() {
     );
     let out = run(ultron(), &tmp.0, &["durable", "stop"], &env);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    drop(tui);
 }
 
 #[test]
@@ -231,20 +231,24 @@ fn cli_clear_tui_ultron_s_other_session_leaves_home_alone() {
     let durable_env = durable.display().to_string();
     let env = [(config::paths::ENV_SERVER_DIR, durable_env.as_str())];
     let link = ultron_s(&tmp.0);
+
     let out = run(&link, &tmp.0, &["-p", "first question"], &env);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let other = home_id(&durable);
+
     let out = run(&link, &tmp.0, &["--new", "-p", "second question"], &env);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let home = home_id(&durable);
     assert_ne!(home, other);
+
     let tui = Tui::start_program(&tmp.0, &link, &models(mock.port), 120, 30, &["--session", &other], &env);
     tui.wait("First answer.");
     clear(&tui);
     assert_eq!(home_id(&durable), home);
     quit(&tui);
-    drop(tui);
     assert_eq!(home_id(&durable), home);
+
     let out = run(ultron(), &tmp.0, &["durable", "stop"], &env);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    drop(tui);
 }

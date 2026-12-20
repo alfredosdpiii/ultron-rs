@@ -1,20 +1,21 @@
 //! `ultron autoreview install | uninstall` (service.ts): replays fixtures/service.json (recorded from `serviceFile` by
 //! fixtures/generate_service.mjs) and the TypeScript test's literal expectations.
 
+use crate::common::JsonIndexExt;
 use review::service::{SelfCommand, install_service, service_file, uninstall_service};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::collections::HashMap;
 use std::path::Path;
 
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/service.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    ultron_json::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn self_of(value: &Value) -> SelfCommand {
     SelfCommand {
-        command: value["command"].as_str().unwrap().into(),
-        args: value["args"]
+        command: value.k("command").as_str().unwrap().into(),
+        args: value.k("args")
             .as_array()
             .unwrap()
             .iter()
@@ -35,22 +36,22 @@ fn env_of(value: &Value) -> HashMap<String, String> {
 #[test]
 fn review_service_files_match_recorded() {
     let recorded = fixture();
-    for case in recorded["cases"].as_array().unwrap() {
-        let target = &case["target"];
+    for case in recorded.k("cases").as_array().unwrap() {
+        let target = &case.k("target");
         let file = service_file(
-            &self_of(&case["self"]),
-            target["platform"].as_str().unwrap(),
-            target["home"].as_str().unwrap(),
-            &env_of(&target["env"]),
+            &self_of(&case.k("self")),
+            target.k("platform").as_str().unwrap(),
+            target.k("home").as_str().unwrap(),
+            &env_of(&target.k("env")),
         );
         let got = file.map_or(
             Value::Null,
             |file| json!({"path": file.path, "content": file.content, "enable": file.enable, "disable": file.disable}),
         );
-        assert_eq!(got, case["file"], "{case}");
+        assert_eq!(got, case.k("file"), "{case}");
     }
-    for case in recorded["quotes"].as_array().unwrap() {
-        let value = case["value"].as_str().unwrap();
+    for case in recorded.k("quotes").as_array().unwrap() {
+        let value = case.k("value").as_str().unwrap();
         let file = service_file(
             &SelfCommand {
                 command: value.into(),
@@ -62,7 +63,7 @@ fn review_service_files_match_recorded() {
         );
         assert_eq!(
             file.map(|f| f.enable[0].clone()),
-            case["quoted"].as_str().map(str::to_string),
+            case.k("quoted").as_str().map(str::to_string),
             "{value}"
         );
     }
@@ -71,7 +72,7 @@ fn review_service_files_match_recorded() {
 /// "install writes a restarting user unit and prints how to enable it; uninstall removes it" (the files part).
 #[test]
 fn review_service_install_and_uninstall() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let home = dir.path().display().to_string();
     let env: HashMap<String, String> = [("PATH".to_string(), "/usr/bin:/bin".to_string())].into();
     let me = SelfCommand {

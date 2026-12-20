@@ -6,18 +6,18 @@
 //! `provider/id` or a bare catalog id. `size` is an aspect ratio (`16:9`) or a resolution (`1K`, `2K`, `4K`), sent as
 //! OpenRouter's `image_config`. `images.baseUrl` replaces the provider's base URL (a proxy, or a test's fake).
 
+use crate::util::JsonExt;
 use crate::{ApiModule, Request};
 use ai::http::Transport;
 use ai::images::{
-    AssistantImages, ImagesContent, ImagesContext, ImagesModel, ImagesOptions, ImagesPayloadHook, ImagesStopReason,
-    image_model, image_models, image_providers,
+    AssistantImages, ImagesContent, ImagesContext, ImagesModel, ImagesOptions,
+    ImagesPayloadHook, ImagesStopReason, image_model, image_models, image_providers,
 };
 use ai::types::TextContent;
-use base64::Engine;
-use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use ultron_json::JsonValue;
 
 /// The image model when neither the request nor the `images.model` setting names one.
 pub const DEFAULT_IMAGE_MODEL: &str = "openrouter/google/gemini-2.5-flash-image";
@@ -67,18 +67,22 @@ fn resolve_model(name: &str) -> Result<&'static ImagesModel, String> {
     });
     qualified
         .or_else(|| image_providers().find_map(|provider| image_model(provider, name)))
-        .ok_or_else(|| format!("Unknown image model: {name} (rlm.images.models() lists them)"))
+        .ok_or_else(|| {
+            format!("Unknown image model: {name} (rlm.images.models() lists them)")
+        })
 }
 
 /// OpenRouter's `image_config` for a `size`.
-fn image_config(size: &str) -> Result<Value, String> {
+fn image_config(size: &str) -> Result<JsonValue, String> {
     if RESOLUTIONS.contains(&size) {
         return Ok(json!({ "image_size": size }));
     }
     let ratio = size.split_once(':').filter(|(w, h)| {
-        [w, h]
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && !part.starts_with('0'))
+        [w, h].iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && !part.starts_with('0')
+        })
     });
     match ratio {
         Some(_) => Ok(json!({ "aspect_ratio": size })),
@@ -145,8 +149,8 @@ fn output_paths(out: Option<&Path>, default_dir: &Path, mimes: &[&str]) -> Vec<P
 
 fn text_field<'a>(request: &'a Request<'_>, key: &str) -> Result<Option<&'a str>, String> {
     match request.payload.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text)),
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(text)) if !text.trim().is_empty() => Ok(Some(text)),
         Some(_) => Err(format!("images.generate {key} must be a non-empty string")),
     }
 }
@@ -158,13 +162,15 @@ struct GenerateParams<'a> {
     out: Option<PathBuf>,
 }
 
-fn parse_count(payload: &serde_json::Map<String, Value>) -> Result<usize, String> {
+fn parse_count(payload: &ultron_json::JsonMap) -> Result<usize, String> {
     let count = match payload.get("n") {
-        None | Some(Value::Null) => 1,
+        None | Some(JsonValue::Null) => 1,
         Some(value) => value
             .as_u64()
             .filter(|n| (1..=MAX_IMAGES).contains(n))
-            .ok_or_else(|| format!("images.generate n must be an integer from 1 to {MAX_IMAGES}"))?,
+            .ok_or_else(|| {
+                format!("images.generate n must be an integer from 1 to {MAX_IMAGES}")
+            })?,
     };
     Ok(count as usize)
 }
@@ -174,26 +180,30 @@ fn size_hook(request: &Request<'_>) -> Result<Option<ImagesPayloadHook>, String>
         return Ok(None);
     };
     let config = image_config(size)?;
-    Ok(Some(Arc::new(move |params: &Value, _: &ImagesModel| {
-        let mut params = params.clone();
-        params["image_config"] = config.clone();
-        Some(params)
-    })))
+    Ok(Some(Arc::new(
+        move |params: &JsonValue, _: &ImagesModel| {
+            let mut params = params.clone();
+            params.set("image_config", config.clone());
+            Some(params)
+        },
+    )))
 }
 
 fn write_images(paths: &[PathBuf], images: &[(String, Vec<u8>)]) -> Result<(), String> {
     for (path, (_, bytes)) in paths.iter().zip(images) {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("images.generate: {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("images.generate: {}: {e}", parent.display()))?;
         }
-        std::fs::write(path, bytes).map_err(|e| format!("images.generate: {}: {e}", path.display()))?;
+        std::fs::write(path, bytes)
+            .map_err(|e| format!("images.generate: {}: {e}", path.display()))?;
     }
     Ok(())
 }
 
 impl ImagesModule {
-    fn models(&self) -> Value {
-        Value::Array(
+    fn models(&self) -> JsonValue {
+        JsonValue::Array(
             image_providers()
                 .flat_map(image_models)
                 .map(|model| json!({ "model": model_name(model), "name": model.name }))
@@ -201,8 +211,12 @@ impl ImagesModule {
         )
     }
 
-    fn parse_generate_params<'a>(&self, request: &'a Request<'_>) -> Result<GenerateParams<'a>, String> {
-        let prompt = text_field(request, "prompt")?.ok_or("images.generate prompt must be a non-empty string")?;
+    fn parse_generate_params<'a>(
+        &self,
+        request: &'a Request<'_>,
+    ) -> Result<GenerateParams<'a>, String> {
+        let prompt = text_field(request, "prompt")?
+            .ok_or("images.generate prompt must be a non-empty string")?;
         let count = parse_count(request.payload)?;
         let hook = size_hook(request)?;
         let out = text_field(request, "out")?.map(|out| self.config.cwd.join(out));
@@ -214,7 +228,10 @@ impl ImagesModule {
         })
     }
 
-    fn resolve_generate_model(&self, request: &Request<'_>) -> Result<(ImagesModel, String), String> {
+    fn resolve_generate_model(
+        &self,
+        request: &Request<'_>,
+    ) -> Result<(ImagesModel, String), String> {
         let name = text_field(request, "model")?
             .or(self.config.default_model.as_deref())
             .unwrap_or(DEFAULT_IMAGE_MODEL);
@@ -232,7 +249,7 @@ impl ImagesModule {
         Ok((model, api_key))
     }
 
-    fn generate(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn generate(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         kernel::ops::fields(request.kind, request.payload)?;
         let params = self.parse_generate_params(request)?;
         let (model, api_key) = self.resolve_generate_model(request)?;
@@ -284,14 +301,10 @@ impl ImagesModule {
                 }
             }
         });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string());
-        let result = runtime.and_then(|runtime| {
+        let result = (|| {
             let mut images = Vec::new();
             while images.len() < count {
-                let answer = runtime.block_on(ai::images::generate_images(
+                let answer = ultron_async::block_on(ai::images::generate_images(
                     model,
                     &context,
                     &options,
@@ -302,7 +315,7 @@ impl ImagesModule {
             }
             images.truncate(count);
             Ok(images)
-        });
+        })();
         done.abort("done");
         let _ = watcher.join();
         result
@@ -316,7 +329,9 @@ fn decode(answer: AssistantImages) -> Result<Vec<(String, Vec<u8>)>, String> {
         ImagesStopReason::Error => {
             return Err(format!(
                 "Image generation failed: {}",
-                answer.error_message.unwrap_or_else(|| "unknown error".into())
+                answer
+                    .error_message
+                    .unwrap_or_else(|| "unknown error".into())
             ));
         }
         ImagesStopReason::Stop => {}
@@ -326,9 +341,7 @@ fn decode(answer: AssistantImages) -> Result<Vec<(String, Vec<u8>)>, String> {
     for item in answer.output {
         match item {
             ImagesContent::Image(image) => {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(image.data.as_bytes())
-                    .map_err(|e| format!("Image generation failed: the image is not valid base64: {e}"))?;
+                let bytes = decode_base64_image(&image.data)?;
                 images.push((image.mime_type, bytes));
             }
             ImagesContent::Text(part) => text.push(part.text),
@@ -337,12 +350,23 @@ fn decode(answer: AssistantImages) -> Result<Vec<(String, Vec<u8>)>, String> {
     if images.is_empty() {
         let said = text.join(" ");
         return Err(if said.trim().is_empty() {
-            format!("Image generation failed: {} returned no image", answer.model)
+            format!(
+                "Image generation failed: {} returned no image",
+                answer.model
+            )
         } else {
-            format!("Image generation failed: {} returned no image: {said}", answer.model)
+            format!(
+                "Image generation failed: {} returned no image: {said}",
+                answer.model
+            )
         });
     }
     Ok(images)
+}
+
+fn decode_base64_image(data: &str) -> Result<Vec<u8>, String> {
+    ultron_encoding::base64::decode_standard(data)
+        .map_err(|e| format!("Image generation failed: the image is not valid base64: {e}"))
 }
 
 impl ApiModule for ImagesModule {
@@ -350,7 +374,7 @@ impl ApiModule for ImagesModule {
         &["images."]
     }
 
-    fn handle(&self, request: &Request<'_>) -> Result<Value, String> {
+    fn handle(&self, request: &Request<'_>) -> Result<JsonValue, String> {
         match request.kind {
             "images.generate" => self.generate(request),
             "images.models" => Ok(self.models()),

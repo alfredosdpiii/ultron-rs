@@ -3,13 +3,14 @@
 //! conflicts between them. Only read: nothing here writes to memorantado.
 
 use crate::backend::{MemorantadoBackend, MemorantadoOptions};
+use crate::json_ext::JsonExt;
 use crate::resolve::Endpoint;
 use blocking_http::Transport;
 use kernel::Signal;
 use kernel_apis::MemoryError;
-use serde_json::{Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use ultron_json::{JsonMap, JsonValue};
 
 /// A list request's deadline and the largest answer read.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,39 +45,64 @@ pub struct MemoryGraph {
 impl Endpoint {
     /// A client for [`MemorantadoBackend::project_graph`] (no scope: it lists the whole project), over `transport`
     /// (`None`: a real one).
-    pub fn graph_backend(&self, transport: Option<Arc<dyn Transport>>) -> Result<MemorantadoBackend, MemoryError> {
+    pub fn graph_backend(
+        &self,
+        transport: Option<Arc<dyn Transport>>,
+    ) -> Result<MemorantadoBackend, MemoryError> {
         MemorantadoBackend::new(MemorantadoOptions {
             timeout: TIMEOUT,
             max_response_bytes: MAX_BYTES,
             transport,
-            ..MemorantadoOptions::new(&self.url, &self.project, Map::new())
+            ..MemorantadoOptions::new(&self.url, &self.project, JsonMap::new())
         })
     }
 }
 
-fn parse_memory_item(item: &Value, default_status: &str) -> Option<(MemoryNode, Option<i64>)> {
-    let id = item["id"].as_i64()?;
-    let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+fn parse_memory_item(item: &JsonValue, default_status: &str) -> Option<(MemoryNode, Option<i64>)> {
+    let id = item.at("id").as_i64()?;
+    let text = |key: &str| item.at(key).as_str().unwrap_or_default().to_string();
     let node = MemoryNode {
         id,
-        key: item["key"].as_str().map(str::to_string),
+        key: item.at("key").as_str().map(str::to_string),
         kind: text("kind"),
         subject: text("subject"),
-        status: item["status"].as_str().unwrap_or(default_status).to_string(),
+        status: item.at("status").as_str().unwrap_or(default_status).to_string(),
         content: text("content").chars().take(CONTENT_CHARS).collect(),
-        tags: item["tags"]
+        tags: item
+            .at("tags")
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
+            .filter_map(JsonValue::as_str)
             .map(str::to_string)
             .collect(),
     };
-    Some((node, item["supersedesId"].as_i64()))
+    Some((node, item.at("supersedesId").as_i64()))
+}
+
+fn push_page_items(items: &[JsonValue], status: &str, graph: &mut MemoryGraph) -> bool {
+    for item in items {
+        let Some((node, older)) = parse_memory_item(item, status) else {
+            continue;
+        };
+        if let Some(older) = older {
+            graph.supersedes.push((node.id, older));
+        }
+        graph.memories.push(node);
+        if graph.memories.len() == MAX_MEMORIES {
+            return true;
+        }
+    }
+    false
 }
 
 impl MemorantadoBackend {
-    fn collect_status_memories(&self, status: &str, graph: &mut MemoryGraph, signal: &Signal) -> Result<bool, String> {
+    fn collect_status_memories(
+        &self,
+        status: &str,
+        graph: &mut MemoryGraph,
+        signal: &Signal,
+    ) -> Result<bool, String> {
         let mut offset = 0;
         loop {
             let query = [
@@ -86,19 +112,12 @@ impl MemorantadoBackend {
             ];
             let page = self
                 .call("GET", "/semantic-memories", &query, None, false, signal)?
-                .unwrap_or(Value::Null);
-            let items = page.as_array().ok_or("memorantado's memory list is not a list")?;
-            for item in items {
-                let Some((node, older)) = parse_memory_item(item, status) else {
-                    continue;
-                };
-                if let Some(older) = older {
-                    graph.supersedes.push((node.id, older));
-                }
-                graph.memories.push(node);
-                if graph.memories.len() == MAX_MEMORIES {
-                    return Ok(true);
-                }
+                .unwrap_or(JsonValue::Null);
+            let items = page
+                .as_array()
+                .ok_or("memorantado's memory list is not a list")?;
+            if push_page_items(items, status, graph) {
+                return Ok(true);
             }
             if items.len() < PAGE {
                 return Ok(false);
@@ -110,11 +129,14 @@ impl MemorantadoBackend {
     fn collect_conflicts(&self, graph: &mut MemoryGraph, signal: &Signal) -> Result<(), String> {
         let conflicts = self
             .call("GET", "/memory-conflicts", &[], None, false, signal)?
-            .unwrap_or(Value::Null);
+            .unwrap_or(JsonValue::Null);
         for conflict in conflicts.as_array().into_iter().flatten() {
-            if let (Some(a), Some(b)) = (conflict["memoryId"].as_i64(), conflict["conflictingId"].as_i64()) {
-                let reason = conflict["reason"].as_str().unwrap_or_default().to_string();
-                graph.conflicts.push((a, b, reason));
+            if let (Some(first_id), Some(second_id)) = (
+                conflict.at("memoryId").as_i64(),
+                conflict.at("conflictingId").as_i64(),
+            ) {
+                let reason = conflict.at("reason").as_str().unwrap_or_default().to_string();
+                graph.conflicts.push((first_id, second_id, reason));
             }
         }
         Ok(())

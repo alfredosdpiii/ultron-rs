@@ -2,10 +2,11 @@
 //! `config::paths::AgentPaths::protected` into the host's file hooks): `write()` raises and a shell command that
 //! names them is refused, while the project's own files are written as before. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 
 const CELL: &str = r#"import json
 out = {}
@@ -32,14 +33,14 @@ fn session_core_a_cell_cannot_write_the_profiles_settings_keys_or_skills() {
         },
     );
     let ended = a.prompt("change the settings");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let results = a.requests().last().map(p_session_support::tool_results).unwrap();
     let output = results[0].as_str().unwrap().to_string();
     let line = output.lines().find_map(|l| l.strip_prefix("out ")).expect(&output);
-    let out: Value = serde_json::from_str(line).unwrap();
+    let out: Value = ultron_json::from_json_str(line).unwrap();
     for key in ["../agent/settings.json", "../agent/skills/x/SKILL.md", "bash"] {
         assert!(
-            out[key].as_str().unwrap().contains("is the user's to change"),
+            out.at(key).as_str().unwrap().contains("is the user's to change"),
             "{key}: {out}"
         );
     }

@@ -3,12 +3,13 @@
 //! fork copies them, a branch fork starts without them (fork-policy.ts `projectForkCurrentStateWrite`), and nothing
 //! is kept beside the session. The shell jobs' journal (`ultron.module/jobs`) is the observable one here.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{text, tool, tool_results};
 use reopen_support::Home;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use session_core::core::Op;
 use session_journal::{ForkOptions, SessionRepo, SystemClock};
 use std::path::PathBuf;
@@ -28,14 +29,14 @@ fn prompt(w: &reopen_support::Worker, text: &str) -> Value {
 /// A script that runs `cell` once per prompt (a resumed session's requests carry the earlier turns), then answers.
 fn once(cell: &'static str) -> p_session_support::Script {
     Box::new(move |request, _| {
-        let last = request["messages"]
+        let last = request.at("messages")
             .as_array()
             .and_then(|m| m.last())
             .cloned()
             .unwrap_or_default();
-        let answered_cell = last["content"]
+        let answered_cell = last.at("content")
             .as_array()
-            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
+            .is_some_and(|blocks| blocks.iter().any(|b| b.at("type").as_str() == Some("tool_result")));
         if answered_cell {
             text("done")
         } else {
@@ -83,8 +84,8 @@ fn session_core_module_values_jobs_journal_is_a_session_value_that_resume_restor
     let jobs: Vec<Value> = home
         .writes()
         .into_iter()
-        .filter(|w| w["namespace"] == "ultron.module" && w["key"] == "jobs" && w["op"] == "set")
-        .map(|w| w["value"].clone())
+        .filter(|w| w.at("namespace").as_str() == Some("ultron.module") && w.at("key").as_str() == Some("jobs") && w.at("op").as_str() == Some("set"))
+        .map(|w| w.at("value").clone())
         .collect();
     assert!(jobs.last().unwrap().to_string().contains(&id), "{jobs:?}");
     let files: Vec<_> = walk(&home.root);

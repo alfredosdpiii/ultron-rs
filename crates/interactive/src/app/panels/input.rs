@@ -105,7 +105,7 @@ impl App {
             rlm_views::focus::FocusEvent::LoadTrace { key, trace_id } => self.send(LaneCommand::RlmInspect {
                 tag: format!("trace:{key}"),
                 request: "rlm.frames".into(),
-                payload: serde_json::json!({ "id": trace_id }),
+                payload: json!({ "id": trace_id }),
             }),
             _ => {}
         }
@@ -285,8 +285,8 @@ impl App {
             return;
         };
         let answer = match dialog.handle_input(data) {
-            DialogOutcome::Submit(value) => serde_json::json!({ "value": value }),
-            DialogOutcome::Cancel => serde_json::json!({ "cancelled": true }),
+            DialogOutcome::Submit(value) => json!({ "value": value }),
+            DialogOutcome::Cancel => json!({ "cancelled": true }),
             _ => return,
         };
         let id = id.clone();

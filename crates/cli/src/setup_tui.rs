@@ -17,9 +17,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 use theme::{Fg, Theme};
-use tui::KeybindingsManager;
+use tui::input::{Input, InputEvent};
+use tui::keybindings::KeybindingsManager;
+use tui::main_screen::MainScreen;
+use tui::select::{Loader, SelectEvent, SelectItem, SelectList};
 use tui::{Component, Text};
-use tui::{Loader, SelectEvent, SelectItem, SelectList};
 
 const MAX_VISIBLE: usize = 10;
 
@@ -34,13 +36,13 @@ enum Ev {
 
 enum LoginMsg {
     Event(LoginEvent),
-    Prompt(LoginPrompt, tokio::sync::oneshot::Sender<Option<String>>),
+    Prompt(LoginPrompt, ultron_async::channel::OneshotSender<Option<String>>),
     Done(Result<(), String>),
 }
 
 /// The setup screen: the main screen, the input it reads, and how it draws.
 struct Screen {
-    main: tui::MainScreen,
+    main: MainScreen,
     events: Receiver<Ev>,
     sender: Sender<Ev>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -73,7 +75,7 @@ impl Screen {
         });
         let settings = config::settings::SettingsManager::create(&env.cwd, &env.agent_dir(), false);
         Ok(Screen {
-            main: tui::MainScreen::start()?,
+            main: MainScreen::start()?,
             events,
             sender,
             stop,
@@ -120,7 +122,7 @@ struct SetupSelect {
     title: String,
     description: Option<String>,
     items: Vec<SelectItem>,
-    search: Option<tui::Input>,
+    search: Option<Input>,
     list: SelectList,
 }
 
@@ -136,7 +138,7 @@ impl SetupSelect {
             })
             .collect();
         let search = (items.len() > MAX_VISIBLE).then(|| {
-            let mut input = tui::Input::new(screen.keys.clone()).with_options(Some("Search: "), None, None, None);
+            let mut input = Input::new(screen.keys.clone()).with_options(Some("Search: "), None, None, None);
             input.focused = true;
             input
         });
@@ -179,7 +181,7 @@ impl SetupSelect {
         let filtered = if query.is_empty() {
             self.items.clone()
         } else {
-            tui::fuzzy_filter(&self.items, &query, |item| {
+            tui::fuzzy::fuzzy_filter(&self.items, &query, |item| {
                 format!("{} {}", item.label, item.description.clone().unwrap_or_default())
             })
         };
@@ -217,16 +219,16 @@ impl SetupSelect {
 struct SetupInput {
     title: String,
     options: InputOptions,
-    input: tui::Input,
+    input: Input,
     error: String,
 }
 
 impl SetupInput {
     fn new(screen: &Screen, title: &str, options: InputOptions) -> Self {
         let mut input = if options.secret {
-            tui::Input::new(screen.keys.clone()).with_options(None, None, None, Some("•"))
+            Input::new(screen.keys.clone()).with_options(None, None, None, Some("•"))
         } else {
-            tui::Input::new(screen.keys.clone())
+            Input::new(screen.keys.clone())
         };
         input.focused = true;
         if let Some(initial) = options.initial.as_deref().filter(|i| !i.is_empty()) {
@@ -247,14 +249,14 @@ impl SetupInput {
         }
         self.error.clear();
         match self.input.handle_input(data) {
-            Some(tui::InputEvent::Submit(value)) => {
+            Some(InputEvent::Submit(value)) => {
                 if let Some(problem) = self.options.validate.as_ref().and_then(|v| v(&value)) {
                     self.error = screen.theme.fg(Fg::Error, &problem);
                     return None;
                 }
                 Some(Some(value))
             }
-            Some(tui::InputEvent::Escape) => Some(None),
+            Some(InputEvent::Escape) => Some(None),
             None => None,
         }
     }
@@ -344,7 +346,7 @@ fn render_slot(slot: Slot, screen: &Screen, t: &Rc<Theme>, width: usize) -> Vec<
     }
 }
 
-fn save_auth_credential(env: &Env, provider: &str, credential: serde_json::Value) -> LoginOutcome {
+fn save_auth_credential(env: &Env, provider: &str, credential: ultron_json::JsonValue) -> LoginOutcome {
     let auth = config::paths::AgentPaths::new(env.agent_dir()).auth();
     match config::auth::AuthStorage::create(auth).modify(provider, |_| Some(credential)) {
         Ok(_) => LoginOutcome::Ok,
@@ -377,7 +379,7 @@ impl TuiSetupUi {
     }
 
     fn paint(&mut self, slot: Slot) {
-        let (width, _) = tui::MainScreen::size();
+        let (width, _) = MainScreen::size();
         let t = Rc::clone(&self.screen.theme);
         let mut lines = Text::new(&t.fg(Fg::Accent, &bold("Ultron setup")), 1, 0, None).render(width);
         for entry in &self.transcript {
@@ -491,7 +493,7 @@ impl TuiSetupUi {
                 }
                 DialogAction::Answer(key) => {
                     self.paint(Slot::Empty);
-                    let cred = serde_json::json!({"type": "api_key", "key": key});
+                    let cred = json!({"type": "api_key", "key": key});
                     return Ok(save_auth_credential(env, &option.id, cred));
                 }
                 DialogAction::None => {}
@@ -520,7 +522,7 @@ impl TuiSetupUi {
             signal.clone(),
             self.screen.sender.clone(),
         );
-        let mut pending: Option<tokio::sync::oneshot::Sender<Option<String>>> = None;
+        let mut pending: Option<ultron_async::channel::OneshotSender<Option<String>>> = None;
         loop {
             self.paint(Slot::Dialog(&mut dialog));
             match self.screen.next(Duration::from_millis(100)) {
@@ -556,7 +558,7 @@ fn handle_oauth_input(
     dialog: &mut LoginDialog,
     data: &str,
     signal: &AbortSignal,
-    pending: &mut Option<tokio::sync::oneshot::Sender<Option<String>>>,
+    pending: &mut Option<ultron_async::channel::OneshotSender<Option<String>>>,
 ) {
     match dialog_action_for(dialog, data) {
         DialogAction::Cancel => {
@@ -726,22 +728,31 @@ impl AuthInteraction for Interaction {
             if self.signal.aborted() || cancel.as_ref().is_some_and(AbortSignal::aborted) {
                 return Err(CANCELLED.into());
             }
-            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let (sender, receiver) = ultron_async::oneshot_channel();
             let _ = self.send.send(Ev::Login(LoginMsg::Prompt(view, sender)));
-            let cancelled = async {
+            let mut receiver = std::pin::pin!(receiver);
+            let mut sig_cancel = std::pin::pin!(self.signal.cancelled());
+            let mut opt_cancel = std::pin::pin!(async {
                 match &cancel {
                     Some(cancel) => cancel.cancelled().await,
                     None => std::future::pending().await,
                 }
-            };
-            tokio::select! {
-                answer = receiver => match answer {
-                    Ok(Some(answer)) => Ok(answer),
-                    _ => Err(CANCELLED.into()),
-                },
-                () = self.signal.cancelled() => Err(CANCELLED.into()),
-                () = cancelled => Err(CANCELLED.into()),
-            }
+            });
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                use std::task::Poll;
+                if let Poll::Ready(answer) = receiver.as_mut().poll(cx) {
+                    return Poll::Ready(match answer {
+                        Some(Some(answer)) => Ok(answer),
+                        _ => Err(CANCELLED.into()),
+                    });
+                }
+                if sig_cancel.as_mut().poll(cx).is_ready() || opt_cancel.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(CANCELLED.into()));
+                }
+                Poll::Pending
+            })
+            .await
         })
     }
 
@@ -788,11 +799,7 @@ fn start_oauth(env: Env, provider: String, reach: String, signal: AbortSignal, s
             let options = crate::tui_login::options(&env);
             let oauth = session_core::stored_auth::oauth_handler_with(&env, &provider, &options)
                 .ok_or_else(|| format!("{provider} does not support oauth login"))?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
-            let credential = runtime.block_on(oauth.login(&interaction))?;
+            let credential = ultron_async::block_on(oauth.login(&interaction))?;
             if signal.aborted() {
                 return Err(CANCELLED.into());
             }
@@ -806,7 +813,7 @@ fn start_oauth(env: Env, provider: String, reach: String, signal: AbortSignal, s
 }
 
 fn render_startup_selector(screen: &Screen, title: &str, options: &[&str], index: usize) -> Vec<String> {
-    let (width, _) = tui::MainScreen::size();
+    let (width, _) = MainScreen::size();
     let t = Rc::clone(&screen.theme);
     let mut lines = vec![border(&t, width), String::new()];
     lines.extend(Text::new(&t.fg(Fg::Accent, &bold(title)), 1, 0, None).render(width));

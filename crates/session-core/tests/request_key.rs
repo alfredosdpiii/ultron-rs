@@ -4,14 +4,15 @@
 //! provider), then the models.json `apiKey`, then the environment. Private temp profiles with fake keys and an
 //! injected environment: nothing reads the real environment, the real profile or the network.
 
-use serde_json::Value;
+use crate::common::JsonExt;
+use ultron_json::JsonValue as Value;
 use session_core::lane;
 use session_core::{ModelFlags, RunEnv};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-fn env(dir: &Path, vars: &serde_json::Map<String, Value>) -> RunEnv {
+fn env(dir: &Path, vars: &ultron_json::JsonMap) -> RunEnv {
     let agent = dir.join("agent");
     std::fs::create_dir_all(&agent).unwrap();
     let mut map: HashMap<String, String> = vars
@@ -32,27 +33,27 @@ fn env(dir: &Path, vars: &serde_json::Map<String, Value>) -> RunEnv {
 
 #[test]
 fn session_core_request_key_matches_typescript_resolution_order() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("../fixtures/request-key.json")).expect("fixture parses");
+    let cases: Vec<Value> = ultron_json::from_json_str(include_str!("../fixtures/request-key.json")).expect("fixture parses");
     assert_eq!(cases.len(), 24);
     for case in &cases {
-        let name = case["name"].as_str().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let env = env(dir.path(), case["env"].as_object().unwrap());
+        let name = case.at("name").as_str().unwrap();
+        let dir = crate::common::tempdir().unwrap();
+        let env = env(dir.path(), case.at("env").as_object().unwrap());
         let agent = env.agent_dir();
-        if case["models"].is_object() {
-            let models = serde_json::json!({"providers": case["models"]});
+        if case.at("models").is_object() {
+            let models = json!({"providers": case.at("models")});
             std::fs::write(agent.join("models.json"), models.to_string()).unwrap();
         }
-        match &case["auth"] {
+        match case.at("auth") {
             Value::Null => {}
             Value::String(raw) => std::fs::write(agent.join("auth.json"), raw).unwrap(),
             auth => std::fs::write(agent.join("auth.json"), auth.to_string()).unwrap(),
         }
         let flags = ModelFlags {
-            api_key: case["apiKeyFlag"].as_str().map(str::to_string),
+            api_key: case.at("apiKeyFlag").as_str().map(str::to_string),
             ..ModelFlags::default()
         };
-        let provider = case["provider"].as_str().unwrap();
+        let provider = case.at("provider").as_str().unwrap();
         let got = lane::request_key(&flags, &env, provider);
         match case.get("error").and_then(Value::as_str) {
             // JSON parse messages are the parser's own; the request fails with the store's prefix either way.
@@ -63,7 +64,7 @@ fn session_core_request_key_matches_typescript_resolution_order() {
                 assert!(got.starts_with(&prefix), "{name}: {got}");
             }
             Some(error) => assert_eq!(got, Err(error.to_string()), "{name}"),
-            None => assert_eq!(got, Ok(case["apiKey"].as_str().map(str::to_string)), "{name}"),
+            None => assert_eq!(got, Ok(case.at("apiKey").as_str().map(str::to_string)), "{name}"),
         }
     }
 }
@@ -71,8 +72,8 @@ fn session_core_request_key_matches_typescript_resolution_order() {
 /// `api_key` (what every lane request uses) is `request_key` without its error: the stored key reaches lanes.
 #[test]
 fn session_core_request_key_stored_key_reaches_lane_api_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = env(dir.path(), &serde_json::Map::new());
+    let dir = crate::common::tempdir().unwrap();
+    let env = env(dir.path(), &ultron_json::JsonMap::new());
     std::fs::write(
         env.agent_dir().join("auth.json"),
         r#"{"anthropic": {"type": "api_key", "key": "sk-stored-fake"}}"#,

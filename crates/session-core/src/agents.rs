@@ -2,10 +2,11 @@
 //! jobs and the REPL tool calls the calling lane may see (the root lane all of them, another lane its own), bounded,
 //! for the TUI's graph view (its job and tool nodes).
 
-use serde_json::{Map, Value, json};
+use crate::json_ext::JsonExt;
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 /// `statusExtras(caller)`: `{jobs, toolCalls}` for `lane`.
-pub fn status_extras(host: &host::Host, tool_calls: &kernel_apis::ToolCalls, lane: &str) -> Map<String, Value> {
+pub fn status_extras(host: &host::Host, tool_calls: &kernel_apis::ToolCalls, lane: &str) -> Map {
     let jobs: Vec<Value> = host
         .job_records(lane)
         .into_iter()
@@ -27,7 +28,7 @@ pub fn status_extras(host: &host::Host, tool_calls: &kernel_apis::ToolCalls, lan
     let calls: Vec<Value> = tool_calls
         .list()
         .into_iter()
-        .filter(|call| lane == session_journal::run::MAIN_LANE || call["lane"] == lane)
+        .filter(|call| lane == session_journal::run::MAIN_LANE || call.at("lane").as_str() == Some(lane))
         .take(40)
         .map(|call| {
             let mut out = Map::new();

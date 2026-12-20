@@ -3,11 +3,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use ultron_json::{
+    expect_object, to_json_string_pretty, JsonDecode, JsonDecodeError, JsonEncode, JsonMap,
+    JsonValue,
+};
 
 use crate::index_store::{self, Snapshot};
 use crate::log::{EventLog, SessionLogReader};
-use crate::types::{Event, Result, SearchHit, SessionSummary};
+use crate::types::{decode_json_bytes, Event, Result, SearchHit, SessionSummary};
 
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
@@ -38,9 +41,36 @@ pub(crate) struct Directory {
     pub(crate) total_tokens: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 struct ManifestFile {
     summaries: HashMap<String, String>,
+}
+
+impl JsonEncode for ManifestFile {
+    fn to_json(&self) -> JsonValue {
+        let mut summaries = JsonMap::new();
+        for (key, summary) in &self.summaries {
+            summaries.insert(key.clone(), summary.to_json());
+        }
+        let mut root = JsonMap::new();
+        root.insert(String::from("summaries"), JsonValue::Object(summaries));
+        JsonValue::Object(root)
+    }
+}
+
+impl JsonDecode for ManifestFile {
+    fn from_json(value: &JsonValue) -> std::result::Result<Self, JsonDecodeError> {
+        let root = expect_object(value)?;
+        let summaries_val = root
+            .get("summaries")
+            .ok_or_else(|| JsonDecodeError::new("missing required field 'summaries'"))?;
+        let object = expect_object(summaries_val)?;
+        let mut summaries = HashMap::with_capacity(object.len());
+        for (key, summary) in object.iter() {
+            summaries.insert(key.clone(), String::from_json(summary)?);
+        }
+        Ok(Self { summaries })
+    }
 }
 
 /// L1 BM25 index: postings of saved docs stay in the on-disk `index.v2` snapshot, postings of docs indexed since live
@@ -74,7 +104,11 @@ impl SearchIndex {
     pub(crate) fn load_snapshot(&mut self) -> Result<bool> {
         let loaded = match Snapshot::open(&self.snapshot_path, &self.custom_summaries) {
             Some(found) => Some(found),
-            None => index_store::import_legacy(&self.legacy_path, &self.snapshot_path, &self.custom_summaries)?,
+            None => index_store::import_legacy(
+                &self.legacy_path,
+                &self.snapshot_path,
+                &self.custom_summaries,
+            )?,
         };
         let Some((dir, snapshot)) = loaded else {
             return Ok(false);
@@ -92,7 +126,12 @@ impl SearchIndex {
 
     /// Like `save_snapshot`, then reads postings from the new file and drops the delta.
     pub(crate) fn save_and_adopt_snapshot(&mut self) -> Result<()> {
-        let snapshot = index_store::save(&self.snapshot_path, &self.dir, self.snapshot.as_ref(), &self.delta)?;
+        let snapshot = index_store::save(
+            &self.snapshot_path,
+            &self.dir,
+            self.snapshot.as_ref(),
+            &self.delta,
+        )?;
         self.snapshot = Some(snapshot);
         self.delta = HashMap::new();
         Ok(())
@@ -151,18 +190,19 @@ impl SearchIndex {
     }
 
     pub(crate) fn set_session_summary_unflushed(&mut self, session_id: &str, summary: String) {
-        self.custom_summaries.insert(session_id.to_string(), summary.clone());
         if let Some(entry) = self.dir.sessions.get_mut(session_id) {
-            entry.summary = Some(summary);
+            entry.summary = Some(summary.clone());
         }
+
+        self.custom_summaries.insert(session_id.to_string(), summary);
     }
 
     pub(crate) fn flush_manifest(&self) -> Result<()> {
         let file = ManifestFile {
             summaries: self.custom_summaries.clone(),
         };
-        let encoded = serde_json::to_vec_pretty(&file)?;
-        jsrt::fs::atomic_write(&self.manifest_path, &encoded)?;
+        let encoded = to_json_string_pretty(&file);
+        jsrt::fs::atomic_write(&self.manifest_path, encoded.as_bytes())?;
         Ok(())
     }
 
@@ -192,7 +232,13 @@ impl SearchIndex {
         results
     }
 
-    pub(crate) fn search(&self, log: &EventLog, query: &str, scope: Option<&str>, limit: usize) -> Vec<SearchHit> {
+    pub(crate) fn search(
+        &self,
+        log: &EventLog,
+        query: &str,
+        scope: Option<&str>,
+        limit: usize,
+    ) -> Vec<SearchHit> {
         let query_terms = unique_terms(query);
         if query_terms.is_empty() || self.dir.docs.is_empty() || limit == 0 {
             return Vec::new();
@@ -334,7 +380,7 @@ fn load_manifest(path: &Path) -> Result<HashMap<String, String>> {
         return Ok(HashMap::new());
     }
     let bytes = fs::read(path)?;
-    let parsed: ManifestFile = serde_json::from_slice(&bytes)?;
+    let parsed: ManifestFile = decode_json_bytes(&bytes)?;
     Ok(parsed.summaries)
 }
 

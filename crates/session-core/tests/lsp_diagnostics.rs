@@ -2,9 +2,10 @@
 //! with errors, a clean one and an unwatched one says, through the host's before-write check; how a missing or
 //! broken server is found through mise; and what a server that is slow, loading or dead costs the write.
 
+use crate::common::JsonExt;
 use host::Guard;
 use host::file_hooks::FileHooks;
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::lsp::{LspGuard, Report};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ const FAKE: &str = include_str!("lsp_fake_server.py");
 const MISE: &str = "#!/bin/sh\necho \"cwd=$(pwd) auto_install=$MISE_EXEC_AUTO_INSTALL yes=$MISE_YES $*\" >> \"$FAKE_MISE_LOG\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nPATH=\"$FAKE_MISE_TOOLS:$PATH\" exec \"$@\"\n";
 
 struct Project {
-    _tmp: tempfile::TempDir,
+    _tmp: crate::common::TempDir,
     root: PathBuf,
     bin: PathBuf,
     tools: PathBuf,
@@ -43,7 +44,7 @@ fn executable(path: &Path, text: &str) {
 impl Project {
     /// A Git repository with a Python project in it, and an empty directory first on its PATH.
     fn new() -> Project {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::common::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let root = base.join("repo");
         std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -103,8 +104,8 @@ impl Project {
 
 fn notes(hooks: &FileHooks, file: &str, content: &str) -> Vec<String> {
     let verdict = hooks.before_write("main", file, content);
-    assert_eq!(verdict["blocked"], false, "{verdict}");
-    verdict["notes"]
+    assert_eq!(verdict.at("blocked").as_bool(), Some(false), "{verdict}");
+    verdict.at("notes")
         .as_array()
         .unwrap()
         .iter()

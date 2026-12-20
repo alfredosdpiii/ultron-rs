@@ -3,7 +3,7 @@
 //! read back through the product's own stores, and result scrubbing. Nothing here runs unless `ULTRON_LIVE_EVAL=1`.
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::path::{Path, PathBuf};
 
 /// `ULTRON_LIVE_EVAL=1`: the only switch that lets a live test spend provider calls.
@@ -65,14 +65,14 @@ pub fn split_model(model: &str) -> (String, String) {
 /// One isolated run: private agent (holding only the profile's `models.json`), project, sessions and server
 /// directories under one temp root that is removed on drop.
 pub struct LiveInstall {
-    pub root: tempfile::TempDir,
+    pub root: crate::common::temp::TempDir,
     /// Strings that must never reach a recorded result: the copied provider keys.
     secrets: Vec<String>,
 }
 
 impl LiveInstall {
     pub fn new(prefix: &str) -> LiveInstall {
-        let root = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
+        let root = crate::common::temp::Builder::new().prefix(prefix).tempdir().unwrap();
         let mut install = LiveInstall {
             root,
             secrets: Vec::new(),
@@ -83,7 +83,7 @@ impl LiveInstall {
         let source = profile().join("models.json");
         if source.exists() {
             std::fs::copy(&source, install.agent().join("models.json")).unwrap();
-            let models: Value = serde_json::from_str(&std::fs::read_to_string(&source).unwrap()).unwrap_or(Value::Null);
+            let models: Value = ultron_json::parse(&std::fs::read_to_string(&source).unwrap()).unwrap_or(Value::Null);
             install.secrets = keys(&models);
         }
         install
@@ -173,7 +173,7 @@ impl LiveInstall {
 pub fn scrub(text: &str) -> String {
     let models: Value = std::fs::read_to_string(profile().join("models.json"))
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| ultron_json::parse(&text).ok())
         .unwrap_or(Value::Null);
     scrub_with(text, &keys(&models))
 }

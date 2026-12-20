@@ -17,7 +17,7 @@ use crate::self_cmd::{SelfCommand, shell_command};
 use crate::{Ctx, UsageError};
 use config::providers::CLAUDE_CODE_DEFAULT_MODEL;
 use jsrt::string::shell_quote;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +100,7 @@ pub(crate) fn format_launch_command(bin: &str, args: &[String], env: &[(String, 
     format!("{env_prefix}{command}")
 }
 
-pub(crate) fn env_json_map(env: &[(String, String)]) -> Map<String, Value> {
+pub(crate) fn env_json_map(env: &[(String, String)]) -> Map {
     env.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()
 }
 
@@ -306,23 +306,27 @@ fn build_claude_settings(input: &LaunchInput, wake_hooks: bool) -> String {
     let mut settings = Map::new();
     settings.insert("permissions".into(), json!({"allow": [CLAUDE_RLM_TOOL]}));
     if input.options.hooks {
+        use crate::json_ext::JsonExt;
         let mut hooks = json!({});
         for event in SESSION_HOOKS {
-            hooks[event.claude_event()] = json!([hook(event)]);
+            hooks.set(event.claude_event(), json!([hook(event)]));
         }
         if crate::guide::wakes(input.var, wake_hooks) {
             let wait = HookEvent::WaitEvents;
-            hooks[wait.claude_event()] = json!([{"matcher": CLAUDE_RLM_TOOL, "hooks": [{
-                "type": "command",
-                "command": command(wait),
-                "async": true,
-                "asyncRewake": true,
-                "timeout": wait.timeout_secs(),
-            }]}]);
+            hooks.set(
+                wait.claude_event(),
+                json!([{"matcher": CLAUDE_RLM_TOOL, "hooks": [{
+                    "type": "command",
+                    "command": command(wait),
+                    "async": true,
+                    "asyncRewake": true,
+                    "timeout": wait.timeout_secs(),
+                }]}]),
+            );
         }
         if herdr::detect(input.var, None).is_some() {
             for event in HERDR_HOOKS {
-                hooks[event.claude_event()] = json!([hook(event)]);
+                hooks.set(event.claude_event(), json!([hook(event)]));
             }
         }
         settings.insert("hooks".into(), hooks);
@@ -445,7 +449,7 @@ fn require_claude(var: &dyn Fn(&str) -> Option<String>) -> Result<(String, BTree
     if !missing.is_empty() {
         return Err(format!(
             "{claude}{} lacks {}; update Claude Code (`claude update`).",
-            version.map_or_default(|v| format!(" {v}")),
+            version.map_or_else(String::new, |v| format!(" {v}")),
             missing.join(", ")
         ));
     }
@@ -486,7 +490,9 @@ fn print_claude_config(
     let mut system_prompt = Map::new();
     system_prompt.insert("chars".into(), launch.prompt_chars.into());
     if let Value::Object(described) = describe_prompt_resources(resources) {
-        system_prompt.extend(described);
+        for (k, v) in described {
+            system_prompt.insert(k, v);
+        }
     }
     let printed = json!({
         "claude": claude,
@@ -498,12 +504,7 @@ fn print_claude_config(
         "systemPrompt": system_prompt,
         "command": format_launch_command(claude, &launch.args, &launch.env),
     });
-    writeln!(
-        out,
-        "{}",
-        serde_json::to_string_pretty(&printed).expect("JSON values serialize")
-    )
-    .map_err(|e| e.to_string())?;
+    writeln!(out, "{}", ultron_json::stringify_pretty(&printed)).map_err(|e| e.to_string())?;
     Ok(0)
 }
 
@@ -639,11 +640,11 @@ pub(crate) fn open_watch_pane(
     err: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     if watch && var("TMUX").is_some_and(|v| !v.is_empty()) {
-        let _ = std::process::Command::new("tmux")
+        let _ = proc_shim::command::Command::new("tmux")
             .args(["split-window", "-h", "-d", watch_command])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdin(proc_shim::command::Stdio::null())
+            .stdout(proc_shim::command::Stdio::null())
+            .stderr(proc_shim::command::Stdio::null())
             .status();
         return Ok(());
     }
@@ -651,12 +652,12 @@ pub(crate) fn open_watch_pane(
         let mut watch_argv = vec![self_cmd.command.clone()];
         watch_argv.extend(self_cmd.args.iter().cloned());
         watch_argv.extend(["watch".into(), "--socket".into(), socket.to_string()]);
-        let argv_json = serde_json::to_string(&watch_argv).expect("argv serializes");
-        let opened = std::process::Command::new("herdr-app")
+        let argv_json = ultron_json::to_json_string(&watch_argv);
+        let opened = proc_shim::command::Command::new("herdr-app")
             .args(["do", "terminal.open", "--place", "right", "--argv", &argv_json])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdin(proc_shim::command::Stdio::null())
+            .stdout(proc_shim::command::Stdio::null())
+            .stderr(proc_shim::command::Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
         if opened {
@@ -697,7 +698,6 @@ fn remove_cleanup_paths(paths: &[&Path]) {
 /// Replace this process with the target CLI (so Ctrl-C and the exit status are its own), after starting a detached
 /// helper that removes the session's temporary paths once this process id is gone. Returns only when exec fails.
 pub(crate) fn exec_with_cleanup(spec: &ExecSpec<'_>, cleanup: &[&Path], err: &mut dyn std::io::Write) -> i32 {
-    use std::os::unix::process::CommandExt;
     let pid = std::process::id().to_string();
     let mut shell_args = vec![
         "-c".to_string(),
@@ -706,18 +706,26 @@ pub(crate) fn exec_with_cleanup(spec: &ExecSpec<'_>, cleanup: &[&Path], err: &mu
         pid,
     ];
     shell_args.extend(cleanup.iter().map(|path| path.display().to_string()));
-    let _ = std::process::Command::new("/bin/sh")
+    let _ = proc_shim::command::Command::new("/bin/sh")
         .args(&shell_args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
+        .stdout(proc_shim::command::Stdio::null())
+        .stderr(proc_shim::command::Stdio::null())
         .process_group(0)
         .spawn();
-    let error = std::process::Command::new(spec.program)
+    match proc_shim::command::Command::new(spec.program)
         .args(spec.args)
         .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .exec();
-    remove_cleanup_paths(cleanup);
-    let _ = writeln!(err, "{}: {error}", spec.label);
-    1
+        .status()
+    {
+        Ok(status) => {
+            remove_cleanup_paths(cleanup);
+            status.code().unwrap_or(1)
+        }
+        Err(error) => {
+            remove_cleanup_paths(cleanup);
+            let _ = writeln!(err, "{}: {error}", spec.label);
+            1
+        }
+    }
 }

@@ -6,25 +6,29 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ai::{
-    AssistantContent, AssistantMessage, AssistantMessageEvent, Cost, DeferredHandle, Message, Model, ModelCost,
-    StopReason, TextContent, ThinkingContent, ToolCall, TranscriptContext, Usage, UserContent, UserMessageContent,
+use ai_types::{
+    AssistantContent, AssistantMessage, AssistantMessageEvent, Cost, DeferredHandle, Message,
+    Model, ModelCost, StopReason, TextContent, ThinkingContent, ToolCall, TranscriptContext, Usage,
+    UserContent, UserMessageContent,
 };
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 
 use super::models::{Models, StreamRequest};
 use crate::scheduler::cancel::lock;
 use crate::scheduler::{Cancel, Result};
 
+type ResponseClosure = Arc<
+    dyn Fn(&TranscriptContext, &StreamRequest, &Cancel) -> Result<AssistantMessage> + Send + Sync,
+>;
+
 /// A response function: the request's context and options, and the provider state.
-pub type FauxFactory =
-    Arc<dyn Fn(&TranscriptContext, &StreamRequest, &Cancel) -> Result<AssistantMessage> + Send + Sync>;
+pub type FauxFactory = ResponseClosure;
 
 /// One queued response.
 #[derive(Clone)]
 pub enum FauxStep {
     Message(Box<AssistantMessage>),
-    Factory(FauxFactory),
+    Factory(ResponseClosure),
 }
 
 impl From<AssistantMessage> for FauxStep {
@@ -35,7 +39,10 @@ impl From<AssistantMessage> for FauxStep {
 
 impl FauxStep {
     pub fn factory(
-        factory: impl Fn(&TranscriptContext, &StreamRequest, &Cancel) -> Result<AssistantMessage> + Send + Sync + 'static,
+        factory: impl Fn(&TranscriptContext, &StreamRequest, &Cancel) -> Result<AssistantMessage>
+        + Send
+        + Sync
+        + 'static,
     ) -> FauxStep {
         FauxStep::Factory(Arc::new(factory))
     }
@@ -141,7 +148,7 @@ pub fn error_message(text: &str) -> AssistantMessage {
 /// A call of the REPL tool with `code`.
 pub fn rlm_call(code: &str, id: &str) -> AssistantMessage {
     message(
-        vec![tool_call("rlm", serde_json::json!({ "code": code }), id)],
+        vec![tool_call("rlm", json!({ "code": code }), id)],
         StopReason::ToolUse,
     )
 }
@@ -158,7 +165,9 @@ fn user_blocks(blocks: &[UserContent]) -> String {
         .iter()
         .map(|block| match block {
             UserContent::Text(text) => text.text.clone(),
-            UserContent::Image(image) => format!("[image:{}:{}]", image.mime_type, image.data.len()),
+            UserContent::Image(image) => {
+                format!("[image:{}:{}]", image.mime_type, image.data.len())
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -179,12 +188,12 @@ fn assistant_text(content: &[AssistantContent]) -> String {
 fn message_text(message: &Message) -> String {
     match message {
         Message::System(system) => {
-            let mut parts = vec![ai::transcript::system_message_text(system)];
+            let mut parts = vec![ai_types::transcript::system_message_text(system)];
             for tool in system.tools_removed.iter().flatten() {
-                parts.push(format!("tool-:{}", serde_json::to_string(tool).unwrap_or_default()));
+                parts.push(format!("tool-:{}", ultron_json::to_json_string(tool)));
             }
             for tool in system.tools_added.iter().flatten() {
-                parts.push(format!("tool+:{}", serde_json::to_string(tool).unwrap_or_default()));
+                parts.push(format!("tool+:{}", ultron_json::to_json_string(tool)));
             }
             parts
                 .into_iter()
@@ -222,8 +231,11 @@ fn with_usage(mut message: AssistantMessage, context: &TranscriptContext) -> Ass
         .iter()
         .map(|message| format!("{}:{}", role(message), message_text(message)))
         .collect();
-    let length: usize =
-        prompt.iter().map(|part| part.encode_utf16().count()).sum::<usize>() + prompt.len().saturating_sub(1) * 2;
+    let length: usize = prompt
+        .iter()
+        .map(|part| part.encode_utf16().count())
+        .sum::<usize>()
+        + prompt.len().saturating_sub(1) * 2;
     let input = length.div_ceil(4) as u64;
     let output = estimate(&assistant_text(&message.content));
     message.usage = Usage {
@@ -332,7 +344,10 @@ impl Faux {
         if characters.is_empty() {
             return vec![String::new()];
         }
-        characters.chunks(size).map(|chunk| chunk.iter().collect()).collect()
+        characters
+            .chunks(size)
+            .map(|chunk| chunk.iter().collect())
+            .collect()
     }
 
     fn pace(&self, chunk: &str, signal: &Cancel) {
@@ -362,10 +377,12 @@ impl Faux {
         signal: &Cancel,
         on_event: &mut (dyn FnMut(&AssistantMessageEvent) + Send),
     ) -> bool {
-        partial.content.push(AssistantContent::Thinking(ThinkingContent {
-            thinking: String::new(),
-            ..thinking.clone()
-        }));
+        partial
+            .content
+            .push(AssistantContent::Thinking(ThinkingContent {
+                thinking: String::new(),
+                ..thinking.clone()
+            }));
         on_event(&AssistantMessageEvent::ThinkingStart {
             content_index: index,
             partial: partial.clone(),
@@ -476,7 +493,9 @@ impl Faux {
             AssistantContent::Thinking(thinking) => {
                 self.stream_thinking_block(index, thinking, partial, signal, on_event)
             }
-            AssistantContent::Text(text) => self.stream_text_block(index, text, partial, signal, on_event),
+            AssistantContent::Text(text) => {
+                self.stream_text_block(index, text, partial, signal, on_event)
+            }
             AssistantContent::ToolCall(call) => {
                 self.stream_tool_call_block(index, call, block, partial, signal, on_event)
             }
@@ -502,7 +521,9 @@ impl Faux {
             partial: partial.clone(),
         });
         for (index, block) in message.content.iter().enumerate() {
-            if signal.is_cancelled() || !self.stream_block(index, block, &mut partial, signal, on_event) {
+            if signal.is_cancelled()
+                || !self.stream_block(index, block, &mut partial, signal, on_event)
+            {
                 return Faux::emit_aborted(&partial, on_event);
             }
         }
@@ -524,6 +545,77 @@ impl Faux {
         message.timestamp = jsrt::date::now_ms();
         with_usage(message, context)
     }
+
+    fn enqueue_deferred(
+        &self,
+        model: &Model,
+        step: FauxStep,
+        context: &TranscriptContext,
+        request: &StreamRequest,
+    ) -> AssistantMessage {
+        let mut state = lock(&self.state);
+        state.next_id += 1;
+        let handle = DeferredHandle {
+            provider: model.provider.clone(),
+            model_id: model.id.clone(),
+            api: model.api.clone(),
+            id: format!("deferred:{}", state.next_id),
+            expires_at: None,
+            poll_after_ms: self.options.poll_after_ms,
+            data: None,
+        };
+        let entry = Deferred {
+            handle: handle.clone(),
+            step,
+            context: context.clone(),
+            request: request.clone(),
+            pending_fetches: self.options.pending_fetches,
+            cancelled: false,
+            last: None,
+        };
+        state.deferred.insert(handle.id.clone(), entry);
+        AssistantMessage {
+            deferred: Some(handle),
+            timestamp: jsrt::date::now_ms(),
+            ..message(Vec::new(), StopReason::Deferred)
+        }
+    }
+
+    fn claim_deferred_fetch(&self, handle: &DeferredHandle) -> DeferredFetch {
+        let mut state = lock(&self.state);
+        state.deferred_fetch_count += 1;
+        let Some(entry) = state.deferred.get_mut(&handle.id) else {
+            return DeferredFetch::Immediate(Box::new(error_message(&format!(
+                "Unknown faux deferred response: {}",
+                handle.id
+            ))));
+        };
+        if entry.cancelled {
+            return DeferredFetch::Immediate(Box::new(error_message(&format!(
+                "Faux deferred response was cancelled: {}",
+                handle.id
+            ))));
+        }
+        if entry.pending_fetches > 0 {
+            entry.pending_fetches -= 1;
+            return DeferredFetch::Immediate(Box::new(AssistantMessage {
+                deferred: Some(entry.handle.clone()),
+                timestamp: jsrt::date::now_ms(),
+                ..message(Vec::new(), StopReason::Deferred)
+            }));
+        }
+        if let Some(last) = &entry.last {
+            return DeferredFetch::Immediate(Box::new(last.clone()));
+        }
+        let mut request = entry.request.clone();
+        request.options.remove("deferred");
+        DeferredFetch::Ready(entry.step.clone(), entry.context.clone(), request)
+    }
+}
+
+enum DeferredFetch {
+    Immediate(Box<AssistantMessage>),
+    Ready(FauxStep, TranscriptContext, StreamRequest),
 }
 
 impl Models for Faux {
@@ -553,38 +645,12 @@ impl Models for Faux {
             });
             return Ok(message);
         };
-        if request.options.get("deferred").is_some_and(|deferred| deferred == true) {
-            let handle = {
-                let mut state = lock(&self.state);
-                state.next_id += 1;
-                let handle = DeferredHandle {
-                    provider: model.provider.clone(),
-                    model_id: model.id.clone(),
-                    api: model.api.clone(),
-                    id: format!("deferred:{}", state.next_id),
-                    expires_at: None,
-                    poll_after_ms: self.options.poll_after_ms,
-                    data: None,
-                };
-                state.deferred.insert(
-                    handle.id.clone(),
-                    Deferred {
-                        handle: handle.clone(),
-                        step,
-                        context: context.clone(),
-                        request: request.clone(),
-                        pending_fetches: self.options.pending_fetches,
-                        cancelled: false,
-                        last: None,
-                    },
-                );
-                handle
-            };
-            let deferred = AssistantMessage {
-                deferred: Some(handle),
-                timestamp: jsrt::date::now_ms(),
-                ..message(Vec::new(), StopReason::Deferred)
-            };
+        if request
+            .options
+            .get("deferred")
+            .is_some_and(|deferred| deferred.as_bool() == Some(true))
+        {
+            let deferred = self.enqueue_deferred(model, step, context, request);
             return Ok(self.stream_deltas(deferred, signal, on_event));
         }
         let message = match self.resolve(&step, context, request, signal) {
@@ -599,33 +665,15 @@ impl Models for Faux {
         Ok(self.stream_deltas(message, signal, on_event))
     }
 
-    fn fetch_deferred(&self, _model: &Model, handle: &DeferredHandle, signal: &Cancel) -> Result<AssistantMessage> {
-        let (step, context, request) = {
-            let mut state = lock(&self.state);
-            state.deferred_fetch_count += 1;
-            let Some(entry) = state.deferred.get_mut(&handle.id) else {
-                return Ok(error_message(&format!("Unknown faux deferred response: {}", handle.id)));
-            };
-            if entry.cancelled {
-                return Ok(error_message(&format!(
-                    "Faux deferred response was cancelled: {}",
-                    handle.id
-                )));
-            }
-            if entry.pending_fetches > 0 {
-                entry.pending_fetches -= 1;
-                return Ok(AssistantMessage {
-                    deferred: Some(entry.handle.clone()),
-                    timestamp: jsrt::date::now_ms(),
-                    ..message(Vec::new(), StopReason::Deferred)
-                });
-            }
-            if let Some(last) = &entry.last {
-                return Ok(last.clone());
-            }
-            let mut request = entry.request.clone();
-            request.options.remove("deferred");
-            (entry.step.clone(), entry.context.clone(), request)
+    fn fetch_deferred(
+        &self,
+        _model: &Model,
+        handle: &DeferredHandle,
+        signal: &Cancel,
+    ) -> Result<AssistantMessage> {
+        let (step, context, request) = match self.claim_deferred_fetch(handle) {
+            DeferredFetch::Ready(step, context, request) => (step, context, request),
+            DeferredFetch::Immediate(reply) => return Ok(*reply),
         };
         let resolved = self
             .resolve(&step, &context, &request, signal)
@@ -636,7 +684,12 @@ impl Models for Faux {
         Ok(resolved)
     }
 
-    fn cancel_deferred(&self, _model: &Model, handle: &DeferredHandle, _signal: &Cancel) -> Result<()> {
+    fn cancel_deferred(
+        &self,
+        _model: &Model,
+        handle: &DeferredHandle,
+        _signal: &Cancel,
+    ) -> Result<()> {
         let mut state = lock(&self.state);
         state.cancelled_deferred.push(handle.clone());
         if let Some(entry) = state.deferred.get_mut(&handle.id) {

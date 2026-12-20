@@ -1,4 +1,5 @@
 use super::*;
+use crate::json_ext::JsonExt;
 
 impl Agents {
     /// `finish`: the first terminal result wins; nothing is published until the journal commits it.
@@ -13,7 +14,11 @@ impl Agents {
                 if !task.finishing {
                     break;
                 }
-                state = self.inner.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+                state = self
+                    .inner
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
             if let Some(task) = state.task_mut(id) {
                 task.finishing = true;
@@ -50,7 +55,7 @@ impl Agents {
         owner_lane: String,
         closed: bool,
     ) -> Result<Value, String> {
-        let status = settlement_status(result["status"].as_str());
+        let status = settlement_status(result.at("status").as_str());
         self.settle_task(&mut state, id, status);
         let task = state.task(id).ok_or("Unknown Ultron task")?;
         let record = public_record(&task.record);
@@ -77,13 +82,13 @@ impl Agents {
 
     /// The terminal transition of a task this caller is finishing.
     pub(super) fn commit(&self, id: &str, result: Value) -> Result<Value, String> {
-        let terminal = match result["status"].as_str() {
+        let terminal = match result.at("status").as_str() {
             Some("succeeded") => "completed",
             Some(other) => other,
             None => "failed",
         }
         .to_string();
-        let meant = settlement_status(result["status"].as_str());
+        let meant = settlement_status(result.at("status").as_str());
         let mut state = self.state();
         let committed = state.journal.transition(id, &terminal, Some(result));
         let now = self.now();
@@ -96,7 +101,7 @@ impl Agents {
             if let Some(task) = state.task_mut(id) {
                 task.record = record.clone();
             }
-            record["result"].clone()
+            record.at("result").clone()
         });
         let Some(task) = state.task_mut(id) else {
             return Err("Unknown Ultron task".into());
@@ -179,7 +184,9 @@ impl Agents {
             && let Some(reason) = signal.reason()
         {
             if !cancel_task {
-                return Ok(Some(Err(format!("Waiting for {id} was cancelled: {reason}"))));
+                return Ok(Some(Err(format!(
+                    "Waiting for {id} was cancelled: {reason}"
+                ))));
             }
             if !*cancelled_task {
                 *cancelled_task = true;
@@ -191,7 +198,11 @@ impl Agents {
 
     /// Waits for a task's terminal result. `cell`: the requesting cell; when it is cancelled the wait ends with an
     /// error (`cancel_task`: and the task is cancelled first, as an invoke's own task is).
-    pub(super) fn wait_outcome(&self, id: &str, cell: Option<(&Signal, bool)>) -> Result<Value, String> {
+    pub(super) fn wait_outcome(
+        &self,
+        id: &str,
+        cell: Option<(&Signal, bool)>,
+    ) -> Result<Value, String> {
         let listener = cell.and_then(|(signal, _)| {
             let inner = self.inner.clone();
             let id = signal.on_abort(move |_| {
@@ -209,7 +220,9 @@ impl Agents {
         let mut cancelled_task = false;
         let outcome = loop {
             let was_cancelled = cancelled_task;
-            if let Some(outcome) = self.poll_wait_outcome(&mut state, id, cell, &mut cancelled_task)? {
+            if let Some(outcome) =
+                self.poll_wait_outcome(&mut state, id, cell, &mut cancelled_task)?
+            {
                 break outcome;
             }
             if cancelled_task && !was_cancelled {
@@ -218,7 +231,11 @@ impl Agents {
                 state = self.state();
                 continue;
             }
-            state = self.inner.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = self
+                .inner
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
         };
         if let Some(task) = state.task_mut(id) {
             task.waiters -= 1;
@@ -235,14 +252,15 @@ impl Agents {
         let Some(caller) = caller else {
             return true;
         };
-        let mut current = records.iter().find(|r| r["id"] == id);
+        let mut current = records.iter().find(|r| r.at("id").as_str() == Some(id));
         while let Some(record) = current {
-            if record["id"] == caller {
+            if record.at("id").as_str() == Some(caller) {
                 return true;
             }
-            current = record["parentId"]
+            current = record
+                .at("parentId")
                 .as_str()
-                .and_then(|parent| records.iter().find(|r| r["id"] == parent));
+                .and_then(|parent| records.iter().find(|r| r.at("id").as_str() == Some(parent)));
         }
         false
     }
@@ -292,15 +310,25 @@ impl Agents {
     }
 
     pub(super) fn record(&self, id: &str) -> Value {
-        self.state().task(id).map_or(Value::Null, |t| t.record.clone())
+        self.state()
+            .task(id)
+            .map_or(Value::Null, |t| t.record.clone())
     }
 
     /// The result of a task this request admitted (or found by its key): awaited when live, else as stored.
-    pub(super) fn result_of(&self, id: &str, cell: Option<(&Signal, bool)>) -> Result<Value, String> {
+    pub(super) fn result_of(
+        &self,
+        id: &str,
+        cell: Option<(&Signal, bool)>,
+    ) -> Result<Value, String> {
         if self.is_live(id) {
             return self.wait_outcome(id, cell);
         }
-        Ok(self.record(id).get("result").cloned().unwrap_or(Value::Null))
+        Ok(self
+            .record(id)
+            .get("result")
+            .cloned()
+            .unwrap_or(Value::Null))
     }
 }
 

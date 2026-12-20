@@ -3,6 +3,8 @@
 //! this test binary re-runs itself as the holder.
 #![allow(clippy::disallowed_methods, reason = "tests may use the system temp directory")]
 
+mod common;
+
 use daemon::owner::{OwnerError, OwnerLock, owner_path, recorded_owner};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -27,7 +29,7 @@ fn daemon_owner_holder_process() {
 
 #[test]
 fn daemon_owner_second_claimant_is_refused_with_the_owner_pid() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let target = dir.path().join("s.jsonl");
     let first = OwnerLock::acquire(&target, GRACE).unwrap();
     assert_eq!(first.path(), owner_path(&target));
@@ -45,7 +47,7 @@ fn daemon_owner_second_claimant_is_refused_with_the_owner_pid() {
 
 #[test]
 fn daemon_owner_dead_owner_lock_is_adopted() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::tempdir().unwrap();
     let target = dir.path().join("s.jsonl");
     let mut holder = Command::new(std::env::current_exe().unwrap())
         .args([

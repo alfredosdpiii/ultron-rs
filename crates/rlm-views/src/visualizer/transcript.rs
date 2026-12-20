@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use super::{CellStatus, RlmClock, RlmRootCell, RlmTurn, one_line};
 
@@ -27,7 +27,10 @@ pub struct TranscriptView<'a> {
 
 impl<'a> TranscriptView<'a> {
     /// From transcript entries (`{message, timestamp?}`); `running` is the open operation's tools.
-    pub fn from_entries(entries: &'a [Value], running: Option<Vec<RunningTool>>) -> TranscriptView<'a> {
+    pub fn from_entries(
+        entries: &'a [Value],
+        running: Option<Vec<RunningTool>>,
+    ) -> TranscriptView<'a> {
         TranscriptView {
             entries,
             bare: false,
@@ -36,7 +39,10 @@ impl<'a> TranscriptView<'a> {
     }
 
     /// From the TUI's Pi messages; `running` is the open operation's tools.
-    pub fn from_messages(messages: &'a [Value], running: Option<Vec<RunningTool>>) -> TranscriptView<'a> {
+    pub fn from_messages(
+        messages: &'a [Value],
+        running: Option<Vec<RunningTool>>,
+    ) -> TranscriptView<'a> {
         TranscriptView {
             entries: messages,
             bare: true,
@@ -50,7 +56,11 @@ impl<'a> TranscriptView<'a> {
 
     fn message(&self, index: usize) -> &'a Value {
         let entry = &self.entries[index];
-        if self.bare { entry } else { &entry["message"] }
+        if self.bare {
+            entry
+        } else {
+            entry.get("message").unwrap_or(&Value::Null)
+        }
     }
 
     /// The entry's own timestamp (a bare message has none).
@@ -58,22 +68,29 @@ impl<'a> TranscriptView<'a> {
         if self.bare {
             &Value::Null
         } else {
-            &self.entries[index]["timestamp"]
+            self.entries[index].get("timestamp").unwrap_or(&Value::Null)
         }
     }
 }
 
+fn str_eq(value: &Value, key: &str, expected: &str) -> bool {
+    value.get(key).and_then(Value::as_str) == Some(expected)
+}
+
 fn code_of(args: &Value) -> String {
-    args["code"].as_str().unwrap_or("").to_string()
+    args.get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn text_of(result: &Value) -> Option<String> {
-    let content = result["content"].as_array()?;
+    let content = result.get("content").and_then(Value::as_array)?;
     let text: String = content
         .iter()
-        .map(|p| {
-            if p["type"] == "text" {
-                p["text"].as_str().unwrap_or("")
+        .map(|part| {
+            if str_eq(part, "type", "text") {
+                part.get("text").and_then(Value::as_str).unwrap_or("")
             } else {
                 ""
             }
@@ -92,25 +109,39 @@ fn tool_cell_status(active: bool, is_error: bool) -> CellStatus {
     }
 }
 
-fn find_tool_call_code(view: &TranscriptView<'_>, before: usize, id: &str) -> (String, Option<f64>) {
+fn find_tool_call_code(
+    view: &TranscriptView<'_>,
+    before: usize,
+    id: &str,
+) -> (String, Option<f64>) {
     for back in (0..before).rev() {
         let assistant = view.message(back);
-        if assistant["role"] != "assistant" {
+        if !str_eq(assistant, "role", "assistant") {
             continue;
         }
-        let Some(content) = assistant["content"].as_array() else {
+        let Some(content) = assistant.get("content").and_then(Value::as_array) else {
             continue;
         };
-        let Some(call) = content.iter().find(|p| p["type"] == "toolCall" && p["id"] == id) else {
+        let Some(call) = content
+            .iter()
+            .find(|part| str_eq(part, "type", "toolCall") && str_eq(part, "id", id))
+        else {
             continue;
         };
-        return (code_of(&call["arguments"]), assistant["timestamp"].as_f64());
+        return (
+            code_of(call.get("arguments").unwrap_or(&Value::Null)),
+            assistant.get("timestamp").and_then(Value::as_f64),
+        );
     }
     (String::new(), None)
 }
 
 /// The current or last root `rlm` cell.
-pub fn extract_root_cell(view: Option<&TranscriptView<'_>>, clock: &mut RlmClock, now: f64) -> Option<RlmRootCell> {
+pub fn extract_root_cell(
+    view: Option<&TranscriptView<'_>>,
+    clock: &mut RlmClock,
+    now: f64,
+) -> Option<RlmRootCell> {
     let view = view?;
     let running = view
         .running_tools
@@ -130,20 +161,23 @@ pub fn extract_root_cell(view: Option<&TranscriptView<'_>>, clock: &mut RlmClock
     }
     for index in (0..view.len()).rev() {
         let message = view.message(index);
-        if message["role"] != "toolResult" || message["toolName"] != "rlm" {
+        if !str_eq(message, "role", "toolResult") || !str_eq(message, "toolName", "rlm") {
             continue;
         }
-        let Some(id) = message["toolCallId"].as_str() else {
+        let Some(id) = message.get("toolCallId").and_then(Value::as_str) else {
             continue;
         };
         let (code, started) = find_tool_call_code(view, index, id);
         let observed = clock.mark(&format!("cell:{id}"), false, now, None);
+        let is_error = message.get("isError").and_then(Value::as_bool) == Some(true);
         return Some(RlmRootCell {
             tool_call_id: id.to_string(),
             code,
-            status: tool_cell_status(false, message["isError"] == true),
+            status: tool_cell_status(false, is_error),
             started_at: observed.started_at.or(started),
-            ended_at: observed.ended_at.or(message["timestamp"].as_f64()),
+            ended_at: observed
+                .ended_at
+                .or_else(|| message.get("timestamp").and_then(Value::as_f64)),
             output: text_of(message),
         });
     }
@@ -152,13 +186,13 @@ pub fn extract_root_cell(view: Option<&TranscriptView<'_>>, clock: &mut RlmClock
 
 fn user_turn_at(view: &TranscriptView<'_>, start: usize) -> RlmTurn {
     let message = view.message(start);
-    let text = match &message["content"] {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
+    let text = match message.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
             .iter()
-            .map(|p| {
-                if p["type"] == "text" {
-                    p["text"].as_str().unwrap_or("")
+            .map(|part| {
+                if str_eq(part, "type", "text") {
+                    part.get("text").and_then(Value::as_str).unwrap_or("")
                 } else {
                     ""
                 }
@@ -170,7 +204,7 @@ fn user_turn_at(view: &TranscriptView<'_>, start: usize) -> RlmTurn {
     let at = if view.timestamp(start).is_number() {
         view.timestamp(start).as_f64()
     } else {
-        message["timestamp"].as_f64()
+        message.get("timestamp").and_then(Value::as_f64)
     };
     RlmTurn {
         started_at: at,
@@ -192,43 +226,48 @@ fn collect_message_cells(
     order: &mut Vec<String>,
     cells: &mut HashMap<String, RlmRootCell>,
 ) {
-    if message["role"] == "assistant"
-        && let Some(content) = message["content"].as_array()
+    if str_eq(message, "role", "assistant")
+        && let Some(content) = message.get("content").and_then(Value::as_array)
     {
         for part in content {
-            if part["type"] != "toolCall" || part["name"] != "rlm" {
+            if !str_eq(part, "type", "toolCall") || !str_eq(part, "name", "rlm") {
                 continue;
             }
-            let Some(id) = part["id"].as_str() else { continue };
+            let Some(id) = part.get("id").and_then(Value::as_str) else {
+                continue;
+            };
             let observed = clock.mark(&format!("cell:{id}"), false, now, None);
-            put_cell(
-                order,
-                cells,
-                RlmRootCell {
-                    tool_call_id: id.to_string(),
-                    code: code_of(&part["arguments"]),
-                    status: CellStatus::Running,
-                    started_at: observed.started_at.or(message["timestamp"].as_f64()),
-                    ended_at: None,
-                    output: None,
-                },
-            );
+            let fallback_start = message.get("timestamp").and_then(Value::as_f64);
+            let cell = RlmRootCell {
+                tool_call_id: id.to_string(),
+                code: code_of(part.get("arguments").unwrap_or(&Value::Null)),
+                status: CellStatus::Running,
+                started_at: observed.started_at.or(fallback_start),
+                ended_at: None,
+                output: None,
+            };
+            put_cell(order, cells, cell);
         }
-    } else if message["role"] == "toolResult"
-        && message["toolName"] == "rlm"
-        && let Some(id) = message["toolCallId"].as_str()
+    } else if str_eq(message, "role", "toolResult")
+        && str_eq(message, "toolName", "rlm")
+        && let Some(id) = message.get("toolCallId").and_then(Value::as_str)
     {
         let known = cells.get(id).cloned();
         let observed = clock.mark(&format!("cell:{id}"), false, now, None);
+        let is_error = message.get("isError").and_then(Value::as_bool) == Some(true);
         put_cell(
             order,
             cells,
             RlmRootCell {
                 tool_call_id: id.to_string(),
-                code: known.as_ref().map_or_default(|c| c.code.clone()),
-                status: tool_cell_status(false, message["isError"] == true),
+                code: known
+                    .as_ref()
+                    .map_or_else(String::new, |c| c.code.clone()),
+                status: tool_cell_status(false, is_error),
                 started_at: known.and_then(|c| c.started_at),
-                ended_at: observed.ended_at.or(message["timestamp"].as_f64()),
+                ended_at: observed
+                    .ended_at
+                    .or_else(|| message.get("timestamp").and_then(Value::as_f64)),
                 output: text_of(message),
             },
         );
@@ -255,7 +294,7 @@ fn collect_running_tool_cell(
         RlmRootCell {
             tool_call_id: tool.tool_call_id.clone(),
             code: if code.is_empty() {
-                known.as_ref().map_or_default(|c| c.code.clone())
+                known.as_ref().map_or_else(String::new, |c| c.code.clone())
             } else {
                 code
             },
@@ -274,8 +313,10 @@ pub fn extract_turn(
     now: f64,
     max_cells: usize,
 ) -> (Option<RlmTurn>, Vec<RlmRootCell>) {
-    let Some(view) = view else { return (None, Vec::new()) };
-    let start = (0..view.len()).rposition(|i| view.message(i)["role"] == "user");
+    let Some(view) = view else {
+        return (None, Vec::new());
+    };
+    let start = (0..view.len()).rposition(|i| str_eq(view.message(i), "role", "user"));
     let turn = start.map(|start| user_turn_at(view, start));
     let mut order: Vec<String> = Vec::new();
     let mut cells: HashMap<String, RlmRootCell> = HashMap::new();

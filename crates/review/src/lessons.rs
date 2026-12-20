@@ -7,8 +7,8 @@ use hindsight::{HindsightBackend, HindsightOptions, Transport};
 use kernel::Signal;
 use kernel_apis::MemoryError;
 use kernel_apis::memory::MemoryBackend;
-use serde_json::json;
 use std::sync::Arc;
+use ultron_json::{JsonMap, JsonNumber, JsonValue};
 
 const BANK: &str = "ultron-autoreview";
 const GUIDE_QUERY: &str = "Which findings does this repository's team accept and which do they reject? Name the \
@@ -32,8 +32,12 @@ impl HindsightLessons {
         now: Box<dyn Fn() -> i64 + Send + Sync>,
         transport: Option<Arc<dyn Transport>>,
     ) -> Result<Self, MemoryError> {
-        let tags = json!({"project": ["ultron:autoreview:project:bank"]});
-        let mut options = HindsightOptions::new(base_url, BANK, tags.as_object().cloned().unwrap_or_default());
+        let mut tags = JsonMap::new();
+        tags.insert(
+            "project".into(),
+            JsonValue::Array(vec![JsonValue::String("ultron:autoreview:project:bank".into())]),
+        );
+        let mut options = HindsightOptions::new(base_url, BANK, tags);
         options.ensure_bank = true;
         options.transport = transport;
         Ok(Self {
@@ -51,21 +55,37 @@ impl HindsightLessons {
         let signal = Signal::new();
         let model = self.backend.mental_model(&id, &signal)?;
         if model.is_null() {
-            let request = json!({
-                "id": id, "name": format!("Autoreview lessons for {repo}"),
-                "source_query": format!("{GUIDE_QUERY} The repository is {repo}."),
-                "tags": [format!("ultron:autoreview:project:{identity}")], "max_tokens": 1024,
-                "trigger": {
-                    "refresh_after_consolidation": true, "min_refresh_interval_seconds": 3600, "mode": "delta",
-                    "budget": "low", "tags_match": "any_strict",
-                },
-            });
-            self.backend.create_mental_model(&request, &signal)?;
+            let mut trigger = JsonMap::new();
+            trigger.insert("refresh_after_consolidation".into(), JsonValue::Bool(true));
+            trigger.insert(
+                "min_refresh_interval_seconds".into(),
+                JsonValue::Number(JsonNumber::from_i64(3600)),
+            );
+            trigger.insert("mode".into(), JsonValue::String("delta".into()));
+            trigger.insert("budget".into(), JsonValue::String("low".into()));
+            trigger.insert("tags_match".into(), JsonValue::String("any_strict".into()));
+
+            let mut request_map = JsonMap::new();
+            request_map.insert("id".into(), JsonValue::String(id));
+            request_map.insert("name".into(), JsonValue::String(format!("Autoreview lessons for {repo}")));
+            request_map.insert(
+                "source_query".into(),
+                JsonValue::String(format!("{GUIDE_QUERY} The repository is {repo}.")),
+            );
+            request_map.insert(
+                "tags".into(),
+                JsonValue::Array(vec![JsonValue::String(format!("ultron:autoreview:project:{identity}"))]),
+            );
+            request_map.insert("max_tokens".into(), JsonValue::Number(JsonNumber::from_i64(1024)));
+            request_map.insert("trigger".into(), JsonValue::Object(trigger));
+
+            self.backend
+                .create_mental_model(&JsonValue::Object(request_map), &signal)?;
             return Ok(None);
         }
         Ok(model
             .get("content")
-            .and_then(serde_json::Value::as_str)
+            .and_then(JsonValue::as_str)
             .map(str::trim)
             .filter(|content| !content.is_empty())
             .map(str::to_string))
@@ -118,19 +138,30 @@ impl HindsightLessons {
         for (document_id, content) in items {
             let operation =
                 jsrt::hash::sha256_hex(format!("{document_id}:{}", (self.now)()).as_bytes())[..32].to_string();
-            let request = json!({
-                "async": true,
-                "operation_id": operation,
-                "items": [{
-                    "content": content,
-                    "document_id": document_id,
-                    "tags": [tag],
-                    "observation_scopes": [[tag]],
-                    "update_mode": "replace",
-                    "metadata": {"ultron_operation": operation, "ultron_evidence_class": "tool_evidence"},
-                }],
-            });
-            self.backend.retain_items(&request, &signal)?;
+            let mut metadata = JsonMap::new();
+            metadata.insert("ultron_operation".into(), JsonValue::String(operation.clone()));
+            metadata.insert(
+                "ultron_evidence_class".into(),
+                JsonValue::String("tool_evidence".into()),
+            );
+
+            let mut item = JsonMap::new();
+            item.insert("content".into(), JsonValue::String(content));
+            item.insert("document_id".into(), JsonValue::String(document_id));
+            item.insert("tags".into(), JsonValue::Array(vec![JsonValue::String(tag.clone())]));
+            item.insert(
+                "observation_scopes".into(),
+                JsonValue::Array(vec![JsonValue::Array(vec![JsonValue::String(tag.clone())])]),
+            );
+            item.insert("update_mode".into(), JsonValue::String("replace".into()));
+            item.insert("metadata".into(), JsonValue::Object(metadata));
+
+            let mut request_map = JsonMap::new();
+            request_map.insert("async".into(), JsonValue::Bool(true));
+            request_map.insert("operation_id".into(), JsonValue::String(operation));
+            request_map.insert("items".into(), JsonValue::Array(vec![JsonValue::Object(item)]));
+
+            self.backend.retain_items(&JsonValue::Object(request_map), &signal)?;
         }
         Ok(())
     }

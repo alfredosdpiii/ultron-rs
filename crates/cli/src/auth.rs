@@ -10,9 +10,10 @@
 //! exists (`claudeCodeCliAuth`, found on the run's PATH without running it). Not ported: extension providers (Pi
 //! extensions are not supported by ultron-rs).
 
+use crate::json_ext::JsonExt;
 use crate::Env;
 use crate::args::{Args, parse_args};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -561,10 +562,10 @@ fn write_check_outcome(
             return 2;
         }
     };
-    let status = result["status"].as_str().unwrap_or_default().to_string();
+    let status = result.at("status").as_str().unwrap_or_default().to_string();
     let output = if command.json {
         if let Some(c) = &credential {
-            result["credentials"] = Value::String(c.clone());
+            result.set("credentials", Value::String(c.clone()));
         }
         jsrt::json::stringify(&result)
     } else {

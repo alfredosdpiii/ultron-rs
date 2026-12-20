@@ -2,7 +2,7 @@
 //! `{text, cwd, timestamp}` per submitted prompt. Up/Down browse this project's prompts first, then other
 //! projects'. Appends are written on a background thread so submitting never waits on the disk.
 
-use serde_json::{Value, json};
+use crate::json_ext::JsonExt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -49,7 +49,7 @@ fn read_tail(path: &Path) -> std::io::Result<String> {
     file.read_to_end(&mut bytes)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if start > 0 {
-        text = text.split_once('\n').map_or_default(|x| x.1.to_string());
+        text = text.split_once('\n').map_or_else(Default::default, |x| x.1.to_string());
     }
     Ok(text)
 }
@@ -117,14 +117,14 @@ impl PromptHistoryStore {
         let mut entries = Vec::new();
         if let Some(text) = self.path.as_deref().and_then(|p| read_tail(p).ok()) {
             for line in text.split('\n').filter(|l| !l.trim().is_empty()) {
-                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                let Ok(value) = ultron_json::parse(line) else {
                     continue;
                 };
-                let Some(text) = value["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+                let Some(text) = value.at("text").as_str().map(str::trim).filter(|t| !t.is_empty()) else {
                     continue;
                 };
-                let cwd = value["cwd"].as_str().unwrap_or("").to_string();
-                let timestamp = value["timestamp"].as_f64().unwrap_or(0.0) as i64;
+                let cwd = value.at("cwd").as_str().unwrap_or("").to_string();
+                let timestamp = value.at("timestamp").as_f64().unwrap_or(0.0) as i64;
                 entries.push((text.to_string(), cwd, timestamp));
             }
         }

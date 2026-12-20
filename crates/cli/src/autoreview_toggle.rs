@@ -4,7 +4,7 @@
 //! loop and the service then review nothing), stops the service and removes its file. Alone: the status.
 
 use interactive::lane::{AutoreviewRequest, LaneEvent};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 use crate::Env;
 use crate::autoreview_cli::user_service;
@@ -22,9 +22,9 @@ pub type Runner<'a> = &'a dyn Fn(&str, &[&str]) -> Result<Ran, String>;
 
 /// The real runner: the command with no stdin, its output captured.
 pub fn run_command(command: &str, args: &[&str]) -> Result<Ran, String> {
-    let output = std::process::Command::new(command)
+    let output = proc_shim::command::Command::new(command)
         .args(args)
-        .stdin(std::process::Stdio::null())
+        .stdin(proc_shim::command::Stdio::null())
         .output()
         .map_err(|error| error.to_string())?;
     Ok(Ran {
@@ -68,7 +68,7 @@ fn status_event(
     let accounts: Vec<&str> = saved
         .get("accounts")
         .and_then(Value::as_array)
-        .map_or_default(|accounts| accounts.iter().filter_map(Value::as_str).collect());
+        .map_or_else(Default::default, |accounts| accounts.iter().filter_map(Value::as_str).collect());
     let reviewing_as = if accounts.is_empty() {
         "every logged-in gh account".to_string()
     } else {

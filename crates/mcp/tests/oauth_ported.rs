@@ -1,22 +1,19 @@
-//! Ported from packages/coding-agent/test/mcp-oauth-refresh.test.ts and mcp-oauth-store.test.ts with their literal
-//! expectations, against fixtures/fake_oauth_server.py (the port of test/suite/mcp-oauth-server.ts). Stores sharing
-//! the credential file and lock directory stand in for separate processes, as there.
+//! Ported from packages/coding-agent/test/mcp-oauth-refresh.test.ts and mcp-oauth-store.test.ts
+//! with their literal expectations, against fixtures/fake_oauth_server.py.
 
+use crate::common::{http_get_text, http_post_json, json_obj, parse_json, python, tempdir};
 use mcp::CancelToken;
 use mcp::http::{AuthProvider, Unauthorized};
 use mcp::oauth::signin::{OAuthAuth, OAuthSettings, SignInPrompt, sign_in};
 use mcp::oauth::store::CredentialStore;
 use mcp::oauth::{Challenge, OAuthError};
-use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-fn python() -> String {
-    kernel::env::python(|name| std::env::var(name).ok())
-}
+use ultron_encoding::Url;
+use ultron_json::JsonValue;
 
 struct Server {
     child: Child,
@@ -48,19 +45,18 @@ impl Server {
     }
 
     fn log(&self) -> Vec<String> {
-        let text = reqwest::blocking::get(format!("{}/__log", self.origin))
+        let text = http_get_text(&format!("{}/__log", self.origin)).unwrap();
+        parse_json(&text)
+            .as_array()
             .unwrap()
-            .text()
-            .unwrap();
-        serde_json::from_str(&text).unwrap()
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(String::from)
+            .collect()
     }
 
     fn expire_access_tokens(&self) {
-        reqwest::blocking::Client::new()
-            .post(format!("{}/__expire", self.origin))
-            .body("{}")
-            .send()
-            .unwrap();
+        http_post_json(&format!("{}/__expire", self.origin), "{}").unwrap();
     }
 }
 
@@ -82,14 +78,17 @@ impl SignInPrompt for Browser {
         self.opened.lock().unwrap().push(url.to_string());
         let url = url.to_string();
         std::thread::spawn(move || {
-            let _ = reqwest::blocking::get(url);
+            let _ = http_get_text(&url);
         });
     }
 
     fn prompt_for_redirect_url(&self, cancel: &CancelToken) -> Option<String> {
         let start = Instant::now();
         while !cancel.is_cancelled() {
-            assert!(start.elapsed() < Duration::from_secs(120), "the sign-in never ended");
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "the sign-in never ended"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         None
@@ -133,42 +132,46 @@ fn rejected(server: &Server, token: &str) -> Unauthorized {
 fn lock_entries(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "lock"))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
         .collect()
 }
 
 #[test]
-fn mcp_oauth_refreshes_once_when_several_processes_find_the_same_token_rejected() {
+fn refreshes_once_across_processes() {
     let server = Server::start(&[]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     signed_in(&server, dir.path());
     server.expire_access_tokens();
+
     let processes = [
         provider(&server, dir.path()),
         provider(&server, dir.path()),
         provider(&server, dir.path()),
     ];
-    // The server rotates refresh tokens: a second refresh with refresh-1 would fail with invalid_grant.
     std::thread::scope(|scope| {
         for process in &processes {
             let context = rejected(&server, "access-1");
             scope.spawn(move || process.on_unauthorized(&context).unwrap());
         }
     });
-    let refreshes = server.log().iter().filter(|e| e.starts_with("token refresh ")).count();
+
+    let refreshes = server
+        .log()
+        .iter()
+        .filter(|line| line.starts_with("token refresh "))
+        .count();
     assert_eq!(refreshes, 1);
     for process in &processes {
         assert_eq!(process.token().unwrap().as_deref(), Some("access-2"));
     }
-    // The locks are released.
     assert_eq!(lock_entries(dir.path()), Vec::<PathBuf>::new());
 }
 
 #[test]
-fn mcp_oauth_waits_for_a_running_refresh_to_save_the_new_tokens() {
+fn waits_for_running_refresh() {
     let server = Server::start(&[]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     signed_in(&server, dir.path());
     server.expire_access_tokens();
     let auth = provider(&server, dir.path());
@@ -178,13 +181,19 @@ fn mcp_oauth_waits_for_a_running_refresh_to_save_the_new_tokens() {
         .load()
         .unwrap()
         .unwrap();
-    assert_eq!(state["tokens"]["access_token"], "access-2");
+    assert_eq!(
+        state
+            .get("tokens")
+            .and_then(|tokens| tokens.get("access_token"))
+            .and_then(JsonValue::as_str),
+        Some("access-2")
+    );
 }
 
 #[test]
-fn mcp_oauth_rejects_an_authorization_response_from_another_issuer() {
+fn rejects_wrong_issuer_response() {
     let server = Server::start(&["--iss", "https://attacker.example"]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let error = sign_in(
         &server.url(),
         &store(dir.path()).for_server("test", &server.url()),
@@ -203,28 +212,37 @@ fn mcp_oauth_rejects_an_authorization_response_from_another_issuer() {
 }
 
 #[test]
-fn mcp_oauth_keeps_the_granted_scope_when_the_server_asks_for_more() {
+fn step_up_keeps_granted_scope() {
     let server = Server::start(&[]);
-    let dir = tempfile::tempdir().unwrap();
-    let store = store(dir.path()).for_server("test", &server.url());
+    let dir = tempdir();
+    let srv_store = store(dir.path()).for_server("test", &server.url());
     let browser = Browser::default();
     let sign_in_with = |challenge: Challenge| {
         sign_in(
             &server.url(),
-            &store,
+            &srv_store,
             &OAuthSettings::default(),
             Some(&challenge),
             &browser,
         )
         .unwrap();
     };
+
     sign_in_with(Challenge {
         scope: Some("issues:read".into()),
         ..Challenge::default()
     });
-    // The token response names no scope, so the grant has the requested one.
-    assert_eq!(store.load().unwrap().unwrap()["tokens"]["scope"], "issues:read");
-    // The step-up challenge lists only the missing scope; requesting just that would lose issues:read.
+    assert_eq!(
+        srv_store
+            .load()
+            .unwrap()
+            .unwrap()
+            .get("tokens")
+            .and_then(|tokens| tokens.get("scope"))
+            .and_then(JsonValue::as_str),
+        Some("issues:read")
+    );
+
     sign_in_with(Challenge {
         error: Some("insufficient_scope".into()),
         scope: Some("issues:write".into()),
@@ -235,12 +253,13 @@ fn mcp_oauth_keeps_the_granted_scope_when_the_server_asks_for_more() {
         .lock()
         .unwrap()
         .iter()
-        .map(|u| {
-            url::Url::parse(u)
+        .map(|raw| {
+            Url::parse(raw)
                 .unwrap()
                 .query_pairs()
-                .find(|(k, _)| k == "scope")
-                .map(|(_, v)| v.into_owned())
+                .into_iter()
+                .find(|(key, _)| key == "scope")
+                .map(|(_, val)| val)
         })
         .collect();
     assert_eq!(
@@ -251,15 +270,21 @@ fn mcp_oauth_keeps_the_granted_scope_when_the_server_asks_for_more() {
         ]
     );
     assert_eq!(
-        store.load().unwrap().unwrap()["tokens"]["scope"],
-        "issues:read issues:write"
+        srv_store
+            .load()
+            .unwrap()
+            .unwrap()
+            .get("tokens")
+            .and_then(|tokens| tokens.get("scope"))
+            .and_then(JsonValue::as_str),
+        Some("issues:read issues:write")
     );
 }
 
 #[test]
-fn mcp_oauth_uses_the_configured_authorization_server_metadata_url() {
+fn uses_configured_metadata_url() {
     let server = Server::start(&[]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let settings = OAuthSettings {
         auth_server_metadata_url: Some(format!("{}/missing", server.origin)),
         ..OAuthSettings::default()
@@ -281,9 +306,9 @@ fn mcp_oauth_uses_the_configured_authorization_server_metadata_url() {
 }
 
 #[test]
-fn mcp_oauth_an_insufficient_scope_challenge_needs_sign_in() {
+fn insufficient_scope_needs_sign_in() {
     let server = Server::start(&[]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let auth = provider(&server, dir.path());
     let context = Unauthorized {
         status: 403,
@@ -292,93 +317,161 @@ fn mcp_oauth_an_insufficient_scope_challenge_needs_sign_in() {
         token: Some("access-1".into()),
     };
     let error = auth.on_unauthorized(&context).unwrap_err();
-    assert_eq!(error.to_string(), OAuthError::AuthorizationRequired.to_string());
+    assert_eq!(
+        error.to_string(),
+        OAuthError::AuthorizationRequired.to_string()
+    );
 }
 
 const SERVER_URL: &str = "https://mcp.example.com/mcp";
 
-fn state(access_token: &str) -> Value {
-    json!({ "serverUrl": SERVER_URL, "tokens": { "access_token": access_token, "token_type": "Bearer" } })
+fn state(access_token: &str) -> JsonValue {
+    json_obj([
+        ("serverUrl", JsonValue::from(SERVER_URL)),
+        (
+            "tokens",
+            json_obj([
+                ("access_token", JsonValue::from(access_token)),
+                ("token_type", JsonValue::from("Bearer")),
+            ]),
+        ),
+    ])
 }
 
 fn stored_keys(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("mcp-auth.json")).unwrap();
-    let value: Value = serde_json::from_str(&text).unwrap();
+    let value = parse_json(&text);
     value.as_object().unwrap().keys().cloned().collect()
 }
 
 #[test]
-fn mcp_oauth_store_keeps_separate_credentials_for_servers_sharing_a_url() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store(dir.path());
-    store.for_server("work", SERVER_URL).save(&state("work-token")).unwrap();
-    store
+fn store_separates_shared_url() {
+    let dir = tempdir();
+    let cred_store = store(dir.path());
+    cred_store
+        .for_server("work", SERVER_URL)
+        .save(&state("work-token"))
+        .unwrap();
+    cred_store
         .for_server("personal", SERVER_URL)
         .save(&state("personal-token"))
         .unwrap();
+
     let token = |name: &str| {
-        store
+        cred_store
             .for_server(name, SERVER_URL)
             .load()
             .unwrap()
-            .map(|s| s["tokens"]["access_token"].clone())
+            .and_then(|obj| obj.get("tokens")?.get("access_token").cloned())
     };
-    assert_eq!(token("work"), Some(json!("work-token")));
-    assert_eq!(token("personal"), Some(json!("personal-token")));
-    assert!(store.remove("work", SERVER_URL).unwrap());
-    assert_eq!(store.for_server("work", SERVER_URL).load().unwrap(), None);
+    assert_eq!(token("work"), Some(JsonValue::from("work-token")));
+    assert_eq!(token("personal"), Some(JsonValue::from("personal-token")));
+    assert!(cred_store.remove("work", SERVER_URL).unwrap());
     assert_eq!(
-        store.tokens("personal", SERVER_URL).unwrap().unwrap()["access_token"],
-        "personal-token"
+        cred_store.for_server("work", SERVER_URL).load().unwrap(),
+        None
+    );
+    assert_eq!(
+        cred_store
+            .tokens("personal", SERVER_URL)
+            .unwrap()
+            .unwrap()
+            .get("access_token")
+            .and_then(JsonValue::as_str),
+        Some("personal-token")
     );
 }
 
 #[test]
-fn mcp_oauth_store_moves_credentials_stored_by_url_to_the_first_server_that_loads_them() {
-    let dir = tempfile::tempdir().unwrap();
+fn store_migrates_legacy_url_key() {
+    let dir = tempdir();
     std::fs::write(
         dir.path().join("mcp-auth.json"),
-        json!({ SERVER_URL: state("legacy-token") }).to_string(),
+        json_obj([(SERVER_URL, state("legacy-token"))]).to_string(),
     )
     .unwrap();
-    let store = store(dir.path());
-    // Reading tokens does not take the legacy state over.
+    let cred_store = store(dir.path());
     assert_eq!(
-        store.tokens("work", SERVER_URL).unwrap().unwrap()["access_token"],
-        "legacy-token"
+        cred_store
+            .tokens("work", SERVER_URL)
+            .unwrap()
+            .unwrap()
+            .get("access_token")
+            .and_then(JsonValue::as_str),
+        Some("legacy-token")
     );
     assert_eq!(stored_keys(dir.path()), [SERVER_URL]);
-    let loaded = store.for_server("my_work", SERVER_URL).load().unwrap().unwrap();
-    assert_eq!(loaded["tokens"]["access_token"], "legacy-token");
-    // Names differing only in `-` and `_` are the same server.
+
+    let loaded = cred_store
+        .for_server("my_work", SERVER_URL)
+        .load()
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        store.tokens("my-work", SERVER_URL).unwrap().unwrap()["access_token"],
-        "legacy-token"
+        loaded
+            .get("tokens")
+            .and_then(|tokens| tokens.get("access_token"))
+            .and_then(JsonValue::as_str),
+        Some("legacy-token")
     );
-    assert_eq!(store.for_server("personal", SERVER_URL).load().unwrap(), None);
-    assert_eq!(stored_keys(dir.path()), [format!("mcp__my_work|{SERVER_URL}")]);
+    assert_eq!(
+        cred_store
+            .tokens("my-work", SERVER_URL)
+            .unwrap()
+            .unwrap()
+            .get("access_token")
+            .and_then(JsonValue::as_str),
+        Some("legacy-token")
+    );
+    assert_eq!(
+        cred_store
+            .for_server("personal", SERVER_URL)
+            .load()
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        stored_keys(dir.path()),
+        [format!("mcp__my_work|{SERVER_URL}")]
+    );
 }
 
 #[test]
-fn mcp_oauth_store_signs_out_of_credentials_stored_by_url() {
-    let dir = tempfile::tempdir().unwrap();
+fn store_signs_out_legacy_key() {
+    let dir = tempdir();
     std::fs::write(
         dir.path().join("mcp-auth.json"),
-        json!({ SERVER_URL: state("legacy-token") }).to_string(),
+        json_obj([(SERVER_URL, state("legacy-token"))]).to_string(),
     )
     .unwrap();
-    let store = store(dir.path());
-    assert!(store.remove("work", SERVER_URL).unwrap());
+    let cred_store = store(dir.path());
+    assert!(cred_store.remove("work", SERVER_URL).unwrap());
     assert_eq!(stored_keys(dir.path()), Vec::<String>::new());
-    assert!(!store.remove("work", SERVER_URL).unwrap());
+    assert!(!cred_store.remove("work", SERVER_URL).unwrap());
 }
 
-/// The refresh lock is renewed while held (proper-lockfile renews it every `update`, half of `stale`): another process
-/// waiting for it never takes it over mid-refresh, however long the refresh runs.
+fn wait_for_lock_renewals(lock: &Path, target: usize) {
+    let mut seen = std::fs::metadata(lock).unwrap().modified().unwrap();
+    let mut renewals = 0;
+    let start = Instant::now();
+    while renewals < target {
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the lock was not renewed"
+        );
+        let modified = std::fs::metadata(lock).unwrap().modified().unwrap();
+        if modified != seen {
+            renewals += 1;
+            seen = modified;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
-fn mcp_oauth_a_held_refresh_lock_is_renewed_and_not_taken_over() {
+fn held_refresh_lock_renews() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir();
     let timed = || {
         Arc::new(
             CredentialStore::new(dir.path(), None)
@@ -390,24 +483,13 @@ fn mcp_oauth_a_held_refresh_lock_is_renewed_and_not_taken_over() {
     let lock = first.refresh_lock_path().unwrap();
     let released = AtomicBool::new(false);
     let (held, holding) = std::sync::mpsc::channel();
+
     std::thread::scope(|scope| {
         scope.spawn(|| {
             first
                 .with_refresh_lock(|| {
                     held.send(()).unwrap();
-                    // Hold well past the staleness period, counted in renewals of the lock's mtime.
-                    let mut seen = std::fs::metadata(&lock).unwrap().modified().unwrap();
-                    let mut renewals = 0;
-                    let start = Instant::now();
-                    while renewals < 30 {
-                        assert!(start.elapsed() < Duration::from_secs(120), "the lock was not renewed");
-                        let modified = std::fs::metadata(&lock).unwrap().modified().unwrap();
-                        if modified != seen {
-                            renewals += 1;
-                            seen = modified;
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
+                    wait_for_lock_renewals(&lock, 30);
                     released.store(true, Ordering::SeqCst);
                     Ok(())
                 })
@@ -418,7 +500,10 @@ fn mcp_oauth_a_held_refresh_lock_is_renewed_and_not_taken_over() {
             .expect("the first refresh never took the lock");
         second
             .with_refresh_lock(|| {
-                assert!(released.load(Ordering::SeqCst), "the lock was taken over mid-refresh");
+                assert!(
+                    released.load(Ordering::SeqCst),
+                    "the lock was taken over mid-refresh"
+                );
                 Ok(())
             })
             .unwrap();
@@ -426,13 +511,14 @@ fn mcp_oauth_a_held_refresh_lock_is_renewed_and_not_taken_over() {
     assert!(!lock.exists());
 }
 
-/// Refreshes are serialized per server, as each TypeScript auth provider shares its own refresh: one server's
-/// refresh does not wait for another's.
 #[test]
-fn mcp_oauth_refreshes_of_different_servers_do_not_wait_for_each_other() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store(dir.path());
-    let (one, two) = (store.for_server("one", SERVER_URL), store.for_server("two", SERVER_URL));
+fn refreshes_do_not_block_other_servers() {
+    let dir = tempdir();
+    let cred_store = store(dir.path());
+    let (one, two) = (
+        cred_store.for_server("one", SERVER_URL),
+        cred_store.for_server("two", SERVER_URL),
+    );
     one.with_refresh_lock(|| {
         let (done, finished) = std::sync::mpsc::channel();
         let two = two.clone();

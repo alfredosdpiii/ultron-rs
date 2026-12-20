@@ -6,21 +6,24 @@
 
 use crate::chat_support;
 use crate::support;
+use crate::support::JsonAt;
 
 use std::sync::{Arc, Mutex};
 
-use ai::{Message, StopReason};
+use ai_types::{Message, StopReason};
 use chat_support::*;
 use durable::{
-    CommitChange, DocDefinition, DocSemantics, DocumentContent, EntryDraft, Owner, StorageWrite, SubmissionStatus,
-    TaskId,
+    CommitChange, DocDefinition, DocSemantics, DocumentContent, EntryDraft, Owner, StorageWrite,
+    SubmissionStatus, TaskId,
 };
 use harness::chat::docs::{INBOX, USAGE};
-use harness::chat::faux::{FauxOptions, FauxStep, error_message, gated, message, rlm_call, text_message, tool_call};
+use harness::chat::faux::{
+    FauxOptions, FauxStep, error_message, gated, message, rlm_call, text_message, tool_call,
+};
 use harness::chat::usage::{Bucket, record_usage};
 use harness::chat::{CellResult, Control, QueueMode, SubmissionAbort, SubmissionDraft, WhenBusy};
-use serde_json::{Value, json};
 use support::*;
+use ultron_json::JsonValue as Value;
 
 fn answer(text: &str) -> FauxStep {
     text_message(text).into()
@@ -52,29 +55,35 @@ fn ids(values: &[&harness::chat::Submission]) -> Vec<u64> {
     values.iter().map(|submission| submission.id.0).collect()
 }
 
-fn queued(chat: &harness::chat::ChatHarness, root: &harness::chat::Conversation) -> Vec<(u64, String)> {
+fn queued(
+    chat: &harness::chat::ChatHarness,
+    root: &harness::chat::Conversation,
+) -> Vec<(u64, String)> {
     inbox(chat, root)
 }
 
 #[test]
-fn harness_chat_inbox_queues_busy_submissions_and_places_writes_before_user_items_at_the_final_boundary_one_follow_up_per_run()
- {
+fn queues_busy_and_places_writes_first() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
-        setup.faux.set_responses(vec![first, answer("second"), answer("third")]);
+        setup
+            .faux
+            .set_responses(vec![first, answer("second"), answer("third")]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
         let f1 = root.submit(SubmissionDraft::input("f1")).unwrap();
         let write = root
-            .submit(SubmissionDraft::write(json!({ "kind": "note", "data": "w" })))
+            .submit(SubmissionDraft::write(
+                json!({ "kind": "note", "data": "w" }),
+            ))
             .unwrap();
         let f2 = root
             .submit(SubmissionDraft::input("f2").when_busy(WhenBusy::FollowUp))
             .unwrap();
         for submission in [&f1, &write, &f2] {
-            assert_eq!(status(submission)["status"], "queued");
+            assert_eq!(status(submission).at("status").as_str(), Some("queued"));
         }
         assert_eq!(
             queued(&chat, &root),
@@ -101,10 +110,19 @@ fn harness_chat_inbox_queues_busy_submissions_and_places_writes_before_user_item
             ]
         );
         let answers = assistants(&root);
-        assert_matches(&status(&input), json!({ "status": "done", "answer": answers[0].id.0 }));
+        assert_matches(
+            &status(&input),
+            json!({ "status": "done", "answer": answers[0].id.0 }),
+        );
         assert_matches(&status(&write), json!({ "status": "done" }));
-        assert_matches(&status(&f1), json!({ "status": "done", "answer": answers[1].id.0 }));
-        assert_matches(&status(&f2), json!({ "status": "done", "answer": answers[2].id.0 }));
+        assert_matches(
+            &status(&f1),
+            json!({ "status": "done", "answer": answers[1].id.0 }),
+        );
+        assert_matches(
+            &status(&f2),
+            json!({ "status": "done", "answer": answers[2].id.0 }),
+        );
         assert!(queued(&chat, &root).is_empty());
         assert_eq!(live(&chat, root.id), json!({}));
         chat.close().unwrap();
@@ -112,22 +130,27 @@ fn harness_chat_inbox_queues_busy_submissions_and_places_writes_before_user_item
 }
 
 #[test]
-fn harness_chat_inbox_places_every_follow_up_in_one_successor_run_with_follow_up_mode_all() {
+fn follow_up_mode_all_batches_items() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
         setup.faux.set_responses(vec![first, answer("both")]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
         setup.settings(|settings| settings.follow_up_mode = QueueMode::All);
+
         root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
+
         let f1 = root.submit(SubmissionDraft::input("f1")).unwrap();
         let f2 = root.submit(SubmissionDraft::input("f2")).unwrap();
         release.abort();
+
         let settled = f2.wait(&bg()).unwrap();
         let mut expected = record(&settled);
-        expected["id"] = json!(f1.id.0);
-        expected["entry"] = status(&f1)["entry"].clone();
+        if let Some(map) = expected.as_object_mut() {
+            map.insert("id".to_owned(), json!(f1.id.0));
+            map.insert("entry".to_owned(), status(&f1).at("entry").clone());
+        }
         assert_eq!(status(&f1), expected);
         assert_eq!(
             transcript(&root.entries().unwrap()),
@@ -144,8 +167,20 @@ fn harness_chat_inbox_places_every_follow_up_in_one_successor_run_with_follow_up
     });
 }
 
+fn set_marker_n(
+    root: &harness::chat::Conversation,
+    marker: &durable::Doc,
+) -> Result<(), harness::scheduler::HarnessError> {
+    root.commit(|tx| {
+        let doc = tx.doc(marker, Owner::Session)?;
+        doc.set(&[chord_delta::Seg::from("n")], json!(1))
+            .map_err(|error| harness::scheduler::HarnessError::msg(error.to_string()))?;
+        Ok(())
+    })
+}
+
 #[test]
-fn harness_chat_inbox_reads_queue_modes_when_the_final_boundarys_commit_runs_on_the_session_line() {
+fn reads_queue_modes_on_session_line() {
     each_backend(|backend| {
         let mut setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -164,19 +199,17 @@ fn harness_chat_inbox_reads_queue_modes_when_the_final_boundarys_commit_runs_on_
         let f2 = root.submit(SubmissionDraft::input("f2")).unwrap();
         // Occupy the line, let the answer queue its boundary commit behind it, then change the mode.
         let held = storage.hold_commits();
-        let marker = DocDefinition::new("test.marker", 1, DocSemantics::Session, |_| json!({ "n": 0 }))
-            .define()
-            .unwrap();
+        let marker = DocDefinition::new(
+            "test.marker",
+            1,
+            DocSemantics::Session,
+            |_| json!({ "n": 0 }),
+        )
+        .define()
+        .unwrap();
         let occupying = {
             let root = root;
-            spawn(move || {
-                root.commit(|tx| {
-                    let doc = tx.doc(&marker, Owner::Session)?;
-                    doc.set(&[chord_delta::Seg::from("n")], json!(1))
-                        .map_err(|error| harness::scheduler::HarnessError::msg(error.to_string()))?;
-                    Ok(())
-                })
-            })
+            spawn(move || set_marker_n(&root, &marker))
         };
         held.wait_entered();
         release.abort();
@@ -188,8 +221,10 @@ fn harness_chat_inbox_reads_queue_modes_when_the_final_boundarys_commit_runs_on_
         occupying.join().unwrap().unwrap();
         let settled = f2.wait(&bg()).unwrap();
         let mut expected = record(&settled);
-        expected["id"] = json!(f1.id.0);
-        expected["entry"] = status(&f1)["entry"].clone();
+        if let Some(map) = expected.as_object_mut() {
+            map.insert("id".to_owned(), json!(f1.id.0));
+            map.insert("entry".to_owned(), status(&f1).at("entry").clone());
+        }
         assert_eq!(status(&f1), expected);
         assert_eq!(setup.faux.call_count(), 2);
         chat.close().unwrap();
@@ -197,7 +232,7 @@ fn harness_chat_inbox_reads_queue_modes_when_the_final_boundarys_commit_runs_on_
 }
 
 #[test]
-fn harness_chat_inbox_adds_steers_to_the_run_at_the_post_tools_boundary_and_holds_follow_ups_for_the_final_boundary() {
+fn adds_steers_at_post_tools_boundary() {
     each_backend(|backend| {
         let setup = Setup::new();
         let gate = harness::scheduler::Cancel::new();
@@ -227,8 +262,14 @@ fn harness_chat_inbox_adds_steers_to_the_run_at_the_post_tools_boundary_and_hold
             ]
         );
         let answers = assistants(&root);
-        assert_matches(&status(&input), json!({ "status": "done", "answer": answers[1].id.0 }));
-        assert_matches(&status(&steer), json!({ "status": "done", "answer": answers[1].id.0 }));
+        assert_matches(
+            &status(&input),
+            json!({ "status": "done", "answer": answers[1].id.0 }),
+        );
+        assert_matches(
+            &status(&steer),
+            json!({ "status": "done", "answer": answers[1].id.0 }),
+        );
         assert_matches(
             &status(&follow_up),
             json!({ "status": "done", "answer": answers[2].id.0 }),
@@ -248,11 +289,12 @@ fn describe(message: &Message) -> String {
 }
 
 #[test]
-fn harness_chat_inbox_ends_the_run_at_a_queued_reset_after_tools_and_runs_earlier_follow_ups_in_the_new_context() {
+fn queued_reset_after_tools_runs_follow() {
     each_backend(|backend| {
         let setup = Setup::new();
         let gate = harness::scheduler::Cancel::new();
         hold_cell(&setup, &gate, empty());
+
         let requests: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
         let recorded = requests.clone();
         let record_step = FauxStep::factory(move |context, _, _| {
@@ -262,15 +304,20 @@ fn harness_chat_inbox_ends_the_run_at_a_queued_reset_after_tools_and_runs_earlie
                 .push(context.messages.iter().map(describe).collect());
             Ok(text_message("fresh"))
         });
+
         setup.faux.set_responses(vec![hold(), record_step]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
+
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         tool_running(&chat, &root);
         let follow_up = root.submit(SubmissionDraft::input("f")).unwrap();
         root.reset(None).unwrap();
         gate.abort();
         follow_up.wait(&bg()).unwrap();
-        assert_matches(&status(&input), json!({ "status": "unanswered", "reason": "reset" }));
+        assert_matches(
+            &status(&input),
+            json!({ "status": "unanswered", "reason": "reset" }),
+        );
         assert_eq!(
             transcript(&root.entries().unwrap()),
             [
@@ -300,7 +347,7 @@ fn harness_chat_inbox_ends_the_run_at_a_queued_reset_after_tools_and_runs_earlie
 }
 
 #[test]
-fn harness_chat_inbox_places_a_queued_reset_after_the_answer_at_the_final_boundary() {
+fn queued_reset_at_final_boundary() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -315,18 +362,25 @@ fn harness_chat_inbox_places_a_queued_reset_after_the_answer_at_the_final_bounda
         assert_matches(&status(&input), json!({ "status": "done" }));
         assert_eq!(
             transcript(&root.entries().unwrap()),
-            ["ultron.user:a", "ultron.assistant:first", "ultron.reset:handoff"]
+            [
+                "ultron.user:a",
+                "ultron.assistant:first",
+                "ultron.reset:handoff"
+            ]
         );
         let view = root.context(None).unwrap();
         assert_eq!(view.messages.len(), 1);
-        assert_matches(&js(&view.messages[0]), json!({ "role": "user", "content": "handoff" }));
-        assert!(js(&view.messages[0])["timestamp"].is_number());
+        assert_matches(
+            &js(&view.messages[0]),
+            json!({ "role": "user", "content": "handoff" }),
+        );
+        assert!(js(&view.messages[0]).at("timestamp").is_number());
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_inbox_resets_an_idle_conversation_at_once_with_or_without_handoff_text() {
+fn resets_idle_conversation_at_once() {
     each_backend(|backend| {
         let setup = Setup::new();
         setup.fix_clock(7);
@@ -351,7 +405,7 @@ fn harness_chat_inbox_resets_an_idle_conversation_at_once_with_or_without_handof
 }
 
 #[test]
-fn harness_chat_inbox_makes_a_queued_head_write_stale_when_it_targets_an_entry_before_the_active_range() {
+fn queued_head_write_stale_before_range() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -363,14 +417,21 @@ fn harness_chat_inbox_makes_a_queued_head_write_stale_when_it_targets_an_entry_b
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
         let stale = root
-            .submit(SubmissionDraft::write(json!({ "kind": "summary", "head": old.id.0 })))
+            .submit(SubmissionDraft::write(
+                json!({ "kind": "summary", "head": old.id.0 }),
+            ))
             .unwrap();
         let fresh = root
-            .submit(SubmissionDraft::write(json!({ "kind": "summary", "head": reset.id.0 })))
+            .submit(SubmissionDraft::write(
+                json!({ "kind": "summary", "head": reset.id.0 }),
+            ))
             .unwrap();
         release.abort();
         input.wait(&bg()).unwrap();
-        assert_matches(&status(&stale), json!({ "status": "unanswered", "reason": "stale" }));
+        assert_matches(
+            &status(&stale),
+            json!({ "status": "unanswered", "reason": "stale" }),
+        );
         assert_matches(&status(&fresh), json!({ "status": "done" }));
         assert!(queued(&chat, &root).is_empty());
 
@@ -395,7 +456,7 @@ fn harness_chat_inbox_makes_a_queued_head_write_stale_when_it_targets_an_entry_b
 }
 
 #[test]
-fn harness_chat_inbox_makes_a_head_write_stale_behind_a_reset_placed_earlier_in_the_same_boundary() {
+fn head_write_stale_behind_same_reset() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -412,13 +473,16 @@ fn harness_chat_inbox_makes_a_head_write_stale_behind_a_reset_placed_earlier_in_
             .unwrap();
         release.abort();
         input.wait(&bg()).unwrap();
-        assert_matches(&status(&summary), json!({ "status": "unanswered", "reason": "stale" }));
+        assert_matches(
+            &status(&summary),
+            json!({ "status": "unanswered", "reason": "stale" }),
+        );
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_inbox_ends_the_run_with_a_pi_reset_entry_when_a_cell_requests_a_handoff() {
+fn cell_handoff_ends_run_with_reset() {
     each_backend(|backend| {
         let setup = Setup::new();
         hold_cell(
@@ -431,10 +495,20 @@ fn harness_chat_inbox_ends_the_run_with_a_pi_reset_entry_when_a_cell_requests_a_
         );
         setup.faux.set_responses(vec![hold()]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        let settled = root.submit(SubmissionDraft::input("a")).unwrap().wait(&bg()).unwrap();
+        let settled = root
+            .submit(SubmissionDraft::input("a"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         let entries = root.entries().unwrap();
-        let calling = entries.iter().find(|entry| entry.kind == "ultron.assistant").unwrap();
-        assert_matches(&record(&settled), json!({ "status": "done", "answer": calling.id.0 }));
+        let calling = entries
+            .iter()
+            .find(|entry| entry.kind == "ultron.assistant")
+            .unwrap();
+        assert_matches(
+            &record(&settled),
+            json!({ "status": "done", "answer": calling.id.0 }),
+        );
         assert_eq!(
             transcript(&entries),
             [
@@ -462,7 +536,7 @@ fn yield_once(setup: &mut Setup, always: bool) {
 }
 
 #[test]
-fn harness_chat_inbox_drops_an_on_yield_continuation_when_the_final_boundary_selects_a_follow_up() {
+fn drops_on_yield_when_follow_up_picked() {
     each_backend(|backend| {
         let mut setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -489,16 +563,21 @@ fn harness_chat_inbox_drops_an_on_yield_continuation_when_the_final_boundary_sel
 }
 
 #[test]
-fn harness_chat_inbox_withdraws_a_queued_submission_and_removes_its_item() {
+fn withdraws_queued_submission() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
         setup.faux.set_responses(vec![first]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
+
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
-        let kept = root.submit(SubmissionDraft::write(json!({ "kind": "note" }))).unwrap();
+
+        let kept = root
+            .submit(SubmissionDraft::write(json!({ "kind": "note" })))
+            .unwrap();
         let withdrawn = root.submit(SubmissionDraft::input("f")).unwrap();
+
         assert_eq!(withdrawn.abort().unwrap(), SubmissionAbort::Aborted);
         assert_matches(
             &record(&withdrawn.wait(&bg()).unwrap()),
@@ -513,12 +592,12 @@ fn harness_chat_inbox_withdraws_a_queued_submission_and_removes_its_item() {
     });
 }
 
-fn invalid_request() -> ai::AssistantMessage {
+fn invalid_request() -> ai_types::AssistantMessage {
     error_message("invalid request")
 }
 
 #[test]
-fn harness_chat_inbox_leaves_queued_items_after_a_failed_run_until_the_next_submission_places_them_in_order() {
+fn failed_run_leaves_queued_items() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (failing, reached, release) = gated(invalid_request());
@@ -535,7 +614,7 @@ fn harness_chat_inbox_leaves_queued_items_after_a_failed_run_until_the_next_subm
             json!({ "status": "unanswered", "reason": "model_error" }),
         );
         chat.wait_for_idle(&bg()).unwrap();
-        assert_eq!(status(&f)["status"], "queued");
+        assert_eq!(status(&f).at("status").as_str(), Some("queued"));
         assert_eq!(queued(&chat, &root), vec![(f.id.0, "followUp".to_owned())]);
 
         // Idle with a queued item: the new input queues behind it, and a final boundary places the older one first.
@@ -559,7 +638,7 @@ fn harness_chat_inbox_leaves_queued_items_after_a_failed_run_until_the_next_subm
 }
 
 #[test]
-fn harness_chat_inbox_keeps_queued_submissions_across_reopen_and_settles_them_afterwards() {
+fn keeps_queued_submissions_on_reopen() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -575,11 +654,28 @@ fn harness_chat_inbox_keeps_queued_submissions_across_reopen_and_settles_them_af
         chat.close().unwrap();
 
         let (chat, root) = open_chat(storage.reopen(), &setup);
-        let settled = chat.submission(f).unwrap().unwrap().wait(&bg()).unwrap();
+        let submission = chat.submission(f).unwrap().unwrap();
+        let settled = submission.wait(&bg()).unwrap();
         assert_eq!(settled.status, SubmissionStatus::Done);
         let entries = transcript(&root.entries().unwrap());
-        assert_eq!(entries[entries.len() - 2..], ["ultron.user:f", "ultron.assistant:f"]);
+        assert_eq!(
+            entries[entries.len() - 2..],
+            ["ultron.user:f", "ultron.assistant:f"]
+        );
         chat.close().unwrap();
+    }
+}
+
+fn collect_inbox_ops(publication: &durable::CommitPublication, sink: &Mutex<Vec<Value>>) {
+    for change in &publication.changes {
+        let CommitChange::Document { record, ops, .. } = change else {
+            continue;
+        };
+        if record.identity.kind != "ultron.inbox" || ops.is_empty() {
+            continue;
+        }
+        let encoded = ops.iter().map(chord_delta::Op::to_json).collect();
+        sink.lock().unwrap().push(Value::Array(encoded));
     }
 }
 
@@ -589,24 +685,23 @@ fn inbox_ops(chat: &harness::chat::ChatHarness) -> Arc<Mutex<Vec<Value>>> {
     let sink = ops.clone();
     chat.harness()
         .session()
-        .subscribe_commits(move |publication| {
-            for change in &publication.changes {
-                if let CommitChange::Document { record, ops, .. } = change
-                    && record.identity.kind == "ultron.inbox"
-                    && !ops.is_empty()
-                {
-                    sink.lock()
-                        .unwrap()
-                        .push(Value::Array(ops.iter().map(chord_delta::Op::to_json).collect()));
-                }
-            }
-        })
+        .subscribe_commits(move |publication| collect_inbox_ops(publication, &sink))
         .unwrap();
     ops
 }
 
+fn push_write_op(index: usize, id: u64) -> Value {
+    let item = json!({ "id": id, "mode": "write", "entry": { "kind": "note" } });
+    json!([["p", ["items"], index, 0, [item]]])
+}
+
+fn push_follow_up_op(index: usize, id: u64, content: &str) -> Value {
+    let item = json!({ "id": id, "mode": "followUp", "content": content });
+    json!([["p", ["items"], index, 0, [item]]])
+}
+
 #[test]
-fn harness_chat_inbox_commits_inbox_changes_as_positional_chord_operations_and_a_base_when_empty() {
+fn commits_inbox_as_positional_ops() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -624,11 +719,11 @@ fn harness_chat_inbox_commits_inbox_changes_as_positional_chord_operations_and_a
         assert_eq!(
             *ops.lock().unwrap(),
             vec![
-                json!([["p", ["items"], 0, 0, [{ "id": w1.id.0, "mode": "write", "entry": { "kind": "note" } }]]]),
-                json!([["p", ["items"], 1, 0, [{ "id": f1.id.0, "mode": "followUp", "content": "f1" }]]]),
-                json!([["p", ["items"], 2, 0, [{ "id": w2.id.0, "mode": "write", "entry": { "kind": "note" } }]]]),
-                json!([["p", ["items"], 3, 0, [{ "id": f2.id.0, "mode": "followUp", "content": "f2" }]]]),
-                json!([["p", ["items"], 4, 0, [{ "id": w3.id.0, "mode": "write", "entry": { "kind": "note" } }]]]),
+                push_write_op(0, w1.id.0),
+                push_follow_up_op(1, f1.id.0, "f1"),
+                push_write_op(2, w2.id.0),
+                push_follow_up_op(3, f2.id.0, "f2"),
+                push_write_op(4, w3.id.0),
             ]
         );
         release.abort();
@@ -638,9 +733,8 @@ fn harness_chat_inbox_commits_inbox_changes_as_positional_chord_operations_and_a
         let removal = ops.lock().unwrap()[5].clone();
         let removal = removal.as_array().unwrap();
         assert!(
-            removal
-                .iter()
-                .all(|op| op[0] == "p" && op[4].as_array().is_some_and(Vec::is_empty))
+            removal.iter().all(|op| op.idx(0).as_str() == Some("p")
+                && op.idx(4).as_array().is_some_and(Vec::is_empty))
         );
         assert!(removal.contains(&json!(["p", ["items"], 4, 1, []])));
         assert!(!Value::Array(removal.clone()).to_string().contains("f2"));
@@ -650,7 +744,7 @@ fn harness_chat_inbox_commits_inbox_changes_as_positional_chord_operations_and_a
 }
 
 #[test]
-fn harness_chat_inbox_settles_a_stale_write_at_once_while_idle_and_a_queued_one_behind_waiting_items() {
+fn settles_stale_write_idle_and_queued() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (failing, reached, release) = gated(invalid_request());
@@ -660,7 +754,9 @@ fn harness_chat_inbox_settles_a_stale_write_at_once_while_idle_and_a_queued_one_
         root.reset(None).unwrap();
         let before = root.entries().unwrap().len();
         let idle = root
-            .submit(SubmissionDraft::write(json!({ "kind": "summary", "head": old.id.0 })))
+            .submit(SubmissionDraft::write(
+                json!({ "kind": "summary", "head": old.id.0 }),
+            ))
             .unwrap();
         assert_matches(
             &record(&idle.wait(&bg()).unwrap()),
@@ -676,19 +772,24 @@ fn harness_chat_inbox_settles_a_stale_write_at_once_while_idle_and_a_queued_one_
         input.wait(&bg()).unwrap();
         chat.wait_for_idle(&bg()).unwrap();
         let queued_write = root
-            .submit(SubmissionDraft::write(json!({ "kind": "summary", "head": old.id.0 })))
+            .submit(SubmissionDraft::write(
+                json!({ "kind": "summary", "head": old.id.0 }),
+            ))
             .unwrap();
         assert_matches(
             &record(&queued_write.wait(&bg()).unwrap()),
             json!({ "status": "unanswered", "reason": "stale" }),
         );
-        assert_matches(&record(&f.wait(&bg()).unwrap()), json!({ "status": "done" }));
+        assert_matches(
+            &record(&f.wait(&bg()).unwrap()),
+            json!({ "status": "done" }),
+        );
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_inbox_keeps_an_on_yield_continuation_across_a_queued_plain_write_with_the_runs_original_input() {
+fn keeps_on_yield_across_plain_write() {
     each_backend(|backend| {
         let mut setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -697,7 +798,9 @@ fn harness_chat_inbox_keeps_an_on_yield_continuation_across_a_queued_plain_write
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
-        let write = root.submit(SubmissionDraft::write(json!({ "kind": "note" }))).unwrap();
+        let write = root
+            .submit(SubmissionDraft::write(json!({ "kind": "note" })))
+            .unwrap();
         release.abort();
         input.wait(&bg()).unwrap();
         let entries = root.entries().unwrap();
@@ -721,7 +824,7 @@ fn harness_chat_inbox_keeps_an_on_yield_continuation_across_a_queued_plain_write
 }
 
 #[test]
-fn harness_chat_inbox_drops_an_on_yield_continuation_for_a_queued_reset() {
+fn drops_on_yield_for_queued_reset() {
     each_backend(|backend| {
         let mut setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
@@ -745,7 +848,7 @@ fn harness_chat_inbox_drops_an_on_yield_continuation_for_a_queued_reset() {
 }
 
 #[test]
-fn harness_chat_inbox_adds_every_steer_to_the_run_at_the_post_tools_boundary_with_steering_mode_all() {
+fn steering_mode_all_adds_every_steer() {
     each_backend(|backend| {
         let setup = Setup::new();
         let gate = harness::scheduler::Cancel::new();
@@ -793,22 +896,26 @@ fn harness_chat_inbox_adds_every_steer_to_the_run_at_the_post_tools_boundary_wit
 }
 
 #[test]
-fn harness_chat_inbox_queues_an_idle_steer_behind_waiting_items_and_places_it_with_the_first_follow_up_in_id_order() {
+fn idle_steer_queues_behind_waiting() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (failing, reached, release) = gated(invalid_request());
         setup.faux.set_responses(vec![failing, answer("both")]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
+
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
         let f = root.submit(SubmissionDraft::input("f")).unwrap();
         release.abort();
+
         input.wait(&bg()).unwrap();
         chat.wait_for_idle(&bg()).unwrap();
+
         let steer = root
             .submit(SubmissionDraft::input("s").when_busy(WhenBusy::Steer))
             .unwrap();
         let settled = steer.wait(&bg()).unwrap();
+
         assert_eq!(settled.status, SubmissionStatus::Done);
         assert_matches(
             &status(&f),
@@ -824,7 +931,7 @@ fn harness_chat_inbox_queues_an_idle_steer_behind_waiting_items_and_places_it_wi
 }
 
 #[test]
-fn harness_chat_inbox_starts_a_queued_follow_up_after_a_terminating_round() {
+fn starts_follow_up_after_terminate() {
     each_backend(|backend| {
         let setup = Setup::new();
         let gate = harness::scheduler::Cancel::new();
@@ -844,7 +951,10 @@ fn harness_chat_inbox_starts_a_queued_follow_up_after_a_terminating_round() {
         gate.abort();
         f.wait(&bg()).unwrap();
         let calling = assistants(&root)[0].clone();
-        assert_matches(&status(&input), json!({ "status": "done", "answer": calling.id.0 }));
+        assert_matches(
+            &status(&input),
+            json!({ "status": "done", "answer": calling.id.0 }),
+        );
         assert_eq!(
             transcript(&root.entries().unwrap()),
             [
@@ -860,7 +970,7 @@ fn harness_chat_inbox_starts_a_queued_follow_up_after_a_terminating_round() {
 }
 
 #[test]
-fn harness_chat_inbox_writes_the_last_handoff_in_call_order_and_then_runs_queued_follow_ups_in_the_new_context() {
+fn writes_last_handoff_in_call_order() {
     each_backend(|backend| {
         let setup = Setup::new();
         let first_gate = harness::scheduler::Cancel::new();
@@ -880,13 +990,25 @@ fn harness_chat_inbox_writes_the_last_handoff_in_call_order_and_then_runs_queued
             ],
             StopReason::ToolUse,
         );
-        setup.faux.set_responses(vec![round.into(), answer("follow-up")]);
+        setup
+            .faux
+            .set_responses(vec![round.into(), answer("follow-up")]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         tool_running(&chat, &root);
+
         let f = root.submit(SubmissionDraft::input("f")).unwrap();
         second_gate.abort();
-        eventually(|| live(&chat, root.id)["tools"][1]["status"] == "done");
+
+        eventually(|| {
+            live(&chat, root.id)
+                .at("tools")
+                .idx(1)
+                .at("status")
+                .as_str()
+                == Some("done")
+        });
+
         first_gate.abort();
         f.wait(&bg()).unwrap();
         assert_matches(&status(&input), json!({ "status": "done" }));
@@ -905,47 +1027,66 @@ fn harness_chat_inbox_writes_the_last_handoff_in_call_order_and_then_runs_queued
 }
 
 #[test]
-fn harness_chat_inbox_leaves_the_inbox_alone_when_the_runs_task_is_aborted() {
+fn aborted_run_leaves_inbox_alone() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, _release) = gated(text_message("never"));
         setup.faux.set_responses(vec![first]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
+
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
         let f = root.submit(SubmissionDraft::input("f")).unwrap();
-        let task = TaskId(live(&chat, root.id)["run"]["taskId"].as_u64().unwrap());
+
+        let task = TaskId(
+            live(&chat, root.id)
+                .at("run")
+                .at("taskId")
+                .as_u64()
+                .unwrap(),
+        );
         chat.abort_task(task, &bg()).unwrap();
+
         assert_matches(
             &record(&input.wait(&bg()).unwrap()),
             json!({ "status": "unanswered", "reason": "aborted" }),
         );
         chat.wait_for_idle(&bg()).unwrap();
-        assert_eq!(status(&f)["status"], "queued");
+        assert_eq!(status(&f).at("status").as_str(), Some("queued"));
         assert_eq!(queued(&chat, &root), vec![(f.id.0, "followUp".to_owned())]);
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_inbox_returns_a_queued_submission_for_its_repeated_request_id_without_a_second_item() {
+fn deduplicates_queued_request_id() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, _release) = gated(text_message("first"));
         setup.faux.set_responses(vec![first]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
+
         root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
-        let queued_input = root.submit(SubmissionDraft::input("f").request_id("r")).unwrap();
-        let again = root.submit(SubmissionDraft::input("f").request_id("r")).unwrap();
+
+        let queued_input = root
+            .submit(SubmissionDraft::input("f").request_id("r"))
+            .unwrap();
+        let again = root
+            .submit(SubmissionDraft::input("f").request_id("r"))
+            .unwrap();
+
         assert_eq!(again.id, queued_input.id);
-        assert_eq!(queued(&chat, &root), vec![(queued_input.id.0, "followUp".to_owned())]);
+        assert_eq!(
+            queued(&chat, &root),
+            vec![(queued_input.id.0, "followUp".to_owned())]
+        );
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_inbox_withdraws_a_middle_item_with_one_positional_removal() {
+fn withdraws_middle_item_positionally() {
     each_backend(|backend| {
         let setup = Setup::new();
         let (first, reached, _release) = gated(text_message("first"));
@@ -959,7 +1100,10 @@ fn harness_chat_inbox_withdraws_a_middle_item_with_one_positional_removal() {
             .collect();
         let ops = inbox_ops(&chat);
         items[1].abort().unwrap();
-        assert_eq!(*ops.lock().unwrap(), vec![json!([["p", ["items"], 1, 1, []]])]);
+        assert_eq!(
+            *ops.lock().unwrap(),
+            vec![json!([["p", ["items"], 1, 1, []]])]
+        );
         assert_eq!(
             queued(&chat, &root),
             vec![
@@ -971,54 +1115,82 @@ fn harness_chat_inbox_withdraws_a_middle_item_with_one_positional_removal() {
     });
 }
 
+fn classify_inbox_write(
+    write: &StorageWrite,
+    inbox_id: durable::DocumentId,
+) -> Option<(&'static str, bool)> {
+    let StorageWrite::DocumentChange { id, content } = write else {
+        return None;
+    };
+    if *id != inbox_id {
+        return None;
+    }
+    Some(match content {
+        DocumentContent::Base { value, .. } => (
+            "base",
+            value.at("items").as_array().is_some_and(Vec::is_empty),
+        ),
+        DocumentContent::Delta { .. } => ("delta", false),
+    })
+}
+
 #[test]
-fn harness_chat_inbox_stores_the_inbox_as_a_base_exactly_when_it_becomes_empty() {
+fn stores_inbox_base_when_empty() {
     each_backend(|backend| {
         let storage = Controlled::new(backend);
         let setup = Setup::new();
         let (first, reached, release) = gated(text_message("first"));
         setup.faux.set_responses(vec![first, answer("second")]);
         let (chat, root) = open_chat(storage.clone(), &setup);
+
         let input = root.submit(SubmissionDraft::input("a")).unwrap();
         reached.wait();
         root.submit(SubmissionDraft::input("f1")).unwrap();
         let f2 = root.submit(SubmissionDraft::input("f2")).unwrap();
+
         release.abort();
         input.wait(&bg()).unwrap();
         f2.wait(&bg()).unwrap();
+
         let commits = storage.commits();
         let inbox_id = commits
             .iter()
             .flatten()
             .find_map(|write| match write {
-                StorageWrite::DocumentCreate { record, .. } if record.kind == "ultron.inbox" => Some(record.id),
+                StorageWrite::DocumentCreate { record, .. } if record.kind == "ultron.inbox" => {
+                    Some(record.id)
+                }
                 _ => None,
             })
             .unwrap();
         let written: Vec<(&str, bool)> = commits
             .iter()
             .flatten()
-            .filter_map(|write| match write {
-                StorageWrite::DocumentChange { id, content } if *id == inbox_id => Some(match content {
-                    DocumentContent::Base { value, .. } => {
-                        ("base", value["items"].as_array().is_some_and(Vec::is_empty))
-                    }
-                    DocumentContent::Delta { .. } => ("delta", false),
-                }),
-                _ => None,
-            })
+            .filter_map(|write| classify_inbox_write(write, inbox_id))
             .collect();
         // The f1 push, the f2 push, removing f1, and emptying the inbox; upstream's recording starts after the first.
         assert_eq!(
             written,
-            vec![("delta", false), ("delta", false), ("delta", false), ("base", true)]
+            vec![
+                ("delta", false),
+                ("delta", false),
+                ("delta", false),
+                ("base", true)
+            ]
         );
         chat.close().unwrap();
     });
 }
 
+fn empty_usage() -> Value {
+    let mut map = ultron_json::JsonMap::new();
+    map.insert("models".into(), Value::Object(ultron_json::JsonMap::new()));
+    map.insert("tools".into(), Value::Object(ultron_json::JsonMap::new()));
+    Value::Object(map)
+}
+
 #[test]
-fn harness_chat_inbox_keeps_a_complete_inbox_base_exactly_while_it_is_empty_and_a_usage_base_on_every_change() {
+fn inbox_base_empty_and_usage_base_all() {
     let info = durable::CheckpointInfo {
         deltas_since_base: 1000,
     };
@@ -1031,7 +1203,7 @@ fn harness_chat_inbox_keeps_a_complete_inbox_base_exactly_while_it_is_empty_and_
         &INBOX,
         json!({ "items": [{ "id": 1, "mode": "followUp", "content": "x" }] })
     ));
-    assert!(check(&USAGE, json!({ "models": {}, "tools": {} })));
+    assert!(check(&USAGE, empty_usage()));
 }
 
 /// Entries in the commit and the `ultron.usage` ops it wrote.
@@ -1039,18 +1211,31 @@ type UsageCommit = (usize, Vec<Value>);
 
 // ─── usage ─────────────────────────────────────────────────────────────────────
 
-fn spent(input: u64, output: u64, cache_read: u64, cache_write: u64, total: u64, cost: [f64; 5]) -> Value {
+fn spent(
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    total: u64,
+    cost: [f64; 5],
+) -> Value {
     json!({
         "input": input,
         "output": output,
         "cacheRead": cache_read,
         "cacheWrite": cache_write,
         "totalTokens": total,
-        "cost": { "input": cost[0], "output": cost[1], "cacheRead": cost[2], "cacheWrite": cost[3], "total": cost[4] },
+        "cost": {
+            "input": cost[0],
+            "output": cost[1],
+            "cacheRead": cost[2],
+            "cacheWrite": cost[3],
+            "total": cost[4]
+        },
     })
 }
 
-fn assistant_messages(root: &harness::chat::Conversation) -> Vec<ai::AssistantMessage> {
+fn assistant_messages(root: &harness::chat::Conversation) -> Vec<ai_types::AssistantMessage> {
     assistants(root)
         .iter()
         .filter_map(|entry| match first_message(entry) {
@@ -1061,7 +1246,7 @@ fn assistant_messages(root: &harness::chat::Conversation) -> Vec<ai::AssistantMe
 }
 
 #[test]
-fn harness_chat_usage_totals_assistant_usage_per_model_and_cell_usage_per_tool_and_sums_the_session() {
+fn usage_totals_models_tools_session() {
     each_backend(|backend| {
         let setup = Setup::new();
         let usage = spent(1, 2, 3, 4, 10, [0.1, 0.2, 0.3, 0.4, 1.0]);
@@ -1074,9 +1259,14 @@ fn harness_chat_usage_totals_assistant_usage_per_model_and_cell_usage_per_tool_a
                 ..CellResult::default()
             },
         );
-        setup.faux.set_responses(vec![hold(), answer("done"), answer("other")]);
+        setup
+            .faux
+            .set_responses(vec![hold(), answer("done"), answer("other")]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
-        root.submit(SubmissionDraft::input("a")).unwrap().wait(&bg()).unwrap();
+        root.submit(SubmissionDraft::input("a"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         let messages = assistant_messages(&root);
         let (input, output, total) = messages.iter().fold((0, 0, 0), |sum, message| {
             (
@@ -1085,42 +1275,61 @@ fn harness_chat_usage_totals_assistant_usage_per_model_and_cell_usage_per_tool_a
                 sum.2 + message.usage.total_tokens,
             )
         });
-        let ledger = chat.snapshot(&USAGE, Owner::Conversation(root.id)).unwrap().unwrap();
+        let ledger = chat
+            .snapshot(&USAGE, Owner::Conversation(root.id))
+            .unwrap()
+            .unwrap();
         assert_matches(
-            &ledger["models"]["faux/faux-1"],
+            ledger.at("models").at("faux/faux-1"),
             json!({ "input": input, "output": output, "totalTokens": total }),
         );
-        assert_eq!(ledger["tools"], json!({ "rlm": usage }));
+        assert_eq!(ledger.at("tools"), &json!({ "rlm": usage }));
         let result = root
             .entries()
             .unwrap()
             .into_iter()
             .find(|entry| entry.kind == "ultron.tool-result")
             .unwrap();
-        assert_eq!(result.model.as_ref().unwrap()[0]["usage"], usage);
+        assert_eq!(result.model.as_ref().unwrap()[0].at("usage"), &usage);
 
         // A fork starts at zero; the Session total adds every conversation once.
         let last = root.entries().unwrap().last().unwrap().id;
-        let fork = root.fork(last, durable::ConversationOwnership::Ownerless).unwrap();
+        let fork = root
+            .fork(last, durable::ConversationOwnership::Ownerless)
+            .unwrap();
         assert_eq!(
-            *chat.snapshot(&USAGE, Owner::Conversation(fork.id)).unwrap().unwrap(),
-            json!({ "models": {}, "tools": {} })
+            *chat
+                .snapshot(&USAGE, Owner::Conversation(fork.id))
+                .unwrap()
+                .unwrap(),
+            empty_usage()
         );
-        fork.submit(SubmissionDraft::input("b")).unwrap().wait(&bg()).unwrap();
-        let fork_usage =
-            chat.snapshot(&USAGE, Owner::Conversation(fork.id)).unwrap().unwrap()["models"]["faux/faux-1"].clone();
+
+        fork.submit(SubmissionDraft::input("b"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
+
+        let fork_usage = chat
+            .snapshot(&USAGE, Owner::Conversation(fork.id))
+            .unwrap()
+            .unwrap()
+            .at("models")
+            .at("faux/faux-1")
+            .clone();
+
         let session = chat.usage().unwrap();
         assert_eq!(
-            session["models"]["faux/faux-1"]["output"],
-            json!(output + fork_usage["output"].as_u64().unwrap())
+            session.at("models").at("faux/faux-1").at("output"),
+            &json!(output + fork_usage.at("output").as_u64().unwrap())
         );
-        assert_eq!(session["tools"], json!({ "rlm": usage }));
+        assert_eq!(session.at("tools"), &json!({ "rlm": usage }));
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_usage_counts_failed_attempts_converted_partials_and_cell_usage() {
+fn usage_counts_failed_and_partials() {
     each_backend(|backend| {
         let setup = Setup::with(FauxOptions {
             tokens_per_second: Some(200.0),
@@ -1137,33 +1346,56 @@ fn harness_chat_usage_counts_failed_attempts_converted_partials_and_cell_usage()
                 ..CellResult::default()
             },
         );
+
         setup.faux.set_responses(vec![
             error_message("503 Service Unavailable").into(),
             hold(),
             answer("done"),
             answer(&"x".repeat(400)),
         ]);
+
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
         setup.settings(|settings| {
             settings.retry.enabled = true;
             settings.retry.max_retries = 1;
             settings.retry.base_delay_ms = 1;
         });
-        root.submit(SubmissionDraft::input("a")).unwrap().wait(&bg()).unwrap();
+
+        root.submit(SubmissionDraft::input("a"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         assert_eq!(
-            chat.snapshot(&USAGE, Owner::Conversation(root.id)).unwrap().unwrap()["tools"],
-            json!({ "rlm": usage })
+            chat.snapshot(&USAGE, Owner::Conversation(root.id))
+                .unwrap()
+                .unwrap()
+                .at("tools"),
+            &json!({ "rlm": usage })
         );
 
         // A partial committed while streaming becomes an aborted entry on abort; its usage counts too.
         let input = root.submit(SubmissionDraft::input("b")).unwrap();
-        eventually(|| !live(&chat, root.id)["generation"]["message"].is_null());
-        let task = TaskId(live(&chat, root.id)["run"]["taskId"].as_u64().unwrap());
+        eventually(|| {
+            !live(&chat, root.id)
+                .at("generation")
+                .at("message")
+                .is_null()
+        });
+        let task = TaskId(
+            live(&chat, root.id)
+                .at("run")
+                .at("taskId")
+                .as_u64()
+                .unwrap(),
+        );
         chat.abort_task(task, &bg()).unwrap();
         input.wait(&bg()).unwrap();
         let messages = assistant_messages(&root);
         assert_eq!(
-            messages.iter().map(|message| message.stop_reason).collect::<Vec<_>>(),
+            messages
+                .iter()
+                .map(|message| message.stop_reason)
+                .collect::<Vec<_>>(),
             [
                 StopReason::Error,
                 StopReason::ToolUse,
@@ -1173,15 +1405,20 @@ fn harness_chat_usage_counts_failed_attempts_converted_partials_and_cell_usage()
         );
         let output: u64 = messages.iter().map(|message| message.usage.output).sum();
         assert_eq!(
-            chat.snapshot(&USAGE, Owner::Conversation(root.id)).unwrap().unwrap()["models"]["faux/faux-1"]["output"],
-            json!(output)
+            chat.snapshot(&USAGE, Owner::Conversation(root.id))
+                .unwrap()
+                .unwrap()
+                .at("models")
+                .at("faux/faux-1")
+                .at("output"),
+            &json!(output)
         );
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_usage_keeps_tools_named_like_object_prototype_keys_in_the_ledger_and_the_session_total() {
+fn usage_keeps_prototype_key_tools() {
     each_backend(|backend| {
         let (chat, root) = open_chat(Controlled::new(backend), &Setup::new());
         let usage = spent(1, 1, 0, 0, 2, [0.0; 5]);
@@ -1193,17 +1430,23 @@ fn harness_chat_usage_keeps_tools_named_like_object_prototype_keys_in_the_ledger
             }
         }
         let total = chat.usage().unwrap();
-        let keys: Vec<&str> = total["tools"].as_object().unwrap().keys().map(String::as_str).collect();
+        let keys: Vec<&str> = total
+            .at("tools")
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert_eq!(keys, names);
         for name in names {
-            assert_eq!(total["tools"][name]["output"], json!(2));
+            assert_eq!(total.at("tools").at(name).at("output"), &json!(2));
         }
         chat.close().unwrap();
     });
 }
 
 #[test]
-fn harness_chat_usage_keeps_usage_totals_exact_across_reopen_counting_a_partial_converted_after_reopen_once() {
+fn usage_totals_exact_across_reopen() {
     {
         let backend = Backend::Replay;
         let storage = Controlled::new(backend);
@@ -1212,13 +1455,25 @@ fn harness_chat_usage_keeps_usage_totals_exact_across_reopen_counting_a_partial_
             token_size: Some(1),
             ..FauxOptions::default()
         });
-        setup
-            .faux
-            .set_responses(vec![answer("first"), answer(&"x".repeat(400)), answer("again")]);
+
+        setup.faux.set_responses(vec![
+            answer("first"),
+            answer(&"x".repeat(400)),
+            answer("again"),
+        ]);
+
         let (chat, root) = open_chat(storage.clone(), &setup);
-        root.submit(SubmissionDraft::input("a")).unwrap().wait(&bg()).unwrap();
+        root.submit(SubmissionDraft::input("a"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         root.submit(SubmissionDraft::input("b")).unwrap();
-        eventually(|| !live(&chat, root.id)["generation"]["message"].is_null());
+        eventually(|| {
+            !live(&chat, root.id)
+                .at("generation")
+                .at("message")
+                .is_null()
+        });
         // Closing mid-stream keeps the committed partial; the reopened request converts it into an aborted entry.
         chat.close().unwrap();
         let (chat, root) = open_chat(storage.reopen(), &setup);
@@ -1226,16 +1481,24 @@ fn harness_chat_usage_keeps_usage_totals_exact_across_reopen_counting_a_partial_
         chat.wait_for_idle(&bg()).unwrap();
         let messages = assistant_messages(&root);
         assert_eq!(
-            messages.iter().map(|message| message.stop_reason).collect::<Vec<_>>(),
+            messages
+                .iter()
+                .map(|message| message.stop_reason)
+                .collect::<Vec<_>>(),
             [StopReason::Stop, StopReason::Aborted, StopReason::Stop]
         );
-        let total = chat.usage().unwrap()["models"]["faux/faux-1"].clone();
-        let sum = |field: fn(&ai::Usage) -> u64| messages.iter().map(|message| field(&message.usage)).sum::<u64>();
+        let total = chat.usage().unwrap().at("models").at("faux/faux-1").clone();
+        let sum = |field: fn(&ai_types::Usage) -> u64| {
+            messages
+                .iter()
+                .map(|message| field(&message.usage))
+                .sum::<u64>()
+        };
         assert_eq!(
             [
-                total["input"].clone(),
-                total["output"].clone(),
-                total["totalTokens"].clone()
+                total.at("input").clone(),
+                total.at("output").clone(),
+                total.at("totalTokens").clone()
             ],
             [
                 json!(sum(|usage| usage.input)),
@@ -1247,46 +1510,60 @@ fn harness_chat_usage_keeps_usage_totals_exact_across_reopen_counting_a_partial_
     }
 }
 
+fn collect_usage_commits(
+    publication: &durable::CommitPublication,
+    sink: &Mutex<Vec<UsageCommit>>,
+) {
+    for change in &publication.changes {
+        let CommitChange::Document { record, ops, .. } = change else {
+            continue;
+        };
+        if record.identity.kind != "ultron.usage" {
+            continue;
+        }
+        let entries = publication
+            .changes
+            .iter()
+            .filter(|other| matches!(other, CommitChange::Table(StorageWrite::Entry { .. })))
+            .count();
+        let encoded = ops.iter().map(chord_delta::Op::to_json).collect();
+        sink.lock().unwrap().push((entries, encoded));
+    }
+}
+
 #[test]
-fn harness_chat_usage_records_usage_as_numeric_sets_on_the_ledger_in_the_entrys_commit() {
+fn usage_records_numeric_sets_in_commit() {
     each_backend(|backend| {
         let setup = Setup::new();
         setup.faux.set_responses(vec![answer("one"), answer("two")]);
         let (chat, root) = open_chat(Controlled::new(backend), &setup);
+
         let commits: Arc<Mutex<Vec<UsageCommit>>> = Arc::default();
         let sink = commits.clone();
         chat.harness()
             .session()
-            .subscribe_commits(move |publication| {
-                for change in &publication.changes {
-                    let CommitChange::Document { record, ops, .. } = change else {
-                        continue;
-                    };
-                    if record.identity.kind != "ultron.usage" {
-                        continue;
-                    }
-                    let entries = publication
-                        .changes
-                        .iter()
-                        .filter(|other| matches!(other, CommitChange::Table(StorageWrite::Entry { .. })))
-                        .count();
-                    sink.lock()
-                        .unwrap()
-                        .push((entries, ops.iter().map(chord_delta::Op::to_json).collect()));
-                }
-            })
+            .subscribe_commits(move |publication| collect_usage_commits(publication, &sink))
             .unwrap();
-        root.submit(SubmissionDraft::input("a")).unwrap().wait(&bg()).unwrap();
-        root.submit(SubmissionDraft::input("b")).unwrap().wait(&bg()).unwrap();
+
+        root.submit(SubmissionDraft::input("a"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
+        root.submit(SubmissionDraft::input("b"))
+            .unwrap()
+            .wait(&bg())
+            .unwrap();
         // A waiter can wake before this later-registered listener has seen the settling commit.
         eventually(|| commits.lock().unwrap().len() >= 2);
         let commits = commits.lock().unwrap();
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].1.len(), 1);
-        assert_eq!(commits[0].1[0][0], "s");
-        assert_eq!(commits[0].1[0][1], json!(["models", "faux/faux-1"]));
-        assert!(commits[0].1[0][2].is_object());
-        assert!(commits[1].1.iter().all(|op| op[0] == "s" && op[1][1] == "faux/faux-1"));
+        assert_eq!(commits[0].1[0].idx(0).as_str(), Some("s"));
+        assert_eq!(commits[0].1[0].idx(1), &json!(["models", "faux/faux-1"]));
+        assert!(commits[0].1[0].idx(2).is_object());
+        assert!(commits[1].1.iter().all(|op| {
+            op.idx(0).as_str() == Some("s") && op.idx(1).idx(1).as_str() == Some("faux/faux-1")
+        }));
         assert!(commits.iter().all(|(entries, _)| *entries >= 1));
         chat.close().unwrap();
     });

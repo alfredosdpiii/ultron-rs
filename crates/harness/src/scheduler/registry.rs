@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use durable::{TaskRecord, TaskState};
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 
 use super::cancel::lock;
 use super::{HarnessError, TaskRuntime};
@@ -16,7 +16,8 @@ use super::{HarnessError, TaskRuntime};
 /// context is `runtime.ctx()`, cancelled by the invocation's signal.
 pub type Handler = Arc<dyn Fn(&TaskRecord, &TaskRuntime) -> Result<(), HarnessError> + Send + Sync>;
 /// `migrate(input, checkpoint, fromVersion) -> (input, checkpoint)`, run at reservation.
-pub type Migrate = Arc<dyn Fn(&Value, &Value, u64) -> Result<(Value, Value), HarnessError> + Send + Sync>;
+pub type Migrate =
+    Arc<dyn Fn(&Value, &Value, u64) -> Result<(Value, Value), HarnessError> + Send + Sync>;
 
 struct TaskInner {
     definition: durable::TaskDefinition,
@@ -38,7 +39,11 @@ impl std::fmt::Debug for Task {
 
 impl Task {
     /// `defineTask({ name, version, initial, phases, abort })`; add phases with [`TaskBuilder::phase`].
-    pub fn define(name: &str, version: u64, initial: impl Fn(&Value) -> Value + Send + Sync + 'static) -> TaskBuilder {
+    pub fn define(
+        name: &str,
+        version: u64,
+        initial: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) -> TaskBuilder {
         TaskBuilder {
             name: name.to_owned(),
             version,
@@ -109,7 +114,10 @@ impl TaskBuilder {
 
     pub fn migrate(
         mut self,
-        migrate: impl Fn(&Value, &Value, u64) -> Result<(Value, Value), HarnessError> + Send + Sync + 'static,
+        migrate: impl Fn(&Value, &Value, u64) -> Result<(Value, Value), HarnessError>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         self.migrate = Some(Arc::new(migrate));
         self
@@ -118,7 +126,9 @@ impl TaskBuilder {
     pub fn build(self) -> Task {
         let initial = self.initial.clone();
         Task(Arc::new(TaskInner {
-            definition: durable::TaskDefinition::new(&self.name, self.version, move |input| initial(input)),
+            definition: durable::TaskDefinition::new(&self.name, self.version, move |input| {
+                initial(input)
+            }),
             phases: self.phases,
             abort: self.abort.unwrap_or_else(|| Arc::new(|_, _| Ok(()))),
             migrate: self.migrate,
@@ -152,18 +162,26 @@ pub struct RegistrySnapshot {
 }
 
 impl RegistrySnapshot {
+    fn insert_extension_tasks(
+        tasks: &mut HashMap<String, Task>,
+        extension: &Extension,
+    ) -> Result<(), HarnessError> {
+        for task in &extension.tasks {
+            let name = task.name();
+            if tasks.insert(name.to_owned(), task.clone()).is_some() {
+                let ext = &extension.name;
+                return Err(HarnessError::Error(format!(
+                    "Task {name} of extension {ext} is already installed"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn new(extensions: Vec<Extension>) -> Result<RegistrySnapshot, HarnessError> {
         let mut tasks = HashMap::new();
         for extension in &extensions {
-            for task in &extension.tasks {
-                if tasks.insert(task.name().to_owned(), task.clone()).is_some() {
-                    return Err(HarnessError::Error(format!(
-                        "Task {} of extension {} is already installed",
-                        task.name(),
-                        extension.name
-                    )));
-                }
-            }
+            Self::insert_extension_tasks(&mut tasks, extension)?;
         }
         Ok(RegistrySnapshot { extensions, tasks })
     }
@@ -215,7 +233,10 @@ impl Registry {
         let listeners = {
             let mut state = lock(&self.0);
             let mut next = state.current.extensions.clone();
-            match next.iter().position(|installed| installed.name == extension.name) {
+            match next
+                .iter()
+                .position(|installed| installed.name == extension.name)
+            {
                 Some(index) => next[index] = extension,
                 None => next.push(extension),
             }
@@ -235,7 +256,12 @@ impl Registry {
     pub fn uninstall(&self, name: &str) {
         let listeners = {
             let mut state = lock(&self.0);
-            if !state.current.extensions.iter().any(|installed| installed.name == name) {
+            if !state
+                .current
+                .extensions
+                .iter()
+                .any(|installed| installed.name == name)
+            {
                 return;
             }
             let next = state

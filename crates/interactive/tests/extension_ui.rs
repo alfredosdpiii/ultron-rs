@@ -11,7 +11,7 @@ use support::Sent;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{LaneCommand, LaneEvent, SessionOpened};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn record(command: &LaneCommand) -> Option<String> {
     Some(match command {
@@ -43,7 +43,7 @@ fn submit(app: &mut App, text: &str) {
 fn screen(app: &mut App) -> String {
     app.render(100, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }

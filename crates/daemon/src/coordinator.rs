@@ -4,9 +4,10 @@
 //! opaque `send`/`broadcast` payloads, proxies public connections to the newest server's endpoint, and exits once
 //! nothing has been connected for a grace period.
 
+use crate::json_ext::JsonExt;
 use crate::control::{LineReader, LineWriter};
 use crate::sockets;
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -92,7 +93,7 @@ fn handle_control_message(
     message: &Value,
 ) -> Result<(), String> {
     match role {
-        None => match message["type"].as_str() {
+        None => match message.at("type").as_str() {
             Some("register_server") => register_server(coordinator, writer, message).map(|id| {
                 *role = Some((true, id));
             }),
@@ -157,7 +158,7 @@ fn accept_control(coordinator: &Shared, stream: UnixStream) {
     let mut reader = LineReader::new(read);
     let mut role: Option<(bool, String)> = None;
     while let Ok(Some(message)) = reader.read_value() {
-        if !message["type"].is_string() || handle_control_message(coordinator, &writer, &mut role, &message).is_err() {
+        if !message.at("type").is_string() || handle_control_message(coordinator, &writer, &mut role, &message).is_err() {
             break;
         }
     }
@@ -176,11 +177,11 @@ fn notify(peers: &[(String, LineWriter)], message: &Value) {
 }
 
 fn nonempty(message: &Value, key: &str) -> Option<String> {
-    message[key].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+    message.at(key).as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 fn register_server(coordinator: &Shared, writer: &LineWriter, message: &Value) -> Result<String, String> {
-    if message["protocol"] != json!(COORDINATOR_PROTOCOL_VERSION) {
+    if *message.at("protocol") != json!(COORDINATOR_PROTOCOL_VERSION) {
         return Err("Unsupported coordinator protocol".into());
     }
     let id = nonempty(message, "serverConnectionId").ok_or("Coordinator serverConnectionId must be a string")?;
@@ -205,7 +206,7 @@ fn register_server(coordinator: &Shared, writer: &LineWriter, message: &Value) -
 }
 
 fn register_peer(coordinator: &Shared, writer: &LineWriter, message: &Value) -> Result<String, String> {
-    if message["protocol"] != json!(COORDINATOR_PROTOCOL_VERSION) {
+    if *message.at("protocol") != json!(COORDINATOR_PROTOCOL_VERSION) {
         return Err("Unsupported coordinator protocol".into());
     }
     let id = nonempty(message, "peerId").ok_or("Coordinator peerId must be a string")?;
@@ -225,7 +226,7 @@ fn register_peer(coordinator: &Shared, writer: &LineWriter, message: &Value) -> 
 
 fn route(coordinator: &Shared, from: &str, message: &Value) -> Result<(), String> {
     let state = coordinator.lock();
-    match message["type"].as_str() {
+    match message.at("type").as_str() {
         Some("send") => {
             let to = nonempty(message, "to").ok_or("Coordinator message target must be a string")?;
             let payload = message.get("payload").cloned();
@@ -265,7 +266,7 @@ fn route(coordinator: &Shared, from: &str, message: &Value) -> Result<(), String
 fn routed(from: &str, payload: Option<Value>) -> Value {
     let mut message = json!({"type": "message", "from": from});
     if let Some(payload) = payload {
-        message["payload"] = payload;
+        message.set("payload", payload);
     }
     message
 }
@@ -376,7 +377,7 @@ mod tests {
 
     #[test]
     fn coordinator_bind_failure_does_not_unlink_winning_coordinators_sockets() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let control = dir.path().join("ctrl.sock");
         let public = dir.path().join("pub.sock");
         let _winner_control = sockets::listen(&control).unwrap();

@@ -10,7 +10,7 @@ use support::Sent;
 
 use interactive::app::{App, AppOptions};
 use interactive::lane::{AgentAction, LaneCommand, LaneEvent, ModelInfo, SessionOpened};
-use serde_json::json;
+
 
 fn record(command: &LaneCommand) -> Option<String> {
     Some(match command {
@@ -58,7 +58,7 @@ fn app() -> (App, Rc<Sent>) {
 fn screen(app: &mut App) -> String {
     app.render(100, 30)
         .iter()
-        .map(|l| tui::strip_terminal_sequences(l).trim_end().to_string())
+        .map(|l| tui::utils::strip_terminal_sequences(l).trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n")
 }

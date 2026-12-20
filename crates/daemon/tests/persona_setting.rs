@@ -3,15 +3,15 @@
 
 use config::settings::SettingsManager;
 use daemon::worker_settings::{self, Applied};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 fn file(agent: &std::path::Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap()
+    ultron_json::parse(&std::fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap()
 }
 
 #[test]
 fn daemon_worker_settings_persona_is_saved_live_and_removed_by_off() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::common::tempdir().unwrap();
     let (agent, cwd) = (tmp.path().join("agent"), tmp.path().join("cwd"));
     std::fs::create_dir_all(&agent).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();

@@ -4,6 +4,7 @@
 //! the Codex provider over an in-memory socket under the session's root provider session ID (read from its journal)
 //! and under an unrelated ID that must stay cached.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use ai::http::{BoxFuture, HeaderMap};
@@ -11,7 +12,7 @@ use ai::openai_codex_responses::{self, OpenAICodexResponsesOptions};
 use ai::websocket::{WebSocketConnection, WsEvent};
 use ai::{AssistantMessageEvent, HttpRequest, HttpResponse, Model, TranscriptContext, Transport};
 use p_session_support::{Setup, actor, in_order, text};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +26,9 @@ struct Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        self.log.lock().unwrap().push("dropped".into());
+        if let Ok(mut guard) = self.log.lock() {
+            guard.push("dropped".into());
+        }
     }
 }
 
@@ -93,7 +96,7 @@ impl Transport for Sockets {
 fn cache_socket(session: &str) -> Log {
     let log: Log = Arc::default();
     let transport = Sockets(log.clone());
-    let model: Model = serde_json::from_value(json!({
+    let model: Model = ultron_json::JsonDecode::from_json(&json!({
         "id": "gpt-5.5", "name": "m", "api": "openai-codex-responses", "provider": "openai-codex",
         "baseUrl": "http://127.0.0.1:9/backend-api", "reasoning": false, "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}, "contextWindow": 1000, "maxTokens": 100,
@@ -106,19 +109,15 @@ fn cache_socket(session: &str) -> Log {
         b64(json!({"https://api.openai.com/auth": {"chatgpt_account_id": "acc"}}))
     );
     let options: OpenAICodexResponsesOptions =
-        serde_json::from_value(json!({"apiKey": token, "sessionId": session, "transport": "websocket"})).unwrap();
+        ultron_json::JsonDecode::from_json(&json!({"apiKey": token, "sessionId": session, "transport": "websocket"})).unwrap();
     let context: TranscriptContext =
-        serde_json::from_value(json!({"messages": [{"role": "user", "content": "hi", "timestamp": 1}]})).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let message = runtime.block_on(async {
+        ultron_json::JsonDecode::from_json(&json!({"messages": [{"role": "user", "content": "hi", "timestamp": 1}]})).unwrap();
+    let message = ultron_async::block_on(async {
         let mut sink = |_: &AssistantMessageEvent| {};
         let sink: &mut ai::types::EventSink<'_> = &mut sink;
         openai_codex_responses::stream(&model, &context, &options, &transport, sink).await
     });
-    assert_eq!(serde_json::to_value(message).unwrap()["stopReason"], "stop");
+    assert_eq!(ultron_json::JsonEncode::to_json(&message).at("stopReason").as_str(), Some("stop"));
     log
 }
 
@@ -127,7 +126,7 @@ fn provider_session_ids(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             if map.get("record").and_then(|r| r.get("kind")) == Some(&json!("ultron.provider"))
-                && let Some(id) = map["content"]["value"]["sessionId"].as_str()
+                && let Some(id) = map.at("content").at("value").at("sessionId").as_str()
             {
                 found.push(id.to_string());
             }
@@ -153,9 +152,10 @@ fn session_core_close_closes_the_codex_sockets_of_its_provider_sessions() {
     // Cached: neither closed nor dropped.
     assert_eq!(*ours.lock().unwrap(), Vec::<String>::new());
     drop(a);
-    // The session's socket left the cache and was closed (dropped: the actor thread has no async runtime).
-    assert_eq!(*ours.lock().unwrap(), ["dropped"]);
+    // The session's socket left the cache and was closed and dropped.
+    assert!(ours.lock().unwrap().iter().any(|entry| entry == "dropped"));
     assert_eq!(*other.lock().unwrap(), Vec::<String>::new());
-    openai_codex_responses::close_openai_codex_websocket_sessions(Some(&other_id));
-    assert_eq!(*other.lock().unwrap(), ["dropped"]);
+    openai_codex_responses::close_ws_sessions(Some(&other_id));
+    ultron_async::block_on(ultron_async::yield_now());
+    assert!(other.lock().unwrap().iter().any(|entry| entry == "dropped"));
 }

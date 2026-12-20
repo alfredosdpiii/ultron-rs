@@ -1,0 +1,26 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "ai_google_bedrock",
+    srcs = glob(["src/**/*.rs", "src/**/*.py"]),
+    const_eval = True,
+    crate_env = {
+        "CARGO_MANIFEST_DIR": "crates/ai-google-bedrock",
+        "CARGO_PKG_VERSION": "0.1.0",
+    },
+    deps = [
+        "@rattle//library/std",
+        "//crates/ai-types:ai_types",
+        "//crates/jsrt",
+        "//crates/signals",
+        "//ffi/proc_shim",
+        "//libs/ultron_async",
+        "//libs/ultron_encoding",
+        "//libs/ultron_hash",
+        "//libs/ultron_http",
+        "//libs/ultron_json",
+        "//libs/ultron_regex",
+    ],
+)

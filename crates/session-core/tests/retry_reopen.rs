@@ -7,30 +7,31 @@
 //! killed and no signal is sent: the first actor hands over through its own input, from the event that announced
 //! the wait (so the hand-over always lands inside the wait).
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 use crate::reopen_support;
 
 use p_session_support::{HANG, in_order, overloaded, text};
 use reopen_support::{Home, Worker};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use session_core::core::{Input, Op};
 use session_journal::ns::OP_STATE;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, LazyLock, Mutex};
 
 static FIXTURE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../fixtures/session_features.json")).expect("fixture parses"));
+    LazyLock::new(|| ultron_json::from_json_str(include_str!("../fixtures/session_features.json")).expect("fixture parses"));
 
 /// RPC's retry events (rpc-events.ts) of a worker, without the delay (the wait here is longer than the recording's).
 fn retry_events(w: &Worker) -> Vec<Value> {
     w.events
         .all()
         .iter()
-        .filter_map(|e| match e["type"].as_str() {
-            Some("retry_scheduled") => Some(json!({"type": "auto_retry_start", "attempt": e["attempt"],
-                "maxAttempts": e["maxAttempts"], "errorMessage": e["errorMessage"]})),
+        .filter_map(|e| match e.at("type").as_str() {
+            Some("retry_scheduled") => Some(json!({"type": "auto_retry_start", "attempt": e.at("attempt"),
+                "maxAttempts": e.at("maxAttempts"), "errorMessage": e.at("errorMessage")})),
             Some("retry_end") => {
-                Some(json!({"type": "auto_retry_end", "success": e["success"], "attempt": e["attempt"]}))
+                Some(json!({"type": "auto_retry_end", "success": e.at("success"), "attempt": e.at("attempt")}))
             }
             _ => None,
         })
@@ -39,7 +40,7 @@ fn retry_events(w: &Worker) -> Vec<Value> {
 
 #[test]
 fn session_core_retry_continues_from_assistant_retry_wait_after_a_restart() {
-    let expected = &FIXTURE["cases"]["retry-then-answer"];
+    let expected = FIXTURE.at("cases").at("retry-then-answer");
     // A wait long enough that the hand-over (sent from the event announcing it) always lands inside it.
     let home = Home::new(Some(json!({"retry": {"baseDelayMs": 3000}})));
     let (handed_tx, handed) = channel();
@@ -48,7 +49,7 @@ fn session_core_retry_continues_from_assistant_retry_wait_after_a_restart() {
         in_order(vec![overloaded(), text("never sent by this worker")]),
         &[],
         Some(Box::new(move |event, actor| {
-            if event["type"] == "retry_scheduled"
+            if event.at("type").as_str() == Some("retry_scheduled")
                 && let Some(done) = handed_tx.lock().unwrap().take()
             {
                 let _ = actor.send(Input::HandOver(done));
@@ -74,39 +75,39 @@ fn session_core_retry_continues_from_assistant_retry_wait_after_a_restart() {
     // The journal stops in the wait: the error answer committed, attempt 2 next.
     let states = home.values(OP_STATE);
     let wait = states.last().unwrap();
-    assert_eq!(wait["at"], "assistant.retry_wait", "{wait}");
-    assert_eq!(wait["nextAttempt"], 2);
+    assert_eq!(wait.at("at").as_str(), Some("assistant.retry_wait"), "{wait}");
+    assert_eq!(wait.at("nextAttempt").as_u64(), Some(2));
     assert_eq!(states.len(), 5);
 
     // The successor resumes the wait and retries the same step as attempt 2.
     let second = home.open(in_order(vec![text("Recovered.")]), &[], None);
     let ended = second.wait_event("run_end");
-    assert_eq!(ended["status"], "completed", "{ended}");
+    assert_eq!(ended.at("status").as_str(), Some("completed"), "{ended}");
     assert_eq!(second.requests().len(), 1);
-    assert_eq!(second.call(Op::LastAssistantText).unwrap().unwrap(), expected["answer"]);
+    assert_eq!(&second.call(Op::LastAssistantText).unwrap().unwrap(), expected.at("answer"));
     let retry_start = second.wait_event("retry_start");
-    assert_eq!(retry_start["attempt"], 2, "{retry_start}");
+    assert_eq!(retry_start.at("attempt").as_u64(), Some(2), "{retry_start}");
 
     // Across both workers: TypeScript's states and retry events for one retry.
     let states = home.values(OP_STATE);
-    let ats: Vec<Value> = states.iter().map(|s| s["at"].clone()).collect();
-    assert_eq!(json!(ats), expected["states"]);
+    let ats: Vec<Value> = states.iter().map(|s| s.at("at").clone()).collect();
+    assert_eq!(&json!(ats), expected.at("states"));
     let mut events = first_events;
     events.extend(retry_events(&second));
-    let mut recorded = expected["events"].clone();
-    recorded[0].as_object_mut().unwrap().remove("delayMs");
+    let mut recorded = expected.at("events").clone();
+    recorded.as_array_mut().unwrap()[0].as_object_mut().unwrap().remove("delayMs");
     assert_eq!(json!(events), recorded);
     // The retried attempt is attempt 2 of the step that waited.
-    let step = &states[4]["generationContext"]["stepId"];
-    assert_eq!(states[5]["nextAttempt"], 2, "{}", states[5]);
-    assert_eq!(&states[5]["generationContext"]["stepId"], step);
-    assert_eq!(states[6]["attempt"], 2, "{}", states[6]);
-    assert_eq!(&states[6]["generationContext"]["stepId"], step);
+    let step = &states[4].at("generationContext").at("stepId");
+    assert_eq!(states[5].at("nextAttempt").as_u64(), Some(2), "{}", states[5]);
+    assert_eq!(&states[5].at("generationContext").at("stepId"), step);
+    assert_eq!(states[6].at("attempt").as_u64(), Some(2), "{}", states[6]);
+    assert_eq!(&states[6].at("generationContext").at("stepId"), step);
     // One error answer (committed with the wait), then the answer: nothing is committed twice.
     let errors = home
         .writes()
         .iter()
-        .filter(|w| w.to_string().contains("\"stopReason\":\"error\"") && w["kind"] == "entry")
+        .filter(|w| w.to_string().contains("\"stopReason\":\"error\"") && w.at("kind").as_str() == Some("entry"))
         .count();
     assert_eq!(errors, 1);
 }

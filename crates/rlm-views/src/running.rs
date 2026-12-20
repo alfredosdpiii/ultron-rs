@@ -4,12 +4,14 @@
 //! root lane's detached cells (`rlm.detached`: cells whose `rlm` call returned while they kept running; each end
 //! arrives as a `cell_done` event). It draws from what the RLM views poll and has no lines while nothing runs.
 
-use serde_json::Value;
 use theme::Fg;
 use tui::{truncate_to_width, visible_width};
+use ultron_json::JsonValue as Value;
 
 use super::flat;
-use super::visualizer::{RlmJob, RlmSnapshot, RlmStyle, RlmTask, format_duration, is_active_state, short_id};
+use super::visualizer::{
+    RlmJob, RlmSnapshot, RlmStyle, RlmTask, format_duration, is_active_state, short_id,
+};
 
 /// Lines the panel takes at most (its `+N more` tail included).
 pub const RUNNING_WORK_MAX_LINES: usize = 4;
@@ -27,21 +29,27 @@ pub struct DetachedCell {
     pub started_at: Option<f64>,
 }
 
+fn parse_detached_cell(cell: &Value) -> Option<DetachedCell> {
+    let id = cell.get("cell").and_then(Value::as_str)?.to_string();
+    let lane = cell.get("lane").and_then(Value::as_str).unwrap_or("main").to_string();
+    let started_at = cell.get("startedAt").and_then(Value::as_f64).filter(|at| at.is_finite());
+    Some(DetachedCell {
+        id,
+        lane,
+        parked: cell.get("parked").and_then(Value::as_bool) == Some(true),
+        cancelling: cell.get("cancelling").and_then(Value::as_bool) == Some(true),
+        started_at,
+    })
+}
+
 /// `rlm.detached`'s `{cells: [{cell, lane, parked, startedAt, cancelling?}]}`; anything unreadable is left out.
 pub fn parse_detached_cells(value: &Value) -> Vec<DetachedCell> {
-    value["cells"]
-        .as_array()
+    value
+        .get("cells")
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|cell| {
-            Some(DetachedCell {
-                id: cell["cell"].as_str()?.to_string(),
-                lane: cell["lane"].as_str().unwrap_or("main").to_string(),
-                parked: cell["parked"] == true,
-                cancelling: cell["cancelling"] == true,
-                started_at: cell["startedAt"].as_f64().filter(|at| at.is_finite()),
-            })
-        })
+        .filter_map(parse_detached_cell)
         .collect()
 }
 
@@ -104,13 +112,19 @@ fn running_job(job: &RlmJob) -> bool {
 
 /// Whether the panel has anything to show.
 pub fn any_running_work(tasks: &[RlmTask], jobs: &[RlmJob], cells: &[DetachedCell]) -> bool {
-    !cells.is_empty() || jobs.iter().any(running_job) || tasks.iter().any(|t| is_active_state(&t.state))
+    !cells.is_empty()
+        || jobs.iter().any(running_job)
+        || tasks.iter().any(|t| is_active_state(&t.state))
 }
 
 /// The definition without its `@version`.
 fn definition_name(definition: &str) -> &str {
     match definition.rsplit_once('@') {
-        Some((name, version)) if !name.is_empty() && version.chars().all(|c| c.is_ascii_digit()) => name,
+        Some((name, version))
+            if !name.is_empty() && version.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            name
+        }
         _ => definition,
     }
 }
@@ -130,7 +144,11 @@ fn task_work_item(task: &RlmTask, snapshot: &RlmSnapshot) -> RunningWork {
     detail.extend(task.model.as_deref());
     detail.push(&task.state);
     RunningWork {
-        kind: if child { WorkKind::Agent } else { WorkKind::Task },
+        kind: if child {
+            WorkKind::Agent
+        } else {
+            WorkKind::Task
+        },
         id: short_id(&task.id),
         detail: detail.join(" · "),
         state: if task.state == "running" {
@@ -187,7 +205,13 @@ pub fn running_work(snapshot: &RlmSnapshot, cells: &[DetachedCell]) -> Vec<Runni
         .iter()
         .filter(|t| is_active_state(&t.state))
         .map(|task| task_work_item(task, snapshot))
-        .chain(snapshot.jobs.iter().filter(|j| running_job(j)).map(job_work_item))
+        .chain(
+            snapshot
+                .jobs
+                .iter()
+                .filter(|j| running_job(j))
+                .map(job_work_item),
+        )
         .chain(cells.iter().map(cell_work_item))
         .collect();
     work.sort_by(|a, b| {
@@ -213,8 +237,15 @@ pub fn render_running_work(
         return Vec::new();
     }
     let max = max_lines.max(1);
-    let shown = if work.len() > max { &work[..max - 1] } else { work };
-    let mut lines: Vec<String> = shown.iter().map(|item| work_line(item, width, style, now)).collect();
+    let shown = if work.len() > max {
+        &work[..max - 1]
+    } else {
+        work
+    };
+    let mut lines: Vec<String> = shown
+        .iter()
+        .map(|item| work_line(item, width, style, now))
+        .collect();
     if shown.len() < work.len() {
         let more = format!("  +{} more", work.len() - shown.len());
         lines.push(style.fg(Fg::Dim, &truncate_to_width(&more, width.max(1), "…", false)));

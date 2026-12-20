@@ -1,37 +1,60 @@
-//! A provider's change to a server's OAuth state is one read-modify-write under the file lock: what another process
-//! wrote after this one read the state (a refresh's rotated tokens) is kept, not written back over.
+//! A provider's change to a server's OAuth state is one read-modify-write under the file lock:
+//! what another process wrote after this one read the state (a refresh's rotated tokens) is kept,
+//! not written back over.
 
+use crate::common::{json_obj, tempdir};
 use mcp::oauth::flow::Provider;
 use mcp::oauth::store::CredentialStore;
-use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use ultron_json::JsonValue;
 
 const URL: &str = "https://mcp.example.test/mcp";
 
+fn rotate_stored_tokens(other: &mcp::oauth::store::ServerStore) {
+    let mut state = other.load().unwrap().unwrap();
+    let replacement = json_obj([
+        ("access_token", JsonValue::from("a2")),
+        ("refresh_token", JsonValue::from("r2")),
+    ]);
+    if let Some(map) = state.as_object_mut() {
+        map.insert("tokens".into(), replacement);
+    }
+    other.save(&state).unwrap();
+}
+
 #[test]
-fn mcp_oauth_provider_change_keeps_tokens_another_process_wrote_meanwhile() {
-    let dir = tempfile::tempdir().unwrap();
+fn provider_update_keeps_rotated_tokens() {
+    let dir = tempdir();
     let other = Arc::new(CredentialStore::new(dir.path(), None)).for_server("svc", URL);
     other
-        .save(&json!({ "serverUrl": URL, "tokens": { "access_token": "a1", "refresh_token": "r1" }, "codeVerifier": "v" }))
+        .save(&json_obj([
+            ("serverUrl", JsonValue::from(URL)),
+            (
+                "tokens",
+                json_obj([
+                    ("access_token", JsonValue::from("a1")),
+                    ("refresh_token", JsonValue::from("r1")),
+                ]),
+            ),
+            ("codeVerifier", JsonValue::from("v")),
+        ]))
         .unwrap();
-    // The masker hears every state this process reads: the first time, "another process" rotates the tokens. With a
-    // load and a save under two lock holds, that write landed between them and was overwritten.
+
     let rotated = Arc::new(AtomicBool::new(false));
-    let rotate: Arc<Mutex<Option<mcp::oauth::store::ServerStore>>> = Arc::new(Mutex::new(Some(other.clone())));
+    let rotate: Arc<Mutex<Option<mcp::oauth::store::ServerStore>>> =
+        Arc::new(Mutex::new(Some(other.clone())));
     let sink: mcp::connection::SecretSink = {
         let rotated = rotated.clone();
-        let rotate = rotate;
         Arc::new(move |_| {
-            if let Some(other) = rotate.lock().unwrap().take() {
-                let mut state = other.load().unwrap().unwrap();
-                state["tokens"] = json!({ "access_token": "a2", "refresh_token": "r2" });
-                other.save(&state).unwrap();
-                rotated.store(true, Ordering::SeqCst);
-            }
+            let Some(store) = rotate.lock().unwrap().take() else {
+                return;
+            };
+            rotate_stored_tokens(&store);
+            rotated.store(true, Ordering::SeqCst);
         })
     };
+
     let store = Arc::new(CredentialStore::new(dir.path(), Some(sink))).for_server("svc", URL);
     let provider = Provider::new(
         URL,
@@ -44,7 +67,14 @@ fn mcp_oauth_provider_change_keeps_tokens_another_process_wrote_meanwhile() {
     );
     provider.invalidate("verifier").unwrap();
     assert!(rotated.load(Ordering::SeqCst));
+
     let state = other.load().unwrap().unwrap();
-    assert_eq!(state["tokens"]["refresh_token"], "r2");
-    assert_eq!(state.get("codeVerifier"), None::<&Value>);
+    assert_eq!(
+        state
+            .get("tokens")
+            .and_then(|tokens| tokens.get("refresh_token"))
+            .and_then(JsonValue::as_str),
+        Some("r2")
+    );
+    assert_eq!(state.get("codeVerifier"), None::<&JsonValue>);
 }

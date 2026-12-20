@@ -5,20 +5,21 @@
 //! request it sends and the message it ends with must be TypeScript's. A setup failure TypeScript throws ends the
 //! session's request as an error message with the thrown text. Nothing reaches the network.
 
+use crate::common::JsonExt;
 use agent::StreamFn;
 use ai::http::{BoxFuture, HeaderMap};
 use ai::{
     AbortSignal, Body, HttpRequest, HttpResponse, Model, SimpleStreamOptions, StopReason, TranscriptContext, Transport,
 };
 use jsrt::json::normalize_numbers;
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::lane::{Provider, api_supported};
 use std::sync::{Arc, Mutex};
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ai/fixtures");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/ai");
 
 fn fixture(text: &str) -> Value {
-    serde_json::from_str(&text.replace("<fixtures>", FIXTURES)).expect("fixture parses")
+    ultron_json::from_json_str(&text.replace("<fixtures>", FIXTURES)).expect("fixture parses")
 }
 
 struct Chunks(std::vec::IntoIter<Vec<u8>>);
@@ -53,7 +54,7 @@ impl Transport for Recorded {
                     .collect(),
                 None => [("content-type".to_string(), "text/event-stream".to_string())].into(),
             };
-            let chunks: Vec<Vec<u8>> = response["chunks"]
+            let chunks: Vec<Vec<u8>> = response.at("chunks")
                 .as_array()
                 .unwrap()
                 .iter()
@@ -74,29 +75,25 @@ impl Transport for Recorded {
 
 /// The scenario's model, context and options through the session's provider: the message, and the requests sent.
 fn through_provider(scenario: &Value) -> (ai::AssistantMessage, Vec<HttpRequest>) {
-    let model: Model = serde_json::from_value(scenario["model"].clone()).expect("model");
-    let context: TranscriptContext = serde_json::from_value(scenario["context"].clone()).expect("context");
-    let mut options: SimpleStreamOptions = serde_json::from_value(scenario["options"].clone()).expect("options");
+    let model: Model = ultron_json::JsonDecode::from_json(scenario.at("model")).expect("model");
+    let context: TranscriptContext = ultron_json::JsonDecode::from_json(scenario.at("context")).expect("context");
+    let mut options: SimpleStreamOptions = ultron_json::JsonDecode::from_json(scenario.at("options")).expect("options");
     options.base.signal = Some(AbortSignal::new());
     let transport = Recorded::default();
-    *transport.responses.lock().unwrap() = scenario["responses"].as_array().cloned().unwrap_or_default();
+    *transport.responses.lock().unwrap() = scenario.at("responses").as_array().cloned().unwrap_or_default();
     let provider = Provider::new().with_transport(Arc::new(transport.clone()));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut sink = |_: &ai::AssistantMessageEvent| {};
-    let message = runtime.block_on(provider.stream(&model, &context, &options, &mut sink));
+    let message = ultron_async::block_on(provider.stream(&model, &context, &options, &mut sink));
     let requests = std::mem::take(&mut *transport.requests.lock().unwrap());
     (message, requests)
 }
 
 fn pinned(message: &ai::AssistantMessage, now: &Value) -> Value {
-    let mut value = serde_json::to_value(message).unwrap();
-    value["timestamp"] = now.clone();
+    let mut value = ultron_json::JsonEncode::to_json(&message);
+    value.set("timestamp", now.clone());
     if let Some(Value::Array(diagnostics)) = value.get_mut("diagnostics") {
         for diagnostic in diagnostics {
-            diagnostic["timestamp"] = now.clone();
+            diagnostic.set("timestamp", now.clone());
         }
     }
     normalize_numbers(value)
@@ -105,21 +102,21 @@ fn pinned(message: &ai::AssistantMessage, now: &Value) -> Value {
 /// Every `streamSimple` scenario of `fixture`: TypeScript's request (URL, method, body) and final message, or the
 /// thrown setup error as the message's error.
 fn differences(fixture: &Value) -> Vec<String> {
-    let now = fixture["now"].clone();
+    let now = fixture.at("now").clone();
     let mut diffs = Vec::new();
-    for scenario in fixture["scenarios"].as_array().unwrap() {
-        if scenario["fn"] != "streamSimple" || scenario.get("abortOn").is_some_and(|a| !a.is_null()) {
+    for scenario in fixture.at("scenarios").as_array().unwrap() {
+        if scenario.at("fn").as_str() != Some("streamSimple") || scenario.get("abortOn").is_some_and(|a| !a.is_null()) {
             continue;
         }
-        let name = scenario["name"].as_str().unwrap();
+        let name = scenario.at("name").as_str().unwrap();
         let (message, requests) = through_provider(scenario);
-        if let Some(thrown) = scenario["thrown"].as_str() {
+        if let Some(thrown) = scenario.at("thrown").as_str() {
             if message.stop_reason != StopReason::Error || message.error_message.as_deref() != Some(thrown) {
                 diffs.push(format!("{name}: thrown {thrown:?}, got {:?}", message.error_message));
             }
             continue;
         }
-        let expected_requests = scenario["requests"].as_array().unwrap();
+        let expected_requests = scenario.at("requests").as_array().unwrap();
         if expected_requests.len() != requests.len() {
             diffs.push(format!(
                 "{name}: {} requests, sent {}",
@@ -128,14 +125,14 @@ fn differences(fixture: &Value) -> Vec<String> {
             ));
         }
         for (expected, actual) in expected_requests.iter().zip(&requests) {
-            let body: Value = serde_json::from_str(&actual.body).unwrap_or(Value::Null);
+            let body: Value = ultron_json::from_json_str(&actual.body).unwrap_or(Value::Null);
             let actual = json!({"url": actual.url, "method": actual.method, "body": normalize_numbers(body)});
-            let expected = json!({"url": expected["url"], "method": expected["method"], "body": normalize_numbers(expected["body"].clone())});
-            if serde_json::to_string(&expected).unwrap() != serde_json::to_string(&actual).unwrap() {
+            let expected = json!({"url": expected.at("url"), "method": expected.at("method"), "body": normalize_numbers(expected.at("body").clone())});
+            if ultron_json::to_json_string(&expected) != ultron_json::to_json_string(&actual) {
                 diffs.push(format!("{name}: request\n  expected {expected}\n  actual   {actual}"));
             }
         }
-        let expected = normalize_numbers(scenario["result"].clone());
+        let expected = normalize_numbers(scenario.at("result").clone());
         let actual = pinned(&message, &now);
         if expected != actual {
             diffs.push(format!("{name}: result\n  expected {expected}\n  actual   {actual}"));
@@ -146,11 +143,11 @@ fn differences(fixture: &Value) -> Vec<String> {
 
 fn replay(text: &str, api: &str) {
     let fixture = fixture(text);
-    let simple = fixture["scenarios"]
+    let simple = fixture.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .filter(|s| s["fn"] == "streamSimple" && s["model"]["api"] == api)
+        .filter(|s| s.at("fn").as_str() == Some("streamSimple") && s.at("model").at("api").as_str() == Some(api))
         .count();
     assert!(simple > 0, "the fixture has streamSimple scenarios of {api}");
     assert!(api_supported(api), "{api} is a session API");
@@ -160,28 +157,28 @@ fn replay(text: &str, api: &str) {
 
 #[test]
 fn session_core_provider_streams_openai_codex_responses() {
-    replay(include_str!("../../ai/fixtures/codex.json"), "openai-codex-responses");
+    replay(include_str!("../fixtures/ai/codex.json"), "openai-codex-responses");
 }
 
 #[test]
 fn session_core_provider_streams_azure_openai_responses() {
-    replay(include_str!("../../ai/fixtures/azure.json"), "azure-openai-responses");
+    replay(include_str!("../fixtures/ai/azure.json"), "azure-openai-responses");
 }
 
 #[test]
 fn session_core_provider_streams_google_vertex() {
-    replay(include_str!("../../ai/fixtures/google-vertex.json"), "google-vertex");
+    replay(include_str!("../fixtures/ai/google-vertex.json"), "google-vertex");
 }
 
 #[test]
 fn session_core_provider_streams_mistral_conversations() {
-    replay(include_str!("../../ai/fixtures/mistral.json"), "mistral-conversations");
+    replay(include_str!("../fixtures/ai/mistral.json"), "mistral-conversations");
 }
 
 #[test]
 fn session_core_provider_streams_bedrock_converse_stream() {
     replay(
-        include_str!("../../ai/fixtures/bedrock.json"),
+        include_str!("../fixtures/ai/bedrock.json"),
         "bedrock-converse-stream",
     );
 }
@@ -190,17 +187,17 @@ fn session_core_provider_streams_bedrock_converse_stream() {
 /// recorded reply: the message is TypeScript's.
 #[test]
 fn session_core_provider_streams_claude_code_cli() {
-    let fixture = fixture(include_str!("../../ai/fixtures/claude-code.json"));
+    let fixture = fixture(include_str!("../fixtures/ai/claude-code.json"));
     assert!(api_supported("claude-code-cli"));
-    let scenario = fixture["scenarios"]
+    let scenario = fixture.at("scenarios")
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["name"] == "claude/result-only-text")
+        .find(|s| s.at("name").as_str() == Some("claude/result-only-text"))
         .expect("the result-only scenario")
         .clone();
-    let dir = tempfile::tempdir().unwrap();
-    for (suffix, text) in scenario["replies"].as_object().unwrap() {
+    let dir = crate::common::tempdir().unwrap();
+    for (suffix, text) in scenario.at("replies").as_object().unwrap() {
         let file = if suffix.is_empty() {
             "reply".to_string()
         } else {
@@ -210,7 +207,7 @@ fn session_core_provider_streams_claude_code_cli() {
     }
     let log = dir.path().join("log");
     std::fs::write(&log, "").unwrap();
-    let mut env: Map<String, Value> = json!({
+    let mut env: Map = json!({
         (ai::claude_code_cli::CLAUDE_CODE_BIN_ENV): format!("{FIXTURES}/fake-claude/claude"),
         (ai::claude_code_cli::CLAUDE_CODE_WARM_ENV): "0",
         "CLAUDECODE": "1",
@@ -221,17 +218,19 @@ fn session_core_provider_streams_claude_code_cli() {
     .as_object()
     .unwrap()
     .clone();
-    env.extend(scenario["env"].as_object().unwrap().clone());
+    for (k, v) in scenario.at("env").as_object().unwrap().clone() {
+        env.insert(k, v);
+    }
     let mut scenario = scenario;
-    scenario["options"]["env"] = Value::Object(env);
+    scenario.get_mut("options").unwrap().set("env", Value::Object(env));
     let (message, requests) = through_provider(&scenario);
     assert!(requests.is_empty(), "the CLI is a process, not an HTTP request");
-    let expected = normalize_numbers(scenario["result"].clone());
-    assert_eq!(pinned(&message, &fixture["now"]), expected);
+    let expected = normalize_numbers(scenario.at("result").clone());
+    assert_eq!(pinned(&message, fixture.at("now")), expected);
     // The process got the recorded TypeScript argv.
     let cli = std::fs::read_to_string(&log)
         .unwrap()
         .replace(&dir.path().display().to_string(), "<dir>")
         .replace(FIXTURES, "<fixtures>");
-    assert_eq!(json!(cli), scenario["cli"]);
+    assert_eq!(&json!(cli), scenario.at("cli"));
 }

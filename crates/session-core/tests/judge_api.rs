@@ -3,10 +3,11 @@
 //! gets the verdict; the call is a session usage row with `details.source = "judge"`. Without any backend the
 //! verdict abstains and nothing is sent. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use crate::p_session_support;
 
 use p_session_support::{Setup, actor, in_order, text, tool};
-use serde_json::{Value, json};
+use ultron_json::{JsonValue as Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -47,7 +48,7 @@ fn fake_d1() -> (String, Seen) {
             log.lock().unwrap().push((
                 path,
                 authorization,
-                serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ultron_json::from_json_str(std::str::from_utf8(&body).unwrap_or_default()).unwrap_or(Value::Null),
             ));
             let answer = json!({"answers": {"q": {"noul": 0.97}}, "ms": 12.0}).to_string();
             let head = format!(
@@ -65,7 +66,7 @@ fn printed(output: &str, prefix: &str) -> Vec<Value> {
     output
         .lines()
         .filter_map(|l| l.strip_prefix(&format!("{prefix} ")))
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| ultron_json::from_json_str(l).unwrap())
         .collect()
 }
 
@@ -96,22 +97,22 @@ fn session_core_judge_decide_asks_d1_and_records_a_usage_row() {
         },
     );
     let ended = a.prompt("judge it");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let output = output(&a);
     let verdict = &printed(&output, "verdict")[0];
     assert_eq!(
         (
-            verdict["rung"].clone(),
-            verdict["backend"].clone(),
-            verdict["kind"].clone()
+            verdict.at("rung").clone(),
+            verdict.at("backend").clone(),
+            verdict.at("kind").clone()
         ),
         (json!("first"), json!("d1"), json!("memory")),
         "{output}"
     );
-    assert_eq!(verdict["answers"]["q"]["value"], true);
+    assert_eq!(verdict.at("answers").at("q").at("value").as_bool(), Some(true));
     assert_eq!(
-        (verdict["calls"].clone(), verdict["cost_usd"].clone()),
-        (json!(1), json!(0.0))
+        (verdict.at("calls").as_u64(), verdict.at("cost_usd").as_f64()),
+        (Some(1), Some(0.0))
     );
     assert_eq!(
         printed(&output, "error"),
@@ -126,22 +127,22 @@ fn session_core_judge_decide_asks_d1_and_records_a_usage_row() {
         (seen[0].0.as_str(), seen[0].1.clone()),
         ("/decide", format!("Bearer {d1_key}"))
     );
-    assert_eq!(seen[0].2["text"], "MEMORY: a\nEVIDENCE: b");
+    assert_eq!(seen[0].2.at("text").as_str(), Some("MEMORY: a\nEVIDENCE: b"));
     // The call is a usage row of the session's own.
-    let rows: Vec<Value> = a.writes().into_iter().filter(|w| w["kind"] == "usage").collect();
-    let judged: Vec<&Value> = rows.iter().filter(|r| r["details"]["source"] == "judge").collect();
+    let rows: Vec<Value> = a.writes().into_iter().filter(|w| w.at("kind").as_str() == Some("usage")).collect();
+    let judged: Vec<&Value> = rows.iter().filter(|r| r.at("details").at("source").as_str() == Some("judge")).collect();
     assert_eq!(judged.len(), 1, "{rows:?}");
-    let details = &judged[0]["details"];
+    let details = &judged[0].at("details");
     assert_eq!(
         (
-            details["backend"].clone(),
-            details["kind"].clone(),
-            details["status"].clone(),
-            details["cost"].as_f64()
+            details.at("backend").clone(),
+            details.at("kind").clone(),
+            details.at("status").clone(),
+            details.at("cost").as_f64()
         ),
         (json!("d1"), json!("memory"), json!("succeeded"), Some(0.0))
     );
-    assert!(details["requestKey"].as_str().unwrap().starts_with("judge:"));
+    assert!(details.at("requestKey").as_str().unwrap().starts_with("judge:"));
     assert!(!a.writes().iter().any(|w| w.to_string().contains(&d1_key)));
 }
 
@@ -149,21 +150,21 @@ fn session_core_judge_decide_asks_d1_and_records_a_usage_row() {
 fn session_core_judge_decide_abstains_without_a_backend() {
     let a = actor(in_order(vec![tool("toolu_1", CELL), text("done")]), Setup::default());
     let ended = a.prompt("judge it");
-    assert_eq!(ended["error"], Value::Null, "{ended}");
+    assert_eq!(ended.at("error"), &Value::Null, "{ended}");
     let output = output(&a);
     let verdict = &printed(&output, "verdict")[0];
     assert_eq!(
-        (verdict["rung"].clone(), verdict["calls"].clone()),
+        (verdict.at("rung").clone(), verdict.at("calls").clone()),
         (json!("abstained"), json!(0)),
         "{output}"
     );
-    assert_eq!(verdict["reason"], "no judge backend answered");
-    let skipped: Vec<String> = verdict["receipts"]
+    assert_eq!(verdict.at("reason").as_str(), Some("no judge backend answered"));
+    let skipped: Vec<String> = verdict.at("receipts")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| format!("{} {}", r["backend"].as_str().unwrap(), r["status"].as_str().unwrap()))
+        .map(|r| format!("{} {}", r.at("backend").as_str().unwrap(), r.at("status").as_str().unwrap()))
         .collect();
     assert_eq!(skipped, ["subq skipped", "jev skipped", "d1 skipped"]);
-    assert!(a.writes().iter().all(|w| w["details"]["source"] != "judge"));
+    assert!(a.writes().iter().all(|w| w.at("details").at("source").as_str() != Some("judge")));
 }

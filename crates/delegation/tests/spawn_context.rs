@@ -2,13 +2,14 @@
 //! brief names its parent's session and how to search it; the option is checked against `fork=`; a running child's
 //! progress is a described level with forecasts, read from its transcript. New in Rust: literal expectations.
 
+use crate::common::JsonExt;
 use delegation::fork::{FORK_BRIEF_NOTE, SpawnContext, retrieve_brief_note};
 use delegation::host::{ChildRunner, Delegation, DelegationOptions};
 use delegation::progress::{Activity, STALL_MS, report};
 use kernel::Signal;
-use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ultron_json::JsonValue as Value;
 
 const HANG: Duration = Duration::from_secs(120);
 
@@ -21,8 +22,12 @@ fn host(runner: ChildRunner) -> Delegation {
 
 fn spawn(delegation: &Delegation, kwargs: Value) -> Result<Value, String> {
     let mut kwargs = kwargs;
-    kwargs["name"] = json!("helper");
-    delegation.handle("rlm.spawn", json!({ "prompt": "Brief B", "kwargs": kwargs }), "main")
+    kwargs.set("name", json!("helper"));
+    delegation.handle(
+        "rlm.spawn",
+        json!({ "prompt": "Brief B", "kwargs": kwargs }),
+        "main",
+    )
 }
 
 #[test]
@@ -33,13 +38,23 @@ fn delegation_spawn_context_retrieve_names_the_parent_session_in_the_brief() {
         seen.lock().unwrap().push(run.prompt);
         Ok("done".into())
     }));
-    for kwargs in [json!({"context": "retrieve"}), json!({"context": "fresh"}), json!({})] {
+    for kwargs in [
+        json!({"context": "retrieve"}),
+        json!({"context": "fresh"}),
+        json!({}),
+    ] {
         let child = spawn(&delegation, kwargs).unwrap();
-        assert_eq!(child["parent_branch_anchor"], "");
-        delegation.wait(&[child["rlm_child_id"].as_str().unwrap().to_string()], Some(HANG));
+        assert_eq!(child.at("parent_branch_anchor").as_str(), Some(""));
+        delegation.wait(
+            &[child.at("rlm_child_id").as_str().unwrap().to_string()],
+            Some(HANG),
+        );
     }
     let prompts = prompts.lock().unwrap().clone();
-    assert_eq!(prompts[0], format!("{}\n\nBrief B", retrieve_brief_note("sess-1")));
+    assert_eq!(
+        prompts[0],
+        format!("{}\n\nBrief B", retrieve_brief_note("sess-1"))
+    );
     assert!(
         prompts[0].contains(r#"sessions.search("regex", sessions=["sess-1"])"#),
         "{}",
@@ -63,7 +78,10 @@ fn delegation_spawn_context_is_checked_against_fork() {
     assert_eq!(of(Value::Null, json!(true)), Ok(SpawnContext::Fork));
     assert_eq!(of(json!("fork"), json!(true)), Ok(SpawnContext::Fork));
     assert_eq!(of(json!("fork"), json!(false)), Ok(SpawnContext::Fork));
-    assert_eq!(of(json!("retrieve"), json!(false)), Ok(SpawnContext::Retrieve));
+    assert_eq!(
+        of(json!("retrieve"), json!(false)),
+        Ok(SpawnContext::Retrieve)
+    );
     assert_eq!(
         of(json!("retrieve"), json!(true)),
         Err("rlm.spawn fork=True is context=\"fork\": pass one of them".into())
@@ -72,7 +90,10 @@ fn delegation_spawn_context_is_checked_against_fork() {
         of(json!("all"), Value::Null),
         Err("context must be \"fresh\", \"fork\" or \"retrieve\"".into())
     );
-    assert_eq!(of(Value::Null, json!("yes")), Err("fork must be True or False".into()));
+    assert_eq!(
+        of(Value::Null, json!("yes")),
+        Err("fork must be True or False".into())
+    );
     // Through the host: a bad context admits nothing.
     let delegation = host(Arc::new(|_| Ok("done".into())));
     assert_eq!(
@@ -104,7 +125,10 @@ fn delegation_progress_levels_are_described_from_the_transcript() {
     ];
     assert_eq!(level(&read), "exploring");
     let mut edited = read.to_vec();
-    edited.extend([assistant("edit('a.py', 'x', 'y')", 0.01, now), result(false, now)]);
+    edited.extend([
+        assistant("edit('a.py', 'x', 'y')", 0.01, now),
+        result(false, now),
+    ]);
     assert_eq!(level(&edited), "changing");
     let mut checked = edited.clone();
     checked.extend([
@@ -113,7 +137,10 @@ fn delegation_progress_levels_are_described_from_the_transcript() {
     ]);
     assert_eq!(level(&checked), "checking");
     let mut edited_again = checked.clone();
-    edited_again.extend([assistant("write('b.py', 'z')", 0.01, now), result(false, now)]);
+    edited_again.extend([
+        assistant("write('b.py', 'z')", 0.01, now),
+        result(false, now),
+    ]);
     assert_eq!(level(&edited_again), "changing");
     let mut finished = checked.clone();
     finished.push(assistant(
@@ -131,7 +158,7 @@ fn delegation_progress_levels_are_described_from_the_transcript() {
         ("stalled", "Its last 3 cells failed in a row.".to_string())
     );
     let mut old = [user, assistant("print(1)", 0.0, now - STALL_MS - 60_000.0)];
-    old[0]["timestamp"] = json!(now - STALL_MS - 60_000.0);
+    old[0].set("timestamp", json!(now - STALL_MS - 60_000.0));
     assert_eq!(
         Activity::of(&old).level(now),
         ("stalled", "No activity for 6 min.".to_string())
@@ -148,26 +175,29 @@ fn delegation_progress_forecasts_time_and_cost_from_the_timeout_and_spend() {
     ];
     // Two minutes in, ten-minute timeout: 0.3 USD so far, 0.15 USD a minute, 1.5 USD by the timeout.
     let entry = report(&messages, now, 120_000.0, Some(600_000));
-    assert_eq!(entry["level"], "exploring");
+    assert_eq!(entry.at("level").as_str(), Some("exploring"));
     assert_eq!(
-        (entry["responses"].clone(), entry["cells"].clone()),
+        (entry.at("responses").clone(), entry.at("cells").clone()),
         (json!(2), json!(2))
     );
-    assert_eq!(entry["elapsed_s"], 120.0);
-    let forecast = &entry["forecast"];
-    assert_eq!(forecast["time_left_s_max"], 480.0);
+    assert_eq!(entry.at("elapsed_s").as_f64(), Some(120.0));
+    let forecast = &entry.at("forecast");
+    assert_eq!(forecast.at("time_left_s_max").as_f64(), Some(480.0));
     assert!(
-        (forecast["cost_usd_per_min"].as_f64().unwrap() - 0.15).abs() < 1e-9,
+        (forecast.at("cost_usd_per_min").as_f64().unwrap() - 0.15).abs() < 1e-9,
         "{entry}"
     );
     assert!(
-        (forecast["cost_usd_at_timeout"].as_f64().unwrap() - 1.5).abs() < 1e-9,
+        (forecast.at("cost_usd_at_timeout").as_f64().unwrap() - 1.5).abs() < 1e-9,
         "{entry}"
     );
     // No timeout known: no time bound and no projection.
     let unbounded = report(&messages, now, 120_000.0, None);
-    assert_eq!(unbounded["forecast"]["time_left_s_max"], Value::Null);
-    assert_eq!(unbounded["forecast"]["cost_usd_at_timeout"], Value::Null);
+    assert_eq!(unbounded.at("forecast").at("time_left_s_max"), &Value::Null);
+    assert_eq!(
+        unbounded.at("forecast").at("cost_usd_at_timeout"),
+        &Value::Null
+    );
 }
 
 #[test]
@@ -185,28 +215,34 @@ fn delegation_progress_lists_running_children_with_their_transcript() {
         Some(vec![assistant("edit('a', 'b', 'c')", 0.5, 1_000_000.0)])
     }));
     let child = spawn(&delegation, json!({"timeout_ms": 60_000})).unwrap();
-    let id = child["rlm_child_id"].as_str().unwrap().to_string();
+    let id = child.at("rlm_child_id").as_str().unwrap().to_string();
     let listed = delegation
         .handle("rlm.progress", json!({"selectors": []}), "main")
         .unwrap();
-    let entries = listed["subagents"].as_array().unwrap();
+    let entries = listed.at("subagents").as_array().unwrap();
     assert_eq!(entries.len(), 1, "{listed}");
     assert_eq!(
         (
-            entries[0]["id"].clone(),
-            entries[0]["name"].clone(),
-            entries[0]["level"].clone()
+            entries[0].at("id").clone(),
+            entries[0].at("name").clone(),
+            entries[0].at("level").clone()
         ),
         (json!(id), json!("helper"), json!("changing"))
     );
-    assert_eq!(entries[0]["cost_usd"], 0.5);
-    assert_eq!(entries[0]["forecast"]["time_left_s_max"], 60.0);
-    assert_eq!(*lanes.lock().unwrap(), vec![lanes::lane_names::child_lane(&id)]);
+    assert_eq!(entries[0].at("cost_usd").as_f64(), Some(0.5));
+    assert_eq!(
+        entries[0].at("forecast").at("time_left_s_max").as_f64(),
+        Some(60.0)
+    );
+    assert_eq!(
+        *lanes.lock().unwrap(),
+        vec![lanes::lane_names::child_lane(&id)]
+    );
     release.abort("go");
     delegation.wait(std::slice::from_ref(&id), Some(HANG));
     // A finished child is left out.
     let listed = delegation
         .handle("rlm.progress", json!({"selectors": [id]}), "main")
         .unwrap();
-    assert_eq!(listed["subagents"], json!([]));
+    assert_eq!(listed.at("subagents"), &json!([]));
 }

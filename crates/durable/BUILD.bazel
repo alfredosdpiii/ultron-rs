@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "durable",
+    const_eval = True,
+    deps = [
+        "@rattle//library/std",
+        "//crates/chord-delta:chord_delta",
+        "//crates/jsrt",
+        "//libs/ultron_json",
+    ],
+)

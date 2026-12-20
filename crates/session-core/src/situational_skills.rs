@@ -39,12 +39,13 @@
 //! new review. Its body must then be the description `spec_api.description` wrote for that tree
 //! ([`description_refusal`]); what makes a description writable is decided in spec_api.py.
 
+use crate::json_ext::JsonExt;
 use host::file_hooks::{CellChanges, CellObserver, inside};
 use kernel_apis::memory_records::Glob;
-use serde_json::Value;
+use ultron_json::JsonValue as Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Skills added to one cell's result at most.
@@ -197,21 +198,30 @@ pub fn self_review(_settings: &Value) -> SelfReview {
 /// `command` without its quoted text (so `rg "gh pr create"` ships nothing), except quoted payloads passed to
 /// `sh`/`bash`/`zsh -c "..."` which are unwrapped so subshells cannot bypass ship guards.
 fn unquoted(command: &str) -> String {
-    static SHELL_C: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"\b(?:ba|z|da)?sh\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(?:'([^']*)'|"([^"]*)")"#).expect("valid")
+    static SHELL_C: LazyLock<ultron_regex::Regex> = LazyLock::new(|| {
+        ultron_regex::Regex::new(r#"\b(?:ba|z|da)?sh\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(?:'([^']*)'|"([^"]*)")"#).expect("valid")
     });
-    static QUOTED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"'[^']*'|"[^"]*""#).expect("valid"));
-    let expanded = SHELL_C.replace_all(command, |caps: &regex::Captures| {
-        let inner = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
-        format!(" ; {inner} ; ")
-    });
-    QUOTED.replace_all(&expanded, "''").into_owned()
+    static QUOTED: LazyLock<ultron_regex::Regex> = LazyLock::new(|| ultron_regex::Regex::new(r#"'[^']*'|"[^"]*""#).expect("valid"));
+    let mut expanded = String::with_capacity(command.len());
+    let mut last = 0;
+    for caps in SHELL_C.captures_iter(command) {
+        if let Some(whole) = caps.get(0) {
+            expanded.push_str(&command[last..whole.start()]);
+            let inner = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
+            expanded.push_str(" ; ");
+            expanded.push_str(inner);
+            expanded.push_str(" ; ");
+            last = whole.end();
+        }
+    }
+    expanded.push_str(&command[last..]);
+    QUOTED.replace_all(&expanded, "''")
 }
 
 /// Whether `command` (unquoted) commits, pushes or opens a pull request.
 fn ships(command: &str) -> bool {
-    static SHIP: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\bgit\s+(-C\s+\S+\s+)?(commit|push)\b|\bgh\s+pr\s+create\b").expect("valid")
+    static SHIP: LazyLock<ultron_regex::Regex> = LazyLock::new(|| {
+        ultron_regex::Regex::new(r"\bgit\s+(-C\s+\S+\s+)?(commit|push)\b|\bgh\s+pr\s+create\b").expect("valid")
     });
     SHIP.is_match(command)
 }
@@ -219,8 +229,8 @@ fn ships(command: &str) -> bool {
 /// Where `command` (unquoted) opens its pull request: the last `cd <dir>` before `gh pr create`, else `cwd`. `None`
 /// when it opens none.
 fn pr_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    static CREATE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"\bgh\s+pr\s+create\b").expect("valid"));
+    static CREATE: LazyLock<ultron_regex::Regex> =
+        LazyLock::new(|| ultron_regex::Regex::new(r"\bgh\s+pr\s+create\b").expect("valid"));
     if !CREATE.is_match(command) {
         return None;
     }
@@ -230,7 +240,7 @@ fn pr_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> 
 /// Where `command` (unquoted) merges a pull request: the last `cd <dir>` before `gh pr merge`, else `cwd`. `None`
 /// when it merges none.
 fn merge_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    static MERGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\bgh\s+pr\s+merge\b").expect("valid"));
+    static MERGE: LazyLock<ultron_regex::Regex> = LazyLock::new(|| ultron_regex::Regex::new(r"\bgh\s+pr\s+merge\b").expect("valid"));
     if !MERGE.is_match(command) {
         return None;
     }
@@ -239,8 +249,8 @@ fn merge_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) 
 
 /// Where `command` (unquoted) pushes from, by the same rule. `None` when it pushes nothing.
 fn push_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    static PUSH: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"\bgit\s+(?:-C\s+\S+\s+)?push\b").expect("valid"));
+    static PUSH: LazyLock<ultron_regex::Regex> =
+        LazyLock::new(|| ultron_regex::Regex::new(r"\bgit\s+(?:-C\s+\S+\s+)?push\b").expect("valid"));
     if !PUSH.is_match(command) {
         return None;
     }
@@ -249,8 +259,8 @@ fn push_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -
 
 /// Directory targeted by a shipping command (`git -C <dir> ...`, else last `cd <dir>` before it, else `cwd`).
 fn ship_directory(typed: &str, command: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
-    static SHIP: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\bgit\s+(?:-C\s+\S+\s+)?(commit|push)\b|\bgh\s+pr\s+create\b").expect("valid")
+    static SHIP: LazyLock<ultron_regex::Regex> = LazyLock::new(|| {
+        ultron_regex::Regex::new(r"\bgit\s+(?:-C\s+\S+\s+)?(commit|push)\b|\bgh\s+pr\s+create\b").expect("valid")
     });
     git_target_dir(typed, command, cwd, home, &SHIP)
 }
@@ -269,13 +279,13 @@ fn expand_tilde(raw: &str, home: Option<&Path>) -> PathBuf {
     PathBuf::from(raw)
 }
 
-fn git_target_dir(typed: &str, _command: &str, cwd: &Path, home: Option<&Path>, what: &regex::Regex) -> PathBuf {
-    static GIT_C: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))\s+(?:commit|push)\b"#).expect("valid")
+fn git_target_dir(typed: &str, _command: &str, cwd: &Path, home: Option<&Path>, what: &ultron_regex::Regex) -> PathBuf {
+    static GIT_C: LazyLock<ultron_regex::Regex> = LazyLock::new(|| {
+        ultron_regex::Regex::new(r#"\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))\s+(?:commit|push)\b"#).expect("valid")
     });
     let base = directory_of(typed, cwd, home, what).unwrap_or_else(|| cwd.to_path_buf());
     if let Some(found) = GIT_C.captures(typed)
-        && let Some(dir) = found.iter().skip(1).flatten().next()
+        && let Some(dir) = found.get(1).or_else(|| found.get(2)).or_else(|| found.get(3))
     {
         let expanded = expand_tilde(dir.as_str(), home);
         return if expanded.is_absolute() {
@@ -287,9 +297,9 @@ fn git_target_dir(typed: &str, _command: &str, cwd: &Path, home: Option<&Path>, 
     base
 }
 
-fn directory_of(command: &str, cwd: &Path, home: Option<&Path>, what: &regex::Regex) -> Option<PathBuf> {
-    static CD: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?:^|[;&|(\n])\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)'"]+))"#).expect("valid")
+fn directory_of(command: &str, cwd: &Path, home: Option<&Path>, what: &ultron_regex::Regex) -> Option<PathBuf> {
+    static CD: LazyLock<ultron_regex::Regex> = LazyLock::new(|| {
+        ultron_regex::Regex::new(r#"(?:^|[;&|(\n])\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)'"]+))"#).expect("valid")
     });
     let before = &command[..what.find(command)?.start()];
     Some(match CD.captures_iter(before).last() {
@@ -329,13 +339,13 @@ fn git_value(dir: &Path, args: &[&str]) -> Option<String> {
 /// commit after it makes it stale). The description is where the spec's acceptance items, the recorded checks and
 /// the change's purposes are held against the diff (spec_api.py); this only checks that it was done for this tree.
 fn description_refusal(command: &str, dir: &Path) -> Option<String> {
-    static BODY: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?:--body-file|\s-F)(?:\s+|=)(?:"([^"]*)"|'([^']*)'|([^\s;&|)]+))"#).expect("valid")
+    static BODY: LazyLock<ultron_regex::Regex> = LazyLock::new(|| {
+        ultron_regex::Regex::new(r#"(?:--body-file|\s-F)(?:\s+|=)(?:"([^"]*)"|'([^']*)'|([^\s;&|)]+))"#).expect("valid")
     });
     let tree = git_value(dir, &["rev-parse", "HEAD^{tree}"])?;
     let path = BODY
         .captures(command)
-        .and_then(|found| found.iter().skip(1).flatten().next())
+        .and_then(|found| found.get(1).or_else(|| found.get(2)).or_else(|| found.get(3)))
         .map(|path| dir.join(path.as_str()));
     let described = path
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -431,8 +441,8 @@ fn git_patch_id(dir: &Path, rev: &str) -> Option<String> {
     }
     let mut patch_cmd = Command::new("git")
         .args(["patch-id", "--stable"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
         .ok()?;
     if let Some(mut stdin) = patch_cmd.stdin.take() {
@@ -457,16 +467,18 @@ fn verifier_receipt_refusal(dir: &Path) -> Option<String> {
     let receipt_path = Path::new(&git_dir).join("ultron-review/verifier-receipt.json");
     let receipt = std::fs::read_to_string(&receipt_path)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        .and_then(|text| ultron_json::from_json_str::<Value>(&text).ok());
     let valid = receipt.as_ref().is_some_and(|entry| {
-        let patch_matches = entry["patchId"]
+        let patch_matches = entry.at("patchId")
             .as_str()
             .filter(|pid| !pid.is_empty())
             .is_some_and(|pid| git_patch_id(dir, "HEAD").as_deref() == Some(pid));
 
-        let sha_matches = entry["head"] == head.as_str() || entry["tree"] == tree.as_str() || patch_matches;
-        let verdict_ok = matches!(entry["verdict"].as_str(), Some("PASS" | "PASS+NOTES"));
-        let model_ok = entry["verifierModel"]
+        let sha_matches = entry.at("head").as_str() == Some(head.as_str())
+        || entry.at("tree").as_str() == Some(tree.as_str())
+        || patch_matches;
+        let verdict_ok = matches!(entry.at("verdict").as_str(), Some("PASS" | "PASS+NOTES"));
+        let model_ok = entry.at("verifierModel")
             .as_str()
             .is_some_and(|model| !model.trim().is_empty());
         sha_matches && verdict_ok && model_ok
@@ -494,7 +506,7 @@ fn attestation_refusal(dir: &Path, git_dir: &Path) -> Option<String> {
     }
     let root = host::loki_guard::git_root(dir)?;
     let raw = std::fs::read_to_string(&path).ok()?;
-    let envelope: Value = serde_json::from_str(&raw).ok()?;
+    let envelope: Value = ultron_json::from_json_str(&raw).ok()?;
     let policy_sha = loki::attest::policy_bundle_sha256(&root);
     match loki::attest::verify_envelope(&envelope, None, Some(&policy_sha)) {
         Ok(verified) if verified.passed && verified.blocking_count == 0 => None,
@@ -518,7 +530,7 @@ fn git_diff_text(root: &Path, args: &[&str]) -> String {
         .output()
         .ok()
         .filter(|out| out.status.success())
-        .map_or_default(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_or_else(String::new, |out| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn write_pre_pr_attestation(root: &Path, targets: &[String], warning_count: usize) {
@@ -542,9 +554,8 @@ fn write_pre_pr_attestation(root: &Path, targets: &[String], warning_count: usiz
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(text) = serde_json::to_string_pretty(&envelope) {
-        let _ = std::fs::write(dest, format!("{text}\n"));
-    }
+    let text = ultron_json::to_json_string_pretty(&envelope);
+    let _ = std::fs::write(dest, format!("{text}\n"));
 }
 
 fn pre_pr_refusal(dir: &Path) -> Option<String> {
@@ -616,8 +627,8 @@ fn receipt_refusal(dir: &Path) -> Option<String> {
     };
     let receipt = git(&["rev-parse", "--absolute-git-dir"])
         .and_then(|git_dir| std::fs::read_to_string(Path::new(&git_dir).join("ultron-review/receipt.json")).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(|receipt| receipt["tree"] == tree.as_str());
+        .and_then(|text| ultron_json::from_json_str::<Value>(&text).ok())
+        .filter(|receipt| receipt.at("tree").as_str() == Some(tree.as_str()));
     let Some(receipt) = receipt else {
         return Some(format!(
             "self-review comes first: the committed tree {} has not been reviewed (a commit after a review needs a \
@@ -625,14 +636,14 @@ fn receipt_refusal(dir: &Path) -> Option<String> {
             &tree[..tree.len().min(8)]
         ));
     };
-    let confirmed = receipt["confirmed"].as_u64().unwrap_or(u64::MAX);
-    let incomplete = receipt["incomplete"] != false;
-    let waived = receipt["waived"]
+    let confirmed = receipt.at("confirmed").as_u64().unwrap_or(u64::MAX);
+    let incomplete = receipt.at("incomplete").as_bool() != Some(false);
+    let waived = receipt.at("waived")
         .as_str()
         .is_some_and(|reason| reason.trim().chars().count() >= 12);
     ((confirmed > 0 || incomplete) && !waived).then(|| {
         let dir = dir.display().to_string();
-        if !incomplete && receipt["round"].as_u64().unwrap_or(1) >= 2 {
+        if !incomplete && receipt.at("round").as_u64().unwrap_or(1) >= 2 {
             return format!(
                 "self-review comes first: the review of this tree confirmed {confirmed} finding(s), and the review \
                  rounds are used up (one review, one fix round). Stop fixing: record the remaining findings with \
@@ -702,9 +713,9 @@ pub struct Rule {
 /// The rules of `settings` (`situationalSkills`), without those whose skill is always on. A rule with no skill or
 /// no valid path is left out.
 pub fn rules(settings: &Value) -> Vec<Rule> {
-    let always: HashSet<&str> = settings["alwaysSkills"]
+    let always: HashSet<&str> = settings.at("alwaysSkills")
         .as_array()
-        .map_or_default(|names| names.iter().filter_map(Value::as_str).collect());
+        .map_or_else(Default::default, |names| names.iter().filter_map(Value::as_str).collect());
     let rule = |skill: &str, situation: &str, paths: &mut dyn Iterator<Item = &str>| {
         let paths: Vec<Glob> = paths.filter_map(|pattern| Glob::new(pattern).ok()).collect();
         (!skill.is_empty() && !paths.is_empty() && !always.contains(skill)).then(|| Rule {
@@ -717,7 +728,7 @@ pub fn rules(settings: &Value) -> Vec<Rule> {
             paths,
         })
     };
-    match &settings["situationalSkills"] {
+    match &settings.at("situationalSkills") {
         Value::Null => DEFAULT_RULES
             .iter()
             .filter_map(|(skill, situation, paths)| rule(skill, situation, &mut paths.iter().copied()))
@@ -725,10 +736,10 @@ pub fn rules(settings: &Value) -> Vec<Rule> {
         Value::Array(items) => items
             .iter()
             .filter_map(|item| {
-                let paths = item["paths"].as_array()?;
+                let paths = item.at("paths").as_array()?;
                 rule(
-                    item["skill"].as_str()?,
-                    item["situation"].as_str().unwrap_or_default(),
+                    item.at("skill").as_str()?,
+                    item.at("situation").as_str().unwrap_or_default(),
                     &mut paths.iter().filter_map(Value::as_str),
                 )
             })
@@ -820,7 +831,7 @@ impl SituationalSkills {
         given.insert((lane.to_string(), skill.to_string()));
         let dir = Path::new(&file)
             .parent()
-            .map_or_default(|dir| dir.display().to_string());
+            .map_or_else(String::new, |dir| dir.display().to_string());
         Some(match section(text.trim(), part) {
             Some(body) => format!(
                 "{head}\n{body}\n\n[Paths are relative to {dir}. Pick the playbook now and read it before the next edit; \
@@ -1021,7 +1032,7 @@ mod tests {
 
     #[test]
     fn verifier_receipt_gates_gh_pr_merge() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path();
         let git = |args: &[&str]| {
             let status = Command::new("git")
@@ -1050,7 +1061,7 @@ mod tests {
         std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
         std::fs::write(
             &receipt_path,
-            serde_json::json!({
+            json!({
                 "head": head,
                 "tree": tree,
                 "verdict": "FAIL",
@@ -1063,7 +1074,7 @@ mod tests {
 
         std::fs::write(
             &receipt_path,
-            serde_json::json!({
+            json!({
                 "head": "0000000000000000000000000000000000000000",
                 "tree": "0000000000000000000000000000000000000000",
                 "verdict": "PASS",
@@ -1076,7 +1087,7 @@ mod tests {
 
         std::fs::write(
             &receipt_path,
-            serde_json::json!({
+            json!({
                 "head": head,
                 "tree": tree,
                 "verdict": "PASS",
@@ -1091,7 +1102,7 @@ mod tests {
         let patch_id = git_patch_id(repo, "HEAD").expect("patch id for commit");
         std::fs::write(
             &receipt_path,
-            serde_json::json!({
+            json!({
                 "head": "1111111111111111111111111111111111111111",
                 "tree": "2222222222222222222222222222222222222222",
                 "patchId": patch_id,
@@ -1123,7 +1134,7 @@ mod tests {
 
     #[test]
     fn pre_pr_refuses_dirty_tracked_tree_and_short_waiver() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path();
         run_test_git(repo, &["init", "-q"]);
         std::fs::write(repo.join("README.md"), "hello\n").unwrap();
@@ -1142,11 +1153,11 @@ mod tests {
         let receipt_path = Path::new(&git_dir).join("ultron-review/receipt.json");
         std::fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
 
-        let short_receipt = serde_json::json!({ "tree": tree, "confirmed": 1, "incomplete": false, "waived": "ok" });
+        let short_receipt = json!({ "tree": tree, "confirmed": 1, "incomplete": false, "waived": "ok" });
         std::fs::write(&receipt_path, short_receipt.to_string()).unwrap();
         assert!(receipt_refusal(repo).is_some(), "trivial waiver must be rejected");
 
-        let valid_receipt = serde_json::json!({
+        let valid_receipt = json!({
             "tree": tree,
             "confirmed": 1,
             "incomplete": false,
@@ -1158,7 +1169,7 @@ mod tests {
 
     #[test]
     fn pre_pr_refusal_runs_full_loki_pre_pr_and_writes_attestation() {
-        let dir = tempfile::tempdir_in(jsrt::fs::temp_dir()).unwrap();
+        let dir = crate::test_tmp::tempdir_in(jsrt::fs::temp_dir()).unwrap();
         let repo = dir.path();
         run_test_git(repo, &["init", "-q"]);
         std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
@@ -1167,16 +1178,18 @@ mod tests {
         run_test_git(repo, &["commit", "-q", "-m", "init"]);
         assert!(pre_pr_refusal(repo).is_none(), "1-commit repo must return None cleanly");
 
-        run_test_git(repo, &["checkout", "-q", "-b", "bad-branch-name"]);
-        std::fs::write(repo.join("NOTES.md"), "doc update\n").unwrap();
+        run_test_git(repo, &["checkout", "-q", "-b", "feat/valid-branch"]);
+        std::fs::write(repo.join("NOTES.md"), "doc update \u{202E} hidden\n").unwrap();
         run_test_git(repo, &["add", "NOTES.md"]);
-        run_test_git(repo, &["commit", "-q", "-m", "docs"]);
+        run_test_git(repo, &["commit", "-q", "-m", "docs with trojan unicode"]);
 
-        let refusal = pre_pr_refusal(repo).expect("run_pre_pr must block invalid branch name");
-        assert!(refusal.contains("loki/branch-name"), "got: {refusal}");
+        let refusal = pre_pr_refusal(repo).expect("run_pre_pr must block trojan unicode");
+        assert!(refusal.contains("loki pre-pr gate blocked"), "got: {refusal}");
 
-        run_test_git(repo, &["branch", "-m", "feat/valid-branch"]);
-        assert!(pre_pr_refusal(repo).is_none(), "valid branch must pass run_pre_pr");
+        std::fs::write(repo.join("NOTES.md"), "clean doc update\n").unwrap();
+        run_test_git(repo, &["add", "NOTES.md"]);
+        run_test_git(repo, &["commit", "-q", "--amend", "-m", "clean docs"]);
+        assert!(pre_pr_refusal(repo).is_none(), "clean diff must pass run_pre_pr");
         let git_dir = git_value(repo, &["rev-parse", "--absolute-git-dir"]).unwrap();
         assert!(
             Path::new(&git_dir)

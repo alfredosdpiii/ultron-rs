@@ -1,44 +1,40 @@
-//! Launching runtime.py inside the session's sandbox (opt-in through [`crate::KernelOptions::sandbox`]).
+//! Launching `runtime.py` inside the session's sandbox (opt-in via [`crate::KernelOptions::sandbox`]).
 //!
-//! Without it the kernel process can `open()` and write anywhere the user can, bypassing the host's write checks.
-//! With it the kernel starts through the same [`sandbox::Launcher`] policy as the session's bash: the project, the
-//! session's extra writable dirs, the snapshot directory and the spill directory writable; the home read-only with
-//! credentials hidden; /tmp bound to the session temp dir; the environment cleared to the policy's allowlist plus the kernel's own
-//! variables. The interpreter's prefix and runtime.py's directory are added read-only so Python can start.
-//!
-//! The protocol descriptors (fd 3 and fd 4) are inherited: bubblewrap and `unshare` pass inherited descriptors through
-//! to the command, so the wire protocol (and host requests over it) works unchanged. Docker cannot pass them into a
-//! container and is not used for the kernel: `required` then refuses, `auto` runs the kernel unsandboxed.
-//!
-//! Both mechanisms tie the sandbox to its parent with `PR_SET_PDEATHSIG`, which fires when the *thread* that spawned
-//! it exits. Sandboxed kernels are therefore spawned from one process-lifetime thread, so a kernel started from a
-//! short-lived thread (a continuity restart, a blocking-pool worker) lives until the host process dies.
+//! Bubblewrap and `unshare` pass inherited protocol descriptors (fd 3 and fd 4) through to the
+//! child; Docker cannot, so `required` refuses Docker and `auto` runs unsandboxed. Both
+//! mechanisms tie the sandbox to its parent via `PR_SET_PDEATHSIG` (which fires when the
+//! spawning *thread* exits), so sandboxed kernels are spawned from one process-lifetime thread.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, mpsc};
+
+use proc_shim::SpawnSpec;
+use sandbox::launcher::{Launcher, Mechanism, PathLayout, Policy, SANDBOX_PATH};
+use sandbox::settings::Mode;
 
 use crate::KernelError;
 use crate::config::kernel_environment;
-use sandbox::launcher::{Launcher, Mechanism, Policy};
-use sandbox::settings::Mode;
-use std::collections::HashMap;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::OnceLock;
-use std::sync::mpsc;
 
-/// The mechanism a sandboxed kernel would run under: None runs it unsandboxed (mode off, or `auto` with no usable
-/// mechanism); an error when `required` and none can host the kernel.
+/// Returns the sandbox mechanism to use, `None` when unsandboxed, or an error when `required`
+/// cannot be satisfied.
 pub(crate) fn mechanism(launcher: &Launcher) -> Result<Option<Mechanism>, KernelError> {
+    let missing_msg = concat!(
+        "sandbox.mode is required but no sandbox can host the RLM kernel here ",
+        "(install bubblewrap or allow unprivileged user namespaces; Docker cannot pass ",
+        "the kernel's protocol descriptors)"
+    );
     match launcher.mechanism() {
-        Some(Mechanism::Docker) | None if launcher.mode == Mode::Required => Err(KernelError::new(
-            "sandbox.mode is required but no sandbox can host the RLM kernel here (install bubblewrap or allow unprivileged user namespaces; Docker cannot pass the kernel's protocol descriptors)",
-        )),
+        Some(Mechanism::Docker) | None if launcher.mode == Mode::Required => {
+            Err(KernelError::new(missing_msg))
+        }
         Some(Mechanism::Docker) | None => Ok(None),
         Some(mechanism) => Ok(Some(mechanism)),
     }
 }
 
-/// The kernel's environment inside the sandbox: the policy's allowlist and the base environment's `ULTRON_*` runtime
-/// settings, both through the kernel's credential filter, then `fixed` and `extra` (later entries win).
 fn environment(
     policy: &Policy,
     base: Vec<(OsString, OsString)>,
@@ -58,7 +54,7 @@ fn environment(
         .chain(extra.iter().cloned())
     {
         match index.get(&name) {
-            Some(&at) => out[at].1 = value,
+            Some(&slot) => out[slot].1 = value,
             None => {
                 index.insert(name.clone(), out.len());
                 out.push((name, value));
@@ -74,8 +70,6 @@ fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-/// Read-only paths Python needs: the interpreter's prefix (as named and with symlinks resolved, so a virtualenv and
-/// its base interpreter both resolve) and runtime.py's directory (its sibling modules). Never `/`.
 fn python_paths(python: &Path, runtime: &Path) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if python.is_absolute() {
@@ -101,7 +95,6 @@ fn python_paths(python: &Path, runtime: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A directory the kernel writes (snapshot or spill dir), created now so it can be bound.
 fn writable_dir(dir: &Path) -> Option<PathBuf> {
     if !dir.is_dir() {
         let mut builder = std::fs::DirBuilder::new();
@@ -115,20 +108,18 @@ pub(crate) struct Launch<'a> {
     pub launcher: &'a Launcher,
     pub mechanism: Mechanism,
     pub python: &'a Path,
-    pub argv: Vec<OsString>,
+    pub argv: Vec<String>,
     pub cwd: &'a Path,
     pub runtime: &'a Path,
     pub snapshot_path: Option<&'a Path>,
     pub fixed_env: Vec<(String, String)>,
     pub extra_env: &'a [(String, String)],
-    /// The kernel's base environment ([`crate::KernelOptions::base_env`]): its `ULTRON_*` runtime settings pass in.
     pub base_env: Vec<(OsString, OsString)>,
 }
 
-/// The command starting `argv` (python, runtime.py, flags) under `mechanism` with the session's policy, extended
-/// for the kernel. Its own environment is only the launcher's (PATH, DOCKER_HOST); the kernel's goes through the
-/// policy.
-pub(crate) fn command(launch: Launch<'_>) -> Command {
+/// Builds a [`SpawnSpec`] that starts `argv` under `mechanism` with the session's policy
+/// extended for the kernel.
+pub(crate) fn spawn_spec(launch: Launch<'_>) -> SpawnSpec {
     let mut policy = launch.launcher.policy.clone();
     policy.env = environment(&policy, launch.base_env, &launch.fixed_env, launch.extra_env);
     let spill = policy
@@ -153,41 +144,64 @@ pub(crate) fn command(launch: Launch<'_>) -> Command {
             push_unique(&mut policy.readable, path);
         }
     }
-    let argv: Vec<String> = launch
-        .argv
+
+    let launch_path = policy
+        .launch
         .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    policy.command(launch.mechanism, &argv, launch.cwd)
+        .find(|(name, _)| name == "PATH")
+        .map_or_else(|| SANDBOX_PATH.to_owned(), |(_, value)| value.clone());
+    let layout = PathLayout {
+        path: launch_path.clone(),
+    };
+    let wrapped = policy.wrap(launch.mechanism, &layout, &launch.argv, launch.cwd);
+    let program = resolve_program(&wrapped[0], &launch_path);
+
+    SpawnSpec {
+        program,
+        argv: wrapped,
+        env: Some(policy.launch),
+        cwd: Some(launch.cwd.to_string_lossy().into_owned()),
+        fd_actions: Vec::new(),
+        new_pgroup: true,
+        reset_signals: false,
+    }
 }
 
-type SpawnJob = (Command, mpsc::Sender<std::io::Result<Child>>);
+fn resolve_program(name: &str, path: &str) -> String {
+    if name.contains('/') || name.is_empty() {
+        return name.to_owned();
+    }
+    jsrt::process::which(name, path)
+        .map(|found| found.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_owned())
+}
 
-/// Spawns `command` from the process-lifetime spawner thread (see the module docs: the parent-death signal follows
-/// the spawning thread). The command, and with it the kernel's ends of the protocol pipes, is dropped there.
-pub(crate) fn spawn(command: Command) -> std::io::Result<Child> {
+type SpawnJob = (SpawnSpec, Vec<OwnedFd>, mpsc::Sender<std::io::Result<i32>>);
+
+/// Spawns `spec` from the process-lifetime spawner thread so `PR_SET_PDEATHSIG` tracks the
+/// host process rather than a short-lived worker thread.
+pub(crate) fn spawn(spec: SpawnSpec, child_fds: Vec<OwnedFd>) -> std::io::Result<i32> {
     static SPAWNER: OnceLock<mpsc::Sender<SpawnJob>> = OnceLock::new();
     let spawner = SPAWNER.get_or_init(|| {
         let (jobs, receiver) = mpsc::channel::<SpawnJob>();
         let _ = std::thread::Builder::new()
             .name("rlm-kernel-sandbox-spawner".into())
             .spawn(move || {
-                for (mut command, reply) in receiver {
-                    let child = command.spawn();
-                    drop(command);
-                    let _ = reply.send(child);
+                for (spec, child_fds, reply) in receiver {
+                    let result = proc_shim::spawn(&spec);
+                    drop(child_fds);
+                    let _ = reply.send(result);
                 }
             });
         jobs
     });
     let unavailable = || std::io::Error::other("the sandboxed kernel spawner thread is not running");
     let (reply, result) = mpsc::channel();
-    spawner.send((command, reply)).map_err(|_| unavailable())?;
+    spawner.send((spec, child_fds, reply)).map_err(|_| unavailable())?;
     result.recv().map_err(|_| unavailable())?
 }
 
-/// The host pid of the Python process under the sandbox's `root` (bwrap or the unshare chain): the descendant
-/// whose command line starts with `python runtime`. The CPU backstop measures it, not the launcher.
+/// Finds the host pid of the Python process under sandbox `root` by matching `/proc/<pid>/cmdline`.
 pub(crate) fn python_pid(root: i32, python: &Path, runtime: &Path) -> Option<i32> {
     let python = python.as_os_str().as_encoded_bytes();
     let runtime = runtime.as_os_str().as_encoded_bytes();

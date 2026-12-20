@@ -5,11 +5,12 @@
 //! arguments opens the menu (pick a server, then an action) for a client that serves dialogs. `--no-extensions`
 //! leaves MCP out of the session (session-worker.ts skips the built-in MCP extension).
 
+use crate::json_ext::JsonExt;
 use crate::daemon_common as common;
 
 use cli::client::runtime::Connection;
 use common::{HANG_GUARD, Home, provider, start_server, text_reply};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -49,7 +50,7 @@ fn oauth_server() -> OAuthServer {
 
 fn write_mcp_json(home: &Home, oauth: &OAuthServer) {
     let config = json!({ "mcpServers": {
-        "beta": { "command": python(), "args": [fixture("fake_gateway_server.py"), "beta", "-"] },
+        "beta": { "command": python(), "args": [fixture("fake_gateway_server.py").display().to_string(), "beta", "-"] },
         "issues": { "url": format!("{}/mcp", oauth.1), "lifecycle": "eager" },
     }});
     std::fs::write(home.agent().join("mcp.json"), config.to_string()).unwrap();
@@ -65,7 +66,7 @@ fn attach(connection: &Connection) -> protocol::RpcTarget {
         )
         .unwrap()
         .unwrap();
-    let id = created["sessionId"].as_str().unwrap().to_string();
+    let id = created.at("sessionId").as_str().unwrap().to_string();
     connection
         .call(
             connection.server_target(),
@@ -100,9 +101,9 @@ impl UiClient<'_> {
             )
             .unwrap()
             .unwrap();
-        self.cursor = polled["cursor"].as_u64();
-        for item in polled["requests"].as_array().unwrap() {
-            self.seen.push(item["request"].clone());
+        self.cursor = polled.at("cursor").as_u64();
+        for item in polled.at("requests").as_array().unwrap() {
+            self.seen.push(item.at("request").clone());
         }
     }
 
@@ -126,7 +127,7 @@ impl UiClient<'_> {
 }
 
 fn notify_containing(text: &'static str) -> impl Fn(&Value) -> bool {
-    move |r: &Value| r["method"] == "notify" && r["message"].as_str().is_some_and(|m| m.contains(text))
+    move |r: &Value| r.at("method") == "notify" && r.at("message").as_str().is_some_and(|m| m.contains(text))
 }
 
 #[test]
@@ -148,7 +149,7 @@ fn cli_daemon_mcp_command_and_notices_reach_the_client() {
     let notice = ui.wait_for("the sign-in notice", notify_containing("issues"));
     assert_eq!(
         notice,
-        json!({"type": "extension_ui_request", "id": notice["id"], "method": "notify",
+        json!({"type": "extension_ui_request", "id": notice.at("id"), "method": "notify",
             "message": "MCP server \"issues\" requires sign-in. Run /mcp to sign in.", "notifyType": "warning"})
     );
     let listed = connection
@@ -160,8 +161,8 @@ fn cli_daemon_mcp_command_and_notices_reach_the_client() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(listed[0]["name"], "mcp");
-    assert_eq!(listed[0]["sourceInfo"]["path"], "<inline:mcp>");
+    assert_eq!(listed.idx(0).at("name"), "mcp");
+    assert_eq!(listed.idx(0).at("sourceInfo").at("path"), "<inline:mcp>");
     let ran = connection
         .call(
             session.clone(),
@@ -174,7 +175,7 @@ fn cli_daemon_mcp_command_and_notices_reach_the_client() {
     assert_eq!(ran, json!({"notifications": []}));
     let status = ui.wait_for("the status notice", notify_containing("MCP: "));
     assert_eq!(
-        status["message"],
+        status.at("message"),
         "MCP: 0/2 servers connected\nbeta: not connected\nissues: needs sign-in"
     );
     // The menu: a server, then an action; the client answers both dialogs.
@@ -186,10 +187,10 @@ fn cli_daemon_mcp_command_and_notices_reach_the_client() {
             json!(["mcp", ""]),
         )
         .unwrap();
-    let servers = ui.wait_for("the server menu", |r| r["method"] == "select");
-    assert_eq!(servers["title"], "MCP servers");
+    let servers = ui.wait_for("the server menu", |r| r.at("method") == "select");
+    assert_eq!(servers.at("title"), "MCP servers");
     assert_eq!(
-        servers["options"],
+        servers.at("options"),
         json!(["beta \u{2014} not connected", "issues \u{2014} needs sign-in"])
     );
     connection
@@ -197,22 +198,22 @@ fn cli_daemon_mcp_command_and_notices_reach_the_client() {
             session.clone(),
             protocol::names::EXTENSION_UI,
             "respond",
-            json!([servers["id"], {"value": "beta \u{2014} not connected"}]),
+            json!([servers.at("id"), {"value": "beta \u{2014} not connected"}]),
         )
         .unwrap();
-    let actions = ui.wait_for("the action menu", |r| r["method"] == "select");
-    assert_eq!(actions["title"], "beta (not connected)");
-    assert_eq!(actions["options"], json!(["Connect", "Disable"]));
+    let actions = ui.wait_for("the action menu", |r| r.at("method") == "select");
+    assert_eq!(actions.at("title"), "beta (not connected)");
+    assert_eq!(actions.at("options"), json!(["Connect", "Disable"]));
     connection
         .call(
             session.clone(),
             protocol::names::EXTENSION_UI,
             "respond",
-            json!([actions["id"], {"value": "Connect"}]),
+            json!([actions.at("id"), {"value": "Connect"}]),
         )
         .unwrap();
     let connected = ui.wait_for("the connect notice", notify_containing("Connected to"));
-    assert_eq!(connected["message"], "Connected to beta (2 tools).");
+    assert_eq!(connected.at("message"), "Connected to beta (2 tools).");
     assert_eq!(connection.wait(&menu).unwrap(), Some(json!({"notifications": []})));
     let unknown = connection
         .call(
@@ -240,8 +241,8 @@ fn guide_names_mcp(args: &[&str]) -> bool {
     let requests = provider.requests.lock().unwrap();
     let system = requests
         .iter()
-        .find(|r| r["system"].is_array() || r["system"].is_string())
-        .map_or_default(|r| r["system"].to_string());
+        .find(|r| r.at("system").is_array() || r.at("system").is_string())
+        .map_or_default(|r| r.at("system").to_string());
     let _ = Arc::strong_count(&provider.requests);
     system.contains("MCP servers (beta, issues)")
 }
@@ -288,15 +289,15 @@ fn cli_rpc_mode_relays_mcp_notices_as_extension_ui_requests() {
     .unwrap();
     let notice = client
         .wait_for(
-            &|line| line["type"] == "extension_ui_request" && line["method"] == "notify",
+            &|line| line.at("type") == "extension_ui_request" && line.at("method") == "notify",
             HANG_GUARD,
         )
         .unwrap();
     assert_eq!(
-        notice["message"],
+        notice.at("message"),
         "MCP server \"issues\" requires sign-in. Run /mcp to sign in."
     );
-    assert_eq!(notice["notifyType"], "warning");
+    assert_eq!(notice.at("notifyType"), "warning");
     let commands = client.get_commands().unwrap();
     assert!(commands.to_string().contains("\"name\":\"mcp\""), "{commands}");
     client.stop();

@@ -3,17 +3,18 @@
 //! `rlm.lane.open()` / `close()`, `rlm.cells()`, `rlm.cell.cancel()`, `rlm.results()` (never waits),
 //! `rlm.collect()` in host collect mode, and `rlm.recovery()`.
 
+use crate::common::JsonExt;
 use delegation::host::{ChildRunner, CollectMode, Delegation, DelegationOptions, DetachedEnd};
 use kernel::{ContinuityPolicy, ExecutionResult, Kernel, KernelOptions, Status};
 use lanes::{CellOutcome, Lanes, LanesOptions};
-use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 fn runtime() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/coding-agent/src/ultron/rlm/runtime.py")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../repo/packages/coding-agent/src/ultron/rlm/runtime.py")
 }
 
 /// Children started so far, and which gates are open.
@@ -45,7 +46,12 @@ impl Gates {
                 if run.signal.is_aborted() {
                     return Err("aborted".into());
                 }
-                state = gates.0.1.wait_timeout(state, Duration::from_millis(50)).unwrap().0;
+                state = gates
+                    .0
+                    .1
+                    .wait_timeout(state, Duration::from_millis(50))
+                    .unwrap()
+                    .0;
             }
             Ok(format!("reply-{index}"))
         })
@@ -53,7 +59,7 @@ impl Gates {
 }
 
 struct Root {
-    dir: tempfile::TempDir,
+    dir: crate::common::TempDir,
     events: Receiver<DetachedEnd>,
     host: Delegation,
     lanes: Lanes,
@@ -63,7 +69,7 @@ struct Root {
 /// A root with a "main" lane. `continuity`: each lane kernel checkpoints after every cell (to `<lane>.snapshot`)
 /// and is restored when it dies.
 fn root(collect: CollectMode, max_lanes: usize, continuity: bool) -> Root {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::common::TempDir::new("test");
     let gates = Gates::default();
     let mut options = DelegationOptions::new(gates.runner());
     options.collect = Arc::new(move |_: &str| collect);
@@ -75,22 +81,29 @@ fn root(collect: CollectMode, max_lanes: usize, continuity: bool) -> Root {
         create: Arc::new(move |lane| {
             let mut options = KernelOptions::new(cwd.clone(), runtime());
             options.env = vec![
-                (config::paths::ENV_AGENT_DIR.into(), private.display().to_string()),
-                (config::paths::ENV_SERVER_DIR.into(), private.display().to_string()),
+                (
+                    config::paths::ENV_AGENT_DIR.into(),
+                    private.display().to_string(),
+                ),
+                (
+                    config::paths::ENV_SERVER_DIR.into(),
+                    private.display().to_string(),
+                ),
             ];
             if continuity {
                 options.snapshot_key = Some(vec![7; 32]);
                 options.snapshot_path = Some(cwd.join(format!("{lane}.snapshot")));
                 options.continuity = Some(ContinuityPolicy::default());
             }
-            let null: Arc<dyn kernel::HostHandler> = Arc::new(
-                |_: &str, _: serde_json::Map<String, serde_json::Value>, _: &kernel::Signal| {
-                    Ok(serde_json::Value::Null)
-                },
-            );
+            let null: Arc<dyn kernel::HostHandler> =
+                Arc::new(|_: &str, _: ultron_json::JsonMap, _: &kernel::Signal| {
+                    Ok(ultron_json::JsonValue::Null)
+                });
             Kernel::new(options, null).map_err(|e| e.message().to_string())
         }),
-        handlers: Arc::new(move |lane, signal, park| Arc::new(handlers.cell_handler(lane, signal, park))),
+        handlers: Arc::new(move |lane, signal, park| {
+            Arc::new(handlers.cell_handler(lane, signal, park))
+        }),
         max_lanes,
         // No test step can outlast it, so "ended without the grace period" holds however slow the machine.
         cancel_grace: HANG_GUARD,
@@ -128,7 +141,9 @@ fn value(lanes: &Lanes, lane: &str, code: &str) -> String {
 
 /// What a cell's call raised: `<ExceptionType>: <message>`.
 fn raised(lanes: &Lanes, lane: &str, call: &str) -> String {
-    let code = format!("try:\n    {call}\nexcept Exception as e:\n    print(f'{{type(e).__name__}}: {{e}}')");
+    let code = format!(
+        "try:\n    {call}\nexcept Exception as e:\n    print(f'{{type(e).__name__}}: {{e}}')"
+    );
     ok(lanes, lane, &code).stdout.trim_end().to_string()
 }
 
@@ -143,7 +158,11 @@ fn parked_cell(lanes: &Lanes, lane: &str, code: &str) -> String {
 fn delegation_rlm_lane_wrappers_open_list_and_close_lanes() {
     let r = root(CollectMode::InCell, 2, false);
     assert_eq!(
-        value(&r.lanes, "main", "[(l['lane'], l['cell']) for l in await rlm.lanes()]"),
+        value(
+            &r.lanes,
+            "main",
+            "[(l['lane'], l['cell']) for l in await rlm.lanes()]"
+        ),
         "[('main', 'cell-1')]"
     );
     let pid = r.lanes.kernel("main").unwrap().pid().unwrap();
@@ -162,7 +181,9 @@ fn delegation_rlm_lane_wrappers_open_list_and_close_lanes() {
     );
     assert_eq!(
         value(&r.lanes, "main", "await rlm.lanes()"),
-        format!("[{{'lane': 'main', 'cell': 'cell-5', 'pid': {pid}}}, {{'lane': 'side', 'cell': None, 'pid': None}}]")
+        format!(
+            "[{{'lane': 'main', 'cell': 'cell-5', 'pid': {pid}}}, {{'lane': 'side', 'cell': None, 'pid': None}}]"
+        )
     );
     assert_eq!(
         raised(&r.lanes, "main", "await rlm.lane.open('third')"),
@@ -196,8 +217,16 @@ fn delegation_rlm_lane_wrappers_open_list_and_close_lanes() {
 fn delegation_rlm_cell_wrappers_list_and_cancel_a_parked_cell() {
     let r = root(CollectMode::Host, 2, false);
     r.lanes.open("side").unwrap();
-    ok(&r.lanes, "main", "x = 7\nh = await rlm.spawn('brief', name='a')");
-    let cell = parked_cell(&r.lanes, "main", "await rlm.merge([h], require_verifier=False)");
+    ok(
+        &r.lanes,
+        "main",
+        "x = 7\nh = await rlm.spawn('brief', name='a')",
+    );
+    let cell = parked_cell(
+        &r.lanes,
+        "main",
+        "await rlm.merge([h], require_verifier=False)",
+    );
     assert_eq!(
         value(&r.lanes, "side", "await rlm.cells()"),
         format!(
@@ -210,7 +239,11 @@ fn delegation_rlm_cell_wrappers_list_and_cancel_a_parked_cell() {
     );
     let started = Instant::now();
     assert_eq!(
-        value(&r.lanes, "side", &format!("await rlm.cell.cancel('{cell}')")),
+        value(
+            &r.lanes,
+            "side",
+            &format!("await rlm.cell.cancel('{cell}')")
+        ),
         "{'cancelled': True, 'status': 'error'}"
     );
     assert!(
@@ -227,7 +260,11 @@ fn delegation_rlm_cell_wrappers_list_and_cancel_a_parked_cell() {
     );
     // Only the asking cell still runs; the cancelled lane kept its kernel and variables.
     assert_eq!(
-        value(&r.lanes, "side", "[(c['cell'], c['lane']) for c in await rlm.cells()]"),
+        value(
+            &r.lanes,
+            "side",
+            "[(c['cell'], c['lane']) for c in await rlm.cells()]"
+        ),
         "[('cell-8', 'side')]"
     );
     assert_eq!(value(&r.lanes, "main", "x"), "7");
@@ -251,23 +288,31 @@ fn delegation_running_work_views_list_detached_cells_and_named_subagents() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let cell = parked_cell(&r.lanes, "main", "await rlm.merge([h], require_verifier=False)");
+    let cell = parked_cell(
+        &r.lanes,
+        "main",
+        "await rlm.merge([h], require_verifier=False)",
+    );
     let cells = r.lanes.detached_cells("main");
     assert_eq!(cells.len(), 1, "{cells:?}");
     assert_eq!(
-        (&cells[0]["cell"], &cells[0]["lane"], &cells[0]["parked"]),
+        (
+            cells[0].at("cell"),
+            cells[0].at("lane"),
+            cells[0].at("parked")
+        ),
         (&json!(cell), &json!("main"), &json!(true))
     );
-    let started = cells[0]["startedAt"].as_u64().unwrap();
+    let started = cells[0].at("startedAt").as_u64().unwrap();
     assert!(
         started + 1000 >= before && started <= before + HANG_GUARD.as_millis() as u64,
         "{started} {before}"
     );
     assert!(r.lanes.detached_cells("side").is_empty());
     let views = r.host.subagent_views("main").unwrap();
-    let view = &views["subagents"][0];
+    let view = &views.at("subagents").idx(0);
     assert_eq!(
-        (&view["name"], &view["model"], &view["state"]),
+        (view.at("name"), view.at("model"), view.at("state")),
         (
             &json!("reviewer"),
             &json!("anthropic/claude-sonnet-4-5"),
@@ -276,8 +321,14 @@ fn delegation_running_work_views_list_detached_cells_and_named_subagents() {
     );
     // This host has no clock: no times.
     assert!(view.get("startedAt").is_none(), "{view}");
-    let listed = r.host.handle("rlm.list_subagents", json!({}), "main").unwrap();
-    assert!(listed["subagents"][0].get("name").is_none(), "{listed}");
+    let listed = r
+        .host
+        .handle("rlm.list_subagents", json!({}), "main")
+        .unwrap();
+    assert!(
+        listed.at("subagents").idx(0).get("name").is_none(),
+        "{listed}"
+    );
     r.gates.open(0);
     r.events.recv_timeout(HANG_GUARD).unwrap();
     r.lanes.close();
@@ -291,7 +342,10 @@ fn delegation_rlm_results_never_waits_and_host_collect_raises_naming_running_chi
         "main",
         "ha = await rlm.spawn('one', name='a')\nhb = await rlm.spawn('two', name='b')",
     );
-    let (a, b) = (value(&r.lanes, "main", "ha.id"), value(&r.lanes, "main", "hb.id"));
+    let (a, b) = (
+        value(&r.lanes, "main", "ha.id"),
+        value(&r.lanes, "main", "hb.id"),
+    );
     let (a, b) = (a.trim_matches('\''), b.trim_matches('\''));
     // Neither call waits: each returns within the budget (`value` refuses a detached cell) while the children run.
     assert_eq!(
@@ -304,7 +358,11 @@ fn delegation_rlm_results_never_waits_and_host_collect_raises_naming_running_chi
         format!("['{b}']")
     );
     assert_eq!(
-        value(&r.lanes, "main", &format!("(await rlm.results(['{a}']))['running']")),
+        value(
+            &r.lanes,
+            "main",
+            &format!("(await rlm.results(['{a}']))['running']")
+        ),
         format!("['{a}']")
     );
     assert_eq!(
@@ -315,7 +373,7 @@ fn delegation_rlm_results_never_waits_and_host_collect_raises_naming_running_chi
     );
     r.gates.open(0);
     let end = r.events.recv_timeout(HANG_GUARD).unwrap();
-    assert_eq!(end.task["id"], a);
+    assert_eq!(end.task.at("id").as_str(), Some(a));
     assert_eq!(
         value(
             &r.lanes,
@@ -342,22 +400,32 @@ fn delegation_rlm_results_never_waits_and_host_collect_raises_naming_running_chi
     r.gates.open(1);
     r.events.recv_timeout(HANG_GUARD).unwrap();
     assert_eq!(
-        value(&r.lanes, "main", "[x['result']['value'] for x in await rlm.collect()]"),
+        value(
+            &r.lanes,
+            "main",
+            "[x['result']['value'] for x in await rlm.collect()]"
+        ),
         "['reply-0', 'reply-1']"
     );
-    assert_eq!(value(&r.lanes, "main", "(await rlm.results())['running']"), "[]");
+    assert_eq!(
+        value(&r.lanes, "main", "(await rlm.results())['running']"),
+        "[]"
+    );
     r.lanes.close();
 }
 
 fn kill(pid: u32) {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    let pid = i32::try_from(pid).unwrap();
+    proc_shim::kill(pid, proc_shim::sys::SIGKILL).unwrap();
 }
 
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "condition not reached in {HANG_GUARD:?}");
+        assert!(
+            Instant::now() < deadline,
+            "condition not reached in {HANG_GUARD:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -365,7 +433,10 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
 #[test]
 fn delegation_rlm_recovery_reports_the_lane_kernels_restart() {
     let r = root(CollectMode::Host, 2, true);
-    assert_eq!(value(&r.lanes, "main", "(await rlm.recovery()) is None"), "True");
+    assert_eq!(
+        value(&r.lanes, "main", "(await rlm.recovery()) is None"),
+        "True"
+    );
     ok(&r.lanes, "main", "total = 41\nhelper = lambda x: x");
     let kernel = r.lanes.kernel("main").unwrap();
     wait_until(|| {
@@ -395,8 +466,14 @@ fn delegation_rlm_recovery_reports_the_lane_kernels_restart() {
         )
     );
     // Still available after the notice was delivered, and per lane: another lane's kernel has none.
-    assert!(value(&r.lanes, "main", "(await rlm.recovery())['reason']").starts_with("'RLM kernel exited (SIGKILL)"));
+    assert!(
+        value(&r.lanes, "main", "(await rlm.recovery())['reason']")
+            .starts_with("'RLM kernel exited (SIGKILL)")
+    );
     r.lanes.open("side").unwrap();
-    assert_eq!(value(&r.lanes, "side", "(await rlm.recovery()) is None"), "True");
+    assert_eq!(
+        value(&r.lanes, "side", "(await rlm.recovery()) is None"),
+        "True"
+    );
     r.lanes.close();
 }

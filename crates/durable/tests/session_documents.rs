@@ -1,25 +1,23 @@
 //! Port of upstream `test/session-documents.test.ts` ("Session document transactions"), run against every backend.
-//! Not ported: tests of callbacks that settle with pending acquisitions, of Tx use after settlement, and of non-JSON
-//! values; a synchronous callback, the borrow checker, and `serde_json::Value` make those states unrepresentable.
 
 use crate::session_support;
 
 use chord_delta::path;
 use durable::{
-    DocDefinition, DocSemantics, DocumentFork, DocumentHistory, Owner, SessionError, StorageError, TaskId, TaskRecord,
-    TaskState,
+    DocDefinition, DocSemantics, DocumentFork, DocumentHistory, Owner, SessionError, StorageError,
+    TaskId, TaskRecord, TaskState,
 };
-use serde_json::{Value, json};
 use session_support::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use ultron_json::{JsonValue as Value, json_object};
 
 fn conversation(history: DocumentHistory, fork: DocumentFork) -> DocSemantics {
     DocSemantics::Conversation { history, fork }
 }
 
 fn live_value() -> Value {
-    json!({ "items": [], "nested": { "count": 0 }, "other": { "label": "x" } })
+    jv(r#"{"items":[],"nested":{"count":0},"other":{"label":"x"}}"#)
 }
 
 fn live_doc() -> durable::Doc {
@@ -34,9 +32,11 @@ fn live_doc() -> durable::Doc {
 }
 
 fn counter_doc() -> durable::Doc {
-    DocDefinition::new("test.counter", 1, DocSemantics::Session, |_| json!({ "count": 0 }))
-        .define()
-        .unwrap()
+    DocDefinition::new("test.counter", 1, DocSemantics::Session, |_| {
+        jv(r#"{"count":0}"#)
+    })
+    .define()
+    .unwrap()
 }
 
 fn setup_live(backend: Backend) -> (TestSession, durable::ConversationId) {
@@ -45,7 +45,7 @@ fn setup_live(backend: Backend) -> (TestSession, durable::ConversationId) {
     t.session
         .commit(|tx| {
             let live = tx.doc(&live_doc(), Owner::Conversation(c))?;
-            live.push(&path!["items"], vec![json!("a"), json!("b")])?;
+            live.push(&path!["items"], vec![Value::from("a"), Value::from("b")])?;
             Ok(())
         })
         .unwrap();
@@ -57,14 +57,14 @@ fn snapshot(t: &TestSession, doc: &durable::Doc, owner: Owner) -> Option<Arc<Val
 }
 
 #[test]
-fn durable_session_documents_create_an_initial_base_on_first_access_and_adopt_it_after_storage_success() {
+fn create_initial_base_on_first_access() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
         t.session
             .commit(|tx| {
                 tx.doc(&live_doc(), Owner::Conversation(c))?
-                    .set(&path!["message"], json!("hello"))?;
+                    .set(&path!["message"], Value::from("hello"))?;
                 Ok(())
             })
             .unwrap();
@@ -72,21 +72,24 @@ fn durable_session_documents_create_an_initial_base_on_first_access_and_adopt_it
         assert_eq!(writes.len(), 1);
         assert_matches(
             &json(&writes[0]),
-            json!({
-                "type": "document.create",
-                "record": {
-                    "kind": "test.live",
-                    "scope": { "kind": "conversation", "conversationId": c.0 },
-                    "history": "latest",
-                    "fork": "initial",
-                },
-                "content": { "kind": "base", "version": 1, "value": { "message": "hello", "items": [], "nested": { "count": 0 }, "other": { "label": "x" } } },
-            }),
+            json_object!(
+                "type" => "document.create",
+                "record" => json_object!(
+                    "kind" => "test.live",
+                    "scope" => json_object!("kind" => "conversation", "conversationId" => c.0),
+                    "history" => "latest",
+                    "fork" => "initial",
+                ),
+                "content" => jv(concat!(
+                    r#"{"kind":"base","version":1,"value":{"message":"hello","#,
+                    r#""items":[],"nested":{"count":0},"other":{"label":"x"}}}"#,
+                )),
+            ),
         );
         let value = snapshot(&t, &live_doc(), Owner::Conversation(c)).unwrap();
         assert_eq!(
             *value,
-            json!({ "message": "hello", "items": [], "nested": { "count": 0 }, "other": { "label": "x" } })
+            jv(r#"{"message":"hello","items":[],"nested":{"count":0},"other":{"label":"x"}}"#)
         );
         let publication = t.last_publication();
         let published = &document_changes(&publication)[0];
@@ -97,7 +100,7 @@ fn durable_session_documents_create_an_initial_base_on_first_access_and_adopt_it
 }
 
 #[test]
-fn durable_session_documents_never_create_on_snapshot() {
+fn never_create_on_snapshot() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -110,32 +113,39 @@ fn durable_session_documents_never_create_on_snapshot() {
 }
 
 #[test]
-fn durable_session_documents_return_shared_immutable_snapshots_and_keep_prior_revisions_stable() {
+fn shared_snapshots_keep_prior_revisions() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
         let first = snapshot(&t, &live_doc(), owner).unwrap();
-        assert!(Arc::ptr_eq(&snapshot(&t, &live_doc(), owner).unwrap(), &first));
+        assert!(Arc::ptr_eq(
+            &snapshot(&t, &live_doc(), owner).unwrap(),
+            &first
+        ));
         t.session
-            .commit(|tx| Ok(tx.doc(&live_doc(), owner)?.set(&path!["nested", "count"], json!(1))?))
+            .commit(|tx| {
+                Ok(tx
+                    .doc(&live_doc(), owner)?
+                    .set(&path!["nested", "count"], Value::from(1))?)
+            })
             .unwrap();
         let second = snapshot(&t, &live_doc(), owner).unwrap();
         assert!(!Arc::ptr_eq(&second, &first));
-        assert_eq!(first["nested"]["count"], 0);
-        assert_eq!(second["nested"]["count"], 1);
+        assert_eq!(field(field(&first, "nested"), "count"), &Value::from(0));
+        assert_eq!(field(field(&second, "nested"), "count"), &Value::from(1));
     });
 }
 
 #[test]
-fn durable_session_documents_publish_the_adopted_revision_and_the_admitted_ops() {
+fn publish_adopted_revision_and_ops() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
         t.session
             .commit(|tx| {
                 let live = tx.doc(&live_doc(), owner)?;
-                live.set(&path!["other"], json!({ "label": "y" }))?;
-                live.push(&path!["items"], vec![json!("c")])?;
+                live.set(&path!["other"], jv(r#"{"label":"y"}"#))?;
+                live.push(&path!["items"], vec![Value::from("c")])?;
                 Ok(())
             })
             .unwrap();
@@ -143,29 +153,30 @@ fn durable_session_documents_publish_the_adopted_revision_and_the_admitted_ops()
         let published = document_changes(&t.last_publication()).remove(0);
         assert!(Arc::ptr_eq(published.value.as_ref().unwrap(), &value));
         let admitted = json(&t.storage.last_commit()[0]);
-        assert_eq!(admitted["type"], "document.change");
-        assert_eq!(admitted["content"]["kind"], "delta");
-        assert_eq!(Value::Array(published.ops.clone()), admitted["content"]["ops"]);
+        assert_eq!(field(&admitted, "type"), &Value::from("document.change"));
+        let content = field(&admitted, "content");
+        assert_eq!(field(content, "kind"), &Value::from("delta"));
+        assert_eq!(&Value::Array(published.ops.clone()), field(content, "ops"));
         assert_eq!(
             published.ops,
             vec![
-                json!(["s", ["other"], { "label": "y" }]),
-                json!(["p", ["items"], 2, 0, ["c"]])
+                jv(r#"["s",["other"],{"label":"y"}]"#),
+                jv(r#"["p",["items"],2,0,["c"]]"#)
             ]
         );
     });
 }
 
 #[test]
-fn durable_session_documents_suppress_writes_and_publications_for_empty_batches() {
+fn suppress_writes_for_empty_batches() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let (commits, published) = (t.storage.commit_count(), t.publication_count());
         t.session
             .commit(|tx| {
                 let live = tx.doc(&live_doc(), Owner::Conversation(c))?;
-                live.set(&path!["nested", "count"], json!(0))?;
-                live.push(&path!["items"], vec![json!("z")])?;
+                live.set(&path!["nested", "count"], Value::from(0))?;
+                live.push(&path!["items"], vec![Value::from("z")])?;
                 live.pop(&path!["items"])?;
                 Ok(())
             })
@@ -176,7 +187,7 @@ fn durable_session_documents_suppress_writes_and_publications_for_empty_batches(
 }
 
 #[test]
-fn durable_session_documents_write_and_publish_replayable_nonempty_structural_no_ops() {
+fn replayable_nonempty_structural_no_ops() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
@@ -191,20 +202,23 @@ fn durable_session_documents_write_and_publish_replayable_nonempty_structural_no
             .unwrap();
         assert_matches(
             &json(&t.storage.last_commit()[0]),
-            json!({ "type": "document.change", "content": { "kind": "delta" } }),
+            jv(r#"{"type":"document.change","content":{"kind":"delta"}}"#),
         );
         let after = snapshot(&t, &live_doc(), owner).unwrap();
         assert_eq!(after, before);
         assert!(!Arc::ptr_eq(&after, &before));
         assert_eq!(
             document_changes(&t.last_publication())[0].ops,
-            vec![json!(["p", ["items"], 0, 1, []]), json!(["p", ["items"], 0, 0, ["a"]])]
+            vec![
+                jv(r#"["p",["items"],0,1,[]]"#),
+                jv(r#"["p",["items"],0,0,["a"]]"#)
+            ]
         );
     });
 }
 
 #[test]
-fn durable_session_documents_revoke_escaped_drafts_when_the_callback_settles() {
+fn revoke_escaped_drafts_on_settle() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
@@ -212,7 +226,7 @@ fn durable_session_documents_revoke_escaped_drafts_when_the_callback_settles() {
             .session
             .commit(|tx| {
                 let live = tx.doc(&live_doc(), owner)?;
-                live.set(&path!["message"], json!("inside"))?;
+                live.set(&path!["message"], Value::from("inside"))?;
                 Ok(live)
             })
             .unwrap();
@@ -220,17 +234,28 @@ fn durable_session_documents_revoke_escaped_drafts_when_the_callback_settles() {
             escaped.get(&path!["message"]).unwrap_err().to_string(),
             "Cannot use a settled overlay"
         );
-        assert!(escaped.set(&path!["message"], json!("outside")).is_err());
+        assert!(
+            escaped
+                .set(&path!["message"], Value::from("outside"))
+                .is_err()
+        );
         assert!(escaped.get(&path!["items"]).is_err());
-        assert!(escaped.push(&path!["items"], vec![json!("outside")]).is_err());
-        assert_eq!(snapshot(&t, &live_doc(), owner).unwrap()["message"], "inside");
+        assert!(
+            escaped
+                .push(&path!["items"], vec![Value::from("outside")])
+                .is_err()
+        );
+        assert_eq!(
+            field(&snapshot(&t, &live_doc(), owner).unwrap(), "message"),
+            &Value::from("inside")
+        );
         let returned = t.session.commit(|tx| tx.doc(&live_doc(), owner)).unwrap();
         assert!(returned.get(&path!["message"]).is_err());
     });
 }
 
 #[test]
-fn durable_session_documents_abort_every_change_when_the_callback_fails() {
+fn abort_every_change_on_callback_fail() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
@@ -239,24 +264,36 @@ fn durable_session_documents_abort_every_change_when_the_callback_fails() {
         let error = t
             .session
             .commit(|tx| {
-                tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("lost"))?;
-                tx.doc(&counter_doc(), Owner::Session)?.set(&path!["count"], json!(5))?;
+                tx.doc(&live_doc(), owner)?
+                    .set(&path!["message"], Value::from("lost"))?;
+                tx.doc(&counter_doc(), Owner::Session)?
+                    .set(&path!["count"], Value::from(5))?;
                 Err::<(), _>(SessionError::Error("callback failed".into()))
             })
             .unwrap_err();
         assert_eq!(error.to_string(), "callback failed");
         assert_eq!(t.storage.commit_count(), commits);
-        assert!(Arc::ptr_eq(&snapshot(&t, &live_doc(), owner).unwrap(), &before));
+        assert!(Arc::ptr_eq(
+            &snapshot(&t, &live_doc(), owner).unwrap(),
+            &before
+        ));
         assert_eq!(snapshot(&t, &counter_doc(), Owner::Session), None);
         t.session
-            .commit(|tx| Ok(tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("kept"))?))
+            .commit(|tx| {
+                Ok(tx
+                    .doc(&live_doc(), owner)?
+                    .set(&path!["message"], Value::from("kept"))?)
+            })
             .unwrap();
-        assert_eq!(snapshot(&t, &live_doc(), owner).unwrap()["message"], "kept");
+        assert_eq!(
+            field(&snapshot(&t, &live_doc(), owner).unwrap(), "message"),
+            &Value::from("kept")
+        );
     });
 }
 
 #[test]
-fn durable_session_documents_memoize_duplicate_acquisition_and_initialize_once() {
+fn memoize_duplicate_acquisition_once() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let c = t.create_conversation();
@@ -280,7 +317,7 @@ fn durable_session_documents_memoize_duplicate_acquisition_and_initialize_once()
                 let second = tx.doc(&doc, Owner::Conversation(c))?;
                 assert!(first.ptr_eq(&second));
                 assert!(tx.doc(&doc, Owner::Conversation(c))?.ptr_eq(&first));
-                first.set(&path!["message"], json!("once"))?;
+                first.set(&path!["message"], Value::from("once"))?;
                 Ok(())
             })
             .unwrap();
@@ -291,7 +328,7 @@ fn durable_session_documents_memoize_duplicate_acquisition_and_initialize_once()
 }
 
 #[test]
-fn durable_session_documents_reject_definitions_whose_semantics_or_version_disagree_with_storage() {
+fn reject_semantics_or_version_mismatch() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
@@ -318,86 +355,120 @@ fn durable_session_documents_reject_definitions_whose_semantics_or_version_disag
                 .contains("does not match the supplied definition semantics")
         );
         assert_eq!(semantics.name(), "TypeError");
-        let error = t.session.commit(|tx| tx.doc(&rewindable, owner).map(drop)).unwrap_err();
+        let error = t
+            .session
+            .commit(|tx| tx.doc(&rewindable, owner).map(drop))
+            .unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("does not match the supplied definition semantics")
         );
-        let error = t.session.commit(|tx| tx.doc(&v2, owner).map(drop)).unwrap_err();
+        let error = t
+            .session
+            .commit(|tx| tx.doc(&v2, owner).map(drop))
+            .unwrap_err();
         assert!(
-            error.to_string().contains("requires migration from version 1"),
+            error
+                .to_string()
+                .contains("requires migration from version 1"),
             "{error}"
         );
     });
 }
 
 #[test]
-fn durable_session_documents_roll_back_prepared_documents_when_batch_assembly_fails() {
+fn rollback_on_batch_assembly_failure() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
         t.session
-            .commit(|tx| Ok(tx.doc(&counter_doc(), Owner::Session)?.set(&path!["count"], json!(1))?))
+            .commit(|tx| {
+                Ok(tx
+                    .doc(&counter_doc(), Owner::Session)?
+                    .set(&path!["count"], Value::from(1))?)
+            })
             .unwrap();
         let live = snapshot(&t, &live_doc(), owner).unwrap();
         let counter = snapshot(&t, &counter_doc(), Owner::Session).unwrap();
         let commits = t.storage.commit_count();
+        let missing = TaskRecord {
+            id: TaskId(999),
+            conversation_id: c,
+            kind: "missing".into(),
+            version: 1,
+            input: Value::Null,
+            owner: None,
+
+            background: false,
+            abort_requested: false,
+            abort_reason: None,
+            abandon_on_restart: false,
+
+            started_at: None,
+            ended_at: None,
+
+            state: TaskState::Pending {
+                checkpoint: jv(r#"{"phase":"start"}"#),
+            },
+
+            memos: None,
+        };
         let error = t
             .session
             .commit(|tx| {
-                tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("lost"))?;
-                tx.doc(&counter_doc(), Owner::Session)?.set(&path!["count"], json!(2))?;
-                // Replacing a missing task fails during assembly, after every change was prepared.
-                tx.set_task(TaskRecord {
-                    id: TaskId(999),
-                    conversation_id: c,
-                    kind: "missing".into(),
-                    version: 1,
-                    input: Value::Null,
-                    owner: None,
-                    background: false,
-                    abort_requested: false,
-                    abort_reason: None,
-                    abandon_on_restart: false,
-                    started_at: None,
-                    ended_at: None,
-                    state: TaskState::Pending {
-                        checkpoint: json!({ "phase": "start" }),
-                    },
-                    memos: None,
-                })
+                tx.doc(&live_doc(), owner)?
+                    .set(&path!["message"], Value::from("lost"))?;
+                tx.doc(&counter_doc(), Owner::Session)?
+                    .set(&path!["count"], Value::from(2))?;
+                tx.set_task(missing)
             })
             .unwrap_err();
         assert_eq!(error.to_string(), "Task 999 does not exist");
         assert_eq!(t.storage.commit_count(), commits);
-        assert!(Arc::ptr_eq(&snapshot(&t, &live_doc(), owner).unwrap(), &live));
+        assert!(Arc::ptr_eq(
+            &snapshot(&t, &live_doc(), owner).unwrap(),
+            &live
+        ));
         assert!(Arc::ptr_eq(
             &snapshot(&t, &counter_doc(), Owner::Session).unwrap(),
             &counter
         ));
         t.session
             .commit(|tx| {
-                tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("next"))?;
-                tx.doc(&counter_doc(), Owner::Session)?.set(&path!["count"], json!(3))?;
+                tx.doc(&live_doc(), owner)?
+                    .set(&path!["message"], Value::from("next"))?;
+                tx.doc(&counter_doc(), Owner::Session)?
+                    .set(&path!["count"], Value::from(3))?;
                 Ok(())
             })
             .unwrap();
-        assert_eq!(snapshot(&t, &counter_doc(), Owner::Session).unwrap()["count"], 3);
+        assert_eq!(
+            field(
+                &snapshot(&t, &counter_doc(), Owner::Session).unwrap(),
+                "count"
+            ),
+            &Value::from(3)
+        );
     });
 }
 
 #[test]
-fn durable_session_documents_fail_the_session_after_a_storage_failure_and_publish_nothing() {
+fn fail_session_on_storage_error() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
         let before = snapshot(&t, &live_doc(), owner).unwrap();
         let published = t.publication_count();
-        t.storage.fail_next_commit(StorageError::Failed("disk vanished".into()));
+        t.storage
+            .fail_next_commit(StorageError::Failed("disk vanished".into()));
         let error = t
             .session
-            .commit(|tx| Ok(tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("uncertain"))?))
+            .commit(|tx| {
+                Ok(tx
+                    .doc(&live_doc(), owner)?
+                    .set(&path!["message"], Value::from("uncertain"))?)
+            })
             .unwrap_err();
         assert_eq!(error.to_string(), "disk vanished");
         assert_eq!(t.publication_count(), published);
@@ -423,7 +494,7 @@ fn durable_session_documents_fail_the_session_after_a_storage_failure_and_publis
 }
 
 #[test]
-fn durable_session_documents_keep_the_previous_revision_unchanged_through_storage_settlement() {
+fn keep_prior_revision_during_settle() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
@@ -434,26 +505,30 @@ fn durable_session_documents_keep_the_previous_revision_unchanged_through_storag
         let commit = std::thread::spawn(move || {
             session.commit(|tx| {
                 let live = tx.doc(&live_doc(), owner)?;
-                live.push(&path!["items"], vec![json!("c")])?;
-                live.set(&path!["nested", "count"], json!(9))?;
+
+                live.push(&path!["items"], vec![Value::from("c")])?;
+                live.set(&path!["nested", "count"], Value::from(9))?;
                 Ok(())
             })
         });
         gate.wait_entered();
-        assert!(Arc::ptr_eq(&snapshot(&t, &live_doc(), owner).unwrap(), &before));
+        assert!(Arc::ptr_eq(
+            &snapshot(&t, &live_doc(), owner).unwrap(),
+            &before
+        ));
         assert_eq!(*before, copy);
         gate.release();
         commit.join().unwrap().unwrap();
         assert_eq!(
-            snapshot(&t, &live_doc(), owner).unwrap()["items"],
-            json!(["a", "b", "c"])
+            field(&snapshot(&t, &live_doc(), owner).unwrap(), "items"),
+            &jv(r#"["a","b","c"]"#)
         );
         assert_eq!(*before, copy);
     });
 }
 
 #[test]
-fn durable_session_documents_deliver_complete_publications_synchronously_after_adoption() {
+fn complete_publications_after_adoption() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let published = t.publication_count();
@@ -461,7 +536,7 @@ fn durable_session_documents_deliver_complete_publications_synchronously_after_a
             .session
             .commit(|tx| {
                 tx.doc(&live_doc(), Owner::Conversation(c))?
-                    .set(&path!["message"], json!("m"))?;
+                    .set(&path!["message"], Value::from("m"))?;
                 Ok("done")
             })
             .unwrap();
@@ -471,7 +546,7 @@ fn durable_session_documents_deliver_complete_publications_synchronously_after_a
 }
 
 #[test]
-fn durable_session_documents_publish_close_synchronously_and_support_unsubscription() {
+fn sync_close_and_unsubscription() {
     each_backend(|backend| {
         let t = TestSession::open(backend);
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -491,7 +566,7 @@ fn durable_session_documents_publish_close_synchronously_and_support_unsubscript
 }
 
 #[test]
-fn durable_session_documents_settle_admitted_commits_before_close_and_reject_later_admission() {
+fn close_settles_admits_rejects_later() {
     each_backend(|backend| {
         let (t, c) = setup_live(backend);
         let owner = Owner::Conversation(c);
@@ -499,21 +574,28 @@ fn durable_session_documents_settle_admitted_commits_before_close_and_reject_lat
         let admitted = {
             let session = t.session.clone();
             std::thread::spawn(move || {
-                session.commit(|tx| Ok(tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("admitted"))?))
+                session.commit(|tx| {
+                    Ok(tx
+                        .doc(&live_doc(), owner)?
+                        .set(&path!["message"], Value::from("admitted"))?)
+                })
             })
         };
         gate.wait_entered();
         let queued = {
             let session = t.session.clone();
             std::thread::spawn(move || {
-                session.commit(|tx| Ok(tx.doc(&live_doc(), owner)?.set(&path!["message"], json!("queued"))?))
+                session.commit(|tx| {
+                    Ok(tx
+                        .doc(&live_doc(), owner)?
+                        .set(&path!["message"], Value::from("queued"))?)
+                })
             })
         };
         let admitted_snapshot = {
             let session = t.session.clone();
             std::thread::spawn(move || session.snapshot(&counter_doc(), Owner::Session))
         };
-        // Both are admitted to the line, behind the held commit, before the close begins.
         eventually(|| t.session.line_len() >= 3);
         let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let began = closing.clone();
@@ -525,9 +607,15 @@ fn durable_session_documents_settle_admitted_commits_before_close_and_reject_lat
             std::thread::spawn(move || session.close())
         };
         eventually(|| closing.load(Ordering::SeqCst));
-        assert_eq!(t.session.commit(|_| Ok(())).unwrap_err(), SessionError::Closed);
         assert_eq!(
-            t.session.snapshot(&live_doc(), owner).unwrap_err().to_string(),
+            t.session.commit(|_| Ok(())).unwrap_err(),
+            SessionError::Closed
+        );
+        assert_eq!(
+            t.session
+                .snapshot(&live_doc(), owner)
+                .unwrap_err()
+                .to_string(),
             "Session is closed"
         );
         gate.release();
@@ -540,22 +628,22 @@ fn durable_session_documents_settle_admitted_commits_before_close_and_reject_lat
             scope: durable::DocumentScope::Conversation { conversation_id: c },
             key: None,
         };
-        let stored = durable::Storage::find_document(&t.storage, &address, durable::DocumentPoint::Current);
+        let stored =
+            durable::Storage::find_document(&t.storage, &address, durable::DocumentPoint::Current);
         assert!(stored.is_err());
-        // Both admitted commits reached Storage before it closed.
         let messages: Vec<Value> = t
             .storage
             .commits()
             .iter()
             .rev()
             .take(2)
-            .map(|writes| json(&writes[0])["content"]["ops"].clone())
+            .map(|writes| field(field(&json(&writes[0]), "content"), "ops").clone())
             .collect();
         assert_eq!(
             messages,
             [
-                json!([["s", ["message"], "queued"]]),
-                json!([["s", ["message"], "admitted"]])
+                jv(r#"[["s",["message"],"queued"]]"#),
+                jv(r#"[["s",["message"],"admitted"]]"#)
             ]
         );
     });

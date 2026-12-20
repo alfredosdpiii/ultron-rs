@@ -3,11 +3,12 @@
 //! model fixes it: the next prompt runs on the selected one. Print mode and RPC, against a scripted Anthropic server
 //! on loopback; the session is a legacy (v3) file whose model is no longer in the catalog.
 
+use crate::json_ext::JsonExt;
 use crate::common;
 
 use cli::rpc::client::{RpcClient, RpcClientOptions};
 use common::{Naming, Sandbox, anthropic_text, mock_server, normalize_journal, session_files};
-use serde_json::{Value, json};
+use ultron_json::JsonValue as Value;
 
 /// A hang guard only: every wait ends on an event.
 const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
@@ -71,15 +72,15 @@ fn cli_print_continue_with_a_retired_model_fails_with_model_unavailable() {
     let files = session_files(&sandbox.sessions_dir());
     assert_eq!(files.len(), 1);
     let journal = normalize_journal(&std::fs::read_to_string(&files[0]).unwrap());
-    let transactions = journal["transactions"].as_array().unwrap();
+    let transactions = journal.at("transactions").as_array().unwrap();
     let records = |i: usize| transactions[i].as_array().unwrap().clone();
     let last = records(transactions.len() - 1);
-    let result = last.iter().find(|r| r["namespace"] == "ultron.result").unwrap();
-    let mut result_value = result["value"].clone();
-    let operation = result_value["operationId"].clone();
-    result_value["operationId"] = Value::Null;
-    result_value["fromTipId"] = Value::Null;
-    result_value["tipId"] = Value::Null;
+    let result = last.iter().find(|r| r.at("namespace") == "ultron.result").unwrap();
+    let mut result_value = result.at("value").clone();
+    let operation = result_value.at("operationId").clone();
+    result_value.set("operationId", Value::Null);
+    result_value.set("fromTipId", Value::Null);
+    result_value.set("tipId", Value::Null);
     assert_eq!(
         result_value,
         json!({"operationId": null, "kind": "run", "status": "failed",
@@ -89,7 +90,7 @@ fn cli_print_continue_with_a_retired_model_fails_with_model_unavailable() {
     );
     assert_eq!(
         last.iter()
-            .map(|r| format!("{} {}", r["op"].as_str().unwrap(), r["namespace"].as_str().unwrap()))
+            .map(|r| format!("{} {}", r.at("op").as_str().unwrap(), r.at("namespace").as_str().unwrap()))
             .collect::<Vec<_>>(),
         [
             "delete ultron.op.meta",
@@ -100,15 +101,15 @@ fn cli_print_continue_with_a_retired_model_fails_with_model_unavailable() {
     );
     // The transaction before: the generation's `assistant.ready`, its context on the stored model.
     let ready = records(transactions.len() - 2);
-    let state = &ready.iter().find(|r| r["namespace"] == "ultron.op.state").unwrap()["value"];
-    assert_eq!(state["at"], "assistant.ready");
-    assert_eq!(state["nextAttempt"], 1);
+    let state = &ready.iter().find(|r| r.at("namespace") == "ultron.op.state").unwrap().at("value");
+    assert_eq!(state.at("at"), "assistant.ready");
+    assert_eq!(state.at("nextAttempt"), 1);
     assert_eq!(
-        state["generationContext"]["configuration"],
+        state.at("generationContext").at("configuration"),
         json!({"model": {"provider": "anthropic", "modelId": "claude-retired-1"}, "thinkingLevel": "low", "activeToolNames": ["rlm"]})
     );
     assert_eq!(
-        ready.iter().find(|r| r["namespace"] == "ultron.op.state").unwrap()["key"],
+        ready.iter().find(|r| r.at("namespace") == "ultron.op.state").unwrap().at("key"),
         operation
     );
     // The prompt is the branch's last message; no assistant answer follows it.
@@ -116,7 +117,7 @@ fn cli_print_continue_with_a_retired_model_fails_with_model_unavailable() {
     let (_, messages) = common::transcript(&text);
     let last_message = messages.last().unwrap();
     assert_eq!(
-        (&last_message["role"], &last_message["content"][0]["text"]),
+        (last_message.at("role").as_value(), last_message.at("content").idx(0).at("text").as_value()),
         (&json!("user"), &json!("again"))
     );
 }
@@ -144,7 +145,7 @@ fn cli_resume_with_an_unavailable_model_opens_and_select_model_fixes_it() {
     let mut client = RpcClient::start(&options).unwrap();
     let state = client.get_state().unwrap();
     assert_eq!(
-        (&state["model"]["provider"], &state["model"]["id"]),
+        (state.at("model").at("provider").as_value(), state.at("model").at("id").as_value()),
         (&json!("anthropic"), &json!("claude-retired-1"))
     );
     client.mark();
@@ -155,7 +156,7 @@ fn cli_resume_with_an_unavailable_model_opens_and_select_model_fixes_it() {
         Ok(_) => {
             let ended = client
                 .wait_for(
-                    &|line| line["type"] == "agent_settled" || line["type"] == "error",
+                    &|line| line.at("type") == "agent_settled" || line.at("type") == "error",
                     HANG_GUARD,
                 )
                 .unwrap();
@@ -173,12 +174,12 @@ fn cli_resume_with_an_unavailable_model_opens_and_select_model_fixes_it() {
     let selected = client
         .send(json!({"type": "set_model", "provider": "anthropic", "modelId": "claude-sonnet-4-5"}))
         .unwrap();
-    assert_eq!(RpcClient::data(&selected).unwrap()["id"], "claude-sonnet-4-5");
+    assert_eq!(RpcClient::data(&selected).unwrap().at("id"), "claude-sonnet-4-5");
     client.prompt_and_wait("again", HANG_GUARD).unwrap();
     assert_eq!(client.get_last_assistant_text().unwrap().as_deref(), Some("fixed"));
     let requests = seen.lock().unwrap().requests.clone();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["body"]["model"], "claude-sonnet-4-5");
+    assert_eq!(requests[0].at("body").at("model"), "claude-sonnet-4-5");
     let (_, code) = client.finish(HANG_GUARD);
     assert_eq!(code, Some(0));
 }

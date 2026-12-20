@@ -1,60 +1,60 @@
-//! Child processes with a bound: [`run`] spawns a command, feeds its stdin, drains its output while it runs, and
-//! stops it past a timeout or on cancel. [`Watched`] is the child underneath: a thread of its own waits for the exit
-//! (`waitid` with `WNOWAIT`, so the pid stays the child's until it is reaped under the lock), which lets other
-//! threads wait for it with a deadline and signal it without ever reaching a reaped, reused pid.
+//! Child processes with a bound: [`run`] spawns a command, feeds its stdin, drains its output
+//! while it runs, and stops it past a timeout or on cancel. [`Watched`] observes exit via
+//! `waitid` with `WNOWAIT` so the pid is never reaped before a concurrent signal completes.
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use proc_shim::command::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Once the child is reaped, how long its output may take to close: a process it left running can hold the pipes
-/// open, and its output is what arrived by then.
+use crate::Sig;
+
+/// Grace period for output pipes to close after the child has been reaped.
 pub const PIPE_GRACE: Duration = Duration::from_secs(2);
 
-/// How a run is bounded and stopped.
+const READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// How a child run is bounded and stopped.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bound {
-    /// Stopped once it runs longer.
+    /// Stopped once it runs longer than this duration.
     pub timeout: Option<Duration>,
     pub stop: Stop,
-    /// At most this many bytes of each output stream are kept (the last ones); `None`: all of it.
+    /// At most this many trailing bytes of each stream are kept (`None` keeps all).
     pub keep: Option<usize>,
 }
 
-/// How a child is stopped.
+/// How a child process is stopped.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stop {
-    /// The child runs in a process group of its own, and the whole group is signalled.
+    /// Run the child in its own process group and signal the whole group.
     pub group: bool,
-    /// SIGTERM first and SIGKILL after this grace; `None`: SIGKILL at once.
+    /// Send SIGTERM first and SIGKILL after this grace (`None` sends SIGKILL at once).
     pub term_grace: Option<Duration>,
 }
 
-/// Why a run ended.
+/// Why a child run ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// It exited by itself (`None`: its status could not be read).
+    /// Exited on its own (`None` if its status could not be read).
     Exited(Option<ExitStatus>),
     TimedOut,
     Cancelled,
 }
 
-/// A finished [`run`]: how it ended and the output it wrote (only from the streams the command piped).
+/// Output and termination reason from [`run`] or [`Running::finish`].
 #[derive(Debug)]
 pub struct Output {
     pub end: End,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    /// Some output was dropped by [`Bound::keep`].
+    /// True when output was truncated by [`Bound::keep`].
     pub cut: bool,
 }
 
 impl Output {
-    /// The exit status of a run that exited by itself.
+    /// Exit status if the child exited on its own.
     pub fn status(&self) -> Option<ExitStatus> {
         match self.end {
             End::Exited(status) => status,
@@ -62,52 +62,63 @@ impl Output {
         }
     }
 
-    /// It exited by itself with 0.
+    /// True if the child exited on its own with status 0.
     pub fn success(&self) -> bool {
-        self.status().is_some_and(|s| s.success())
+        self.status().is_some_and(|status| status.success())
     }
 
     pub fn code(&self) -> Option<i32> {
-        self.status().and_then(|s| s.code())
+        self.status().and_then(|status| status.code())
     }
 }
 
-/// Runs `command` to its end ([`start`], then [`Running::finish`]).
+/// Runs `command` to completion under `bound`.
 pub fn run(command: &mut Command, input: Option<&[u8]>, bound: Bound) -> std::io::Result<Output> {
     Ok(start(command, input, bound)?.finish())
 }
 
-/// Spawns `command` with stdin piped and fed `input` (closed after it; `None`: stdin is null), in a process group of
-/// its own when `bound.stop.group`. stdout and stderr are as the command set them; the piped ones are drained from
-/// now on.
-pub fn start(command: &mut Command, input: Option<&[u8]>, bound: Bound) -> std::io::Result<Running> {
-    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+/// Spawns `command`, starts feeding `input` (if any), and drains piped stdout/stderr.
+pub fn start(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    bound: Bound,
+) -> std::io::Result<Running> {
+    let stdin_cfg = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    command.stdin(stdin_cfg);
     if bound.stop.group {
         command.process_group(0);
     }
+
     let mut child = command.spawn()?;
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
-        let input = input.to_vec();
+        let owned = input.to_vec();
         std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
+            let _ = stdin.write_all(&owned);
         });
     }
+
     let (sender, done) = mpsc::channel();
     let streams: [Option<Box<dyn Read + Send>>; 2] = [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
     ];
     let kept: [Arc<Mutex<Kept>>; 2] = Default::default();
     let mut readers = 0;
-    for (stream, kept) in streams.into_iter().zip(&kept) {
+
+    for (stream, slot) in streams.into_iter().zip(&kept) {
         let Some(stream) = stream else { continue };
-        let (sender, kept) = (sender.clone(), kept.clone());
+        let (sender, slot) = (sender.clone(), slot.clone());
         readers += 1;
         std::thread::spawn(move || {
-            read_kept(stream, &kept, bound.keep);
+            read_kept(stream, &slot, bound.keep);
             let _ = sender.send(());
         });
     }
+
     Ok(Running {
         watched: Watched::new(child),
         bound,
@@ -117,7 +128,6 @@ pub fn start(command: &mut Command, input: Option<&[u8]>, bound: Bound) -> std::
     })
 }
 
-/// The output of one stream so far.
 #[derive(Default)]
 struct Kept {
     bytes: Vec<u8>,
@@ -125,19 +135,19 @@ struct Kept {
 }
 
 impl Kept {
-    fn take(kept: &Mutex<Kept>, keep: Option<usize>) -> Kept {
-        let mut kept = std::mem::take(&mut *kept.lock().unwrap_or_else(PoisonError::into_inner));
-        if let Some(keep) = keep
-            && kept.bytes.len() > keep
+    fn take(slot: &Mutex<Kept>, keep: Option<usize>) -> Kept {
+        let mut kept = std::mem::take(&mut *slot.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(limit) = keep
+            && kept.bytes.len() > limit
         {
-            kept.bytes.drain(..kept.bytes.len() - keep);
+            kept.bytes.drain(..kept.bytes.len() - limit);
             kept.cut = true;
         }
         kept
     }
 }
 
-/// A child [`start`] spawned.
+/// A child spawned by [`start`].
 pub struct Running {
     watched: Watched,
     bound: Bound,
@@ -147,13 +157,12 @@ pub struct Running {
 }
 
 impl Running {
-    /// Its [`Watched`], to cancel it from elsewhere ([`Watched::cancel`]).
+    /// Handle for observing or cancelling the child from another thread.
     pub fn watched(&self) -> &Watched {
         &self.watched
     }
 
-    /// Waits for the end: it exits, the timeout passes or it is cancelled (it is stopped then), and returns its
-    /// output.
+    /// Waits until the child exits, times out, or is cancelled, then collects its output.
     pub fn finish(self) -> Output {
         let deadline = self.bound.timeout.map(|timeout| Instant::now() + timeout);
         let end = match self.watched.wait_until(deadline) {
@@ -161,21 +170,24 @@ impl Running {
             Waited::Cancelled => End::Cancelled,
             Waited::Running => End::TimedOut,
         };
+
         if !matches!(end, End::Exited(_)) {
             self.watched.stop(self.bound.stop);
             self.watched.wait();
         }
+
         let grace = Instant::now() + PIPE_GRACE;
         for _ in 0..self.readers {
-            if self
-                .done
-                .recv_timeout(grace.saturating_duration_since(Instant::now()))
-                .is_err()
-            {
+            let remaining = grace.saturating_duration_since(Instant::now());
+            if self.done.recv_timeout(remaining).is_err() {
                 break;
             }
         }
-        let [stdout, stderr] = self.kept.each_ref().map(|kept| Kept::take(kept, self.bound.keep));
+
+        let [stdout, stderr] = self
+            .kept
+            .each_ref()
+            .map(|slot| Kept::take(slot, self.bound.keep));
         Output {
             end,
             stdout: stdout.bytes,
@@ -185,77 +197,77 @@ impl Running {
     }
 }
 
-/// Reads all of `stream` into `kept`, holding at most about twice `keep` bytes.
-fn read_kept(mut stream: impl Read, kept: &Mutex<Kept>, keep: Option<usize>) {
-    let mut chunk = [0u8; 64 * 1024];
+/// Drains `stream` into `slot`, retaining at most roughly twice `keep` bytes while streaming.
+fn read_kept(mut stream: impl Read, slot: &Mutex<Kept>, keep: Option<usize>) {
+    let mut chunk = [0u8; READ_CHUNK_BYTES];
     loop {
-        match stream.read(&mut chunk) {
+        let count = match stream.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => {
-                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.bytes.extend_from_slice(&chunk[..n]);
-                if let Some(keep) = keep
-                    && kept.bytes.len() > keep.saturating_mul(2).max(chunk.len())
-                {
-                    let excess = kept.bytes.len() - keep;
-                    kept.bytes.drain(..excess);
-                    kept.cut = true;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
-        }
+        };
+        append_kept(slot, &chunk[..count], keep);
+    }
+}
+
+fn append_kept(slot: &Mutex<Kept>, bytes: &[u8], keep: Option<usize>) {
+    let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.bytes.extend_from_slice(bytes);
+    let Some(limit) = keep else { return };
+    if kept.bytes.len() > limit.saturating_mul(2).max(READ_CHUNK_BYTES) {
+        let excess = kept.bytes.len() - limit;
+        kept.bytes.drain(..excess);
+        kept.cut = true;
     }
 }
 
 #[derive(Default)]
 struct State {
-    /// Reaped, with its status (`None`: the wait failed).
     reaped: Option<Option<ExitStatus>>,
     cancelled: bool,
 }
 
-/// What [`Watched::wait_until`] saw.
 enum Waited {
     Ended(Option<ExitStatus>),
     Cancelled,
     Running,
 }
 
-/// A spawned child whose exit a thread of its own waits for. Clones share the child.
+/// A spawned child observed by a dedicated wait thread. Clones share the same child.
 #[derive(Clone)]
 pub struct Watched {
-    pid: Pid,
+    pid: i32,
     shared: Arc<(Mutex<State>, Condvar)>,
 }
 
 impl Watched {
-    /// Takes over `child` (take its pipes first): from now on its exit is waited for here.
+    /// Takes ownership of `child` (take its stdio pipes first) and begins watching its exit.
     pub fn new(mut child: Child) -> Self {
-        let pid = Pid::from_child(&child);
+        let pid = child.id() as i32;
         let shared: Arc<(Mutex<State>, Condvar)> = Arc::default();
         let waiter = shared.clone();
+
         std::thread::spawn(move || {
-            while let Err(rustix::io::Errno::INTR) =
-                rustix::process::waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT)
-            {}
+            let _ = proc_shim::wait_nowait(pid);
             let mut state = waiter.0.lock().unwrap_or_else(PoisonError::into_inner);
             state.reaped = Some(child.wait().ok());
             drop(state);
             waiter.1.notify_all();
         });
+
         Self { pid, shared }
     }
 
     pub fn id(&self) -> u32 {
-        self.pid.as_raw_nonzero().get().unsigned_abs()
+        self.pid.unsigned_abs()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Its exit status once it ended (`None` while it runs, or when its status could not be read).
+    /// Exit status once the child has ended (`None` while running or if unreadable).
     pub fn status(&self) -> Option<ExitStatus> {
         self.state().reaped.flatten()
     }
@@ -264,7 +276,7 @@ impl Watched {
         self.state().reaped.is_some()
     }
 
-    /// Blocks until it ended; its exit status.
+    /// Blocks until the child has ended and returns its exit status.
     pub fn wait(&self) -> Option<ExitStatus> {
         let state = self.state();
         let state = self
@@ -275,7 +287,7 @@ impl Watched {
         state.reaped.flatten()
     }
 
-    /// Blocks until it ended or `timeout` passed; whether it ended.
+    /// Blocks until the child ends or `timeout` elapses; returns whether it ended.
     pub fn wait_timeout(&self, timeout: Duration) -> bool {
         let state = self.state();
         let (state, _) = self
@@ -286,7 +298,7 @@ impl Watched {
         state.reaped.is_some()
     }
 
-    /// Wakes a [`Running::finish`] waiting on it, which stops it.
+    /// Wakes a waiting [`Running::finish`], which then stops the child.
     pub fn cancel(&self) {
         self.state().cancelled = true;
         self.shared.1.notify_all();
@@ -301,43 +313,52 @@ impl Watched {
             if state.cancelled {
                 return Waited::Cancelled;
             }
-            state = match deadline {
-                None => self.shared.1.wait(state).unwrap_or_else(PoisonError::into_inner),
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Waited::Running;
-                    }
-                    self.shared
-                        .1
-                        .wait_timeout(state, left)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                }
+            let Some(next) = self.wait_step(state, deadline) else {
+                return Waited::Running;
             };
+            state = next;
         }
     }
 
-    /// Sends `signal` to it (its group with `group`) unless it was reaped.
-    fn signal(&self, signal: Signal, group: bool) {
+    fn wait_step<'a>(
+        &'a self,
+        state: std::sync::MutexGuard<'a, State>,
+        deadline: Option<Instant>,
+    ) -> Option<std::sync::MutexGuard<'a, State>> {
+        let condvar = &self.shared.1;
+        let Some(deadline) = deadline else {
+            return Some(condvar.wait(state).unwrap_or_else(PoisonError::into_inner));
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let (next, _) = condvar
+            .wait_timeout(state, left)
+            .unwrap_or_else(PoisonError::into_inner);
+        Some(next)
+    }
+
+    fn signal(&self, signal: Sig, group: bool) {
         let state = self.state();
         if state.reaped.is_none() {
+            let raw = signal as i32;
             let _ = if group {
-                rustix::process::kill_process_group(self.pid, signal)
+                proc_shim::kill_pg(self.pid, raw)
             } else {
-                rustix::process::kill_process(self.pid, signal)
+                proc_shim::kill(self.pid, raw)
             };
         }
     }
 
-    /// Stops it as `stop` says; returns once SIGKILL was sent or it ended within the grace.
+    /// Stops the child according to `stop`, returning once it exits or SIGKILL is sent.
     pub fn stop(&self, stop: Stop) {
         if let Some(grace) = stop.term_grace {
-            self.signal(Signal::TERM, stop.group);
+            self.signal(Sig::SIGTERM, stop.group);
             if self.wait_timeout(grace) {
                 return;
             }
         }
-        self.signal(Signal::KILL, stop.group);
+        self.signal(Sig::SIGKILL, stop.group);
     }
 }

@@ -17,13 +17,13 @@
 //! root's only, as in a native session).
 
 use crate::durable_apis::DurableApis;
-use serde_json::{Map, Value};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Sends a shared-world request to the parent server: `(name, kind, payload)`; `name` is the requesting subagent's,
 /// `None` for this server's own root (the parent knows it by its token).
-pub type Upstream = Arc<dyn Fn(Option<&str>, &str, &Map<String, Value>) -> Result<Value, String> + Send + Sync>;
+pub type Upstream = Arc<dyn Fn(Option<&str>, &str, &Map) -> Result<Value, String> + Send + Sync>;
 
 /// Where a server's subagents reach the shared world: the root's durable runtime, or the parent server.
 #[derive(Default)]
@@ -55,7 +55,8 @@ impl SharedWorld {
 
     /// Remember the name of the subagent an `rlm.spawn` answered with.
     pub fn spawned(&self, answer: &Value) {
-        if let (Some(id), Some(name)) = (answer["rlm_child_id"].as_str(), answer["name"].as_str()) {
+        use crate::json_ext::JsonExt;
+        if let (Some(id), Some(name)) = (answer.at("rlm_child_id").as_str(), answer.at("name").as_str()) {
             jsrt::sync::lock(&self.names).insert(id.to_string(), name.to_string());
         }
     }
@@ -72,7 +73,7 @@ impl SharedWorld {
     }
 
     /// Serve `kind` for the subagent called `name` (`None`: this subagent server's own root).
-    pub fn serve(&self, name: Option<&str>, kind: &str, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub fn serve(&self, name: Option<&str>, kind: &str, payload: &Map) -> Result<Value, String> {
         if !harness::chat::host_ops::SWARM_KINDS.contains(&kind) {
             return Err(format!("{kind} is not one of the session's shared records"));
         }

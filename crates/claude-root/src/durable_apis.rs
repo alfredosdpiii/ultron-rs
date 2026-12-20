@@ -30,7 +30,7 @@ use crate::root_sink::RootSink;
 use ai::retry::RetryPolicy;
 use durable::{ConversationId, ROOT_CONVERSATION_ID};
 use harness::chat::{AgentChange, ChatHarness, ModelRef, Settings};
-use serde_json::{Map, Value, json};
+use ultron_json::{JsonMap as Map, JsonValue as Value};
 use session_core::compose::{Runtime, Stack};
 use session_core::core::durable_turns::{ChildTurns, child_chat_options};
 use session_core::durable_store::SharedSession;
@@ -43,7 +43,7 @@ use session_journal::run::MAIN_LANE;
 use std::sync::Arc;
 
 /// Whether `payload` of an `rlm.spawn` asks for a persistent child.
-pub fn is_keep_spawn(kind: &str, payload: &Map<String, Value>) -> bool {
+pub fn is_keep_spawn(kind: &str, payload: &Map) -> bool {
     let keep = |value: Option<&Value>| value == Some(&Value::Bool(true));
     kind == "rlm.spawn" && (keep(payload.get("keep")) || keep(payload.get("kwargs").and_then(|k| k.get("keep"))))
 }
@@ -91,7 +91,8 @@ pub fn open(
     let storage = session_core::durable_store::open(session.clone(), None).map_err(|e| e.message().to_string())?;
     let bridge = Bridge::new(Arc::new(|_| {}));
     let provider = Arc::new(session_core::lane::Provider::new().with_live_settings(runtime.config.settings_reader()));
-    let retry = RetryPolicy::from_settings(&runtime.config.settings["retry"], true);
+    use crate::json_ext::JsonExt;
+    let retry = RetryPolicy::from_settings(runtime.config.settings.at("retry"), true);
     let root_session = Arc::new(std::sync::OnceLock::new());
     let _ = root_session.set(format!("ultron-claude-root-{}", jsrt::random::random_hex(8)));
     let options = child_chat_options(
@@ -130,12 +131,13 @@ pub fn open(
 
 /// The name an agent goes by in the swarm: what it registered for `conversation`, else `root` for the root.
 fn agent_name(agents: &Value, conversation: ConversationId) -> String {
+    use crate::json_ext::JsonExt;
     agents
         .as_object()
         .and_then(|agents| {
             agents
                 .iter()
-                .find(|(_, entry)| entry["conversation"].as_u64() == Some(conversation.0))
+                .find(|(_, entry)| entry.at("conversation").as_u64() == Some(conversation.0))
                 .map(|(name, _)| name.clone())
         })
         .unwrap_or_else(|| {
@@ -163,7 +165,7 @@ impl DurableApis {
     /// children and `rlm.ask` belong to conversations ([`subagent_refusal`]), on any model (a Claude Code one runs on
     /// the subscription with `rlm`). (The swarm, board and notes of a lane with no conversation here are served by
     /// [`DurableApis::serve_as`].)
-    pub fn refusal(&self, lane: &str, kind: &str, payload: &Map<String, Value>) -> Option<String> {
+    pub fn refusal(&self, lane: &str, kind: &str, payload: &Map) -> Option<String> {
         let durable = kind == "rlm.ask" || is_keep_spawn(kind, payload);
         (durable && self.conversation(lane).is_none()).then(|| subagent_refusal(kind))
     }
@@ -175,7 +177,7 @@ impl DurableApis {
         &self,
         lane: &str,
         kind: &str,
-        payload: &Map<String, Value>,
+        payload: &Map,
         next: session_core::request_layer::Next<'_>,
     ) -> Option<Result<Value, String>> {
         if kind != "swarm.send" || payload.get("wake") != Some(&Value::Bool(true)) {
@@ -183,8 +185,9 @@ impl DurableApis {
         }
         let to = payload.get("to").and_then(Value::as_str)?;
         let agents = self.chat.commit(harness::chat::swarm::agents).unwrap_or(Value::Null);
+        use crate::json_ext::JsonExt;
         let root = match agents.get(to) {
-            Some(entry) => entry["conversation"].as_u64() == Some(ROOT_CONVERSATION_ID.0),
+            Some(entry) => entry.at("conversation").as_u64() == Some(ROOT_CONVERSATION_ID.0),
             None => to == "root",
         };
         if !root {
@@ -201,7 +204,7 @@ impl DurableApis {
             .map_or_else(|| lane.to_string(), |conversation| agent_name(&agents, conversation));
         let text = payload.get("text").and_then(Value::as_str).unwrap_or_default();
         self.publish(&from, to, text);
-        Some(Ok(json!({"id": sent["id"], "woke": true})))
+        Some(Ok(json!({"id": sent.at("id"), "woke": true})))
     }
 
     /// `kind` (one of [`harness::chat::host_ops::SWARM_KINDS`]) for a subagent with no conversation here, by its `name`: an in-memory
@@ -209,7 +212,7 @@ impl DurableApis {
     /// served as `harness::chat::host_ops` serves a conversation's request, the subagent being the agent called
     /// `name` (what it adds, appends, claims and sends is by `name`; its inbox is `name`'s): a wake to the root goes
     /// to the root's inbox ([`DurableApis::wake_root`]), one to a persistent child starts its next turn.
-    pub fn serve_as(&self, name: &str, kind: &str, payload: &Map<String, Value>) -> Result<Value, String> {
+    pub fn serve_as(&self, name: &str, kind: &str, payload: &Map) -> Result<Value, String> {
         let publish = |from: &str, to: &str, text: &str| self.publish(from, to, text);
         let caller = harness::chat::swarm::Caller {
             name: name.to_string(),

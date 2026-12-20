@@ -1,23 +1,18 @@
 [package]
 name = "ultron-session-journal"
 version.workspace = true
-description = "Ultron's format-4 session journal (harness operation journal JSONL): storage, legacy v3 import, repository, fork, model context, run journal and session names"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 autotests = false
 
 [lib]
 name = "session_journal"
 
 [dependencies]
-config = { package = "ultron-config", path = "../config", version = "=1.0.2" }
-fancy-regex = "=0.19.2"
-jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
-serde_json = { version = "=1.0.151", features = ["float_roundtrip", "preserve_order"] }
-
-[dev-dependencies]
-tempfile = "=3.27.0"
+config = { package = "ultron-config", path = "../config" }
+jsrt = { package = "ultron-jsrt", path = "../jsrt" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_regex = { path = "../../libs/ultron_regex" }
 
 [lints]
 workspace = true

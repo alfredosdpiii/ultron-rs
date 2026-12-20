@@ -16,7 +16,7 @@ use daemon::server::{ServerOptions, serve};
 use daemon::workers::WorkerModel;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use proc_shim::command::{Command, Stdio};
 
 pub const LEGACY_SERVER_ID_ENV: &str = "PI_SERVER_ID";
 

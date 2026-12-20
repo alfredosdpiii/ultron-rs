@@ -1,5 +1,6 @@
 //! Session opening and lane-configuration resolution for [`super::Core`].
 
+use crate::json_ext::JsonExt;
 use super::*;
 
 /// [`super::lane_config`], and whether the model the stored lane names is unavailable (then the model is a stand-in
@@ -41,7 +42,7 @@ fn desired_lane_config(
     let wanted = match (&flag_model, stored) {
         (Ok(m), _) => run::lane_config(&m.provider, &m.id, &thinking, &["rlm"]),
         (Err(_), Some(mut stored)) => {
-            stored["activeToolNames"] = json!(["rlm"]);
+            stored.set("activeToolNames", json!(["rlm"]));
             stored
         }
         (Err(e), None) => return Err(e.clone()),
@@ -58,16 +59,16 @@ fn apply_session_lane_config(
 ) -> Result<Value, String> {
     let mut config = run::ensure_lane(session, wanted)?;
     if let Some(level) = flags.thinking.as_ref().filter(|_| flags.model.is_none())
-        && config["thinkingLevel"] != json!(level)
+        && *config.at("thinkingLevel") != json!(level)
     {
-        config["thinkingLevel"] = json!(level);
+        config.set("thinkingLevel", json!(level));
         session.commit(&[Write::set(LANE_CONFIG, MAIN_LANE, config.clone())])?;
     }
     if claude_root_requested(&*env.var)
         && let Some(m) = flag_model
-        && config["model"]["provider"] != json!(m.provider)
+        && *config.at("model").at("provider") != json!(m.provider)
     {
-        config["model"] = json!({"provider": m.provider, "modelId": m.id});
+        config.set("model", json!({"provider": m.provider, "modelId": m.id}));
         session.commit(&[Write::set(LANE_CONFIG, MAIN_LANE, config.clone())])?;
     }
     Ok(config)
@@ -79,8 +80,8 @@ fn resolve_configured_model(
     env: &RunEnv,
 ) -> Result<(Value, Model, bool), String> {
     match (
-        config["model"]["provider"].as_str(),
-        config["model"]["modelId"].as_str(),
+        config.at("model").at("provider").as_str(),
+        config.at("model").at("modelId").as_str(),
         flag_model,
     ) {
         (Some(provider), Some(id), Ok(m)) if (provider, id) == (m.provider.as_str(), m.id.as_str()) => {
@@ -187,12 +188,12 @@ fn trace_startup(env: &RunEnv, label: &str) {
 fn recover_or_prepare_resume(session: &mut Session) -> Result<(crate::recovery::Recovered, Option<String>), String> {
     let open_operation = session
         .value(LANE_STATE, MAIN_LANE)
-        .and_then(|state| state["currentOperationId"].as_str().map(str::to_string));
+        .and_then(|state| state.at("currentOperationId").as_str().map(str::to_string));
     let durable_records = crate::durable_store::has_records(session)
         && open_operation.as_ref().is_none_or(|operation| {
             session
                 .value(session_journal::ns::OP_META, operation)
-                .is_none_or(|meta| meta["intent"]["kind"].as_str().is_none_or(|kind| kind == "run"))
+                .is_none_or(|meta| meta.at("intent").at("kind").as_str().is_none_or(|kind| kind == "run"))
         });
     let recovered = match &open_operation {
         Some(_) if !durable_records => crate::recovery::settle(session)?,
@@ -291,7 +292,7 @@ fn steer_child_lane(children: &crate::subagents::DurableChildren, child_lane: &s
     let (Some(chat), Some(conversation)) = (children.chat(), children.conversation_of_lane(child_lane)) else {
         return false;
     };
-    if chat.live(conversation).map_or(true, |live| live["run"].is_null()) {
+    if chat.live(conversation).map_or(true, |live| live.at("run").is_null()) {
         return false;
     }
     chat.conversation(conversation).ok().flatten().is_some_and(|handle| {
@@ -374,20 +375,20 @@ fn assemble_core(
     context: Arc<kernel_apis::ContextControl>,
     branches: Arc<context_lane::RootBranches>,
 ) -> Core {
-    let auto_compaction = runtime.config.settings["compaction"]["enabled"] != false;
+    let auto_compaction = runtime.config.settings.at("compaction").at("enabled").as_bool() != Some(false);
     let nudger = crate::nudge::ToolRoundNudger::new(runtime.config.tool_rounds_nudge, runtime.config.async_events);
     let skill_nudger = crate::nudge::SkillExtractionNudger::new(runtime.config.skill_nudge);
     let auto_memory = crate::auto_memory::AutoMemory::new(&runtime.config.settings, runtime.memory_explicit);
     let auto_refine =
         crate::auto_refine::AutoRefine::new(&runtime.config.settings, (env.var)(AUTO_REFINE_ENV).as_deref());
-    let observer = observer::Observer::new(runtime.config.settings["observer"]["enabled"].as_bool().unwrap_or(true));
+    let observer = observer::Observer::new(runtime.config.settings.at("observer").at("enabled").as_bool().unwrap_or(true));
     Core {
         model_unavailable,
         loki_notice,
         memory_notice: runtime.memory_notice.clone(),
         auto_memory,
         auto_refine,
-        thinking: config["thinkingLevel"].as_str().unwrap_or("medium").to_string(),
+        thinking: config.at("thinkingLevel").as_str().unwrap_or("medium").to_string(),
         models: lane::available_models(&env),
         provider,
         env,

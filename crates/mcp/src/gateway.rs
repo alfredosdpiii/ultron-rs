@@ -1,62 +1,106 @@
-//! The `mcp` gateway (`extensions/mcp/index.ts`): the one extension tool through which the REPL's `mcp` namespace
-//! (runtime.py `tools_api.Mcp`) reaches the servers of `mcp.json`. MCP tools are never model tools: the model calls
-//! `rlm`, a cell calls `await mcp.call(...)`, the kernel sends a `tools.call` host request for `mcp`, and the host
-//! runs [`Gateway::execute`] on the call's thread.
+//! The `mcp` gateway (`extensions/mcp/index.ts`): the one extension tool through which the REPL's
+//! `mcp` namespace (runtime.py `tools_api.Mcp`) reaches the servers of `mcp.json`. MCP tools are
+//! never model tools: the model calls `rlm`, a cell calls `await mcp.call(...)`, the kernel sends
+//! a `tools.call` host request for `mcp`, and the host runs [`Gateway::execute`] on the call's
+//! thread.
 //!
-//! Servers come from `<agentDir>/mcp.json` and, in trusted projects, `<cwd>/.pi/mcp.json`. Each connects on first
-//! use (`lifecycle: "eager"` or `"keep-alive"`: in the background when the session starts), is reused by every
-//! later call, reconnects after it drops, and closes with the session. Values a server's env or headers resolve to
-//! are handed to the session's output masker.
+//! Servers come from `<agentDir>/mcp.json` and, in trusted projects, `<cwd>/.pi/mcp.json`. Each
+//! connects on first use (`lifecycle: "eager"` or `"keep-alive"`: in the background when the
+//! session starts), is reused by every later call, reconnects after it drops, and closes with the
+//! session. Values a server's env or headers resolve to are handed to the session's output masker.
 //!
-//! A gateway error is a result, not a failure: its text says what to do next and `details.error` names it, which
-//! the REPL raises as `McpError`. Only a cancelled call fails.
+//! A gateway error is a result, not a failure: its text says what to do next and `details.error`
+//! names it, which the REPL raises as `McpError`. Only a cancelled call fails.
 
 use crate::CancelToken;
 use crate::config::{LoadedConfig, ServerEntry, load_config, tool_exposure};
 use crate::connection::{Connection, ConnectionEnv, ServerState};
-use crate::results::{convert_mcp_result, is_mcp_app_resource, listed, save_to_temp_file, text_of, to_model_content};
+use crate::json_object;
+use crate::results::{
+    convert_mcp_result, is_mcp_app_resource, listed, save_to_temp_file, text_of, to_model_content,
+};
 use jsrt::sync;
-use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use ultron_json::{JsonMap, JsonValue};
 
 /// The gateway tool's name: the REPL's `mcp` namespace calls it.
 pub const MCP_GATEWAY_TOOL: &str = "mcp";
 pub const MCP_GATEWAY_LABEL: &str = "MCP";
 
 /// The gateway tool's JSON schema (`GATEWAY_PARAMETERS`).
-pub fn gateway_parameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "tool": { "type": "string", "description": "MCP tool to call" },
-            "args": {
-                "anyOf": [{ "type": "string" }, { "type": "object", "additionalProperties": true }],
-                "description": "Tool arguments as a JSON object, or as a JSON string encoding one",
-            },
-            "connect": { "type": "string", "description": "Server to connect (or reconnect)" },
-            "describe": { "type": "string", "description": "Tool to describe" },
-            "instructions": { "type": "string", "description": "Server whose usage instructions to return" },
-            "search": { "type": "string", "description": "Words to find tools by" },
-            "limit": { "type": "number" },
-            "server": { "type": "string", "description": "Server name: lists its tools, or narrows the other modes" },
-            "resources": { "description": "true (or a server name) lists resources" },
-            "read": { "type": "string", "description": "URI of a resource to read; needs server" },
-        },
-    })
+pub fn gateway_parameters() -> JsonValue {
+    let str_prop = |description: &str| {
+        json_object([
+            ("type", JsonValue::from("string")),
+            ("description", JsonValue::from(description)),
+        ])
+    };
+    let args_prop = json_object([
+        (
+            "anyOf",
+            JsonValue::Array(vec![
+                json_object([("type", JsonValue::from("string"))]),
+                json_object([
+                    ("type", JsonValue::from("object")),
+                    ("additionalProperties", JsonValue::Bool(true)),
+                ]),
+            ]),
+        ),
+        (
+            "description",
+            JsonValue::from(
+                "Tool arguments as a JSON object, or as a JSON string encoding one",
+            ),
+        ),
+    ]);
+    let properties = json_object([
+        ("tool", str_prop("MCP tool to call")),
+        ("args", args_prop),
+        ("connect", str_prop("Server to connect (or reconnect)")),
+        ("describe", str_prop("Tool to describe")),
+        (
+            "instructions",
+            str_prop("Server whose usage instructions to return"),
+        ),
+        ("search", str_prop("Words to find tools by")),
+        ("limit", json_object([("type", JsonValue::from("number"))])),
+        (
+            "server",
+            str_prop("Server name: lists its tools, or narrows the other modes"),
+        ),
+        (
+            "resources",
+            json_object([(
+                "description",
+                JsonValue::from("true (or a server name) lists resources"),
+            )]),
+        ),
+        ("read", str_prop("URI of a resource to read; needs server")),
+    ]);
+    json_object([
+        ("type", JsonValue::from("object")),
+        ("properties", properties),
+    ])
 }
 
-/// `gatewayDescription`: the worker reads the server names from its `Servers:` line for the runtime guide.
+/// `gatewayDescription`: the worker reads the server names from its `Servers:` line for the
+/// runtime guide.
 pub fn gateway_description(names: &[String]) -> String {
     let mut parts = vec![
-        "MCP gateway: server status, tool listing, description and search, resources, and MCP tool calls.".to_string(),
+        "MCP gateway: server status, tool listing, description and search, resources, and MCP tool calls."
+            .to_string(),
     ];
     if !names.is_empty() {
         parts.push(format!("Servers: {}", names.join(", ")));
     }
     parts.push(
-        "From Python use the mcp namespace: await mcp.servers(), mcp.tools(\"server\"), mcp.describe(\"tool\"), mcp.search(\"query\"), mcp.call(\"tool\", key=value).".into(),
+        concat!(
+            "From Python use the mcp namespace: await mcp.servers(), mcp.tools(\"server\"), ",
+            "mcp.describe(\"tool\"), mcp.search(\"query\"), mcp.call(\"tool\", key=value).",
+        )
+        .into(),
     );
     parts.join("\n\n")
 }
@@ -66,11 +110,11 @@ pub fn server_names_of(description: &str) -> Vec<String> {
     description
         .lines()
         .find_map(|line| line.strip_prefix("Servers: "))
-        .map_or_default(|names| {
+        .map_or_else(Default::default, |names| {
             names
                 .split(',')
                 .map(str::trim)
-                .filter(|n| !n.is_empty())
+                .filter(|name| !name.is_empty())
                 .map(String::from)
                 .collect()
         })
@@ -82,7 +126,7 @@ pub struct GatewayTool {
     pub name: String,
     pub label: String,
     pub description: String,
-    pub parameters: Value,
+    pub parameters: JsonValue,
 }
 
 #[derive(Clone, Default)]
@@ -97,9 +141,19 @@ pub struct GatewayOptions {
     pub open_url: Option<config::browser::UrlOpener>,
 }
 
-const COMMAND_ACTIONS: [&str; 7] = ["connect", "disconnect", "login", "logout", "enable", "disable", "tools"];
-const COMMAND_USAGE: &str =
-    "Usage: /mcp [status | reload | connect | disconnect | login | logout | enable | disable | tools <server>]";
+const COMMAND_ACTIONS: [&str; 7] = [
+    "connect",
+    "disconnect",
+    "login",
+    "logout",
+    "enable",
+    "disable",
+    "tools",
+];
+const COMMAND_USAGE: &str = concat!(
+    "Usage: /mcp [status | reload | connect | disconnect | ",
+    "login | logout | enable | disable | tools <server>]",
+);
 
 /// What `/mcp` needs from the client it runs in (`ctx.ui` and `ctx.hasUI` of the extension API).
 pub trait CommandUi: Sync {
@@ -150,7 +204,10 @@ impl crate::oauth::signin::SignInPrompt for Prompt<'_> {
             open(url);
         }
         self.ui.notify(
-            &format!("Sign in to MCP server \"{}\" in your browser:\n{url}", self.name),
+            &format!(
+                "Sign in to MCP server \"{}\" in your browser:\n{url}",
+                self.name
+            ),
             "info",
         );
     }
@@ -174,11 +231,14 @@ impl crate::oauth::signin::SignInPrompt for Prompt<'_> {
     }
 }
 
-/// The `/mcp login` prompt's hint (`unreachableCallbackHint(browserReach())`), from the session's injected
-/// environment: whether the browser may not reach the loopback callback (SSH, a container).
+/// The `/mcp login` prompt's hint (`unreachableCallbackHint(browserReach())`), from the session's
+/// injected environment: whether the browser may not reach the loopback callback (SSH, a
+/// container).
 pub fn sign_in_hint(env: &ConnectionEnv) -> String {
     let var = |key: &str| env.var.as_ref().and_then(|lookup| lookup(key));
-    config::browser::unreachable_callback_hint(config::browser::browser_reach(&var, &|path| Path::new(path).exists()))
+    config::browser::unreachable_callback_hint(config::browser::browser_reach(&var, &|path| {
+        Path::new(path).exists()
+    }))
 }
 
 /// A notice for the user (`ctx.ui.notify`): `(message, level)`.
@@ -208,7 +268,7 @@ pub struct Gateway {
 struct GatewayError {
     code: Option<&'static str>,
     message: String,
-    details: Map<String, Value>,
+    details: JsonMap,
 }
 
 impl GatewayError {
@@ -216,11 +276,11 @@ impl GatewayError {
         Self {
             code: Some(code),
             message,
-            details: Map::new(),
+            details: JsonMap::new(),
         }
     }
 
-    fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+    fn with(mut self, key: &str, value: impl Into<JsonValue>) -> Self {
         self.details.insert(key.into(), value.into());
         self
     }
@@ -229,15 +289,22 @@ impl GatewayError {
         Self {
             code: None,
             message,
-            details: Map::new(),
+            details: JsonMap::new(),
         }
     }
 }
 
-type Outcome = Result<Value, GatewayError>;
+type Outcome = Result<JsonValue, GatewayError>;
 
-fn text(value: impl Into<String>, details: Value) -> Value {
-    json!({ "content": [{ "type": "text", "text": value.into() }], "details": details })
+fn text_result(value: impl Into<String>, details: JsonValue) -> JsonValue {
+    let block = json_object([
+        ("type", JsonValue::from("text")),
+        ("text", JsonValue::from(value.into())),
+    ]);
+    json_object([
+        ("content", JsonValue::Array(vec![block])),
+        ("details", details),
+    ])
 }
 
 /// The name the REPL lists a tool under: `<server>_<tool>`, unique across servers.
@@ -245,13 +312,18 @@ fn display_name(server: &str, tool: &str) -> String {
     format!("{server}_{tool}")
 }
 
-fn tool_name(tool: &Value) -> &str {
-    tool["name"].as_str().unwrap_or_default()
+fn tool_name(tool: &JsonValue) -> &str {
+    tool.get("name")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
 }
 
 /// A string parameter that is present and non-empty (JavaScript truthiness).
-fn param<'a>(params: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+fn param<'a>(params: &'a JsonMap, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|value| !value.is_empty())
 }
 
 fn first_line(text: &str) -> &str {
@@ -259,24 +331,29 @@ fn first_line(text: &str) -> &str {
 }
 
 /// `JSON.stringify(value, null, 2)`.
-fn pretty(value: Option<&Value>) -> String {
+fn pretty(value: Option<&JsonValue>) -> String {
     value.map_or_else(|| "undefined".into(), jsrt::json::stringify_pretty)
 }
 
 /// Score of `tool` for the query words: name matches count more than description matches.
-fn search_score(words: &[String], server: &ServerEntry, tool: &Value) -> u32 {
+fn search_score(words: &[String], server: &ServerEntry, tool: &JsonValue) -> u32 {
     let name = format!("{} {}", server.name, tool_name(tool)).to_lowercase();
     let description = format!(
         "{} {} {}",
-        tool["title"].as_str().unwrap_or_default(),
-        tool["description"].as_str().unwrap_or_default(),
+        tool.get("title")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default(),
+        tool.get("description")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default(),
         server
             .config
             .get("description")
-            .and_then(Value::as_str)
+            .and_then(JsonValue::as_str)
             .unwrap_or_default()
     )
     .to_lowercase();
+
     let mut score = 0;
     for word in words {
         if name.contains(word.as_str()) {
@@ -294,7 +371,7 @@ fn status_of(entry: &ServerEntry, connection: Option<&Arc<Connection>>) -> Strin
     if !entry.enabled() {
         return "disabled".into();
     }
-    match connection.map(|c| c.state()) {
+    match connection.map(|conn| conn.state()) {
         None => "not connected".into(),
         Some(ServerState::NeedsAuth) => "needs sign-in".into(),
         Some(state) => state.as_str().into(),
@@ -302,16 +379,17 @@ fn status_of(entry: &ServerEntry, connection: Option<&Arc<Connection>>) -> Strin
 }
 
 /// Tools the REPL can reach: `"exposure": "hidden"` (per server or per tool) removes them.
-fn visible_tools(entry: &ServerEntry, connection: Option<&Arc<Connection>>) -> Vec<Value> {
+fn visible_tools(entry: &ServerEntry, connection: Option<&Arc<Connection>>) -> Vec<JsonValue> {
     connection
-        .map_or_default(|c| c.tools())
+        .map_or_else(Default::default, |conn| conn.tools())
         .into_iter()
         .filter(|tool| tool_exposure(&entry.config, tool_name(tool)) != "hidden")
         .collect()
 }
 
 impl Gateway {
-    /// The gateway for one session. Servers are known before the session starts: a call may arrive first.
+    /// The gateway for one session. Servers are known before the session starts: a call may
+    /// arrive first.
     pub fn new(mut options: GatewayOptions) -> Arc<Self> {
         if options.env.credentials.is_none() {
             options.env.credentials = Some(Arc::new(crate::oauth::store::CredentialStore::new(
@@ -353,7 +431,8 @@ impl Gateway {
         }
     }
 
-    /// The gateway is registered once there is a server to reach; a profile without MCP servers has no `mcp` tool.
+    /// The gateway is registered once there is a server to reach; a profile without MCP servers
+    /// has no `mcp` tool.
     fn ensure_tool(&self) {
         let mut state = sync::lock(&self.state);
         if state.tool.is_some() || state.servers.is_empty() {
@@ -364,7 +443,7 @@ impl Gateway {
             .servers
             .into_iter()
             .filter(ServerEntry::enabled)
-            .map(|e| e.name)
+            .map(|entry| entry.name)
             .collect();
         state.tool = Some(GatewayTool {
             name: MCP_GATEWAY_TOOL.into(),
@@ -387,19 +466,13 @@ impl Gateway {
             state.config_errors = loaded.errors;
             let mut previous = std::mem::take(&mut state.servers);
             for entry in loaded.servers {
-                let kept = previous
-                    .iter()
-                    .position(|s| {
-                        s.entry.name == entry.name
-                            && serde_json::to_string(&s.entry.config).ok() == serde_json::to_string(&entry.config).ok()
-                    })
-                    .map(|at| previous.remove(at).connection);
-                state.servers.push(Server {
-                    entry,
-                    connection: kept.flatten(),
-                });
+                let connection = take_unchanged_connection(&mut previous, &entry);
+                state.servers.push(Server { entry, connection });
             }
-            previous.into_iter().filter_map(|s| s.connection).collect()
+            previous
+                .into_iter()
+                .filter_map(|server| server.connection)
+                .collect()
         };
         for connection in dropped {
             connection.close();
@@ -407,8 +480,9 @@ impl Gateway {
         self.ensure_tool();
     }
 
-    /// `session_start`: reload, then connect `eager` and `keep-alive` servers in the background. Returns the
-    /// notices to show (configuration errors); `notify` later receives sign-in prompts of eager servers.
+    /// `session_start`: reload, then connect `eager` and `keep-alive` servers in the background.
+    /// Returns the notices to show (configuration errors); `notify` later receives sign-in prompts
+    /// of eager servers.
     pub fn start(self: &Arc<Self>, notify: Option<NoticeSink>) -> Vec<Notice> {
         sync::lock(&self.state).closed = false;
         self.reload();
@@ -417,35 +491,31 @@ impl Gateway {
             let eager = state
                 .servers
                 .iter()
-                .filter(|s| {
-                    s.entry.enabled()
+                .filter(|server| {
+                    server.entry.enabled()
                         && matches!(
-                            s.entry.config.get("lifecycle").and_then(Value::as_str),
+                            server.entry.config.get("lifecycle").and_then(JsonValue::as_str),
                             Some("eager" | "keep-alive")
                         )
                 })
-                .map(|s| s.entry.name.clone())
+                .map(|server| server.entry.name.clone())
                 .collect();
             (state.config_errors.clone(), eager)
         };
+
         let mut notices = Vec::new();
         if !errors.is_empty() {
-            notices.push((format!("MCP configuration:\n{}", errors.join("\n")), "warning".into()));
+            notices.push((
+                format!("MCP configuration:\n{}", errors.join("\n")),
+                "warning".into(),
+            ));
         }
+
         for name in eager {
             let gateway = self.clone();
             let notify = notify.clone();
             let handle = std::thread::spawn(move || {
-                let Ok(connection) = gateway.connection_named(&name) else {
-                    return;
-                };
-                if let Err(error) = gateway.connect(&connection)
-                    && error.code == Some("auth_required")
-                    && !sync::lock(&gateway.state).closed
-                    && let Some(notify) = &notify
-                {
-                    notify(&error.message, "warning");
-                }
+                gateway.connect_eager(&name, notify.as_ref());
             });
             sync::lock(&self.state).eager.push(handle);
         }
@@ -456,16 +526,21 @@ impl Gateway {
     pub fn settle(&self) {
         let handles = std::mem::take(&mut sync::lock(&self.state).eager);
         for handle in handles {
-            let _ = handle.join();
+            drop(handle.join());
         }
     }
 
-    /// `session_shutdown`: close every connection (stdio servers get their stdin closed, then signals).
+    /// `session_shutdown`: close every connection (stdio servers get their stdin closed, then
+    /// signals).
     pub fn close(&self) {
         let connections: Vec<Arc<Connection>> = {
             let mut state = sync::lock(&self.state);
             state.closed = true;
-            state.servers.iter().filter_map(|s| s.connection.clone()).collect()
+            state
+                .servers
+                .iter()
+                .filter_map(|server| server.connection.clone())
+                .collect()
         };
         for connection in connections {
             connection.close();
@@ -473,41 +548,49 @@ impl Gateway {
     }
 
     /// Run the gateway with the tool's params. `Err` only when `cancel` stopped the call.
-    pub fn execute(&self, params: &Map<String, Value>, cancel: Option<&CancelToken>) -> Result<Value, String> {
-        match self.gateway(params, cancel) {
-            Ok(result) => Ok(result),
-            Err(error) => {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    return Err(error.message);
-                }
-                let message = match error.code {
-                    Some(_) => error.message,
-                    None => format!("Error: {}", error.message),
-                };
-                let mut details = error.details;
-                details.insert("error".into(), error.code.unwrap_or("error").into());
-                Ok(text(message, Value::Object(details)))
-            }
+    pub fn execute(
+        &self,
+        params: &JsonMap,
+        cancel: Option<&CancelToken>,
+    ) -> Result<JsonValue, String> {
+        let error = match self.gateway(params, cancel) {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(error.message);
+        }
+        let message = format_gateway_error(&error);
+        let mut details = error.details;
+        details.insert("error".into(), JsonValue::from(error.code.unwrap_or("error")));
+        Ok(text_result(message, JsonValue::Object(details)))
+    }
+
+    fn connect_eager(&self, name: &str, notify: Option<&NoticeSink>) {
+        let Ok(connection) = self.connection_named(name) else {
+            return;
+        };
+        let Err(error) = self.connect(&connection) else {
+            return;
+        };
+        if error.code != Some("auth_required") || sync::lock(&self.state).closed {
+            return;
+        }
+        if let Some(notify) = notify {
+            notify(&error.message, "warning");
         }
     }
 
     fn entry_named(&self, name: &str) -> Result<ServerEntry, GatewayError> {
         let state = sync::lock(&self.state);
-        match state.servers.iter().find(|s| s.entry.name == name) {
-            Some(server) => Ok(server.entry.clone()),
-            None => {
-                let names: Vec<&str> = state.servers.iter().map(|s| s.entry.name.as_str()).collect();
-                let names = if names.is_empty() {
-                    "(none configured)".to_string()
-                } else {
-                    names.join(", ")
-                };
-                Err(GatewayError::new(
-                    "server_not_found",
-                    format!("No MCP server \"{name}\". Servers: {names}"),
-                ))
-            }
+        if let Some(server) = state.servers.iter().find(|server| server.entry.name == name) {
+            return Ok(server.entry.clone());
         }
+        let names = format_server_names(&state.servers);
+        Err(GatewayError::new(
+            "server_not_found",
+            format!("No MCP server \"{name}\". Servers: {names}"),
+        ))
     }
 
     /// The server's connection (created when needed). Disabled servers have none.
@@ -520,7 +603,11 @@ impl Gateway {
             ));
         }
         let mut state = sync::lock(&self.state);
-        let Some(server) = state.servers.iter_mut().find(|s| s.entry.name == name) else {
+        let Some(server) = state
+            .servers
+            .iter_mut()
+            .find(|server| server.entry.name == name)
+        else {
             return Err(GatewayError::new(
                 "server_not_found",
                 format!("No MCP server \"{name}\""),
@@ -560,29 +647,32 @@ impl Gateway {
             None => Ok(sync::lock(&self.state)
                 .servers
                 .iter()
-                .filter(|s| s.entry.enabled())
-                .map(|s| s.entry.clone())
+                .filter(|server| server.entry.enabled())
+                .map(|server| server.entry.clone())
                 .collect()),
         }
     }
 
-    /// Find a tool by the name the REPL lists (`<server>_<tool>`), by Pi's `mcp__<server>__<tool>`, or by the
-    /// server's own name for it. The named or prefixed servers connect first, the rest only when the name is
-    /// still unknown.
-    fn find_tool(&self, name: &str, only: Option<&str>) -> Result<(Arc<Connection>, Value), GatewayError> {
+    /// Find a tool by the name the REPL lists (`<server>_<tool>`), by Pi's
+    /// `mcp__<server>__<tool>`, or by the server's own name for it. The named or prefixed servers
+    /// connect first, the rest only when the name is still unknown.
+    fn find_tool(
+        &self,
+        name: &str,
+        only: Option<&str>,
+    ) -> Result<(Arc<Connection>, JsonValue), GatewayError> {
         let candidates = self.enabled_servers(only)?;
         let (prefixed, rest): (Vec<ServerEntry>, Vec<ServerEntry>) = candidates
             .into_iter()
             .partition(|server| is_prefixed_tool_name(&server.name, name));
         let prefixed_count = prefixed.len();
         let mut failure = None;
+
         for (index, entry) in prefixed.into_iter().chain(rest).enumerate() {
             let connection = match self.connected(&entry.name) {
                 Ok(connection) => connection,
                 Err(error) => {
-                    if (only.is_some() || index < prefixed_count) && failure.is_none() {
-                        failure = Some(error);
-                    }
+                    record_primary_failure(only.is_some() || index < prefixed_count, error, &mut failure);
                     continue;
                 }
             };
@@ -596,70 +686,51 @@ impl Gateway {
         if let Some(failure) = failure {
             return Err(failure);
         }
-        let on = only.map_or_default(|s| format!(" on server \"{s}\""));
+
+        let on = only.map_or_else(Default::default, |server| format!(" on server \"{server}\""));
+        let hint = "List tools with await mcp.tools(\"server\") or await mcp.search(\"words\").";
         Err(GatewayError::new(
             "tool_not_found",
-            format!(
-                "Tool \"{name}\" not found{on}. List tools with await mcp.tools(\"server\") or await mcp.search(\"words\")."
-            ),
+            format!("Tool \"{name}\" not found{on}. {hint}"),
         )
         .with("requestedTool", name))
     }
 
     /// `status`: every server's state, tool count and last error, then the configuration errors.
-    pub fn status(&self) -> Value {
+    pub fn status(&self) -> JsonValue {
         let state = sync::lock(&self.state);
-        let list: Vec<Value> = state
+        let session_scoped = self.options.servers.is_some();
+        let list: Vec<JsonValue> = state
             .servers
             .iter()
-            .map(|server| {
-                let connection = server.connection.as_ref();
-                let entry = &server.entry;
-                let tool_count = match connection {
-                    Some(c) if c.state() == ServerState::Connected => json!(visible_tools(entry, connection).len()),
-                    _ => Value::Null,
-                };
-                let mut item = json!({
-                    "name": entry.name,
-                    "status": status_of(entry, connection),
-                    "toolCount": tool_count,
-                    "transport": if entry.config.contains_key("url") { "http" } else { "stdio" },
-                    "scope": if self.options.servers.is_some() { "session" } else { entry.scope.as_str() },
-                });
-                if !entry.enabled() {
-                    item["disabled"] = json!(true);
-                }
-                if let Some(description) = entry
-                    .config
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .filter(|d| !d.is_empty())
-                {
-                    item["description"] = json!(description);
-                }
-                if let Some(error) = connection.and_then(|c| c.error()).filter(|e| !e.is_empty()) {
-                    item["error"] = json!(error);
-                }
-                item
-            })
+            .map(|server| server_status_item(server, session_scoped))
             .collect();
-        let connected = list.iter().filter(|s| s["status"] == "connected").count();
-        let mut lines = vec![format!("MCP: {connected}/{} servers connected", list.len())];
+
+        let connected = list
+            .iter()
+            .filter(|server| server.get("status").and_then(JsonValue::as_str) == Some("connected"))
+            .count();
+        let mut lines = vec![format!(
+            "MCP: {connected}/{} servers connected",
+            list.len()
+        )];
         for server in &list {
-            let count = server["toolCount"].as_u64().map_or_default(|n| format!(" ({n} tools)"));
-            let error = server["error"].as_str().map_or_default(|e| format!(": {e}"));
-            lines.push(format!(
-                "{}: {}{count}{error}",
-                server["name"].as_str().unwrap_or_default(),
-                server["status"].as_str().unwrap_or_default()
-            ));
+            lines.push(format_status_line(server));
         }
         lines.extend(state.config_errors.iter().cloned());
-        let mut details = json!({ "mode": "status", "servers": list });
+
+        let mut details = JsonMap::new();
+        details.insert("mode".into(), JsonValue::from("status"));
+        details.insert("servers".into(), JsonValue::Array(list));
         if !state.config_errors.is_empty() {
-            details["configErrors"] = json!(state.config_errors);
+            let errors = state
+                .config_errors
+                .iter()
+                .map(|err| JsonValue::from(err.as_str()))
+                .collect();
+            details.insert("configErrors".into(), JsonValue::Array(errors));
         }
-        text(lines.join("\n"), details)
+        text_result(lines.join("\n"), JsonValue::Object(details))
     }
 
     fn gateway_instructions(&self, name: &str) -> Outcome {
@@ -668,12 +739,18 @@ impl Gateway {
         let instructions = connection
             .instructions()
             .unwrap_or_else(|| format!("MCP server \"{name}\" has no instructions."));
-        Ok(text(instructions, json!({ "mode": "instructions", "server": name })))
+        Ok(text_result(
+            instructions,
+            json_object([
+                ("mode", JsonValue::from("instructions")),
+                ("server", JsonValue::from(name)),
+            ]),
+        ))
     }
 
     fn gateway_secondary(
         &self,
-        params: &Map<String, Value>,
+        params: &JsonMap,
         server_param: Option<&str>,
         cancel: Option<&CancelToken>,
     ) -> Outcome {
@@ -683,7 +760,10 @@ impl Gateway {
         if let Some(uri) = param(params, "read") {
             return self.gateway_read(uri, server_param, cancel);
         }
-        if let Some(resources) = params.get("resources").filter(|v| jsrt::value::truthy(Some(v))) {
+        if let Some(resources) = params
+            .get("resources")
+            .filter(|val| jsrt::value::truthy(Some(val)))
+        {
             return self.gateway_resources(resources, server_param, cancel);
         }
         if let Some(name) = server_param {
@@ -692,7 +772,7 @@ impl Gateway {
         Ok(self.status())
     }
 
-    fn gateway(&self, params: &Map<String, Value>, cancel: Option<&CancelToken>) -> Outcome {
+    fn gateway(&self, params: &JsonMap, cancel: Option<&CancelToken>) -> Outcome {
         let server_param = param(params, "server");
         if let Some(tool) = param(params, "tool") {
             return self.gateway_call(params, server_param, tool, cancel);
@@ -703,21 +783,22 @@ impl Gateway {
         if let Some(name) = param(params, "describe") {
             return self.gateway_describe(name, server_param);
         }
-        if let Some(search) = params.get("search").filter(|v| !v.is_null()) {
+        if let Some(search) = params.get("search").filter(|val| !val.is_null()) {
             return self.gateway_search(params, search, server_param);
         }
         self.gateway_secondary(params, server_param, cancel)
     }
 
-    /// `/mcp [status | reload | <action> <server>]` without a UI: the last notice it shows, `(message, level)`.
+    /// `/mcp [status | reload | <action> <server>]` without a UI: the last notice it shows,
+    /// `(message, level)`.
     pub fn command(&self, args: &str) -> Notice {
         let ui = Recorded::default();
         self.run_command(args, &ui);
         jsrt::sync::lock(&ui.notices).pop().unwrap_or_default()
     }
 
-    /// The `/mcp` handler: status, reload, or an action on a server; without arguments in a client with dialogs, a
-    /// menu (pick a server, then what to do with it). Every outcome is a notice.
+    /// The `/mcp` handler: status, reload, or an action on a server; without arguments in a client
+    /// with dialogs, a menu (pick a server, then what to do with it). Every outcome is a notice.
     pub fn run_command(&self, args: &str, ui: &dyn CommandUi) {
         let words: Vec<&str> = args.split_whitespace().collect();
         let status = |gateway: &Self| Self::text_of(&gateway.status());
@@ -737,6 +818,7 @@ impl Gateway {
                 .map(Some),
             _ => return ui.notify(COMMAND_USAGE, "warning"),
         };
+
         match outcome {
             Ok(Some(text)) => ui.notify(&text, "info"),
             Ok(None) => {}
@@ -750,8 +832,8 @@ impl Gateway {
         state
             .servers
             .iter()
-            .find(|s| s.entry.name == name)
-            .map_or_default(|s| status_of(&s.entry, s.connection.as_ref()))
+            .find(|server| server.entry.name == name)
+            .map_or_else(Default::default, |server| status_of(&server.entry, server.connection.as_ref()))
     }
 
     /// `/mcp` without arguments in a client with dialogs.
@@ -759,11 +841,17 @@ impl Gateway {
         let servers: Vec<(String, bool)> = sync::lock(&self.state)
             .servers
             .iter()
-            .map(|s| (s.entry.name.clone(), s.entry.config.contains_key("url")))
+            .map(|server| {
+                (
+                    server.entry.name.clone(),
+                    server.entry.config.contains_key("url"),
+                )
+            })
             .collect();
         if servers.is_empty() {
             return Ok(None);
         }
+
         let labels: Vec<String> = servers
             .iter()
             .map(|(name, _)| format!("{name} \u{2014} {}", self.status_named(name)))
@@ -771,9 +859,10 @@ impl Gateway {
         let Some(picked) = ui.select("MCP servers", &labels) else {
             return Ok(None);
         };
-        let Some(index) = labels.iter().position(|l| *l == picked) else {
+        let Some(index) = labels.iter().position(|label| *label == picked) else {
             return Ok(None);
         };
+
         let (name, http) = &servers[index];
         let state = self.status_named(name);
         let mut choices: Vec<(&str, &str)> = Vec::new();
@@ -796,9 +885,13 @@ impl Gateway {
         if state != "disabled" {
             choices.push(("Disable", "disable"));
         }
-        let options: Vec<String> = choices.iter().map(|(label, _)| label.to_string()).collect();
+
+        let options: Vec<String> = choices.iter().map(|(label, _)| (*label).to_string()).collect();
         let action = ui.select(&format!("{name} ({state})"), &options);
-        match choices.iter().find(|(label, _)| Some(*label) == action.as_deref()) {
+        match choices
+            .iter()
+            .find(|(label, _)| Some(*label) == action.as_deref())
+        {
             Some((_, action)) => self.action(action, name, ui).map(Some),
             None => Ok(None),
         }
@@ -808,8 +901,8 @@ impl Gateway {
         let entry = self.entry_named(name)?;
         match action {
             "connect" => {
-                let mut params = Map::new();
-                params.insert("connect".into(), json!(name));
+                let mut params = JsonMap::new();
+                params.insert("connect".into(), JsonValue::from(name));
                 Ok(Self::text_of(&self.gateway(&params, None)?))
             }
             "disconnect" => Ok(self.disconnect(name)),
@@ -827,7 +920,7 @@ impl Gateway {
         let Some(url) = connection.oauth_url() else {
             return Ok(no_oauth_sign_in_message(entry));
         };
-        let _ = connection.get_client();
+        drop(connection.get_client());
         let credentials = self
             .options
             .env
@@ -841,6 +934,7 @@ impl Gateway {
             open_url: self.options.open_url.clone(),
             hint: sign_in_hint(&self.options.env),
         };
+
         match crate::oauth::signin::sign_in(
             &url,
             &credentials.for_server(name, &url),
@@ -849,9 +943,12 @@ impl Gateway {
             &prompt,
         ) {
             Ok(()) => {}
-            Err(crate::oauth::OAuthError::Cancelled) => return Ok(format!("Sign-in to \"{name}\" cancelled.")),
+            Err(crate::oauth::OAuthError::Cancelled) => {
+                return Ok(format!("Sign-in to \"{name}\" cancelled."));
+            }
             Err(error) => return Err(GatewayError::other(error.to_string())),
         }
+
         connection.reconnect().map_err(GatewayError::other)?;
         Ok(format!(
             "Signed in to \"{name}\" ({} tools).",
@@ -863,8 +960,8 @@ impl Gateway {
         let connection = sync::lock(&self.state)
             .servers
             .iter_mut()
-            .find(|s| s.entry.name == name)
-            .and_then(|s| s.connection.take());
+            .find(|server| server.entry.name == name)
+            .and_then(|server| server.connection.take());
         if let Some(connection) = connection {
             connection.close();
         }
@@ -872,15 +969,128 @@ impl Gateway {
     }
 
     /// The text of a gateway result (`textOf`).
-    pub fn text_of(result: &Value) -> String {
-        text_of(result["content"].as_array().map_or(&[], Vec::as_slice))
+    pub fn text_of(result: &JsonValue) -> String {
+        text_of(
+            result
+                .get("content")
+                .and_then(JsonValue::as_array)
+                .map_or(&[], Vec::as_slice),
+        )
     }
 }
 
 mod ops;
 
+fn take_unchanged_connection(
+    previous: &mut Vec<Server>,
+    entry: &ServerEntry,
+) -> Option<Arc<Connection>> {
+    let serialized = JsonValue::Object(entry.config.clone()).to_string();
+    let index = previous.iter().position(|server| {
+        server.entry.name == entry.name
+            && JsonValue::Object(server.entry.config.clone()).to_string() == serialized
+    })?;
+    previous.remove(index).connection
+}
+
+fn format_gateway_error(error: &GatewayError) -> String {
+    match error.code {
+        Some(_) => error.message.clone(),
+        None => format!("Error: {}", error.message),
+    }
+}
+
+fn format_server_names(servers: &[Server]) -> String {
+    let names: Vec<&str> = servers
+        .iter()
+        .map(|server| server.entry.name.as_str())
+        .collect();
+    if names.is_empty() {
+        "(none configured)".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+fn record_primary_failure(
+    is_primary: bool,
+    error: GatewayError,
+    slot: &mut Option<GatewayError>,
+) {
+    if is_primary && slot.is_none() {
+        *slot = Some(error);
+    }
+}
+
+fn server_status_item(server: &Server, session_scoped: bool) -> JsonValue {
+    let connection = server.connection.as_ref();
+    let entry = &server.entry;
+    let tool_count = match connection {
+        Some(conn) if conn.state() == ServerState::Connected => {
+            JsonValue::from(visible_tools(entry, connection).len())
+        }
+        _ => JsonValue::Null,
+    };
+    let transport = if entry.config.contains_key("url") {
+        "http"
+    } else {
+        "stdio"
+    };
+    let scope = if session_scoped {
+        "session"
+    } else {
+        entry.scope.as_str()
+    };
+
+    let mut item = JsonMap::new();
+    item.insert("name".into(), JsonValue::from(entry.name.as_str()));
+    item.insert("status".into(), JsonValue::from(status_of(entry, connection)));
+    item.insert("toolCount".into(), tool_count);
+    item.insert("transport".into(), JsonValue::from(transport));
+    item.insert("scope".into(), JsonValue::from(scope));
+    if !entry.enabled() {
+        item.insert("disabled".into(), JsonValue::Bool(true));
+    }
+    if let Some(description) = entry
+        .config
+        .get("description")
+        .and_then(JsonValue::as_str)
+        .filter(|desc| !desc.is_empty())
+    {
+        item.insert("description".into(), JsonValue::from(description));
+    }
+    if let Some(error) = connection
+        .and_then(|conn| conn.error())
+        .filter(|err| !err.is_empty())
+    {
+        item.insert("error".into(), JsonValue::from(error));
+    }
+    JsonValue::Object(item)
+}
+
+fn format_status_line(server: &JsonValue) -> String {
+    let count = server
+        .get("toolCount")
+        .and_then(JsonValue::as_u64)
+        .map_or_else(Default::default, |num| format!(" ({num} tools)"));
+    let error = server
+        .get("error")
+        .and_then(JsonValue::as_str)
+        .map_or_else(Default::default, |err| format!(": {err}"));
+    let name = server
+        .get("name")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let status = server
+        .get("status")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    format!("{name}: {status}{count}{error}")
+}
+
 fn is_prefixed_tool_name(server: &str, name: &str) -> bool {
-    name.starts_with(&format!("{server}_")) || name.starts_with(&format!("mcp__{}__", server.replace('-', "_")))
+    name.starts_with(&format!("{server}_"))
+        || name.starts_with(&format!("mcp__{}__", server.replace('-', "_")))
 }
 
 fn tool_name_matches(server: &str, tool: &str, name: &str) -> bool {
@@ -889,7 +1099,13 @@ fn tool_name_matches(server: &str, tool: &str, name: &str) -> bool {
     }
     let pi_name: String = format!("mcp__{server}__{tool}")
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
         .collect();
     pi_name == name
 }
@@ -901,21 +1117,23 @@ fn no_oauth_sign_in_message(entry: &ServerEntry) -> String {
         .get("url")
         .and_then(|_| entry.config.get("auth")?.get("provider")?.as_str());
     match provider {
-        Some(provider) => format!("MCP server \"{name}\" uses the {provider} login: run /login {provider}."),
+        Some(provider) => {
+            format!("MCP server \"{name}\" uses the {provider} login: run /login {provider}.")
+        }
         None => format!("MCP server \"{name}\" does not use OAuth sign-in."),
     }
 }
 
 /// `parseArgs`: an object, a JSON string encoding one, or nothing.
-fn parse_args(args: Option<&Value>) -> Result<Map<String, Value>, GatewayError> {
+fn parse_args(args: Option<&JsonValue>) -> Result<JsonMap, GatewayError> {
     let parsed = match args {
-        None => return Ok(Map::new()),
-        Some(Value::String(s)) if s.is_empty() => return Ok(Map::new()),
-        Some(Value::String(s)) => jsrt::json::parse(s).map_err(GatewayError::other)?,
+        None => return Ok(JsonMap::new()),
+        Some(JsonValue::String(text)) if text.is_empty() => return Ok(JsonMap::new()),
+        Some(JsonValue::String(text)) => jsrt::json::parse(text).map_err(GatewayError::other)?,
         Some(other) => other.clone(),
     };
     match parsed {
-        Value::Object(map) => Ok(map),
+        JsonValue::Object(map) => Ok(map),
         _ => Err(GatewayError::new(
             "invalid_args",
             "Invalid args: expected a JSON object".into(),

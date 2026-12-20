@@ -1,23 +1,21 @@
 [package]
 name = "ultron-telemetry"
 version.workspace = true
-description = "Ultron agent telemetry: format-4 session journals projected into a queryable SQLite store"
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
+autotests = false
 
 [lib]
 name = "telemetry"
 
 [dependencies]
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
-session-journal = { package = "ultron-session-journal", path = "../session-journal", version = "=1.0.2" }
-
-[dev-dependencies]
-serde_json = "=1.0.151"
-tempfile = "=3.27.0"
+session-journal = { package = "ultron-session-journal", path = "../session-journal" }
+ultron_json = { path = "../../libs/ultron_json" }
+ultron_sqlite = { path = "../../libs/ultron_sqlite" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
