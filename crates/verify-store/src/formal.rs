@@ -343,10 +343,7 @@ pub struct LynxInvocation {
 /// Decide how to run a Lynx proof stored either in `<store>/formal/lynx/` or in-repo `test/laws/`.
 pub fn resolve_lynx_invocation(spec_path: &Path, repo_root: &Path, cache: &Path) -> LynxInvocation {
     if spec_path.is_dir() && spec_path.join("mix.exs").is_file() {
-        let name = spec_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("harness");
+        let name = spec_path.file_name().and_then(|n| n.to_str()).unwrap_or("harness");
         return LynxInvocation {
             program: "mix",
             args: vec!["test".to_string(), "--only".to_string(), "laws".to_string()],
@@ -410,7 +407,9 @@ fn run_lynx(spec_path: &Path, repo_root: &Path, cache: &Path) -> Result<(), Stri
         let _ = std::fs::create_dir_all(build_root);
         cmd.env("MIX_BUILD_ROOT", build_root);
     }
-    let output = cmd.output().map_err(|err| format!("spawn lynx ({}): {err}", inv.program))?;
+    let output = cmd
+        .output()
+        .map_err(|err| format!("spawn lynx ({}): {err}", inv.program))?;
     check_exit("lynx", &output)
 }
 

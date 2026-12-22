@@ -92,8 +92,14 @@ fn worktrees_share_same_repo_id_and_store_layout() {
 
     let id_main = repo_id_for(main_repo.path());
     let id_wt = repo_id_for(&wt_dir);
-    assert_eq!(id_main, id_wt, "linked worktree must share exact repo_id with main checkout");
-    assert!(id_main.starts_with("demo-"), "expected canonical remote slug `demo-`, got {id_main}");
+    assert_eq!(
+        id_main, id_wt,
+        "linked worktree must share exact repo_id with main checkout"
+    );
+    assert!(
+        id_main.starts_with("demo-"),
+        "expected canonical remote slug `demo-`, got {id_main}"
+    );
 
     // Remote-less local git repos must also share an identical repo_id across linked worktrees.
     let local_main = tempfile::tempdir().unwrap();
@@ -135,14 +141,9 @@ fn worktrees_share_same_repo_id_and_store_layout() {
         "[[spec]]\nname = \"counter\"\ntool = \"quint\"\npath = \"quint/counter.qnt\"\ninvariant = \"non_neg\"\nwatch_prefixes = [\"src/\"]\n",
     )
     .unwrap();
-    if verify_store::tools::find_mise_node_binary("quint").is_some()
-        || verify_store::tools::on_path("quint").is_some()
+    if verify_store::tools::find_mise_node_binary("quint").is_some() || verify_store::tools::on_path("quint").is_some()
     {
-        let out = verify_store::formal::run_formal_gate(
-            main_repo.path(),
-            &store.paths,
-            &["src/lib.rs".to_string()],
-        );
+        let out = verify_store::formal::run_formal_gate(main_repo.path(), &store.paths, &["src/lib.rs".to_string()]);
         assert!(out.blocking.is_empty(), "quint formal gate failed: {:?}", out.blocking);
         assert_eq!(out.passed, vec!["counter".to_string()]);
     }
@@ -935,10 +936,7 @@ fn tla_ts_and_lynx_formal_verification_support() {
     .unwrap();
     let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
     assert_eq!(store.profile.languages, vec![Language::Elixir]);
-    assert_eq!(
-        store.profile.archetypes,
-        vec![Archetype::Frontend, Archetype::Backend]
-    );
+    assert_eq!(store.profile.archetypes, vec![Archetype::Frontend, Archetype::Backend]);
     assert!(store.paths.formal_tla_ts.is_dir());
     assert!(store.paths.formal_lynx.is_dir());
 
@@ -984,11 +982,7 @@ fn tla_ts_and_lynx_formal_verification_support() {
     );
 
     let standalone_exs = store.paths.formal_lynx.join("sum_laws.exs");
-    std::fs::write(
-        &standalone_exs,
-        "Mix.install([{:lynx, github: \"josevalim/lynx\"}])\n",
-    )
-    .unwrap();
+    std::fs::write(&standalone_exs, "Mix.install([{:lynx, github: \"josevalim/lynx\"}])\n").unwrap();
     let standalone_inv = resolve_lynx_invocation(&standalone_exs, repo.path(), &store.paths.cache);
     assert_eq!(
         standalone_inv,
@@ -1031,11 +1025,7 @@ fn tla_ts_and_lynx_formal_verification_support() {
     );
 
     // Unrelated diff (e.g. README.md) does not trigger TS or Elixir drop-in formal targets
-    let unrelated = verify_store::formal::run_formal_gate(
-        repo.path(),
-        &store.paths,
-        &["README.md".to_string()],
-    );
+    let unrelated = verify_store::formal::run_formal_gate(repo.path(), &store.paths, &["README.md".to_string()]);
     assert!(unrelated.blocking.is_empty());
     assert!(unrelated.passed.is_empty());
 }
