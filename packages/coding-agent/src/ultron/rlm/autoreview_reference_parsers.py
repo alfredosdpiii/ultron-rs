@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from autoreview_reference_types import (
+    _TF_BLOCK,
     MAX_BYTES,
     MAX_CALLS_PER_FILE,
     MAX_FAMILIES_PER_FILE,
@@ -23,7 +24,6 @@ from autoreview_reference_types import (
     TfBlock,
     YamlNode,
     _clip,
-    _TF_BLOCK,
 )
 
 # The compiler host sees only commit contents supplied by Reference, never the checkout or tsconfig.
@@ -466,7 +466,7 @@ _TS_TYPE = re.compile(
 _TS_CONST = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=")
 _TS_METHOD = re.compile(
     r"^\s+(?:(?:public|private|protected|static|async|readonly|override|get|set)\s+)*"
-    r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\([^)]*\)\s*(?::\s*[^{;=]+)?\{"
+    r"([A-Za-z_$][\w$]*)\s*(?:<|\()"
 )
 _TS_IMPORT = re.compile(
     r"""import\s+(?:type\s+)?(?:([A-Za-z_$][\w$]*)\s*,?\s*)?(?:\{([^}]*)\})?\s*"""
@@ -510,22 +510,44 @@ def _scan_line_braces(line: str, depth: int, opened: bool) -> tuple[int, bool, b
     return depth, opened, False
 
 
+_TS_STRIP = re.compile(
+    r"//.*$|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`"
+)
+_TS_PAREN_DELTA = {"(": 1, ")": -1}
+_TS_ANGLE_DELTA = {"<": 1, ">": -1}
+
+
 def _ts_block_end(lines: list[str], start: int) -> int:
     """Line where the block opened on `start` (1-based) closes, by brace count."""
     depth = 0
     opened = False
     for number in range(start, len(lines) + 1):
-        line = re.sub(
-            r"//.*$|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`",
-            "",
-            lines[number - 1],
-        )
+        line = _TS_STRIP.sub("", lines[number - 1])
         depth, opened, closed = _scan_line_braces(line, depth, opened)
         if closed:
             return number
         if not opened and number > start:
             return start
     return len(lines)
+
+
+def _ts_body_start(lines: list[str], start: int) -> int | None:
+    """1-based line where a callable's body `{` opens on/after `start`, or None if no body."""
+    paren = 0
+    angle = 0
+    seen_paren = False
+    chars = (
+        (number, char)
+        for number in range(start, min(len(lines), start + 40) + 1)
+        for char in _TS_STRIP.sub("", lines[number - 1]).replace("=>", "  ")
+    )
+    for number, char in chars:
+        paren = max(0, paren + _TS_PAREN_DELTA.get(char, 0))
+        seen_paren = seen_paren or char == "("
+        angle = max(0, angle + (0 if paren else _TS_ANGLE_DELTA.get(char, 0)))
+        if not paren and not angle and seen_paren and char in "{;":
+            return number if char == "{" else None
+    return None
 
 
 def _record_ts_symbol(
@@ -545,7 +567,7 @@ def _match_ts_class_or_func(
     line: str,
     class_stack: list[tuple[str, int]],
     exported: bool,
-) -> bool:
+) -> int:
     match = _TS_CLASS.match(line)
     if match:
         end = _ts_block_end(lines, number)
@@ -556,22 +578,21 @@ def _match_ts_class_or_func(
         )
         _record_ts_symbol(index, symbol, exported)
         class_stack.append((match.group(1), end))
-        return True
+        return -1
 
-    match = _TS_FUNC.match(line) or _TS_ARROW.match(line)
-    if match:
-        name = match.group(1)
-        end = _ts_block_end(lines, number)
-        parent = class_stack[-1][0] if class_stack else None
-        qualname = f"{parent}.{name}" if parent else name
-        kind = "method" if parent else "function"
-        symbol = Symbol(
-            index.path, name, qualname, kind,
-            number, end, _clip(line, 120), parent, exported=exported,
-        )
-        _record_ts_symbol(index, symbol, exported)
-        return True
-    return False
+    is_func = _TS_FUNC.match(line)
+    match = is_func or _TS_ARROW.match(line)
+    if not match:
+        return 0
+    body_start = _ts_body_start(lines, number) if is_func else number
+    end = _ts_block_end(lines, body_start) if body_start is not None else number
+    name = match.group(1)
+    symbol = Symbol(
+        index.path, name, name, "function",
+        number, end, _clip(line, 120), None, exported=exported,
+    )
+    _record_ts_symbol(index, symbol, exported)
+    return end if end > number else -1
 
 
 def _match_ts_method(
@@ -580,17 +601,20 @@ def _match_ts_method(
     number: int,
     line: str,
     parent: str,
-) -> bool:
+) -> int:
     match = _TS_METHOD.match(line)
     if not match or match.group(1) in _TS_KEYWORDS:
-        return False
-    end = _ts_block_end(lines, number)
+        return 0
+    body_start = _ts_body_start(lines, number)
+    if body_start is None:
+        return 0
+    end = _ts_block_end(lines, body_start)
     symbol = Symbol(
         index.path, match.group(1), f"{parent}.{match.group(1)}", "method",
         number, end, _clip(line, 120), parent,
     )
     index.symbols.append(symbol)
-    return True
+    return end if end > number else 0
 
 
 def _match_ts_other_symbol(
@@ -598,7 +622,6 @@ def _match_ts_other_symbol(
     lines: list[str],
     number: int,
     line: str,
-    class_stack: list[tuple[str, int]],
     exported: bool,
 ) -> None:
     match = _TS_TYPE.match(line)
@@ -611,9 +634,6 @@ def _match_ts_other_symbol(
         _record_ts_symbol(index, symbol, exported)
         return
 
-    if class_stack and _match_ts_method(index, lines, number, line, class_stack[-1][0]):
-        return
-
     match = _TS_CONST.match(line)
     if match:
         name = match.group(1)
@@ -624,15 +644,34 @@ def _match_ts_other_symbol(
         _record_ts_symbol(index, symbol, exported)
 
 
+def _scan_ts_line(
+    index: FileIndex,
+    lines: list[str],
+    number: int,
+    line: str,
+    class_stack: list[tuple[str, int]],
+) -> int:
+    if class_stack:
+        return _match_ts_method(index, lines, number, line, class_stack[-1][0])
+    if line[:1].isspace():
+        return 0
+    exported = line.startswith("export")
+    end = _match_ts_class_or_func(index, lines, number, line, class_stack, exported)
+    if end:
+        return max(0, end)
+    _match_ts_other_symbol(index, lines, number, line, exported)
+    return 0
+
+
 def _scan_ts_symbols(index: FileIndex, lines: list[str]) -> None:
     class_stack: list[tuple[str, int]] = []
+    body_end = 0
     for number, line in enumerate(lines, 1):
         while class_stack and number > class_stack[-1][1]:
             class_stack.pop()
-        exported = line.lstrip().startswith("export")
-        if _match_ts_class_or_func(index, lines, number, line, class_stack, exported):
+        if number <= body_end:
             continue
-        _match_ts_other_symbol(index, lines, number, line, class_stack, exported)
+        body_end = max(body_end, _scan_ts_line(index, lines, number, line, class_stack))
 
 
 def _add_ts_named_bindings(

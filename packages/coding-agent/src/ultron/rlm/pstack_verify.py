@@ -286,6 +286,48 @@ def verify_swarm_lane_specs(
     ]
 
 
+def _extract_lane_verdict(
+    result: dict[str, Any],
+) -> tuple[str, str, list[str], list[Any], dict[str, Any], bool]:
+    """Unwrap host child result envelopes (`result['verdict']`) while tolerating flat verdict dicts."""
+    child_status = str(result.get("status") or "").strip()
+    check = result.get("check") if isinstance(result.get("check"), dict) else {}
+    check_outcome = str(check.get("outcome") or "").strip()
+    check_failed = check_outcome in ("contradicted", "invalid")
+
+    nested = result.get("verdict")
+    if isinstance(nested, dict):
+        status = str(nested.get("status") or "failed").strip()
+        if child_status and child_status != "succeeded":
+            status = child_status
+        summary_text = str(nested.get("summary") or result.get("error") or "").strip()
+        raw_evidence = nested.get("evidence")
+        raw_left = nested.get("left")
+        outputs = nested.get("outputs") if isinstance(nested.get("outputs"), dict) else {}
+    elif "verdict" not in result and child_status in ("passed", "failed", "blocked"):
+        status = child_status
+        summary_text = str(result.get("summary") or result.get("error") or "").strip()
+        raw_evidence = result.get("evidence")
+        raw_left = result.get("left")
+        outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else {}
+    else:
+        status = "failed" if child_status in ("", "succeeded") else child_status
+        default_msg = "missing verifier verdict (child did not call rlm.finish)" if child_status == "succeeded" else ""
+        summary_text = str(result.get("error") or default_msg).strip()
+        raw_evidence = []
+        raw_left = []
+        outputs = {}
+
+    if check_failed:
+        status = "failed"
+        note = f"host check {check_outcome}"
+        summary_text = f"{summary_text} ({note})" if summary_text else note
+
+    evidence = [str(item).strip() for item in raw_evidence if str(item).strip()] if isinstance(raw_evidence, list) else []
+    left = list(raw_left) if isinstance(raw_left, list) else []
+    return status, summary_text, evidence, left, outputs, check_failed
+
+
 def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
     lanes: list[dict[str, Any]] = []
     evidence_lines: list[str] = []
@@ -293,7 +335,7 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
     stitch_status: str | None = None
     formal_status: str | None = None
     bombadil_status: str | None = None
-    has_failure = False
+    has_failure = not collected
     has_notes = False
 
     for entry in collected:
@@ -308,15 +350,9 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
             })
             continue
 
-        status = str(result.get("status") or "failed")
-        summary_text = str(result.get("summary") or result.get("error") or "").strip()
-        raw_evidence = result.get("evidence")
-        evidence = raw_evidence if isinstance(raw_evidence, list) else []
-        raw_left = result.get("left")
-        left = raw_left if isinstance(raw_left, list) else []
-        outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else {}
+        status, summary_text, evidence, left, outputs, check_failed = _extract_lane_verdict(result)
 
-        if status != "passed" or not evidence:
+        if status != "passed" or not evidence or check_failed:
             has_failure = True
         if left:
             has_notes = True
@@ -338,8 +374,8 @@ def summarize_verify_swarm(collected: list[dict[str, Any]]) -> dict[str, Any]:
             "id": lane_id,
             "status": status,
             "summary": summary_text,
-            "evidenceCount": len(evidence) if isinstance(evidence, list) else 1,
-            "left": list(left) if isinstance(left, list) else [],
+            "evidenceCount": len(evidence),
+            "left": left,
         })
         evidence_lines.append(f"[{lane_id}:{status}] {summary_text}")
 

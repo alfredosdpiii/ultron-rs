@@ -13,8 +13,8 @@ use review::prepare::{
     ToolchainEntry, describe_toolchain, detect_ecosystems, environment_hash, find_mise, toolchain_requests,
 };
 use review::settings::{
-    AutoreviewSettings, Mise, ModelFallbacks, Stage, autoreview_paths, engine_settings, resolve_config, tests_eligible,
-    thinking_default,
+    AutoreviewSettings, Mise, ModelFallbacks, Stage, autoreview_paths, engine_settings, resolve_config, saved,
+    tests_eligible, thinking_default,
 };
 use serde_json::Value;
 
@@ -77,6 +77,23 @@ fn review_settings_resolve_like_config_ts() {
         let paths = autoreview_paths(case["agentDir"].as_str().expect("dir"), &env, "/home/u");
         assert_eq!(json(paths), case["paths"], "{}", case["agentDir"]);
     }
+}
+
+/// `autoreview.mode: "ensemble"` is a saved mode like the others; an unknown mode is dropped and `both` stays the
+/// default.
+#[test]
+fn review_settings_saved_accepts_ensemble_mode() {
+    let global = |mode: &str| {
+        serde_json::json!({"autoreview": {"mode": mode}})
+            .as_object()
+            .expect("object")
+            .clone()
+    };
+    assert_eq!(saved(&global("ensemble"))["mode"], "ensemble");
+    assert_eq!(saved(&global("both"))["mode"], "both");
+    assert!(saved(&global("ensembles")).get("mode").is_none());
+    let config = resolve_config(&AutoreviewSettings::default(), &ModelFallbacks::default(), "");
+    assert_eq!(config.mode, "both");
 }
 
 fn build(base: &Path, tree: &Value) {
@@ -204,7 +221,7 @@ fn review_plan_incomplete_coverage_never_approves() {
         },
     ] {
         let decision = decide_verdict(&result, None);
-        assert_eq!(decision.verdict, Verdict::Comment, "{result:?}");
+        assert_eq!(decision.verdict, Verdict::RequestChanges, "{result:?}");
         assert_eq!(decision.reason, "coverage was incomplete");
     }
     let complete = EngineResult {

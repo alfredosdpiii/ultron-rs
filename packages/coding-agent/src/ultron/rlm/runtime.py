@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 import waits
 from runtime_console import (
@@ -867,6 +868,51 @@ class RLMNamespace:
         target_dir = Path(cwd) if cwd is not None else Path.cwd()
         return pstack_verify.check_verifier_receipt(target_dir, ref)
 
+    async def _collect_swarm_handles(
+        self,
+        handles: list[Any],
+        *,
+        timeout_ms: int,
+        poll_s: float = 2.0,
+    ) -> list[dict[str, Any]]:
+        """Wait for swarm children using `rlm.results()` so host-waits lanes do not raise on `rlm.collect()`."""
+        results_fn = getattr(self, "results", None)
+        if not callable(results_fn):
+            return await self.collect(handles, timeout_ms=timeout_ms)
+
+        expected_ids = [getattr(handle, "rlm_child_id", handle) for handle in handles]
+        deadline = time.monotonic() + (timeout_ms / 1000.0) + 30.0
+        state: dict[str, Any] = {"results": [], "running": list(expected_ids)}
+        while True:
+            raw = await results_fn(handles)
+            state = raw if isinstance(raw, dict) else {"results": [], "running": []}
+            running = state.get("running") or []
+            remaining = deadline - time.monotonic()
+            if not running or remaining <= 0:
+                break
+            await asyncio.sleep(min(poll_s, remaining))
+
+        by_id: dict[Any, dict[str, Any]] = {}
+        for entry in state.get("results") or []:
+            if isinstance(entry, dict) and entry.get("id") is not None:
+                by_id[entry["id"]] = entry
+        still_running = set(state.get("running") or [])
+        collected: list[dict[str, Any]] = []
+        for child_id in expected_ids:
+            if child_id in by_id:
+                collected.append(by_id[child_id])
+            elif child_id in still_running:
+                collected.append({
+                    "id": child_id,
+                    "result": {
+                        "status": "timed_out",
+                        "error": f"verifier lane timed out after {timeout_ms}ms",
+                    },
+                })
+            else:
+                collected.append({"id": child_id, "result": None})
+        return collected
+
     async def verify_swarm(
         self,
         target: str = "HEAD",
@@ -901,12 +947,17 @@ class RLMNamespace:
             )
             for lane_name, brief in lane_specs
         ])
-        collected = await self.collect(handles)
+        collected = await self._collect_swarm_handles(handles, timeout_ms=timeout_ms)
         summary = pstack_verify.summarize_verify_swarm(collected)
         if write_receipt:
+            spawned_model = next(
+                (str(getattr(handle, "model", "") or "").strip() for handle in handles if getattr(handle, "model", "")),
+                None,
+            )
             summary["receipt"] = self.write_verifier_receipt(
                 summary["verdict"],
                 summary["evidence"],
+                verifier_model=spawned_model,
                 cwd=target_dir,
                 lanes=summary["lanes"],
                 stitch_status=summary.get("stitch_status"),

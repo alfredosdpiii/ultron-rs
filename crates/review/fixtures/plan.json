@@ -353,22 +353,22 @@
     "signature": true
    },
    "verdict": {
-    "verdict": "comment",
+    "verdict": "request_changes",
     "reason": "coverage was incomplete"
    },
    "ranked": [],
    "plan": {
-    "verdict": "comment",
-    "event": "COMMENT",
-    "body": "**Comment** — `abcdef0` (1 file, +1 / -1)\nCoverage was incomplete.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
+    "verdict": "request_changes",
+    "event": "REQUEST_CHANGES",
+    "body": "**Request changes** — `abcdef0` (1 file, +1 / -1)\nCoverage was incomplete.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
     "comments": [],
     "inSummary": [],
     "overCap": []
    },
    "withoutInline": {
-    "verdict": "comment",
-    "event": "COMMENT",
-    "body": "**Comment** — `abcdef0` (1 file, +1 / -1)\nCoverage was incomplete.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
+    "verdict": "request_changes",
+    "event": "REQUEST_CHANGES",
+    "body": "**Request changes** — `abcdef0` (1 file, +1 / -1)\nCoverage was incomplete.\n\nNot checked: 3 reviewer passes failed: a.py; timeout; x.bin; and 2 more.\n\nAutomated review by Ultron",
     "comments": [],
     "inSummary": [],
     "overCap": []

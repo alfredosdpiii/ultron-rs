@@ -21,7 +21,7 @@ from autoreview_deep_repo import (
     _loose,
     _numbered,
 )
-from review_api import _TEST, _clip, _text, normalize_category
+from review_api import _TEST, _clip, _text, normalize_category, similar_claims
 
 
 def merge_rules(into: dict[str, Any], other: dict[str, Any]) -> None:
@@ -277,6 +277,7 @@ def _same_finding(first: dict[str, Any], second: dict[str, Any]) -> bool:
     return (
         abs(first["line"] - second["line"]) <= MERGE_WINDOW
         and first.get("source") != second.get("source")
+        and similar_claims(first["claim"], second["claim"])
     )
 
 

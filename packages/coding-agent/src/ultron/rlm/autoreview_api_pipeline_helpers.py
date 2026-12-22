@@ -5,6 +5,7 @@ from typing import Any, Callable
 
 import autoreview_compiled as compiled
 import autoreview_deep as deep
+import autoreview_ensemble as ensemble
 from autoreview_api_guides import (
     DESCRIPTION_CHARS,
     SLICE_SEPARATOR,
@@ -44,7 +45,6 @@ from review_prompts import (
     autoreview_finder_task,
 )
 
-
 DEFAULT_CONCURRENCY = 8
 MAX_CONCURRENCY = 16
 DEFAULT_DEADLINE_S = 0
@@ -55,7 +55,7 @@ DEFAULT_RETRY_BASE_S = 2.0
 DEADLINE_ERROR = "not finished before the review deadline"
 
 DEFAULT_THINKING = "low"
-MODES = ("fast", "deep", "both", "compiled", "hybrid", "auto", "minimal")
+MODES = ("fast", "deep", "both", "compiled", "hybrid", "auto", "minimal", ensemble.MODE)
 DEFAULT_MODE = "both"
 DEFAULT_DEEP_THINKING = "high"
 DEFAULT_PLAN_THINKING = "high"
@@ -534,7 +534,10 @@ def _is_early_verify_duplicate(finding: dict[str, Any], pool: list[dict[str, Any
     for other in pool:
         if other["file"] != finding["file"] or other["category"] != finding["category"]:
             continue
-        close = abs(other["line"] - finding["line"]) <= deep.MERGE_WINDOW
+        close = (
+            abs(other["line"] - finding["line"]) <= deep.MERGE_WINDOW
+            and similar_claims(other["claim"], finding["claim"])
+        )
         if close or nearly_identical(other["claim"], finding["claim"]):
             return True
     return False
@@ -564,7 +567,7 @@ def _find_hybrid_twin(
             continue
         if abs(item["line"] - finding["line"]) > deep.DEDUPE_WINDOW:
             continue
-        if similar_claims(item["claim"], finding["claim"]) or item["category"] == finding["category"]:
+        if similar_claims(item["claim"], finding["claim"]):
             return item
     return None
 
@@ -612,13 +615,12 @@ def _record_failed_investigators(
     not_checked: list[str],
     incomplete: list[str],
 ) -> None:
+    _ = run_fast, not_checked
     failed = [record for record in investigators if record["status"] == "failed"]
     if not failed:
         return
-    cut = any(record.get("error") == DEADLINE_ERROR for record in failed)
-    target = incomplete if cut or not run_fast else not_checked
     summary = ", ".join(f"{record['lens']} ({record.get('error', '')})" for record in failed)
-    target.append(f"{len(failed)} investigator(s) of the deep pass failed: {summary}")
+    incomplete.append(f"{len(failed)} investigator(s) of the deep pass failed: {summary}")
 
 
 def _record_deep_diagnostics(
@@ -652,8 +654,8 @@ def _resolve_final_mode(
         return "compiled"
     if hybrid:
         return "hybrid"
-    if mode == "minimal":
-        return "minimal"
+    if mode in ("minimal", ensemble.MODE):
+        return mode
     if deep_out is not None or mode == "fast":
         return "both" if mode == "hybrid" else mode
     return "fast"

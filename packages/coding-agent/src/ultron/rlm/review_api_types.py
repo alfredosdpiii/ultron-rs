@@ -421,6 +421,8 @@ class Scope:
     whole: bool = False
     #: Base ref for diffing (used to pin modified convention files and static-check baselines).
     base: str | None = None
+    #: Raw unified diff text when resolved locally (used to scope ensemble-v8 on dirty or path-filtered runs).
+    diff_text: str | None = None
 
 
 @dataclass

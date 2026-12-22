@@ -214,7 +214,7 @@ reviewed.
 | `autoreview.concurrency` | `3` | Pull requests reviewed at once (maximum 8). |
 | `autoreview.model` | unset: `review.model`, then `rlm.frameModel`, then the default model | `provider/model` of the finder frames. |
 | `autoreview.verifyModel` | the finder model | `provider/model` of the verifier frames. |
-| `autoreview.mode` | `"both"` | `both`: the fast pass, then the deep one with its findings as leads, plus a gap-sweep pass, each finding verified by a verifier frame. `fast`: review the diff only. `deep`: only the investigation beyond the diff. `minimal`: static checks + a single senior-engineer diff pass + verifier (no 5-specialist fan-out; for benchmarking frontier models). Experimental: `hybrid` (the passes discover candidates and host-written check programs verify them) and `compiled` (one planner writes the whole review program); see below. |
+| `autoreview.mode` | `"both"` | `both`: the fast pass, then the deep one with its findings as leads, plus a gap-sweep pass, each finding verified by a verifier frame. `fast`: review the diff only. `deep`: only the investigation beyond the diff. `minimal`: static checks + a single senior-engineer diff pass + verifier (no 5-specialist fan-out; for benchmarking frontier models). `ensemble`: four investigators at once (a large change's core split by related files), deduplicated and gated like `both` (lane findings are host-checked, not verifier-read); see below. Experimental: `hybrid` (the passes discover candidates and host-written check programs verify them) and `compiled` (one planner writes the whole review program); see below. |
 | `autoreview.verifyCandidates` | `12` | `hybrid` (experimental): candidates the host's checks decide per review at most (maximum 40); the rest go to the verifier frame. |
 | `autoreview.deepModel` | the finder model | `provider/model` of the deep pass's investigator frames. |
 | `autoreview.finderModels` | none | A list of `provider/model`: the fast pass's finder frames take them in turn, so one review mixes models. Empty or absent: every finder runs on `autoreview.model`. `--finder-models a,b,c` on the command line. |
@@ -353,6 +353,88 @@ The lookups are read-only by construction: the frames have no tools, and the hos
 With `--json`, findings carry `source` (`fast`, `deep:<part>` or `deep:structure`), `evidence` and `howVerified`;
 the object has `assurance`, `mode`, `timing.investigators` (rounds, lookups, time and tokens per investigator) and
 `timing.reference` (files, symbols, calls, families, workflows and Terraform blocks indexed, and the time it took).
+
+## The ensemble mode: four investigators over the change
+
+`autoreview.mode: "ensemble"` (or `--mode ensemble`) skips the sliced fast pass and runs four investigators at
+once. Each one sees the explicit `base..head` range under review, asks for read-only lookups as the deep pass
+does, and answers in the deep pass's JSON contract. There is no quota on findings.
+
+| Lane | Role | Default model | Thinking | Rounds | Gap sweep |
+| --- | --- | --- | --- | --- | --- |
+| `core-opus` | `core` | `claude-subscription/claude-opus-5-5` | `high` | 10 | yes |
+| `core-openai` | `boundary` | `cliproxyapi/gpt-6.1-terra` | `high` | 10 | yes |
+| `ops-haiku` | `ops` | `claude-subscription/claude-haiku-5-5` | `medium` | 8 | no |
+| `integration-sonnet` | `integration` | `claude-subscription/claude-sonnet-5-5` | `high` | 10 | no |
+
+The lanes look from complementary angles. `core` reads every hunk with its enclosing function, the behaviour the
+change removes and the callers across files and services. `boundary` stresses the edges: regex and string
+offsets, streaming chunks split mid-token, SQL `NULL` and zero in division and aggregation, concurrent and
+retried state transitions, and wrappers that drop what they should forward. `ops` covers rollout and migration
+order, recovery, guard tests the change bypasses, behaviour no test pins, drift in `.env` examples, the README,
+schemas and comments, and the repository's explicit rules. `integration` follows each changed signature, return
+shape, error and default out to its consumers and checks that paths which must agree still do, including in files
+the diff does not touch. Every lane also gets the repository's `REVIEW.md` (else `.github/REVIEW.md`) as the base
+commit has it, up to 150,000 characters, as untrusted data; a copy the pull request adds or edits is never read
+as rules.
+
+**Large changes.** When the whole change (production, tests and docs together) is over 2,500 changed lines and
+has production files, `core-opus` is split into contexts. Each context owns a group of production files, packed
+by directory into at most 2,500 changed lines (a file over that stands alone), and reads their diff in full. It
+also gets a change map of every changed file (the first 300) naming the owner of each. Tests and docs are left to
+the other lanes. A change with no production file, or one that fits in 2,500 lines, keeps one core lane on the
+whole diff. At most three core contexts run at once, beside the other three lanes; the rest wait behind the same
+`find_cutoff`. `core-openai`, `ops-haiku` and `integration-sonnet` always see the whole diff. The diff view is
+still cut at 200,000 characters, so one file larger than that is read past the cut with `read_diff`; a context
+whose file has no diff section falls back to the whole diff. A split lane's `lens`, and the source of its
+findings, is `core-opus#<number>`.
+
+**Candidates.** Within one lane attempt the host keeps every finding the lane reports as a candidate, identified
+by its tracked path, line and whole claim (spacing normalized, nothing clipped). A candidate whose location is not
+a real line of a tracked file is refused. The lane sees the candidate list each round with ids, so it need not
+repeat earlier findings, and a later reply that omits one does not drop it. Only a `refuted` entry with a reason
+and citations that quote the repository at the reviewed commit withdraws a candidate, and a withdrawn candidate
+stays withdrawn. A restatement with valid quotes replaces a candidate whose quotes were invalid, never the other
+way round. A fallback model or a gap sweep starts from a clean ledger of its own.
+
+**What the lanes cannot do.** No lane runs tests itself. When `autoreview.runTests` is on and the review has
+a sandboxed test session, the host runs the tests mapped to the change and the lanes see only its summary, not test
+execution tools; a test claim without that summary is an inference from reading. The reference index is not built for
+the ensemble, so `symbol`, `callers` and `references` fall back to text search over tracked files and `callees` is
+refused. Beyond that the lanes have only the host's read-only lookups and `probe` snippets.
+
+**What the host pins.** Every finding's quotes are checked against the file at the reviewed commit, and a finding
+with a wrong quote, no evidence or an untracked location is dropped. That proves the quoted lines exist, not that
+the claim is true. Lane findings carry `host_confirmed`, which skips the verifier frame and the static
+contradiction filter, so they go through dedupe, the cross-family adjudication below, the publishing gates and the
+claim lessons. `ensemble:quint` findings are marked the same way.
+
+**Cross-family adjudication.** Before publishing, the host asks up to six independent questions, one frame each,
+about qualifying claims only (high or critical, or whose stated level was capped). Opus, Sonnet and Haiku findings go to
+`cliproxyapi/gpt-6.1-terra`, and Terra's go to Sonnet. Six is a cap on questions, not on the report. Qualifying
+claims beyond six stay in the review, marked as not checked in aggregate. The judge sees the claim, the diff hunk and the
+source, never the finder's reasoning, and its `supported` or `refuted` verdict counts only when its evidence quotes
+what it was shown. A refuted finding is posted as uncertain, `unclear` goes to review, and a failed frame or a lane
+model outside the two families leaves the finding unproved with no other model tried. This is evidence from reading, not from tests.
+
+Beside the lanes, when a production code file's changed lines touch state (locks, retries, queues, streams,
+migrations, parsers, policies), one frame on `claude-subscription/claude-sonnet-5-5` (falling back to the ops
+lane's model) writes a Quint model of the riskiest changed transition and its invariant, at most 120 lines. The
+host runs `quint run --invariant <name> --max-samples 2000 --max-steps 20` with a 30 second timeout in a fresh
+directory under `~/.ultron/verify/ephemeral-quint/`, never in the repository, and removes it afterwards. `quint`
+comes from `PATH`, or from the newest `~/.local/share/mise/installs/node/*/bin` with that node first on `PATH`. A
+real counterexample (`[violation]`) becomes a `high` finding from `ensemble:quint` with the trace as evidence, and
+is gated like a lane's. A clean run is listed under `assurance`; a missing `quint`, a spec that
+does not parse or a failed frame is only a `notChecked` note and never marks the review incomplete.
+
+The defaults stay on Anthropic and OpenAI models. Two or more `--finder-models` (`autoreview.finderModels`)
+replace them in turn, in the order of the table; one model keeps the defaults. A core lane that answers `done` with rounds left runs one gap sweep: a fresh look,
+with its findings listed, for defects not yet listed. The lanes' findings merge with the claim-aware dedupe, so
+distinct findings a few lines apart stay apart, and then go through the static checks and the publishing gates
+like those of `both`. A lane whose frame fails or breaks the contract (quota, provider error,
+invalid reply) runs again on `claude-subscription/claude-sonnet-5-5`, then `claude-subscription/claude-haiku-5-5`,
+skipping its own model; `ops-haiku` on its default model has no fallback. Each fallback is named in `notChecked`.
+Only a lane whose every model failed marks the review incomplete, so it can never approve.
 
 ## The hybrid mode: discovery by the passes, verification by checks (experimental)
 
@@ -642,7 +724,7 @@ into Hindsight too: one document per fate and one per rule, in the `ultron-autor
 `ultron:autoreview:project:<repository id>`, so a session can ask what a repository's reviewers accepted.
 
 A rule needs a sample: in the last 180 days, at least five findings of one category from one kind of pass
-(`fast`, `deep:<lens>`, `structure:<shape>`, `compiled`, `hybrid`) in that repository, fewer than half of them
+(`fast`, `deep:<lens>`, `structure:<shape>`, `compiled`, `hybrid`; an ensemble lane counts as `deep:<lane>`) in that repository, fewer than half of them
 accepted. A confirmed finding matching such a rule is still posted, at `low` (a note that never blocks), with
 the count beside it ("Posted as a note: this repository accepted 1 of 7 such findings in the last 180 days"),
 and the summary says how many were lowered. Nothing is suppressed by memory alone, and the rule applies after

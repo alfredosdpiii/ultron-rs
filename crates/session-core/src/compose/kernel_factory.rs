@@ -197,7 +197,23 @@ impl Stack {
             (kernel::env::FILE_HOOKS_ENV.into(), "1".into()),
             (kernel::env::RLM_STREAM_OUTPUT_ENV.into(), "1".into()),
             ("HOME".into(), config.home.display().to_string()),
+            (
+                "ULTRON_AUTOREVIEW_AGENT_DIR".into(),
+                (config.var)("ULTRON_AUTOREVIEW_AGENT_DIR")
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| config.agent_dir.display().to_string()),
+            ),
         ];
+        let autoreview_bin = (config.var)("ULTRON_AUTOREVIEW_BIN")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                let exe = std::env::current_exe().ok()?;
+                let name = exe.file_name()?.to_str()?;
+                matches!(name, "ultron" | "ultron.exe").then(|| exe.display().to_string())
+            });
+        if let Some(bin) = autoreview_bin {
+            options.env.push(("ULTRON_AUTOREVIEW_BIN".into(), bin));
+        }
         options.env.extend(extra);
         let snapshots = config.session_dir("rlm-snapshots", &self.session_id);
         std::fs::DirBuilder::new()

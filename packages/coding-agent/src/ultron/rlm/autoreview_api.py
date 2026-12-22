@@ -584,7 +584,6 @@ static_checks = static_checks
 
 HOST_MAX_TIMEOUT_MS = 60 * 60 * 1000
 MIN_START_S = 3.0
-FRAME_GRANT = 32_000
 MIN_FRAME_OUTPUT = 2_000
 MAX_RETRIES = 2
 MAX_RETRY_WAIT_S = 30.0
@@ -718,7 +717,6 @@ class Frames:
         self.sleep = sleep
         self.rng = rng
 
-        self.held = 0
         self.timings: list[dict[str, Any]] = []
         self._slots: asyncio.Semaphore | None = None
 
@@ -787,7 +785,7 @@ class Frames:
     def _allocate_grant(self, estimate: int) -> tuple[int, Any | None]:
         if self.cap is None:
             return 0, None
-        grant = min(estimate + FRAME_GRANT, self.cap - self.usage.tokens - self.held)
+        grant = self.cap - self.usage.tokens
         if grant < estimate + MIN_FRAME_OUTPUT:
             err = Incomplete(
                 {"reason": "budget_exhausted", "detail": "the review's token cap is spent"}
@@ -816,7 +814,6 @@ class Frames:
         context: Any,
         session_id: str | None,
     ) -> tuple[Any, int]:
-        self.held += grant
         try:
             results = await self.rlm.map(
                 [task],
@@ -837,8 +834,6 @@ class Frames:
             return result, spent_tokens
         except Exception as error:
             return FrameError({"error": f"{type(error).__name__}: {error}"}), 0
-        finally:
-            self.held -= grant
 
     def _classify_frame_error(
         self, result: FrameError, timeout_s: float, at_cutoff: bool, model: str | None

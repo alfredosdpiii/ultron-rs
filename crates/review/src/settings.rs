@@ -25,6 +25,9 @@ pub const MIN_BUDGET_TOKENS: f64 = 10_000.0;
 pub const DEFAULT_FRAME_CONCURRENCY: f64 = 8.0;
 pub const MAX_FRAME_CONCURRENCY: f64 = 16.0;
 pub const DEFAULT_MODE: &str = "both";
+pub const REVIEW_MODES: [&str; 8] = [
+    "fast", "deep", "both", "compiled", "hybrid", "auto", "minimal", "ensemble",
+];
 
 fn is_false(v: &bool) -> bool {
     !*v
@@ -658,7 +661,6 @@ fn saved_ban(c: &Map<String, Value>) -> Option<Value> {
 }
 
 fn saved_engine_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
-    let modes = ["fast", "deep", "both", "compiled", "hybrid", "auto", "minimal"];
     for key in ["enabled", "systemPrefix", "overlap"] {
         put_opt(out, key, saved_flag(c, key));
     }
@@ -702,7 +704,7 @@ fn saved_engine_fields(c: &Map<String, Value>, out: &mut Map<String, Value>) {
     }
     put_opt(out, "deadlineSeconds", saved_zero(c, "deadlineSeconds"));
     put_opt(out, "deadlineSeconds", saved_count(c, "deadlineSeconds"));
-    put_opt(out, "mode", saved_one_of(c, "mode", &modes));
+    put_opt(out, "mode", saved_one_of(c, "mode", &REVIEW_MODES));
     put_opt(out, "modelConcurrency", saved_model_concurrency(c));
     put_opt(out, "planStyle", saved_one_of(c, "planStyle", &["cell", "frame"]));
     put_opt(

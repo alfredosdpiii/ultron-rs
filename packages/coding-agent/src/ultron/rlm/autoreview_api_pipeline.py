@@ -10,6 +10,10 @@ from typing import Any, Callable
 import autoreview_blind as blind
 import autoreview_compiled as compiled
 import autoreview_deep as deep
+import autoreview_ensemble as ensemble
+import autoreview_ensemble_judge as ensemble_judge
+import autoreview_ensemble_v8 as ensemble_v8
+import autoreview_quint_ephemeral as quint_check
 import autoreview_static as static_checks
 from autoreview_api_guides import (
     DESCRIPTION_CHARS,
@@ -312,6 +316,7 @@ class ReviewPipeline:
 
         self.shared = ""
         self.guidance = ""
+        self.path_guidance = ""
         self.guide_names: list[str] = []
         self.stated = ""
         self.post_files: list[FileDiff] = self.scope.files
@@ -337,6 +342,7 @@ class ReviewPipeline:
         self.duplicates = 0
         self.refuted = 0
         self.refuted_leads: list[dict[str, Any]] = []
+        self._ensemble_v8_done = False
         self.test_options = _build_test_options(spec)
         self.test_report: dict[str, Any] = {
             "enabled": False,
@@ -363,6 +369,7 @@ class ReviewPipeline:
         self.verify_estimate = 0
         self.verify_pool: list[dict[str, Any]] = []
         self.deep_out: dict[str, Any] | None = None
+        self.ensemble_repo: Any = None
         self.investigators: list[dict[str, Any]] = []
         self.assurance: list[str] = []
         self.program_records: list[dict[str, Any]] = []
@@ -375,6 +382,7 @@ class ReviewPipeline:
         self.uncertain: list[dict[str, Any]] = []
         self.rejected: list[dict[str, Any]] = []
         self.blind_out: dict[str, Any] | None = None
+        self.adjudication: dict[str, Any] | None = None
 
     def _prepare_chunks_and_reviewers(self) -> None:
         post_text = _read_text(self.spec.get("postDiffPath"))
@@ -402,6 +410,7 @@ class ReviewPipeline:
         )
         repo_guide, repo_guide_note = repo_review_guide(self.scope, self.git, self.base_rev)
         self.guidance = "\n\n".join(part for part in (guidance, repo_guide) if part)
+        self.path_guidance = guidance
         if repo_guide_note:
             self.not_checked.append(repo_guide_note)
         self.stated = stated_intent(self.context, self.scope, self.git, self.spec)
@@ -620,7 +629,11 @@ class ReviewPipeline:
                 self.stages,
                 self.not_checked,
             )
-        elif has_repo_chunks and self.mode == "minimal" and self.test_options is not None:
+        elif (
+            has_repo_chunks
+            and (self.mode == "minimal" or (self.mode == ensemble.MODE and not ensemble_v8.is_enabled()))
+            and self.test_options is not None
+        ):
             self._run_minimal_tests()
         self._resolve_pass_flags()
 
@@ -1095,9 +1108,128 @@ class ReviewPipeline:
         self.test_report = self.deep_out["tests"]
         self.test_report["runs"] = _format_session_runs(self.prepared["started"]["session"])
 
+    def _scoped_diff_text(self) -> str | None:
+        diff_text = _read_text(self.spec.get("diffPath"))
+        if not diff_text:
+            return None
+        post_path = self.spec.get("postDiffPath")
+        if post_path and _read_text(post_path) == diff_text:
+            return None
+        return diff_text
+
+    async def _run_ensemble_v8_pass(self) -> None:
+        extra_guides = "\n\n".join(part for part in (self.shared, self.path_guidance) if part)
+        try:
+            out = await ensemble_v8.run_ensemble_v8(
+                self.scope.root,
+                self.base_rev if isinstance(self.base_rev, str) else None,
+                str(self.deep_rev),
+                finder_models=self.cfg["finder_models"],
+                extra_guides=extra_guides,
+                scoped_diff=self._scoped_diff_text(),
+                cutoff=self.cfg["find_cutoff"],
+                clock=self.clock,
+            )
+        except Exception as error:
+            detail = _text(f"{type(error).__name__}: {error}", 160)
+            self.incomplete.append(f"the ensemble-v8 pass failed ({detail})")
+            return
+        self._ensemble_v8_done = True
+        self.investigators = out["lanes"]
+        self.refuted_leads += out["refuted"]
+        self.incomplete += out["incomplete"]
+        self.not_checked += out["not_checked"]
+        self.merged = out["findings"]
+        v8_usage = out["usage"]
+        in_tok = int(v8_usage.get("input") or 0) + int(v8_usage.get("cacheWrite") or 0)
+        out_tok = int(v8_usage.get("output") or 0)
+        turns = int(v8_usage.get("turns") or 0)
+        self.usage.input += in_tok
+        self.usage.output += out_tok
+        self.usage.tokens += in_tok + out_tok
+        self.usage.frames += turns
+        self.usage.cost += float(v8_usage.get("costUsd") or 0.0)
+        self.usage.by_phase["ensemble"] = {
+            "frames": turns,
+            "tokens": in_tok + out_tok,
+            "inputTokens": in_tok,
+            "outputTokens": out_tok,
+        }
+
+    async def _run_ensemble_pass(self) -> None:
+        if self.deep_rev is None:
+            self.incomplete.append("the ensemble lanes need the repository, which was not available")
+            return
+        if ensemble_v8.is_enabled():
+            await self._run_ensemble_v8_pass()
+            return
+        try:
+            self.ensemble_repo = ensemble.open_repo(
+                self.scope.root, self.deep_rev, self.runner, self.diff_text_all
+            )
+            diff_range = f"{self.base_rev}..{self.deep_rev}" if self.base_rev else self.scope.label
+            rules = ensemble.review_rules_view(
+                self.git, self.base_rev if isinstance(self.base_rev, str) else None
+            )
+            out, formal = await asyncio.gather(
+                ensemble.run_ensemble(
+                    self.frames_runner,
+                    self.ensemble_repo,
+                    ensemble.build_ensemble_plan(self.changed_lines, self.cfg["finder_models"]),
+                    files=self.scope.files,
+                    base_views=ensemble.base_views(
+                        self.diff_text_all,
+                        diff_range,
+                        [
+                            self.shared,
+                            self.stated,
+                            self.path_guidance,
+                            rules,
+                            deep.tests_block(self.minimal_started) if self.minimal_started else "",
+                        ],
+                    ),
+                    cutoff=self.cfg["find_cutoff"],
+                    clock=self.clock,
+                ),
+                self._run_quint_check(),
+            )
+        except Exception as error:
+            detail = _text(f"{type(error).__name__}: {error}", 160)
+            self.incomplete.append(f"the ensemble pass failed ({detail})")
+            return
+        self.investigators = out["lanes"]
+        self.dropped_generic += out["generic"]
+        self.incomplete += out["incomplete"]
+        self.not_checked += [note[0].upper() + note[1:] + "." for note in out["fallbacks"]]
+        if out["dropped"]:
+            self.not_checked.append(f"Ensemble findings dropped: {'; '.join(out['dropped'][:4])}.")
+        if formal["note"]:
+            (self.assurance if formal["checked"] else self.not_checked).append(formal["note"] + ".")
+        found = out["findings"] + formal["findings"]
+        self.merged = dedupe_fast(found, self.duplicate_records)
+        self.duplicates += len(found) - len(self.merged)
+
+    async def _run_quint_check(self) -> dict[str, Any]:
+        """The ephemeral Quint check; any failure of its own leaves a note and never fails the review."""
+        try:
+            return await quint_check.run_ephemeral_quint(
+                self.frames_runner,
+                self.scope.files,
+                self.diff_text_all,
+                model=quint_check.QUINT_MODEL,
+                fallback_model=ensemble.DEFAULT_OPS_ANTHROPIC,
+                clock=self.clock,
+                cutoff=self.cfg["find_cutoff"],
+            )
+        except Exception as error:
+            detail = _text(f"{type(error).__name__}: {error}", 160)
+            return {"checked": False, "note": f"The Quint check failed ({detail})", "findings": []}
+
     async def _run_deep_stage(self) -> None:
         deep_started = self.clock()
-        if self.chunks and self.run_deep_pass:
+        if self.chunks and self.mode == ensemble.MODE:
+            await self._run_ensemble_pass()
+        elif self.chunks and self.run_deep_pass:
             try:
                 await self._execute_deep_call()
             except Exception as error:
@@ -1383,7 +1515,7 @@ class ReviewPipeline:
             return self.compiled_out["repo"]
         if self.prepared:
             return self.prepared.get("repo")
-        return None
+        return self.ensemble_repo
 
     def _append_blind_context_sections(self, finding: dict[str, Any], window: str) -> str:
         blind_repo = self._active_blind_repo()
@@ -1439,6 +1571,33 @@ class ReviewPipeline:
         ]
         self.usage.cost += float(self.blind_out.get("costUsd") or 0)
 
+    def _record_adjudication(self, adjudication: dict[str, Any]) -> None:
+        self.not_checked += adjudication["notes"]
+        tally = {key: value for key, value in adjudication.items() if key != "notes"}
+        self.blind_out = {**(self.blind_out or {}), "ensemble": tally}
+
+    async def _adjudicate_observed(self, observed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Ensemble only: the opposite family judges the high or disputed lane findings the host merely pinned.
+        Returns `observed` less the refuted ones, which are posted as uncertain."""
+        if self.mode != ensemble.MODE or self._ensemble_v8_done:
+            return observed
+        lane_models = {record["lens"]: record["model"] for record in self.investigators if record.get("model")}
+        self.adjudication = await ensemble_judge.adjudicate(
+            self.frames_runner, observed, lane_models, self._blind_material,
+            thinking=self.cfg["verify_thinking"], cutoff=self.cfg["verify_cutoff"],
+        )
+        if self.adjudication is None:
+            return observed
+        self._record_adjudication(self.adjudication)
+        note = "the opposite model family did not find the claim in the code"
+        kept = []
+        for item in observed:
+            if item.get("blind") == "refuted":
+                self.uncertain.append(dict(item, verification=note))
+            else:
+                kept.append(item)
+        return kept
+
     def _collect_verification_candidates(
         self,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
@@ -1454,6 +1613,12 @@ class ReviewPipeline:
         )
         if self.minimal_started and self.minimal_started.get("observed"):
             self.found_static += list(self.minimal_started["observed"])
+        if self._ensemble_v8_done:
+            self.found_static = [
+                item for item in self.found_static if item.get("source") == "static:stitch"
+            ]
+        elif self.mode == ensemble.MODE:
+            self.found_static = ensemble.without_lint_noise(self.found_static)
 
         (
             candidates,
@@ -1551,6 +1716,7 @@ class ReviewPipeline:
             )
 
         await self._run_blind_stage()
+        observed = await self._adjudicate_observed(observed)
         self._finalize_verification_results(
             observed, unverified, hybrid_confirmed, hybrid_refuted, hybrid_undecided
         )
@@ -1636,8 +1802,23 @@ class ReviewPipeline:
             }
             for entry in self.refuted_leads
         ]
+        rejected_findings = [
+            {
+                "file": item.get("file"),
+                "line": item.get("line"),
+                "level": item.get("level")
+                or (to_level(item["severity"]) if item.get("severity") else None),
+                "category": item.get("category"),
+                "claim": _text(item.get("claim"), 240),
+                "source": item.get("source") or "fast",
+                "evidence": _text(item.get("evidence"), 400),
+            }
+            for item in self.rejected
+            if isinstance(item, dict) and item
+        ]
         dropped: dict[str, Any] = {
             "rejected": len(self.rejected),
+            "rejectedFindings": rejected_findings,
             "duplicates": self.duplicates,
             "generic": len(self.dropped_generic),
             "refutedByTest": self.refuted,
@@ -1692,8 +1873,17 @@ class ReviewPipeline:
         }
 
     def _build_result_payload(self) -> dict[str, Any]:
-        self.confirmed, merged_causes = group_root_causes(self.confirmed, self.duplicate_records)
-        self.duplicates += merged_causes
+        if not self._ensemble_v8_done:
+            self.confirmed, merged_causes = group_root_causes(self.confirmed, self.duplicate_records)
+            self.duplicates += merged_causes
+        if self.mode == ensemble.MODE and not self._ensemble_v8_done:
+            self.confirmed, collapsed, cut = ensemble.curate_ensemble_findings(self.confirmed)
+            self.duplicates += collapsed
+            if cut:
+                self.not_checked.append(
+                    f"{cut} lower-ranked finding(s) left out; the ensemble reports its {ensemble.ENSEMBLE_MAX_FINDINGS} "
+                    "most consequential."
+                )
         self._check_all_frames_failed()
 
         findings, named_preexisting, unnamed_preexisting = self._partition_findings_for_output()

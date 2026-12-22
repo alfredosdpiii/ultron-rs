@@ -278,6 +278,7 @@ fn assert_case(world: &World, name: &str) {
             .unwrap()
             .sort_by_key(std::string::ToString::to_string);
     }
+    super::autoreview::strip_rejected_records(name, &mut got_stdout);
     assert_eq!(got_stdout, expected_stdout, "{name}: stdout");
     let mut requests = world.requests();
     let sweep_count = requests

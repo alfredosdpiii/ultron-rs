@@ -1,10 +1,10 @@
 //! From an engine result to what is posted (`autoreview/plan.ts`, levels from `types.ts`): the verdict, a few inline
 //! comments, and the body. Pure functions; nothing here talks to GitHub.
 //!
-//! - Verdict: REQUEST_CHANGES when a confirmed finding is at or above `blockAt`, or an earlier one is still present
-//!   at that level; APPROVE only when coverage was complete; otherwise COMMENT. The account's own pull request, and
-//!   a closed or merged one, always get COMMENT. On a re-review, a new finding on lines that did not change since
-//!   the last review blocks only when critical; one at `blockAt` or above makes it COMMENT, not APPROVE.
+//! - Verdict: REQUEST_CHANGES when a confirmed finding is at or above `blockAt`, an earlier one is still present
+//!   at that level, or coverage was incomplete; otherwise APPROVE. The account's own pull request, and a closed or
+//!   merged one, always get COMMENT. On a re-review, a new finding on lines that did not change since the last
+//!   review blocks only when critical; non-critical findings on unchanged lines are noted on an APPROVE.
 //! - Few, short comments, ranked by level and evidence strength; a nit takes a slot only when one is left.
 //! - An inline comment sits on its line or the nearest diff line within three; else the body names it.
 
@@ -629,10 +629,10 @@ pub fn decide_verdict_in(
             ),
         )
     } else if !result.complete || !result.incomplete.is_empty() {
-        decision(Verdict::Comment, "coverage was incomplete".into())
+        decision(Verdict::RequestChanges, "coverage was incomplete".into())
     } else if late > 0 {
         decision(
-            Verdict::Comment,
+            Verdict::Approve,
             "nothing that changed since the last review blocks the merge".into(),
         )
     } else {
