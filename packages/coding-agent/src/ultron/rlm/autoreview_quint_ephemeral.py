@@ -164,12 +164,32 @@ async def _spec(frames: FramesRunner, job: tuple[str, str, list[str]], models: l
     return "no model frame returned a spec"
 
 
-def _quint_run(binary: tuple[str, str | None], spec: QuintSpec, runner: ProcessRunner) -> tuple[int, str]:
+def _ephemeral_quint_base(repo_root: str | None) -> Path:
+    verify_override = os.environ.get("ULTRON_VERIFY_DIR", "").strip()
+    verify_root = (
+        Path(verify_override).expanduser()
+        if verify_override
+        else Path.home() / ".ultron" / "verify"
+    )
+    if repo_root:
+        from autoreview_stitch import _verify_repo_id
+
+        return verify_root / _verify_repo_id(repo_root) / "cache" / "ephemeral-quint"
+    return verify_root / "ephemeral-quint"
+
+
+def _quint_run(
+    binary: tuple[str, str | None],
+    spec: QuintSpec,
+    runner: ProcessRunner,
+    *,
+    repo_root: str | None = None,
+) -> tuple[int, str]:
     quint, node_dir = binary
     env = dict(os.environ, NO_COLOR="1")
     if node_dir:
         env["PATH"] = os.pathsep.join([node_dir, env.get("PATH", "")])
-    workdir = Path.home() / ".ultron" / "verify" / "ephemeral-quint" / uuid.uuid4().hex[:12]
+    workdir = _ephemeral_quint_base(repo_root) / uuid.uuid4().hex[:12]
     workdir.mkdir(parents=True)
     try:
         qnt = workdir / f"{re.sub(r'[^A-Za-z0-9_-]', '_', Path(spec.filename).stem) or 'change'}.qnt"
@@ -205,7 +225,8 @@ async def run_ephemeral_quint(frames: FramesRunner, files: list[FileDiff], diff_
                               clock: Callable[[], float], cutoff: float | None,
                               which: Callable[[str], str | None] = shutil.which,
                               runner: ProcessRunner | None = None,
-                              fallback_model: str | None = None) -> dict[str, Any]:
+                              fallback_model: str | None = None,
+                              repo_root: str | None = None) -> dict[str, Any]:
     """`checked`, a `note` and `findings`: one high finding when `quint run` reports a real `[violation]`. A change
     with nothing stateful has no note; a missing tool or a broken spec only leaves one."""
     if not needs_quint_check(files):
@@ -219,13 +240,13 @@ async def run_ephemeral_quint(frames: FramesRunner, files: list[FileDiff], diff_
     spec = await _spec(frames, ("quint", QUINT_TASK, [deep.diff_view(diff_text)]), models, cutoff, changed)
     if isinstance(spec, str):
         return _outcome(False, f"The Quint check was skipped: {spec}")
-    code, output = _quint_run(binary, spec, run)
+    code, output = _quint_run(binary, spec, run, repo_root=repo_root)
     if code != 0 and "[violation]" not in output:
         views = [f"Spec {spec.filename}:\n{spec.text}", f"quint run error:\n{output[-TRACE_CHARS:]}"]
         repaired = await _spec(frames, ("quint-repair", REPAIR_TASK, views), models, cutoff, changed)
         if isinstance(repaired, QuintSpec):
             spec = repaired
-            code, output = _quint_run(binary, spec, run)
+            code, output = _quint_run(binary, spec, run, repo_root=repo_root)
     out = _verdict(spec, code, output)
     out["seconds"] = round(clock() - started, 1)
     return out

@@ -141,6 +141,45 @@ pub const BOMBADIL: ToolSpec = ToolSpec {
     npx_package: Some("@antithesishq/bombadil"),
 };
 
+pub const QUINT: ToolSpec = ToolSpec {
+    binary: "quint",
+    mise_packages: &[],
+    uvx_package: None,
+    npx_package: Some("@informalsystems/quint"),
+};
+
+pub const TLA_TS: ToolSpec = ToolSpec {
+    binary: "tla",
+    mise_packages: &[],
+    uvx_package: None,
+    npx_package: Some("tla"),
+};
+
+/// Locate a globally-installed Node CLI under `~/.local/share/mise/installs/node/*/bin/<name>`.
+/// Returns `(binary_path, node_bin_dir)` so callers can prepend `node_bin_dir` to `PATH`
+/// and bypass stale mise shims when a different Node version is active.
+pub fn find_mise_node_binary(name: &str) -> Option<(String, String)> {
+    let home = std::env::var_os("HOME")?;
+    let installs = Path::new(&home).join(".local/share/mise/installs/node");
+    let mut dirs: Vec<_> = std::fs::read_dir(installs)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    dirs.sort();
+    for dir in dirs.into_iter().rev() {
+        let bin_dir = dir.join("bin");
+        let candidate = bin_dir.join(name);
+        if candidate.is_file() {
+            return Some((
+                candidate.to_string_lossy().to_string(),
+                bin_dir.to_string_lossy().to_string(),
+            ));
+        }
+    }
+    None
+}
+
 /// Return the full path if `name` is executable on `PATH`.
 pub fn on_path(name: &str) -> Option<String> {
     let path_var = std::env::var_os("PATH")?;

@@ -7,7 +7,10 @@ use verify_store::codemods::parse_ast_grep_json;
 use verify_store::contracts::is_openapi_spec;
 use verify_store::deadcode::{parse_elixir_unused, ratchet_symbols};
 use verify_store::detect::{Archetype, Language, detect_repo_profile};
-use verify_store::formal::{FormalSpecEntry, parse_alloy_receipt, spec_matches_diff};
+use verify_store::formal::{
+    FormalSpecEntry, LynxInvocation, build_tla_ts_args, discover_unregistered_lynx, discover_unregistered_tla_ts,
+    parse_alloy_receipt, resolve_lynx_invocation, spec_matches_diff,
+};
 use verify_store::hermetic::build_bwrap_args;
 use verify_store::offload::{
     REMOTE_PATH_EXPORT, parse_tailscale_macos_peers, read_offload_config, remote_mutation_shell,
@@ -20,7 +23,7 @@ use verify_store::replay::{normalize_replay_output, run_replay_gate};
 use verify_store::repo_id::{canonicalize_remote_url, repo_id_for};
 use verify_store::rule_evals::{evaluate_ab_regression, is_rule_or_skill_file, run_rule_eval_gate};
 use verify_store::tools::{
-    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, ResolvedCommand, SKYLOS, TEAR, resolve_with,
+    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, QUINT, ResolvedCommand, SKYLOS, TEAR, TLA_TS, resolve_with,
 };
 use verify_store::ui_fuzz::{
     BombadilExitClass, UiFuzzDriver, UiFuzzRunRecord, UiFuzzTarget, build_shrink_args, build_test_args,
@@ -89,11 +92,60 @@ fn worktrees_share_same_repo_id_and_store_layout() {
 
     let id_main = repo_id_for(main_repo.path());
     let id_wt = repo_id_for(&wt_dir);
-    assert!(id_main.ends_with(&id_wt[id_wt.len() - 12..]), "{id_main} vs {id_wt}");
+    assert_eq!(id_main, id_wt, "linked worktree must share exact repo_id with main checkout");
+    assert!(id_main.starts_with("demo-"), "expected canonical remote slug `demo-`, got {id_main}");
+
+    // Remote-less local git repos must also share an identical repo_id across linked worktrees.
+    let local_main = tempfile::tempdir().unwrap();
+    let local_wt_parent = tempfile::tempdir().unwrap();
+    let local_wt = local_wt_parent.path().join("other-worktree-name");
+    git(local_main.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(local_main.path().join("README.md"), "hi\n").unwrap();
+    git(local_main.path(), &["add", "."]);
+    git(local_main.path(), &["commit", "-qm", "init"]);
+    git(
+        local_main.path(),
+        &["worktree", "add", "-q", "--detach", &local_wt.to_string_lossy(), "HEAD"],
+    );
+    assert_eq!(repo_id_for(local_main.path()), repo_id_for(&local_wt));
 
     let store = VerifyStore::open_in(store_base.path(), main_repo.path()).unwrap();
     assert!(store.paths.formal_tla.is_dir());
+    assert!(store.paths.formal_tla_ts.is_dir());
+    assert!(store.paths.formal_quint.is_dir());
+    assert!(store.paths.formal_lynx.is_dir());
     assert!(store.paths.formal_smt.is_dir());
+    let quint_resolved = resolve_with(&QUINT, |bin| (bin == "npx").then(|| "/usr/bin/npx".to_string())).unwrap();
+    assert_eq!(
+        quint_resolved,
+        ResolvedCommand {
+            program: "/usr/bin/npx".to_string(),
+            prefix_args: vec!["--yes".to_string(), "@informalsystems/quint".to_string()],
+        }
+    );
+
+    // Verify formal/manifest.toml parses and dispatches `tool = "quint"` with an invariant.
+    std::fs::write(
+        store.paths.formal_quint.join("counter.qnt"),
+        "module counter {\n  var n: int\n  action init = { n' = 0 }\n  action step = { n' = n + 1 }\n  val non_neg = n >= 0\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &store.paths.formal_manifest,
+        "[[spec]]\nname = \"counter\"\ntool = \"quint\"\npath = \"quint/counter.qnt\"\ninvariant = \"non_neg\"\nwatch_prefixes = [\"src/\"]\n",
+    )
+    .unwrap();
+    if verify_store::tools::find_mise_node_binary("quint").is_some()
+        || verify_store::tools::on_path("quint").is_some()
+    {
+        let out = verify_store::formal::run_formal_gate(
+            main_repo.path(),
+            &store.paths,
+            &["src/lib.rs".to_string()],
+        );
+        assert!(out.blocking.is_empty(), "quint formal gate failed: {:?}", out.blocking);
+        assert_eq!(out.passed, vec!["counter".to_string()]);
+    }
     assert!(store.paths.formal_anneal.is_dir());
     assert!(store.paths.fuzz.is_dir());
     assert!(store.paths.mutants.is_dir());
@@ -185,6 +237,7 @@ fn formal_spec_diff_matching_and_rule_eval_frontmatter() {
         config: None,
         harness: None,
         trace: None,
+        invariant: None,
         watch_prefixes: vec!["crates/host/".into()],
     };
     assert!(spec_matches_diff(&entry, &["crates/host/src/leases.rs".into()]));
@@ -869,4 +922,120 @@ exit 0
     let shrunk_path = run_ui_fuzz_shrink_with(&shrink_cmd, repo.path(), &store.paths, "tui-app", None).unwrap();
     assert_eq!(shrunk_path, shrunk_trace_path_for(&store.paths, "tui-app"));
     assert_eq!(std::fs::read_to_string(&shrunk_path).unwrap(), "SHRUNK_TRACE");
+}
+
+#[test]
+fn tla_ts_and_lynx_formal_verification_support() {
+    let repo = tempfile::tempdir().unwrap();
+    let store_base = tempfile::tempdir().unwrap();
+    std::fs::write(
+        repo.path().join("mix.exs"),
+        "defmodule Demo.MixProject do\n  def deps, do: [{:phoenix, \"~> 1.7\"}, {:phoenix_live_view, \"~> 1.0\"}]\nend\n",
+    )
+    .unwrap();
+    let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
+    assert_eq!(store.profile.languages, vec![Language::Elixir]);
+    assert_eq!(
+        store.profile.archetypes,
+        vec![Archetype::Frontend, Archetype::Backend]
+    );
+    assert!(store.paths.formal_tla_ts.is_dir());
+    assert!(store.paths.formal_lynx.is_dir());
+
+    // TLA-ts tool resolution + CLI arg construction
+    let tla_resolved = resolve_with(&TLA_TS, |bin| (bin == "npx").then(|| "/usr/bin/npx".to_string())).unwrap();
+    assert_eq!(
+        tla_resolved,
+        ResolvedCommand {
+            program: "/usr/bin/npx".to_string(),
+            prefix_args: vec!["--yes".to_string(), "tla".to_string()],
+        }
+    );
+    let ts_spec = store.paths.formal_tla_ts.join("bank.tla.ts");
+    let ts_cfg = store.paths.formal_tla_ts.join("bank.cfg");
+    let meta = store.paths.cache.join("tla-ts");
+    assert_eq!(
+        build_tla_ts_args(&ts_spec, Some(&ts_cfg), Some("noOverdraft"), &meta),
+        vec![
+            "-deadlock".to_string(),
+            "-metadir".to_string(),
+            meta.to_string_lossy().to_string(),
+            "-config".to_string(),
+            ts_cfg.to_string_lossy().to_string(),
+            "-inv".to_string(),
+            "noOverdraft".to_string(),
+            ts_spec.to_string_lossy().to_string(),
+        ]
+    );
+
+    // Lynx invocation modes: external Mix harness dir, Mix.install .exs script, and repo-backed .exs / dir
+    let ext_mix = store.paths.formal_lynx.join("ledger");
+    std::fs::create_dir_all(&ext_mix).unwrap();
+    std::fs::write(ext_mix.join("mix.exs"), "defmodule LedgerLaws.MixProject do end\n").unwrap();
+    let ext_inv = resolve_lynx_invocation(&ext_mix, repo.path(), &store.paths.cache);
+    assert_eq!(
+        ext_inv,
+        LynxInvocation {
+            program: "mix",
+            args: vec!["test".to_string(), "--only".to_string(), "laws".to_string()],
+            workdir: ext_mix.clone(),
+            build_root: Some(store.paths.cache.join("lynx").join("ledger")),
+        }
+    );
+
+    let standalone_exs = store.paths.formal_lynx.join("sum_laws.exs");
+    std::fs::write(
+        &standalone_exs,
+        "Mix.install([{:lynx, github: \"josevalim/lynx\"}])\n",
+    )
+    .unwrap();
+    let standalone_inv = resolve_lynx_invocation(&standalone_exs, repo.path(), &store.paths.cache);
+    assert_eq!(
+        standalone_inv,
+        LynxInvocation {
+            program: "elixir",
+            args: vec![standalone_exs.to_string_lossy().to_string()],
+            workdir: repo.path().to_path_buf(),
+            build_root: None,
+        }
+    );
+
+    let repo_exs = store.paths.formal_lynx.join("plain_test.exs");
+    std::fs::write(&repo_exs, "defmodule PlainLawsTest do use Lynx.Case end\n").unwrap();
+    let repo_inv = resolve_lynx_invocation(&repo_exs, repo.path(), &store.paths.cache);
+    assert_eq!(
+        repo_inv,
+        LynxInvocation {
+            program: "mix",
+            args: vec!["test".to_string(), repo_exs.to_string_lossy().to_string()],
+            workdir: repo.path().to_path_buf(),
+            build_root: None,
+        }
+    );
+
+    // Auto-discovery finds unregistered formal/tla-ts/*.tla.ts and formal/lynx/ targets without duplicating manifest entries
+    std::fs::write(&ts_spec, "export const ok = () => true;\n").unwrap();
+    std::fs::write(store.paths.formal_tla_ts.join("notes.ts"), "export const x = 1;\n").unwrap();
+    let mut reg = BTreeSet::new();
+    assert_eq!(discover_unregistered_tla_ts(&store.paths, &reg), vec![ts_spec.clone()]);
+    assert_eq!(
+        discover_unregistered_lynx(&store.paths, &reg),
+        vec![ext_mix.clone(), repo_exs.clone(), standalone_exs.clone()]
+    );
+    reg.insert(ts_spec);
+    reg.insert(ext_mix);
+    assert!(discover_unregistered_tla_ts(&store.paths, &reg).is_empty());
+    assert_eq!(
+        discover_unregistered_lynx(&store.paths, &reg),
+        vec![repo_exs, standalone_exs]
+    );
+
+    // Unrelated diff (e.g. README.md) does not trigger TS or Elixir drop-in formal targets
+    let unrelated = verify_store::formal::run_formal_gate(
+        repo.path(),
+        &store.paths,
+        &["README.md".to_string()],
+    );
+    assert!(unrelated.blocking.is_empty());
+    assert!(unrelated.passed.is_empty());
 }

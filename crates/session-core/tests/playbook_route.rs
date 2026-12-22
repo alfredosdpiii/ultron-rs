@@ -583,6 +583,12 @@ fn bundled_rigor_and_core_playbooks_wire_all_verification_gates() {
             lower.contains("ultron verify ui-fuzz") && lower.contains("bombadil"),
             "{label} must wire Bombadil UI fuzzing (`ultron verify ui-fuzz` and `bombadil`)"
         );
+        if matches!(label, "SKILL.md" | "feature.md" | "opening-a-pr.md") {
+            assert!(
+                lower.contains("tla-ts") && lower.contains("lynx"),
+                "{label} must wire TLA-ts (TS) and Lynx/Lean 4 (Elixir/Phoenix)"
+            );
+        }
         if label == "fuzzing.md" {
             assert!(
                 text.contains("Opening a PR") && text.contains("bombadilStatus") && lower.contains("verifier receipt"),

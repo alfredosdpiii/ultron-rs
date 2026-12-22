@@ -100,18 +100,28 @@ fn first_remote_url(repo_root: &Path) -> Option<String> {
     git_stdout(repo_root, &["config", "--get", &key])
 }
 
+fn slug_from_path(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map_or_else(|| "repo".to_string(), sanitize_slug)
+}
+
 /// Deterministic, worktree-safe `<repo-id>` for `repo_root`.
+///
+/// The human-readable slug is derived from the canonical remote repository name (or the main
+/// repository directory backing `--git-common-dir` for local-only repos), never from a linked
+/// worktree's directory name, so every worktree of a repository shares one store directory.
 pub fn repo_id_for(repo_root: &Path) -> String {
     let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let base = canonical
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map_or_else(|| "repo".to_string(), sanitize_slug);
 
     if let Some(remote) = first_remote_url(&canonical) {
         let norm = canonicalize_remote_url(&remote);
+        let slug = norm
+            .rsplit('/')
+            .find(|seg| !seg.is_empty())
+            .map_or_else(|| slug_from_path(&canonical), sanitize_slug);
         let hash = loki::compat::sha256_hex(norm.as_bytes());
-        return format!("{base}-{}", &hash[..12]);
+        return format!("{slug}-{}", &hash[..12]);
     }
 
     if let Some(common) = git_stdout(&canonical, &["rev-parse", "--git-common-dir"]) {
@@ -122,12 +132,19 @@ pub fn repo_id_for(repo_root: &Path) -> String {
             canonical.join(common_path)
         };
         let real = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+        let slug_target = if real.file_name().and_then(|n| n.to_str()) == Some(".git") {
+            real.parent().unwrap_or(real.as_path())
+        } else {
+            real.as_path()
+        };
+        let slug = slug_from_path(slug_target);
         let hash = loki::compat::sha256_hex(real.to_string_lossy().as_bytes());
-        return format!("{base}-local-{}", &hash[..12]);
+        return format!("{slug}-local-{}", &hash[..12]);
     }
 
+    let slug = slug_from_path(&canonical);
     let hash = loki::compat::sha256_hex(canonical.to_string_lossy().as_bytes());
-    format!("{base}-dir-{}", &hash[..12])
+    format!("{slug}-dir-{}", &hash[..12])
 }
 
 /// All standard paths inside one repository's external verification store.
@@ -138,9 +155,12 @@ pub struct StorePaths {
     pub formal: PathBuf,
     pub formal_manifest: PathBuf,
     pub formal_tla: PathBuf,
+    pub formal_tla_ts: PathBuf,
+    pub formal_quint: PathBuf,
     pub formal_smt: PathBuf,
     pub formal_alloy: PathBuf,
     pub formal_lean: PathBuf,
+    pub formal_lynx: PathBuf,
     pub formal_kani: PathBuf,
     pub formal_anneal: PathBuf,
     pub generative: PathBuf,
@@ -175,9 +195,12 @@ impl StorePaths {
             repo_json: root.join("repo.json"),
             formal_manifest: formal.join("manifest.toml"),
             formal_tla: formal.join("tla"),
+            formal_tla_ts: formal.join("tla-ts"),
+            formal_quint: formal.join("quint"),
             formal_smt: formal.join("smt"),
             formal_alloy: formal.join("alloy"),
             formal_lean: formal.join("lean"),
+            formal_lynx: formal.join("lynx"),
             formal_kani: formal.join("kani"),
             formal_anneal: formal.join("anneal"),
             formal,
@@ -210,9 +233,12 @@ impl StorePaths {
             &self.root,
             &self.formal,
             &self.formal_tla,
+            &self.formal_tla_ts,
+            &self.formal_quint,
             &self.formal_smt,
             &self.formal_alloy,
             &self.formal_lean,
+            &self.formal_lynx,
             &self.formal_kani,
             &self.formal_anneal,
             &self.generative,
