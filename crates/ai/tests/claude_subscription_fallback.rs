@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::TcpStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -68,7 +69,10 @@ struct Rig {
     agent: tempfile::TempDir,
     clock: Arc<AtomicI64>,
     router: Router,
+    agy_envs: AgyEnvs,
 }
+
+type AgyEnvs = Arc<Mutex<Vec<Option<HashMap<String, String>>>>>;
 
 /// A router over the fake `claude` (`vars`, subscription upstream `upstream`) and the fake API; `env` is the whole
 /// process environment it sees.
@@ -94,6 +98,7 @@ fn make_rig(upstream: &str, vars: &[(&str, &str)], env: &[(&str, &str)], credits
         agent,
         clock,
         router,
+        agy_envs: AgyEnvs::default(),
     }
 }
 
@@ -825,4 +830,269 @@ fn ai_claude_subscription_sealed_tests_cannot_reach_a_real_claude() {
     let env: ai::claude_subscription::Env = std::env::vars().collect();
     let resolved = ai::claude_subscription::process::resolve_claude(None, &env).unwrap();
     assert!(resolved[0].ends_with("/bin/claude") && resolved[0].starts_with(&std::env::var(isolate::SEALED).unwrap()));
+}
+
+type AgyCalls = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+fn fake_agy() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let agy = dir.path().join("agy");
+    std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+/// `make_rig` over `path` as the router's whole `PATH`, with Antigravity answered by a recorder.
+fn agy_rig(upstream: &str, vars: &[(&str, &str)], path: &Path, extra_env: &[(&str, &str)]) -> (Rig, AgyCalls) {
+    let path = path.to_string_lossy().into_owned();
+    let mut env = vec![("PATH", path.as_str())];
+    env.extend_from_slice(extra_env);
+    let mut rig = make_rig(upstream, vars, &env, true);
+    let env: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let calls: AgyCalls = Arc::default();
+    let recorder = calls.clone();
+    let env_recorder = rig.agy_envs.clone();
+    let clock = rig.clock.clone();
+    rig.router = Router::new(RouterOptions {
+        clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+        env: Arc::new(move |name| env.get(name).cloned()),
+        agent_dir: Some(rig.agent.path().to_path_buf()),
+        subscription: Some(rig.fake.config(upstream, vars)),
+        api_base_url: Some(rig.api.url()),
+    })
+    .with_antigravity_runner(Arc::new(move |model, _, request| {
+        recorder
+            .lock()
+            .unwrap()
+            .push((model.id.clone(), request.base.api_key.clone()));
+        env_recorder.lock().unwrap().push(request.base.env.clone());
+        let mut message: AssistantMessage = serde_json::from_value(json!({
+            "role": "assistant", "content": [{"type": "text", "text": "from agy"}], "api": model.api,
+            "provider": model.provider, "model": model.id, "usage": ai::Usage::default(), "stopReason": "stop", "timestamp": 0,
+        }))
+        .unwrap();
+        message.stop_reason = StopReason::Stop;
+        Ok(message)
+    }));
+    (rig, calls)
+}
+
+#[test]
+fn ai_claude_subscription_fallback_antigravity_model_maps_claude_families() {
+    let id = |model_id: &str, reasoning: Option<&str>| {
+        fallback::antigravity_fallback_model(&model(model_id), reasoning).map(|m| format!("{}/{}", m.provider, m.id))
+    };
+    assert_eq!(
+        id("claude-opus-5-5", None).as_deref(),
+        Some("antigravity-cli/claude-opus-5-5-medium")
+    );
+    assert_eq!(
+        id("opus", Some("minimal")).as_deref(),
+        Some("antigravity-cli/claude-opus-5-5-low")
+    );
+    assert_eq!(
+        id("claude-opus-5-5[1m]", Some("low")).as_deref(),
+        Some("antigravity-cli/claude-opus-5-5-low")
+    );
+    assert_eq!(
+        id("claude-opus-5-5", Some("medium")).as_deref(),
+        Some("antigravity-cli/claude-opus-5-5-medium")
+    );
+    assert_eq!(
+        id("claude-opus-5-5", Some("high")).as_deref(),
+        Some("antigravity-cli/claude-opus-5-5-high")
+    );
+    assert_eq!(
+        id("claude-opus-5-5", Some("xhigh")).as_deref(),
+        Some("antigravity-cli/claude-opus-5-5-high")
+    );
+    assert_eq!(
+        id("claude-sonnet-5-5", Some("high")).as_deref(),
+        Some("antigravity-cli/claude-sonnet-5-5-high")
+    );
+    assert_eq!(
+        id("sonnet", None).as_deref(),
+        Some("antigravity-cli/claude-sonnet-5-5-medium")
+    );
+    assert_eq!(
+        id("claude-sonnet-5-5[1m]", Some("minimal")).as_deref(),
+        Some("antigravity-cli/claude-sonnet-5-5-low")
+    );
+    for reasoning in [None, Some("high")] {
+        assert_eq!(
+            id("claude-haiku-5-5", reasoning).as_deref(),
+            Some("antigravity-cli/claude-sonnet-5-5-low")
+        );
+        assert_eq!(
+            id("haiku", reasoning).as_deref(),
+            Some("antigravity-cli/claude-sonnet-5-5-low")
+        );
+    }
+    assert_eq!(id("claude-opus-4-8", None), None);
+    assert_eq!(id("claude-fable-5-2", None), None);
+    assert_eq!(id("gpt-5", None), None);
+}
+
+#[test]
+fn ai_claude_subscription_fallback_antigravity_takes_over_until_the_reset_then_the_subscription_returns() {
+    seal();
+    let reset = NOW / 1000 + 600;
+    let answered = Arc::new(AtomicUsize::new(0));
+    let upstream = {
+        let answered = answered.clone();
+        Upstream::start(move |_, stream| {
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                let body = r#"{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nanthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-reset: {reset}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            } else {
+                reply_sse(
+                    stream,
+                    &reply_events(
+                        "msg_sub",
+                        &[json!({"type": "text", "text": "from subscription"})],
+                        "end_turn",
+                        json!({"input_tokens": 1, "output_tokens": 1}),
+                    ),
+                );
+            }
+        })
+    };
+    let agy = fake_agy();
+    let (rig, calls) = agy_rig(&upstream.url(), &[], agy.path(), &[]);
+    let options = SimpleStreamOptions {
+        reasoning: Some("high".into()),
+        ..SimpleStreamOptions::default()
+    };
+
+    let (first, _) = run_as(&rig, &opus(), &first_turn(), &options);
+    assert_eq!(text_of(&first), "from agy");
+    let until = reset * 1000;
+    assert_eq!(rig.router.held_until(), Some(until));
+    let route = details(&first, ROUTE_DIAGNOSTIC).unwrap();
+    assert_eq!(route["route"], "antigravity");
+    assert_eq!(route["until"], until);
+    assert_eq!(route["model"], "claude-opus-5-5-high");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [(
+            "claude-opus-5-5-high".to_string(),
+            Some(ai::models::ANTIGRAVITY_REQUEST_KEY.to_string())
+        )]
+    );
+    assert!(rig.api.requests().is_empty());
+
+    rig.clock.store(until - 1, Ordering::SeqCst);
+    let (second, _) = run_as(&rig, &opus(), &first_turn(), &options);
+    assert_eq!(text_of(&second), "from agy");
+    assert!(diagnostic(&second, ROUTE_DIAGNOSTIC).is_none());
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(answered.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.fake.records().len(), 1);
+
+    rig.clock.store(until, Ordering::SeqCst);
+    let (third, _) = run_as(&rig, &opus(), &first_turn(), &options);
+    assert_eq!(text_of(&third), "from subscription");
+    let route = details(&third, ROUTE_DIAGNOSTIC).unwrap();
+    assert_eq!(route["route"], "subscription");
+    assert_eq!(route["notice"], SUBSCRIPTION_NOTICE);
+    assert_eq!(rig.router.held_until(), None);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert!(rig.api.requests().is_empty());
+}
+
+#[test]
+fn ai_claude_subscription_fallback_antigravity_failure_returns_its_error_and_ends_the_hold() {
+    seal();
+    let agy = fake_agy();
+    let (mut rig, _) = agy_rig(NO_UPSTREAM, &[("FAKE_NATIVE_ERROR", HIT_LIMIT)], agy.path(), &[]);
+    rig.router = rig
+        .router
+        .with_antigravity_runner(Arc::new(|_, _, _| Err("agy: 429 out of usage credits".into())));
+    let (message, events) = run(&rig, &first_turn());
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(message.error_message.as_deref(), Some("agy: 429 out of usage credits"));
+    assert_eq!(
+        terminal_error(&events).as_deref(),
+        Some("agy: 429 out of usage credits")
+    );
+    assert_eq!(rig.router.held_until(), None);
+}
+
+#[test]
+fn ai_claude_subscription_fallback_without_a_key_or_agy_keeps_the_hint() {
+    seal();
+    let empty = tempfile::tempdir().unwrap();
+    let (rig, calls) = agy_rig(NO_UPSTREAM, &[("FAKE_NATIVE_ERROR", HIT_LIMIT)], empty.path(), &[]);
+    let (message, _) = run(&rig, &first_turn());
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .unwrap()
+            .ends_with(&format!("({KEY_HINT})"))
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(rig.router.held_until(), None);
+    assert!(diagnostic(&message, ROUTE_DIAGNOSTIC).is_none());
+
+    let agy = fake_agy();
+    let (rig, calls) = agy_rig(NO_UPSTREAM, &[("FAKE_NATIVE_ERROR", HIT_LIMIT)], agy.path(), &[]);
+    let (message, _) = run_as(
+        &rig,
+        &model("claude-opus-4-8"),
+        &first_turn(),
+        &SimpleStreamOptions::default(),
+    );
+    assert!(message.error_message.unwrap().ends_with(&format!("({KEY_HINT})")));
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn ai_claude_subscription_fallback_api_credits_win_over_antigravity() {
+    seal();
+    let agy = fake_agy();
+    let (rig, calls) = agy_rig(NO_UPSTREAM, &[("FAKE_NATIVE_ERROR", HIT_LIMIT)], agy.path(), &keyed());
+    let (message, _) = run(&rig, &first_turn());
+    assert_eq!(text_of(&message), "from api");
+    assert_eq!(details(&message, ROUTE_DIAGNOSTIC).unwrap()["route"], "api");
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn ai_claude_subscription_fallback_empty_path_and_home_never_find_agy() {
+    seal();
+    let (rig, calls) = agy_rig(
+        NO_UPSTREAM,
+        &[("FAKE_NATIVE_ERROR", HIT_LIMIT)],
+        Path::new(""),
+        &[("HOME", "")],
+    );
+    let (message, _) = run(&rig, &first_turn());
+    assert!(message.error_message.unwrap().ends_with(&format!("({KEY_HINT})")));
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn ai_claude_subscription_fallback_antigravity_runs_the_detected_binary() {
+    seal();
+    let agy = fake_agy();
+    let (rig, calls) = agy_rig(
+        NO_UPSTREAM,
+        &[("FAKE_NATIVE_ERROR", HIT_LIMIT)],
+        agy.path(),
+        &[("HOME", "/home/synthetic")],
+    );
+    let (message, _) = run(&rig, &first_turn());
+    assert_eq!(text_of(&message), "from agy");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let envs = rig.agy_envs.lock().unwrap();
+    let env = envs[0].as_ref().expect("request env forwarded");
+    let dir = agy.path().display().to_string();
+    assert_eq!(env["PATH"].split(':').next(), Some(dir.as_str()));
+    assert_eq!(env["HOME"], "/home/synthetic");
 }

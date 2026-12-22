@@ -19,6 +19,9 @@
 //! reset, and a plan still out of usage starts a new hold. A transient 429/529, an error after streamed content,
 //! fallback turned off (`claude.apiFallback: false`) or no API key leave the subscription's error as it was (no
 //! key adds [`KEY_HINT`]). The hold lives in this process only.
+//!
+//! With no API key, an `agy` on the router's `PATH`/`HOME` takes the API's place: the same hold, the call on
+//! `antigravity-cli/<id>` ([`antigravity_fallback_model`]) and a route diagnostic naming `antigravity`.
 
 use super::{Config, ERROR_DIAGNOSTIC, catalog};
 use crate::http::Transport;
@@ -28,7 +31,7 @@ use crate::types::{
     TranscriptContext,
 };
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// The diagnostic on the message where routing switched; `details.route` is `api` or `subscription`, and
@@ -43,6 +46,9 @@ pub const BOTH_EXHAUSTED: &str = "Claude subscription usage limit reached and th
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub type Lookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Stands in for the `agy` call in tests: the Antigravity model, the transcript and the request.
+pub type AntigravityRunner =
+    Arc<dyn Fn(&Model, &TranscriptContext, &SimpleStreamOptions) -> Result<AssistantMessage, String> + Send + Sync>;
 
 /// Where the router reads time, keys and settings, and (tests) how it runs the subscription.
 #[derive(Clone)]
@@ -78,6 +84,7 @@ impl Default for RouterOptions {
 pub struct Router {
     options: RouterOptions,
     hold: Mutex<Option<i64>>,
+    antigravity: Option<AntigravityRunner>,
 }
 
 static GLOBAL: LazyLock<Arc<Router>> = LazyLock::new(|| Arc::new(Router::new(RouterOptions::default())));
@@ -255,6 +262,41 @@ pub fn api_notice(until: i64) -> String {
     )
 }
 
+/// Text `notice` of the switch to Antigravity.
+pub fn antigravity_notice(until: i64) -> String {
+    format!(
+        "Claude subscription limit reached; using Antigravity until {}",
+        jsrt::date::iso_string(until)
+    )
+}
+
+fn errored(model: &Model, error: String) -> AssistantMessage {
+    let mut message = AssistantMessage::pending(model, jsrt::date::now_ms());
+    message.stop_reason = StopReason::Error;
+    message.error_message = Some(error);
+    message
+}
+
+/// `antigravity-cli/<id>` serving `model` (`claude-*-5-5`, aliases and `[1m]` resolved), tiered by `reasoning`.
+/// Antigravity serves no Haiku 5.5, so Haiku runs on Sonnet's low tier. Other models have no counterpart.
+pub fn antigravity_fallback_model(model: &Model, reasoning: Option<&str>) -> Option<Model> {
+    let tier = match reasoning {
+        Some("minimal" | "low") => "low",
+        Some("high" | "xhigh") => "high",
+        _ => "medium",
+    };
+    let id = match catalog::canonical(&model.id) {
+        "claude-opus-5-5" => format!("claude-opus-5-5-{tier}"),
+        "claude-sonnet-5-5" => format!("claude-sonnet-5-5-{tier}"),
+        "claude-haiku-5-5" => "claude-sonnet-5-5-low".to_string(),
+        _ => return None,
+    };
+    crate::models::antigravity_model(&id)
+}
+
+const AGY_HOME_PREFIXES: &[&str] = &[".gemini/antigravity-cli/bin", ".local/bin", "bin"];
+const AGY_SYSTEM_PREFIXES: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+
 pub const SUBSCRIPTION_NOTICE: &str = "Claude subscription available again; back on the subscription";
 
 impl Router {
@@ -262,6 +304,148 @@ impl Router {
         Router {
             options,
             hold: Mutex::new(None),
+            antigravity: None,
+        }
+    }
+
+    /// Answer Antigravity calls with `runner` instead of spawning `agy`; availability still follows `env`.
+    #[must_use]
+    pub fn with_antigravity_runner(mut self, runner: AntigravityRunner) -> Self {
+        self.antigravity = Some(runner);
+        self
+    }
+
+    fn env_var(&self, name: &str, options: &SimpleStreamOptions) -> Option<String> {
+        let own = options
+            .base
+            .env
+            .as_ref()
+            .and_then(|e| e.get(name))
+            .filter(|v| !v.is_empty());
+        own.cloned().or_else(|| (self.options.env)(name))
+    }
+
+    /// `agy` on the request's or router's `PATH`, or in its standard install directories. System prefixes count
+    /// only with a non-empty `PATH`, so an empty synthetic environment never finds a machine-wide `agy`.
+    fn resolve_agy(&self, options: &SimpleStreamOptions) -> Option<PathBuf> {
+        let path = self.env_var("PATH", options).unwrap_or_default();
+        if !path.is_empty()
+            && let Some(found) = jsrt::process::which("agy", &path)
+        {
+            return Some(found);
+        }
+        let home = self
+            .env_var("HOME", options)
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute());
+        let mut prefixes: Vec<String> = home
+            .iter()
+            .flat_map(|h| AGY_HOME_PREFIXES.iter().map(move |p| h.join(p).display().to_string()))
+            .collect();
+        if !path.is_empty() {
+            prefixes.extend(AGY_SYSTEM_PREFIXES.iter().map(|p| (*p).to_string()));
+        }
+        jsrt::process::which("agy", &prefixes.join(":"))
+    }
+
+    /// The Antigravity model that serves `model` and the `agy` that will run it.
+    fn antigravity_target(&self, model: &Model, options: &SimpleStreamOptions) -> Option<(Model, PathBuf)> {
+        let agy_bin = self.resolve_agy(options)?;
+        Some((
+            antigravity_fallback_model(model, options.reasoning.as_deref())?,
+            agy_bin,
+        ))
+    }
+
+    /// The fallback's call while held until `until`; a failed one ends the hold.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal wiring helper; parameters match distinct caller inputs"
+    )]
+    async fn fallback_held(
+        &self,
+        switch: &Switch,
+        fallback: Fallback,
+        model: &Model,
+        context: &TranscriptContext,
+        options: &SimpleStreamOptions,
+        transport: &dyn Transport,
+        sink: &mut EventSink<'_>,
+    ) -> AssistantMessage {
+        let message = match fallback {
+            Fallback::Api(key) => self.api(model, context, options, transport, sink, &key, switch).await,
+            Fallback::Antigravity(target) => {
+                let (agy_model, agy_bin) = *target;
+                self.antigravity(&agy_model, &agy_bin, context, options, sink, switch)
+                    .await
+            }
+        };
+        if message.stop_reason == StopReason::Error {
+            self.end_hold(switch.until);
+        }
+        message
+    }
+
+    /// Where an out-of-usage call goes: API credits when a key exists, else Antigravity when `agy` serves it.
+    fn fallback(&self, model: &Model, options: &SimpleStreamOptions, agent_dir: &std::path::Path) -> Option<Fallback> {
+        if let Some(key) = self.api_key(options, agent_dir) {
+            return Some(Fallback::Api(key));
+        }
+        self.antigravity_target(model, options)
+            .map(|target| Fallback::Antigravity(Box::new(target)))
+    }
+
+    async fn antigravity(
+        &self,
+        agy_model: &Model,
+        agy_bin: &Path,
+        context: &TranscriptContext,
+        options: &SimpleStreamOptions,
+        sink: &mut EventSink<'_>,
+        switch: &Switch,
+    ) -> AssistantMessage {
+        let mut request = options.clone();
+        request.base.api_key = Some(crate::models::ANTIGRAVITY_REQUEST_KEY.into());
+        self.pin_agy(&mut request, agy_bin);
+        let mut gate = Gate::new(sink);
+        let result = match &self.antigravity {
+            Some(run) => run(agy_model, context, &request),
+            None => {
+                let mut forward = |event: &AssistantMessageEvent| gate.event(event);
+                crate::antigravity::stream_simple(agy_model, context, &request, &mut forward).await
+            }
+        };
+        let mut message = result.unwrap_or_else(|error| errored(agy_model, error));
+        if let Some(reason) = &switch.reason {
+            let mut extra = Map::new();
+            extra.insert("provider".into(), agy_model.provider.clone().into());
+            extra.insert("model".into(), agy_model.id.clone().into());
+            extra.insert("until".into(), switch.until.into());
+            extra.insert("reason".into(), reason.clone().into());
+            message
+                .diagnostics
+                .get_or_insert_default()
+                .insert(0, route("antigravity", antigravity_notice(switch.until), extra));
+        }
+        gate.finish(&message);
+        message
+    }
+
+    /// Puts `agy_bin`'s directory first on the request's `PATH` (and keeps `HOME`), so the client runs the `agy` that
+    /// was detected.
+    fn pin_agy(&self, request: &mut SimpleStreamOptions, agy_bin: &Path) {
+        let inherited = self.env_var("PATH", request);
+        let home = self.env_var("HOME", request);
+        let dir = agy_bin.parent().map_or_default(|d| d.display().to_string());
+        let path = match inherited {
+            Some(rest) if !dir.is_empty() => format!("{dir}:{rest}"),
+            Some(rest) => rest,
+            None => dir,
+        };
+        let env = request.base.env.get_or_insert_default();
+        env.insert("PATH".into(), path);
+        if let Some(home) = home {
+            env.insert("HOME".into(), home);
         }
     }
 
@@ -282,29 +466,6 @@ impl Router {
         if *hold == Some(until) {
             *hold = None;
         }
-    }
-
-    /// The call on API credits while held until `until`; a failed one ends the hold.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal wiring helper; parameters match distinct caller inputs"
-    )]
-    async fn api_held(
-        &self,
-        until: i64,
-        model: &Model,
-        context: &TranscriptContext,
-        options: &SimpleStreamOptions,
-        transport: &dyn Transport,
-        sink: &mut EventSink<'_>,
-        key: &str,
-        switched: Option<Switch>,
-    ) -> AssistantMessage {
-        let message = self.api(model, context, options, transport, sink, key, switched).await;
-        if message.stop_reason == StopReason::Error {
-            self.end_hold(until);
-        }
-        message
     }
 
     fn agent_dir(&self) -> PathBuf {
@@ -419,9 +580,17 @@ impl Router {
         let mut expired = false;
         if let Some(until) = self.held_until() {
             if now < until {
-                if let Some(key) = self.api_key(options, &agent_dir) {
+                if let Some(fallback) = self.fallback(model, options, &agent_dir) {
                     return self
-                        .api_held(until, model, context, options, transport, sink, &key, None)
+                        .fallback_held(
+                            &Switch { until, reason: None },
+                            fallback,
+                            model,
+                            context,
+                            options,
+                            transport,
+                            sink,
+                        )
                         .await;
                 }
             } else {
@@ -436,25 +605,16 @@ impl Router {
         };
         let limit = usage_limit_of(&message);
         match limit {
-            Some(resets_at) if !gate.committed => match self.api_key(options, &agent_dir) {
-                Some(key) => {
+            Some(resets_at) if !gate.committed => match self.fallback(model, options, &agent_dir) {
+                Some(fallback) => {
                     let until = resets_at.filter(|r| *r > now).unwrap_or(now + DEFAULT_HOLD_MS);
                     self.start_hold(until);
-                    let switched = Switch {
+                    let switch = Switch {
                         until,
-                        reason: message.error_message.clone().unwrap_or_default(),
+                        reason: Some(message.error_message.clone().unwrap_or_default()),
                     };
                     return self
-                        .api_held(
-                            until,
-                            model,
-                            context,
-                            options,
-                            transport,
-                            gate.sink,
-                            &key,
-                            Some(switched),
-                        )
+                        .fallback_held(&switch, fallback, model, context, options, transport, gate.sink)
                         .await;
                 }
                 None => {
@@ -489,7 +649,7 @@ impl Router {
         transport: &dyn Transport,
         sink: &mut EventSink<'_>,
         key: &str,
-        switched: Option<Switch>,
+        switch: &Switch,
     ) -> AssistantMessage {
         let mut api_model = api_model(model);
         if let Some(base) = self.options.api_base_url.clone().or_else(|| self.configured_base_url()) {
@@ -502,12 +662,7 @@ impl Router {
             let mut forward = |event: &AssistantMessageEvent| gate.event(event);
             crate::anthropic::stream_simple(&api_model, context, &request, transport, &mut forward).await
         };
-        let mut message = result.unwrap_or_else(|error| {
-            let mut message = AssistantMessage::pending(&api_model, jsrt::date::now_ms());
-            message.stop_reason = StopReason::Error;
-            message.error_message = Some(error);
-            message
-        });
+        let mut message = result.unwrap_or_else(|error| errored(&api_model, error));
         if message.stop_reason == StopReason::Error
             && let Some(error) = message.error_message.clone().filter(|e| billing_exhausted(e))
         {
@@ -518,23 +673,29 @@ impl Router {
                 "{BOTH_EXHAUSTED}: the subscription is out of usage{until}, and the API answered: {error}"
             ));
         }
-        if let Some(switched) = switched {
+        if let Some(reason) = &switch.reason {
             let mut extra = Map::new();
             extra.insert("provider".into(), "anthropic".into());
             extra.insert("model".into(), api_model.id.clone().into());
-            extra.insert("until".into(), switched.until.into());
-            extra.insert("reason".into(), switched.reason.into());
+            extra.insert("until".into(), switch.until.into());
+            extra.insert("reason".into(), reason.clone().into());
             message
                 .diagnostics
                 .get_or_insert_default()
-                .insert(0, route("api", api_notice(switched.until), extra));
+                .insert(0, route("api", api_notice(switch.until), extra));
         }
         gate.finish(&message);
         message
     }
 }
 
+enum Fallback {
+    Api(String),
+    Antigravity(Box<(Model, PathBuf)>),
+}
+
+/// An active hold; `reason` is set on the call that switched, which then carries the route diagnostic.
 struct Switch {
     until: i64,
-    reason: String,
+    reason: Option<String>,
 }
