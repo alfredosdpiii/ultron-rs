@@ -55,6 +55,7 @@ fn alias_model(id: &str, name: &str, max_tokens: u64) -> Model {
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
         "contextWindow": 1_000_000,
         "maxTokens": max_tokens,
+        "defaultThinkingLevel": crate::claude_subscription::catalog::default_thinking_level(id),
     }))
     .expect("claude-code models deserialize")
 }
@@ -63,6 +64,8 @@ fn alias_model(id: &str, name: &str, max_tokens: u64) -> Model {
 /// `max_tokens` is exported to the CLI only when it differs). Every one has a native 1M window.
 pub static MODELS: LazyLock<IndexMap<String, Model>> = LazyLock::new(|| {
     [
+        ("claude-opus-5-6", "Claude Opus 5.6 (Claude Code CLI)", 128_000),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6 (Claude Code CLI)", 128_000),
         ("claude-opus-5-5", "Claude Opus 5.5 (Claude Code CLI)", 128_000),
         ("claude-fable-5-1", "Claude Fable 5.1 (Claude Code CLI)", 64_000),
         ("claude-fable-5-2", "Claude Fable 5.2 (Claude Code CLI)", 128_000),

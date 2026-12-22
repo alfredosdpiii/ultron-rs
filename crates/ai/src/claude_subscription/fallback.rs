@@ -277,8 +277,9 @@ fn errored(model: &Model, error: String) -> AssistantMessage {
     message
 }
 
-/// `antigravity-cli/<id>` serving `model` (`claude-*-5-5`, aliases and `[1m]` resolved), tiered by `reasoning`.
-/// Antigravity serves no Haiku 5.5, so Haiku runs on Sonnet's low tier. Other models have no counterpart.
+/// `antigravity-cli/<id>` serving `model` (`claude-*-5-6` and `claude-*-5-5`, aliases and `[1m]` resolved), tiered by
+/// `reasoning`. Antigravity serves no 5.6 models, so they run on their 5.5 counterparts, and no Haiku 5.5, so Haiku
+/// runs on Sonnet's low tier. Other models have no counterpart.
 pub fn antigravity_fallback_model(model: &Model, reasoning: Option<&str>) -> Option<Model> {
     let tier = match reasoning {
         Some("minimal" | "low") => "low",
@@ -286,8 +287,8 @@ pub fn antigravity_fallback_model(model: &Model, reasoning: Option<&str>) -> Opt
         _ => "medium",
     };
     let id = match catalog::canonical(&model.id) {
-        "claude-opus-5-5" => format!("claude-opus-5-5-{tier}"),
-        "claude-sonnet-5-5" => format!("claude-sonnet-5-5-{tier}"),
+        "claude-opus-5-6" | "claude-opus-5-5" => format!("claude-opus-5-5-{tier}"),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => format!("claude-sonnet-5-5-{tier}"),
         "claude-haiku-5-5" => "claude-sonnet-5-5-low".to_string(),
         _ => return None,
     };

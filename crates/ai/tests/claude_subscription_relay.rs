@@ -378,7 +378,7 @@ fn ai_claude_subscription_an_old_cli_error_names_the_minimum_version() {
     );
     let error = message.error_message.unwrap();
     assert!(
-        error.ends_with("(Sonnet 5.5 needs Claude Code 2.1.284 or newer; run `claude update`)"),
+        error.ends_with("(Sonnet 5.6 needs Claude Code 2.1.354 or newer; run `claude update`)"),
         "{error}"
     );
 }

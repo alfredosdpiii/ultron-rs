@@ -423,10 +423,11 @@ impl InitialSettings {
     }
 }
 
-fn resolve_thinking_level(explicit: Option<&str>, settings: &InitialSettings, provider: &str, id: &str) -> String {
+fn resolve_thinking_level(explicit: Option<&str>, settings: &InitialSettings, model: &Model) -> String {
     explicit
         .map(str::to_string)
-        .or_else(|| settings.per_model(provider, id))
+        .or_else(|| settings.per_model(&model.provider, &model.id))
+        .or_else(|| model.default_thinking_level.clone())
         .or_else(|| settings.default_thinking_level.clone())
         .unwrap_or_else(|| model_scope::DEFAULT_THINKING_LEVEL.into())
 }
@@ -461,19 +462,14 @@ pub fn find_initial_model(
     has_auth: &dyn Fn(&str) -> bool,
 ) -> (Option<Model>, String) {
     if let Some(first) = scoped.first().filter(|_| !is_continuing) {
-        let thinking = resolve_thinking_level(
-            first.thinking_level.as_deref(),
-            settings,
-            &first.model.provider,
-            &first.model.id,
-        );
+        let thinking = resolve_thinking_level(first.thinking_level.as_deref(), settings, &first.model);
         return (Some(first.model.clone()), thinking);
     }
     if let (Some(provider), Some(id)) = (&settings.default_provider, &settings.default_model_id)
         && let Some(found) = models.iter().find(|m| &m.provider == provider && &m.id == id)
         && has_auth(&found.provider)
     {
-        let thinking = resolve_thinking_level(None, settings, provider, id);
+        let thinking = resolve_thinking_level(None, settings, found);
         return (Some(found.clone()), thinking);
     }
     (

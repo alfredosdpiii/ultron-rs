@@ -127,7 +127,7 @@ fn ai_claude_subscription_canonical_request_lifecycle() {
         .unwrap();
     assert_eq!(
         usage["native_cost"],
-        json!({"total_cost_usd": 0.012345, "modelUsage": {"claude-sonnet-5-5[1m]": {"costBasis": "list"}}})
+        json!({"total_cost_usd": 0.012345, "modelUsage": {"claude-sonnet-5-6[1m]": {"costBasis": "list"}}})
     );
     assert_eq!(
         usage["native_admission"],
@@ -164,7 +164,7 @@ fn ai_claude_subscription_canonical_request_lifecycle() {
     let native: Value = serde_json::from_str(&blocks("mcp__ultron__rlm")).unwrap();
     assert_eq!(
         frames[1],
-        json!({"type": "assistant", "message": {"id": "msg_native", "role": "assistant", "model": "claude-sonnet-5-5[1m]", "content": native, "stop_reason": "tool_use"}})
+        json!({"type": "assistant", "message": {"id": "msg_native", "role": "assistant", "model": "claude-sonnet-5-6[1m]", "content": native, "stop_reason": "tool_use"}})
     );
     // Same conversation reuses the same deterministic --session-id across turns.
     assert_eq!(
@@ -596,7 +596,7 @@ fn ai_claude_subscription_child_environment_and_argv_are_isolated() {
         [
             "-p",
             "--model",
-            "claude-opus-5-5[1m]",
+            "claude-opus-5-6[1m]",
             "--input-format",
             "stream-json",
             "--output-format",

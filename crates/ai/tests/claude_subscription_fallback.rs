@@ -716,9 +716,11 @@ fn ai_claude_subscription_fallback_api_model_keeps_the_model_id() {
     seal();
     for (id, expected) in [
         ("claude-opus-5-5", "claude-opus-5-5"),
-        ("opus", "claude-opus-5-5"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
+        ("opus", "claude-opus-5-6"),
         ("claude-opus-5-5[1m]", "claude-opus-5-5"),
-        ("sonnet", "claude-sonnet-5-5"),
+        ("sonnet", "claude-sonnet-5-6"),
+        ("claude-sonnet-5-5", "claude-sonnet-5-5"),
     ] {
         let api = fallback::api_model(&model(id));
         assert_eq!(
@@ -757,11 +759,10 @@ fn ai_claude_subscription_fallback_env_key_wins_and_never_reaches_the_cli() {
 #[test]
 fn ai_claude_subscription_fallback_model_missing_from_the_api_catalog_thinks_adaptively() {
     seal();
-    // `claude-sonnet-5-5` is in the Anthropic catalog: the fallback takes its entry (price and limits from
-    // https://platform.claude.com/docs/en/models/sonnet-5-5/overview).
+    // `claude-sonnet-5-6` is in the Anthropic catalog: the fallback takes its entry (Sonnet 5.5's price and limits).
     let sonnet = model("sonnet");
     let api = fallback::api_model(&sonnet);
-    assert_eq!(api.id, "claude-sonnet-5-5");
+    assert_eq!(api.id, "claude-sonnet-5-6");
     assert!(api.reasoning);
     assert_eq!(api.compat.as_ref().unwrap()["forceAdaptiveThinking"], true);
     assert_eq!(api.thinking_level_map.as_ref().unwrap()["off"], None);
@@ -795,7 +796,7 @@ fn ai_claude_subscription_fallback_model_missing_from_the_api_catalog_thinks_ada
     let rig = make_rig(NO_UPSTREAM, &[("FAKE_NATIVE_ERROR", HIT_LIMIT)], &keyed(), true);
     let (off, _) = run_as(&rig, &sonnet, &first_turn(), &SimpleStreamOptions::default());
     assert_eq!(text_of(&off), "from api", "{:?}", off.error_message);
-    assert_eq!(off.model, "claude-sonnet-5-5");
+    assert_eq!(off.model, "claude-sonnet-5-6");
     let thinking = SimpleStreamOptions {
         reasoning: Some("high".into()),
         ..SimpleStreamOptions::default()
@@ -805,9 +806,9 @@ fn ai_claude_subscription_fallback_model_missing_from_the_api_catalog_thinks_ada
     let requests = rig.api.requests();
     assert_eq!(requests.len(), 2);
     let (off, high) = (requests[0].json(), requests[1].json());
-    assert_eq!(off["model"], "claude-sonnet-5-5");
-    // Sonnet 5.5 rejects `thinking: disabled`: its catalog entry maps `off` to unsupported, so a request without a
-    // level thinks adaptively, as Opus 5.5's does.
+    assert_eq!(off["model"], "claude-sonnet-5-6");
+    // Sonnet 5.6 rejects `thinking: disabled`: its catalog entry maps `off` to unsupported, so a request without a
+    // level thinks adaptively, as Opus 5.6's does.
     assert_eq!(off["thinking"]["type"], "adaptive", "{off}");
     assert_eq!(high["thinking"]["type"], "adaptive", "{high}");
 }
@@ -915,6 +916,24 @@ fn ai_claude_subscription_fallback_antigravity_model_maps_claude_families() {
         id("sonnet", None).as_deref(),
         Some("antigravity-cli/claude-sonnet-5-5-medium")
     );
+    // Antigravity serves the 5.5 tiers only, so the 5.6 routes borrow them.
+    for (route, reasoning, expected) in [
+        ("claude-opus-5-6", None, "antigravity-cli/claude-opus-5-5-medium"),
+        ("opus", Some("high"), "antigravity-cli/claude-opus-5-5-high"),
+        (
+            "claude-opus-5-6[1m]",
+            Some("minimal"),
+            "antigravity-cli/claude-opus-5-5-low",
+        ),
+        (
+            "claude-sonnet-5-6",
+            Some("xhigh"),
+            "antigravity-cli/claude-sonnet-5-5-high",
+        ),
+        ("sonnet-5.6", None, "antigravity-cli/claude-sonnet-5-5-medium"),
+    ] {
+        assert_eq!(id(route, reasoning).as_deref(), Some(expected), "{route}");
+    }
     assert_eq!(
         id("claude-sonnet-5-5[1m]", Some("minimal")).as_deref(),
         Some("antigravity-cli/claude-sonnet-5-5-low")

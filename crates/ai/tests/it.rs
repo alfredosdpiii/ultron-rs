@@ -22,6 +22,8 @@ mod bedrock_http1;
 mod bedrock_proxy;
 #[path = "behavior_rest.rs"]
 mod behavior_rest;
+#[path = "claude_5_6_models.rs"]
+mod claude_5_6_models;
 #[path = "claude_code_provider.rs"]
 mod claude_code_provider;
 #[path = "claude_subscription_rewrite.rs"]

@@ -22,10 +22,12 @@ pub const PLAIN_MAX_OUTPUT: u64 = 64_000;
 
 /// Canonical ids (as the CLI spells them) and their qualified windows, in catalog order.
 pub const CONTEXT_WINDOWS: &[(&str, u64)] = &[
+    ("claude-sonnet-5-6", LONG_WINDOW),
     ("claude-sonnet-5-5", LONG_WINDOW),
     ("claude-sonnet-5", LONG_WINDOW),
     ("claude-haiku-5-5", LONG_WINDOW),
     ("claude-haiku-4-5-20251001", PLAIN_WINDOW),
+    ("claude-opus-5-6", LONG_WINDOW),
     ("claude-opus-5-5", LONG_WINDOW),
     ("claude-opus-5", LONG_WINDOW),
     ("claude-opus-4-8", LONG_WINDOW),
@@ -43,16 +45,18 @@ pub const ACCESS_GATED: &[&str] = &["claude-mythos-5-1", "claude-mythos-5-2"];
 
 /// Family aliases and the undated Haiku 4.5 id.
 pub const ALIASES: &[(&str, &str)] = &[
-    ("sonnet", "claude-sonnet-5-5"),
+    ("sonnet", "claude-sonnet-5-6"),
     ("haiku", "claude-haiku-5-5"),
     ("claude-haiku-4-5", "claude-haiku-4-5-20251001"),
-    ("opus", "claude-opus-5-5"),
+    ("opus", "claude-opus-5-6"),
     ("fable", "claude-fable-5-2"),
 ];
 
 /// Families that answer `thinking: {"type": "disabled"}` with a 400: a caller's disable is omitted for them.
 pub const MANDATORY_THINKING: &[&str] = &[
     "claude-fable",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
@@ -64,11 +68,16 @@ pub const NO_ADAPTIVE_THINKING: &[&str] = &["claude-haiku-4-5-20251001"];
 
 /// The oldest Claude Code that serves each model; an older CLI answers `400 ... does not support this model`.
 pub const MIN_CLI_VERSIONS: &[(&str, &str)] = &[
+    ("claude-sonnet-5-6", "2.1.354"),
+    ("claude-opus-5-6", "2.1.354"),
     ("claude-haiku-5-5", "2.1.293"),
     ("claude-sonnet-5-5", "2.1.284"),
     ("claude-opus-5-5", "2.1.280"),
     ("claude-fable-5-2", "2.1.322"),
 ];
+
+/// The thinking level a session starts each model on when no setting names one (the 5.6 models do best on medium).
+pub const DEFAULT_THINKING_LEVELS: &[(&str, &str)] = &[("claude-opus-5-6", "medium"), ("claude-sonnet-5-6", "medium")];
 
 fn lookup_alias(base: &str) -> Option<&'static str> {
     ALIASES
@@ -132,6 +141,14 @@ pub fn native_model(model: &str) -> Result<String, String> {
 pub fn accepts_thinking_disable(model: &str) -> bool {
     let canonical = canonical(model);
     !MANDATORY_THINKING.iter().any(|prefix| canonical.starts_with(prefix))
+}
+
+pub fn default_thinking_level(model: &str) -> Option<&'static str> {
+    let canonical = canonical(model);
+    DEFAULT_THINKING_LEVELS
+        .iter()
+        .find(|(id, _)| *id == canonical)
+        .map(|(_, level)| *level)
 }
 
 pub fn supports_adaptive_thinking(model: &str) -> bool {
@@ -232,6 +249,7 @@ pub fn model(id: &str) -> Option<Model> {
         base_url: UPSTREAM.into(),
         reasoning: true,
         thinking_level_map: Some(thinking),
+        default_thinking_level: default_thinking_level(id).map(str::to_string),
         input: vec!["text".into(), "image".into()],
         input_limits: None,
         cost: ModelCost::default(),

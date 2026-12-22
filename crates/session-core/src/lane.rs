@@ -652,15 +652,16 @@ fn initial_choice(flags: &ModelFlags, env: &Env, continuing: bool) -> Option<Mod
 }
 
 /// The thinking level a session starts with when nothing names one: the settings' level for `model`
-/// (`modelThinkingLevels`), else `defaultThinkingLevel`, else medium.
+/// (`modelThinkingLevels`), else the model's own default, else `defaultThinkingLevel`, else medium.
 fn initial_level(all: &serde_json::Map<String, Value>, model: &Model) -> String {
-    config::keys::model_thinking_level(all, &model.provider, &model.id)
+    config::keys::explicit_model_thinking_level(all, &model.provider, &model.id)
+        .or_else(|| model.default_thinking_level.clone())
+        .or_else(|| config::keys::default_thinking_level(all))
         .unwrap_or_else(|| model_scope::DEFAULT_THINKING_LEVEL.to_string())
 }
 
-/// The thinking level a session starts with when `--thinking` is not given: the settings' level for `model`
-/// (`modelThinkingLevels`), else `defaultThinkingLevel`, else medium. Stored as chosen, like TS: requests clamp it
-/// to what the model supports.
+/// The thinking level a session starts with when `--thinking` is not given ([`initial_level`]). Stored as chosen,
+/// like TS: requests clamp it to what the model supports.
 pub fn initial_thinking(model: &Model, env: &Env) -> String {
     let settings = config::settings::SettingsManager::for_worker(&env.cwd, &env.agent_dir(), &env.home);
     initial_level(settings.settings(), model)

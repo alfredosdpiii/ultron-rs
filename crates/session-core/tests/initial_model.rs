@@ -272,3 +272,101 @@ fn session_core_initial_model_falls_back_from_antigravity_default_without_agy() 
         "saved antigravity-cli default should fall back when agy is not installed"
     );
 }
+
+/// Claude Opus and Sonnet 5.6 start on medium effort over a global `defaultThinkingLevel`; `--thinking` and
+/// `modelThinkingLevels` still win, and a model without its own default keeps the global level.
+#[test]
+fn session_core_initial_thinking_takes_a_5_6_models_medium_default_over_the_global_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let flags = |model: &str, thinking: Option<&str>| ModelFlags {
+        model: Some(model.into()),
+        thinking: thinking.map(str::to_string),
+        ..ModelFlags::default()
+    };
+    let level = |env: &RunEnv, flags: ModelFlags| lane_config(&flags, env, None).unwrap().0["thinkingLevel"].clone();
+    let global = env(dir.path(), json!({"defaultThinkingLevel": "high"}), &[]);
+    for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+        let model = format!("anthropic/{id}");
+        assert_eq!(level(&global, flags(&model, None)), "medium", "{id}");
+        assert_eq!(
+            level(&global, flags(&model, Some("high"))),
+            "high",
+            "--thinking wins on {id}"
+        );
+    }
+    assert_eq!(level(&global, flags("anthropic/claude-opus-5-5", None)), "high");
+    assert_eq!(level(&global, flags("claude-subscription/opus", None)), "medium");
+    assert_eq!(level(&global, flags("claude-code/claude-sonnet-5-6", None)), "medium");
+
+    let dir = tempfile::tempdir().unwrap();
+    let per_model = env(
+        dir.path(),
+        json!({"defaultThinkingLevel": "low", "modelThinkingLevels": {"anthropic/claude-opus-5-6": "high"}}),
+        &[],
+    );
+    assert_eq!(level(&per_model, flags("anthropic/claude-opus-5-6", None)), "high");
+    assert_eq!(level(&per_model, flags("anthropic/claude-sonnet-5-6", None)), "medium");
+
+    let dir = tempfile::tempdir().unwrap();
+    let saved = env(
+        dir.path(),
+        json!({"defaultProvider": "anthropic", "defaultModel": "claude-sonnet-5-6", "defaultThinkingLevel": "high"}),
+        &[("ANTHROPIC_API_KEY", "k")],
+    );
+    let (config, model) = lane_config(&ModelFlags::default(), &saved, None).unwrap();
+    assert_eq!(reference(&model), pair("anthropic", "claude-sonnet-5-6"));
+    assert_eq!(config["thinkingLevel"], "medium");
+}
+
+/// Switching the session onto a 5.6 model applies its medium default (announced as a config update), unless
+/// `modelThinkingLevels` names a level for it; switching to a model without a default keeps the current level.
+#[test]
+fn session_core_set_model_onto_a_5_6_model_applies_its_default_thinking_level() {
+    use crate::p_session_support::{Setup, actor, in_order, text};
+    use session_core::core::Op;
+
+    let set_model = |a: &crate::p_session_support::Actor, id: &str| {
+        a.call(Op::SetModel {
+            provider: "anthropic".into(),
+            model_id: id.into(),
+        })
+        .unwrap();
+        a.call(Op::State).unwrap().unwrap()["thinkingLevel"].clone()
+    };
+    let thinking_updates = |a: &crate::p_session_support::Actor| -> Vec<Value> {
+        a.events("config_update")
+            .into_iter()
+            .filter(|e| e["property"] == "thinkingLevel")
+            .map(|e| e["value"].clone())
+            .collect()
+    };
+    let a = actor(
+        in_order(vec![text("done")]),
+        Setup {
+            settings: Some(json!({"defaultThinkingLevel": "high"})),
+            ..Default::default()
+        },
+    );
+    assert_eq!(a.call(Op::State).unwrap().unwrap()["thinkingLevel"], "high");
+    assert_eq!(set_model(&a, "claude-opus-5-6"), "medium");
+    assert_eq!(thinking_updates(&a), [json!("medium")]);
+    assert_eq!(
+        set_model(&a, "claude-sonnet-4-5"),
+        "medium",
+        "a model without a default keeps the level"
+    );
+    assert_eq!(thinking_updates(&a), [json!("medium")]);
+
+    let a = actor(
+        in_order(vec![text("done")]),
+        Setup {
+            settings: Some(json!({
+                "defaultThinkingLevel": "low",
+                "modelThinkingLevels": {"anthropic/claude-sonnet-5-6": "high"},
+            })),
+            ..Default::default()
+        },
+    );
+    assert_eq!(set_model(&a, "claude-sonnet-5-6"), "high");
+    assert_eq!(set_model(&a, "claude-opus-5-6"), "medium");
+}

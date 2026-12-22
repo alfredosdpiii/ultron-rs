@@ -646,6 +646,10 @@ pub struct Model {
     pub reasoning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level_map: Option<IndexMap<String, Option<String>>>,
+    /// The thinking level a session starts this model on, ahead of the global `defaultThinkingLevel` but behind
+    /// `modelThinkingLevels` and an explicit level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking_level: Option<String>,
     pub input: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_limits: Option<Value>,

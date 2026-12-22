@@ -249,6 +249,7 @@ impl Faux {
             base_url: "http://localhost:0".into(),
             reasoning: false,
             thinking_level_map: None,
+            default_thinking_level: None,
             input: vec!["text".into(), "image".into()],
             input_limits: None,
             cost: ModelCost::default(),

@@ -305,11 +305,20 @@ impl Core {
                 find(&self.models).ok_or_else(|| format!("Model not found: {provider}/{model_id}"))?
             }
         };
+        self.select_model(model)?;
+        serde_json::to_value(&self.model).map(Some).map_err(|e| e.to_string())
+    }
+
+    /// Moves the session onto `model`; a model with its own default thinking level starts on its initial level.
+    fn select_model(&mut self, model: Model) -> Result<(), String> {
         self.model = model;
         self.model_unavailable = false;
         self.lane.stack.set_root_model(&self.model);
         self.store_lane_config()?;
-        serde_json::to_value(&self.model).map(Some).map_err(|e| e.to_string())
+        if self.model.default_thinking_level.is_some() {
+            self.apply_thinking(&lane::initial_thinking(&self.model, &self.env))?;
+        }
+        Ok(())
     }
 
     fn cycle_model_op(&mut self) -> OpResult {
@@ -320,10 +329,7 @@ impl Core {
             .models
             .iter()
             .position(|m| m.provider == self.model.provider && m.id == self.model.id);
-        self.model = self.models[index.map_or(0, |i| (i + 1) % self.models.len())].clone();
-        self.model_unavailable = false;
-        self.lane.stack.set_root_model(&self.model);
-        self.store_lane_config()?;
+        self.select_model(self.models[index.map_or(0, |i| (i + 1) % self.models.len())].clone())?;
         Ok(Some(json!({
             "model": serde_json::to_value(&self.model).map_err(|e| e.to_string())?,
             "thinkingLevel": self.thinking,
@@ -491,6 +497,11 @@ impl Core {
                 levels.join(", ")
             ));
         }
+        self.apply_thinking(level)
+    }
+
+    /// Stores `level` unvalidated, as a session start does (requests clamp it to what the model supports).
+    fn apply_thinking(&mut self, level: &str) -> Result<(), String> {
         if self.thinking != level {
             self.thinking = level.to_string();
             self.store_lane_config()?;

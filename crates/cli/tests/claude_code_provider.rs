@@ -55,6 +55,16 @@ struct Case {
     vars: HashMap<String, String>,
 }
 
+/// The recorded PATH with each system directory (the recording machine had no `claude` in them) swapped for the
+/// layout's `empty/`, so a `claude` installed on the machine running the tests is not found.
+fn hermetic_path(recorded: &str) -> String {
+    recorded
+        .split(':')
+        .map(|dir| if dir.starts_with("<root>") { dir } else { "<root>/empty" })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 fn cases(root: &Path) -> Vec<Case> {
     layout(root);
     let expand = |text: &str| text.replace("<root>", &root.display().to_string());
@@ -86,7 +96,9 @@ fn cases(root: &Path) -> Vec<Case> {
             .map(|(k, v)| (k.to_string(), v))
             .collect();
             for (k, v) in spec["env"].as_object().unwrap() {
-                vars.insert(k.clone(), expand(v.as_str().unwrap()));
+                let v = v.as_str().unwrap();
+                let v = if k == "PATH" { hermetic_path(v) } else { v.to_string() };
+                vars.insert(k.clone(), expand(&v));
             }
             Case {
                 spec: spec.clone(),
@@ -192,20 +204,51 @@ fn with_added_models(case: &Value, stdout: &str, added: &[String]) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-/// `want` with `claude-fable-5-2`, which only the Rust catalog has (the fixture holds neither a listing nor a catalog
-/// entry for it, and the ai crate's parity tests leave it out the same way): it lists as `claude-fable-5-1` does,
-/// on the row after it.
-fn with_rust_only_model(want: &str) -> String {
-    let twin = |line: &str| line.starts_with("claude-code ") && line.contains(" claude-fable-5-1 ");
-    if !want.lines().any(twin) {
+/// Models only the Rust catalog has, each with the recorded model whose row it lists as (the fixture holds neither a
+/// listing nor a catalog entry for them, and the ai crate's parity tests leave them out the same way).
+const RUST_ONLY_TWINS: &[(&str, &str)] = &[
+    ("claude-fable-5-2", "claude-fable-5-1"),
+    ("claude-opus-5-6", "claude-opus-5-5"),
+    ("claude-sonnet-5-6", "claude-opus-5-5"),
+];
+
+/// `want` with each [`RUST_ONLY_TWINS`] model whose twin it lists, on its twin's row under its own id, in id order,
+/// and every column padded to its widest cell as the CLI pads them.
+fn with_rust_only_models(want: &str) -> String {
+    let mut rows: Vec<Vec<String>> = want
+        .lines()
+        .map(|line| line.split_whitespace().map(str::to_string).collect())
+        .collect();
+    let claude_code = |row: &[String]| row.first().is_some_and(|provider| provider == "claude-code");
+    let mut added = false;
+    for (id, twin) in RUST_ONLY_TWINS {
+        let Some(mut row) = rows.iter().find(|row| claude_code(row) && row[1] == *twin).cloned() else {
+            continue;
+        };
+        row[1] = id.to_string();
+        let after_last = rows.iter().rposition(|row| claude_code(row)).unwrap() + 1;
+        let at = rows
+            .iter()
+            .position(|row| claude_code(row) && row[1].as_str() > *id)
+            .unwrap_or(after_last);
+        rows.insert(at, row);
+        added = true;
+    }
+    if !added {
         return want.to_string();
     }
-    want.lines()
-        .flat_map(|line| {
-            let added = twin(line).then(|| line.replace("claude-fable-5-1", "claude-fable-5-2"));
-            std::iter::once(line.to_string()).chain(added)
+    let widths: Vec<usize> = (0..rows[0].len())
+        .map(|column| rows.iter().map(|row| row[column].len()).max().unwrap())
+        .collect();
+    rows.iter()
+        .map(|row| {
+            let cells: Vec<String> = row
+                .iter()
+                .zip(&widths)
+                .map(|(cell, &width)| format!("{cell:<width$}"))
+                .collect();
+            format!("{}\n", cells.join("  "))
         })
-        .map(|line| format!("{line}\n"))
         .collect()
 }
 
@@ -262,7 +305,7 @@ fn cli_claude_code_list_models_matches_typescript() {
             assert!(output.status.success(), "{label}: {output:?}");
             let stdout = String::from_utf8(output.stdout).unwrap().replace(&docs, "<docs>");
             let want = with_added_models(&case.spec, listing["stdout"].as_str().unwrap(), &added);
-            assert_eq!(stdout, with_rust_limits(&with_rust_only_model(&want)), "{label}");
+            assert_eq!(stdout, with_rust_limits(&with_rust_only_models(&want)), "{label}");
             let stderr = String::from_utf8(output.stderr).unwrap();
             assert_eq!(stderr, listing["stderr"].as_str().unwrap(), "{label}");
         }

@@ -52,9 +52,15 @@ fn ai_claude_subscription_catalog_windows_match_explicit_native_routes() {
 fn ai_claude_subscription_aliases_resolve_to_pinned_routes_and_models_resolve_by_id() {
     seal();
     let aliases = [
-        ("sonnet", "claude-sonnet-5-5[1m]"),
-        ("opus", "claude-opus-5-5[1m]"),
+        ("sonnet", "claude-sonnet-5-6[1m]"),
+        ("opus", "claude-opus-5-6[1m]"),
         ("haiku", "claude-haiku-5-5[1m]"),
+        ("claude-sonnet-5-6", "claude-sonnet-5-6[1m]"),
+        ("claude-opus-5-6[1m]", "claude-opus-5-6[1m]"),
+        ("sonnet-5-6", "claude-sonnet-5-6[1m]"),
+        ("sonnet-5.6", "claude-sonnet-5-6[1m]"),
+        ("opus-5.6", "claude-opus-5-6[1m]"),
+        ("claude-sonnet-5-5", "claude-sonnet-5-5[1m]"),
         ("claude-haiku-4-5", "claude-haiku-4-5-20251001"),
         ("fable", "claude-fable-5-2[1m]"),
         ("claude-fable-5-2", "claude-fable-5-2[1m]"),
@@ -82,7 +88,7 @@ fn ai_claude_subscription_aliases_resolve_to_pinned_routes_and_models_resolve_by
         ),
         ("sonnet", "claude-subscription", "claude-subscription", 1_000_000)
     );
-    assert_eq!(sonnet.name, "Sonnet 5.5 (Claude subscription)");
+    assert_eq!(sonnet.name, "Sonnet 5.6 (Claude subscription)");
     assert_eq!(sonnet.base_url, "https://api.anthropic.com");
     assert_eq!(sonnet.cost, ai::types::ModelCost::default());
     assert!(std::ptr::eq(
@@ -97,8 +103,22 @@ fn ai_claude_subscription_aliases_resolve_to_pinned_routes_and_models_resolve_by
     }
     assert_eq!(catalog::catalog_label("claude-opus-4-8"), "Opus 4.8");
     assert_eq!(catalog::catalog_label("claude-haiku-4-5-20251001"), "Haiku 4.5");
+    // The CLI login authenticates the provider: there is never a key to look up or send.
+    assert_eq!(
+        ai::env::env_api_key("claude-subscription", None).as_deref(),
+        Some("<claude-code-login>")
+    );
+}
+
+#[test]
+fn ai_claude_subscription_version_hints_name_the_oldest_cli_that_serves_each_model() {
+    seal();
     assert_eq!(
         catalog::version_hint("sonnet").unwrap(),
+        "Sonnet 5.6 needs Claude Code 2.1.354 or newer; run `claude update`"
+    );
+    assert_eq!(
+        catalog::version_hint("claude-sonnet-5-5").unwrap(),
         "Sonnet 5.5 needs Claude Code 2.1.284 or newer; run `claude update`"
     );
     assert_eq!(
@@ -107,6 +127,10 @@ fn ai_claude_subscription_aliases_resolve_to_pinned_routes_and_models_resolve_by
     );
     assert_eq!(
         catalog::version_hint("opus").unwrap(),
+        "Opus 5.6 needs Claude Code 2.1.354 or newer; run `claude update`"
+    );
+    assert_eq!(
+        catalog::version_hint("claude-opus-5-5").unwrap(),
         "Opus 5.5 needs Claude Code 2.1.280 or newer; run `claude update`"
     );
     assert_eq!(
@@ -114,11 +138,6 @@ fn ai_claude_subscription_aliases_resolve_to_pinned_routes_and_models_resolve_by
         "Fable 5.2 needs Claude Code 2.1.322 or newer; run `claude update`"
     );
     assert!(catalog::version_hint("claude-opus-4-8").is_none());
-    // The CLI login authenticates the provider: there is never a key to look up or send.
-    assert_eq!(
-        ai::env::env_api_key("claude-subscription", None).as_deref(),
-        Some("<claude-code-login>")
-    );
 }
 
 fn body(model: &str, reasoning: Option<Reasoning>) -> Value {
@@ -152,14 +171,18 @@ fn ai_claude_subscription_thinking_policy_follows_each_route() {
     let disabled = body("claude-sonnet-5", off());
     assert_eq!(disabled["thinking"], json!({"type": "disabled"}));
     assert_eq!(disabled["context_management"], json!({"edits": []}));
-    // Fable, Opus 5.5, Sonnet 5.5, Haiku 5.5 and Mythos answer the disable with a 400: omit thinking and ask for
-    // the lowest effort instead so native does not think at its default effort.
+    // Fable, Opus 5.5/5.6, Sonnet 5.5/5.6, Haiku 5.5 and Mythos answer the disable with a 400: omit thinking and ask
+    // for the lowest effort instead so native does not think at its default effort.
     for route in [
         "fable",
         "opus",
+        "claude-opus-5-6",
+        "claude-opus-5-6[1m]",
         "claude-opus-5-5",
         "claude-opus-5-5[1m]",
         "sonnet",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-6[1m]",
         "claude-sonnet-5-5",
         "claude-sonnet-5-5[1m]",
         "haiku",

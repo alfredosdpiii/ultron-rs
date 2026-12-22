@@ -22,7 +22,7 @@ fn tool_reply() -> String {
     let usage =
         json!({"input_tokens": 10, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0});
     sse(&[
-        json!({"type": "message_start", "message": {"id": "msg_e2e_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5", "content": [], "stop_reason": null, "usage": usage}}),
+        json!({"type": "message_start", "message": {"id": "msg_e2e_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": [], "stop_reason": null, "usage": usage}}),
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
         json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "compute it in the REPL"}}),
         json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig-e2e"}}),
@@ -38,7 +38,7 @@ fn tool_reply() -> String {
 fn text_reply(text: &str) -> String {
     let usage = json!({"input_tokens": 20, "output_tokens": 1});
     sse(&[
-        json!({"type": "message_start", "message": {"id": "msg_e2e_2", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5", "content": [], "stop_reason": null, "usage": usage}}),
+        json!({"type": "message_start", "message": {"id": "msg_e2e_2", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": [], "stop_reason": null, "usage": usage}}),
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
         json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
         json!({"type": "content_block_stop", "index": 0}),
@@ -113,7 +113,7 @@ fn cli_claude_subscription_turn_runs_rlm_in_the_host_and_replays_natively() {
             ["mcp__ultron__rlm"],
             "the model's tool list"
         );
-        assert_eq!(request["body"]["model"], "claude-sonnet-5-5[1m]");
+        assert_eq!(request["body"]["model"], "claude-sonnet-5-6[1m]");
     }
     // The second call replays the first turn natively: signed thinking verbatim, the host's own cell result.
     let messages = requests[1]["body"]["messages"].as_array().unwrap();

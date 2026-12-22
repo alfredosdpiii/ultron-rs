@@ -948,7 +948,15 @@ mod tests {
     fn claude_root_frame_model_names_the_claude_code_providers_own_models() {
         let tmp = tempfile::tempdir().unwrap();
         let env = env(tmp.path());
-        for id in ["claude-opus-5-5", "claude-haiku-5-5", "opus", "sonnet", "haiku"] {
+        for id in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "opus",
+            "sonnet",
+            "haiku",
+        ] {
             let model = runtime::frame_model(&format!("claude-code/{id}"), &env).unwrap();
             assert_eq!((model.provider.as_str(), model.id.as_str()), ("claude-code", id));
         }

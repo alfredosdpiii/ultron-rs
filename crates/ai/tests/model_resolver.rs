@@ -31,12 +31,17 @@ fn lists(fixture: &Value) -> HashMap<String, Vec<Model>> {
     lists
 }
 
+/// Anthropic models the Rust catalog added after the frozen TypeScript recording; the last test below covers them.
+const RUST_ONLY_ANTHROPIC: &[&str] = &["claude-opus-5-6", "claude-sonnet-5-6"];
+
 /// Every built-in model, providers in catalog order, without Rust-only providers absent from the frozen TypeScript
-/// fixture (`claude-code` and `subq`; tests/claude_code_provider.rs and tests/subq_provider.rs cover them).
+/// fixture (`claude-code` and `subq`; tests/claude_code_provider.rs and tests/subq_provider.rs cover them) and
+/// without [`RUST_ONLY_ANTHROPIC`].
 fn catalog() -> Vec<Model> {
     ai::models::builtin_providers()
         .filter(|p| *p != ai::claude_code::PROVIDER && *p != "subq")
         .flat_map(ai::models::builtin_models)
+        .filter(|m| !(m.provider == "anthropic" && RUST_ONLY_ANTHROPIC.contains(&m.id.as_str())))
         .cloned()
         .collect()
 }
@@ -216,4 +221,34 @@ fn ai_model_resolver_minimatch_matches_typescript() {
             "minimatch({text:?}, {pattern:?})"
         );
     }
+}
+
+#[test]
+fn ai_model_resolver_resolves_opus_5_6_and_sonnet_5_6_from_the_full_catalog() {
+    let all: Vec<Model> = ai::models::builtin_providers()
+        .flat_map(ai::models::builtin_models)
+        .cloned()
+        .collect();
+    for (pattern, previous) in [
+        ("claude-opus-5-6:high", "claude-opus-5-5"),
+        ("anthropic/claude-sonnet-5-6", "claude-sonnet-5-5"),
+    ] {
+        let parsed = parse_model_pattern(pattern, &all, false);
+        let model = parsed.model.unwrap_or_else(|| panic!("{pattern} resolves"));
+        let id = model.id.clone();
+        assert_eq!(reference(&model), format!("anthropic/{id}"), "{pattern}");
+        // The 5.6 entry is the 5.5 entry under its own id, name and default level: same prices, windows and thinking.
+        let older = ai::models::builtin_model("anthropic", previous).unwrap();
+        let mut renamed = serde_json::to_value(&model).unwrap();
+        let level = renamed.as_object_mut().unwrap().remove("defaultThinkingLevel");
+        assert_eq!(level, Some(json!("medium")), "{pattern}");
+        renamed["id"] = json!(older.id);
+        renamed["name"] = json!(older.name);
+        assert_eq!(renamed, serde_json::to_value(older).unwrap(), "{pattern}");
+        assert_eq!((model.context_window, model.max_tokens), (1_000_000, 128_000));
+    }
+    let (scoped, diagnostics) = resolve_model_scope(&["anthropic/claude-*-5-6".to_string()], &all);
+    assert!(diagnostics.is_empty());
+    let refs: Vec<String> = scoped.iter().map(|s| reference(&s.model)).collect();
+    assert_eq!(refs, ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"]);
 }

@@ -343,6 +343,7 @@ fn unavailable_model(provider: &str, id: &str) -> Model {
         base_url: String::new(),
         reasoning: false,
         thinking_level_map: None,
+        default_thinking_level: None,
         input: vec!["text".to_string()],
         input_limits: None,
         cost: Default::default(),

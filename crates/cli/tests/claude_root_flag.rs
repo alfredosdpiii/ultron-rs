@@ -89,7 +89,7 @@ fn claude_root_claude_flag_runs_the_root_on_the_claude_subscription() {
     assert_eq!(tool_names(&body), ["mcp__ultron__rlm"], "the model's tool list");
     // --model and ULTRON_ROOT=claude: the same selection rules as TypeScript.
     let (body, _) = run(&["--model", "sonnet"], &[(session_core::core::ROOT_ENV, "claude")]);
-    assert_eq!(body["model"], "claude-sonnet-5-5[1m]");
+    assert_eq!(body["model"], "claude-sonnet-5-6[1m]");
     assert_eq!(tool_names(&body), ["mcp__ultron__rlm"]);
 }
 

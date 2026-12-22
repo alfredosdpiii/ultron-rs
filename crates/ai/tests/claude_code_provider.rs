@@ -14,7 +14,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The recording, with the window and output cap the Rust catalog gives each `claude-code` model in place of the
-/// 200K/32K the TypeScript provider recorded for all of them; a models.json override keeps its own numbers.
+/// 200K/32K the TypeScript provider recorded for all of them (a models.json override keeps its own numbers), and the
+/// default thinking level the Rust catalog gives a model that has one.
 fn fixture() -> Value {
     let mut fixture = serde_json::from_str(include_str!("../fixtures/claude-code-provider.json")).unwrap();
     rust_limits(&mut fixture);
@@ -25,17 +26,21 @@ fn rust_limits(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(rust_limits),
         Value::Object(map) => {
-            let recorded = map.get("provider") == Some(&json!("claude-code"))
-                && map.get("contextWindow") == Some(&json!(200_000))
-                && map.get("maxTokens") == Some(&json!(32_000));
             let ours = map
                 .get("id")
                 .and_then(Value::as_str)
-                .filter(|_| recorded)
+                .filter(|_| map.get("provider") == Some(&json!("claude-code")))
                 .and_then(|id| ai::claude_code::MODELS.get(id));
             if let Some(ours) = ours {
-                map.insert("contextWindow".into(), json!(ours.context_window));
-                map.insert("maxTokens".into(), json!(ours.max_tokens));
+                let recorded =
+                    map.get("contextWindow") == Some(&json!(200_000)) && map.get("maxTokens") == Some(&json!(32_000));
+                if recorded {
+                    map.insert("contextWindow".into(), json!(ours.context_window));
+                    map.insert("maxTokens".into(), json!(ours.max_tokens));
+                }
+                if let Some(level) = &ours.default_thinking_level {
+                    map.insert("defaultThinkingLevel".into(), json!(level));
+                }
             }
             map.values_mut().for_each(rust_limits);
         }
@@ -47,8 +52,19 @@ fn normalize(value: Value) -> Value {
     jsrt::json::normalize_numbers(value)
 }
 
+/// Models the Rust catalog adds after the TypeScript recording; they are pinned by their own tests below.
+const RUST_ONLY: &[&str] = &["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"];
+
 fn models_json(models: &[Model]) -> Value {
-    normalize(serde_json::to_value(models.iter().filter(|m| m.id != "claude-fable-5-2").collect::<Vec<_>>()).unwrap())
+    normalize(
+        serde_json::to_value(
+            models
+                .iter()
+                .filter(|m| !RUST_ONLY.contains(&m.id.as_str()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+    )
 }
 
 /// The generator's layout under a fresh root: `bin/claude` (executable), `plain/claude` (not executable),
@@ -105,6 +121,16 @@ impl Case {
     }
 }
 
+/// The recorded PATH with each system directory (the recording machine had no `claude` in them) swapped for the
+/// layout's `empty/`, so a `claude` installed on the machine running the tests is not found.
+fn hermetic_path(recorded: &str) -> String {
+    recorded
+        .split(':')
+        .map(|dir| if dir.starts_with("<root>") { dir } else { "<root>/empty" })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 fn cases(root: &Path) -> Vec<Case> {
     let expand = |text: &str| text.replace("<root>", &root.display().to_string());
     fixture()["cases"]
@@ -125,7 +151,9 @@ fn cases(root: &Path) -> Vec<Case> {
             .into_iter()
             .collect();
             for (k, v) in spec["env"].as_object().unwrap() {
-                env.insert(k.clone(), expand(v.as_str().unwrap()));
+                let v = v.as_str().unwrap();
+                let v = if k == "PATH" { hermetic_path(v) } else { v.to_string() };
+                env.insert(k.clone(), expand(&v));
             }
             Case {
                 spec: spec.clone(),
@@ -154,6 +182,52 @@ fn ai_claude_code_models_match_typescript() {
 }
 
 #[test]
+fn ai_claude_code_lists_opus_5_6_and_sonnet_5_6_with_a_1m_window() {
+    for (id, name) in [
+        ("claude-opus-5-6", "Claude Opus 5.6 (Claude Code CLI)"),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6 (Claude Code CLI)"),
+    ] {
+        let model = ai::models::builtin_model("claude-code", id).unwrap();
+        assert_eq!(model.name, name);
+        assert_eq!((model.context_window, model.max_tokens), (1_000_000, 128_000), "{id}");
+        assert_eq!(ai::claude_code::MODELS[id].name, name);
+        assert_eq!(
+            ai::claude_subscription::catalog::native_model(id).unwrap(),
+            format!("{id}[1m]")
+        );
+        assert!(!ai::claude_subscription::catalog::accepts_thinking_disable(id));
+    }
+    for (alias, canonical) in [("opus", "claude-opus-5-6"), ("sonnet", "claude-sonnet-5-6")] {
+        assert_eq!(ai::claude_subscription::catalog::canonical(alias), canonical);
+        assert!(ai::models::builtin_model("claude-code", alias).is_some());
+    }
+}
+
+#[test]
+fn ai_claude_code_opus_5_6_and_sonnet_5_6_are_available_and_resolve() {
+    let (_tmp, root) = layout();
+    for case in cases(&root) {
+        let configured = case.configured("claude-code");
+        let (scoped, _) = resolve_model_scope(&["claude-code/*".into()], &case.available());
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            assert_eq!(
+                case.available()
+                    .iter()
+                    .any(|m| m.provider == "claude-code" && m.id == id),
+                configured,
+                "{id}"
+            );
+            assert_eq!(scoped.iter().any(|s| s.model.id == id), configured, "{id}");
+            let resolved = case
+                .registry
+                .resolve_cli(Some("claude-code"), id, None, &|p| case.configured(p));
+            let model = resolved.model.unwrap_or_else(|| panic!("explicit {id} resolves"));
+            assert_eq!((model.id.as_str(), model.api.as_str()), (id, ai::claude_code::API));
+        }
+    }
+}
+
+#[test]
 fn ai_claude_code_provider_is_registered_last_like_typescript() {
     let ours: Vec<&str> = ai::models::builtin_providers().collect();
     let theirs: Vec<String> = serde_json::from_value(fixture()["providerOrder"].clone()).unwrap();
@@ -179,7 +253,10 @@ fn ai_claude_code_availability_matches_typescript() {
         let theirs: Vec<String> = serde_json::from_value(case.spec["available"].clone()).unwrap();
         let claude_code = |refs: &[String]| -> Vec<String> {
             refs.iter()
-                .filter(|r| r.starts_with("claude-code/") && *r != "claude-code/claude-fable-5-2")
+                .filter(|r| {
+                    r.strip_prefix("claude-code/")
+                        .is_some_and(|id| !RUST_ONLY.contains(&id))
+                })
                 .cloned()
                 .collect()
         };
@@ -283,7 +360,7 @@ fn ai_claude_code_scopes_and_initial_model_match_typescript() {
             let (scoped, diagnostics) = resolve_model_scope(&patterns, &available);
             let got: Vec<Value> = scoped
                 .iter()
-                .filter(|s| s.model.id != "claude-fable-5-2")
+                .filter(|s| !RUST_ONLY.contains(&s.model.id.as_str()))
                 .map(|s| json!({"model": format!("{}/{}", s.model.provider, s.model.id), "thinking": s.thinking_level}))
                 .collect();
             assert_eq!(Value::from(got), expected["models"], "{name}: {patterns:?}");

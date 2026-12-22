@@ -573,13 +573,12 @@ pub fn model_thinking_levels(settings: &Settings) -> Vec<(String, String)> {
         })
 }
 
-/// `modelThinkingLevels["<provider>/<model_id>"]`, falling back to `defaultThinkingLevel`.
-pub fn model_thinking_level(settings: &Settings, provider: &str, model_id: &str) -> Option<String> {
+/// `modelThinkingLevels["<provider>/<model_id>"]` alone.
+pub fn explicit_model_thinking_level(settings: &Settings, provider: &str, model_id: &str) -> Option<String> {
     settings
         .get("modelThinkingLevels")
         .and_then(|levels| levels.get(format!("{provider}/{model_id}")))
         .and_then(Value::as_str)
-        .or_else(|| settings.get("defaultThinkingLevel").and_then(Value::as_str))
         .map(str::to_string)
 }
 
