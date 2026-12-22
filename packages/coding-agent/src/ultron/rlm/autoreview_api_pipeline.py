@@ -1127,6 +1127,8 @@ class ReviewPipeline:
                 finder_models=self.cfg["finder_models"],
                 extra_guides=extra_guides,
                 scoped_diff=self._scoped_diff_text(),
+                title=_bounded(self.context.get("title"), TITLE_CHARS),
+                description=_bounded(self.context.get("description"), DESCRIPTION_CHARS),
                 cutoff=self.cfg["find_cutoff"],
                 clock=self.clock,
             )
