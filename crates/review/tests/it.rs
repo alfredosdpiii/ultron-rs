@@ -41,6 +41,8 @@ mod lessons;
 mod prepare_env;
 #[path = "promotion.rs"]
 mod promotion;
+#[path = "quota.rs"]
+mod quota;
 #[path = "repo_guide.rs"]
 mod repo_guide;
 #[path = "rereview.rs"]

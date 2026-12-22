@@ -559,6 +559,31 @@ fn blocks(finding: &EngineFinding, block_at: &str, fresh: Option<&FreshLines>) -
     at_or_above(finding.level(), block_at) && (finding.level() == "critical" || is_fresh(finding, fresh))
 }
 
+pub const QUOTA_EXHAUSTED_BODY: &str = "ultron is dead";
+
+const CREDIT_HINT: &str = "(To continue on API credits";
+
+const QUOTA_MARKERS: [&str; 9] = [
+    "status 429",
+    "http 429",
+    "weekly limit",
+    "out of usage credits",
+    "usage limit reached",
+    "credits are exhausted",
+    "rate limit",
+    "quota exceeded",
+    "too many requests",
+];
+
+/// The engine stopped on a provider quota or rate limit: what it found is partial and uncalibrated.
+pub fn is_quota_exhausted(result: &EngineResult) -> bool {
+    (!result.complete || !result.incomplete.is_empty())
+        && result.incomplete.iter().any(|gap| {
+            let gap = gap.to_lowercase();
+            QUOTA_MARKERS.iter().any(|marker| gap.contains(marker))
+        })
+}
+
 /// The verdict of a first review of an open pull request the reviewer did not author.
 pub fn decide_verdict(result: &EngineResult, block_at: Option<&str>) -> Decision {
     decide_verdict_in(result, false, "open", block_at, None, None)
@@ -575,8 +600,26 @@ fn oversized(result: &EngineResult, max_pr_lines: Option<i64>) -> Option<String>
     })
 }
 
-/// [`decide_verdict`] of a re-review: findings outside `fresh` block only when critical.
+/// [`decide_verdict`] of a re-review: findings outside `fresh` block only when critical. A provider quota outage
+/// is a COMMENT whatever was found before it.
 pub fn decide_verdict_in(
+    result: &EngineResult,
+    self_authored: bool,
+    state: &str,
+    block_at: Option<&str>,
+    fresh: Option<&FreshLines>,
+    max_pr_lines: Option<i64>,
+) -> Decision {
+    if is_quota_exhausted(result) {
+        return Decision {
+            verdict: Verdict::Comment,
+            reason: QUOTA_EXHAUSTED_BODY.into(),
+        };
+    }
+    decide_verdict_on_findings(result, self_authored, state, block_at, fresh, max_pr_lines)
+}
+
+fn decide_verdict_on_findings(
     result: &EngineResult,
     self_authored: bool,
     state: &str,
@@ -984,6 +1027,7 @@ fn not_checked_section(result: &EngineResult) -> Option<String> {
         .take(MAX_NOT_CHECKED)
         .map(|gap| {
             let gap = jsrt::string::flatten(gap);
+            let gap = gap.split(CREDIT_HINT).next().unwrap_or(&gap).trim_end().to_string();
             gap.strip_suffix('.').map(str::to_string).unwrap_or(gap)
         })
         .collect();
@@ -1014,6 +1058,16 @@ fn join_body_sections(sections: Vec<String>, signature: bool) -> String {
 }
 
 pub fn plan_review(result: &EngineResult, options: &PlanOptions) -> ReviewPlan {
+    if is_quota_exhausted(result) {
+        return ReviewPlan {
+            verdict: Verdict::Comment,
+            event: Verdict::Comment.event(),
+            body: QUOTA_EXHAUSTED_BODY.into(),
+            comments: Vec::new(),
+            in_summary: Vec::new(),
+            over_cap: Vec::new(),
+        };
+    }
     let block_at = options.block_at.as_deref().unwrap_or(DEFAULT_BLOCK_AT);
     let max_comments = options.max_comments.unwrap_or(DEFAULT_MAX_COMMENTS).max(0) as usize;
     let fresh = options.fresh_lines.as_ref();

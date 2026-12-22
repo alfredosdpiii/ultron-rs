@@ -13,7 +13,7 @@ use crate::accounts::account_key;
 use crate::checkout::make_private_dir;
 use crate::github::{Error, GitHub, ReviewCommentInput, pull_key};
 use crate::ledger::{FateInput, fates_of};
-use crate::plan::{EngineResult, ReviewPlan, Verdict, without_inline};
+use crate::plan::{EngineResult, ReviewPlan, Verdict, is_quota_exhausted, without_inline};
 use crate::promotion::PromotionDelta;
 use crate::state::{PostedFinding, PullState, ReviewRecord, claim_hash, to_json_1};
 
@@ -444,6 +444,11 @@ pub(super) fn persist_review_state(
     })
 }
 
+/// A quota outage blocks nothing because it reviewed nothing, so it must not dismiss an earlier real request for changes.
+fn lifts_own_blocks(plan: &ReviewPlan, result: &EngineResult, state: &str, own_pull: bool) -> bool {
+    plan.verdict == Verdict::Comment && state == "open" && !own_pull && !is_quota_exhausted(result)
+}
+
 #[expect(clippy::too_many_arguments, reason = "internal post-review thread resolver")]
 pub(super) fn finalize_posted_threads(
     deps: &ReviewerDeps,
@@ -451,6 +456,7 @@ pub(super) fn finalize_posted_threads(
     prepared: &Prepared,
     saved: &PullState,
     plan: &ReviewPlan,
+    result: &EngineResult,
     statuses: &[EarlierStatus],
     state: &str,
     me: &str,
@@ -461,7 +467,7 @@ pub(super) fn finalize_posted_threads(
     }
     let r = &prepared.candidate.pull;
     let head = &prepared.pull.head_sha;
-    if plan.verdict == Verdict::Comment && state == "open" && prepared.pull.author.to_lowercase() != me {
+    if lifts_own_blocks(plan, result, state, prepared.pull.author.to_lowercase() == me) {
         lift_own_blocks(deps, github, r, me, head, name);
     }
     let mut resolved = Vec::new();
@@ -476,4 +482,38 @@ pub(super) fn finalize_posted_threads(
         }
     }
     resolved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(verdict: Verdict) -> ReviewPlan {
+        ReviewPlan {
+            verdict,
+            event: verdict.event(),
+            body: String::new(),
+            comments: Vec::new(),
+            in_summary: Vec::new(),
+            over_cap: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_quota_outage_does_not_lift_earlier_requests_for_changes() {
+        let quota = EngineResult {
+            incomplete: vec!["status 429".into()],
+            ..EngineResult::default()
+        };
+        let done = EngineResult {
+            complete: true,
+            ..EngineResult::default()
+        };
+        let comment = plan(Verdict::Comment);
+        assert!(!lifts_own_blocks(&comment, &quota, "open", false));
+        assert!(lifts_own_blocks(&comment, &done, "open", false));
+        assert!(!lifts_own_blocks(&comment, &done, "closed", false));
+        assert!(!lifts_own_blocks(&comment, &done, "open", true));
+        assert!(!lifts_own_blocks(&plan(Verdict::RequestChanges), &done, "open", false));
+    }
 }

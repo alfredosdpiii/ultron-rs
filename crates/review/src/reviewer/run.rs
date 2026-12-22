@@ -492,7 +492,7 @@ fn publish_and_record(
         reviewed_at_ms,
         ack_to_post_ms,
     )?;
-    let resolved = finalize_posted_threads(deps, github, prepared, saved, &plan, &statuses, state, me, name);
+    let resolved = finalize_posted_threads(deps, github, prepared, saved, &plan, result, &statuses, state, me, name);
     log_review_done(
         deps,
         prepared,
