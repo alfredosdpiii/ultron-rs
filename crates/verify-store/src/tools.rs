@@ -148,6 +148,13 @@ pub const QUINT: ToolSpec = ToolSpec {
     npx_package: Some("@informalsystems/quint"),
 };
 
+pub const TLA_PY: ToolSpec = ToolSpec {
+    binary: "tla-py",
+    mise_packages: &[],
+    uvx_package: Some("tla-python"),
+    npx_package: None,
+};
+
 pub const TLA_TS: ToolSpec = ToolSpec {
     binary: "tla",
     mise_packages: &[],

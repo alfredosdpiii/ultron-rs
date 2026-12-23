@@ -585,8 +585,8 @@ fn bundled_rigor_and_core_playbooks_wire_all_verification_gates() {
         );
         if matches!(label, "SKILL.md" | "feature.md" | "opening-a-pr.md") {
             assert!(
-                lower.contains("tla-ts") && lower.contains("lynx"),
-                "{label} must wire TLA-ts (TS) and Lynx/Lean 4 (Elixir/Phoenix)"
+                lower.contains("tla-ts") && lower.contains("tla-py") && lower.contains("lynx"),
+                "{label} must wire TLA-ts (TS), tla-py (Python) and Lynx/Lean 4 (Elixir/Phoenix)"
             );
         }
         if label == "fuzzing.md" {

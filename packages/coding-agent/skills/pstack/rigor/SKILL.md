@@ -64,11 +64,12 @@ choice it changed. Cite only principles whose leaf you read this session.
 - Long or unattended work → `../show-me-your-work/SKILL.md`.
 - A change to a state machine, retry/lock path, race, auth/policy boundary, parser, or durable transition → run
   `ultron verify formal` and write the language-matched model/proof in `~/.ultron/verify/<repo-id>/formal/`:
-  **TLA-ts** (`npx tla *.tla.ts`, `formal/tla-ts/`) for TypeScript/JS, **Lynx** (embedded Lean 4 proofs via
+  **TLA-ts** (`npx tla *.tla.ts`, `formal/tla-ts/`) for TypeScript/JS, **tla-py** (`tla-py *.py` / `uvx --from tla-python tla-py`,
+  `formal/tla-py/`) for Python, **Lynx** (embedded Lean 4 proofs via
   `mix test --only laws`, `formal/lynx/`) for Elixir/Phoenix/Erlang, or **TLA+/Quint** (`everystate` / `quint run`,
   `formal/tla/` or `formal/quint/`) for other languages (skip the `statechart` visual wrapper unless a chart was
   explicitly asked for) per `../create-formal-verification-skill/SKILL.md`. Whenever a repo already has formal specs or
-  a formal verify skill (`specs/`, `*.tla`, `*.tla.ts`, `*.qnt`, `test/laws/`, `.agents/skills/verify-formal-*`), also run
+  a formal verify skill (`specs/`, `*.tla`, `*.tla.ts`, `*.tla.py`, `*.qnt`, `test/laws/`, `.agents/skills/verify-formal-*`), also run
   `../maintain-formal-verification-skill/SKILL.md` to keep models true to the code (never weakening properties;
   reporting `in sync` | `updated` | `bug` | `blocked`).
 - Every code change → run generative verification (`playbooks/fuzzing.md`):

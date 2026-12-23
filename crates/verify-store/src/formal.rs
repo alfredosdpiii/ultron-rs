@@ -1,7 +1,7 @@
-//! Diff-triggered formal verification runner (`everystate`/TLA+, TLA-ts, Quint, Lynx/Lean 4 for Elixir, Z3Py, Alloy 6, Kani, Lean 4).
+//! Diff-triggered formal verification runner (`everystate`/TLA+, TLA-ts, tla-py, Quint, Lynx/Lean 4 for Elixir, Z3Py, Alloy 6, Kani, Lean 4).
 
 use crate::repo_id::StorePaths;
-use crate::tools::{CARGO_ANNEAL, EVERYSTATE, QUINT, TLA_TS, find_mise_node_binary, on_path, resolve_tool};
+use crate::tools::{CARGO_ANNEAL, EVERYSTATE, QUINT, TLA_PY, TLA_TS, find_mise_node_binary, on_path, resolve_tool};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,8 @@ pub struct FormalSpecEntry {
     pub invariant: Option<String>,
     #[serde(default)]
     pub watch_prefixes: Vec<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -331,6 +333,80 @@ fn run_tla_ts(
     check_exit("tla-ts", &output)
 }
 
+/// Arguments for `tla-py`. Python models reject `-config`, `-inv` and `-metadir`, so the config is only passed for `.tla` specs.
+pub fn build_tla_py_args(spec_path: &Path, cfg_path: Option<&Path>, extra_args: &[String]) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(cfg) = cfg_path
+        && spec_path.extension().is_none_or(|ext| ext != "py")
+    {
+        args.push("-config".to_string());
+        args.push(cfg.to_string_lossy().to_string());
+    }
+    args.extend(extra_args.iter().cloned());
+    args.push(spec_path.to_string_lossy().to_string());
+    args
+}
+
+/// Prefer a repo-local virtualenv binary so the model imports the project's installed dependencies.
+pub fn find_venv_binary(repo_root: &Path, name: &str) -> Option<PathBuf> {
+    [".venv", "venv"]
+        .iter()
+        .map(|dir| repo_root.join(dir).join("bin").join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// `PYTHONPATH` that lets a store-hosted model import the repo's own modules.
+pub fn build_tla_py_pythonpath(
+    repo_root: &Path,
+    spec_path: &Path,
+    existing: Option<&std::ffi::OsStr>,
+) -> std::ffi::OsString {
+    let mut entries = vec![repo_root.to_path_buf()];
+    let src = repo_root.join("src");
+    if src.is_dir() {
+        entries.push(src);
+    }
+    entries.extend(spec_path.parent().map(Path::to_path_buf));
+    if let Some(existing) = existing {
+        entries.extend(std::env::split_paths(existing));
+    }
+    let mut seen = BTreeSet::new();
+    entries.retain(|entry| seen.insert(entry.clone()));
+    std::env::join_paths(&entries).unwrap_or_else(|_| {
+        entries
+            .iter()
+            .map(|entry| entry.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(":")
+            .into()
+    })
+}
+
+fn run_tla_py(
+    spec_path: &Path,
+    cfg_path: Option<&Path>,
+    extra_args: &[String],
+    repo_root: &Path,
+) -> Result<(), String> {
+    let workdir = spec_path.parent().unwrap_or(repo_root);
+    let args = build_tla_py_args(spec_path, cfg_path, extra_args);
+    let mut cmd = if let Some(bin) = find_venv_binary(repo_root, "tla-py") {
+        let mut proc_cmd = Command::new(bin);
+        proc_cmd.args(&args).current_dir(workdir).stdin(Stdio::null());
+        proc_cmd
+    } else if let Some(cmd_spec) = resolve_tool(&TLA_PY) {
+        cmd_spec.command(&args, workdir)
+    } else {
+        return Err("tla-py not installed and uvx unavailable".to_string());
+    };
+    cmd.env("TARGET_REPO_ROOT", repo_root).env("NO_COLOR", "1").env(
+        "PYTHONPATH",
+        build_tla_py_pythonpath(repo_root, spec_path, std::env::var_os("PYTHONPATH").as_deref()),
+    );
+    let output = cmd.output().map_err(|err| format!("spawn tla-py: {err}"))?;
+    check_exit("tla-py", &output)
+}
+
 /// Resolved command invocation for a Lynx (Elixir/Erlang + embedded Lean 4) proof target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LynxInvocation {
@@ -419,6 +495,11 @@ fn is_ts_js_path(path: &str) -> bool {
         .any(|ext| path.ends_with(ext))
 }
 
+fn is_python_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.ends_with(".py") || path.ends_with(".pyi") || ["pyproject.toml", "requirements.txt", "uv.lock"].contains(&name)
+}
+
 fn is_elixir_path(path: &str) -> bool {
     path == "mix.exs"
         || path.ends_with("/mix.exs")
@@ -440,6 +521,26 @@ pub fn discover_unregistered_tla_ts(paths: &StorePaths, registered: &BTreeSet<Pa
                 && p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.ends_with(".tla.ts"))
+                && !registered.contains(p)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Auto-discover unregistered `*.py` models in `<store>/formal/tla-py/`; `_`-prefixed files are helpers.
+pub fn discover_unregistered_tla_py(paths: &StorePaths, registered: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(&paths.formal_tla_py) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".py") && !n.starts_with('_'))
                 && !registered.contains(p)
         })
         .collect();
@@ -469,7 +570,7 @@ pub fn discover_unregistered_lynx(paths: &StorePaths, registered: &BTreeSet<Path
 }
 
 /// Run all impacted formal specs declared in `<store>/formal/manifest.toml`, plus any drop-in
-/// `formal/tla-ts/*.tla.ts` (for TS/JS diffs) and `formal/lynx/` harnesses (for Elixir/Phoenix diffs).
+/// `formal/tla-ts/*.tla.ts` (for TS/JS diffs), `formal/tla-py/*.py` (for Python diffs) and `formal/lynx/` harnesses (for Elixir/Phoenix diffs).
 pub fn run_formal_gate(repo_root: &Path, paths: &StorePaths, changed_files: &[String]) -> FormalOutcome {
     let mut outcome = FormalOutcome::default();
     let mut registered_paths = BTreeSet::new();
@@ -511,6 +612,9 @@ pub fn run_formal_gate(repo_root: &Path, paths: &StorePaths, changed_files: &[St
                     repo_root,
                     &paths.cache,
                 ),
+                "tla-py" | "tlapy" | "tla-python" => {
+                    run_tla_py(&spec_path, cfg_path.as_deref(), &entry.args, repo_root)
+                }
                 "quint" | "qnt" => run_quint(&spec_path, entry.invariant.as_deref(), &paths.cache),
                 "lynx" | "elixir-lean" | "lean-elixir" => run_lynx(&spec_path, repo_root, &paths.cache),
                 "conform" | "everystate-conform" => {
@@ -559,6 +663,21 @@ pub fn run_formal_gate(repo_root: &Path, paths: &StorePaths, changed_files: &[St
                 .unwrap_or("lynx")
                 .to_string();
             match run_lynx(&spec_path, repo_root, &paths.cache) {
+                Ok(()) => outcome.passed.push(label),
+                Err(err) => outcome.blocking.push(format!("verify/formal ({label}): {err}")),
+            }
+        }
+    }
+
+    let py_changed = changed_files.is_empty() || changed_files.iter().any(|f| is_python_path(f));
+    if py_changed {
+        for spec_path in discover_unregistered_tla_py(paths, &registered_paths) {
+            let label = spec_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("tla-py")
+                .to_string();
+            match run_tla_py(&spec_path, None, &[], repo_root) {
                 Ok(()) => outcome.passed.push(label),
                 Err(err) => outcome.blocking.push(format!("verify/formal ({label}): {err}")),
             }

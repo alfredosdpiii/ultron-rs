@@ -17,7 +17,7 @@ Subcommands:
   gate [--base <ref>] [--json]   Run all verification gates (codemods, deadcode, formal, pbt, ui-fuzz, mutate, rule-evals)
   codemods [--apply]             Run ast-grep codemods from <store>/codemods/sgconfig.yml
   deadcode                       Run full-repo dead-code & dead-export ratchet
-  formal [--base <ref>]          Run impacted TLA+/TLA-ts/Quint/Lynx/Z3/Alloy/Kani/Lean specs
+  formal [--base <ref>]          Run impacted TLA+/TLA-ts/tla-py/Quint/Lynx/Z3/Alloy/Kani/Lean specs
   pbt [--replay <tpbt1_...> <target>]  Run persistent PBT/MBT suites (incl. Tear) or replay a Tear token
   ui-fuzz [--base <ref>] [--reproduce <target> | --shrink <target>] [--trace <file>] [--json]  Run Bombadil UI fuzzing or reproduce/shrink a trace
   contracts [--base <ref>]       Run OpenAPI breaking checks (oasdiff) & contract/golden tests
@@ -295,6 +295,7 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
                     "repo_id": store.repo_id,
                     "store_root": store.paths.root,
                     "formal_tla_ts": store.paths.formal_tla_ts,
+                    "formal_tla_py": store.paths.formal_tla_py,
                     "formal_quint": store.paths.formal_quint,
                     "formal_lynx": store.paths.formal_lynx,
                     "pbt_tear": store.paths.pbt_tear,

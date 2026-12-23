@@ -265,6 +265,12 @@ class PstackVerifyRegressionTests(unittest.TestCase):
             self.assertEqual(len(summary["lanes"]), 4)
             self.assertTrue(pstack_verify.check_verifier_receipt(repo, "HEAD")["ok"])
 
+    def test_verify_fuzz_formal_lane_wires_language_matched_formal_tools(self) -> None:
+        lanes = dict(pstack_verify.verify_swarm_lane_specs("HEAD", Path("/repo"), None, []))
+        brief = lanes["verify-fuzz-formal"]
+        for needle in ("tla-py", "tla-ts", "lynx", "ultron verify formal", "*.tla.py"):
+            self.assertIn(needle, brief)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,8 @@ use verify_store::contracts::is_openapi_spec;
 use verify_store::deadcode::{parse_elixir_unused, ratchet_symbols};
 use verify_store::detect::{Archetype, Language, detect_repo_profile};
 use verify_store::formal::{
-    FormalSpecEntry, LynxInvocation, build_tla_ts_args, discover_unregistered_lynx, discover_unregistered_tla_ts,
+    FormalSpecEntry, LynxInvocation, build_tla_py_args, build_tla_py_pythonpath, build_tla_ts_args,
+    discover_unregistered_lynx, discover_unregistered_tla_py, discover_unregistered_tla_ts, find_venv_binary,
     parse_alloy_receipt, resolve_lynx_invocation, spec_matches_diff,
 };
 use verify_store::hermetic::build_bwrap_args;
@@ -23,7 +24,8 @@ use verify_store::replay::{normalize_replay_output, run_replay_gate};
 use verify_store::repo_id::{canonicalize_remote_url, repo_id_for};
 use verify_store::rule_evals::{evaluate_ab_regression, is_rule_or_skill_file, run_rule_eval_gate};
 use verify_store::tools::{
-    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, QUINT, ResolvedCommand, SKYLOS, TEAR, TLA_TS, resolve_with,
+    AST_GREP, BOMBADIL, CARGO_ANNEAL, EVERYSTATE, OASDIFF, QUINT, ResolvedCommand, SKYLOS, TEAR, TLA_PY, TLA_TS,
+    resolve_with,
 };
 use verify_store::ui_fuzz::{
     BombadilExitClass, UiFuzzDriver, UiFuzzRunRecord, UiFuzzTarget, build_shrink_args, build_test_args,
@@ -118,6 +120,7 @@ fn worktrees_share_same_repo_id_and_store_layout() {
     let store = VerifyStore::open_in(store_base.path(), main_repo.path()).unwrap();
     assert!(store.paths.formal_tla.is_dir());
     assert!(store.paths.formal_tla_ts.is_dir());
+    assert!(store.paths.formal_tla_py.is_dir());
     assert!(store.paths.formal_quint.is_dir());
     assert!(store.paths.formal_lynx.is_dir());
     assert!(store.paths.formal_smt.is_dir());
@@ -240,6 +243,7 @@ fn formal_spec_diff_matching_and_rule_eval_frontmatter() {
         trace: None,
         invariant: None,
         watch_prefixes: vec!["crates/host/".into()],
+        args: Vec::new(),
     };
     assert!(spec_matches_diff(&entry, &["crates/host/src/leases.rs".into()]));
     assert!(!spec_matches_diff(&entry, &["crates/tui/src/lib.rs".into()]));
@@ -1028,4 +1032,148 @@ fn tla_ts_and_lynx_formal_verification_support() {
     let unrelated = verify_store::formal::run_formal_gate(repo.path(), &store.paths, &["README.md".to_string()]);
     assert!(unrelated.blocking.is_empty());
     assert!(unrelated.passed.is_empty());
+}
+
+#[test]
+fn tla_py_resolution_args_pythonpath_and_discovery() {
+    let direct = resolve_with(&TLA_PY, |bin| (bin == "tla-py").then(|| "/opt/bin/tla-py".to_string())).unwrap();
+    assert_eq!(
+        direct,
+        ResolvedCommand {
+            program: "/opt/bin/tla-py".to_string(),
+            prefix_args: Vec::new(),
+        }
+    );
+    let via_uvx = resolve_with(&TLA_PY, |bin| (bin == "uvx").then(|| "/usr/bin/uvx".to_string())).unwrap();
+    assert_eq!(
+        via_uvx,
+        ResolvedCommand {
+            program: "/usr/bin/uvx".to_string(),
+            prefix_args: ["--from", "tla-python", "tla-py"].map(String::from).to_vec(),
+        }
+    );
+
+    let py = Path::new("/store/formal/tla-py/bank.py");
+    let tla = Path::new("/store/formal/tla/bank.tla");
+    let cfg = Path::new("/store/formal/tla/bank.cfg");
+    let extra = vec!["--crashes".to_string(), "1".to_string()];
+    assert_eq!(
+        build_tla_py_args(py, Some(cfg), &extra),
+        vec![
+            "--crashes".to_string(),
+            "1".to_string(),
+            py.to_string_lossy().to_string()
+        ]
+    );
+    assert_eq!(
+        build_tla_py_args(tla, Some(cfg), &[]),
+        vec![
+            "-config".to_string(),
+            cfg.to_string_lossy().to_string(),
+            tla.to_string_lossy().to_string()
+        ]
+    );
+
+    let repo = tempfile::tempdir().unwrap();
+    assert_eq!(find_venv_binary(repo.path(), "tla-py"), None);
+    let plain = repo.path().join("venv/bin");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("tla-py"), "").unwrap();
+    assert_eq!(find_venv_binary(repo.path(), "tla-py"), Some(plain.join("tla-py")));
+    let dotted = repo.path().join(".venv/bin");
+    std::fs::create_dir_all(&dotted).unwrap();
+    std::fs::write(dotted.join("tla-py"), "").unwrap();
+    assert_eq!(find_venv_binary(repo.path(), "tla-py"), Some(dotted.join("tla-py")));
+
+    let spec = repo.path().join("store/bank.py");
+    let existing = std::env::join_paths([Path::new("/already"), repo.path()]).unwrap();
+    let without_src = build_tla_py_pythonpath(repo.path(), &spec, Some(&existing));
+    assert_eq!(
+        std::env::split_paths(&without_src).collect::<Vec<_>>(),
+        vec![repo.path().to_path_buf(), repo.path().join("store"), "/already".into()]
+    );
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    let with_src = build_tla_py_pythonpath(repo.path(), &spec, None);
+    assert_eq!(
+        std::env::split_paths(&with_src).collect::<Vec<_>>(),
+        vec![
+            repo.path().to_path_buf(),
+            repo.path().join("src"),
+            repo.path().join("store")
+        ]
+    );
+
+    let store_base = tempfile::tempdir().unwrap();
+    let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
+    let dir = &store.paths.formal_tla_py;
+    for name in ["bank.py", "lock.tla.py", "_helpers.py", "__init__.py", "notes.txt"] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    let mut registered = BTreeSet::new();
+    assert_eq!(
+        discover_unregistered_tla_py(&store.paths, &registered),
+        vec![dir.join("bank.py"), dir.join("lock.tla.py")]
+    );
+    registered.insert(dir.join("bank.py"));
+    assert_eq!(
+        discover_unregistered_tla_py(&store.paths, &registered),
+        vec![dir.join("lock.tla.py")]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn tla_py_gate_runs_venv_binary_with_environment_and_blocks_violations() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = tempfile::tempdir().unwrap();
+    let store_base = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    let bin_dir = repo.path().join(".venv/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let log = store_base.path().join("tla-py.log");
+    let fake = bin_dir.join("tla-py");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$TARGET_REPO_ROOT\" \"$PYTHONPATH\" \"$NO_COLOR\" \"$*\" >> '{}'\nif grep -q VIOLATE \"$TARGET_REPO_ROOT/src/app.py\"; then echo 'invariant broken' >&2; exit 12; fi\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(repo.path().join("src/app.py"), "OK = True\n").unwrap();
+
+    let store = VerifyStore::open_in(store_base.path(), repo.path()).unwrap();
+    let spec = store.paths.formal_tla_py.join("bank.py");
+    std::fs::write(&spec, "").unwrap();
+    std::fs::write(
+        &store.paths.formal_manifest,
+        "[[spec]]\nname = \"bank-crash\"\ntool = \"tla-py\"\npath = \"tla-py/bank.py\"\nargs = [\"--crashes\", \"1\"]\nwatch_prefixes = [\"src/\"]\n",
+    )
+    .unwrap();
+
+    let unrelated = verify_store::formal::run_formal_gate(repo.path(), &store.paths, &["README.md".to_string()]);
+    assert!(unrelated.blocking.is_empty() && unrelated.passed.is_empty());
+    assert!(!log.exists(), "tla-py must not run for unrelated diffs");
+
+    let outcome = verify_store::formal::run_formal_gate(repo.path(), &store.paths, &["src/app.py".to_string()]);
+    assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+    assert_eq!(outcome.passed, vec!["bank-crash".to_string()]);
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let fields: Vec<&str> = logged.trim().split('|').collect();
+    assert_eq!(fields[0], repo.path().to_string_lossy());
+    assert!(fields[1].starts_with(&format!("{}:{}/src", repo.path().display(), repo.path().display())));
+    assert_eq!(fields[2], "1");
+    assert_eq!(fields[3], format!("--crashes 1 {}", spec.display()));
+
+    std::fs::write(repo.path().join("src/app.py"), "VIOLATE = True\n").unwrap();
+    let broken = verify_store::formal::run_formal_gate(repo.path(), &store.paths, &["src/app.py".to_string()]);
+    assert!(broken.passed.is_empty());
+    assert_eq!(broken.blocking.len(), 1);
+    assert!(
+        broken.blocking[0].contains("tla-py exited 12 (invariant broken)"),
+        "{:?}",
+        broken.blocking
+    );
 }

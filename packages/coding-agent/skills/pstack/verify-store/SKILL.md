@@ -1,6 +1,6 @@
 ---
 name: verify-store
-description: Populate and run Ultron's external per-repo verification store (~/.ultron/verify/<repo-id>/) for formal specs (TLA+/TLA-ts/Quint/Lynx+Lean/Z3/Alloy/Kani/Lean), persistent PBT/model-based tests, STITCH++ fuzzing, AST codemods, dead-code ratchets, and rule evals without dirtying the target repo.
+description: Populate and run Ultron's external per-repo verification store (~/.ultron/verify/<repo-id>/) for formal specs (TLA+/TLA-ts/tla-py/Quint/Lynx+Lean/Z3/Alloy/Kani/Lean), persistent PBT/model-based tests, STITCH++ fuzzing, AST codemods, dead-code ratchets, and rule evals without dirtying the target repo.
 ---
 
 # External Per-Repo Verification Store
@@ -15,6 +15,7 @@ Run `ultron verify init` (or `ultron verify status`) in any repository to print 
 |---|---|---|
 | **TLA+ / `everystate` specs** | `formal/tla/*.tla` + register in `formal/manifest.toml` (`tool = "tla"`, `watch_prefixes = [...]`) | Automatically on `ultron verify formal` and `gh pr create` when watched files change |
 | **TLA-ts (TypeScript / JS)** | `formal/tla-ts/*.tla.ts` (auto-discovered on TS/JS diffs, or register `tool = "tla-ts"`) | Runs `npx tla <file.tla.ts>` (`https://www.tla-ts.com/llms.txt`) with `TARGET_REPO_ROOT` set; imports real TS code under test |
+| **tla-py (Python)** | `formal/tla-py/*.py` (auto-discovered on Python diffs, or register `tool = "tla-py"`) | Runs `tla-py <file.py>` / `uvx --from tla-python tla-py` (`https://theexperiencecompany.github.io/tla-py/llms.txt`) with `TARGET_REPO_ROOT` and `PYTHONPATH` set; imports real Python code under test |
 | **Quint specs** | `formal/quint/*.qnt` + register in `formal/manifest.toml` (`tool = "quint"`, `invariant = "..."`) | Runs `quint run` (and ephemeral Quint runs automatically in `autoreview`) |
 | **Lynx (Elixir / Phoenix + Lean 4)** | `formal/lynx/` (external Mix project with `path:` dep, `Mix.install` `.exs`, or repo `test/laws/*_test.exs`; auto-discovered on Elixir diffs or `tool = "lynx"`) | Runs `mix test --only laws` / `mix test <file>` / `elixir <file>` (`josevalim/lynx` embedded Lean 4 proofs) with `TARGET_REPO_ROOT` set |
 | **Trace conformance** | `formal/manifest.toml` (`tool = "conform"`, `trace = "trace.ndjson"`) | Runs `everystate conform` against recorded runtime traces in `cache/` |
@@ -32,6 +33,7 @@ Run `ultron verify init` (or `ultron verify status`) in any repository to print 
 
 ## When to add specs or harnesses
 - **TypeScript / JS state machines, races, classes, async flows:** add a separate `[name].tla.ts` model under `formal/tla-ts/` importing the real TS code under test (`npx tla <file.tla.ts>`, docs: `https://www.tla-ts.com/llms.txt`).
+- **Python state machines, async code, Redis/I/O fault interleavings:** add a `[name].py` model under `formal/tla-py/` importing the real Python code (`tla.bind`, `tla.environment`, `tla.state`; check crashes with `--crashes`, replay counterexamples with `--replay`; docs: `https://theexperiencecompany.github.io/tla-py/llms.txt`).
 - **Elixir / Phoenix / Erlang laws, codecs, concurrent processes, GenServers:** add Lynx embedded Lean 4 proofs (`use Lynx.Case`, `laws`, `server_law`, `unbounded_server_law`) under `formal/lynx/` (external Mix harness with `path:` dep or `Mix.install` `.exs` so target `mix.exs`/`mix.lock` stay untouched, or `tool = "lynx"` pointing to `test/laws/*_test.exs`).
 - **Other languages' state machines, retries, locks, leases, queues:** add a TLA+ spec under `formal/tla/` (or Quint spec under `formal/quint/`) and a `watch_prefixes` entry in `formal/manifest.toml`.
 - **RBAC/ABAC, pricing, quotas, routing rules:** add a Z3Py script under `formal/smt/` that reads the target repo's live config via `os.environ["TARGET_REPO_ROOT"]`.
