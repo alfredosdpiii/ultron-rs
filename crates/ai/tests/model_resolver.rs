@@ -31,17 +31,23 @@ fn lists(fixture: &Value) -> HashMap<String, Vec<Model>> {
     lists
 }
 
-/// Anthropic models the Rust catalog added after the frozen TypeScript recording; the last test below covers them.
-const RUST_ONLY_ANTHROPIC: &[&str] = &["claude-opus-5-6", "claude-sonnet-5-6"];
+/// Models, as (provider, id), the Rust catalog added after the frozen TypeScript recording; the last tests below cover
+/// them.
+const RUST_ONLY_MODELS: &[(&str, &str)] = &[
+    ("anthropic", "claude-opus-5-6"),
+    ("anthropic", "claude-sonnet-5-6"),
+    ("openai-codex", "gpt-6.2-astra"),
+    ("openai-codex", "gpt-6.3-astra"),
+];
 
 /// Every built-in model, providers in catalog order, without Rust-only providers absent from the frozen TypeScript
 /// fixture (`claude-code` and `subq`; tests/claude_code_provider.rs and tests/subq_provider.rs cover them) and
-/// without [`RUST_ONLY_ANTHROPIC`].
+/// without [`RUST_ONLY_MODELS`].
 fn catalog() -> Vec<Model> {
     ai::models::builtin_providers()
         .filter(|p| *p != ai::claude_code::PROVIDER && *p != "subq")
         .flat_map(ai::models::builtin_models)
-        .filter(|m| !(m.provider == "anthropic" && RUST_ONLY_ANTHROPIC.contains(&m.id.as_str())))
+        .filter(|m| !RUST_ONLY_MODELS.contains(&(m.provider.as_str(), m.id.as_str())))
         .cloned()
         .collect()
 }
@@ -251,4 +257,34 @@ fn ai_model_resolver_resolves_opus_5_6_and_sonnet_5_6_from_the_full_catalog() {
     assert!(diagnostics.is_empty());
     let refs: Vec<String> = scoped.iter().map(|s| reference(&s.model)).collect();
     assert_eq!(refs, ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"]);
+}
+
+#[test]
+fn ai_resolves_codex_astra() {
+    let all: Vec<Model> = ai::models::builtin_providers()
+        .flat_map(ai::models::builtin_models)
+        .cloned()
+        .collect();
+    let base = ai::models::builtin_model("openai-codex", "gpt-6-astra").unwrap();
+    assert_eq!(base.api, "openai-codex-responses");
+    for (id, name) in [("gpt-6.2-astra", "GPT-6.2 Astra"), ("gpt-6.3-astra", "GPT-6.3 Astra")] {
+        let pattern = format!("openai-codex/{id}");
+        for (pattern, level) in [(pattern.clone(), None), (format!("{pattern}:high"), Some("high"))] {
+            let parsed = parse_model_pattern(&pattern, &all, false);
+            assert_eq!(parsed.warning, None, "{pattern}");
+            assert_eq!(parsed.thinking_level.as_deref(), level, "{pattern}");
+            let model = parsed.model.unwrap_or_else(|| panic!("{pattern} resolves"));
+            // Each entry is the GPT-6 Astra entry under its own id and name.
+            let mut expected = serde_json::to_value(base).unwrap();
+            expected["id"] = json!(id);
+            expected["name"] = json!(name);
+            assert_eq!(serde_json::to_value(&model).unwrap(), expected, "{pattern}");
+        }
+    }
+    let unchanged = parse_model_pattern("openai-codex/gpt-6-astra", &all, false);
+    assert_eq!(
+        unchanged.model.as_ref(),
+        Some(base),
+        "the GPT-6 Astra reference keeps its own entry"
+    );
 }
