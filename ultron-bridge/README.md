@@ -4,6 +4,8 @@ Ask Grok Bot or OpenAI Dot "Where did we leave Minotaur?" and get the last decis
 
 It has been tested only with local stand-ins for the OAuth issuer, Grok and Dot. No account is connected, and both client files ship disabled.
 
+That is the default mode. [Live workstation mode](#live-workstation-mode) is a separate choice with wider access.
+
 ## What decides an answer
 
 A caller gets project data only when all of these hold on that call:
@@ -72,10 +74,32 @@ The fork is a named, idle copy of the session. It receives no prompt, so nothing
 
 Continue is refused. Ultron's `agent_settled` event carries no request ID, so during a simultaneous desktop turn the bridge could not tell whose result it had.
 
+## Live workstation mode
+
+`--live` replaces the snapshot tools with live ones:
+
+```sh
+uv run python server.py --client ~/.config/ultron-bridge/grok.toml --live
+```
+
+| Tool | What it does |
+| --- | --- |
+| `observe_workstream` | Lists open terminals, Ultron instances, recent sessions and recent jobs. `project` filters the terminals. |
+| `read_terminal` | Reads the last 1 to 300 lines of one terminal. |
+| `ask_ultron` | Starts Ultron on a prompt in a directory and waits up to 25 seconds for the result. |
+| `check_job` | Reads one job's state and output, or lists the last ten jobs. |
+
+Every call still needs a valid ES256 token for an enabled client. Nothing else is checked: there are no snapshots, grants, pairing codes or approvals. Any conversation of that client can read your terminals and have Ultron change files and run commands as you, so enable only a client you trust with that.
+
+The tools run `hc`, `ultron` and `ultron-s`, looked up in `~/.local/bin`, `~/.cargo/bin` and then `PATH`. If one fails, `observe_workstream` names it in `errors` and returns the rest. Job records and output are kept in `jobs/` in the state directory, readable only by you, until you delete them. After a server restart, a job that was still running is reported as failed, although its process may still be working.
+
+`--live` cannot be combined with `--allow-tasks`.
+
 ## Undo
 
 - One client: `revoke` its grants, or set `enabled = false` and restart the server.
 - All reads: stop the server.
+- Live tools: restart the server without `--live`. Ultron jobs already started may keep running.
 - Forks: restart the server without `--allow-tasks`. Keep the receipts for `reconcile`.
 
 ## Test

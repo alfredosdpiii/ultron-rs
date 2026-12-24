@@ -1,9 +1,10 @@
-"""Serves approved snapshots over MCP on the loopback interface."""
+"""Serves approved snapshots, or live workstation tools, over MCP on the loopback interface."""
 
 import argparse
+import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,6 +18,7 @@ from starlette.applications import Starlette
 
 from core.auth import ClientConfig, ClientTokens, http_app, load_clients, protected_server
 from core.dispatch import TaskRefused, TaskView, request_task, task_status
+from core.live import LiveWorkstation
 from core.observe import Answer, observe
 from core.records import RequestId
 from core.store import DEFAULT_STATE_DIR, Store
@@ -101,6 +103,65 @@ def create_app(
     return http_app(server, audience)
 
 
+def _add_live(server: MCPServer, tokens: ClientTokens, workstation: LiveWorkstation) -> None:
+    async def answer(
+        context: Context, tool: str, work: Callable[[], dict]
+    ) -> dict[str, object]:
+        principal = tokens.principal(context)
+        logger.info("tool=%s client=%s", tool, principal.client)
+        try:
+            return await asyncio.to_thread(work)
+        except ValueError as error:
+            raise ToolError(str(error)) from error
+
+    @server.tool(annotations=READ_ONLY)
+    async def observe_workstream(context: Context, project: Query = "") -> dict[str, object]:
+        """See what is happening on the workstation right now.
+
+        Returns open terminals, running Ultron instances, recent sessions and recent jobs.
+        `project` narrows matching_terminals by directory, title, agent or address; leave it
+        empty for everything. A source that failed is named in errors.
+        """
+        return await answer(context, "observe_workstream", lambda: workstation.observe(project))
+
+    @server.tool(annotations=READ_ONLY)
+    async def read_terminal(
+        context: Context, address: str, tail_lines: int = 80
+    ) -> dict[str, object]:
+        """Read the last lines (300 at most) of a terminal listed by observe_workstream."""
+        return await answer(
+            context, "read_terminal", lambda: workstation.read_terminal(address, tail_lines)
+        )
+
+    @server.tool()
+    async def ask_ultron(
+        context: Context, prompt: str, cwd: str | None = None, wait_seconds: int = 20
+    ) -> dict[str, object]:
+        """Give Ultron, the coding agent on the workstation, a task to carry out.
+
+        It starts at once in `cwd` (default: the home directory) and can change files and run
+        commands. If the status is still running after wait_seconds (25 at most), pass the
+        job_id to check_job.
+        """
+        return await answer(
+            context, "ask_ultron", lambda: workstation.start_job(prompt, cwd, wait_seconds)
+        )
+
+    @server.tool(annotations=READ_ONLY)
+    async def check_job(context: Context, job_id: str | None = None) -> dict[str, object]:
+        """Read the state and output of one ask_ultron job, or list the last ten jobs."""
+        return await answer(context, "check_job", lambda: workstation.get_job(job_id))
+
+
+def create_live_app(
+    state_dir: Path, clients: Sequence[ClientConfig], *, home: Path | None = None
+) -> Starlette:
+    server, tokens = protected_server("ultron-bridge", clients)
+    _add_live(server, tokens, LiveWorkstation(state_dir, home))
+    audience = next(client.audience for client in clients if client.enabled)
+    return http_app(server, audience)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -108,13 +169,19 @@ def main() -> None:
     )
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     parser.add_argument("--port", type=int, default=8791)
-    parser.add_argument("--allow-tasks", action="store_true", help="let clients ask for forks")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--allow-tasks", action="store_true", help="let clients ask for forks")
+    mode.add_argument(
+        "--live", action="store_true", help="serve live tools, which can run Ultron"
+    )
     options = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
-    app = create_app(
-        Store.open(options.state_dir), load_clients(options.client), options.allow_tasks
-    )
+    clients = load_clients(options.client)
+    if options.live:
+        app = create_live_app(options.state_dir, clients)
+    else:
+        app = create_app(Store.open(options.state_dir), clients, options.allow_tasks)
     uvicorn.run(app, host="127.0.0.1", port=options.port, access_log=False)
 
 

@@ -28,5 +28,6 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "UP", "B", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
+"core/live.py" = ["S603", "S607"]
 "core/runner.py" = ["S603"]
 "tests/*" = ["S101", "S603", "S311"]
