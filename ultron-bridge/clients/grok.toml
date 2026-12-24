@@ -1,0 +1,13 @@
+# Copy this file outside the repository, fill in the values and set enabled = true.
+# It holds no secret: the OAuth client secret, if there is one, stays with Grok and the issuer.
+name = "grok"
+enabled = false
+
+issuer = "https://issuer.example"
+jwks_url = "https://issuer.example/.well-known/jwks.json"
+audience = "https://bridge.example/mcp"
+client_id = "ultron-bridge-grok"
+subject = "replace-with-your-subject"
+
+# Grok Bot sends this with every tool call: https://docs.grok.com/grok-bot/mcp.md
+conversation_key = "gen_ai.conversation.id"

@@ -1,0 +1,13 @@
+# Copy this file outside the repository, fill in the values and set enabled = true.
+# It must not share its client_id or its grants with grok.toml.
+name = "dot"
+enabled = false
+
+issuer = "https://issuer.example"
+jwks_url = "https://issuer.example/.well-known/jwks.json"
+audience = "https://bridge.example/mcp"
+client_id = "ultron-bridge-dot"
+subject = "replace-with-your-subject"
+
+# Without conversation_key every conversation gets example data. Add it only if the live probe in
+# probes/dot-compat.md shows that Dot sends a stable ID that differs between private and shared chats.
