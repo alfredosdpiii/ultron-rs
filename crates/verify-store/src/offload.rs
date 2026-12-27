@@ -1,9 +1,11 @@
 //! Diff-scoped mutation testing with automatic Tailscale Mac Mini SSH offload
 //! and local Tier-2 detached `git worktree` fallback.
 
+use crate::StepResult;
 use crate::detect::{Language, RepoProfile};
+use crate::mutmut::{mutmut_selectors, run_python_mutation};
 use crate::repo_id::StorePaths;
-use crate::tools::{CARGO_MUTANTS, GREMLINS, MUTMUT, STRYKER, on_path, resolve_tool};
+use crate::tools::{CARGO_MUTANTS, GREMLINS, STRYKER, on_path, resolve_tool};
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -171,15 +173,12 @@ pub fn remote_mutation_shell(lang: Language, base: &str, changed_files: &[String
             &format!("unleash --diff {base}"),
         )),
         Language::Python => {
-            let py_files: Vec<&str> = changed_files
-                .iter()
-                .map(String::as_str)
-                .filter(|path| path.ends_with(".py") && !path.contains("test"))
-                .collect();
-            if py_files.is_empty() {
+            let selectors = mutmut_selectors(changed_files);
+            if selectors.is_empty() {
                 return None;
             }
-            Some(format!("{REMOTE_PATH_EXPORT} && uvx mutmut run {}", py_files.join(" ")))
+            let quoted: Vec<String> = selectors.iter().map(|glob| format!("'{glob}'")).collect();
+            Some(format!("{REMOTE_PATH_EXPORT} && uvx mutmut run {}", quoted.join(" ")))
         }
         Language::TypeScript => {
             let ts_files: Vec<&str> = changed_files
@@ -354,8 +353,18 @@ fn run_local_mutation(
     base: &str,
     diff_text: &str,
     changed_files: &[String],
-) -> Result<(), String> {
-    match lang {
+) -> StepResult {
+    if lang == Language::Python {
+        return if mutmut_selectors(changed_files).is_empty() {
+            StepResult::Passed
+        } else {
+            ensure_detached_worktree(repo_root, &paths.worktree).map_or_else(StepResult::Failed, |()| {
+                run_python_mutation(repo_root, &paths.worktree, changed_files)
+            })
+        };
+    }
+    (|| match lang {
+        Language::Python => Ok(()),
         Language::Rust => run_local_rust_mutants(repo_root, paths, diff_text),
         Language::Go => {
             ensure_detached_worktree(repo_root, &paths.worktree)?;
@@ -371,31 +380,6 @@ fn run_local_mutation(
                 Ok(())
             } else {
                 Err(format!("gremlins exited {}", out.status.code().unwrap_or(1)))
-            }
-        }
-        Language::Python => {
-            let py_files: Vec<String> = changed_files
-                .iter()
-                .filter(|path| path.ends_with(".py") && !path.contains("test"))
-                .cloned()
-                .collect();
-            if py_files.is_empty() {
-                return Ok(());
-            }
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
-            let Some(cmd_spec) = resolve_tool(&MUTMUT) else {
-                return Err("mutmut not installed and uvx unavailable".to_string());
-            };
-            let mut args = vec!["run".to_string()];
-            args.extend(py_files);
-            let out = cmd_spec
-                .command(&args, &paths.worktree)
-                .output()
-                .map_err(|err| format!("spawn mutmut: {err}"))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(format!("mutmut exited {}", out.status.code().unwrap_or(1)))
             }
         }
         Language::TypeScript => {
@@ -462,7 +446,8 @@ fn run_local_mutation(
                 Err(format!("mix muzak exited {}", out.status.code().unwrap_or(1)))
             }
         }
-    }
+    })()
+    .into()
 }
 
 /// Run diff-scoped mutation testing, offloading to a Tailscale Mac Mini when reachable.
@@ -497,12 +482,10 @@ pub fn run_mutation_gate(
             }
             continue;
         }
-        if let Err(err) = run_local_mutation(lang, repo_root, paths, base, diff_text, changed_files) {
-            if err.contains("not installed") {
-                outcome.not_checked.push(format!("verify/mutate ({lang:?}): {err}"));
-            } else {
-                outcome.blocking.push(format!("verify/mutate ({lang:?}): {err}"));
-            }
+        match run_local_mutation(lang, repo_root, paths, base, diff_text, changed_files) {
+            StepResult::Passed => {}
+            StepResult::NotChecked(reason) => outcome.not_checked.push(format!("verify/mutate ({lang:?}): {reason}")),
+            StepResult::Failed(err) => outcome.blocking.push(format!("verify/mutate ({lang:?}): {err}")),
         }
     }
     outcome

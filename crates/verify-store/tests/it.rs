@@ -1178,5 +1178,17 @@ fn tla_py_gate_runs_venv_binary_with_environment_and_blocks_violations() {
     );
 }
 
+/// Another test thread forking while a script is open for writing makes its first exec fail with ETXTBSY.
+#[cfg(unix)]
+fn wait_until_executable(script: &Path) {
+    for _ in 0..200_000 {
+        match Command::new(script).arg("-c").output() {
+            Err(err) if err.raw_os_error() == Some(26) => std::thread::yield_now(),
+            _ => return,
+        }
+    }
+    panic!("{} stayed busy", script.display());
+}
+
 #[path = "gate_setup.rs"]
 mod gate_setup;

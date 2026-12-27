@@ -11,6 +11,7 @@ pub mod detect;
 pub mod formal;
 pub mod gate;
 pub mod hermetic;
+pub mod mutmut;
 pub mod offload;
 pub mod pbt;
 pub mod replay;
@@ -20,6 +21,25 @@ pub mod tools;
 pub mod ui_fuzz;
 
 use std::path::Path;
+
+/// What one verification step proved about the code under review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepResult {
+    Passed,
+    /// The step could not run here, so it says nothing about the code.
+    NotChecked(String),
+    Failed(String),
+}
+
+impl From<Result<(), String>> for StepResult {
+    fn from(result: Result<(), String>) -> Self {
+        match result {
+            Ok(()) => Self::Passed,
+            Err(err) if err.contains("not installed") => Self::NotChecked(err),
+            Err(err) => Self::Failed(err),
+        }
+    }
+}
 
 /// Handle to one repository's external verification store.
 #[derive(Debug, Clone)]
