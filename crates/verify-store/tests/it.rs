@@ -1177,3 +1177,6 @@ fn tla_py_gate_runs_venv_binary_with_environment_and_blocks_violations() {
         broken.blocking
     );
 }
+
+#[path = "gate_setup.rs"]
+mod gate_setup;
