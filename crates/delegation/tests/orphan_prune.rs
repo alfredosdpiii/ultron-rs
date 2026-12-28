@@ -147,3 +147,33 @@ fn delegation_worktree_record_saves_replace_the_file_or_fail_loudly() {
             .contains("\"state\": \"merged\"")
     );
 }
+
+#[test]
+fn delegation_pruning_leaves_unrecorded_worktrees_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    repo(&cwd);
+    let dead = worktree(&cwd, "old", "dead", true);
+    let manual = cwd.join(".git").join(kernel::env::WORKTREES_DIR).join("manual-wt");
+    git(
+        &cwd,
+        &["worktree", "add", "-q", "-b", "manual-branch", manual.to_str().unwrap()],
+    );
+    let manual_path = manual.to_string_lossy().into_owned();
+    let listed = |cwd: &Path| {
+        let out = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let startup = host(&cwd, false).prune_orphan_worktrees();
+    let full = wt::prune_worktrees(&cwd, &wt::PruneOptions::default());
+    assert_eq!(startup.removed, vec![dead.path.clone()]);
+    assert!(!Path::new(&dead.path).exists());
+    assert!(!full.removed.contains(&manual_path), "{:?}", full.removed);
+    assert!(manual.exists(), "unrecorded worktree was deleted");
+    assert!(listed(&cwd).contains("manual-wt"));
+}

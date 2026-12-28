@@ -1192,3 +1192,6 @@ fn wait_until_executable(script: &Path) {
 
 #[path = "gate_setup.rs"]
 mod gate_setup;
+
+#[path = "deadcode_gate.rs"]
+mod deadcode_gate;
