@@ -6,6 +6,8 @@
 use crate::StepResult;
 use crate::repo_id::StorePaths;
 use crate::tools::on_path;
+use loki::pre_pr::{PrePrOptions, PrePrReport, WorkflowStep};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -126,6 +128,7 @@ impl HermeticCiOutcome {
 pub fn run_hermetic_ci(repo_root: &Path, paths: &StorePaths) -> HermeticCiOutcome {
     let mut outcome = HermeticCiOutcome::default();
     let steps = loki::pre_pr::discover_workflow_steps(repo_root);
+    let skipped_inputs = skipped_input_dependencies(repo_root, &steps);
     if steps.is_empty() {
         return outcome;
     }
@@ -142,11 +145,150 @@ pub fn run_hermetic_ci(repo_root: &Path, paths: &StorePaths) -> HermeticCiOutcom
     };
     for step in steps.into_iter().filter(|step| step.local_safe) {
         let label = format!("{}:{}", step.workflow, step.command);
-        let result = match requires_network(&step.command) {
-            Some(tool) => StepResult::NotChecked(format!("{tool} requires network access (sandbox has no network)")),
+        let result = match unrunnable_reason(&step, &skipped_inputs) {
+            Some(reason) => StepResult::NotChecked(reason),
             None => run_step_hermetic(workdir, &paths.root.join("tmp"), &step.command, use_bwrap),
         };
         outcome.record(label, result);
     }
     outcome
+}
+
+fn unrunnable_reason(step: &WorkflowStep, skipped_inputs: &BTreeMap<(String, String), String>) -> Option<String> {
+    if let Some(tool) = requires_network(&step.command) {
+        return Some(format!("{tool} requires network access (sandbox has no network)"));
+    }
+    let file = skipped_inputs.get(&(step.workflow.clone(), step.command.clone()))?;
+    Some(skipped_input_reason(file))
+}
+
+fn skipped_input_reason(file: &str) -> String {
+    format!("depends on `{file}` written by a skipped CI step")
+}
+
+fn read_redirect_target(chars: &[char], at: &mut usize) -> String {
+    while chars.get(*at).is_some_and(|c| c.is_whitespace()) {
+        *at += 1;
+    }
+    let mut target = String::new();
+    let mut quote: Option<char> = None;
+    while let Some(&c) = chars.get(*at) {
+        let ends = quote.is_none() && (c.is_whitespace() || ";|&<>()".contains(c));
+        if ends {
+            break;
+        }
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            _ => target.push(c),
+        }
+        *at += 1;
+    }
+    target
+}
+
+fn is_fd_redirect(chars: &[char], op: usize) -> bool {
+    debug_assert_eq!(chars[op], '>');
+    match op.checked_sub(1).map(|i| chars[i]) {
+        Some('&') => true,
+        Some(digit) if digit.is_ascii_digit() => op < 2 || chars[op - 2].is_whitespace(),
+        _ => false,
+    }
+}
+
+fn redirect_file(chars: &[char], at: &mut usize) -> Option<String> {
+    debug_assert_eq!(chars[*at - 1], '>');
+    let fd = is_fd_redirect(chars, *at - 1);
+    if chars.get(*at) == Some(&'>') {
+        *at += 1;
+    }
+    if fd || chars.get(*at) == Some(&'&') {
+        return None;
+    }
+    let target = read_redirect_target(chars, at);
+    let target = target.strip_prefix("./").unwrap_or(&target);
+    (!target.is_empty() && !target.starts_with(['/', '$', '-'])).then(|| target.to_string())
+}
+
+/// Files in the working directory that `cmd` writes with `>` or `>>`.
+pub fn extract_redirect_targets(cmd: &str) -> Vec<String> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut targets = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        at += 1;
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '>') => targets.extend(redirect_file(&chars, &mut at)),
+            (None, _) => {}
+        }
+    }
+    targets
+}
+
+fn names_file(token: &str, file: &str) -> bool {
+    let token = token.trim_matches(['"', '\'']);
+    let token = token.rsplit_once('=').map_or(token, |(_, value)| value);
+    token.strip_prefix("./").unwrap_or(token) == file
+}
+
+/// Later `local_safe` steps, keyed `(workflow, command)`, that read a file only an earlier skipped step of the same
+/// workflow and working directory writes, while that file is not on disk: they cannot say anything about the code.
+pub fn skipped_input_dependencies(root: &Path, steps: &[WorkflowStep]) -> BTreeMap<(String, String), String> {
+    let mut written: BTreeMap<(&str, Option<&str>), BTreeSet<String>> = BTreeMap::new();
+    let mut dependent = BTreeMap::new();
+    for step in steps {
+        let key = (step.workflow.as_str(), step.working_directory.as_deref());
+        if !step.local_safe {
+            written
+                .entry(key)
+                .or_default()
+                .extend(extract_redirect_targets(&step.command));
+            continue;
+        }
+        let cwd = root.join(step.working_directory.as_deref().unwrap_or(""));
+        let missing = written.get(&key).into_iter().flatten().find(|file| {
+            !cwd.join(file).exists() && step.command.split_whitespace().any(|token| names_file(token, file))
+        });
+        if let Some(file) = missing {
+            dependent.insert((step.workflow.clone(), step.command.clone()), file.clone());
+        }
+    }
+    dependent
+}
+
+/// Moves `loki/ci-parity-failed` blockers of steps whose input a skipped step would have written to `not_checked`,
+/// and says whether any moved.
+pub fn reclassify_skipped_input_ci_failures(root: &Path, steps: &[WorkflowStep], report: &mut PrePrReport) -> bool {
+    let mut moved = false;
+    for ((workflow, command), file) in skipped_input_dependencies(root, steps) {
+        let prefix = format!("loki/ci-parity-failed ({workflow}): `{command}` in ");
+        let before = report.blocking.len();
+        report.blocking.retain(|line| !line.starts_with(&prefix));
+        if report.blocking.len() < before {
+            moved = true;
+            report.not_checked.push(format!(
+                "NOT CHECKED CI step ({workflow}) `{command}`: {}",
+                skipped_input_reason(&file)
+            ));
+        }
+    }
+    moved
+}
+
+/// `loki pre-pr`, with CI failures caused by skipped-step inputs reported as not checked; a run that then passes is
+/// recorded as one.
+pub fn run_loki_pre_pr(root: &Path, opts: &PrePrOptions) -> PrePrReport {
+    let mut report = loki::pre_pr::run_pre_pr(root, opts);
+    if opts.run_ci && !report.blocking.is_empty() {
+        let steps = loki::pre_pr::discover_workflow_steps(root);
+        if reclassify_skipped_input_ci_failures(root, &steps, &mut report) && report.passed() {
+            let _ = loki::pre_pr::record_pass(root, &report.tree_sha256);
+        }
+    }
+    report
 }

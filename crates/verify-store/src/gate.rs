@@ -116,7 +116,7 @@ pub fn run_verify_gate_with_store(store: &VerifyStore, repo_root: &Path, opts: &
     }
 
     if opts.run_deadcode {
-        let res = run_deadcode_gate(repo_root, &store.paths, &store.profile);
+        let res = run_deadcode_gate(repo_root, &store.paths, &store.profile, Some(opts.base.as_str()));
         report.blocking.extend(res.blocking);
         report.warnings.extend(res.warnings);
         report.not_checked.extend(res.not_checked);

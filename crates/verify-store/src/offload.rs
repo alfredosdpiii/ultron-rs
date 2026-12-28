@@ -4,7 +4,7 @@
 use crate::StepResult;
 use crate::detect::{Language, RepoProfile};
 use crate::mutmut::{mutmut_selectors, run_python_mutation};
-use crate::repo_id::StorePaths;
+use crate::repo_id::{StorePaths, ensure_detached_worktree_at};
 use crate::tools::{CARGO_MUTANTS, GREMLINS, STRYKER, on_path, resolve_tool};
 use serde_json::Value;
 use std::path::Path;
@@ -314,38 +314,6 @@ fn run_local_rust_mutants(repo_root: &Path, paths: &StorePaths, diff_text: &str)
     }
 }
 
-fn ensure_detached_worktree(repo_root: &Path, worktree: &Path) -> Result<(), String> {
-    if worktree.join(".git").exists() {
-        let _ = Command::new("git")
-            .args(["-C", &worktree.to_string_lossy(), "checkout", "--detach", "HEAD"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        return Ok(());
-    }
-    let status = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "worktree",
-            "add",
-            "--detach",
-            &worktree.to_string_lossy(),
-            "HEAD",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|err| format!("git worktree add: {err}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("failed to create detached verification worktree".to_string())
-    }
-}
-
 fn run_local_mutation(
     lang: Language,
     repo_root: &Path,
@@ -358,7 +326,7 @@ fn run_local_mutation(
         return if mutmut_selectors(changed_files).is_empty() {
             StepResult::Passed
         } else {
-            ensure_detached_worktree(repo_root, &paths.worktree).map_or_else(StepResult::Failed, |()| {
+            ensure_detached_worktree_at(repo_root, &paths.worktree, "HEAD").map_or_else(StepResult::Failed, |()| {
                 run_python_mutation(repo_root, &paths.worktree, changed_files)
             })
         };
@@ -367,7 +335,7 @@ fn run_local_mutation(
         Language::Python => Ok(()),
         Language::Rust => run_local_rust_mutants(repo_root, paths, diff_text),
         Language::Go => {
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
+            ensure_detached_worktree_at(repo_root, &paths.worktree, "HEAD")?;
             let Some(cmd_spec) = resolve_tool(&GREMLINS) else {
                 return Err("gremlins not installed and mise unavailable".to_string());
             };
@@ -395,7 +363,7 @@ fn run_local_mutation(
             if ts_files.is_empty() {
                 return Ok(());
             }
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
+            ensure_detached_worktree_at(repo_root, &paths.worktree, "HEAD")?;
             let Some(cmd_spec) = resolve_tool(&STRYKER) else {
                 return Err("stryker not installed and npx unavailable".to_string());
             };
@@ -423,7 +391,7 @@ fn run_local_mutation(
             if ex_files.is_empty() {
                 return Ok(());
             }
-            ensure_detached_worktree(repo_root, &paths.worktree)?;
+            ensure_detached_worktree_at(repo_root, &paths.worktree, "HEAD")?;
             let Some(mix) = on_path("mix") else {
                 return Err("mix not installed on PATH".to_string());
             };

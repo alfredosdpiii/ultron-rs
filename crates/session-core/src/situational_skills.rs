@@ -569,7 +569,7 @@ fn pre_pr_refusal(dir: &Path) -> Option<String> {
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect();
-    let report = loki::pre_pr::run_pre_pr(
+    let report = verify_store::hermetic::run_loki_pre_pr(
         &root,
         &loki::pre_pr::PrePrOptions {
             base: base.clone(),

@@ -88,6 +88,44 @@ fn git_stdout(repo_root: &Path, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn run_git(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("spawn git: {err}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "git {} failed: {}",
+        args.join(" "),
+        stderr.lines().next().unwrap_or("")
+    ))
+}
+
+/// Commit where `HEAD` forked from `base`, or `base` itself when the two share no history.
+pub(crate) fn resolve_merge_base(repo_root: &Path, base: &str) -> Result<String, String> {
+    let root = repo_root.to_string_lossy();
+    run_git(&["-C", &root, "merge-base", "HEAD", base])
+        .or_else(|_| run_git(&["-C", &root, "rev-parse", "--verify", base]))
+}
+
+/// Point the store's detached verification worktree at `rev`, creating it when absent.
+pub(crate) fn ensure_detached_worktree_at(repo_root: &Path, worktree: &Path, rev: &str) -> Result<(), String> {
+    let root = repo_root.to_string_lossy();
+    let sha = run_git(&["-C", &root, "rev-parse", "--verify", rev])?;
+    let tree = worktree.to_string_lossy();
+    if worktree.join(".git").exists() {
+        run_git(&["-C", &tree, "checkout", "--force", "--detach", &sha])?;
+    } else {
+        run_git(&["-C", &root, "worktree", "add", "--force", "--detach", &tree, &sha])?;
+    }
+    Ok(())
+}
+
 fn first_remote_url(repo_root: &Path) -> Option<String> {
     if let Some(origin) = git_stdout(repo_root, &["config", "--get", "remote.origin.url"]) {
         return Some(origin);

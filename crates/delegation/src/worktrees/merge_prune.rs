@@ -590,29 +590,13 @@ pub fn prune_orphan_worktrees(cwd: &Path, session_id: &str) -> PruneReport {
         return PruneReport::default();
     }
     let others = |record: &WorktreeRecord| record.session_id != session_id;
-    let mut report = prune_worktrees(
+    prune_worktrees(
         cwd,
         &PruneOptions {
             select: Some(&others),
             ..PruneOptions::default()
         },
-    );
-    remove_torn(&info, &read_records(&info.common_dir), &mut report);
-    report
-}
-
-/// Directories of ours with no record (a torn record) are leftovers too.
-fn remove_torn(info: &RepoInfo, records: &[WorktreeRecord], report: &mut PruneReport) {
-    let dir = records_dir(&info.common_dir);
-    for entry in sorted_entries(&dir) {
-        if entry.ends_with(".json") || records.iter().any(|r| r.id == entry) {
-            continue;
-        }
-        let path = text(&dir.join(&entry));
-        let _ = git(&info.top, &quiet(&["worktree", "remove", "--force", "--force", &path]));
-        let _ = std::fs::remove_dir_all(&path);
-        report.removed.push(path);
-    }
+    )
 }
 
 fn prune_one_record(record: &WorktreeRecord, options: &PruneOptions<'_>, report: &mut PruneReport) {
@@ -652,9 +636,6 @@ pub fn prune_worktrees(cwd: &Path, options: &PruneOptions<'_>) -> PruneReport {
     let records = read_records(&info.common_dir);
     for record in &records {
         prune_one_record(record, options, &mut report);
-    }
-    if options.select.is_none() {
-        remove_torn(&info, &records, &mut report);
     }
     let _ = git(&info.top, &["worktree", "prune"]);
     report

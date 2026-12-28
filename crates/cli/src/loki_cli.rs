@@ -290,7 +290,7 @@ impl Runner<'_> {
             run_ci: parsed.run_ci,
             stress_tests: parsed.stress_tests,
         };
-        let report = loki::pre_pr::run_pre_pr(&root, &opts);
+        let report = verify_store::hermetic::run_loki_pre_pr(&root, &opts);
         if report.passed() {
             let targets = changed_files(&root, &base);
             write_pre_pr_attestation(&root, &targets, report.warnings.len())?;
@@ -375,7 +375,7 @@ impl Runner<'_> {
 
     fn build_attestation(&mut self, root: &Path, parsed: &AttestArgs, key_bytes: Option<&[u8]>) -> Result<i32, String> {
         let base = parsed.base.clone().unwrap_or_else(|| default_base(root));
-        let report = loki::pre_pr::run_pre_pr(
+        let report = verify_store::hermetic::run_loki_pre_pr(
             root,
             &loki::pre_pr::PrePrOptions {
                 base: base.clone(),
