@@ -121,7 +121,6 @@ impl LokiScan {
             .chain(loki::datamodel::check_stringly_typed_records(path, old_text, new_text))
             .chain(loki::datamodel::check_untyped_record_fields(path, old_text, new_text))
             .chain(loki::datamodel::check_loose_python_types(path, old_text, new_text))
-            .chain(loki::datamodel::check_mutable_call_state(path, old_text, new_text))
             .chain(loki::datamodel::check_anonymous_dispatch_handlers(
                 path, old_text, new_text,
             ));

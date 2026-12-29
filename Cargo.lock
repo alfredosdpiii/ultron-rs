@@ -1301,9 +1301,9 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "loki-guardrails"
-version = "0.14.5"
+version = "0.14.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad9376fc21f83aa7f3610dfd4aa2ebecb48956429a69e258204dd7287699c8df"
+checksum = "fd30b55fe40323c601107a10dde9738a49f665235b9540b0491d7acf15e65404"
 dependencies = [
  "fancy-regex 0.19.2",
  "flate2",
