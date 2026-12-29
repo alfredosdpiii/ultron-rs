@@ -1195,3 +1195,202 @@ mod gate_setup;
 
 #[path = "deadcode_gate.rs"]
 mod deadcode_gate;
+
+#[cfg(unix)]
+mod hermetic_ci {
+    use super::git;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use verify_store::VerifyStore;
+    use verify_store::hermetic::{HermeticCiOutcome, run_hermetic_ci};
+
+    fn write_exe(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn write_workflow(repo: &Path, name: &str, yaml: &str) {
+        let dir = repo.join(".github/workflows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), yaml).unwrap();
+    }
+
+    fn run(repo: &Path) -> HermeticCiOutcome {
+        let base = tempfile::tempdir().unwrap();
+        let store = VerifyStore::open_in(base.path(), repo).unwrap();
+        run_hermetic_ci(repo, &store.paths)
+    }
+
+    fn not_checked_has(outcome: &HermeticCiOutcome, needle: &str) -> bool {
+        outcome.not_checked.iter().any(|entry| entry.contains(needle))
+    }
+
+    #[test]
+    fn default_working_directory_is_the_step_cwd() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join("subpkg")).unwrap();
+        write_exe(&repo.path().join("subpkg/.venv/bin/ruff"), "pwd > ran_in.txt");
+        write_workflow(
+            repo.path(),
+            "ci.yml",
+            "on: push\ndefaults:\n  run:\n    working-directory: subpkg\njobs:\n  lint:\n    steps:\n      - run: ruff check .\n",
+        );
+        let outcome = run(repo.path());
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert_eq!(outcome.passed.len(), 1, "{outcome:?}");
+        let ran_in = std::fs::read_to_string(repo.path().join("subpkg/ran_in.txt")).expect("step ran in subpkg");
+        assert!(ran_in.trim_end().ends_with("subpkg"), "{ran_in}");
+        assert!(!repo.path().join("ran_in.txt").exists(), "nothing ran at the repo root");
+    }
+
+    #[test]
+    fn unsafe_working_directories_are_not_checked() {
+        let repo = tempfile::tempdir().unwrap();
+        for (i, wd) in ["../outside", "${{ matrix.dir }}", "missing"].into_iter().enumerate() {
+            write_workflow(
+                repo.path(),
+                &format!("w{i}.yml"),
+                &format!(
+                    "on: push\njobs:\n  j:\n    steps:\n      - run: ruff check .\n        working-directory: \"{wd}\"\n"
+                ),
+            );
+        }
+        let outcome = run(repo.path());
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert!(outcome.passed.is_empty(), "{:?}", outcome.passed);
+        assert_eq!(outcome.not_checked.len(), 3, "{:?}", outcome.not_checked);
+    }
+
+    #[test]
+    fn npm_without_node_modules_or_script_is_not_checked() {
+        let repo = tempfile::tempdir().unwrap();
+        let bare = repo.path().join("bare");
+        let noscript = repo.path().join("noscript");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(noscript.join("node_modules")).unwrap();
+        std::fs::write(bare.join("package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+        std::fs::write(noscript.join("package.json"), r#"{"scripts":{"build":"tsc"}}"#).unwrap();
+        for dir in ["bare", "noscript"] {
+            write_workflow(
+                repo.path(),
+                &format!("{dir}.yml"),
+                &format!(
+                    "on: push\njobs:\n  j:\n    steps:\n      - run: npm test\n        working-directory: {dir}\n"
+                ),
+            );
+        }
+        let outcome = run(repo.path());
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert!(not_checked_has(&outcome, "node_modules"), "{:?}", outcome.not_checked);
+        assert!(
+            not_checked_has(&outcome, "no `test` script"),
+            "{:?}",
+            outcome.not_checked
+        );
+    }
+
+    #[test]
+    fn project_venv_tool_beats_global_path_in_a_linked_worktree() {
+        let main = tempfile::tempdir().unwrap();
+        let main_root = main.path().join("main");
+        std::fs::create_dir_all(main_root.join("backend")).unwrap();
+        git(&main_root, &["init", "-q"]);
+        std::fs::write(main_root.join("backend/pyproject.toml"), "").unwrap();
+        write_workflow(
+            &main_root,
+            "ci.yml",
+            "on: push\njobs:\n  j:\n    steps:\n      - run: ruff check .\n        working-directory: backend\n",
+        );
+        git(&main_root, &["add", "."]);
+        git(&main_root, &["commit", "-q", "-m", "init"]);
+        write_exe(&main_root.join("backend/.venv/bin/ruff"), "echo main > venv_ran.txt");
+        let linked: PathBuf = main.path().join("linked");
+        git(
+            &main_root,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "feature"],
+        );
+
+        let direct = run(&main_root);
+        assert_eq!(direct.passed.len(), 1, "{direct:?}");
+        assert!(main_root.join("backend/venv_ran.txt").exists());
+
+        let outcome = run(&linked);
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert_eq!(outcome.passed.len(), 1, "{outcome:?}");
+        assert!(
+            linked.join("backend/venv_ran.txt").exists(),
+            "main checkout's venv ruff ran in the worktree"
+        );
+    }
+
+    #[test]
+    fn path_argument_ancestor_venv_passes_in_a_linked_worktree() {
+        let main = tempfile::tempdir().unwrap();
+        let main_root = main.path().join("main");
+        std::fs::create_dir_all(main_root.join("backend")).unwrap();
+        git(&main_root, &["init", "-q"]);
+        std::fs::write(main_root.join("backend/pyproject.toml"), "").unwrap();
+        write_workflow(
+            &main_root,
+            "ci.yml",
+            "on: push\njobs:\n  j:\n    steps:\n      - run: pip install ruff==0.9.4\n      - run: ruff check backend/\n",
+        );
+        git(&main_root, &["add", "."]);
+        git(&main_root, &["commit", "-q", "-m", "init"]);
+        write_exe(
+            &main_root.join("backend/.venv/bin/ruff"),
+            "if [ \"$1\" = --version ]; then echo 'ruff 0.9.4'; fi",
+        );
+        let linked: PathBuf = main.path().join("linked");
+        git(
+            &main_root,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "feature"],
+        );
+        let outcome = run(&linked);
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert!(outcome.not_checked.is_empty(), "{:?}", outcome.not_checked);
+        assert_eq!(outcome.passed.len(), 1, "{outcome:?}");
+    }
+
+    #[test]
+    fn symlink_escaping_the_repo_is_not_checked() {
+        let outside = tempfile::tempdir().unwrap();
+        write_exe(&outside.path().join(".venv/bin/ruff"), "touch ran_outside.txt");
+        let repo = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo.path().join("escape")).unwrap();
+        write_workflow(
+            repo.path(),
+            "ci.yml",
+            "on: push\njobs:\n  j:\n    steps:\n      - run: ruff check .\n        working-directory: escape\n",
+        );
+        let outcome = run(repo.path());
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert!(outcome.passed.is_empty(), "{:?}", outcome.passed);
+        assert!(
+            not_checked_has(&outcome, "outside the repository"),
+            "{:?}",
+            outcome.not_checked
+        );
+        assert!(!outside.path().join("ran_outside.txt").exists());
+    }
+
+    #[test]
+    fn pinned_version_mismatch_is_not_checked() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join("backend")).unwrap();
+        write_exe(
+            &repo.path().join("backend/.venv/bin/ruff"),
+            "if [ \"$1\" = --version ]; then echo 'ruff 0.15.2'; else touch ran.txt; fi",
+        );
+        write_workflow(
+            repo.path(),
+            "ci.yml",
+            "on: push\njobs:\n  j:\n    steps:\n      - run: pip install ruff==0.9.4\n      - run: ruff check .\n        working-directory: backend\n",
+        );
+        let outcome = run(repo.path());
+        assert!(outcome.blocking.is_empty(), "{:?}", outcome.blocking);
+        assert!(not_checked_has(&outcome, "ruff==0.9.4"), "{:?}", outcome.not_checked);
+        assert!(!repo.path().join("backend/ran.txt").exists());
+    }
+}
