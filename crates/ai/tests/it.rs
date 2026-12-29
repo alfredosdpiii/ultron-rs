@@ -40,6 +40,8 @@ mod idle_timeout;
 mod images;
 #[path = "images_timeout.rs"]
 mod images_timeout;
+#[path = "lyber_provider.rs"]
+mod lyber_provider;
 #[path = "mistral_timeout.rs"]
 mod mistral_timeout;
 #[path = "model_config.rs"]

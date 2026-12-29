@@ -41,11 +41,11 @@ const RUST_ONLY_MODELS: &[(&str, &str)] = &[
 ];
 
 /// Every built-in model, providers in catalog order, without Rust-only providers absent from the frozen TypeScript
-/// fixture (`claude-code` and `subq`; tests/claude_code_provider.rs and tests/subq_provider.rs cover them) and
+/// fixture (`claude-code`, `subq`, and `lyber`; their provider tests cover them) and
 /// without [`RUST_ONLY_MODELS`].
 fn catalog() -> Vec<Model> {
     ai::models::builtin_providers()
-        .filter(|p| *p != ai::claude_code::PROVIDER && *p != "subq")
+        .filter(|p| *p != ai::claude_code::PROVIDER && !matches!(*p, "subq" | "lyber"))
         .flat_map(ai::models::builtin_models)
         .filter(|m| !RUST_ONLY_MODELS.contains(&(m.provider.as_str(), m.id.as_str())))
         .cloned()

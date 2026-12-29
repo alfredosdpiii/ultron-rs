@@ -48,6 +48,7 @@ struct DetectedProviders {
     chutes: bool,
     opencode: bool,
     subq: bool,
+    lyber: bool,
 }
 
 fn matches_provider(provider: &str, url: &str, names: &[&str], urls: &[&str]) -> bool {
@@ -81,6 +82,7 @@ impl DetectedProviders {
             chutes: matches_provider(provider, url, &[], &["chutes.ai"]),
             opencode: matches_provider(provider, url, &["opencode"], &["opencode.ai"]),
             subq: matches_provider(provider, url, &["subq"], &["api.subq.ai"]),
+            lyber: matches_provider(provider, url, &["lyber"], &["api.lyber.ai"]),
         }
     }
 
@@ -95,6 +97,7 @@ impl DetectedProviders {
             self.ant_ling,
             self.zai,
             self.subq,
+            self.lyber,
         ]
         .contains(&true)
     }
@@ -123,6 +126,7 @@ impl DetectedProviders {
             self.ai_gateway,
             self.nvidia,
             self.ant_ling,
+            self.lyber,
         ]
         .contains(&true)
     }

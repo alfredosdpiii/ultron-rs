@@ -57,6 +57,7 @@ pub const DEFAULT_MODEL_PER_PROVIDER: &[(&str, &str)] = &[
     ("xiaomi-token-plan-ams", "mimo-v2.5-pro"),
     ("xiaomi-token-plan-sgp", "mimo-v2.5-pro"),
     ("subq", "subq-savant-1.4"),
+    ("lyber", "deepseek-v4.1-flash-1214-abliterated"),
 ];
 
 fn default_model_id(provider: &str) -> Option<&'static str> {

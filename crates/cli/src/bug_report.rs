@@ -101,6 +101,7 @@ const BUILTIN_BASE_URLS: &[(&str, &str)] = &[
     ("groq", "https://api.groq.com/openai/v1"),
     ("huggingface", "https://router.huggingface.co/v1"),
     ("kimi-coding", "https://api.kimi.com/coding"),
+    ("lyber", "https://api.lyber.ai/v1"),
     ("meta", "https://api.meta.ai/v1"),
     ("minimax", "https://api.minimax.io/anthropic"),
     ("minimax-cn", "https://api.minimaxi.com/anthropic"),

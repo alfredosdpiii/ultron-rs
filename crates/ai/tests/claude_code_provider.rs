@@ -233,7 +233,8 @@ fn ai_claude_code_provider_is_registered_last_like_typescript() {
     let theirs: Vec<String> = serde_json::from_value(fixture()["providerOrder"].clone()).unwrap();
     assert_eq!(ours.last().copied(), Some("claude-code"));
     assert!(ours.contains(&"subq"));
-    let filtered: Vec<&str> = ours.into_iter().filter(|&p| p != "subq").collect();
+    assert!(ours.contains(&"lyber"));
+    let filtered: Vec<&str> = ours.into_iter().filter(|&p| !matches!(p, "subq" | "lyber")).collect();
     assert_eq!(filtered, theirs);
 }
 
